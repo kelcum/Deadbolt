@@ -1,0 +1,9 @@
+[package]
+name = "equicord-inject"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "equicord-inject"
+path = "src/main.rs"
