@@ -1,6 +1,7 @@
 // Discord staff-gates devtools. On Ctrl+Shift+I we flip the real devtools flag
 // (bit 0 of byte 5 of the settings record) so its own close and pop-out controls
-// keep working. Addresses are build gb71ec80; re-derive on a Discord update.
+// keep working. The four code sites are resolved at runtime by signature scan;
+// the byte shapes are build gb71ec80 anchors, re-derive if a scan ever misses.
 
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
@@ -23,13 +24,17 @@ extern "system" {
     fn GetWindowThreadProcessId(wnd: *mut c_void, pid: *mut u32) -> u32;
 }
 
-const RENDER_GATE_JE: usize = 0x143c54daf;
-const BITFIELD_GETTER: usize = 0x143c54ac3;
-const RECORD_RESOLVER: usize = 0x14e457410;
-
-// Popout teardown branch: this `jne` skips the window close when the staff gate
-// passes; forcing it unconditional keeps the detached devtools window open.
-const POPOUT_CLOSE_JNE: usize = 0x143aabfad;
+// Render-gate chain: call readiness; test al,al; je render-gate; set rcx; call
+// bitfield-getter; bt rax,0x28. One masked scan yields readiness, the render-gate
+// je, and the bitfield getter. The bt bit index and the 74/84 shapes are the
+// build gb71ec80 anchors.
+const RENDER_CHAIN: &[u8] = &[
+    0xE8, 0, 0, 0, 0, 0x84, 0xC0, 0x74, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x48, 0x0F, 0xBA, 0xE0, 0x28,
+];
+const RENDER_CHAIN_MASK: &[bool] = &[
+    true, false, false, false, false, true, true, true, false, false, false, false, true, false,
+    false, false, false, true, true, true, true, true,
+];
 
 static PENDING: AtomicBool = AtomicBool::new(false);
 static BITS_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -67,25 +72,80 @@ pub fn enable(image: &Image) -> String {
     // SAFETY: two null-terminated UTF-16 strings.
     unsafe { SetEnvironmentVariableW(name.as_ptr(), one.as_ptr()) };
 
-    let je = image.base + (RENDER_GATE_JE - 0x140000000);
-    if (image.read_i32(je) as u32) & 0xFFFF == 0x0F74 {
+    let chain = image.find_masked(RENDER_CHAIN, RENDER_CHAIN_MASK);
+    let [base] = chain.as_slice() else {
+        return format!("devtools: render-gate signature not unique ({} matches)", chain.len());
+    };
+    let base = *base;
+    let readiness = (base + 5).wrapping_add(image.read_i32(base + 1) as usize);
+    let render_je = base + 7;
+    let getter = (base + 17).wrapping_add(image.read_i32(base + 13) as usize);
+
+    let mut status = String::from("devtools: Ctrl+Shift+I toggles devtools");
+
+    if (image.read_i32(render_je) as u32) & 0xFFFF == 0x0F74 {
         // SAFETY: replacing the readiness je rel8 with two NOPs in the image's code.
-        unsafe { image.write(je, &[0x90, 0x90]) };
+        unsafe { image.write(render_je, &[0x90, 0x90]) };
+    } else {
+        status.push_str("; render je guard mismatch, left unpatched");
     }
 
-    let jne = image.base + (POPOUT_CLOSE_JNE - 0x140000000);
-    let window = image.read_i32(jne - 2) as u32;
-    if window & 0xFFFF == 0xC084 && (window >> 16) & 0xFF == 0x75 {
-        // SAFETY: flipping the jne opcode to jmp (rel8 unchanged) in the image's code.
-        unsafe { image.write(jne, &[0xEB]) };
+    // Popout teardown branch: the readiness `jne` skips the window close when the
+    // staff gate passes. Of all test-al/jne sites, keep the one whose preceding
+    // call (an optional nop apart) targets readiness, then flip it to jmp.
+    let mut popout: Vec<usize> = Vec::new();
+    for test in image.find(&[0x84, 0xC0, 0x75]) {
+        if test < image.base + 6 {
+            continue;
+        }
+        let near = test - 5;
+        let far = test - 6;
+        let hit = ((image.read_i32(near) as u32 & 0xFF) == 0xE8
+            && (near + 5).wrapping_add(image.read_i32(near + 1) as usize) == readiness)
+            || ((image.read_i32(test - 1) as u32 & 0xFF) == 0x90
+                && (image.read_i32(far) as u32 & 0xFF) == 0xE8
+                && (far + 5).wrapping_add(image.read_i32(far + 1) as usize) == readiness);
+        if hit {
+            popout.push(test + 2);
+        }
+    }
+    match popout.as_slice() {
+        [jne] => {
+            let jne = *jne;
+            let window = image.read_i32(jne - 2) as u32;
+            if window & 0xFFFF == 0xC084 && (window >> 16) & 0xFF == 0x75 {
+                // SAFETY: flipping the jne opcode to jmp (rel8 unchanged) in the image's code.
+                unsafe { image.write(jne, &[0xEB]) };
+            } else {
+                status.push_str("; popout jne guard mismatch, left unpatched");
+            }
+        }
+        [] => status.push_str("; popout jne site not found, left unpatched"),
+        many => {
+            status.push_str(&format!("; popout jne ambiguous ({} sites), left unpatched", many.len()))
+        }
     }
 
-    RESOLVE.store(image.base + (RECORD_RESOLVER - 0x140000000), Ordering::Relaxed);
-    let getter = image.base + (BITFIELD_GETTER - 0x140000000);
+    // Record resolver: the first `call rel32; test rax,rax` in the getter prologue.
+    let mut resolver = None;
+    for off in 0..0x30 {
+        let a = getter + off;
+        if (image.read_i32(a) as u32 & 0xFF) == 0xE8
+            && (image.read_i32(a + 5) as u32 & 0x00FF_FFFF) == 0x00C0_8548
+        {
+            resolver = Some((a + 5).wrapping_add(image.read_i32(a + 1) as usize));
+            break;
+        }
+    }
+    let Some(resolver) = resolver else {
+        return format!("{status}; record resolver not found, getter left unhooked");
+    };
+    RESOLVE.store(resolver, Ordering::Relaxed);
+
     // SAFETY: a wrapper over the settings getter; the detour matches its ABI.
     match unsafe { Hook::install(getter, bitfield_detour as *const () as usize) } {
         Ok(hook) => BITS_TRAMP.store(hook.trampoline(), Ordering::Relaxed),
-        Err(err) => return format!("devtools: getter hook failed: {err}"),
+        Err(err) => return format!("{status}; getter hook failed: {err}"),
     }
 
     std::thread::spawn(|| {
@@ -101,5 +161,5 @@ pub fn enable(image: &Image) -> String {
         }
     });
 
-    "devtools: Ctrl+Shift+I toggles devtools".to_owned()
+    status
 }
