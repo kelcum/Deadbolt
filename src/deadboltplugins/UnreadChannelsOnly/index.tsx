@@ -9,7 +9,7 @@ import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 import { Channel, Guild } from "@vencord/discord-types";
-import { FluxDispatcher, Menu } from "@webpack/common";
+import { FluxDispatcher, Menu, ReadStateStore } from "@webpack/common";
 
 const settings = definePluginSettings({}).withPrivateSettings<{
     guilds?: string[];
@@ -20,7 +20,7 @@ let active = new Set<string>();
 function toggle(guildId: string) {
     if (!active.delete(guildId)) active.add(guildId);
     settings.store.guilds = [...active];
-    FluxDispatcher.dispatch({ type: "USER_GUILD_SETTINGS_FULL_UPDATE", userGuildSettings: [] });
+    FluxDispatcher.dispatch({ type: "GUILD_MUTE_EXPIRED", guildId });
 }
 
 const guildMenu: NavContextMenuPatchCallback = (children, { guild }: { guild?: Guild; }) => {
@@ -49,8 +49,8 @@ export default definePlugin({
         {
             find: '"placeholder-channel-id"',
             replacement: {
-                match: /(?<=(\i)=[^;]{0,40}?\i\(this\.record,.{0,5},\i\.hideMutedChannels\);)/,
-                replace: "$1=$1||$self.isHidden(this.record);"
+                match: /(?=(\i)\.hideMutedChannels&&\1\.mutedChannelIds\.has\(this\.id\)\?\{renderLevel:2,threadIds:(\i)\})/,
+                replace: "$self.isHidden(this.record)?{renderLevel:2,threadIds:$2}:"
             }
         }
     ],
@@ -61,7 +61,7 @@ export default definePlugin({
     },
 
     isHidden(channel: Channel) {
-        return active.has(channel.guild_id);
+        return active.has(channel.guild_id) && !ReadStateStore.hasUnread(channel.id);
     },
 
     start() {
