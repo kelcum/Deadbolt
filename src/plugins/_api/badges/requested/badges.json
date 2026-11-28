@@ -951,5 +951,51 @@
             "for": "k3"
         },
         "imageHash": "0e8b49a48718a3b9"
+    },
+    {
+        "id": "dead5ba7e0000001",
+        "users": ["707461524532232213"],
+        "name": "Share test A",
+        "colors": ["#7c6ff0", "#4ade80"],
+        "image": null,
+        "imageType": null,
+        "design": {
+            "shape": "circle",
+            "background": "gradient",
+            "effects": ["shine"],
+            "speed": 1,
+            "zoom": 1,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "Share test A",
+            "for": "share-test",
+            "pair": "dead5ba7e0000002"
+        }
+    },
+    {
+        "id": "dead5ba7e0000002",
+        "users": ["707461524532232213"],
+        "name": "Share test B",
+        "colors": ["#fbbf24", "#f87171"],
+        "image": null,
+        "imageType": null,
+        "design": {
+            "shape": "rounded",
+            "background": "gradient",
+            "effects": ["glint"],
+            "speed": 1,
+            "zoom": 1,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "Share test B",
+            "for": "share-test",
+            "pair": "dead5ba7e0000001"
+        }
     }
 ]

@@ -334,4 +334,18 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         image: `data:image/gif;base64,${img_325f003d51f83165}`,
         design: { shape: "none", background: "none", colors: [0x2a2a63, 0xdfe6f8, 0x60c00f, 0xfda102], effects: [], speed: 1, zoom: 1.36, x: 0, y: 0, rotate: 0 },
     },
+    {
+        id: "dead5ba7e0000001",
+        users: ["707461524532232213"],
+        name: "Share test A",
+        image: null,
+        design: { shape: "circle", background: "gradient", colors: [0x7c6ff0, 0x4ade80], effects: ["shine"], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "dead5ba7e0000002",
+        users: ["707461524532232213"],
+        name: "Share test B",
+        image: null,
+        design: { shape: "rounded", background: "gradient", colors: [0xfbbf24, 0xf87171], effects: ["glint"], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
 ];
