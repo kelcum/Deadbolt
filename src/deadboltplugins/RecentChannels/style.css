@@ -13,7 +13,8 @@
     width: min(420px, 90vw);
     padding: 8px;
     border-radius: 12px;
-    background: var(--background-floating);
+    background: var(--background-base-low);
+    border: 1px solid var(--background-modifier-accent);
     box-shadow: var(--shadow-high);
 }
 
