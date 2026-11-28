@@ -73,6 +73,7 @@ New Deadbolt plugins:
 - **ChatExport** — right click a channel or DM and pick Export Chat to save its recent messages, plus a few hundred older ones loaded like scrolling up, as a text, HTML or JSON file.
 - **RecentChannels** — hold Ctrl and press Tab to flip through the channels, threads and DMs you visited last, like Alt+Tab for Discord, and let go to open one.
 - **NotesInChat** — a small note icon next to someone's name in chat shows that you wrote a Discord note about them, and hovering it shows the note.
+- **UnreadChannelsOnly** — right click a server, or open its menu, and pick Show Unread Channels Only to hide every channel without new messages there until you turn it off.
 
 ## Installing
 
