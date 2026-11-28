@@ -72,6 +72,7 @@ New Deadbolt plugins:
 - **HighlightWords** — colors words and names you pick, including your own name, wherever they show up in chat, without pinging or notifying you.
 - **ChatExport** — right click a channel or DM and pick Export Chat to save its recent messages, plus a few hundred older ones loaded like scrolling up, as a text, HTML or JSON file.
 - **BadgeShare** — share your custom badges with `/sharebadge` (or right click someone and pick Share a badge), see who has them with `/mybadges`, and ask others for theirs by right clicking their badge or them. Requests are answered from a Lockdown DM, and you can stop sharing from the Your badges card.
+- **RecentChannels** — hold Ctrl and press Tab to flip through the channels, threads and DMs you visited last, like Alt+Tab for Discord, and let go to open one.
 
 ## Installing
 
