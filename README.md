@@ -75,6 +75,7 @@ New Deadbolt plugins:
 - **NotesInChat** — a small note icon next to someone's name in chat shows that you wrote a Discord note about them, and hovering it shows the note.
 - **UnreadChannelsOnly** — right click a server, or open its menu, and pick Show Unread Channels Only to hide every channel without new messages there until you turn it off.
 - **ScreenshareBlur** — right click a channel, group or person to blur that chat in your sidebar and its messages while you share your screen, with an option to blur every DM.
+- **WhileYouWereAway** — when you come back after a while away, or start Discord, a notification sums up the mentions, DMs and replies you got, and clicking it lists each chat so you can jump straight in.
 
 ## Installing
 
