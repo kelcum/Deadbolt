@@ -74,6 +74,7 @@ New Deadbolt plugins:
 - **RecentChannels** — hold Ctrl and press Tab to flip through the channels, threads and DMs you visited last, like Alt+Tab for Discord, and let go to open one.
 - **NotesInChat** — a small note icon next to someone's name in chat shows that you wrote a Discord note about them, and hovering it shows the note.
 - **UnreadChannelsOnly** — right click a server, or open its menu, and pick Show Unread Channels Only to hide every channel without new messages there until you turn it off.
+- **ScreenshareBlur** — right click a channel, group or person to blur that chat in your sidebar and its messages while you share your screen, with an option to blur every DM.
 
 ## Installing
 
