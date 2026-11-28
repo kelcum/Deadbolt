@@ -14,7 +14,7 @@ import { classNameFactory } from "@utils/css";
 import { getGuildAcronym } from "@utils/discord";
 import definePlugin, { OptionType } from "@utils/types";
 import { GuildScheduledEvent, RenderModalProps } from "@vencord/discord-types";
-import { ChannelStore, Clickable, GuildScheduledEventStore, GuildStore, IconUtils, lodash, Modal, moment, NavigationRouter, openModal, useStateFromStores } from "@webpack/common";
+import { ChannelStore, Clickable, GuildScheduledEventStore, GuildStore, IconUtils, lodash, Modal, moment, NavigationRouter, openModal, SnowflakeUtils, useStateFromStores } from "@webpack/common";
 
 const cl = classNameFactory("vc-events-calendar-");
 const SCHEDULED = 1;
@@ -39,7 +39,8 @@ const settings = definePluginSettings({
 const REPEATS = ["Repeats yearly", "Repeats monthly", "Repeats weekly", "Repeats daily"];
 
 function interested(event: GuildScheduledEvent) {
-    return GuildScheduledEventStore.isInterestedInEventRecurrence(event.id, null);
+    const recurrenceId = event.recurrence_rule ? SnowflakeUtils.fromTimestamp(Math.floor(Date.parse(event.scheduled_start_time) / 1000) * 1000) : null;
+    return GuildScheduledEventStore.isInterestedInEventRecurrence(event.id, recurrenceId);
 }
 
 function collect(daysAhead: number, interestedOnly: boolean) {
