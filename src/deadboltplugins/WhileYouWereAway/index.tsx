@@ -168,7 +168,7 @@ function summarize(since: number) {
     if (replyCount) parts.push(plural(replyCount, "reply", "replies"));
 
     showNotification({
-        title: "While you were away",
+        title: "Welcome back",
         body: `${humanFriendlyJoin(parts)}. Click to see them.`,
         onClick: () => openModal(props => <SummaryModal modalProps={props} entries={list} since={since} />)
     });
