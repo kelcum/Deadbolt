@@ -4,28 +4,40 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+import img_0a17108bb5b80dae from "file://0a17108bb5b80dae.png?base64";
+import img_2b00d99c3945b462 from "file://2b00d99c3945b462.jpg?base64";
+import img_2b648a5d9b113c32 from "file://2b648a5d9b113c32.gif?base64";
 import img_2e9aa52581c65bcc from "file://2e9aa52581c65bcc.jpg?base64";
 import img_3b7a05876fba5c07 from "file://3b7a05876fba5c07.png?base64";
 import img_4aa034ff71d29f41 from "file://4aa034ff71d29f41.png?base64";
+import img_4fb7dcb321da8621 from "file://4fb7dcb321da8621.png?base64";
 import img_7ba5be8fd879e304 from "file://7ba5be8fd879e304.gif?base64";
 import img_7bc3b700ec18e4b6 from "file://7bc3b700ec18e4b6.png?base64";
 import img_8a1b71709664c8bd from "file://8a1b71709664c8bd.png?base64";
 import img_9f947d83963d1a8b from "file://9f947d83963d1a8b.jpg?base64";
 import img_13dfcbf5f6640ac6 from "file://13dfcbf5f6640ac6.png?base64";
 import img_17b954e0cb2b20b8 from "file://17b954e0cb2b20b8.jpg?base64";
+import img_045eb8491f132b82 from "file://045eb8491f132b82.jpg?base64";
+import img_59bba0db6b3421d4 from "file://59bba0db6b3421d4.jpg?base64";
 import img_72bd506d4970fa4f from "file://72bd506d4970fa4f.png?base64";
 import img_76a226e52e1d8120 from "file://76a226e52e1d8120.gif?base64";
+import img_79e29738979ae1a1 from "file://79e29738979ae1a1.png?base64";
 import img_92d46af597578d72 from "file://92d46af597578d72.png?base64";
 import img_166fe28fc2c180a4 from "file://166fe28fc2c180a4.png?base64";
 import img_303af8f410632e09 from "file://303af8f410632e09.gif?base64";
+import img_325f003d51f83165 from "file://325f003d51f83165.gif?base64";
 import img_390d4897f131034b from "file://390d4897f131034b.gif?base64";
+import img_7828a0d7dc3f810b from "file://7828a0d7dc3f810b.webp?base64";
 import img_65727ab54f2ac6f1 from "file://65727ab54f2ac6f1.webp?base64";
 import img_887115c504ee800b from "file://887115c504ee800b.webp?base64";
 import img_6416591f7ec53a25 from "file://6416591f7ec53a25.png?base64";
 import img_67334176be871a31 from "file://67334176be871a31.gif?base64";
 import img_a3d29a87f2975bbf from "file://a3d29a87f2975bbf.png?base64";
 import img_a3426277639ce221 from "file://a3426277639ce221.gif?base64";
+import img_b62f5e7f7bbf1622 from "file://b62f5e7f7bbf1622.gif?base64";
+import img_b4964c0e1b4b2a61 from "file://b4964c0e1b4b2a61.webp?base64";
 import img_b5495ef6ab812999 from "file://b5495ef6ab812999.png?base64";
+import img_c5d57d55e5db79b2 from "file://c5d57d55e5db79b2.png?base64";
 import img_c5228d5c86d5d501 from "file://c5228d5c86d5d501.webp?base64";
 import img_c59680f86e5ee683 from "file://c59680f86e5ee683.webp?base64";
 import img_e1109634f824d9be from "file://e1109634f824d9be.png?base64";
@@ -237,5 +249,89 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "Umbrella Corporation",
         image: `data:image/webp;base64,${img_65727ab54f2ac6f1}`,
         design: { shape: "none", background: "gradient", colors: [0xc60202, 0xffffff], effects: ["spin"], speed: 1.15, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "0a17108bb5b80dae",
+        users: ["1531412914005606513"],
+        name: "Tung Tung Tung Sahur",
+        image: `data:image/png;base64,${img_0a17108bb5b80dae}`,
+        design: { shape: "none", background: "gradient", colors: [0xcb7d40, 0xefecea], effects: ["spin"], speed: 3, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "7828a0d7dc3f810b",
+        users: ["1531412914005606513"],
+        name: "Lil Uzi Vert Sprite",
+        image: `data:image/webp;base64,${img_7828a0d7dc3f810b}`,
+        design: { shape: "none", background: "gradient", colors: [0xf78e68, 0xf7c58d, 0x33200e], effects: [], speed: 3, zoom: 1.3, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "c5d57d55e5db79b2",
+        users: ["1531412914005606513"],
+        name: ".gg/sl8",
+        image: `data:image/png;base64,${img_c5d57d55e5db79b2}`,
+        design: { shape: "rounded", background: "solid", colors: [0x000000], effects: ["glint"], speed: 1.1, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "4fb7dcb321da8621",
+        users: ["1531412914005606513"],
+        name: "Developer",
+        image: `data:image/png;base64,${img_4fb7dcb321da8621}`,
+        design: { shape: "none", background: "gradient", colors: [0xffffff], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "2b648a5d9b113c32",
+        users: ["1524473843664551996"],
+        name: "♰ʏᴏᴜɴɢ ᴍᴇᴛʀᴏ✘",
+        image: `data:image/gif;base64,${img_2b648a5d9b113c32}`,
+        design: { shape: "rounded", background: "solid", colors: [0x5a0000, 0x000000], effects: ["pulse", "glint"], speed: 0.35, zoom: 1.47, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "b4964c0e1b4b2a61",
+        users: ["1524473843664551996"],
+        name: "ph",
+        image: `data:image/webp;base64,${img_b4964c0e1b4b2a61}`,
+        design: { shape: "circle", background: "gradient", colors: [0xff7a00, 0x050505], effects: ["shine", "glint", "float", "pulse"], speed: 0.35, zoom: 1.77, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "79e29738979ae1a1",
+        users: ["1524473843664551996"],
+        name: "xxxvids",
+        image: `data:image/png;base64,${img_79e29738979ae1a1}`,
+        design: { shape: "circle", background: "gradient", colors: [0xff0000, 0xfafafa], effects: ["shine", "glint", "float", "pulse"], speed: 1, zoom: 1.52, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "2b00d99c3945b462",
+        users: ["924108206299561984"],
+        name: "claude ai",
+        image: `data:image/jpeg;base64,${img_2b00d99c3945b462}`,
+        design: { shape: "circle", background: "gradient", colors: [0x7c6ff0, 0x1e1a4d], effects: ["shine", "glint"], speed: 1, zoom: 1.43, x: -0.025, y: 0, rotate: 0 },
+    },
+    {
+        id: "b62f5e7f7bbf1622",
+        users: ["924108206299561984"],
+        name: "rule 34 gooning",
+        image: `data:image/gif;base64,${img_b62f5e7f7bbf1622}`,
+        design: { shape: "circle", background: "gradient", colors: [0x2cbb3f, 0xffffff], effects: ["shine", "glint"], speed: 1, zoom: 1.66, x: -0.04, y: 0, rotate: -9 },
+    },
+    {
+        id: "045eb8491f132b82",
+        users: ["1524473843664551996"],
+        name: "overnight throwaways",
+        image: `data:image/jpeg;base64,${img_045eb8491f132b82}`,
+        design: { shape: "circle", background: "gradient", colors: [0x330077, 0x6f00ff], effects: ["shine", "glint", "pulse"], speed: 1, zoom: 1.02, x: 0.009, y: 0, rotate: 0 },
+    },
+    {
+        id: "59bba0db6b3421d4",
+        users: ["1524473843664551996"],
+        name: "wifiskeleton",
+        image: `data:image/jpeg;base64,${img_59bba0db6b3421d4}`,
+        design: { shape: "circle", background: "gradient", colors: [0xffe100, 0xffea00], effects: ["shine", "glint", "pulse"], speed: 1, zoom: 1.22, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "325f003d51f83165",
+        users: ["195516525631897600"],
+        name: "Soul of Eternity",
+        image: `data:image/gif;base64,${img_325f003d51f83165}`,
+        design: { shape: "none", background: "none", colors: [0x2a2a63, 0xdfe6f8, 0x60c00f, 0xfda102], effects: [], speed: 1, zoom: 1.36, x: 0, y: 0, rotate: 0 },
     },
 ];

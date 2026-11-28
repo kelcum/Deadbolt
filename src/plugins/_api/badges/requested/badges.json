@@ -671,5 +671,285 @@
             "pair": "92d46af597578d72"
         },
         "imageHash": "882bf832131b3bc8"
+    },
+    {
+        "id": "0a17108bb5b80dae",
+        "users": ["1531412914005606513"],
+        "name": "Tung Tung Tung Sahur",
+        "colors": ["#cb7d40", "#efecea"],
+        "image": "0a17108bb5b80dae.png",
+        "imageType": "image/png",
+        "design": {
+            "shape": "none",
+            "background": "gradient",
+            "effects": ["spin"],
+            "speed": 3,
+            "zoom": 1,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "Tung Tung Tung Sahur",
+            "for": "zot"
+        },
+        "imageHash": "af21028f7769f207"
+    },
+    {
+        "id": "7828a0d7dc3f810b",
+        "users": ["1531412914005606513"],
+        "name": "Lil Uzi Vert Sprite",
+        "colors": ["#f78e68", "#f7c58d", "#33200e"],
+        "image": "7828a0d7dc3f810b.webp",
+        "imageType": "image/webp",
+        "design": {
+            "shape": "none",
+            "background": "gradient",
+            "effects": [],
+            "speed": 3,
+            "zoom": 1.3,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "Lil Uzi Vert Sprite",
+            "for": "zot"
+        },
+        "imageHash": "ec9cb64db9989638"
+    },
+    {
+        "id": "c5d57d55e5db79b2",
+        "users": ["1531412914005606513"],
+        "name": ".gg/sl8",
+        "colors": ["#000000"],
+        "image": "c5d57d55e5db79b2.png",
+        "imageType": "image/png",
+        "design": {
+            "shape": "rounded",
+            "background": "solid",
+            "effects": ["glint"],
+            "speed": 1.1,
+            "zoom": 1,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": ".gg/sl8",
+            "for": "zxt.lol"
+        },
+        "imageHash": "5f9019b127d2a786"
+    },
+    {
+        "id": "4fb7dcb321da8621",
+        "users": ["1531412914005606513"],
+        "name": "Developer",
+        "colors": ["#ffffff"],
+        "image": "4fb7dcb321da8621.png",
+        "imageType": "image/png",
+        "design": {
+            "shape": "none",
+            "background": "gradient",
+            "effects": [],
+            "speed": 1,
+            "zoom": 1,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "Developer",
+            "for": "zxt.lol"
+        },
+        "imageHash": "e62d1070bd6b1ca3"
+    },
+    {
+        "id": "2b648a5d9b113c32",
+        "users": ["1524473843664551996"],
+        "name": "♰ʏᴏᴜɴɢ ᴍᴇᴛʀᴏ✘",
+        "colors": ["#5a0000", "#000000"],
+        "image": "2b648a5d9b113c32.gif",
+        "imageType": "image/gif",
+        "design": {
+            "shape": "rounded",
+            "background": "solid",
+            "effects": ["pulse", "glint"],
+            "speed": 0.35,
+            "zoom": 1.47,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "♰ʏᴏᴜɴɢ ᴍᴇᴛʀᴏ✘",
+            "for": "♰𝖒𝖊𝖙𝖗𝖔.𝖘𝖑8✘"
+        },
+        "imageHash": "23187198fd3b730d"
+    },
+    {
+        "id": "b4964c0e1b4b2a61",
+        "users": ["1524473843664551996"],
+        "name": "ph",
+        "colors": ["#ff7a00", "#050505"],
+        "image": "b4964c0e1b4b2a61.webp",
+        "imageType": "image/webp",
+        "design": {
+            "shape": "circle",
+            "background": "gradient",
+            "effects": ["shine", "glint", "float", "pulse"],
+            "speed": 0.35,
+            "zoom": 1.77,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "ph",
+            "for": "made by young me",
+            "pair": "79e29738979ae1a1"
+        },
+        "imageHash": "969cf2078fc02d29"
+    },
+    {
+        "id": "79e29738979ae1a1",
+        "users": ["1524473843664551996"],
+        "name": "xxxvids",
+        "colors": ["#ff0000", "#fafafa"],
+        "image": "79e29738979ae1a1.png",
+        "imageType": "image/png",
+        "design": {
+            "shape": "circle",
+            "background": "gradient",
+            "effects": ["shine", "glint", "float", "pulse"],
+            "speed": 1,
+            "zoom": 1.52,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "xxxvids",
+            "for": "made by young me",
+            "pair": "b4964c0e1b4b2a61"
+        },
+        "imageHash": "9831cffbb56577a8"
+    },
+    {
+        "id": "2b00d99c3945b462",
+        "users": ["924108206299561984"],
+        "name": "claude ai",
+        "colors": ["#7c6ff0", "#1e1a4d"],
+        "image": "2b00d99c3945b462.jpg",
+        "imageType": "image/jpeg",
+        "design": {
+            "shape": "circle",
+            "background": "gradient",
+            "effects": ["shine", "glint"],
+            "speed": 1,
+            "zoom": 1.43,
+            "x": -0.025,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "claude ai",
+            "for": "57zu"
+        },
+        "imageHash": "4b2d322bb516cacf"
+    },
+    {
+        "id": "b62f5e7f7bbf1622",
+        "users": ["924108206299561984"],
+        "name": "rule 34 gooning",
+        "colors": ["#2cbb3f", "#ffffff"],
+        "image": "b62f5e7f7bbf1622.gif",
+        "imageType": "image/gif",
+        "design": {
+            "shape": "circle",
+            "background": "gradient",
+            "effects": ["shine", "glint"],
+            "speed": 1,
+            "zoom": 1.66,
+            "x": -0.04,
+            "y": 0,
+            "rotate": -9
+        },
+        "request": {
+            "badge": "rule 34 gooning",
+            "for": "57zu"
+        },
+        "imageHash": "6e7b3b9570352990"
+    },
+    {
+        "id": "045eb8491f132b82",
+        "users": ["1524473843664551996"],
+        "name": "overnight throwaways",
+        "colors": ["#330077", "#6f00ff"],
+        "image": "045eb8491f132b82.jpg",
+        "imageType": "image/jpeg",
+        "design": {
+            "shape": "circle",
+            "background": "gradient",
+            "effects": ["shine", "glint", "pulse"],
+            "speed": 1,
+            "zoom": 1.02,
+            "x": 0.009,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "overnight throwaways",
+            "for": "young me nga",
+            "pair": "59bba0db6b3421d4"
+        },
+        "imageHash": "61d58dff996df454"
+    },
+    {
+        "id": "59bba0db6b3421d4",
+        "users": ["1524473843664551996"],
+        "name": "wifiskeleton",
+        "colors": ["#ffe100", "#ffea00"],
+        "image": "59bba0db6b3421d4.jpg",
+        "imageType": "image/jpeg",
+        "design": {
+            "shape": "circle",
+            "background": "gradient",
+            "effects": ["shine", "glint", "pulse"],
+            "speed": 1,
+            "zoom": 1.22,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "wifiskeleton",
+            "for": "young me nga",
+            "pair": "045eb8491f132b82"
+        },
+        "imageHash": "e3e10ecf897735b1"
+    },
+    {
+        "id": "325f003d51f83165",
+        "users": ["195516525631897600"],
+        "name": "Soul of Eternity",
+        "colors": ["#2a2a63", "#dfe6f8", "#60c00f", "#fda102"],
+        "image": "325f003d51f83165.gif",
+        "imageType": "image/gif",
+        "design": {
+            "shape": "none",
+            "background": "none",
+            "effects": [],
+            "speed": 1,
+            "zoom": 1.36,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "Soul of Eternity",
+            "for": "k3"
+        },
+        "imageHash": "0e8b49a48718a3b9"
     }
 ]
