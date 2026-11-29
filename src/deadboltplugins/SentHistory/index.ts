@@ -23,7 +23,7 @@ function sentHere(channelId: string) {
 
 function setText(text: string) {
     ComponentDispatch.dispatchToLastSubscribed("CLEAR_TEXT");
-    if (text) insertTextIntoChatInputBox(text);
+    if (text) requestAnimationFrame(() => insertTextIntoChatInputBox(text));
 }
 
 function onKeyDown(e: KeyboardEvent) {
