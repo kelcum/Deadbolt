@@ -5,7 +5,7 @@
 [![Tests](https://img.shields.io/github/actions/workflow/status/kelcum/Deadbolt/test.yml?branch=main&style=for-the-badge&label=tests&labelColor=171A21&color=b6c0cb)](https://github.com/kelcum/Deadbolt/actions/workflows/test.yml)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-b6c0cb?style=for-the-badge&labelColor=171A21)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-b6c0cb?style=for-the-badge&labelColor=171A21)](#installing)
-[![Plugins](https://img.shields.io/badge/plugins-300%2B%20%2B%20128%20originals-b6c0cb?style=for-the-badge&labelColor=171A21)](#plugins)
+[![Plugins](https://img.shields.io/badge/plugins-300%2B%20%2B%20132%20originals-b6c0cb?style=for-the-badge&labelColor=171A21)](#plugins)
 
 **The Discord mod that survives Discord updates.**
 
@@ -38,7 +38,7 @@ What sets this fork apart from vanilla Equicord:
 
 ## Plugins
 
-Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **128 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
+Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **132 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
 
 <details>
 <summary><b>Chat and messages</b> · 18</summary>
@@ -58,11 +58,14 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **FancyTextDecode** | A plain version under messages in fancy Unicode or zalgo text. | k3 |
 | **FormattingToolbar** | A visual toolbar that formats selected text in your draft. | Zot |
 | **HighlightWords** | Colors words and names you pick wherever they show up in chat. | k3 |
+| **LateNightWarning** | Asks before you DM someone whose local time is the middle of the night. | k3 |
 | **MessageTemplates** | Save reusable messages and copy them on demand. | Zot |
 | **MessageTimestamps** | Timestamps on grouped messages without hovering. | Zot |
 | **NotesInChat** | A note icon next to names you wrote a Discord note about. | k3 |
 | **ReplyChainView** | Read the whole conversation a reply belongs to in one window. | k3 |
 | **ReplyWithQuote** | Select part of a message and press Q to reply quoting just that part. | k3 |
+| **SentHistory** | Alt+Up and Alt+Down cycle through what you sent in this chat. | k3 |
+| **SmartPaste** | Paste as plain text, a quote, a code block or a spoiler. | k3 |
 | **TemplatePicker** | Save and insert the messages you send often. | Zot |
 
 </details>
@@ -83,6 +86,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **SharedMedia** | Every image, video, file and link shared in a chat, in one place. | k3 |
 | **SplitChat** | Open a saved or recent conversation beside the main chat. | Zot |
 | **UnreadChannelsOnly** | Hide every channel in a server that has nothing new. | k3 |
+| **UnreadThreads** | Every joined thread with unread messages, in one list. | k3 |
 | **WorkspaceProfiles** | Save named sets of channels and reopen them together. | Zot |
 
 </details>
