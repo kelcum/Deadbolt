@@ -64,6 +64,7 @@ New Deadbolt plugins:
 - **JoinMuted** — mutes your mic (or deafens you, if you pick that) whenever you join a voice channel or call, so nobody hears you until you unmute.
 - **AutoCodeblock** — code you paste into the chat box gets wrapped in a code block with its language picked for you, so it keeps its formatting and gets highlighted.
 - **UnansweredDMs** — a button in the top bar lists the DMs where someone is still waiting on your reply, oldest first, with an optional reminder after a few hours.
+- **EventsCalendar** — a calendar button in the top bar lists the scheduled events from all your servers by day, with the ones happening now first, and clicking one opens its details.
 - **CollapseLongMessages** — folds very long messages down to a few lines with a Show more button under them, so walls of text don't take over the chat.
 - **WrongChannelGuard** — holds back a message you send right after switching chats when it looks meant for somewhere else, like an old draft or a reply you were typing in another chat, and sends it if you press send again.
 - **PasteCrop** — a crop button on images waiting to be sent lets you trim a pasted screenshot or blur out private parts before it uploads.
@@ -73,6 +74,10 @@ New Deadbolt plugins:
 - **ChatExport** — right click a channel or DM and pick Export Chat to save its recent messages, plus a few hundred older ones loaded like scrolling up, as a text, HTML or JSON file.
 - **BadgeShare** — share your custom badges with `/sharebadge` (or right click someone and pick Share a badge), see who has them with `/mybadges`, and ask others for theirs by right clicking their badge or them. Requests are answered from a Lockdown DM, and you can stop sharing from the Your badges card.
 - **RecentChannels** — hold Ctrl and press Tab to flip through the channels, threads and DMs you visited last, like Alt+Tab for Discord, and let go to open one.
+- **NotesInChat** — a small note icon next to someone's name in chat shows that you wrote a Discord note about them, and hovering it shows the note.
+- **UnreadChannelsOnly** — right click a server, or open its menu, and pick Show Unread Channels Only to hide every channel without new messages there until you turn it off.
+- **ScreenshareBlur** — right click a channel, group or person to blur that chat in your sidebar and its messages while you share your screen, with an option to blur every DM.
+- **WhileYouWereAway** — when you come back after a while away, or start Discord, a notification sums up the mentions, DMs and replies you got, and clicking it lists each chat so you can jump straight in.
 
 ## Installing
 
