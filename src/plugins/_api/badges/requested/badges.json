@@ -951,5 +951,28 @@
             "for": "k3"
         },
         "imageHash": "0e8b49a48718a3b9"
+    },
+    {
+        "id": "7cfe6d4d03e987b0",
+        "users": ["1393859188425363506"],
+        "name": "hentai",
+        "colors": ["#ffffff"],
+        "image": "7cfe6d4d03e987b0.webp",
+        "imageType": "image/webp",
+        "design": {
+            "shape": "circle",
+            "background": "gradient",
+            "effects": ["shine", "glint"],
+            "speed": 1,
+            "zoom": 1,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "hentai",
+            "for": "k3nrlsng"
+        },
+        "imageHash": "9ef70b90d5b894a7"
     }
 ]

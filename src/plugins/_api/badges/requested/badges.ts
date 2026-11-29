@@ -13,6 +13,7 @@ import img_4aa034ff71d29f41 from "file://4aa034ff71d29f41.png?base64";
 import img_4fb7dcb321da8621 from "file://4fb7dcb321da8621.png?base64";
 import img_7ba5be8fd879e304 from "file://7ba5be8fd879e304.gif?base64";
 import img_7bc3b700ec18e4b6 from "file://7bc3b700ec18e4b6.png?base64";
+import img_7cfe6d4d03e987b0 from "file://7cfe6d4d03e987b0.webp?base64";
 import img_8a1b71709664c8bd from "file://8a1b71709664c8bd.png?base64";
 import img_9f947d83963d1a8b from "file://9f947d83963d1a8b.jpg?base64";
 import img_13dfcbf5f6640ac6 from "file://13dfcbf5f6640ac6.png?base64";
@@ -333,5 +334,12 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "Soul of Eternity",
         image: `data:image/gif;base64,${img_325f003d51f83165}`,
         design: { shape: "none", background: "none", colors: [0x2a2a63, 0xdfe6f8, 0x60c00f, 0xfda102], effects: [], speed: 1, zoom: 1.36, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "7cfe6d4d03e987b0",
+        users: ["1393859188425363506"],
+        name: "hentai",
+        image: `data:image/webp;base64,${img_7cfe6d4d03e987b0}`,
+        design: { shape: "circle", background: "gradient", colors: [0xffffff], effects: ["shine", "glint"], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
     },
 ];
