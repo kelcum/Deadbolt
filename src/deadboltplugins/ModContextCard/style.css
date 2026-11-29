@@ -1,0 +1,31 @@
+/*
+ * Deadbolt, a Discord client mod
+ * Copyright (c) 2026 k3 and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+.vc-modcontextcard-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.vc-modcontextcard-label {
+    color: var(--text-muted);
+    text-transform: uppercase;
+}
+
+.vc-modcontextcard-flags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 16px;
+}
+
+.vc-modcontextcard-flag {
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--status-warning) 16%, transparent);
+    color: var(--text-normal);
+    font-size: 13px;
+}

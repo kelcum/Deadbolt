@@ -5,7 +5,7 @@
 [![Tests](https://img.shields.io/github/actions/workflow/status/kelcum/Deadbolt/test.yml?branch=main&style=for-the-badge&label=tests&labelColor=171A21&color=b6c0cb)](https://github.com/kelcum/Deadbolt/actions/workflows/test.yml)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-b6c0cb?style=for-the-badge&labelColor=171A21)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-b6c0cb?style=for-the-badge&labelColor=171A21)](#installing)
-[![Plugins](https://img.shields.io/badge/plugins-300%2B%20%2B%20121%20originals-b6c0cb?style=for-the-badge&labelColor=171A21)](#plugins)
+[![Plugins](https://img.shields.io/badge/plugins-300%2B%20%2B%20128%20originals-b6c0cb?style=for-the-badge&labelColor=171A21)](#plugins)
 
 **The Discord mod that survives Discord updates.**
 
@@ -38,7 +38,7 @@ What sets this fork apart from vanilla Equicord:
 
 ## Plugins
 
-Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **121 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
+Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **128 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
 
 <details>
 <summary><b>Chat and messages</b> · 18</summary>
@@ -55,6 +55,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **DoubleSendGuard** | Catches the same message sent twice by accident. | k3 |
 | **DraftHistory** | Brings back draft text lost to a stray clear or select all. | k3 |
 | **EnterToNewline** | Enter starts a new line and Ctrl+Enter sends, per kind of chat. | k3 |
+| **FancyTextDecode** | A plain version under messages in fancy Unicode or zalgo text. | k3 |
 | **FormattingToolbar** | A visual toolbar that formats selected text in your draft. | Zot |
 | **HighlightWords** | Colors words and names you pick wherever they show up in chat. | k3 |
 | **MessageTemplates** | Save reusable messages and copy them on demand. | Zot |
@@ -115,7 +116,10 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **AppLock** | A lock button in the top bar. | Zot |
 | **BetterNSFWTag** | A clear age-restricted indicator in the channel toolbar. | Zot |
 | **LinkInspector** | Inspect a link without opening it. | Zot |
+| **LinkUnmask** | Shows where masked links really go, under the message. | k3 |
+| **NewAccountWarning** | Tags messages from recently created accounts. | k3 |
 | **PrivacyMode** | Hides message bodies and attachments in the main chat. | Zot |
+| **SafeFileWarning** | Warns when an attachment is a program, script or disguised file. | k3 |
 | **ScamLinkGuard** | Warns about links that imitate Discord, Steam and other big sites. | k3 |
 | **ScreenshareBlur** | Blurs chats you pick while you share your screen. | k3 |
 | **StripImageMetadata** | Removes location and camera info from images before they upload. | k3 |
@@ -164,7 +168,10 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **LastSeen** | When a friend was last online, on their profile. | k3 |
 | **LocalAliases** | Private, searchable nicknames for servers, channels and people. | Zot |
 | **LocalCustomization** | Manage your aliases and show them beside names. | Zot |
+| **ModContextCard** | Right click a member for account age, join date, roles and warning signs. | k3 |
+| **ModNotes** | Private notes about members, kept per server. | k3 |
 | **ModQuickActions** | Time out, kick or ban from one right click menu. | k3 |
+| **NewJoinerHighlight** | Tags messages from members who joined recently. | k3 |
 | **OnlineFriendCount** | How many friends are online right now. | Zot |
 | **ProfileHistory** | The usernames, names and avatars people had before. | k3 |
 | **QuietDMs** | Open a DM without leaving your current channel. | Zot |

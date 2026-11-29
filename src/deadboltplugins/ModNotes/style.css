@@ -1,0 +1,24 @@
+/*
+ * Deadbolt, a Discord client mod
+ * Copyright (c) 2026 k3 and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+.vc-modnotes-icon {
+    display: inline-flex;
+    vertical-align: middle;
+    margin-left: 4px;
+    color: var(--status-warning);
+    cursor: default;
+}
+
+.vc-modnotes-tooltip {
+    max-width: 320px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.vc-modnotes-note {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}

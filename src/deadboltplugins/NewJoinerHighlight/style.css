@@ -1,0 +1,24 @@
+/*
+ * Deadbolt, a Discord client mod
+ * Copyright (c) 2026 k3 and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+.vc-newjoinerhighlight-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 15px;
+    margin-left: 4px;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--text-brand) 20%, transparent);
+    color: var(--text-brand);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 15px;
+    text-transform: uppercase;
+    vertical-align: top;
+    position: relative;
+    top: 2px;
+    cursor: default;
+}
