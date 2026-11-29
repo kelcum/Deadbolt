@@ -5,7 +5,7 @@
 [![Tests](https://img.shields.io/github/actions/workflow/status/kelcum/Deadbolt/test.yml?branch=main&style=for-the-badge&label=tests&labelColor=171A21&color=b6c0cb)](https://github.com/kelcum/Deadbolt/actions/workflows/test.yml)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-b6c0cb?style=for-the-badge&labelColor=171A21)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-b6c0cb?style=for-the-badge&labelColor=171A21)](#installing)
-[![Plugins](https://img.shields.io/badge/plugins-300%2B-b6c0cb?style=for-the-badge&labelColor=171A21)](https://equicord.org/plugins)
+[![Plugins](https://img.shields.io/badge/plugins-300%2B%20%2B%20121%20originals-b6c0cb?style=for-the-badge&labelColor=171A21)](#plugins)
 
 **The Discord mod that survives Discord updates.**
 
@@ -13,7 +13,7 @@ Discord's updater quietly wipes client mods. Deadbolt notices, puts itself back,
 
 Built on [Equicord](https://github.com/Equicord/Equicord) (itself a fork of [Vencord](https://github.com/Vendicated/Vencord)), with extra quality-of-life plugins on top.
 
-**[Website](https://xan.gripe/deadbolt/) · [Windows](#windows) · [macOS](#macos) · [Linux](#linux)**
+**[Website](https://xan.gripe/deadbolt/) · [Install](#installing) · [Plugins](#plugins) · [Badges](#badges) · [Contributors](#contributors) · [Discord](https://discord.gg/x4n)**
 
 </div>
 
@@ -27,7 +27,7 @@ What sets this fork apart from vanilla Equicord:
 - **Crash safe mode** — if Discord fails to start twice in a row, Deadbolt starts with only its core plugins, tells you which plugin it suspects, and lets you go back to normal in one click.
 - **Breakage alerts, opt-in** — turn on Breakage alerts in DeadboltDoctor and, when a Discord update breaks plugins, Deadbolt reports which ones so a fix can start right away. Only plugin names and Discord's build number are sent, and your own plugins are never included. Off by default.
 - **A boot splash that's actually Deadbolt's** — replaces Discord's own connecting screen with an animated chrome crest and Deadbolt-branded quotes, instead of just retexting Discord's default one.
-- **Animated profile badges** — a continuously rotating chrome shine on the Creator badge and a violet counterpart for Contributors, each with a rich hover card instead of a plain tooltip.
+- **Animated profile badges** — a continuously rotating chrome shine on the Creator badge, a chrome wrench and violet nut for Contributors and a chrome puzzle piece for Plugin Creators, each with a rich hover card instead of a plain tooltip. See [Badges](#badges).
 - **Design your own badge** — the badge designer in Deadbolt's settings (or [on the web](https://xan.gripe/deadbolt/badge/)) has a live preview, takes images and animated GIFs up to 5 MB, and can design a matching pair of badges in one request. Approved badges show up for everyone within about five minutes, no update needed.
 - **`/addplugin` and `/myplugins`** — add, edit, switch, share and remove your own plugins from inside Discord itself. Deadbolt saves the code, rebuilds, and offers to reload. No editor, no terminal. See [Adding your own plugins](#adding-your-own-plugins).
 - **QuickFind** — press Ctrl+Shift+F in any chat, DMs included, to search every message Discord has loaded there instantly and offline, step through matches with Enter, and load older history when you need it.
@@ -36,51 +36,210 @@ What sets this fork apart from vanilla Equicord:
 - **A real macOS install, not a broken one** — macOS injects through Discord's external `discord_desktop_core` module instead of modifying the signed `app.asar`, so Discord's Apple code signature stays intact. See [macOS](#macos).
 - **A default look out of the box** — new installs start with a black, grayscale QuickCSS theme that also tidies away Nitro/gift, stickers, emoji, Discover and a few other buttons. See [Default look](#default-look).
 
-### Included Plugins
+## Plugins
 
-Deadbolt ships with the same 300+ plugin library Equicord maintains, plus whatever gets added here going forward. Browse Equicord's plugin list [here](https://equicord.org/plugins) for what's included by default.
+Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **121 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
 
-New Deadbolt plugins:
+<details>
+<summary><b>Chat and messages</b> · 18</summary>
 
-- **BackForward** — go back and forward through the channels you visited with your mouse side buttons or Alt+Left and Alt+Right.
-- **ReplyWithQuote** — select part of a message and press Q, or right click it, to reply quoting just that part.
-- **ImageAutoCompress** — shrinks images that are over your upload limit so they still send instead of failing.
-- **EnterToNewline** — Enter starts a new line and Ctrl+Enter sends, switchable for DMs, group chats, servers, threads and message edits.
-- **NotificationHistory** — a bell in the top bar that lists your DMs, mentions and other notifications, even on Do Not Disturb, so you can catch up on what you missed and jump straight to any of them.
-- **QuietHours** — silences message notifications and their sounds on a daily schedule, while people you pick (right click them, or all friends) still get through.
-- **ScamLinkGuard** — warns under a message when a link imitates Discord, Steam or another big site, offers fake Nitro, hides behind misleading link text or uses lookalike letters.
-- **SharedMedia** — a Shared Media button next to pins (or right-click a channel or DM) opens every image, video, file and link shared there, with Discord's viewer for flipping through them with the arrow keys.
-- **ReplyChainView** — hover a reply and pick View Reply Chain to read the whole conversation it belongs to, from the first message down to its replies, in one window.
-- **DraftHistory** — keeps earlier versions of each chat's draft, so text lost to a stray clear or select all and delete comes back from a button in the chat bar.
-- **MutedSpeakingAlert** — plays a sound and shows a notification you can click to unmute when you start talking while muted in voice, even with Discord in the background.
-- **TokenGuard** — holds back a message that contains your Discord token, a private key, an API key or a password, and only sends it if you press send again.
-- **LastSeen** — shows on a friend's profile when they were last online, remembered on your device from what Discord shows while you're connected.
-- **JumpToDate** — right click a chat and pick Jump to Date, or type /jumptodate yesterday, to open it at the messages from any day.
-- **StripImageMetadata** — removes location, camera and other hidden info from JPEG, PNG and WebP images before they upload, without touching the picture itself.
-- **InputModePerChannel** — right click a voice channel or server to pick push to talk or voice activity there, and it switches for you when you join, then switches back when you leave.
-- **ProfileHistory** — remembers the usernames, display names and avatars people had before, as your client sees them change, and lists them in their profile.
-- **CopyMessageRange** — shift click two messages, or use the right click menu, to copy everything between them as a plain text transcript with names and times.
-- **OnlineAlerts** — notifies you when people you pick (right click them, or all friends) come online or start playing a game, with an optional list of games to watch for.
-- **JoinMuted** — mutes your mic (or deafens you, if you pick that) whenever you join a voice channel or call, so nobody hears you until you unmute.
-- **AutoCodeblock** — code you paste into the chat box gets wrapped in a code block with its language picked for you, so it keeps its formatting and gets highlighted.
-- **UnansweredDMs** — a button in the top bar lists the DMs where someone is still waiting on your reply, oldest first, with an optional reminder after a few hours.
-- **EventsCalendar** — a calendar button in the top bar lists the scheduled events from all your servers by day, with the ones happening now first, and clicking one opens its details.
-- **CollapseLongMessages** — folds very long messages down to a few lines with a Show more button under them, so walls of text don't take over the chat.
-- **WrongChannelGuard** — holds back a message you send right after switching chats when it looks meant for somewhere else, like an old draft or a reply you were typing in another chat, and sends it if you press send again.
-- **PasteCrop** — a crop button on images waiting to be sent lets you trim a pasted screenshot or blur out private parts before it uploads.
-- **KeybindEditor** — change the keys for any of Discord's own shortcuts, turn ones you don't want off, and give Deadbolt actions like QuickCSS or DeadboltDoctor keys of their own. It warns you when two things share the same keys.
-- **ModQuickActions** — right click a member and pick Quick Mod to time them out for one of your preset lengths, kick or ban them, with a saved reason for the audit log.
-- **HighlightWords** — colors words and names you pick, including your own name, wherever they show up in chat, without pinging or notifying you.
-- **ChatExport** — right click a channel or DM and pick Export Chat to save its recent messages, plus a few hundred older ones loaded like scrolling up, as a text, HTML or JSON file.
-- **BadgeShare** — share your custom badges with `/sharebadge` (or right click someone and pick Share a badge), see who has them with `/mybadges`, and ask others for theirs by right clicking their badge or them. Requests are answered from a Lockdown DM, and you can stop sharing from the Your badges card.
-- **RecentChannels** — hold Ctrl and press Tab to flip through the channels, threads and DMs you visited last, like Alt+Tab for Discord, and let go to open one.
-- **NotesInChat** — a small note icon next to someone's name in chat shows that you wrote a Discord note about them, and hovering it shows the note.
-- **UnreadChannelsOnly** — right click a server, or open its menu, and pick Show Unread Channels Only to hide every channel without new messages there until you turn it off.
-- **ScreenshareBlur** — right click a channel, group or person to blur that chat in your sidebar and its messages while you share your screen, with an option to blur every DM.
-- **WhileYouWereAway** — when you come back after a while away, or start Discord, a notification sums up the mentions, DMs and replies you got, and clicking it lists each chat so you can jump straight in.
-- **SearchUserHere** — right click someone and pick Search Their Messages to list what they sent in this channel, server or DM, newest first, and jump to any of it.
-- **SoundPerSource** — right click a person, channel or server to give their notifications a different sound, one of Discord's own, a file of your own, or none at all.
-- **ReturnFromJump** — after you jump to a reply, search result or pin, a button in the chat bar takes you back to where you were reading.
+| Plugin | What it does | By |
+| --- | --- | --- |
+| **AutoCodeblock** | Pasted code gets wrapped in a code block with its language picked. | k3 |
+| **BetterFormatting** | Format text as Discord Markdown and copy it without sending. | Zot |
+| **ChatExport** | Save a chat's messages as a text, HTML or JSON file. | k3 |
+| **ChatScreenshot** | Turn selected messages into an image, with optional masking. | Zot |
+| **CollapseLongMessages** | Folds walls of text down to a few lines with a Show more button. | k3 |
+| **ConfirmMassMention** | Asks before an @everyone or @here goes out. | k3 |
+| **CopyMessageRange** | Shift click two messages to copy everything between them as a transcript. | k3 |
+| **DoubleSendGuard** | Catches the same message sent twice by accident. | k3 |
+| **DraftHistory** | Brings back draft text lost to a stray clear or select all. | k3 |
+| **EnterToNewline** | Enter starts a new line and Ctrl+Enter sends, per kind of chat. | k3 |
+| **FormattingToolbar** | A visual toolbar that formats selected text in your draft. | Zot |
+| **HighlightWords** | Colors words and names you pick wherever they show up in chat. | k3 |
+| **MessageTemplates** | Save reusable messages and copy them on demand. | Zot |
+| **MessageTimestamps** | Timestamps on grouped messages without hovering. | Zot |
+| **NotesInChat** | A note icon next to names you wrote a Discord note about. | k3 |
+| **ReplyChainView** | Read the whole conversation a reply belongs to in one window. | k3 |
+| **ReplyWithQuote** | Select part of a message and press Q to reply quoting just that part. | k3 |
+| **TemplatePicker** | Save and insert the messages you send often. | Zot |
+
+</details>
+
+<details>
+<summary><b>Navigation and search</b> · 12</summary>
+
+| Plugin | What it does | By |
+| --- | --- | --- |
+| **BackForward** | Mouse side buttons or Alt+Left and Alt+Right go back and forward through channels. | k3 |
+| **ChannelHistory** | A list of the channels you visited this session. | Zot |
+| **JumpToDate** | Open any chat at the messages from any day. | k3 |
+| **QuickFind** | Ctrl+Shift+F searches every loaded message in a chat, instantly and offline. | k3 |
+| **RecentChannels** | Ctrl+Tab flips through the channels and DMs you visited last. | k3 |
+| **ReturnFromJump** | After jumping to a reply, search result or pin, one click takes you back. | k3 |
+| **SearchUserHere** | Right click someone to list what they sent in this channel, server or DM. | k3 |
+| **SessionRestore** | Save your current channel and reopen it later on request. | Zot |
+| **SharedMedia** | Every image, video, file and link shared in a chat, in one place. | k3 |
+| **SplitChat** | Open a saved or recent conversation beside the main chat. | Zot |
+| **UnreadChannelsOnly** | Hide every channel in a server that has nothing new. | k3 |
+| **WorkspaceProfiles** | Save named sets of channels and reopen them together. | Zot |
+
+</details>
+
+<details>
+<summary><b>Notifications and focus</b> · 13</summary>
+
+| Plugin | What it does | By |
+| --- | --- | --- |
+| **EventsCalendar** | Scheduled events from all your servers on one calendar. | k3 |
+| **FocusTimer** | A timer for studying, working or taking a break. | Zot |
+| **MessageReminders** | Reminders for messages and tasks. | Zot |
+| **NotificationControl** | Local rules for which notifications reach you. | Zot |
+| **NotificationHistory** | A bell that lists your DMs and mentions, even on Do Not Disturb. | k3 |
+| **NotificationSoundsPlus** | Extra chimes for the people, channels and servers you pick. | Zot |
+| **OnlineAlerts** | Tells you when people you pick come online or start a game. | k3 |
+| **QuietHours** | Silences notifications on a schedule, except for people you pick. | k3 |
+| **SilentFolder** | Mute whole server folders and clear their unread badges. | Zot |
+| **SoundPerSource** | A different notification sound per person, channel or server. | k3 |
+| **UnansweredDMs** | Lists the DMs still waiting on your reply, oldest first. | k3 |
+| **UnreadInbox** | Your unread channels in one list, priority channels first. | Zot |
+| **WhileYouWereAway** | A summary of the mentions, DMs and replies you got while away. | k3 |
+
+</details>
+
+<details>
+<summary><b>Privacy and safety</b> · 10</summary>
+
+| Plugin | What it does | By |
+| --- | --- | --- |
+| **AppLock** | A lock button in the top bar. | Zot |
+| **BetterNSFWTag** | A clear age-restricted indicator in the channel toolbar. | Zot |
+| **LinkInspector** | Inspect a link without opening it. | Zot |
+| **PrivacyMode** | Hides message bodies and attachments in the main chat. | Zot |
+| **ScamLinkGuard** | Warns about links that imitate Discord, Steam and other big sites. | k3 |
+| **ScreenshareBlur** | Blurs chats you pick while you share your screen. | k3 |
+| **StripImageMetadata** | Removes location and camera info from images before they upload. | k3 |
+| **TextRedactor** | Copy text with sensitive strings masked. | Zot |
+| **TokenGuard** | Holds back a message that contains your token, a key or a password. | k3 |
+| **WrongChannelGuard** | Holds back a message that looks meant for the chat you just left. | k3 |
+
+</details>
+
+<details>
+<summary><b>Voice, media and uploads</b> · 19</summary>
+
+| Plugin | What it does | By |
+| --- | --- | --- |
+| **AttachmentOrganizer** | Bookmark attachments and search them by filename. | Zot |
+| **BetterMicQuality** | Raw voice and control over echo cancellation. | m0pu |
+| **DownloadManager** | Save attachments with a native dialog and progress. | Zot |
+| **FileExplorer** | Browse and filter a message's attachments. | Zot |
+| **ImageAutoCompress** | Shrinks images over your upload limit so they still send. | k3 |
+| **InputModePerChannel** | Push to talk or voice activity per voice channel or server. | k3 |
+| **JoinMuted** | Mutes or deafens you whenever you join a voice channel. | k3 |
+| **LyricsPresence** | Puts the current song's lyrics in your status. | k3 |
+| **MediaPlayerPlus** | Audio and video playback with remembered position, speed and looping. | Zot |
+| **MediaShelf** | Keep files you send often and attach them on demand. | Zot |
+| **MutedSpeakingAlert** | Tells you when you start talking while muted. | k3 |
+| **PasteCrop** | Crop or blur part of a pasted screenshot before it uploads. | k3 |
+| **PDFPreview** | Open PDF attachments in a separate viewer. | Zot |
+| **TextFilePreview** | A full preview for text attachments. | Zot |
+| **UploadEditor** | Crop, draw, rotate, redact and compress images before upload. | Zot |
+| **UploadQueue** | Reorder, rename and remove pending attachments. | Zot |
+| **VoiceMixer** | Every person's volume and mute in one panel. | Zot |
+| **VoicePresets** | Save and restore named device and audio setups. | Zot |
+| **VSCodeActivity** | Shows the real file you're editing in VS Code. | k3 |
+
+</details>
+
+<details>
+<summary><b>Servers and people</b> · 14</summary>
+
+| Plugin | What it does | By |
+| --- | --- | --- |
+| **BadgeShare** | Share your custom badges with /sharebadge and see who has them. | k3 |
+| **BadgesInChat** | Profile badges next to names in chat. | k3 |
+| **BetterFriendList** | Search and filter friends by name and status. | Zot |
+| **ChannelDetails** | Right click a channel for its ID, creation date and topic. | Zot |
+| **LastSeen** | When a friend was last online, on their profile. | k3 |
+| **LocalAliases** | Private, searchable nicknames for servers, channels and people. | Zot |
+| **LocalCustomization** | Manage your aliases and show them beside names. | Zot |
+| **ModQuickActions** | Time out, kick or ban from one right click menu. | k3 |
+| **OnlineFriendCount** | How many friends are online right now. | Zot |
+| **ProfileHistory** | The usernames, names and avatars people had before. | k3 |
+| **QuietDMs** | Open a DM without leaving your current channel. | Zot |
+| **RoleExplorer** | Browse a server's roles and their members. | Zot |
+| **ServerCounter** | How many servers you're in. | Zot |
+| **ServerDetails** | A compact summary of the current server. | Zot |
+
+</details>
+
+<details>
+<summary><b>Notes and productivity</b> · 4</summary>
+
+| Plugin | What it does | By |
+| --- | --- | --- |
+| **PersonalChecklist** | A local checklist for your account. | Zot |
+| **PersonalPins** | Private message bookmarks in named folders. | Zot |
+| **QuickNotes** | A local notebook with named entries. | Zot |
+| **ZotWorkspace** | Notes, tasks, templates, bookmarks and reminders in one place. | Zot |
+
+</details>
+
+<details>
+<summary><b>Look and shortcuts</b> · 4</summary>
+
+| Plugin | What it does | By |
+| --- | --- | --- |
+| **BetterAnimations** | Smooth animations for dialogs and menus. | Zot |
+| **KeybindEditor** | Rebind Discord's shortcuts and give Deadbolt actions keys of their own. | k3 |
+| **PerformanceMode** | Cuts blur, shadows and animations on slower PCs. | Zot |
+| **ThemeDesigner** | Design a theme palette visually. | Zot |
+
+</details>
+
+<details>
+<summary><b>Plugin and client tools</b> · 14</summary>
+
+| Plugin | What it does | By |
+| --- | --- | --- |
+| **ClientImport** | Brings your plugins and themes over from another client mod. | k3 |
+| **ConnectionMonitor** | Your network status and recent connection events. | Zot |
+| **DeadboltDoctor** | Checks every Discord install, repairs it, backs up and restores your setup. | k3 |
+| **PerformanceDashboard** | Memory use, plugin counts and responsiveness. | Zot |
+| **PluginCompatibility** | Check plugin dependencies and restart needs. | Zot |
+| **PluginHealth** | Patch failures and missing dependencies, with a copyable report. | Zot |
+| **PluginInventory** | Search your installed plugins and what's on. | Zot |
+| **PluginProfiles** | Save and switch between sets of enabled plugins. | Zot |
+| **QuickRestart** | Restart Discord from a top bar button. | Zot |
+| **SafeMode** | Start in safe mode and turn off suspected plugins. | Zot |
+| **StorageManager** | See cache usage and clear the temporary cache. | Zot |
+| **UpdateRollback** | Keep one previous build and roll back to it. | Zot |
+| **UserPluginUploader** | /addplugin and /myplugins manage your own plugins inside Discord. | k3 |
+| **WhatsNew** | A short list of what changed, once after each update. | k3 |
+
+</details>
+
+<details>
+<summary><b>Slash commands</b> · 13</summary>
+
+| Plugin | What it does | By |
+| --- | --- | --- |
+| **CaseConvert** | /case converts text between upper, lower, title, camel, snake and more. | k3 |
+| **CoinFlip** | /coinflip flips a coin. | k3 |
+| **DiceRoll** | /roll rolls dice. | k3 |
+| **EightBall** | /8ball answers a yes or no question. | k3 |
+| **JsonFormat** | /json pretty prints and validates JSON. | k3 |
+| **MockText** | /mock turns text into mocking case. | k3 |
+| **PasswordGen** | /genpass makes a random password. | k3 |
+| **PickOne** | /pick chooses one option from a list. | k3 |
+| **RandomColor** | /randomcolor gives a color in hex, RGB and HSL. | k3 |
+| **ReverseText** | /reverse flips text backwards. | k3 |
+| **Slugify** | /slug turns text into a URL slug. | k3 |
+| **UnixTime** | /timestamp turns a time into every Discord timestamp format. | k3 |
+| **WordStats** | /wordstats counts words, characters and sentences. | k3 |
+
+</details>
 
 ## Installing
 
@@ -264,6 +423,25 @@ powershell -ExecutionPolicy Bypass -File scripts\install-background-tasks.ps1
 ```
 
 That adds **Deadbolt Auto-Update** (every 5 hours) and **Deadbolt Guard** (at logon and every 10 minutes, reapplying Deadbolt right after Discord updates itself). Both run hidden and only write to `scripts\guard.log` when they fix something. If an install ever looks broken, `powershell -ExecutionPolicy Bypass -File scripts\repair.ps1` rebuilds if needed, reapplies, re-registers the tasks and restarts Discord.
+
+## Badges
+
+| | |
+| --- | --- |
+| **Deadbolt Creator** | A liquid chrome crest with a highlight that keeps sweeping around it. |
+| **Deadbolt Contributor** | A chrome wrench and violet nut for people who build Deadbolt. Click it on a profile to see what they made. |
+| **Plugin Creator** | A chrome puzzle piece for anyone with a plugin in Deadbolt. |
+| **Your own** | Design one in Deadbolt's settings or [on the web](https://xan.gripe/deadbolt/badge/). Images and GIFs up to 5 MB, and approved badges show up for everyone within minutes. Share yours with friends using `/sharebadge` and see who has them with `/mybadges`. |
+
+## Contributors
+
+| | Role | Plugins |
+| --- | --- | --- |
+| **k3** | Creator and maintainer | 62 |
+| **Zot** | Contributor | 58 |
+| **m0pu** | Contributor | 1 |
+
+Want to build something? Read [CONTRIBUTING.md](CONTRIBUTING.md), open a pull request, and ask in the [Discord](https://discord.gg/x4n). Contributors get the Deadbolt Contributor badge.
 
 ## Credits
 
