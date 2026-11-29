@@ -11,7 +11,7 @@ import { getUniqueUsername } from "@utils/discord";
 import { proxyLazy } from "@utils/lazy";
 import definePlugin from "@utils/types";
 import type { Message, User } from "@vencord/discord-types";
-import { Menu, MessageStore, SelectedChannelStore, UserStore, zustandCreate } from "@webpack/common";
+import { Menu, SelectedChannelStore, UserStore, zustandCreate } from "@webpack/common";
 
 type Filter = { channelId: string; userId: string; } | null;
 
@@ -23,9 +23,15 @@ interface FilterStore {
 
 const useFilter: FilterStore = proxyLazy(() => zustandCreate(() => ({ filter: null })));
 
+const AUTHOR = "data-vc-userfilter-author";
+const CHANNEL = "data-vc-userfilter-channel";
+
+let style: HTMLStyleElement | undefined;
+
 function setFilter(filter: Filter) {
     useFilter.setState({ filter });
-    MessageStore.emitChange();
+    style ??= document.head.appendChild(document.createElement("style"));
+    style.textContent = filter ? `[${CHANNEL}="${filter.channelId}"]:not([${AUTHOR}="${filter.userId}"]){display:none}` : "";
 }
 
 function FilterIcon({ width = 20, height = 20 }: { width?: number | string; height?: number | string; }) {
@@ -71,10 +77,10 @@ export default definePlugin({
 
     patches: [
         {
-            find: "#{intl::CHANNEL_MESSAGES_A11Y_LABEL}",
+            find: "Message must not be a thread starter message",
             replacement: {
-                match: /(?<=if\(null!=\i&&\i>(\i)\.content\.timestamp\.getTime\(\)\)return;)/,
-                replace: "if($self.hide($1.content))return;"
+                match: /"aria-setsize":-1,(?=.{0,150}?#{intl::MESSAGE_A11Y_ROLE_DESCRIPTION})/,
+                replace: "...$self.messageProps(arguments[0].message),$&"
             }
         }
     ],
@@ -88,18 +94,13 @@ export default definePlugin({
         render: FilterButton
     },
 
-    flux: {
-        CHANNEL_SELECT({ channelId }: { channelId: string | null; }) {
-            if (useFilter.getState().filter?.channelId !== channelId) useFilter.setState({ filter: null });
-        }
-    },
-
-    hide(message: Message) {
-        const { filter } = useFilter.getState();
-        return !!filter && message.channel_id === filter.channelId && message.author.id !== filter.userId;
+    messageProps(message: Message) {
+        return { [AUTHOR]: message.author.id, [CHANNEL]: message.channel_id };
     },
 
     stop() {
-        setFilter(null);
+        useFilter.setState({ filter: null });
+        style?.remove();
+        style = undefined;
     }
 });

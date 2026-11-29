@@ -9,7 +9,7 @@ import definePlugin from "@utils/types";
 import { ChannelStore, MessageStore, PrivateChannelSortStore, SelectedChannelStore, UserStore } from "@webpack/common";
 
 interface MentionResult {
-    record: { id: string; };
+    user: { id: string; };
 }
 
 function recentPeople() {
@@ -51,7 +51,7 @@ export default definePlugin({
         if (users.length < 2) return users;
         const order = recentPeople();
         return users
-            .map((user, index) => ({ user, index, rank: order.get(user.record.id) ?? Infinity }))
+            .map((user, index) => ({ user, index, rank: order.get(user.user.id) ?? Infinity }))
             .sort((a, b) => a.rank - b.rank || a.index - b.index)
             .map(r => r.user);
     }

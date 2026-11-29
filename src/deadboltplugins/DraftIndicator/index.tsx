@@ -44,15 +44,12 @@ export default definePlugin({
                 match: /\(0,\i\.jsx\)\(\i,\{textVariant:\i,channel:(\i),name:[^{}]{0,40}\}\)/,
                 replace: "[$&,$self.renderDot($1.id)]"
             }
-        },
-        {
-            find: "PrivateChannel.renderAvatar",
-            replacement: {
-                match: /(?<=decorators:)((\i)\.isSystemDM\(\)\?.{0,150}?:null)(?=,withDisplayNameStyles)/,
-                replace: "[$1,$self.renderDot($2.id)]"
-            }
         }
     ],
+
+    renderMemberListDecorator({ type, channel }) {
+        return type === "dm" ? <DraftDot channelId={channel.id} /> : null;
+    },
 
     renderDot(channelId: string) {
         return <DraftDot key="vc-draftindicator" channelId={channelId} />;
