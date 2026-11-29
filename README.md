@@ -5,7 +5,7 @@
 [![Tests](https://img.shields.io/github/actions/workflow/status/kelcum/Deadbolt/test.yml?branch=main&style=for-the-badge&label=tests&labelColor=171A21&color=b6c0cb)](https://github.com/kelcum/Deadbolt/actions/workflows/test.yml)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-b6c0cb?style=for-the-badge&labelColor=171A21)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-b6c0cb?style=for-the-badge&labelColor=171A21)](#installing)
-[![Plugins](https://img.shields.io/badge/plugins-300%2B%20%2B%20132%20originals-b6c0cb?style=for-the-badge&labelColor=171A21)](#plugins)
+[![Plugins](https://img.shields.io/badge/plugins-300%2B%20%2B%20137%20originals-b6c0cb?style=for-the-badge&labelColor=171A21)](#plugins)
 
 **The Discord mod that survives Discord updates.**
 
@@ -38,7 +38,7 @@ What sets this fork apart from vanilla Equicord:
 
 ## Plugins
 
-Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **132 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
+Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **137 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
 
 <details>
 <summary><b>Chat and messages</b> · 18</summary>
@@ -54,19 +54,23 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **CopyMessageRange** | Shift click two messages to copy everything between them as a transcript. | k3 |
 | **DoubleSendGuard** | Catches the same message sent twice by accident. | k3 |
 | **DraftHistory** | Brings back draft text lost to a stray clear or select all. | k3 |
+| **DraftIndicator** | A pencil next to channels and DMs with an unsent draft. | k3 |
 | **EnterToNewline** | Enter starts a new line and Ctrl+Enter sends, per kind of chat. | k3 |
 | **FancyTextDecode** | A plain version under messages in fancy Unicode or zalgo text. | k3 |
 | **FormattingToolbar** | A visual toolbar that formats selected text in your draft. | Zot |
 | **HighlightWords** | Colors words and names you pick wherever they show up in chat. | k3 |
 | **LateNightWarning** | Asks before you DM someone whose local time is the middle of the night. | k3 |
+| **MentionRecentFirst** | People who spoke recently come first in @ suggestions. | k3 |
 | **MessageTemplates** | Save reusable messages and copy them on demand. | Zot |
 | **MessageTimestamps** | Timestamps on grouped messages without hovering. | Zot |
 | **NotesInChat** | A note icon next to names you wrote a Discord note about. | k3 |
 | **ReplyChainView** | Read the whole conversation a reply belongs to in one window. | k3 |
+| **ReplyHighlight** | Hover a message to highlight what it replies to and its replies. | k3 |
 | **ReplyWithQuote** | Select part of a message and press Q to reply quoting just that part. | k3 |
 | **SentHistory** | Alt+Up and Alt+Down cycle through what you sent in this chat. | k3 |
 | **SmartPaste** | Paste as plain text, a quote, a code block or a spoiler. | k3 |
 | **TemplatePicker** | Save and insert the messages you send often. | Zot |
+| **UserFilter** | Show only one person's messages in the open channel. | k3 |
 
 </details>
 
@@ -78,6 +82,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **BackForward** | Mouse side buttons or Alt+Left and Alt+Right go back and forward through channels. | k3 |
 | **ChannelHistory** | A list of the channels you visited this session. | Zot |
 | **JumpToDate** | Open any chat at the messages from any day. | k3 |
+| **PinsSearch** | A search box in the pinned messages popout. | k3 |
 | **QuickFind** | Ctrl+Shift+F searches every loaded message in a chat, instantly and offline. | k3 |
 | **RecentChannels** | Ctrl+Tab flips through the channels and DMs you visited last. | k3 |
 | **ReturnFromJump** | After jumping to a reply, search result or pin, one click takes you back. | k3 |
