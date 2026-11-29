@@ -14,7 +14,7 @@ import { classNameFactory } from "@utils/css";
 import { Logger } from "@utils/Logger";
 import definePlugin from "@utils/types";
 import { Channel, RenderModalProps, User } from "@vencord/discord-types";
-import { ChannelStore, GuildStore, Menu, Modal, moment, NavigationRouter, openModal, RestAPI, SelectedChannelStore, useEffect, useState } from "@webpack/common";
+import { ChannelStore, GuildRoleStore, GuildStore, Menu, Modal, moment, NavigationRouter, openModal, RestAPI, SelectedChannelStore, useEffect, UserStore, useState } from "@webpack/common";
 
 const cl = classNameFactory("vc-searchuserhere-");
 const logger = new Logger("SearchUserHere");
@@ -34,6 +34,7 @@ interface SearchMessage {
     timestamp: string;
     author: { id: string; };
     attachments: { filename: string; }[];
+    mentions: { id: string; username: string; global_name?: string | null; }[];
     embeds: unknown[];
 }
 
@@ -86,8 +87,28 @@ async function search(user: User, scope: Scope, before: string | undefined) {
     };
 }
 
-function preview(m: SearchMessage) {
-    if (m.content) return m.content.length > 400 ? `${m.content.slice(0, 400)}…` : m.content;
+function readable(m: SearchMessage, guildId: string | undefined) {
+    return m.content
+        .replace(/<@!?(\d+)>/g, (raw, id: string) => {
+            const user = UserStore.getUser(id);
+            const mention = m.mentions.find(u => u.id === id);
+            const name = user ? nameOf(user) : mention && (mention.global_name || mention.username);
+            return name ? `@${name}` : raw;
+        })
+        .replace(/<@&(\d+)>/g, (raw, id: string) => {
+            const role = guildId && GuildRoleStore.getRole(guildId, id);
+            return role ? `@${role.name}` : raw;
+        })
+        .replace(/<#(\d+)>/g, (raw, id: string) => {
+            const channel = ChannelStore.getChannel(id);
+            return channel?.name ? `#${channel.name}` : raw;
+        })
+        .replace(/<a?(:\w+:)\d+>/g, "$1");
+}
+
+function preview(m: SearchMessage, guildId: string | undefined) {
+    const content = readable(m, guildId);
+    if (content) return content.length > 400 ? `${content.slice(0, 400)}…` : content;
     if (m.attachments.length) return m.attachments.map(a => a.filename).join(", ");
     return m.embeds.length ? "Embed" : "Empty message";
 }
@@ -135,7 +156,7 @@ function SearchModal({ modalProps, user, scope }: { modalProps: RenderModalProps
                             <Paragraph size="xs" className={cl("meta")}>
                                 {scope.channelId ? "" : `#${ChannelStore.getChannel(m.channel_id)?.name ?? "unknown"} · `}{moment(m.timestamp).format("lll")}
                             </Paragraph>
-                            <Paragraph size="sm" className={cl("text")}>{preview(m)}</Paragraph>
+                            <Paragraph size="sm" className={cl("text")}>{preview(m, scope.guildId)}</Paragraph>
                         </div>
                         <Button size="min" variant="secondary" onClick={() => jump(m)}>Jump</Button>
                     </div>
