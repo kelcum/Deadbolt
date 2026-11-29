@@ -5,6 +5,7 @@
  */
 
 import img_0a17108bb5b80dae from "file://0a17108bb5b80dae.png?base64";
+import img_1bed8f455807d0d8 from "file://1bed8f455807d0d8.png?base64";
 import img_2b00d99c3945b462 from "file://2b00d99c3945b462.jpg?base64";
 import img_2b648a5d9b113c32 from "file://2b648a5d9b113c32.gif?base64";
 import img_2e9aa52581c65bcc from "file://2e9aa52581c65bcc.jpg?base64";
@@ -357,5 +358,12 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "tikitoki",
         image: `data:image/webp;base64,${img_4c57cf29d4e71504}`,
         design: { shape: "circle", background: "gradient", colors: [0xffffff], effects: ["shine", "glint"], speed: 1, zoom: 1.87, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "1bed8f455807d0d8",
+        users: ["1507901156972691567"],
+        name: "Big Dick Hub",
+        image: `data:image/png;base64,${img_1bed8f455807d0d8}`,
+        design: { shape: "circle", background: "gradient", colors: [0x7c6ff0, 0x1e1a4d], effects: ["glint"], speed: 0.25, zoom: 1.1, x: 0.006, y: 0.012, rotate: 0 },
     },
 ];
