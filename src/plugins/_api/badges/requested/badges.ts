@@ -207,14 +207,14 @@ export const requestedBadges: RequestedBadgeEntry[] = [
     },
     {
         id: "e1109634f824d9be",
-        users: ["195516525631897600"],
+        users: ["195516525631897600", "720465317226086413"],
         name: "Autobot insignia",
         image: `data:image/png;base64,${img_e1109634f824d9be}`,
         design: { shape: "none", background: "gradient", colors: [0xfe0000], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
     },
     {
         id: "4aa034ff71d29f41",
-        users: ["195516525631897600"],
+        users: ["195516525631897600", "720465317226086413"],
         name: "Decepticon insignia",
         image: `data:image/png;base64,${img_4aa034ff71d29f41}`,
         design: { shape: "none", background: "gradient", colors: [0x443576], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
