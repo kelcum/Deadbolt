@@ -116,7 +116,7 @@ export const requestedBadges: RequestedBadgeEntry[] = [
     },
     {
         id: "76a226e52e1d8120",
-        users: ["720465317226086413"],
+        users: ["720465317226086413", "195516525631897600"],
         name: "𝐎𝐩𝐭𝐢𝐦𝐮𝐬 𝐏𝐫𝐢𝐦𝐞",
         image: `data:image/gif;base64,${img_76a226e52e1d8120}`,
         design: { shape: "circle", background: "gradient", colors: [0xffffff, 0x800000], effects: ["shine", "glint"], speed: 1, zoom: 1.37, x: -0.027, y: 0.103, rotate: 0 },
