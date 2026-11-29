@@ -1074,5 +1074,28 @@
             "for": "inmymaws"
         },
         "imageHash": "337b185820cf09c5"
+    },
+    {
+        "id": "87a432ba7f92a9ac",
+        "users": ["720465317226086413"],
+        "name": "its called swag my nigga",
+        "colors": ["#ffffff", "#000000"],
+        "image": "87a432ba7f92a9ac.gif",
+        "imageType": "image/gif",
+        "design": {
+            "shape": "none",
+            "background": "gradient",
+            "effects": ["shine", "glint", "pulse", "float"],
+            "speed": 3,
+            "zoom": 1.11,
+            "x": -0.039,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "its called swag my nigga",
+            "for": "dxcoy"
+        },
+        "imageHash": "0aaa7f1c68c00b53"
     }
 ]

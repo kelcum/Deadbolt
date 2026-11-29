@@ -26,6 +26,7 @@ import img_59bba0db6b3421d4 from "file://59bba0db6b3421d4.jpg?base64";
 import img_72bd506d4970fa4f from "file://72bd506d4970fa4f.png?base64";
 import img_76a226e52e1d8120 from "file://76a226e52e1d8120.gif?base64";
 import img_79e29738979ae1a1 from "file://79e29738979ae1a1.png?base64";
+import img_87a432ba7f92a9ac from "file://87a432ba7f92a9ac.gif?base64";
 import img_92d46af597578d72 from "file://92d46af597578d72.png?base64";
 import img_166fe28fc2c180a4 from "file://166fe28fc2c180a4.png?base64";
 import img_303af8f410632e09 from "file://303af8f410632e09.gif?base64";
@@ -373,5 +374,12 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "look who's back",
         image: `data:image/gif;base64,${img_7ad758d21b0b1066}`,
         design: { shape: "none", background: "gradient", colors: [0xc50003, 0xffffff, 0x000000], effects: ["pulse"], speed: 3, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "87a432ba7f92a9ac",
+        users: ["720465317226086413"],
+        name: "its called swag my nigga",
+        image: `data:image/gif;base64,${img_87a432ba7f92a9ac}`,
+        design: { shape: "none", background: "gradient", colors: [0xffffff, 0x000000], effects: ["shine", "glint", "pulse", "float"], speed: 3, zoom: 1.11, x: -0.039, y: 0, rotate: 0 },
     },
 ];
