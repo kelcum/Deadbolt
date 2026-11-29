@@ -25,7 +25,6 @@ interface StackStore {
 interface Snapshot {
     seq: number;
     target: string | null;
-    atPresent: boolean;
 }
 
 const useStacks: StackStore = proxyLazy(() => zustandCreate(() => ({ stacks: {} })));
@@ -46,7 +45,7 @@ function onChange() {
     if (!channelId) return;
     const m = MessageStore.getMessages(channelId);
     if (!m.ready) return;
-    const snap = { seq: m.jumpSequenceId, target: m.jumpTargetId, atPresent: !m.hasMoreAfter && (!m.jumped || m.jumpedToPresent) };
+    const snap = { seq: m.jumpSequenceId, target: m.jumpTargetId };
     const prev = last;
     last = snap;
     if (channelId !== current || !prev) {
@@ -56,15 +55,20 @@ function onChange() {
     }
     if (prev.seq === snap.seq || !m.jumped || Date.now() < settledAt) return;
     const stack = useStacks.getState().stacks[channelId] ?? [];
-    if (m.jumpedToPresent || !m.jumpTargetId) {
+    if (m.jumpedToPresent) {
         if (stack.length) setStack(channelId, []);
         return;
     }
+    if (!m.jumpTargetId) return;
     if (returning.get(channelId) === m.jumpTargetId) {
         returning.delete(channelId);
         return;
     }
-    const from = m.jumpReturnTargetId ?? (prev.atPresent ? null : prev.target);
+    if (stack.length && stack[stack.length - 1] === m.jumpTargetId) {
+        setStack(channelId, stack.slice(0, -1));
+        return;
+    }
+    const from = m.jumpReturnTargetId ?? prev.target;
     if (from === m.jumpTargetId) return;
     setStack(channelId, [...stack, from].slice(-MAX_STEPS));
 }
