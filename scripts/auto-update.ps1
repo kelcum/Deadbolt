@@ -172,7 +172,7 @@ try {
     if (Test-Path $PauseFile) {
         Log "scripts\sync.paused exists, so no pulling, merging or building this run. Delete it to resume."
     } else {
-        $status = git status --porcelain 2>&1
+        $status = git status --porcelain --untracked-files=no 2>&1
         if ($status) {
             Log "Working tree isn't clean, skipping pull/build so nothing local gets clobbered:"
             Log ($status | Out-String)
