@@ -1,0 +1,68 @@
+/*
+ * Deadbolt, a Discord client mod
+ * Copyright (c) 2026 k3 and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+.vc-unreadthreads-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 60vh;
+    overflow-y: auto;
+}
+
+.vc-unreadthreads-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+}
+
+.vc-unreadthreads-row:hover {
+    background: var(--background-modifier-hover);
+}
+
+.vc-unreadthreads-body {
+    min-width: 0;
+    flex: 1;
+}
+
+.vc-unreadthreads-name {
+    color: var(--header-primary);
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vc-unreadthreads-where {
+    color: var(--text-muted);
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vc-unreadthreads-mentions {
+    min-width: 16px;
+    padding: 0 5px;
+    border-radius: 8px;
+    background: var(--status-danger);
+    color: var(--white-500);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 16px;
+    text-align: center;
+}
+
+.vc-unreadthreads-empty {
+    padding: 16px 0;
+    text-align: center;
+}
+
+.vc-unreadthreads-dot {
+    fill: var(--status-danger);
+}
