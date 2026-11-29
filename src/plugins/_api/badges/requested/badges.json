@@ -954,7 +954,7 @@
     },
     {
         "id": "dead5ba7e0000001",
-        "users": ["707461524532232213"],
+        "users": ["707461524532232213", "195516525631897600"],
         "name": "Share test A",
         "colors": ["#7c6ff0", "#4ade80"],
         "image": null,
@@ -973,11 +973,12 @@
             "badge": "Share test A",
             "for": "share-test",
             "pair": "dead5ba7e0000002"
-        }
+        },
+        "shared": ["195516525631897600"]
     },
     {
         "id": "dead5ba7e0000002",
-        "users": ["707461524532232213"],
+        "users": ["707461524532232213", "195516525631897600"],
         "name": "Share test B",
         "colors": ["#fbbf24", "#f87171"],
         "image": null,
@@ -996,6 +997,7 @@
             "badge": "Share test B",
             "for": "share-test",
             "pair": "dead5ba7e0000001"
-        }
+        },
+        "shared": ["195516525631897600"]
     }
 ]
