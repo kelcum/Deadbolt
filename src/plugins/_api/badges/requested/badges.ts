@@ -336,7 +336,7 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         users: ["195516525631897600"],
         name: "Soul of Eternity",
         image: `data:image/gif;base64,${img_325f003d51f83165}`,
-        design: { shape: "none", background: "none", colors: [0x2a2a63, 0xdfe6f8, 0x60c00f, 0xfda102], effects: [], speed: 1, zoom: 1.36, x: 0, y: 0, rotate: 0 },
+        design: { shape: "none", background: "none", colors: [0x2a2a63, 0xdfe6f8, 0x60c00f, 0xfda102], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
     },
     {
         id: "7cfe6d4d03e987b0",
