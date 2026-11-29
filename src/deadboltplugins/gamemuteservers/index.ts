@@ -97,7 +97,7 @@ export default definePlugin({
     name: "Game mute presets",
     description: "Automatically mutes chosen servers while you play a specific game, then unmutes them after. Made by dxcoy.",
     authors: [{ name: "dxcoy", id: 720465317226086413n }],
-    tags: ["Games", "Utility"],
+    tags: ["Activity", "Utility"],
     dependencies: ["CommandsAPI"],
     settings,
     commands: [
