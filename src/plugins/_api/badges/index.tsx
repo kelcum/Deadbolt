@@ -542,9 +542,8 @@ export function visibleDeadboltBadgesOf(userId: string): ProfileBadge[] {
     const visible = (b: ProfileBadge) => owns(b, args) && !isBadgeHidden(userId, b.id);
     const requested = requestedBadgesOf(userId).filter(b => !isBadgeHidden(userId, b.id));
     return [
-        ...[AvoraCreatorBadge, NullCreatorBadge, DeadboltCreatorBadge, VesperCreatorBadge, VitraCreatorBadge, RuinednzBadge].filter(visible),
+        ...DEADBOLT_BADGES.filter(visible).reverse(),
         ...requested,
-        ...[DeadboltContributorBadge, PluginCreatorBadge].filter(visible),
     ];
 }
 
@@ -552,7 +551,7 @@ export { badgeChangesVersion, subscribeBadgeChanges } from "./badgeChanges";
 
 export function deadboltBadgesOf(userId: string): ProfileBadge[] {
     const args = { userId, guildId: "" };
-    return [...requestedBadgesOf(userId), ...DEADBOLT_BADGES.filter(b => owns(b, args)).reverse()];
+    return [...DEADBOLT_BADGES.filter(b => owns(b, args)).reverse(), ...requestedBadgesOf(userId)];
 }
 
 const UserPluginContributorBadge: ProfileBadge = {
@@ -766,8 +765,8 @@ export default definePlugin({
     userProfileBadges: [
         ContributorBadge,
         EquicordContributorBadge,
-        ...[PluginCreatorBadge, DeadboltContributorBadge].map(hideable),
         RequestedBadges,
+        ...[PluginCreatorBadge, DeadboltContributorBadge].map(hideable),
         ...[RuinednzBadge, VitraCreatorBadge, VesperCreatorBadge, DeadboltCreatorBadge, NullCreatorBadge, AvoraCreatorBadge].map(hideable),
         UserPluginContributorBadge
     ],
