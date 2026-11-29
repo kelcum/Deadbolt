@@ -9,4 +9,5 @@ crate-type = ["cdylib"]
 name = "equicord"
 
 [dependencies]
+memchr = "2"
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "encoder", "block_encoder"] }

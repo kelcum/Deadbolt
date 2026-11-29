@@ -22,11 +22,12 @@ impl Image {
         if needle.is_empty() || needle.len() > haystack.len() {
             return out;
         }
-        let (first, len) = (needle[0], needle.len());
-        for i in 0..=haystack.len() - len {
-            if haystack[i] == first && &haystack[i..i + len] == needle {
-                out.push(self.base + i);
-            }
+        let finder = memchr::memmem::Finder::new(needle);
+        let mut start = 0;
+        while let Some(offset) = finder.find(&haystack[start..]) {
+            let offset = start + offset;
+            out.push(self.base + offset);
+            start = offset + 1;
         }
         out
     }
@@ -38,27 +39,70 @@ impl Image {
         if needle.is_empty() || needle.len() != mask.len() || needle.len() > haystack.len() {
             return out;
         }
-        'scan: for i in 0..=haystack.len() - needle.len() {
-            for (j, &b) in needle.iter().enumerate() {
-                if mask[j] && haystack[i + j] != b {
-                    continue 'scan;
+        let candidates = haystack.len() - needle.len() + 1;
+        let mut anchor = 0..0;
+        let mut start = 0;
+        for (end, &fixed) in mask.iter().chain(std::iter::once(&false)).enumerate() {
+            if !fixed {
+                if end - start > anchor.len() {
+                    anchor = start..end;
                 }
+                start = end + 1;
             }
-            out.push(self.base + i);
+        }
+        if anchor.is_empty() {
+            out.extend((0..candidates).map(|offset| self.base + offset));
+            return out;
+        }
+
+        let search = &haystack[anchor.start..candidates + anchor.end - 1];
+        let finder = memchr::memmem::Finder::new(&needle[anchor]);
+        let mut start = 0;
+        while let Some(offset) = finder.find(&search[start..]) {
+            let offset = start + offset;
+            if needle.iter().zip(mask).enumerate().all(|(i, (&byte, &fixed))| {
+                !fixed || haystack[offset + i] == byte
+            }) {
+                out.push(self.base + offset);
+            }
+            start = offset + 1;
         }
         out
+    }
+
+    #[cfg(windows)]
+    pub fn code(&self) -> Option<Self> {
+        let bytes = self.bytes();
+        let dword = |offset: usize| {
+            Some(u32::from_le_bytes(bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?) as usize)
+        };
+        let pe = dword(0x3c)?;
+        if bytes.get(pe..pe.checked_add(4)?)? != b"PE\0\0" {
+            return None;
+        }
+        let size = dword(pe.checked_add(0x1c)?)?;
+        let start = dword(pe.checked_add(0x2c)?)?;
+        bytes.get(start..start.checked_add(size)?)?;
+        Some(Self { base: self.base + start, size })
     }
 
     // Every `lea reg, [rip + disp]` whose effective address is `target`.
     #[cfg_attr(unix, allow(dead_code))]
     pub fn lea_refs(&self, target: usize) -> Vec<usize> {
-        let h = self.bytes();
+        #[cfg(windows)]
+        let code = self.code();
+        #[cfg(windows)]
+        let image = code.as_ref().unwrap_or(self);
+        #[cfg(not(windows))]
+        let image = self;
+        let h = image.bytes();
         let mut out = Vec::new();
-        for i in 0..h.len().saturating_sub(7) {
-            if (h[i] == 0x48 || h[i] == 0x4C) && h[i + 1] == 0x8D && h[i + 2] & 0xC7 == 0x05 {
+        let Some(opcodes) = h.get(1..h.len().saturating_sub(6)) else { return out };
+        for i in memchr::memchr_iter(0x8D, opcodes) {
+            if (h[i] == 0x48 || h[i] == 0x4C) && h[i + 2] & 0xC7 == 0x05 {
                 let rel = i32::from_le_bytes([h[i + 3], h[i + 4], h[i + 5], h[i + 6]]);
-                if (self.base + i).wrapping_add(7).wrapping_add(rel as usize) == target {
-                    out.push(self.base + i);
+                if (image.base + i).wrapping_add(7).wrapping_add(rel as usize) == target {
+                    out.push(image.base + i);
                 }
             }
         }
