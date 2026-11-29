@@ -13,6 +13,7 @@ import img_3b7a05876fba5c07 from "file://3b7a05876fba5c07.png?base64";
 import img_4aa034ff71d29f41 from "file://4aa034ff71d29f41.png?base64";
 import img_4c57cf29d4e71504 from "file://4c57cf29d4e71504.webp?base64";
 import img_4fb7dcb321da8621 from "file://4fb7dcb321da8621.png?base64";
+import img_7ad758d21b0b1066 from "file://7ad758d21b0b1066.gif?base64";
 import img_7ba5be8fd879e304 from "file://7ba5be8fd879e304.gif?base64";
 import img_7bc3b700ec18e4b6 from "file://7bc3b700ec18e4b6.png?base64";
 import img_7cfe6d4d03e987b0 from "file://7cfe6d4d03e987b0.webp?base64";
@@ -365,5 +366,12 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "Big Dick Hub",
         image: `data:image/png;base64,${img_1bed8f455807d0d8}`,
         design: { shape: "circle", background: "gradient", colors: [0x7c6ff0, 0x1e1a4d], effects: ["glint"], speed: 0.25, zoom: 1.1, x: 0.006, y: 0.012, rotate: 0 },
+    },
+    {
+        id: "7ad758d21b0b1066",
+        users: ["1193711027456589864"],
+        name: "look who's back",
+        image: `data:image/gif;base64,${img_7ad758d21b0b1066}`,
+        design: { shape: "none", background: "gradient", colors: [0xc50003, 0xffffff, 0x000000], effects: ["pulse"], speed: 3, zoom: 1, x: 0, y: 0, rotate: 0 },
     },
 ];
