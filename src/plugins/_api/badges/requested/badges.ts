@@ -60,7 +60,7 @@ export const requestedBadges: RequestedBadgeEntry[] = [
     },
     {
         id: "eba83c3c42fe5637",
-        users: ["720465317226086413"],
+        users: ["720465317226086413", "195516525631897600"],
         name: "BT-7274",
         image: `data:image/jpeg;base64,${img_eba83c3c42fe5637}`,
         design: { shape: "circle", background: "gradient", colors: [0x000000, 0xffffff], effects: ["pulse", "shine", "glint"], speed: 1, zoom: 2, x: 0.243, y: -0.07, rotate: 0 },
