@@ -125,7 +125,7 @@ export default definePlugin({
     name: "Playtime tracker",
     description: "Logs how long you play each game and shows your top games with /playtime. Made by dxcoy.",
     authors: [{ name: "dxcoy", id: 720465317226086413n }],
-    tags: ["Games", "Utility"],
+    tags: ["Activity", "Utility"],
     dependencies: ["CommandsAPI"],
     settings,
     commands: [
