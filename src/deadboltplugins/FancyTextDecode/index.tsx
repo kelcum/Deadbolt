@@ -19,7 +19,8 @@ const SMALL_CAPS = "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠ�
 const SMALL_PLAIN = "abcdefghijklmnopqrstuvwyz";
 const EXTRA: Record<string, string> = Object.fromEntries([...SMALL_CAPS].map((c, i) => [c, SMALL_PLAIN[i]]));
 const FANCY_RE = /[\u{1D400}-\u{1D7FF}！-～①-⓿\u{1F130}-\u{1F189}℀-⅏]/gu;
-const ZALGO_RE = /\p{M}{3,}/gu;
+const ZALGO_RE = /\p{M}{3}/u;
+const MARK_RE = /\p{M}+/gu;
 const SMALL_RE = new RegExp(`[${SMALL_CAPS}]`, "g");
 
 const settings = definePluginSettings({
@@ -32,8 +33,7 @@ const settings = definePluginSettings({
 
 function decode(content: string) {
     let changed = 0;
-    const plain = content
-        .replace(ZALGO_RE, () => (changed++, ""))
+    const plain = (ZALGO_RE.test(content) ? content.normalize("NFD").replace(MARK_RE, () => (changed++, "")) : content)
         .replace(SMALL_RE, c => (changed++, EXTRA[c]))
         .replace(FANCY_RE, c => {
             const normal = c.normalize("NFKC");
