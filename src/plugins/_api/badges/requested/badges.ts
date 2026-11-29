@@ -10,6 +10,7 @@ import img_2b648a5d9b113c32 from "file://2b648a5d9b113c32.gif?base64";
 import img_2e9aa52581c65bcc from "file://2e9aa52581c65bcc.jpg?base64";
 import img_3b7a05876fba5c07 from "file://3b7a05876fba5c07.png?base64";
 import img_4aa034ff71d29f41 from "file://4aa034ff71d29f41.png?base64";
+import img_4c57cf29d4e71504 from "file://4c57cf29d4e71504.webp?base64";
 import img_4fb7dcb321da8621 from "file://4fb7dcb321da8621.png?base64";
 import img_7ba5be8fd879e304 from "file://7ba5be8fd879e304.gif?base64";
 import img_7bc3b700ec18e4b6 from "file://7bc3b700ec18e4b6.png?base64";
@@ -43,6 +44,7 @@ import img_c5228d5c86d5d501 from "file://c5228d5c86d5d501.webp?base64";
 import img_c59680f86e5ee683 from "file://c59680f86e5ee683.webp?base64";
 import img_e1109634f824d9be from "file://e1109634f824d9be.png?base64";
 import img_eba83c3c42fe5637 from "file://eba83c3c42fe5637.jpg?base64";
+import img_f53fbb1efb825551 from "file://f53fbb1efb825551.webp?base64";
 import img_fce5706106476910 from "file://fce5706106476910.webp?base64";
 
 import type { RequestedBadgeEntry } from "../requestedBadges";
@@ -341,5 +343,19 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "hentai",
         image: `data:image/webp;base64,${img_7cfe6d4d03e987b0}`,
         design: { shape: "circle", background: "gradient", colors: [0xffffff], effects: ["shine", "glint"], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "f53fbb1efb825551",
+        users: ["924108206299561984"],
+        name: "hentai",
+        image: `data:image/webp;base64,${img_f53fbb1efb825551}`,
+        design: { shape: "circle", background: "gradient", colors: [0xffffff], effects: ["shine", "glint"], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "4c57cf29d4e71504",
+        users: ["924108206299561984"],
+        name: "tikitoki",
+        image: `data:image/webp;base64,${img_4c57cf29d4e71504}`,
+        design: { shape: "circle", background: "gradient", colors: [0xffffff], effects: ["shine", "glint"], speed: 1, zoom: 1.87, x: 0, y: 0, rotate: 0 },
     },
 ];
