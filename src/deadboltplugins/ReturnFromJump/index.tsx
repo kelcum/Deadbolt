@@ -22,16 +22,12 @@ interface StackStore {
     setState(state: { stacks: Stacks; }): void;
 }
 
-interface Snapshot {
-    seq: number;
-    target: string | null;
-}
-
 const useStacks: StackStore = proxyLazy(() => zustandCreate(() => ({ stacks: {} })));
 const returning = new Map<string, string>();
 let current: string | null = null;
 let settledAt = 0;
-let last: Snapshot | null = null;
+let lastSeq: number | null = null;
+let lastTarget: string | null = null;
 
 function setStack(channelId: string, stack: (string | null)[]) {
     const stacks = { ...useStacks.getState().stacks };
@@ -45,31 +41,34 @@ function onChange() {
     if (!channelId) return;
     const m = MessageStore.getMessages(channelId);
     if (!m.ready) return;
-    const snap = { seq: m.jumpSequenceId, target: m.jumpTargetId };
-    const prev = last;
-    last = snap;
-    if (channelId !== current || !prev) {
+    const prevSeq = lastSeq;
+    lastSeq = m.jumpSequenceId;
+    if (channelId !== current || prevSeq === null) {
         current = channelId;
         settledAt = Date.now() + SETTLE_MS;
+        lastTarget = null;
         return;
     }
-    if (prev.seq === snap.seq || !m.jumped || Date.now() < settledAt) return;
+    if (prevSeq === m.jumpSequenceId || !m.jumped || Date.now() < settledAt) return;
     const stack = useStacks.getState().stacks[channelId] ?? [];
     if (m.jumpedToPresent) {
+        lastTarget = null;
         if (stack.length) setStack(channelId, []);
         return;
     }
-    if (!m.jumpTargetId) return;
-    if (returning.get(channelId) === m.jumpTargetId) {
+    const target = m.jumpTargetId;
+    if (!target) return;
+    const from = m.jumpReturnTargetId ?? lastTarget;
+    lastTarget = target;
+    if (returning.get(channelId) === target) {
         returning.delete(channelId);
         return;
     }
-    if (stack.length && stack[stack.length - 1] === m.jumpTargetId) {
+    if (stack.length && stack[stack.length - 1] === target) {
         setStack(channelId, stack.slice(0, -1));
         return;
     }
-    const from = m.jumpReturnTargetId ?? prev.target;
-    if (from === m.jumpTargetId) return;
+    if (from === target) return;
     setStack(channelId, [...stack, from].slice(-MAX_STEPS));
 }
 
@@ -121,6 +120,7 @@ export default definePlugin({
         useStacks.setState({ stacks: {} });
         returning.clear();
         current = null;
-        last = null;
+        lastSeq = null;
+        lastTarget = null;
     }
 });
