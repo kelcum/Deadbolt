@@ -108,7 +108,7 @@ export default definePlugin({
     name: "Game-aware status",
     description: "Switches your custom status automatically while you play chosen games, then puts it back. Made by dxcoy.",
     authors: [{ name: "dxcoy", id: 720465317226086413n }],
-    tags: ["Games", "Utility"],
+    tags: ["Activity", "Utility"],
     dependencies: ["CommandsAPI"],
     settings,
     commands: [
