@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod artwork;
 mod gate;
 #[cfg(windows)]
 mod gpui;
@@ -6,11 +8,15 @@ mod image;
 #[cfg(windows)]
 mod krisp;
 #[cfg(windows)]
+mod main_settings;
+#[cfg(windows)]
 mod plugins;
 #[cfg(windows)]
 mod proxy;
 #[cfg(windows)]
 mod relaunch;
+#[cfg(windows)]
+mod recognition;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
@@ -27,7 +33,7 @@ static GATE_STATUS: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(windows)]
 static DEVTOOLS_STATUS: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(windows)]
-static SETTINGS_STATUS: Mutex<Option<Result<(), String>>> = Mutex::new(None);
+static SETTINGS_STATUS: Mutex<Option<Result<usize, String>>> = Mutex::new(None);
 
 fn on_attach() {
     let host = Image::host();
@@ -103,11 +109,17 @@ fn start() {
         log(&status);
     }
     #[cfg(windows)]
-    match SETTINGS_STATUS.lock().ok().and_then(|mut status| status.take()) {
-        Some(Ok(())) => log("settings: Equicord section installed"),
-        Some(Err(err)) => log(&format!("settings: {err}")),
-        None => {},
-    }
+    let developer_mode = match SETTINGS_STATUS.lock().ok().and_then(|mut status| status.take()) {
+        Some(Ok(developer_mode)) => {
+            log("settings: Equicord section installed");
+            Some(developer_mode)
+        }
+        Some(Err(err)) => {
+            log(&format!("settings: {err}"));
+            None
+        }
+        None => None,
+    };
     log(&hook::self_test());
     #[cfg(windows)]
     log(&krisp::install());
@@ -115,6 +127,13 @@ fn start() {
     log(&plugins::notrack::install());
     #[cfg(windows)]
     relaunch::install();
+    #[cfg(windows)]
+    if let (Some(host), Some(developer_mode)) = (Image::host(), developer_mode) {
+        recognition::start();
+        if let Err(err) = gpui::prepare(&host, developer_mode) {
+            log(&format!("settings: GPUI controls unavailable: {err}"));
+        }
+    }
 }
 
 pub(crate) fn home() -> PathBuf {

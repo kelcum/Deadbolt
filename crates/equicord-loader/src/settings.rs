@@ -119,13 +119,27 @@ global_asm!(
 
 extern "C" fn eq_section_render(
     sret: *mut u8,
-    _view: *mut u8,
+    view: *mut u8,
     _r8: usize,
     _r9: usize,
 ) -> *mut u8 {
     let g = gpui::Gpui::new(IMAGE_BASE.load(Ordering::Relaxed));
-    g.into_any(g.div(), sret);
+    // SAFETY: the settings resolver verifies the active-page field used by the detour.
+    let page = unsafe { *view.add(0x61f) };
+    let content = if page == FIRST_PAGE {
+        render_when_ready(&g, "Equicord", crate::main_settings::render)
+    } else {
+        g.div()
+    };
+    g.into_any(content, sret);
     sret
+}
+
+fn render_when_ready(g: &gpui::Gpui, title: &'static str, render: fn(&gpui::Gpui) -> gpui::Div) -> gpui::Div {
+    match gpui::readiness() {
+        Ok(()) => render(g),
+        Err(message) => g.text_block(&gpui::SharedString::new(title), &gpui::SharedString::new(message)),
+    }
 }
 
 // Resolve the sidebar hooks and tables before installing the settings section.
@@ -176,6 +190,7 @@ const LOOP_MASK: &[bool] = &[
 const ACTIVE_PAGE_SIG: &[u8] = &[0x41, 0x8A, 0x9F, 0x1F, 0x06, 0x00, 0x00];
 
 struct Addrs {
+    developer_mode: usize,
     host_section: usize,
     label: usize,
     label_ctor: usize,
@@ -343,6 +358,7 @@ fn resolve(image: &Image) -> Result<Addrs, String> {
     }
 
     Ok(Addrs {
+        developer_mode: *devlea,
         host_section,
         label,
         label_ctor,
@@ -418,7 +434,7 @@ fn install_section(a: &Addrs) -> Result<(), String> {
     Ok(())
 }
 
-pub fn install(image: &Image) -> Result<(), String> {
+pub fn install(image: &Image) -> Result<usize, String> {
     IMAGE_BASE.store(image.base, Ordering::Relaxed);
     let addresses = resolve(image)?;
     LABEL_CTOR.store(addresses.label_ctor, Ordering::Relaxed);
@@ -436,5 +452,5 @@ pub fn install(image: &Image) -> Result<(), String> {
     }
 
     install_section(&addresses)?;
-    Ok(())
+    Ok(addresses.developer_mode)
 }

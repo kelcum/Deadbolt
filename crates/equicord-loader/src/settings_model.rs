@@ -13,9 +13,13 @@ pub struct Toggle {
     pub default: bool,
 }
 
+pub const ANALYTICS: Toggle = Toggle {
+    key: "disableAnalytics", label: "Block Discord Analytics", default: true,
+};
+
 pub static TOGGLES: [Toggle; 5] = [
     Toggle { key: "useQuickCss", label: "Enable Custom CSS", default: true },
-    Toggle { key: "disableAnalytics", label: "Block Discord Analytics", default: true },
+    ANALYTICS,
     Toggle { key: "autoUpdate", label: "Automatically update Equicord", default: true },
     Toggle { key: "enableReactDevtools", label: "Enable React Developer Tools", default: false },
     Toggle { key: "winCtrlQ", label: "Register Ctrl+Q to close Discord", default: false },
@@ -62,6 +66,14 @@ pub fn get(key: &str) -> bool {
     match TOGGLES.iter().position(|t| t.key == key) {
         Some(i) => store().read().map_or(TOGGLES[i].default, |v| v[i]),
         None => false,
+    }
+}
+
+pub fn set(key: &str, value: bool) {
+    let Some(index) = TOGGLES.iter().position(|t| t.key == key) else { return };
+    if let Ok(mut values) = store().write() {
+        values[index] = value;
+        save(&values);
     }
 }
 
