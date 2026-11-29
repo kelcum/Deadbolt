@@ -221,14 +221,14 @@ export const requestedBadges: RequestedBadgeEntry[] = [
     },
     {
         id: "6416591f7ec53a25",
-        users: ["195516525631897600"],
+        users: ["195516525631897600", "720465317226086413"],
         name: "Tai Lung",
         image: `data:image/png;base64,${img_6416591f7ec53a25}`,
         design: { shape: "none", background: "gradient", colors: [0x2e2438, 0x565651, 0x694329], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
     },
     {
         id: "7bc3b700ec18e4b6",
-        users: ["195516525631897600"],
+        users: ["195516525631897600", "720465317226086413"],
         name: "Lord Shen",
         image: `data:image/png;base64,${img_7bc3b700ec18e4b6}`,
         design: { shape: "none", background: "gradient", colors: [0xca9690, 0xffffff, 0x858282], effects: [], speed: 1, zoom: 1, x: 0, y: 0, rotate: 0 },
