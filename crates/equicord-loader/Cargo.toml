@@ -11,3 +11,6 @@ name = "equicord"
 [dependencies]
 memchr = "2"
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "encoder", "block_encoder"] }
+
+[target.'cfg(windows)'.dependencies]
+serde_json = "1"

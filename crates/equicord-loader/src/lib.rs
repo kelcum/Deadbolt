@@ -21,6 +21,8 @@ mod recognition;
 mod settings;
 #[cfg(windows)]
 mod settings_model;
+#[cfg(windows)]
+mod startup_timings;
 mod sys;
 
 use std::io::Write;

@@ -128,6 +128,10 @@ extern "C" fn eq_section_render(
     let page = unsafe { *view.add(0x61f) };
     let content = if page == FIRST_PAGE {
         render_when_ready(&g, "Equicord", crate::main_settings::render)
+    } else if PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize)
+        .is_some_and(|(_, id, _)| *id == "DESKTOP_EQUICORD_STARTUP_TIMINGS")
+    {
+        render_when_ready(&g, "Startup Timings", crate::startup_timings::render)
     } else {
         g.div()
     };
