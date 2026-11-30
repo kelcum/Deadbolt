@@ -102,7 +102,7 @@ fn import_settings() {
         let json = std::fs::read_to_string(&path)
             .map_err(|err| err.to_string())
             .and_then(|text| serde_json::from_str(&text).map_err(|err| err.to_string()));
-        let keys = TOGGLES.iter().map(|t| t.key).chain(PLUGINS.iter().map(|p| p.key));
+        let keys = TOGGLES.iter().map(|t| t.key.to_owned()).chain(PLUGINS.iter().map(|p| p.key()));
         report(match json.map(|json| settings_model::import(&json, keys)) {
             Ok(0) => "That file has no Equicord settings.".to_owned(),
             Ok(count) => format!("Imported {count} settings."),
@@ -114,7 +114,7 @@ fn import_settings() {
 fn export_settings() {
     std::thread::spawn(|| {
         let Some(path) = pick(true) else { return };
-        let keys = TOGGLES.iter().map(|t| (t.key, t.default)).chain(PLUGINS.iter().map(|p| (p.key, p.enabled())));
+        let keys = TOGGLES.iter().map(|t| (t.key.to_owned(), t.default)).chain(PLUGINS.iter().map(|p| (p.key(), p.enabled())));
         let text = serde_json::to_string_pretty(&settings_model::export(keys)).unwrap_or_default();
         report(match std::fs::write(&path, text) {
             Ok(()) => format!("Exported to {}.", path.display()),

@@ -1,13 +1,12 @@
-use crate::plugins::Plugin;
+use crate::plugins::{devs, Plugin};
 use crate::utils::image::Image;
 
-pub const PLUGIN: Plugin = Plugin {
+pub const PLUGIN: Plugin = define_plugin! {
     name: "NoBuildExpiry",
     description: "Keep using this Discord build after it expires.",
-    key: "plugins.NoBuildExpiry.enabled",
+    authors: &[devs::THOROREN],
     restart_needed: true,
     required: true,
-    enabled_by_default: true,
 };
 
 #[cfg(windows)]

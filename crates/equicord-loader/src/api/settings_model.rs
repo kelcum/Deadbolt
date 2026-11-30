@@ -81,11 +81,12 @@ pub fn set(key: &str, value: bool) {
 // Accepts a backup ({"settings": ...}) or a raw Equicord settings.json. Keys are
 // JSON paths, so only the given keys are read.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn import(json: &Value, keys: impl IntoIterator<Item = &'static str>) -> usize {
+pub fn import<K: AsRef<str>>(json: &Value, keys: impl IntoIterator<Item = K>) -> usize {
     let settings = json.get("settings").unwrap_or(json);
     let Ok(mut values) = store().write() else { return 0 };
     let mut count = 0;
     for key in keys {
+        let key = key.as_ref();
         let found = key.split('.').try_fold(settings, |node, part| node.get(part));
         if let Some(found) = found.and_then(Value::as_bool) {
             values.insert(key.to_owned(), found);
@@ -98,9 +99,10 @@ pub fn import(json: &Value, keys: impl IntoIterator<Item = &'static str>) -> usi
 
 // No quickCss key, so desktop Equicord rejects the file instead of wiping its CSS.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn export(keys: impl IntoIterator<Item = (&'static str, bool)>) -> Value {
+pub fn export<K: AsRef<str>>(keys: impl IntoIterator<Item = (K, bool)>) -> Value {
     let mut settings = Value::Null;
     for (key, default) in keys {
+        let key = key.as_ref();
         let node = key.split('.').fold(&mut settings, |node, part| &mut node[part]);
         *node = Value::Bool(get_or(key, default));
     }

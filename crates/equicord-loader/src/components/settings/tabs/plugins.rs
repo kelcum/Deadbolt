@@ -24,16 +24,17 @@ const DANGER: u8 = 2;
 
 static RESTART: AtomicBool = AtomicBool::new(false);
 
-fn set(key: &'static str, enabled: bool) {
-    settings_model::set(key, enabled);
-    if PLUGINS.iter().any(|plugin| plugin.key == key && plugin.restart_needed) {
+fn set(name: &'static str, enabled: bool) {
+    let Some(plugin) = PLUGINS.iter().find(|plugin| plugin.name == name) else { return };
+    settings_model::set(&plugin.key(), enabled);
+    if plugin.restart_needed {
         RESTART.store(true, Ordering::Relaxed);
     }
 }
 
 fn disable_all() {
     for plugin in PLUGINS.iter().filter(|plugin| !plugin.required && plugin.enabled()) {
-        set(plugin.key, false);
+        set(plugin.name, false);
     }
 }
 
@@ -88,7 +89,7 @@ fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
     // The Mana switch draws about 9px left of its box.
     let controls = g.child(row(g, 18.0, START), g.icon("icons/CircleInformation.svg", 20.0, ICON));
     let change: fn(&'static str, bool) = if plugin.required { |_, _| {} } else { set };
-    let controls = g.child(controls, g.switch_row(plugin.key, "", "", plugin.enabled(), change));
+    let controls = g.child(controls, g.switch_row(plugin.name, "", "", plugin.enabled(), change));
     let header = g.style(row(g, 8.0, SPACE_BETWEEN), |style| style.px::<1>(style.layout.size + 8, 24.0));
     let header = g.child(g.child(header, g.text(plugin.name, 16.0, 700.0, TEXT)), controls);
     let note = g.style(g.text(plugin.description, 13.0, 0.0, MUTED), |style| {

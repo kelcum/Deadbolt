@@ -1,7 +1,7 @@
 // Drops DNS lookups for Discord's dedicated telemetry hosts (Sentry, metrics)
 // before a socket opens. Only dedicated analytics subdomains, never the shared API host.
 
-use crate::plugins::Plugin;
+use crate::plugins::{devs, Plugin};
 
 #[cfg(windows)]
 mod windows;
@@ -13,13 +13,11 @@ mod linux;
 pub use linux::install;
 
 #[cfg_attr(not(windows), allow(dead_code))]
-pub const PLUGIN: Plugin = Plugin {
+pub const PLUGIN: Plugin = define_plugin! {
     name: "NoTrack",
     description: "Block Discord's analytics and Sentry crash reporting.",
-    key: "plugins.NoTrack.enabled",
-    restart_needed: false,
+    authors: &[devs::CYN, devs::VEN, devs::NUCKYZ, devs::ARROW, devs::CRAMBER],
     required: true,
-    enabled_by_default: true,
 };
 
 fn is_analytics_host(host: &str) -> bool {
