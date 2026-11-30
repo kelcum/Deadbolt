@@ -12,7 +12,7 @@ use crate::plugins::{devs, Plugin};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
-pub const PLUGIN: Plugin = define_plugin! {
+pub static PLUGIN: Plugin = define_plugin! {
     name: "DevTools",
     description: "Toggle Phoenix's developer tools with Ctrl+Shift+I.",
     authors: &[devs::THOROREN],

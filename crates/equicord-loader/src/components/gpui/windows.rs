@@ -52,6 +52,7 @@ impl CallbackVtable {
 
 static SWITCH_CALLBACK: CallbackVtable = CallbackVtable::new(on_switch as *const c_void);
 static BUTTON_CALLBACK: CallbackVtable = CallbackVtable::new(on_button as *const c_void);
+static BUTTON_FOR_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_for as *const c_void);
 
 unsafe fn on_switch(action: *const [usize; 3], checked: bool, _window: *mut c_void, _app: *mut c_void) {
     // SAFETY: our GPUI closure captures a change handler and the &'static str id it is called with.
@@ -66,6 +67,15 @@ unsafe extern "C" fn on_button(action: *const usize, _event: *const c_void, _win
     // SAFETY: our GPUI closure captures one function pointer of this type.
     let click: fn() = unsafe { transmute(*action) };
     click();
+}
+
+unsafe extern "C" fn on_button_for(action: *const [usize; 3], _event: *const c_void, _window: *mut c_void, _app: *mut c_void) {
+    // SAFETY: our GPUI closure captures a click handler and the &'static str it is called with.
+    unsafe {
+        let [click, arg, len] = *action;
+        let click: fn(&'static str) = transmute(click);
+        click(std::str::from_utf8_unchecked(std::slice::from_raw_parts(arg as *const u8, len)));
+    }
 }
 
 struct Controls {
@@ -461,7 +471,25 @@ impl Gpui {
         }
     }
 
-    pub fn button(&self, mut parent: Div, label: &'static str, variant: u8, click: fn()) -> Div {
+    pub fn button(&self, parent: Div, label: &'static str, variant: u8, click: fn()) -> Div {
+        self.any_button(parent, label.trim(), label, variant, [click as usize, 0, 0], &BUTTON_CALLBACK)
+    }
+
+    // arg doubles as the element ID, so it must be unique on the page.
+    pub fn button_for(&self, parent: Div, arg: &'static str, label: &'static str, variant: u8, click: fn(&'static str)) -> Div {
+        let action = [click as usize, arg.as_ptr() as usize, arg.len()];
+        self.any_button(parent, arg, label, variant, action, &BUTTON_FOR_CALLBACK)
+    }
+
+    fn any_button(
+        &self,
+        mut parent: Div,
+        id: &'static str,
+        label: &'static str,
+        variant: u8,
+        action: [usize; 3],
+        vtable: &'static CallbackVtable,
+    ) -> Div {
         let controls = CONTROLS.get().unwrap();
         let mut button = Button([0; 0x400]);
         let mut out = Div([0; 0x88]);
@@ -469,11 +497,10 @@ impl Gpui {
         // SAFETY: prepared builders consume native button and div buffers.
         unsafe {
             let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(controls.button_new);
-            let id = label.trim();
             new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &text);
             button.0[controls.button_variant] = variant;
             button.0[controls.button_scale] = 1; // Mana's small button.
-            self.callback(button.0.as_mut_ptr().add(controls.button_click), [click as usize, 0, 0], &BUTTON_CALLBACK);
+            self.callback(button.0.as_mut_ptr().add(controls.button_click), action, vtable);
             let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(controls.div_child_button);
             child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
         }

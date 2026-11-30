@@ -1,5 +1,7 @@
 mod api;
 #[cfg(any(windows, target_os = "linux"))]
+mod bridge;
+#[cfg(any(windows, target_os = "linux"))]
 mod components;
 mod patches;
 #[cfg(any(windows, target_os = "linux"))]
@@ -16,10 +18,18 @@ use crate::utils::image::Image;
 
 fn on_attach() {
     let host = Image::host();
+    #[cfg(any(windows, target_os = "linux"))]
+    plugins::register_native();
     let mut status =
         vec![host.as_ref().map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open)];
     #[cfg(windows)]
     status.push(host.as_ref().map_or_else(|| "devtools: host image not found".to_owned(), plugins::devtools::enable));
+    #[cfg(any(windows, target_os = "linux"))]
+    status.push(host.as_ref().map_or_else(|| "gateway: host image not found".to_owned(), patches::gateway::install));
+    #[cfg(windows)]
+    status.push(host.as_ref().map_or_else(|| "rest: host image not found".to_owned(), api::rest::install));
+    #[cfg(windows)]
+    status.push(host.as_ref().map_or_else(|| "typing: host image not found".to_owned(), patches::typing::install));
     // Install the sidebar before Phoenix can open settings.
     #[cfg(any(windows, target_os = "linux"))]
     let settings = host.as_ref().map(components::settings::install);
@@ -53,6 +63,7 @@ fn on_attach() {
                 None => {}
             }
             log(&plugins::notrack::install());
+            bridge::start();
         }
         #[cfg(windows)]
         {

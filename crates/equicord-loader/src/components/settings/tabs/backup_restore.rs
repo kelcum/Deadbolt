@@ -3,10 +3,10 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use crate::api::settings_model::{self, TOGGLES};
+use crate::api::settings_model::{self, Literal, TOGGLES};
 use crate::components::gpui::{Div, Gpui, SharedString};
 use crate::log;
-use crate::plugins::PLUGINS;
+use crate::plugins;
 
 #[repr(C)]
 struct OpenFileName {
@@ -102,7 +102,7 @@ fn import_settings() {
         let json = std::fs::read_to_string(&path)
             .map_err(|err| err.to_string())
             .and_then(|text| serde_json::from_str(&text).map_err(|err| err.to_string()));
-        let keys = TOGGLES.iter().map(|t| t.key.to_owned()).chain(PLUGINS.iter().map(|p| p.key()));
+        let keys = TOGGLES.iter().map(|t| (t.key.to_owned(), Literal::Bool(t.default))).chain(plugins::setting_keys());
         report(match json.map(|json| settings_model::import(&json, keys)) {
             Ok(0) => "That file has no Equicord settings.".to_owned(),
             Ok(count) => format!("Imported {count} settings."),
@@ -114,7 +114,7 @@ fn import_settings() {
 fn export_settings() {
     std::thread::spawn(|| {
         let Some(path) = pick(true) else { return };
-        let keys = TOGGLES.iter().map(|t| (t.key.to_owned(), t.default)).chain(PLUGINS.iter().map(|p| (p.key(), p.enabled())));
+        let keys = TOGGLES.iter().map(|t| (t.key.to_owned(), Literal::Bool(t.default))).chain(plugins::setting_keys());
         let text = serde_json::to_string_pretty(&settings_model::export(keys)).unwrap_or_default();
         report(match std::fs::write(&path, text) {
             Ok(()) => format!("Exported to {}.", path.display()),

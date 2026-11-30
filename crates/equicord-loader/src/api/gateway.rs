@@ -1,0 +1,186 @@
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+
+use serde_json::value::RawValue;
+
+use crate::log;
+
+pub enum Verdict {
+    Pass,
+    Replace(String),
+    Drop,
+}
+
+type Before = Arc<dyn Fn(&str, &str) -> Verdict + Send + Sync>;
+type After = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+#[derive(Clone)]
+enum Handler {
+    Before(Before),
+    After(After),
+}
+
+struct Entry {
+    id: u64,
+    event: String,
+    handler: Handler,
+}
+
+static ENTRIES: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+fn add(event: &str, handler: Handler) -> u64 {
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut entries) = ENTRIES.write() {
+        entries.push(Entry { id, event: event.to_owned(), handler });
+    }
+    id
+}
+
+pub fn before(event: &str, handler: impl Fn(&str, &str) -> Verdict + Send + Sync + 'static) -> u64 {
+    add(event, Handler::Before(Arc::new(handler)))
+}
+
+pub fn after(event: &str, handler: impl Fn(&str, &str) + Send + Sync + 'static) -> u64 {
+    add(event, Handler::After(Arc::new(handler)))
+}
+
+pub fn remove(id: u64) {
+    if let Ok(mut entries) = ENTRIES.write() {
+        entries.retain(|entry| entry.id != id);
+    }
+}
+
+fn handlers(event: &str) -> Vec<Handler> {
+    ENTRIES
+        .read()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter(|entry| entry.event == event || entry.event == "*")
+                .map(|entry| entry.handler.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub struct Dispatch {
+    event: String,
+    data: String,
+    after: Vec<After>,
+    pub frame: Option<Vec<u8>>,
+}
+
+impl Dispatch {
+    pub fn finish(self) {
+        for handler in self.after {
+            handler(&self.event, &self.data);
+        }
+    }
+}
+
+// Runs the before handlers on a JSON frame. None means nobody listens, so the
+// original frame goes through untouched.
+pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
+    if ENTRIES.read().map_or(true, |entries| entries.is_empty()) {
+        return None;
+    }
+    let mut envelope: BTreeMap<&str, &RawValue> = serde_json::from_slice(frame).ok()?;
+    let event: String = serde_json::from_str(envelope.get("t")?.get()).ok()?;
+    let handlers = handlers(&event);
+    if handlers.is_empty() {
+        return None;
+    }
+
+    let original = *envelope.get("d")?;
+    let mut data = original.get().to_owned();
+    let mut changed = false;
+    let mut after = Vec::new();
+    for handler in handlers {
+        match handler {
+            Handler::After(handler) => after.push(handler),
+            Handler::Before(handler) => match handler(&event, &data) {
+                Verdict::Pass => {}
+                Verdict::Replace(next) if serde_json::from_str::<&RawValue>(&next).is_ok() => {
+                    data = next;
+                    changed = true;
+                }
+                Verdict::Replace(_) => log(&format!("gateway: a handler returned invalid JSON for {event}")),
+                Verdict::Drop => {
+                    // Keep the sequence number, Phoenix needs it to resume.
+                    let dropped = RawValue::from_string("\"EQUICORD_DROPPED\"".to_owned()).ok()?;
+                    let empty = RawValue::from_string("{}".to_owned()).ok()?;
+                    envelope.insert("t", &dropped);
+                    envelope.insert("d", &empty);
+                    let frame = serde_json::to_vec(&envelope).ok();
+                    return Some(Dispatch { event, data, after: Vec::new(), frame });
+                }
+            },
+        }
+    }
+    let frame = if changed {
+        let raw = RawValue::from_string(data.clone()).ok()?;
+        envelope.insert("d", &raw);
+        serde_json::to_vec(&envelope).ok()
+    } else {
+        None
+    };
+    Some(Dispatch { event, data, after, frame })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::sync::Mutex;
+
+    use crate::api::settings_model::tests::LOCK;
+
+    const FRAME: &[u8] = br#"{"t":"TEST_EVENT","s":7,"op":0,"d":{"id":"123456789012345678","n":1}}"#;
+
+    #[test]
+    fn frames_nobody_listens_to_are_untouched() {
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("EQUICORD_HOME", std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())));
+        assert!(inbound(FRAME).is_none());
+        let id = after("OTHER_EVENT", |_, _| {});
+        assert!(inbound(FRAME).is_none());
+        assert!(inbound(br#"{"t":null,"s":null,"op":11,"d":null}"#).is_none());
+        assert!(inbound(b"\x83not json").is_none());
+        remove(id);
+    }
+
+    #[test]
+    fn before_handlers_chain_and_after_sees_the_result() {
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("EQUICORD_HOME", std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())));
+        let seen = Arc::new(Mutex::new(String::new()));
+        let out = seen.clone();
+        let ids = [
+            before("TEST_EVENT", |_, _| Verdict::Replace(r#"{"n":2}"#.to_owned())),
+            before("TEST_EVENT", |_, data| Verdict::Replace(data.replace('2', "3"))),
+            before("TEST_EVENT", |_, _| Verdict::Replace("{broken".to_owned())),
+            after("*", move |_, data| *out.lock().unwrap() = data.to_owned()),
+        ];
+        let dispatch = inbound(FRAME).unwrap();
+        let frame: Value = serde_json::from_slice(dispatch.frame.as_ref().unwrap()).unwrap();
+        assert_eq!(frame, json!({ "t": "TEST_EVENT", "s": 7, "op": 0, "d": { "n": 3 } }));
+        dispatch.finish();
+        assert_eq!(*seen.lock().unwrap(), r#"{"n":3}"#);
+        ids.into_iter().for_each(remove);
+    }
+
+    #[test]
+    fn dropped_events_keep_their_sequence() {
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("EQUICORD_HOME", std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())));
+        let id = before("TEST_EVENT", |_, _| Verdict::Drop);
+        let dispatch = inbound(FRAME).unwrap();
+        let frame: Value = serde_json::from_slice(dispatch.frame.as_ref().unwrap()).unwrap();
+        assert_eq!(frame["s"], 7);
+        assert_eq!(frame["t"], "EQUICORD_DROPPED");
+        remove(id);
+        assert!(inbound(FRAME).is_none());
+    }
+}

@@ -1,7 +1,7 @@
 use crate::plugins::{devs, Plugin};
 use crate::utils::image::Image;
 
-pub const PLUGIN: Plugin = define_plugin! {
+pub static PLUGIN: Plugin = define_plugin! {
     name: "NoBuildExpiry",
     description: "Keep using this Discord build after it expires.",
     authors: &[devs::THOROREN],

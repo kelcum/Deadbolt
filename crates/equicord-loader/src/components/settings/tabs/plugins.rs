@@ -1,10 +1,14 @@
+use std::collections::HashSet;
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
-use crate::api::settings_model;
+use serde_json::Value;
+
+use crate::api::settings_model::{self, Literal, Setting};
 use crate::components::gpui::{Div, Gpui};
 use crate::patches::relaunch;
-use crate::plugins::{Plugin, PLUGINS};
+use crate::plugins::{self, Plugin};
 
 const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -20,12 +24,45 @@ const SPACE_EVENLY: u8 = 7;
 
 // Mana button variants.
 const PRIMARY: u8 = 0;
+const SECONDARY: u8 = 1;
 const DANGER: u8 = 2;
 
+const CF_UNICODETEXT: u32 = 13;
+
+#[link(name = "user32")]
+extern "system" {
+    fn OpenClipboard(owner: *mut c_void) -> i32;
+    fn CloseClipboard() -> i32;
+    fn GetClipboardData(format: u32) -> *mut c_void;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GlobalLock(memory: *mut c_void) -> *const u16;
+    fn GlobalUnlock(memory: *mut c_void) -> i32;
+    fn GlobalSize(memory: *mut c_void) -> usize;
+}
+
 static RESTART: AtomicBool = AtomicBool::new(false);
+static OPEN: Mutex<Option<&'static str>> = Mutex::new(None);
+
+// Native text borrows its string for as long as Phoenix keeps the element.
+fn intern(text: String) -> &'static str {
+    static TEXTS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+    let mut texts = TEXTS.lock().unwrap_or_else(|err| err.into_inner());
+    let texts = texts.get_or_insert_default();
+    match texts.get(text.as_str()) {
+        Some(text) => text,
+        None => {
+            let text: &'static str = Box::leak(text.into_boxed_str());
+            texts.insert(text);
+            text
+        }
+    }
+}
 
 fn set(name: &'static str, enabled: bool) {
-    let Some(plugin) = PLUGINS.iter().find(|plugin| plugin.name == name) else { return };
+    let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else { return };
     settings_model::set(&plugin.key(), enabled);
     if plugin.restart_needed {
         RESTART.store(true, Ordering::Relaxed);
@@ -33,15 +70,64 @@ fn set(name: &'static str, enabled: bool) {
 }
 
 fn disable_all() {
-    for plugin in PLUGINS.iter().filter(|plugin| !plugin.required && plugin.enabled()) {
+    for plugin in plugins::all().into_iter().filter(|plugin| !plugin.required && plugin.enabled()) {
         set(plugin.name, false);
     }
 }
 
-// Native text borrows its string, so counts come from a fixed table.
-fn count(n: usize) -> &'static str {
-    static COUNTS: OnceLock<Vec<String>> = OnceLock::new();
-    &COUNTS.get_or_init(|| (0..=PLUGINS.len()).map(|n| n.to_string()).collect())[n]
+fn open(name: Option<&'static str>) {
+    if let Ok(mut slot) = OPEN.lock() {
+        *slot = name;
+    }
+}
+
+fn change(key: &str, value: impl FnOnce(&Setting) -> Option<Value>) {
+    let all = plugins::all();
+    let Some(setting) = all.iter().flat_map(|plugin| plugin.settings).find(|setting| setting.key == key) else { return };
+    if let Some(value) = value(setting) {
+        settings_model::put(key, value);
+        if setting.restart_needed {
+            RESTART.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+// Button arguments are "<key> <choice index>" or "<key> <step>".
+fn choose(arg: &'static str) {
+    let Some((key, index)) = arg.rsplit_once(' ') else { return };
+    change(key, |setting| Some(setting.choices.get(index.parse::<usize>().ok()?)?.value.value()));
+}
+
+fn step(arg: &'static str) {
+    let Some((key, step)) = arg.rsplit_once(' ') else { return };
+    change(key, |setting| Some(Value::from(setting.value().as_f64()? + step.parse::<f64>().ok()?)));
+}
+
+fn reset(arg: &'static str) {
+    let Some((key, _)) = arg.rsplit_once(' ') else { return };
+    change(key, |setting| Some(setting.default.value()));
+}
+
+fn paste(arg: &'static str) {
+    let Some((key, _)) = arg.rsplit_once(' ') else { return };
+    // SAFETY: the clipboard owns the block, and it is only read between lock and unlock.
+    let text = unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return;
+        }
+        let memory = GetClipboardData(CF_UNICODETEXT);
+        let units = if memory.is_null() { std::ptr::null() } else { GlobalLock(memory) };
+        let text = (!units.is_null()).then(|| {
+            let units = std::slice::from_raw_parts(units, GlobalSize(memory) / 2);
+            let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
+            let text = String::from_utf16_lossy(&units[..end]);
+            GlobalUnlock(memory);
+            text
+        });
+        CloseClipboard();
+        text
+    };
+    change(key, |_| text.map(|text| Value::from(text.trim())));
 }
 
 fn row(g: &Gpui, gap: f32, justify: u8) -> Div {
@@ -87,7 +173,14 @@ fn tile(g: &Gpui, sections: &[(&'static str, &'static str)]) -> Div {
 
 fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
     // The Mana switch draws about 9px left of its box.
-    let controls = g.child(row(g, 18.0, START), g.icon("icons/CircleInformation.svg", 20.0, ICON));
+    let controls = if plugin.settings.iter().any(|setting| !setting.hidden) {
+        let cog = g.child(g.div(), g.icon("icons/Settings.svg", 20.0, ICON));
+        let arg = intern(format!("{} settings", plugin.name));
+        let cog = g.button_for(cog, arg, "Settings", SECONDARY, |arg| open(arg.strip_suffix(" settings")));
+        g.child(row(g, 18.0, START), cog)
+    } else {
+        g.child(row(g, 18.0, START), g.icon("icons/CircleInformation.svg", 20.0, ICON))
+    };
     let change: fn(&'static str, bool) = if plugin.required { |_, _| {} } else { set };
     let controls = g.child(controls, g.switch_row(plugin.name, "", "", plugin.enabled(), change));
     let header = g.style(row(g, 8.0, SPACE_BETWEEN), |style| style.px::<1>(style.layout.size + 8, 24.0));
@@ -108,7 +201,7 @@ fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
 }
 
 fn grid(g: &Gpui, mut page: Div, required: bool) -> Div {
-    let plugins: Vec<&'static Plugin> = PLUGINS.iter().filter(|plugin| plugin.required == required).collect();
+    let plugins: Vec<_> = plugins::all().into_iter().filter(|plugin| plugin.required == required).collect();
     for pair in plugins.chunks(2) {
         let right = pair.get(1).map_or_else(|| g.div(), |plugin| card(g, plugin));
         page = g.child(page, halves(g, card(g, pair[0]), right));
@@ -132,13 +225,76 @@ fn management(g: &Gpui, enabled: usize) -> Div {
     g.child(card, g.button(row(g, 0.0, FLEX_END), "Disable All Plugins", DANGER, disable_all))
 }
 
+fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
+    let value = setting.value();
+    if setting.choices.is_empty() && matches!(setting.default, Literal::Bool(_)) {
+        let checked = value.as_bool().unwrap_or_default();
+        return g.switch_row(setting.key, setting.label, setting.description, checked, |key, checked| {
+            change(key, |_| Some(Value::Bool(checked)));
+        });
+    }
+    let mut content = g.child(g.stack(8.0), g.text(setting.label, 16.0, 600.0, TEXT));
+    if !setting.description.is_empty() {
+        content = g.child(content, g.text(setting.description, 14.0, 0.0, MUTED));
+    }
+    let mut controls = row(g, 8.0, START);
+    for (index, choice) in setting.choices.iter().enumerate() {
+        let variant = if choice.value.is(&value) { PRIMARY } else { SECONDARY };
+        let arg = intern(format!("{} {index}", setting.key));
+        controls = g.child(controls, g.button_for(g.div(), arg, choice.label, variant, choose));
+    }
+    if setting.choices.is_empty() {
+        let (text, number) = match &value {
+            Value::String(text) if text.is_empty() => ("None".to_owned(), false),
+            Value::String(text) => (text.clone(), false),
+            other => (other.as_f64().unwrap_or_default().to_string(), true),
+        };
+        let shown = g.text(intern(text), 14.0, 0.0, TEXT);
+        let button = |label, action: &str, click| {
+            g.button_for(g.div(), intern(format!("{} {action}", setting.key)), label, SECONDARY, click)
+        };
+        if number {
+            controls = g.child(controls, button("-", "-1", step));
+            controls = g.child(controls, shown);
+            controls = g.child(controls, button("+", "1", step));
+        } else {
+            controls = g.child(controls, shown);
+            controls = g.child(controls, button("Paste", "paste", paste));
+        }
+        controls = g.child(controls, button("Reset", "reset", reset));
+    }
+    g.child(content, controls)
+}
+
+fn details(g: &Gpui, plugin: &'static Plugin) -> Div {
+    let mut page = g.child(g.stack(16.0), g.button(row(g, 0.0, START), "Back", SECONDARY, || open(None)));
+    page = g.child(page, g.text(plugin.name, 20.0, 700.0, TEXT));
+    page = g.child(page, g.text(plugin.description, 14.0, 0.0, MUTED));
+    if !plugin.authors.is_empty() {
+        let names: Vec<_> = plugin.authors.iter().map(|author| author.name).collect();
+        page = g.child(page, g.text(intern(names.join(", ")), 14.0, 0.0, MUTED));
+    }
+    page = g.child(page, g.divider());
+    for setting in plugin.settings.iter().filter(|setting| !setting.hidden) {
+        page = g.child(page, setting_row(g, setting));
+    }
+    g.center(page)
+}
+
 pub fn render(g: &Gpui) -> Div {
-    let enabled = PLUGINS.iter().filter(|plugin| !plugin.required && plugin.enabled()).count();
+    let plugins = plugins::all();
+    let name = OPEN.lock().ok().and_then(|name| *name);
+    if let Some(plugin) = plugins.iter().find(|plugin| Some(plugin.name) == name) {
+        return details(g, plugin);
+    }
+    let count = |n: usize| intern(n.to_string());
+    let enabled = plugins.iter().filter(|plugin| !plugin.required && plugin.enabled()).count();
+    let user = plugins.iter().filter(|plugin| plugin.userplugin).count();
     let page = g.child(g.stack(16.0), management(g, enabled));
     let stats = halves(
         g,
-        tile(g, &[("Enabled Plugins", count(enabled)), ("Total Plugins", count(PLUGINS.len()))]),
-        tile(g, &[("Total Userplugins", count(0))]),
+        tile(g, &[("Enabled Plugins", count(enabled)), ("Total Plugins", count(plugins.len()))]),
+        tile(g, &[("Total Userplugins", count(user))]),
     );
     let page = g.child(page, stats);
     let page = grid(g, g.child(page, g.text("Plugins", 16.0, 700.0, TEXT)), false);

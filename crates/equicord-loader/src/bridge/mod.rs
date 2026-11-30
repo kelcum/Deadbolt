@@ -1,0 +1,143 @@
+mod engine;
+
+use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use crate::api::gateway::Verdict;
+use crate::api::settings_model;
+use crate::plugins::{self, Dev};
+use crate::{home, log};
+
+include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
+
+// How long a Phoenix thread may wait on plugins before its data goes through unchanged.
+const BEFORE_LIMIT: Duration = Duration::from_millis(100);
+
+pub enum Task {
+    Before { event: String, data: String, deadline: Instant, reply: SyncSender<Verdict> },
+    After { event: String, data: String },
+    Setting(String),
+    Settled { plugin: String, id: u32, json: String },
+}
+
+pub struct Source {
+    name: String,
+    manifest: Value,
+    authors: &'static [Dev],
+    enabled: bool,
+    userplugin: bool,
+    code: String,
+}
+
+static TASKS: Mutex<Option<Sender<Task>>> = Mutex::new(None);
+
+fn send(task: Task) -> bool {
+    let sender = TASKS.lock().ok().and_then(|tasks| tasks.clone());
+    sender.is_some_and(|sender| sender.send(task).is_ok())
+}
+
+fn ask(event: &str, data: &str) -> Verdict {
+    let (reply, answer) = sync_channel(1);
+    let deadline = Instant::now() + BEFORE_LIMIT;
+    if !send(Task::Before { event: event.to_owned(), data: data.to_owned(), deadline, reply }) {
+        return Verdict::Pass;
+    }
+    answer.recv_timeout(BEFORE_LIMIT).unwrap_or_else(|_| {
+        log(&format!("gateway: plugins took too long on {event}, left unchanged"));
+        Verdict::Pass
+    })
+}
+
+fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
+    let mut manifest = json!({ "name": "", "description": "", "version": "", "authors": [] });
+    let mut authors = Vec::new();
+    let mut enabled = false;
+    for line in code.lines().map(str::trim).take_while(|line| line.is_empty() || line.starts_with("//")) {
+        let Some((field, value)) = line.trim_start_matches('/').trim().strip_prefix('@').and_then(|rest| rest.split_once(' '))
+        else {
+            continue;
+        };
+        let value = value.trim();
+        match field {
+            "name" | "description" | "version" => manifest[field] = Value::from(value),
+            "enabled" => enabled = value == "true",
+            "author" => {
+                let (name, id) = value.rsplit_once(' ').unwrap_or((value, ""));
+                let (name, id) = id.parse().map_or((value, 0), |id| (name, id));
+                authors.push(Dev { name: Box::leak(name.to_owned().into_boxed_str()), id });
+                manifest["authors"].as_array_mut().unwrap().push(json!({ "name": name, "id": id.to_string() }));
+            }
+            _ => {}
+        }
+    }
+    let name = manifest["name"].as_str().unwrap_or_default().to_owned();
+    if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err("its @name must be letters and digits".to_owned());
+    }
+    Ok(Source { name, manifest, authors: Vec::leak(authors), enabled, userplugin, code: code.to_owned() })
+}
+
+// A user plugin replaces a built-in one with the same name. Rust plugins are never replaced.
+fn sources() -> Vec<Source> {
+    let mut sources: Vec<Source> = Vec::new();
+    let mut add = |label: &str, code: &str, userplugin: bool| match parse(code, userplugin) {
+        Ok(source) if plugins::all().iter().any(|plugin| plugin.name == source.name) => {
+            log(&format!("plugins: {label} uses the name of a native plugin, {}", source.name));
+        }
+        Ok(source) => match sources.iter_mut().find(|other| other.name == source.name) {
+            Some(slot) => *slot = source,
+            None => sources.push(source),
+        },
+        Err(err) => log(&format!("plugins: {label} could not be read: {err}")),
+    };
+    for (label, code) in BUILTIN {
+        add(label, code, false);
+    }
+    let mut files: Vec<_> = std::fs::read_dir(home().join("plugins"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "js"))
+        .collect();
+    files.sort();
+    for path in files {
+        match std::fs::read_to_string(&path) {
+            Ok(code) => add(&path.display().to_string(), &code, true),
+            Err(err) => log(&format!("plugins: {} could not be read: {err}", path.display())),
+        }
+    }
+    sources
+}
+
+pub fn start() {
+    let (sender, tasks) = channel();
+    if let Ok(mut slot) = TASKS.lock() {
+        *slot = Some(sender);
+    }
+    settings_model::on_change(|key| {
+        if key.starts_with("plugins.") {
+            send(Task::Setting(key.to_owned()));
+        }
+    });
+    let spawned = std::thread::Builder::new().name("equicord-js".to_owned()).stack_size(8 << 20).spawn(move || {
+        let mut engine = match engine::Engine::new() {
+            Ok(engine) => engine,
+            Err(err) => return log(&format!("plugins: the JS engine could not start: {err}")),
+        };
+        for source in sources() {
+            engine.load(source);
+        }
+        log(&format!("plugins: {} loaded", plugins::all().len()));
+        engine.run(&tasks);
+    });
+    if let Err(err) = spawned {
+        log(&format!("plugins: the JS thread could not start: {err}"));
+    }
+}
+
+#[cfg(test)]
+mod tests;

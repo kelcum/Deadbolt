@@ -1,0 +1,334 @@
+use std::sync::mpsc::Receiver;
+
+use super::engine::Engine;
+use super::*;
+
+use crate::api::settings_model::tests::LOCK;
+
+struct Rig {
+    engine: Engine,
+    tasks: Receiver<Task>,
+    home: std::path::PathBuf,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        let lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let home = std::env::temp_dir().join(format!("eq-bridge-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::env::set_var("EQUICORD_HOME", &home);
+        let (sender, tasks) = channel();
+        *TASKS.lock().unwrap() = Some(sender);
+        Rig { engine: Engine::new().unwrap(), tasks, home, _lock: lock }
+    }
+
+    fn load(&mut self, name: &str, body: &str) {
+        self.engine.load(parse(&format!("// @name {name}\n// @enabled true\n{body}"), true).unwrap());
+    }
+
+    fn pump(&mut self) {
+        while let Ok(task) = self.tasks.try_recv() {
+            self.engine.handle(task);
+        }
+    }
+
+    fn before(&mut self, event: &str, data: &str) -> Option<Verdict> {
+        let (reply, answer) = sync_channel(1);
+        let deadline = Instant::now() + BEFORE_LIMIT;
+        self.engine.handle(Task::Before { event: event.to_owned(), data: data.to_owned(), deadline, reply });
+        answer.try_recv().ok()
+    }
+
+    fn after(&mut self, event: &str, data: &str) {
+        self.engine.handle(Task::After { event: event.to_owned(), data: data.to_owned() });
+    }
+
+    fn storage(&self, name: &str) -> Value {
+        let path = self.home.join("plugins-data").join(format!("{name}.json"));
+        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        *TASKS.lock().unwrap() = None;
+        for plugin in plugins::all() {
+            if plugin.name.starts_with("Test") {
+                plugins::unregister(plugin.name);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+#[test]
+fn header_fields_are_parsed_and_bad_names_rejected() {
+    let code = "// @name TestHeader\n// @description Does it.\n// @author some one 123\n// @author anon\n// @enabled true\n\n(() => {})(); // @version 9";
+    let source = parse(code, false).unwrap();
+    assert_eq!(source.name, "TestHeader");
+    assert_eq!(source.manifest["description"], "Does it.");
+    assert_eq!(source.manifest["version"], "");
+    assert_eq!((source.authors[0].name, source.authors[0].id), ("some one", 123));
+    assert_eq!((source.authors[1].name, source.authors[1].id), ("anon", 0));
+    assert!(source.enabled);
+    for bad in ["", "// @name ../x", "// @name a b", "(() => {})()"] {
+        assert!(parse(bad, true).is_err());
+    }
+}
+
+#[test]
+fn before_handlers_chain_across_plugins_and_stop_when_disabled() {
+    let mut rig = Rig::new();
+    rig.load("TestFirst", "equicord.definePlugin({ gatewayBefore: { TEST: d => ({ ...d, n: d.n + 1 }) } })");
+    rig.load("TestSecond", "equicord.definePlugin({ gatewayBefore: { TEST: d => ({ ...d, n: d.n * 10 }) } })");
+    assert!(matches!(rig.before("TEST", r#"{"n":1}"#), Some(Verdict::Replace(json)) if json == r#"{"n":20}"#));
+    assert!(matches!(rig.before("OTHER", "{}"), Some(Verdict::Pass)));
+
+    settings_model::set("plugins.TestFirst.enabled", false);
+    rig.engine.handle(Task::Setting("plugins.TestFirst.enabled".to_owned()));
+    assert!(matches!(rig.before("TEST", r#"{"n":1}"#), Some(Verdict::Replace(json)) if json == r#"{"n":10}"#));
+    settings_model::set("plugins.TestFirst.enabled", true);
+    rig.engine.handle(Task::Setting("plugins.TestFirst.enabled".to_owned()));
+    assert!(matches!(rig.before("TEST", r#"{"n":1}"#), Some(Verdict::Replace(json)) if json == r#"{"n":20}"#));
+}
+
+#[test]
+fn returning_nothing_passes_and_false_drops() {
+    let mut rig = Rig::new();
+    rig.load("TestDrop", "equicord.definePlugin({ gatewayBefore: { A: d => { d.x = 1 }, B: () => false, C: () => { throw new Error('no') } } })");
+    assert!(matches!(rig.before("A", r#"{"big":12345678901234567890}"#), Some(Verdict::Pass)));
+    assert!(matches!(rig.before("B", "{}"), Some(Verdict::Drop)));
+    assert!(matches!(rig.before("C", "{}"), Some(Verdict::Pass)));
+}
+
+#[test]
+fn plugins_cannot_see_each_other() {
+    let mut rig = Rig::new();
+    rig.load("TestLeakA", "globalThis.secret = 1; Array.prototype.evil = 1; equicord.definePlugin({})");
+    rig.load(
+        "TestLeakB",
+        "equicord.definePlugin({ start() { equicord.storage.set('seen', [typeof secret, typeof [].evil, typeof host, equicord.name]) } })",
+    );
+    assert_eq!(rig.storage("TestLeakB")["seen"], json!(["undefined", "undefined", "undefined", "TestLeakB"]));
+}
+
+#[test]
+fn a_plugin_that_fails_to_load_is_removed() {
+    let mut rig = Rig::new();
+    rig.load("TestThrows", "equicord.gateway.on('TEST', () => {}); throw new Error('boom')");
+    rig.load("TestNever", "1");
+    rig.load("TestSyntax", "equicord.definePlugin({");
+    assert!(!plugins::all().iter().any(|plugin| plugin.name.starts_with("Test")));
+    rig.load("TestFine", "equicord.definePlugin({})");
+    assert!(plugins::all().iter().any(|plugin| plugin.name == "TestFine"));
+}
+
+#[test]
+fn an_endless_loop_is_interrupted_and_stopped_after_three_strikes() {
+    let mut rig = Rig::new();
+    rig.load("TestLoop", "equicord.definePlugin({ gatewayBefore: { TEST: () => { for (;;); } } })");
+    rig.load("TestAfterLoop", "equicord.definePlugin({ gatewayBefore: { OTHER: () => false } })");
+    for _ in 0..3 {
+        let started = Instant::now();
+        assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+    let started = Instant::now();
+    assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
+    assert!(started.elapsed() < Duration::from_millis(50));
+    assert!(matches!(rig.before("OTHER", "{}"), Some(Verdict::Drop)));
+}
+
+#[test]
+fn a_late_request_is_skipped() {
+    let mut rig = Rig::new();
+    rig.load("TestLate", "equicord.definePlugin({ gatewayBefore: { TEST: () => false } })");
+    let (reply, answer) = sync_channel(1);
+    let deadline = Instant::now() - Duration::from_millis(1);
+    rig.engine.handle(Task::Before { event: "TEST".to_owned(), data: "{}".to_owned(), deadline, reply });
+    assert!(answer.try_recv().is_err());
+}
+
+#[test]
+fn settings_have_types_defaults_and_change_handlers() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestSettings",
+        r#"
+        const { OptionType: T } = equicord;
+        const settings = equicord.definePluginSettings({
+            someFlag: { type: T.BOOLEAN, description: "Flag.", default: true, onChange: v => equicord.storage.set("changed", v) },
+            size: { type: T.NUMBER, default: 4 },
+            mode: { type: T.SELECT, options: [{ label: "A", value: "a" }, { label: "B", value: "b", default: true }] },
+            note: { type: T.STRING, hidden: true },
+        });
+        equicord.definePlugin({ settings, start() { equicord.storage.set("store", { ...settings.store }); settings.store.size = 9 } });
+        "#,
+    );
+    let plugin = plugins::all().into_iter().find(|plugin| plugin.name == "TestSettings").unwrap();
+    assert_eq!(plugin.settings[0].label, "Some Flag");
+    assert_eq!(plugin.settings[0].key, "plugins.TestSettings.someFlag");
+    assert_eq!(plugin.settings[2].choices.len(), 2);
+    assert!(plugin.settings[3].hidden);
+    assert_eq!(rig.storage("TestSettings")["store"], json!({ "someFlag": true, "size": 4, "mode": "b", "note": "" }));
+    assert_eq!(plugin.settings[1].value(), 9);
+
+    settings_model::set("plugins.TestSettings.someFlag", false);
+    rig.engine.handle(Task::Setting("plugins.TestSettings.someFlag".to_owned()));
+    assert_eq!(rig.storage("TestSettings")["changed"], false);
+}
+
+#[test]
+fn promises_timers_and_requests_settle() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestAsync",
+        r#"equicord.definePlugin({
+            async start() {
+                await null;
+                equicord.storage.set("micro", true);
+                try { await equicord.RestAPI.get({ url: "/users/@me", query: { a: "b c" } }) } catch (e) { equicord.storage.set("error", e.message) }
+                await new Promise(resolve => setTimeout(resolve, 1));
+                equicord.storage.set("timer", true);
+            },
+        })"#,
+    );
+    assert_eq!(rig.storage("TestAsync")["micro"], true);
+    rig.pump();
+    assert!(rig.storage("TestAsync")["error"].is_string());
+    let (sender, tasks) = channel::<Task>();
+    let close = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(sender);
+    });
+    rig.engine.run(&tasks);
+    close.join().unwrap();
+    assert_eq!(rig.storage("TestAsync")["timer"], true);
+}
+
+#[test]
+fn absolute_urls_are_rejected() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestUrls",
+        r#"equicord.definePlugin({
+            async start() {
+                const failed = [];
+                for (const url of ["https://example.com", "//example.com", "users"]) {
+                    try { await equicord.RestAPI.get(url) } catch (e) { failed.push(e.constructor.name) }
+                }
+                equicord.storage.set("failed", failed);
+            },
+        })"#,
+    );
+    assert_eq!(rig.storage("TestUrls")["failed"], json!(["TypeError", "TypeError", "TypeError"]));
+}
+
+#[test]
+fn natives_return_values_and_throw_errors() {
+    let mut rig = Rig::new();
+    plugins::natives::register("testAdd", |args| {
+        let sum = args.as_array().ok_or("no arguments")?.iter().map(|n| n.as_i64().ok_or("not a number")).sum::<Result<i64, _>>()?;
+        Ok(json!(sum))
+    });
+    rig.load(
+        "TestNative",
+        r#"equicord.definePlugin({ start() {
+            let error;
+            try { equicord.native.testAdd("x") } catch (e) { error = e.message }
+            equicord.storage.set("out", [equicord.native.testAdd(1, 2), error]);
+        } })"#,
+    );
+    assert_eq!(rig.storage("TestNative")["out"], json!([3, "not a number"]));
+}
+
+#[test]
+fn after_handlers_see_every_event_they_asked_for() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestAfter",
+        r#"let n = 0; equicord.definePlugin({ gateway: {
+            A() { equicord.storage.set("a", ++n) },
+            "*"(d, event) { equicord.storage.set("last", event) },
+        } })"#,
+    );
+    rig.after("A", "{}");
+    rig.after("B", "{}");
+    assert_eq!(rig.storage("TestAfter"), json!({ "a": 1, "last": "B" }));
+}
+
+#[test]
+fn a_frame_goes_through_the_bus_into_js_and_back() {
+    let rig = Rig::new();
+    let (sender, tasks) = channel();
+    *TASKS.lock().unwrap() = Some(sender);
+    let engine = std::thread::spawn(move || {
+        let mut engine = Engine::new().unwrap();
+        engine.load(parse("// @name TestFrame\n// @enabled true\nequicord.definePlugin({ gatewayBefore: { TEST_FRAME: d => ({ ...d, seen: true }) } })", true).unwrap());
+        engine.run(&tasks);
+    });
+    let frame = br#"{"t":"TEST_FRAME","s":1,"op":0,"d":{"a":1}}"#;
+    let mut out = None;
+    for _ in 0..100 {
+        out = crate::api::gateway::inbound(frame).and_then(|dispatch| dispatch.frame);
+        if out.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let out: Value = serde_json::from_slice(&out.unwrap()).unwrap();
+    assert_eq!(out["d"], json!({ "a": 1, "seen": true }));
+    *TASKS.lock().unwrap() = None;
+    engine.join().unwrap();
+    drop(rig);
+}
+
+#[test]
+fn bundled_plugins_load_and_start() {
+    let mut rig = Rig::new();
+    for (label, code) in BUILTIN {
+        let source = parse(code, false).unwrap();
+        let (name, key) = (source.name.clone(), format!("plugins.{}.enabled", source.name));
+        rig.engine.load(source);
+        assert!(plugins::all().iter().any(|plugin| plugin.name == name), "{label} did not load");
+        settings_model::set(&key, true);
+        rig.engine.handle(Task::Setting(key));
+        plugins::unregister(&name);
+    }
+}
+
+#[test]
+fn typing_is_hidden_per_place() {
+    let mut rig = Rig::new();
+    let (_, code) = BUILTIN.iter().find(|(label, _)| label.starts_with("noTypingIndicators")).unwrap();
+    settings_model::set("plugins.NoTypingIndicators.enabled", true);
+    rig.engine.load(parse(code, false).unwrap());
+    assert!(matches!(rig.before("TYPING_START", r#"{"guild_id":"1"}"#), Some(Verdict::Drop)));
+    assert!(matches!(rig.before("TYPING_START", "{}"), Some(Verdict::Drop)));
+    settings_model::set("plugins.NoTypingIndicators.servers", false);
+    assert!(matches!(rig.before("TYPING_START", r#"{"guild_id":"1"}"#), Some(Verdict::Pass)));
+    assert!(matches!(rig.before("TYPING_START", "{}"), Some(Verdict::Drop)));
+    plugins::unregister("NoTypingIndicators");
+}
+
+#[test]
+fn silent_typing_follows_its_setting_and_the_plugin_switch() {
+    static CALLS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    plugins::natives::register("setSilentTyping", |args| {
+        CALLS.lock().unwrap().push(args[0].as_bool().ok_or("expected a boolean")?);
+        Ok(Value::Null)
+    });
+    let (_, code) = BUILTIN.iter().find(|(label, _)| label.starts_with("silentTyping")).unwrap();
+    settings_model::set("plugins.SilentTyping.enabled", true);
+    rig.engine.load(parse(code, false).unwrap());
+    settings_model::set("plugins.SilentTyping.isEnabled", false);
+    rig.engine.handle(Task::Setting("plugins.SilentTyping.isEnabled".to_owned()));
+    settings_model::set("plugins.SilentTyping.isEnabled", true);
+    rig.engine.handle(Task::Setting("plugins.SilentTyping.isEnabled".to_owned()));
+    settings_model::set("plugins.SilentTyping.enabled", false);
+    rig.engine.handle(Task::Setting("plugins.SilentTyping.enabled".to_owned()));
+    assert_eq!(*CALLS.lock().unwrap(), [true, false, true, false]);
+    plugins::unregister("SilentTyping");
+}

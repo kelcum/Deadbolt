@@ -1,0 +1,14 @@
+{
+    "compilerOptions": {
+        "noEmit": true,
+        "strict": true,
+        "target": "es2023",
+        "lib": ["es2023"],
+        "module": "preserve",
+        "moduleDetection": "force",
+        "types": [],
+        "skipLibCheck": true
+    },
+    "include": ["../crates/equicord-loader/equicord.d.ts", "*/manifest.ts", "*/src/**/*.ts"],
+    "exclude": ["node_modules"]
+}

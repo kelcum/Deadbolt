@@ -1,7 +1,11 @@
 #[cfg(windows)]
 pub mod ctrl_q;
 pub mod gate;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod gateway;
 #[cfg(windows)]
 pub mod krisp;
 #[cfg(windows)]
 pub mod relaunch;
+#[cfg(windows)]
+pub mod typing;
