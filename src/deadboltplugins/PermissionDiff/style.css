@@ -1,0 +1,39 @@
+/*
+ * Deadbolt, a Discord client mod
+ * Copyright (c) 2026 k3 and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+.vc-permissiondiff-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-height: 60vh;
+    overflow-y: auto;
+}
+
+.vc-permissiondiff-target {
+    font-weight: 600;
+    color: var(--header-primary);
+    margin-bottom: 4px;
+}
+
+.vc-permissiondiff-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 2px 0;
+    color: var(--text-normal);
+}
+
+.vc-permissiondiff-allow {
+    color: var(--status-positive);
+}
+
+.vc-permissiondiff-deny {
+    color: var(--status-danger);
+}
+
+.vc-permissiondiff-neutral {
+    color: var(--text-muted);
+}
