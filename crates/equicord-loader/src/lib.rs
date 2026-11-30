@@ -1,4 +1,6 @@
 mod gate;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod build_expiry;
 #[cfg(windows)]
 mod gpui;
 mod hook;
@@ -93,6 +95,12 @@ fn start() {
         log(&status);
     }
     log(&hook::self_test());
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if settings_model::get("patchBuildExpiry") {
+        if let Some(host) = Image::host() {
+            log(&build_expiry::disable(&host));
+        }
+    }
     #[cfg(windows)]
     log(&krisp::install());
     #[cfg(windows)]

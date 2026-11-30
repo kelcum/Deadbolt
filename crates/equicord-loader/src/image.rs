@@ -31,6 +31,18 @@ impl Image {
         out
     }
 
+    pub fn contains_in(&self, start: usize, end: usize, needle: &[u8]) -> bool {
+        if needle.is_empty() || start < self.base || end > self.base.saturating_add(self.size) {
+            return false;
+        }
+        let (start, end) = (start - self.base, end - self.base);
+        let bytes = self.bytes();
+        start <= end
+            && end <= bytes.len()
+            && end - start >= needle.len()
+            && bytes[start..end].windows(needle.len()).any(|w| w == needle)
+    }
+
     // A false in `mask` makes that position a wildcard.
     pub fn find_masked(&self, needle: &[u8], mask: &[bool]) -> Vec<usize> {
         let haystack = self.bytes();

@@ -13,12 +13,13 @@ pub struct Toggle {
     pub default: bool,
 }
 
-pub static TOGGLES: [Toggle; 5] = [
+pub static TOGGLES: [Toggle; 6] = [
     Toggle { key: "useQuickCss", label: "Enable Custom CSS", default: true },
     Toggle { key: "disableAnalytics", label: "Block Discord Analytics", default: true },
     Toggle { key: "autoUpdate", label: "Automatically update Equicord", default: true },
     Toggle { key: "enableReactDevtools", label: "Enable React Developer Tools", default: false },
     Toggle { key: "winCtrlQ", label: "Register Ctrl+Q to close Discord", default: false },
+    Toggle { key: "patchBuildExpiry", label: "Disable Discord build expiry", default: true },
 ];
 
 static STORE: OnceLock<RwLock<Vec<bool>>> = OnceLock::new();
