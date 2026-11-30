@@ -79,7 +79,7 @@ export default definePlugin({
 
     patches: [
         {
-            find: "getPrivateChannelsVersion()",
+            find: "getMutablePrivateChannels(),",
             replacement: {
                 match: /(?<=\{let \i=)\i\.\i\.getPrivateChannelIds\(\)(?=;return)/,
                 replace: "$self.visibleIds($&)"
