@@ -45,3 +45,4 @@ misc/bundle
 misc/scripts
 
 scripts/sync.paused
+.env
