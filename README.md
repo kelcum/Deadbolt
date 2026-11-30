@@ -456,7 +456,8 @@ That adds **Deadbolt Auto-Update** (every 5 hours) and **Deadbolt Guard** (at lo
 | **k3** | Creator and maintainer | 62 |
 | **Zot** | Contributor | 58 |
 | **m0pu** | Contributor | 1 |
-| **dxcoy** | Contributor | New |
+| **dxcoy** | Contributor | 12 |
+| **maws** | Contributor | New |
 
 Want to build something? Read [CONTRIBUTING.md](CONTRIBUTING.md), open a pull request, and ask in the [Discord](https://discord.gg/x4n). Contributors get the Deadbolt Contributor badge.
 
