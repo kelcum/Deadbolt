@@ -1,4 +1,4 @@
-use crate::sys;
+use crate::utils::sys;
 
 pub struct Image {
     pub base: usize,

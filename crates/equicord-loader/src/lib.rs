@@ -1,37 +1,19 @@
 #[cfg(windows)]
-mod artwork;
-mod gate;
-#[cfg(all(windows, target_arch = "x86_64"))]
-mod build_expiry;
+mod api;
 #[cfg(windows)]
-mod gpui;
-mod hook;
-mod image;
-#[cfg(windows)]
-mod krisp;
-#[cfg(windows)]
-mod main_settings;
+mod components;
+mod patches;
 #[cfg(windows)]
 mod plugins;
 #[cfg(windows)]
 mod proxy;
-#[cfg(windows)]
-mod relaunch;
-#[cfg(windows)]
-mod recognition;
-#[cfg(windows)]
-mod settings;
-#[cfg(windows)]
-mod settings_model;
-#[cfg(windows)]
-mod startup_timings;
-mod sys;
+mod utils;
 
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use crate::image::Image;
+use crate::utils::image::Image;
 
 static GATE_STATUS: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(windows)]
@@ -42,7 +24,7 @@ static SETTINGS_STATUS: Mutex<Option<Result<usize, String>>> = Mutex::new(None);
 fn on_attach() {
     let host = Image::host();
     let status =
-        host.as_ref().map_or_else(|| "gate: host image not found".to_owned(), gate::open);
+        host.as_ref().map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open);
     if let Ok(mut slot) = GATE_STATUS.lock() {
         *slot = Some(status);
     }
@@ -59,7 +41,7 @@ fn on_attach() {
     if let Some(host) = &host {
         // Install the sidebar before Phoenix can open settings.
         if let Ok(mut status) = SETTINGS_STATUS.lock() {
-            *status = Some(settings::install(host));
+            *status = Some(components::settings::install(host));
         }
     }
     std::thread::spawn(start);
@@ -124,23 +106,23 @@ fn start() {
         }
         None => None,
     };
-    log(&hook::self_test());
+    log(&utils::hook::self_test());
     #[cfg(all(windows, target_arch = "x86_64"))]
-    if settings_model::get("patchBuildExpiry") {
+    if api::settings_model::get("patchBuildExpiry") {
         if let Some(host) = Image::host() {
-            log(&build_expiry::disable(&host));
+            log(&patches::build_expiry::disable(&host));
         }
     }
     #[cfg(windows)]
-    log(&krisp::install());
+    log(&patches::krisp::install());
     #[cfg(windows)]
     log(&plugins::notrack::install());
     #[cfg(windows)]
-    relaunch::install();
+    patches::relaunch::install();
     #[cfg(windows)]
     if let (Some(host), Some(developer_mode)) = (Image::host(), developer_mode) {
-        recognition::start();
-        if let Err(err) = gpui::prepare(&host, developer_mode) {
+        api::recognition::start();
+        if let Err(err) = components::gpui::prepare(&host, developer_mode) {
             log(&format!("settings: GPUI controls unavailable: {err}"));
         }
     }

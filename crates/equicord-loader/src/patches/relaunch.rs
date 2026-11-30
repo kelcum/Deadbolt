@@ -7,7 +7,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 
-use crate::hook::Hook;
+use crate::utils::hook::Hook;
 use crate::log;
 
 type Handle = *mut c_void;

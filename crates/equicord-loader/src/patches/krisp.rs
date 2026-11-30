@@ -8,7 +8,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::RwLock;
 
-use crate::hook::Hook;
+use crate::utils::hook::Hook;
 
 #[link(name = "kernel32")]
 extern "system" {

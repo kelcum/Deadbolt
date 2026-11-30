@@ -1,10 +1,13 @@
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
 
-use crate::gpui::{Div, Gpui, SharedString};
-use crate::{artwork, home, log, recognition, relaunch, settings_model};
+use crate::components::gpui::{Div, Gpui, SharedString};
+use crate::api::{recognition, settings_model};
+use crate::components::artwork;
+use crate::patches::relaunch;
+use crate::{home, log};
 
-use crate::settings_model::ANALYTICS;
+use crate::api::settings_model::ANALYTICS;
 
 #[link(name = "shell32")]
 extern "system" {

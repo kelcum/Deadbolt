@@ -8,8 +8,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crate::hook::Hook;
-use crate::image::Image;
+use crate::utils::hook::Hook;
+use crate::utils::image::Image;
 
 #[link(name = "kernel32")]
 extern "system" {

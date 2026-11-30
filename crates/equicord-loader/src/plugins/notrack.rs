@@ -5,8 +5,8 @@
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::hook::Hook;
-use crate::settings_model::{self, ANALYTICS};
+use crate::utils::hook::Hook;
+use crate::api::settings_model::{self, ANALYTICS};
 
 #[link(name = "kernel32")]
 extern "system" {

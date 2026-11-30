@@ -7,8 +7,8 @@ use std::sync::OnceLock;
 
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 
-use crate::image::Image;
-use crate::artwork;
+use crate::utils::image::Image;
+use crate::components::artwork;
 
 const PREF: usize = 0x140000000;
 
@@ -559,7 +559,7 @@ impl Gpui {
     }
 
     pub fn recognition_card(&self, pattern: &'static str, mascot: &'static str, height: f32, color: [f32; 4]) -> Div {
-        let donations = pattern == crate::artwork::DONATIONS;
+        let donations = pattern == crate::components::artwork::DONATIONS;
         let card = self.style(self.card(7.0, 20.0, color, !donations), |style| {
             style.px::<1>(style.layout.min_size + 8, height);
             style.put(style.layout.overflow, [2u8; 2]); // Hidden in both axes.

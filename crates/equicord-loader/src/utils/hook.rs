@@ -1,6 +1,6 @@
 use iced_x86::{BlockEncoder, BlockEncoderOptions, Decoder, DecoderOptions, InstructionBlock};
 
-use crate::sys;
+use crate::utils::sys;
 
 const JMP_LEN: usize = 14;
 const TRAMPOLINE_CAP: usize = 128;

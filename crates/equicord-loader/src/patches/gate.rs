@@ -1,4 +1,4 @@
-use crate::image::Image;
+use crate::utils::image::Image;
 
 // cmp [rcx+?],3; jne; call access; cmp al,2; setne al; jmp; xor eax,eax
 #[cfg(windows)]

@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
-use crate::gpui::{Div, Gpui, SharedString};
+use crate::components::gpui::{Div, Gpui, SharedString};
 
 #[derive(Default)]
 struct Trace {

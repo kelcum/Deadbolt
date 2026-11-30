@@ -1,6 +1,6 @@
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::{hook::Hook, image::Image};
+use crate::utils::{hook::Hook, image::Image};
 
 pub const DONATIONS: &str = "equicord/settings/donations.svg";
 pub const CONTRIBUTIONS: &str = "equicord/settings/contributions.svg";
@@ -12,14 +12,14 @@ pub const FOLDER: &str = "equicord/settings/folder.svg";
 pub const GITHUB: &str = "equicord/settings/github.svg";
 // Equicord SpecialCard artwork from sticker 1311070116305436712, wrapped for GPUI.
 static ASSETS: [(&str, &[u8]); 8] = [
-    (DONATIONS, include_bytes!("donation-pattern.svg")),
-    (CONTRIBUTIONS, include_bytes!("contribution-pattern.svg")),
-    (DONOR_EMOJI, include_bytes!("donor-emoji.png")),
-    (VENCORD_EMOJI, include_bytes!("vencord-donor-emoji.png")),
-    (CONTRIBUTOR_EMOJI, include_bytes!("contributor-emoji.png")),
-    (RESTART, include_bytes!("restart-icon.svg")),
-    (FOLDER, include_bytes!("folder-icon.svg")),
-    (GITHUB, include_bytes!("github-icon.svg")),
+    (DONATIONS, include_bytes!("../assets/donation-pattern.svg")),
+    (CONTRIBUTIONS, include_bytes!("../assets/contribution-pattern.svg")),
+    (DONOR_EMOJI, include_bytes!("../assets/donor-emoji.png")),
+    (VENCORD_EMOJI, include_bytes!("../assets/vencord-donor-emoji.png")),
+    (CONTRIBUTOR_EMOJI, include_bytes!("../assets/contributor-emoji.png")),
+    (RESTART, include_bytes!("../assets/restart-icon.svg")),
+    (FOLDER, include_bytes!("../assets/folder-icon.svg")),
+    (GITHUB, include_bytes!("../assets/github-icon.svg")),
 ];
 static LOAD: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATE: AtomicUsize = AtomicUsize::new(0);
