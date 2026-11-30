@@ -61,7 +61,7 @@ interface HistoryStore {
     setState(state: { changes: Changes; }): void;
 }
 
-const useHistory: HistoryStore = proxyLazy(() => zustandCreate(() => ({ changes: {} })));
+export const useHistory: HistoryStore = proxyLazy(() => zustandCreate(() => ({ changes: {} })));
 
 interface RawUser {
     id: string;
