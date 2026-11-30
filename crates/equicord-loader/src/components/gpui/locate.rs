@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 
 use crate::utils::image::Image;
 
@@ -457,6 +457,270 @@ fn basics(image: &Image, developer_mode: usize) -> Result<Basics, String> {
     })
 }
 
+pub struct Sidebar {
+    pub render: usize,
+    pub nav: usize,
+    pub page_at: usize,
+    pub label: usize,
+    pub label_ctor: usize,
+    pub normalize: usize,
+    pub parent: usize,
+    pub table: usize,
+    pub table_starts: Vec<usize>,
+    pub table_ends: Vec<usize>,
+    pub bounds: Vec<usize>,
+    pub icon_table: usize,
+    pub icon_sites: Vec<usize>,
+    pub icons: Vec<u16>,
+}
+
+fn page_read(image: &Image, function: usize, arg: Register) -> Option<usize> {
+    let mut copies = vec![arg];
+    decode(image, function, 0x200).ok()?.into_iter().find_map(|ins| {
+        if ins.op0_kind() == OpKind::Register {
+            copies.retain(|&copy| copy != ins.op0_register());
+            if ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Register && copies.contains(&ins.op1_register()) {
+                copies.push(ins.op0_register());
+            }
+        }
+        (ins.mnemonic() == Mnemonic::Mov
+            && ins.op1_kind() == OpKind::Memory
+            && ins.memory_size() == MemorySize::UInt8
+            && ins.memory_index() == Register::None
+            && copies.contains(&ins.memory_base()))
+        .then(|| ins.memory_displacement64() as usize)
+    })
+}
+
+pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<Sidebar, String> {
+    const SECTIONS: usize = 6;
+    const ENTRY: usize = 0x40;
+    let (args, _) = abi(image);
+    let bytes = if args[0] == Register::RDI { [Register::DIL, Register::SIL, Register::DI] } else { [Register::CL, Register::DL, Register::CX] };
+
+    let render = image.function_start(developer_mode).ok_or("settings section renderer missing")?;
+    let page_at = page_read(image, render, args[1]).ok_or("settings active page field missing")?;
+
+    // The settings view stores a new page byte, then calls the nav bridge.
+    let around = render.saturating_sub(0x8000);
+    let view = image.read(around, 0x10000).ok_or("settings view code outside image")?;
+    let mut navs = Vec::new();
+    for hit in memchr::memmem::find_iter(view, &(page_at as u32).to_le_bytes()).map(|offset| around + offset) {
+        for store in [hit.wrapping_sub(2), hit.wrapping_sub(3)] {
+            let Ok(mut code) = decode(image, store, 0x30) else { continue };
+            let ins = code.decode();
+            if ins.mnemonic() == Mnemonic::Mov
+                && ins.op0_kind() == OpKind::Memory
+                && ins.memory_size() == MemorySize::UInt8
+                && ins.memory_displacement64() as usize == page_at
+                && ins.next_ip() as usize == hit + 4
+            {
+                navs.extend(code.into_iter().take(4).find(|ins| ins.mnemonic() == Mnemonic::Call).and_then(|ins| call_target(image, &ins)));
+            }
+        }
+    }
+    navs.sort_unstable();
+    navs.dedup();
+    let [nav] = navs[..] else {
+        return Err(format!("settings nav bridge not unique ({} matches)", navs.len()));
+    };
+    if page_read(image, nav, args[0]) != Some(page_at) {
+        return Err("settings nav bridge reads another page field".to_owned());
+    }
+
+    // The row builder indexes the section table right after loading it.
+    let mut loops = Vec::new();
+    for id in image.find(b"USER_SETTINGS_USER_SECTION") {
+        for slot in image.find(&id.to_le_bytes()) {
+            for site in image.lea_refs(slot - 8) {
+                let code: Vec<_> = decode(image, site, 0x10)?.into_iter().take(2).collect();
+                if let [lea, load] = &code[..] {
+                    if load.mnemonic() == Mnemonic::Mov && load.op1_kind() == OpKind::Memory && load.memory_index_scale() == 1
+                        && (load.memory_base() == lea.op0_register() || load.memory_index() == lea.op0_register())
+                    {
+                        loops.push((slot - 8, site));
+                    }
+                }
+            }
+        }
+    }
+    let [(table, row_loop)] = loops[..] else {
+        return Err(format!("settings section table not unique ({} matches)", loops.len()));
+    };
+
+    // Each loader of the table may bound a loop by the table size, or point at its end.
+    let table_starts = image.lea_refs(table);
+    let (mut table_ends, mut bounds) = (Vec::new(), Vec::new());
+    for &site in &table_starts {
+        let function = image.function_start(site).ok_or("settings table loader outside a function")?;
+        for ins in decode(image, function, site + 0x60 - function)? {
+            let ip = ins.ip() as usize;
+            if ip + 0x20 >= site && ip < site + 0x60
+                && ins.mnemonic() == Mnemonic::Cmp
+                && ins.op1_kind() == OpKind::Immediate32to64
+                && ((SECTIONS - 1) * ENTRY..=(SECTIONS + 1) * ENTRY).contains(&(ins.immediate32to64() as usize))
+                && ins.immediate32to64() % 8 == 0
+            {
+                bounds.push(ins.next_ip() as usize - 4);
+            }
+            if (site..site + 0x20).contains(&ip) && ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand()
+                && ins.ip_rel_memory_address() as usize == table + SECTIONS * ENTRY
+            {
+                table_ends.push(ip);
+            }
+        }
+    }
+    bounds.sort_unstable();
+    bounds.dedup();
+    if !bounds.iter().any(|&bound| bound < row_loop && bound + 0x20 > row_loop) {
+        return Err("settings row loop bound missing".to_owned());
+    }
+
+    let mut callees = direct_calls(image, row_loop, 0x2000, false)?;
+    callees.sort_unstable();
+    callees.dedup();
+    let labels: Vec<_> = callees.iter().copied().filter(|&function| {
+        let head: Vec<_> = decode(image, function, 0x20).map(|code| code.into_iter().take(4).collect()).unwrap_or_default();
+        matches!(&head[..], [push, sub, mov, movzx]
+            if push.mnemonic() == Mnemonic::Push
+                && sub.mnemonic() == Mnemonic::Sub && sub.op0_register() == Register::RSP
+                && mov.mnemonic() == Mnemonic::Mov && mov.op0_register() == push.op0_register() && mov.op1_register() == args[0]
+                && movzx.mnemonic() == Mnemonic::Movzx && movzx.op1_register() == bytes[1])
+    }).collect();
+    let [label] = labels[..] else {
+        return Err(format!("settings row label not unique ({} matches)", labels.len()));
+    };
+    // Every label arm jumps to the shared constructor call.
+    let tail = decode(image, label, 0x80)?
+        .into_iter()
+        .find(|ins| ins.mnemonic() == Mnemonic::Jmp && ins.op0_kind() == OpKind::NearBranch64)
+        .ok_or("settings row label arms missing")?
+        .near_branch_target() as usize;
+    let code: Vec<_> = decode(image, tail, 0x10)?.into_iter().take(2).collect();
+    let label_ctor = match &code[..] {
+        [mov, call] if mov.mnemonic() == Mnemonic::Mov && mov.op0_register() == args[0] => call_target(image, call),
+        _ => None,
+    }
+    .ok_or("settings row label constructor missing")?;
+
+    let normalizers: Vec<_> = callees.iter().copied().filter(|&function| {
+        let body: Vec<_> = decode(image, function, 0x20)
+            .map(|code| code.into_iter().take_while(|ins| ins.mnemonic() != Mnemonic::Ret).collect())
+            .unwrap_or_default();
+        body.len() <= 8
+            && body.iter().any(|ins| ins.mnemonic() == Mnemonic::And && ins.op1_kind() == OpKind::Immediate8 && ins.immediate8() == 0x1c)
+            && body.iter().any(|ins| ins.mnemonic() == Mnemonic::Cmp && ins.op1_kind() == OpKind::Immediate8 && ins.immediate8() == 4)
+            && body.iter().any(|ins| ins.mnemonic() == Mnemonic::Cmovne)
+    }).collect();
+    let [normalize] = normalizers[..] else {
+        return Err(format!("settings page normalizer not unique ({} matches)", normalizers.len()));
+    };
+
+    // and arg,0x1c; cmp arg,4; setne al; neg al; or al,1; ret: the parent page lookup.
+    let mut parents = Vec::new();
+    for tail in image.code().ok_or("executable code range missing")?.find(&[0x0F, 0x95, 0xC0, 0xF6, 0xD8, 0x0C, 0x01, 0xC3]) {
+        parents.extend((6..=10).map(|len| tail - len).filter(|&start| {
+            let code: Vec<_> = decode(image, start, tail - start).map(|code| code.into_iter().collect()).unwrap_or_default();
+            matches!(&code[..], [and, cmp]
+                if and.mnemonic() == Mnemonic::And && and.op0_register() == bytes[0] && and.op1_kind() == OpKind::Immediate8 && and.immediate8() == 0x1c
+                    && cmp.mnemonic() == Mnemonic::Cmp && cmp.op0_register() == bytes[0] && cmp.op1_kind() == OpKind::Immediate8 && cmp.immediate8() == 4)
+        }));
+    }
+    let [parent] = parents[..] else {
+        return Err(format!("settings parent page lookup not unique ({} matches)", parents.len()));
+    };
+
+    // The row builder, or a getter it calls, reads a u16 icon id indexed by page.
+    let mut icon_tables = Vec::new();
+    for (start, len) in std::iter::once((row_loop, 0x2000)).chain(callees.iter().map(|&function| (function, 0x20))) {
+        let Ok(code) = decode(image, start, len) else { continue };
+        let code: Vec<_> = code.into_iter().take_while(|ins| len == 0x2000 || ins.mnemonic() != Mnemonic::Ret).collect();
+        icon_tables.extend(code.windows(2).filter_map(|pair| {
+            let [lea, load] = pair else { return None };
+            (lea.mnemonic() == Mnemonic::Lea
+                && lea.is_ip_rel_memory_operand()
+                && load.mnemonic() == Mnemonic::Movzx
+                && load.memory_size() == MemorySize::UInt16
+                && load.memory_base() == lea.op0_register()
+                && load.memory_index_scale() == 2)
+                .then(|| lea.ip_rel_memory_address() as usize)
+        }));
+    }
+    icon_tables.sort_unstable();
+    icon_tables.dedup();
+    let [icon_table] = icon_tables[..] else {
+        return Err(format!("settings icon table not unique ({} matches)", icon_tables.len()));
+    };
+    let icon_sites = image.lea_refs(icon_table);
+
+    // IconName's path getter indexes the enum table, then reads the path slice
+    // from its descriptor. The packed asset catalog uses a different index.
+    const PATH_GETTER: &[u8] = &[
+        0x0F, 0xB7, 0xC1, 0x48, 0x6B, 0xC0, 0x50, 0x48, 0x8D, 0x0D, 0, 0, 0, 0,
+        0x48, 0x8B, 0x4C, 0x08, 0x10, 0x48, 0x8B, 0x41, 0x18, 0x48, 0x8B, 0x51, 0x20, 0xC3,
+    ];
+    let mut mask = [true; PATH_GETTER.len()];
+    mask[2] = false;
+    mask[10..14].fill(false);
+    let getters: Vec<_> = image.code().ok_or("executable code range missing")?.find_masked(PATH_GETTER, &mask)
+        .into_iter()
+        .filter(|&getter| decode(image, getter, 3).is_ok_and(|mut code| code.decode().op1_register() == bytes[2]))
+        .collect();
+    let [getter] = getters[..] else {
+        return Err("native icon path getter not unique".to_owned());
+    };
+    let catalog = (getter + 14).wrapping_add(image.read_i32(getter + 10) as usize);
+    let mut ids = vec![None; icons.len()];
+    for (id, record) in (0..usize::from(u16::MAX)).map_while(|id| Some((id, image.read(catalog + id * 0x50, 0x50)?))) {
+        let descriptor = usize::from_le_bytes(record[0x10..0x18].try_into().unwrap());
+        let Some(path_slice) = image.read(descriptor.wrapping_add(0x18), 16) else { break };
+        let addr = usize::from_le_bytes(path_slice[..8].try_into().unwrap());
+        let len = usize::from_le_bytes(path_slice[8..].try_into().unwrap());
+        let Some(path) = image.read(addr, len) else { break };
+        if !path.starts_with(b"icons/") || !path.ends_with(b".svg") {
+            break;
+        }
+        if let Some(index) = icons.iter().position(|&expected| path == expected.as_bytes()) {
+            ids[index] = Some(id as u16);
+        }
+        if ids.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    let icons = ids.into_iter().zip(icons)
+        .map(|(id, path)| id.ok_or_else(|| format!("native icon {path} not found")))
+        .collect::<Result<_, _>>()?;
+
+    Ok(Sidebar { render, nav, page_at, label, label_ctor, normalize, parent, table, table_starts, table_ends, bounds, icon_table, icon_sites, icons })
+}
+
+pub fn asset_loader(image: &Image) -> Result<usize, String> {
+    const FIRST_ASSET: &[u8] = b"features_ui/active-developer.svg";
+    let (args, _) = abi(image);
+    let mut loaders = Vec::new();
+    for path in image.find(FIRST_ASSET) {
+        let mut record = Vec::from(path.to_le_bytes());
+        record.extend(FIRST_ASSET.len().to_le_bytes());
+        record.extend(0usize.to_le_bytes());
+        for record in image.find(&record) {
+            for bundle in image.find(&record.to_le_bytes()) {
+                // The loader passes the bundle as its lookup's second argument.
+                for site in image.lea_refs(bundle) {
+                    if decode(image, site, 7)?.decode().op0_register() == args[1] {
+                        loaders.extend(image.function_start(site));
+                    }
+                }
+            }
+        }
+    }
+    loaders.sort_unstable();
+    loaders.dedup();
+    match loaders[..] {
+        [loader] => Ok(loader),
+        _ => Err("native artwork asset loader not unique".to_owned()),
+    }
+}
+
 pub fn builders(image: &Image, developer_mode: usize, basics: &Basics, switch: usize, button: usize, svg: usize) -> Result<Builders, String> {
     let switches = direct_calls(image, developer_mode, 0x202, false)?;
     let [switch_new, _, _, _, _, _, _, on_change, switch_into_div, ..] = switches.as_slice() else {
@@ -510,10 +774,11 @@ mod tests {
         let mut head = vec![0u8; 0x1000];
         file.read_exact(&mut head).unwrap();
         let int = |bytes: &[u8], at: usize, len: usize| bytes[at..at + len].iter().rev().fold(0, |v, &b| v << 8 | b as usize);
-        let (mut pieces, mut dynamic, mut size) = (Vec::new(), None, 0);
+        let (mut pieces, mut dynamic, mut relocs, mut size) = (Vec::new(), None, None, 0);
         if head.starts_with(b"MZ") {
             let pe = int(&head, 0x3c, 4);
             size = int(&head, pe + 0x50, 4);
+            relocs = Some((int(&head, pe + 0x30, 8), int(&head, pe + 0xb0, 4), int(&head, pe + 0xb4, 4)));
             pieces.push((0, 0, int(&head, pe + 0x54, 4)));
             let sections = pe + 0x18 + int(&head, pe + 0x14, 2);
             for section in (0..int(&head, pe + 6, 2)).map(|i| sections + i * 40) {
@@ -541,6 +806,20 @@ mod tests {
             file.read_exact(&mut bytes[rva..rva + len]).unwrap();
         }
         let base = bytes.as_ptr() as usize;
+        if let Some((preferred, mut block, end)) = relocs.map(|(preferred, at, len)| (preferred, at, at + len)) {
+            while block < end {
+                let (page, next) = (int(bytes, block, 4), block + int(bytes, block + 4, 4));
+                for entry in (block + 8..next).step_by(2) {
+                    let (kind, offset) = (int(bytes, entry, 2) >> 12, page + (int(bytes, entry, 2) & 0xfff));
+                    if kind != 10 {
+                        continue;
+                    }
+                    let value = int(bytes, offset, 8).wrapping_sub(preferred).wrapping_add(base);
+                    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+                }
+                block = next;
+            }
+        }
         if let Some((at, len)) = dynamic {
             let tag = |bytes: &[u8], wanted: usize| (at..at + len).step_by(16).find(|&entry| int(bytes, entry, 8) == wanted).map(|entry| int(bytes, entry + 8, 8));
             let (rela, rela_size) = (tag(bytes, 7).unwrap(), tag(bytes, 8).unwrap());
@@ -554,7 +833,7 @@ mod tests {
         (memory, Image::loaded(base, size))
     }
 
-    fn located(variable: &str, buffers: [usize; 3]) -> Option<(Vec<u64>, Image, Basics, Builders)> {
+    fn located(variable: &str, buffers: [usize; 3]) -> Option<(Vec<u64>, Image, Basics, Builders, Sidebar, usize)> {
         let Ok(path) = std::env::var(variable) else {
             println!("{variable} is not set, skipping");
             return None;
@@ -582,12 +861,15 @@ mod tests {
             [0x40, 0x230, 0x248, 0x298, 0x328, 0x323],
         );
         assert_eq!([builders.svg.style_box, builders.raster.style_box], [0x410, 0x410]);
-        Some((memory, image, basics, builders))
+        let sidebar = sidebar(&image, developer_mode, &["icons/Settings.svg", "icons/Clock.svg", "icons/QrCode.svg"]).unwrap();
+        assert_eq!((sidebar.page_at, &sidebar.icons[..]), (0x61f, &[547, 136, 510][..]));
+        let loader = asset_loader(&image).unwrap();
+        Some((memory, image, basics, builders, sidebar, loader))
     }
 
     #[test]
     fn locates_windows_builders() {
-        let Some((_memory, image, basics, builders)) = located("EQUICORD_TEST_PE", [0x248, 0x400, 0x600]) else { return };
+        let Some((_memory, image, basics, builders, sidebar, loader)) = located("EQUICORD_TEST_PE", [0x248, 0x400, 0x600]) else { return };
         let rva = |addr: usize| addr - image.base;
         let thunk = decode(&image, image.base + 0x8460650, 5).unwrap().decode();
         assert_eq!((thunk.mnemonic(), thunk.near_branch_target() as usize), (Mnemonic::Jmp, basics.into_any));
@@ -603,11 +885,20 @@ mod tests {
             [builders.svg.new, builders.svg.path, builders.svg.into_any, builders.raster.construct, builders.raster.add].map(rva),
             [0x8457710, 0x62ad0e0, 0x6342bf0, 0x8c6aaf0, 0x6427f60],
         );
+        let s = &sidebar;
+        assert_eq!(
+            [s.render, s.nav, s.label, s.label_ctor, s.normalize, s.parent, s.table, s.icon_table, loader].map(rva),
+            [0x10e06a, 0x10a711, 0x8b77abe, 0x89b0190, 0x8b77a96, 0x8b78255, 0x132e4e90, 0x132e8aee, 0x5e96e86],
+        );
+        assert_eq!(
+            [&s.table_starts, &s.table_ends, &s.bounds, &s.icon_sites].map(|sites| sites.iter().map(|&site| rva(site)).collect::<Vec<_>>()),
+            [vec![0x10d625, 0x1139eb, 0x113ab9], vec![0x10d634], vec![0x1139da], vec![0x113d16]],
+        );
     }
 
     #[test]
     fn locates_linux_builders() {
-        let Some((_memory, image, basics, builders)) = located("EQUICORD_TEST_ELF", [0x248, 0x328, 0x558]) else { return };
+        let Some((_memory, image, basics, builders, sidebar, loader)) = located("EQUICORD_TEST_ELF", [0x248, 0x328, 0x558]) else { return };
         let rva = |addr: usize| addr - image.base;
         assert_eq!(
             [basics.div_new, basics.location, basics.div_flex, basics.flex_col, basics.style_mut, basics.div_child, basics.div_child_button].map(rva),
@@ -620,6 +911,15 @@ mod tests {
         assert_eq!(
             [builders.svg.new, builders.svg.path, builders.svg.into_any, builders.raster.construct, builders.raster.add].map(rva),
             [0x154470e0, 0x14016ea0, 0x14658a10, 0x14180890, 0x150d96b0],
+        );
+        let s = &sidebar;
+        assert_eq!(
+            [s.render, s.nav, s.label, s.label_ctor, s.normalize, s.parent, s.table, s.icon_table, loader].map(rva),
+            [0x957f6f0, 0x957de69, 0x1267546b, 0x144901c0, 0x12675449, 0x12675b25, 0x193724f0, 0x2933948, 0x12afb4f2],
+        );
+        assert_eq!(
+            [&s.table_starts, &s.table_ends, &s.bounds, &s.icon_sites].map(|sites| sites.iter().map(|&site| rva(site)).collect::<Vec<_>>()),
+            [vec![0x955f2da, 0x9583a93, 0x9583b2a, 0x95e1bc4], vec![0x955f2ea], vec![0x9583a89, 0x95e1bd3, 0x95e1c13], vec![0x95798ef]],
         );
     }
 }

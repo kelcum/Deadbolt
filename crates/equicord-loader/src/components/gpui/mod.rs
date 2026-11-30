@@ -6,7 +6,7 @@ use core::ffi::c_void;
 use core::mem::transmute;
 use std::sync::OnceLock;
 
-pub use locate::{anchor, install, readiness, SharedString};
+pub use locate::{anchor, asset_loader, install, readiness, sidebar, SharedString, Sidebar};
 #[cfg(windows)]
 use locate::direct_calls;
 #[cfg(windows)]
@@ -121,10 +121,7 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
         }
         (switch_label, switch_description, button_scale)
     };
-    #[cfg(windows)]
     artwork::prepare(image, builders.allocate)?;
-    #[cfg(target_os = "linux")]
-    artwork::prepare(image.base, builders.allocate)?;
     CONTROLS.set(Controls {
         builders,
         #[cfg(windows)]

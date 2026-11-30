@@ -5,11 +5,12 @@ pub struct Image {
     pub size: usize,
     mapped: Vec<(usize, usize)>,
     code: Option<(usize, usize)>,
+    unwind: Option<(usize, usize)>,
 }
 
 impl Image {
     pub fn new(base: usize, size: usize) -> Image {
-        Image { base, size, mapped: vec![(0, size)], code: None }
+        Image { base, size, mapped: vec![(0, size)], code: None, unwind: None }
     }
 
     pub fn host() -> Option<Image> {
@@ -24,22 +25,31 @@ impl Image {
         };
         let mut mapped = vec![(0, size)];
         let mut code = None;
+        let mut unwind = None;
         if let Some(pe) = int(0x3c, 4).filter(|&pe| whole.read(base + pe, 4) == Some(&b"PE\0\0"[..])) {
             code = int(pe + 0x2c, 4)
                 .zip(int(pe + 0x1c, 4))
                 .map(|(start, len)| (start, start + len))
                 .filter(|&(_, end)| end <= size);
+            unwind = int(pe + 0xa0, 4).zip(int(pe + 0xa4, 4));
         } else if whole.read(base, 4) == Some(&b"\x7fELF"[..]) {
             const PT_LOAD: usize = 1;
+            const PT_GNU_EH_FRAME: usize = 0x6474e550;
             const PF_X: usize = 1;
             mapped.clear();
             let (phoff, phentsize, phnum) = (int(0x20, 8).unwrap_or(0), int(0x36, 2).unwrap_or(0), int(0x38, 2).unwrap_or(0));
             for header in (0..phnum).map(|i| phoff + i * phentsize) {
-                let (Some(PT_LOAD), Some(flags), Some(vaddr), Some(memsz)) =
+                let (Some(kind), Some(flags), Some(vaddr), Some(memsz)) =
                     (int(header, 4), int(header + 4, 4), int(header + 0x10, 8), int(header + 0x28, 8))
                 else {
                     continue;
                 };
+                if kind == PT_GNU_EH_FRAME {
+                    unwind = Some((vaddr, memsz));
+                }
+                if kind != PT_LOAD {
+                    continue;
+                }
                 let (start, end) = (vaddr & !0xfff, ((vaddr + memsz + 0xfff) & !0xfff).min(size));
                 match mapped.last_mut() {
                     Some((_, last)) if *last >= start => *last = end.max(*last),
@@ -50,7 +60,7 @@ impl Image {
                 }
             }
         }
-        Image { base, size, mapped, code }
+        Image { base, size, mapped, code, unwind }
     }
 
     fn segments(&self) -> impl Iterator<Item = (usize, &[u8])> {
@@ -156,6 +166,41 @@ impl Image {
             }
         }
         out
+    }
+
+    pub fn function_start(&self, addr: usize) -> Option<usize> {
+        let (start, len) = self.unwind?;
+        let at = self.base + start;
+        let int = |addr: usize, len: usize| self.read(addr, len).map(|bytes| bytes.iter().rev().fold(0, |v, &b| v << 8 | b as usize));
+        let elf = self.read(self.base, 4) == Some(&b"\x7fELF"[..]);
+        // .eh_frame_hdr must use the usual pcrel/udata4/datarel sdata4 encodings.
+        if elf && self.read(at, 4)? != [1, 0x1b, 0x03, 0x3b] {
+            return None;
+        }
+        let (table, stride, count) = if elf { (at + 12, 8, int(at + 8, 4)?) } else { (at, 12, len / 12) };
+        let begin = |i: usize| {
+            let value = int(table + i * stride, 4)?;
+            Some(if elf { at.wrapping_add(value as u32 as i32 as usize) } else { self.base + value })
+        };
+        let (mut low, mut high) = (0, count);
+        while low < high {
+            let middle = (low + high) / 2;
+            if begin(middle)? <= addr {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let index = low.checked_sub(1)?;
+        let function = begin(index)?;
+        let end = if elf {
+            let fde = at.wrapping_add(int(table + index * 8 + 4, 4)? as u32 as i32 as usize);
+            let pc = (fde + 8).wrapping_add(int(fde + 8, 4)? as u32 as i32 as usize);
+            (pc == function).then_some(function + int(fde + 12, 4)?)?
+        } else {
+            self.base + int(table + index * 12 + 4, 4)?
+        };
+        (addr < end).then_some(function)
     }
 
     pub fn read_i32(&self, addr: usize) -> i32 {
