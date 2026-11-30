@@ -5,7 +5,7 @@
 [![Tests](https://img.shields.io/github/actions/workflow/status/kelcum/Deadbolt/test.yml?branch=main&style=for-the-badge&label=tests&labelColor=171A21&color=b6c0cb)](https://github.com/kelcum/Deadbolt/actions/workflows/test.yml)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-b6c0cb?style=for-the-badge&labelColor=171A21)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-b6c0cb?style=for-the-badge&labelColor=171A21)](#installing)
-[![Plugins](https://img.shields.io/badge/plugins-300%2B%20%2B%20146%20originals-b6c0cb?style=for-the-badge&labelColor=171A21)](#plugins)
+[![Plugins](https://img.shields.io/badge/plugins-300%2B%20%2B%20155%20originals-b6c0cb?style=for-the-badge&labelColor=171A21)](#plugins)
 
 **The Discord mod that survives Discord updates.**
 
@@ -38,7 +38,7 @@ What sets this fork apart from vanilla Equicord:
 
 ## Plugins
 
-Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **146 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
+Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **155 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
 
 <details>
 <summary><b>Chat and messages</b> · 18</summary>
@@ -68,6 +68,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **ReplyChainView** | Read the whole conversation a reply belongs to in one window. | k3 |
 | **ReplyHighlight** | Hover a message to highlight what it replies to and its replies. | k3 |
 | **ReplyWithQuote** | Select part of a message and press Q to reply quoting just that part. | k3 |
+| **SearchSelection** | Select text in a message and search the channel for it. | k3 |
 | **SentHistory** | Alt+Up and Alt+Down cycle through what you sent in this chat. | k3 |
 | **SmartPaste** | Paste as plain text, a quote, a code block or a spoiler. | k3 |
 | **TemplatePicker** | Save and insert the messages you send often. | Zot |
@@ -82,11 +83,14 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | --- | --- | --- |
 | **BackForward** | Mouse side buttons or Alt+Left and Alt+Right go back and forward through channels. | k3 |
 | **ChannelHistory** | A list of the channels you visited this session. | Zot |
+| **CollapseAllCategories** | Adds Expand All Categories to the category menu. | k3 |
 | **JumpToDate** | Open any chat at the messages from any day. | k3 |
 | **PinsSearch** | A search box in the pinned messages popout. | k3 |
 | **QuickFind** | Ctrl+Shift+F searches every loaded message in a chat, instantly and offline. | k3 |
+| **QuietDMCollapse** | Folds DMs that have been quiet for a while. | k3 |
 | **RecentChannels** | Ctrl+Tab flips through the channels and DMs you visited last. | k3 |
 | **ReturnFromJump** | After jumping to a reply, search result or pin, one click takes you back. | k3 |
+| **SavedSearches** | Run your favorite searches from a top bar button. | k3 |
 | **SearchUserHere** | Right click someone to list what they sent in this channel, server or DM. | k3 |
 | **SessionRestore** | Save your current channel and reopen it later on request. | Zot |
 | **SharedMedia** | Every image, video, file and link shared in a chat, in one place. | k3 |
@@ -111,6 +115,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **NotificationHistory** | A bell that lists your DMs and mentions, even on Do Not Disturb. | k3 |
 | **NotificationSoundsPlus** | Extra chimes for the people, channels and servers you pick. | Zot |
 | **OnlineAlerts** | Tells you when people you pick come online or start a game. | k3 |
+| **PrivateNotifications** | Desktop notifications show who wrote, never what they wrote. | k3 |
 | **QuietHours** | Silences notifications on a schedule, except for people you pick. | k3 |
 | **ReactionAlerts** | A notification when someone reacts to your recent messages. | k3 |
 | **SilentFolder** | Mute whole server folders and clear their unread badges. | Zot |
@@ -177,6 +182,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 
 | Plugin | What it does | By |
 | --- | --- | --- |
+| **AuditLogSearch** | A search box for the server audit log. | k3 |
 | **BadgeShare** | Share your custom badges with /sharebadge and see who has them. | k3 |
 | **BadgesInChat** | Profile badges next to names in chat. | k3 |
 | **BetterFriendList** | Search and filter friends by name and status. | Zot |
@@ -217,8 +223,10 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | Plugin | What it does | By |
 | --- | --- | --- |
 | **BetterAnimations** | Smooth animations for dialogs and menus. | Zot |
+| **ContrastNames** | Makes hard to read role colored names readable. | k3 |
 | **KeybindEditor** | Rebind Discord's shortcuts and give Deadbolt actions keys of their own. | k3 |
 | **PerformanceMode** | Cuts blur, shadows and animations on slower PCs. | Zot |
+| **ReducedMotionPlus** | Keeps avatars, banners and server icons still. | k3 |
 | **ThemeDesigner** | Design a theme palette visually. | Zot |
 
 </details>
