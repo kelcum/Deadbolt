@@ -64,41 +64,24 @@ const hideable = (badge: ProfileBadge): ProfileBadge => ({
 const DEADBOLT_CREATOR_BADGE_ICON = `data:image/png;base64,${deadboltCreatorLogo}`;
 const DEADBOLT_CREATOR_IDS = teamUsers("deadbolt_creator");
 
-const DEADBOLT_CONTRIBUTOR_BADGE_ICON = "data:image/svg+xml;base64," + btoa(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+const DEADBOLT_CONTRIBUTOR_BADGE_ICON = "data:image/svg+xml;base64," + btoa(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <defs>
-    <radialGradient id="dcbg" cx="38%" cy="28%" r="78%">
-      <stop offset="0%" stop-color="#30276e"/>
-      <stop offset="100%" stop-color="#0c0a1d"/>
-    </radialGradient>
-    <linearGradient id="dcrim" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#f4f6fa"/>
-      <stop offset="50%" stop-color="#8a93a1"/>
-      <stop offset="100%" stop-color="#dfe3ea"/>
+    <linearGradient id="sil" gradientUnits="userSpaceOnUse" x1="0" y1="18" x2="0" y2="110">
+      <stop offset="0" stop-color="#f6f8fa"/>
+      <stop offset=".47" stop-color="#d3d9e0"/>
+      <stop offset=".53" stop-color="#98a2ae"/>
+      <stop offset="1" stop-color="#c9d0d8"/>
     </linearGradient>
-    <linearGradient id="dcshackle" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#9aa3b0"/>
-      <stop offset="35%" stop-color="#f6f8fb"/>
-      <stop offset="65%" stop-color="#c3cad4"/>
-      <stop offset="100%" stop-color="#6d7581"/>
-    </linearGradient>
-    <linearGradient id="dcbody" x1="0" y1="0" x2="0.6" y2="1">
-      <stop offset="0%" stop-color="#c9c0ff"/>
-      <stop offset="45%" stop-color="#7c6ff0"/>
-      <stop offset="100%" stop-color="#3d2fae"/>
-    </linearGradient>
-    <linearGradient id="dcgloss" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.5"/>
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
-    </linearGradient>
+    <mask id="m21" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <rect width="128" height="128" fill="#000"/>
+      <g transform="translate(12.8 12.8) scale(0.8)">
+        <path d="M64 16 L86 62 L64 112 L42 62 Z" fill="#fff"/>
+        <polyline points="60,38 68,54 58,64 69,86" fill="none" stroke="#000" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+      </g>
+    </mask>
   </defs>
-  <circle cx="32" cy="32" r="32" fill="url(#dcbg)"/>
-  <circle cx="32" cy="32" r="30.6" fill="none" stroke="url(#dcrim)" stroke-width="2.2" stroke-opacity="0.85"/>
-  <g transform="rotate(45 32 32)">
-    <path d="M28.6 25h6.8v26a3.4 3.4 0 0 1-6.8 0z" fill="url(#dcshackle)" stroke="#3b414b" stroke-width="0.6"/>
-    <path d="M23 18a9 9 0 0 0 5.6 8.6V30h6.8v-3.4A9 9 0 0 0 41 18a9 9 0 0 0-2-5.6V19.5l-4.2 2.4h-5.6L25 19.5v-7.1A9 9 0 0 0 23 18z" fill="url(#dcshackle)" stroke="#3b414b" stroke-width="0.6"/>
-  </g>
-  <polygon points="41,36 48,40 48,48 41,52 34,48 34,40" fill="url(#dcbody)" stroke="#231a6b" stroke-width="1"/>
-  <circle cx="41" cy="44" r="3" fill="#120e28"/>
+  <circle cx="64" cy="64" r="64" fill="#171a21"/>
+  <rect width="128" height="128" fill="url(#sil)" mask="url(#m21)"/>
 </svg>`);
 const DEADBOLT_CONTRIBUTOR_IDS = teamUsers("deadbolt_contributor");
 
@@ -117,37 +100,24 @@ const VITRA_CREATOR_IDS = teamUsers("vitra_creator");
 const RUINEDNZ_BADGE_ICON = `data:image/png;base64,${ruinednzBadge}`;
 const RUINEDNZ_IDS = teamUsers("ruinednz");
 
-const PLUGIN_CREATOR_BADGE_ICON = "data:image/svg+xml;base64," + btoa(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+const PLUGIN_CREATOR_BADGE_ICON = "data:image/svg+xml;base64," + btoa(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <defs>
-    <radialGradient id="pcbg" cx="38%" cy="28%" r="78%">
-      <stop offset="0%" stop-color="#2e323b"/>
-      <stop offset="100%" stop-color="#0e0f13"/>
-    </radialGradient>
-    <linearGradient id="pcrim" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#c9c0ff"/>
-      <stop offset="50%" stop-color="#7c6ff0"/>
-      <stop offset="100%" stop-color="#b3a8ff"/>
+    <linearGradient id="sil" gradientUnits="userSpaceOnUse" x1="0" y1="18" x2="0" y2="110">
+      <stop offset="0" stop-color="#f6f8fa"/>
+      <stop offset=".47" stop-color="#d3d9e0"/>
+      <stop offset=".53" stop-color="#98a2ae"/>
+      <stop offset="1" stop-color="#c9d0d8"/>
     </linearGradient>
-    <linearGradient id="pcpiece" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#f6f8fb"/>
-      <stop offset="45%" stop-color="#bcc4cf"/>
-      <stop offset="100%" stop-color="#5f6773"/>
-    </linearGradient>
-    <linearGradient id="pcedge" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.9"/>
-      <stop offset="60%" stop-color="#ffffff" stop-opacity="0"/>
-    </linearGradient>
+    <mask id="m22" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <rect width="128" height="128" fill="#000"/>
+      <g transform="translate(12.8 12.8) scale(0.8)">
+        <polygon points="54.84,34.38 56.89,22.61 71.11,22.61 73.16,34.38 78.46,36.58 88.25,29.71 98.29,39.75 91.42,49.54 93.62,54.84 105.39,56.89 105.39,71.11 93.62,73.16 91.42,78.46 98.29,88.25 88.25,98.29 78.46,91.42 73.16,93.62 71.11,105.39 56.89,105.39 54.84,93.62 49.54,91.42 39.75,98.29 29.71,88.25 36.58,78.46 34.38,73.16 22.61,71.11 22.61,56.89 34.38,54.84 36.58,49.54 29.71,39.75 39.75,29.71 49.54,36.58" fill="#fff"/>
+        <circle cx="64" cy="64" r="13" fill="#000"/>
+      </g>
+    </mask>
   </defs>
-  <circle cx="32" cy="32" r="32" fill="url(#pcbg)"/>
-  <circle cx="32" cy="32" r="30.6" fill="none" stroke="url(#pcrim)" stroke-width="2.2" stroke-opacity="0.9"/>
-  <g transform="translate(32 33) scale(1.14) translate(-32 -33)">
-    <g transform="translate(-1.4 0.6)">
-    <path transform="translate(1 2)" d="M17 23H25.2A5.6 5.6 0 1 1 34.8 23H43V31.2A5.6 5.6 0 1 1 43 40.8V49H17V40.8A5.6 5.6 0 1 0 17 31.2Z" fill="#000" fill-opacity="0.45"/>
-    <path d="M17 23H25.2A5.6 5.6 0 1 1 34.8 23H43V31.2A5.6 5.6 0 1 1 43 40.8V49H17V40.8A5.6 5.6 0 1 0 17 31.2Z" fill="url(#pcpiece)" stroke="#3b414b" stroke-width="0.8" stroke-linejoin="round"/>
-    <path d="M18.6 47.4V41.6M18.6 30.4V24.6H25" fill="none" stroke="url(#pcedge)" stroke-width="1.4" stroke-linecap="round"/>
-  </g>
-  </g>
-  <path d="M48.5 12.5l1.3 3.4 3.4 1.3-3.4 1.3-1.3 3.4-1.3-3.4-3.4-1.3 3.4-1.3z" fill="#e4defe"/>
+  <circle cx="64" cy="64" r="64" fill="#171a21"/>
+  <rect width="128" height="128" fill="url(#sil)" mask="url(#m22)"/>
 </svg>`);
 
 let deadboltPluginsByAuthor: Map<string, string[]> | undefined;

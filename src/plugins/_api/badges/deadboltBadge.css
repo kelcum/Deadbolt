@@ -153,7 +153,7 @@
     line-height: 0;
     isolation: isolate;
     box-shadow:
-        0 0 0 1px rgb(124 111 240 / 15%),
+        0 0 0 1px rgb(167 177 189 / 15%),
         0 1px 3px rgb(0 0 0 / 45%);
     animation: deadbolt-contributor-pulse 3s ease-in-out infinite;
 }
@@ -173,14 +173,14 @@
     inset: -45%;
     background: conic-gradient(
         from 0deg,
-        rgb(124 111 240 / 0%) 0deg,
-        rgb(201 192 255 / 65%) 35deg,
-        rgb(124 111 240 / 15%) 85deg,
-        rgb(124 111 240 / 0%) 140deg,
-        rgb(201 192 255 / 55%) 205deg,
-        rgb(124 111 240 / 15%) 260deg,
-        rgb(124 111 240 / 0%) 320deg,
-        rgb(124 111 240 / 0%) 360deg
+        rgb(167 177 189 / 0%) 0deg,
+        rgb(233 238 244 / 65%) 35deg,
+        rgb(167 177 189 / 15%) 85deg,
+        rgb(167 177 189 / 0%) 140deg,
+        rgb(233 238 244 / 55%) 205deg,
+        rgb(167 177 189 / 15%) 260deg,
+        rgb(167 177 189 / 0%) 320deg,
+        rgb(167 177 189 / 0%) 360deg
     );
     animation: deadbolt-contributor-spin 3.1s linear infinite;
     mix-blend-mode: screen;
@@ -195,7 +195,7 @@
     background: linear-gradient(
         115deg,
         transparent 42%,
-        rgb(201 192 255 / 85%) 50%,
+        rgb(233 238 244 / 85%) 50%,
         transparent 58%
     );
     transform: translateX(-160%);
@@ -235,13 +235,13 @@
     0%,
     100% {
         box-shadow:
-            0 0 0 1px rgb(124 111 240 / 15%),
+            0 0 0 1px rgb(167 177 189 / 15%),
             0 1px 3px rgb(0 0 0 / 45%);
     }
     50% {
         box-shadow:
-            0 0 0 1px rgb(124 111 240 / 35%),
-            0 0 7px rgb(124 111 240 / 55%),
+            0 0 0 1px rgb(167 177 189 / 35%),
+            0 0 7px rgb(167 177 189 / 55%),
             0 1px 3px rgb(0 0 0 / 45%);
     }
 }
@@ -257,7 +257,7 @@
 .deadbolt-contributor-tip-title {
     font-weight: 700;
     font-size: 14px;
-    background: linear-gradient(100deg, #c9c0ff, #7c6ff0 45%, #e4defe 55%, #9b8ef5);
+    background: linear-gradient(100deg, #e9eef4, #a7b1bd 45%, #ffffff 55%, #c9d0d8);
     background-size: 200% auto;
     background-clip: text;
     -webkit-text-fill-color: transparent;
