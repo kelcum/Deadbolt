@@ -1,8 +1,559 @@
+mod locate;
 #[cfg(windows)]
-mod windows;
+mod modal;
+
+use core::ffi::c_void;
+use core::mem::transmute;
+use std::sync::OnceLock;
+
+pub use locate::{anchor, asset_loader, install, readiness, sidebar, SharedString, Sidebar};
 #[cfg(windows)]
-pub use windows::*;
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-pub use linux::*;
+use locate::direct_calls;
+#[cfg(windows)]
+pub use modal::{prepare_modals, remember_workspace};
+use locate::{Builders, Style, BASICS, PREPARED};
+use crate::utils::image::Image;
+use crate::components::artwork;
+
+#[repr(C, align(16))]
+pub struct Div([u8; 0x88]);
+
+#[repr(C, align(16))]
+struct Switch([u8; 0x248]);
+
+#[repr(C, align(16))]
+struct Button([u8; 0x400]);
+
+#[repr(C, align(16))]
+struct Svg([u8; 0x600]);
+
+#[repr(C)]
+struct Callback {
+    strong: usize,
+    weak: usize,
+    action: [usize; 3],
+}
+
+#[repr(C)]
+struct CallbackVtable {
+    drop: usize,
+    size: usize,
+    align: usize,
+    call_once: *const c_void,
+    call_mut: *const c_void,
+    call: *const c_void,
+}
+
+// SAFETY: the vtable contains only immutable function pointers and layout data.
+unsafe impl Sync for CallbackVtable {}
+
+impl CallbackVtable {
+    const fn new(call: *const c_void) -> Self {
+        Self { drop: 0, size: size_of::<[usize; 3]>(), align: align_of::<usize>(), call_once: call, call_mut: call, call }
+    }
+}
+
+static SWITCH_CALLBACK: CallbackVtable = CallbackVtable::new(on_switch as *const c_void);
+static BUTTON_CALLBACK: CallbackVtable = CallbackVtable::new(on_button as *const c_void);
+#[cfg_attr(not(windows), allow(dead_code))]
+static BUTTON_FOR_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_for as *const c_void);
+
+unsafe extern "C" fn on_switch(action: *const [usize; 3], checked: bool, _window: *mut c_void, _app: *mut c_void) {
+    // SAFETY: our GPUI closure captures a change handler and the &'static str id it is called with.
+    unsafe {
+        let [change, id, len] = *action;
+        let change: fn(&'static str, bool) = transmute(change);
+        change(std::str::from_utf8_unchecked(std::slice::from_raw_parts(id as *const u8, len)), checked);
+    }
+}
+
+unsafe extern "C" fn on_button(action: *const usize, _event: *const c_void, _window: *mut c_void, _app: *mut c_void) {
+    // SAFETY: our GPUI closure captures one function pointer of this type.
+    let click: fn() = unsafe { transmute(*action) };
+    click();
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+unsafe extern "C" fn on_button_for(action: *const [usize; 3], _event: *const c_void, _window: *mut c_void, _app: *mut c_void) {
+    // SAFETY: our GPUI closure captures a click handler and the &'static str it is called with.
+    unsafe {
+        let [click, arg, len] = *action;
+        let click: fn(&'static str) = transmute(click);
+        click(std::str::from_utf8_unchecked(std::slice::from_raw_parts(arg as *const u8, len)));
+    }
+}
+
+struct Controls {
+    builders: Builders,
+    #[cfg(windows)]
+    switch_label: usize,
+    #[cfg(windows)]
+    switch_description: usize,
+    #[cfg(windows)]
+    button_scale: usize,
+}
+
+static CONTROLS: OnceLock<Controls> = OnceLock::new();
+
+#[cfg(windows)]
+fn field(image: &Image, func: usize, opcode: &[u8]) -> Result<usize, String> {
+    let code = image.read(func, 0x150).ok_or("GPUI setter outside image")?;
+    let at = code.windows(opcode.len()).position(|bytes| bytes == opcode).ok_or("GPUI setter field missing")?;
+    let offset = func + at + opcode.len();
+    Ok(image.read_i32(offset) as usize)
+}
+
+pub fn prepare(image: &Image, developer_mode: usize) -> Result<(), String> {
+    let result = prepare_controls(image, developer_mode);
+    let _ = PREPARED.set(result.is_ok());
+    result
+}
+
+fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> {
+    let basics = BASICS.get().ok_or("GPUI builders not located")?;
+    let builders = locate::builders(image, developer_mode, basics, size_of::<Switch>(), size_of::<Button>(), size_of::<Svg>())?;
+    #[cfg(windows)]
+    let (switch_label, switch_description, button_scale) = {
+        let switches = direct_calls(image, developer_mode, 0x202, false)?;
+        let [_, _, label, _, _, description, ..] = switches.as_slice() else {
+            return Err("Developer Mode switch builders missing".to_owned());
+        };
+        let switch_label = field(image, *label, &[0x48, 0x8D, 0x82])?;
+        let switch_description = field(image, *description, &[0x0F, 0xB6, 0x87])?;
+        if switch_label.max(switch_description) + size_of::<SharedString>() > builders.switch_size {
+            return Err("Developer Mode switch layout changed".to_owned());
+        }
+        let remove = anchor(image, b"forum-reaction-remove")?;
+        let code = image.read(remove, 0x40).ok_or("forum reaction button outside image")?;
+        let scale = code.windows(7).position(|bytes| matches!(bytes, [0xC6, 0x80, _, _, _, _, 1]))
+            .ok_or("forum reaction button size missing")?;
+        let button_scale = image.read_i32(remove + scale + 2) as usize;
+        if button_scale >= builders.button_size {
+            return Err("forum reaction button size outside its buffer".to_owned());
+        }
+        (switch_label, switch_description, button_scale)
+    };
+    artwork::prepare(image, builders.allocate)?;
+    CONTROLS.set(Controls {
+        builders,
+        #[cfg(windows)]
+        switch_label,
+        #[cfg(windows)]
+        switch_description,
+        #[cfg(windows)]
+        button_scale,
+    }).map_err(|_| "GPUI controls already prepared".to_owned())
+}
+
+pub struct Gpui;
+
+impl Gpui {
+    pub fn new(_base: usize) -> Gpui {
+        Gpui
+    }
+
+    fn callback(&self, target: *mut u8, action: [usize; 3], vtable: &'static CallbackVtable) {
+        let controls = &CONTROLS.get().unwrap().builders;
+        // SAFETY: Phoenix allocates and later drops this Rc using its own allocator.
+        unsafe {
+            let allocate: extern "C" fn(usize, usize) -> *mut Callback = transmute(controls.allocate);
+            let rc = allocate(align_of::<Callback>(), size_of::<Callback>());
+            rc.write(Callback { strong: 1, weak: 1, action });
+            target.cast::<*mut Callback>().write_unaligned(rc);
+            target.add(size_of::<usize>()).cast::<*const CallbackVtable>().write_unaligned(vtable);
+        }
+    }
+
+    pub fn button(&self, parent: Div, label: &'static str, variant: u8, click: fn()) -> Div {
+        let id = if cfg!(windows) { label.trim() } else { label.trim_start() };
+        self.any_button(parent, id, label, variant, [click as usize, 0, 0], &BUTTON_CALLBACK)
+    }
+
+    // arg doubles as the element ID, so it must be unique on the page.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn button_for(&self, parent: Div, arg: &'static str, label: &'static str, variant: u8, click: fn(&'static str)) -> Div {
+        let action = [click as usize, arg.as_ptr() as usize, arg.len()];
+        self.any_button(parent, arg, label, variant, action, &BUTTON_FOR_CALLBACK)
+    }
+
+    fn any_button(
+        &self,
+        mut parent: Div,
+        id: &'static str,
+        label: &'static str,
+        variant: u8,
+        action: [usize; 3],
+        vtable: &'static CallbackVtable,
+    ) -> Div {
+        let controls = CONTROLS.get().unwrap();
+        let builders = &controls.builders;
+        let mut button = Button([0; 0x400]);
+        let mut out = Div([0; 0x88]);
+        let text = SharedString::new(label);
+        // SAFETY: prepared builders consume native button and div buffers.
+        unsafe {
+            let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
+            new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &text);
+            button.0[builders.button_variant] = variant;
+            #[cfg(windows)]
+            { button.0[controls.button_scale] = 1; } // Mana's small button.
+            self.callback(button.0.as_mut_ptr().add(builders.button_click), action, vtable);
+            let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
+            child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
+        }
+        out
+    }
+
+    pub fn flex(&self, mut div: Div) -> Div {
+        let mut out = Div([0; 0x88]);
+        // SAFETY: the native builder moves the div into the return buffer.
+        unsafe {
+            let flex: extern "C" fn(*mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_flex);
+            flex(out.0.as_mut_ptr(), div.0.as_mut_ptr());
+        }
+        out
+    }
+
+    pub fn style(&self, mut div: Div, apply: impl FnOnce(Style)) -> Div {
+        // SAFETY: the ActionRow style accessor returns this Div's live refinement.
+        unsafe {
+            let style_mut: extern "C" fn(*mut u8) -> *mut u8 = transmute(BASICS.get().unwrap().style_mut);
+            apply(Style { ptr: style_mut(div.0.as_mut_ptr()), layout: &CONTROLS.get().unwrap().builders.layout });
+        }
+        div
+    }
+
+    pub fn gap(&self, div: Div, gap: f32) -> Div {
+        self.style(div, |style| style.px::<2>(style.layout.gap, gap))
+    }
+
+    pub fn stack(&self, gap: f32) -> Div {
+        let div = self.gap(self.flex_col(self.flex(self.div())), gap);
+        if cfg!(windows) { div } else { self.style(div, |style| style.width(1.0)) }
+    }
+
+    pub fn center(&self, content: Div) -> Div {
+        let content = self.style(content, |style| {
+            style.width(1.0);
+            style.px::<1>(style.layout.max_size, if cfg!(windows) { 696.0 } else { 640.0 });
+        });
+        let root = self.style(self.stack(0.0), |style| {
+            style.width(1.0);
+            style.put(style.layout.align_items, 4u8);
+        });
+        self.child(root, content)
+    }
+
+    pub fn card(&self, gap: f32, padding: f32, color: [f32; 4], bordered: bool) -> Div {
+        self.style(self.stack(gap), |style| {
+            style.px::<4>(style.layout.padding, padding);
+            style.px::<4>(style.layout.corner_radii, 6.0);
+            if bordered {
+                style.border();
+            }
+            style.background(color);
+        })
+    }
+
+    pub fn divider(&self) -> Div {
+        self.style(self.div(), |style| {
+            style.px::<1>(style.layout.size + 8, 1.0);
+            style.background([0.65, 0.05, 0.65, 0.18]);
+        })
+    }
+
+    fn svg_layer(&self, mut div: Div, asset: &'static str, layout: impl FnOnce(&Style)) -> Div {
+        let controls = &CONTROLS.get().unwrap().builders;
+        let basics = BASICS.get().unwrap();
+        let svg = &controls.svg;
+        let mut initial = Svg([0; 0x600]);
+        let mut art = Svg([0; 0x600]);
+        let mut element = [0u64; 4];
+        // SAFETY: all builders and their buffers follow the native bundled SVG path.
+        unsafe {
+            let new: extern "C" fn(*mut u8, *const u8) = transmute(svg.new);
+            let path: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(svg.path);
+            let into_any: extern "C" fn(*mut u64, *mut u8) = transmute(svg.into_any);
+            let push: extern "C" fn(*mut u8, *mut u64) = transmute(basics.push);
+            new(initial.0.as_mut_ptr(), basics.location as *const u8);
+            path(art.0.as_mut_ptr(), initial.0.as_mut_ptr(), asset.as_ptr(), asset.len());
+            let ptr = art.0.as_ptr().add(svg.style_box).cast::<*mut u8>().read_unaligned();
+            let style = Style { ptr, layout: &controls.layout };
+            style.put(style.layout.position, 1u8);
+            style.put(style.layout.text_color, 1u32);
+            style.put(style.layout.text_color + 4, [0.0f32, 0.0, 1.0, 1.0]);
+            layout(&style);
+            into_any(element.as_mut_ptr(), art.0.as_mut_ptr());
+            push(div.0.as_mut_ptr().add(basics.children), element.as_mut_ptr());
+        }
+        div
+    }
+
+    pub fn recognition_card(&self, pattern: &'static str, mascot: &'static str, height: f32, color: [f32; 4]) -> Div {
+        let donations = pattern == crate::components::artwork::DONATIONS;
+        let card = self.style(self.card(7.0, if cfg!(windows) { 20.0 } else { 18.0 }, color, !donations), |style| {
+            style.px::<1>(style.layout.min_size + 8, height);
+            style.put(style.layout.overflow, [2u8; 2]); // Hidden in both axes.
+        });
+        let card = self.svg_layer(card, pattern, |style| {
+            let percent = |fraction: f32| (u64::from(fraction.to_bits()) << 32) | 2;
+            // GPUI fits SVGs inside their bounds. Extend the donation art into the clipped edges.
+            if donations {
+                style.put(style.layout.inset, [percent(-0.05); 4]);
+                style.put(style.layout.size, [percent(1.1); 2]);
+            } else {
+                style.px::<4>(style.layout.inset, 0.0);
+                style.put(style.layout.size, [percent(1.0); 2]);
+            }
+            style.put(style.layout.text_color + 4, [0.0f32, 0.0, 1.0, 0.70]);
+        });
+        let mascot = self.style(self.image(mascot, 56.0), |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<1>(style.layout.inset, 24.0);
+            style.px::<1>(style.layout.inset + 8, 22.0);
+        });
+        self.child(card, mascot)
+    }
+
+    pub fn image(&self, asset: &'static str, size: f32) -> Div {
+        let mut layer = self.style(self.div(), |style| style.px::<2>(style.layout.size, size));
+        let controls = &CONTROLS.get().unwrap().builders;
+        let raster = &controls.raster;
+        let mut img = Svg([0; 0x600]);
+        let mut out = Div([0; 0x88]);
+        // SAFETY: the decoded builders construct and consume the host Img.
+        unsafe {
+            let new: extern "C" fn(*mut u8, *const u8, usize, *const u8) = transmute(raster.construct);
+            let add: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(raster.add);
+            new(img.0.as_mut_ptr(), asset.as_ptr(), asset.len(), BASICS.get().unwrap().location as *const u8);
+            let ptr = img.0.as_ptr().add(raster.style_box).cast::<*mut u8>().read_unaligned();
+            Style { ptr, layout: &controls.layout }.px::<2>(controls.layout.size, size);
+            add(out.0.as_mut_ptr(), layer.0.as_mut_ptr(), img.0.as_mut_ptr());
+        }
+        out
+    }
+
+    #[cfg(windows)]
+    pub fn icon(&self, asset: &'static str, size: f32, color: [f32; 4]) -> Div {
+        let group = self.style(self.div(), |style| style.px::<2>(style.layout.size, size));
+        self.svg_layer(group, asset, |style| {
+            style.px::<4>(style.layout.inset, 0.0);
+            style.px::<2>(style.layout.size, size);
+            style.put(style.layout.text_color + 4, color);
+        })
+    }
+
+    pub fn card_text(&self, text: &'static str, size: f32, bold: bool, dark: bool) -> Div {
+        let color = [0.0, 0.0, if dark { 0.10 } else { 1.0 }, 1.0];
+        let line = self.text(text, if cfg!(windows) { size } else { size + 3.0 }, if bold { 700.0 } else { 0.0 }, color);
+        self.style(line, |style| style.width(0.80))
+    }
+
+    pub fn text(&self, text: &'static str, size: f32, weight: f32, color: [f32; 4]) -> Div {
+        let mut line = self.style(self.div(), |style| {
+            style.px::<1>(style.layout.font_size, size);
+            if weight > 0.0 {
+                style.put(style.layout.font_weight, 1u32);
+                style.put(style.layout.font_weight + 4, weight);
+            }
+            style.put(style.layout.text_color, 1u32);
+            style.put(style.layout.text_color + 4, color);
+        });
+        let mut out = Div([0; 0x88]);
+        let mut child = SharedString::new(text);
+        // SAFETY: the native builder appends the borrowed string element and moves the Div to out.
+        unsafe {
+            let add: extern "C" fn(*mut u8, *mut u8, *mut SharedString) =
+                transmute(BASICS.get().unwrap().div_child_text);
+            add(out.0.as_mut_ptr(), line.0.as_mut_ptr(), &mut child);
+        }
+        out
+    }
+
+    pub fn action_row(&self, equal_width: bool, backplate: Option<[f32; 4]>, actions: &[(&'static str, &'static str, f32, fn())]) -> Div {
+        let mut row = self.style(self.flex(self.div()), |style| {
+            if cfg!(windows) {
+                style.px::<2>(style.layout.gap, if equal_width { 0.0 } else { 8.0 });
+            } else {
+                style.px::<2>(style.layout.gap, 6.0);
+                if equal_width {
+                    style.put(style.layout.flex_wrap, 1u8);
+                }
+            }
+        });
+        let (icon_width, icon_size) = if cfg!(windows) { (28.0, 18.0) } else { (20.0, 14.0) };
+        for &(label, icon, label_width, click) in actions {
+            let mut cell = self.div();
+            if equal_width {
+                cell = self.style(cell, |style| {
+                    if cfg!(windows) {
+                        style.width(1.0 / 3.0);
+                        style.px::<4>(style.layout.padding, 3.0);
+                    } else {
+                        style.px::<1>(style.layout.flex_basis, 0.0);
+                        style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
+                        style.px::<1>(style.layout.min_size, 200.0);
+                    }
+                });
+            }
+            if let Some(color) = backplate {
+                cell = self.style(cell, |style| {
+                    style.px::<4>(style.layout.corner_radii, 6.0);
+                    style.background(color);
+                });
+            }
+            let button = self.button(cell, label, 1, click);
+            if icon.is_empty() {
+                row = self.child(row, button);
+                continue;
+            }
+            let layer = self.style(self.flex(self.div()), |style| {
+                style.put(style.layout.position, 1u8);
+                style.px::<4>(style.layout.inset, 0.0);
+                style.put(style.layout.align_items, 4u8);
+                style.put(style.layout.justify_content, 4u8);
+            });
+            let group = self.style(self.div(), |style| {
+                style.px::<1>(style.layout.size, label_width + icon_width);
+                style.px::<1>(style.layout.size + 8, icon_size);
+            });
+            let glyph = self.svg_layer(group, icon, |style| {
+                style.px::<4>(style.layout.inset, 0.0);
+                if cfg!(windows) && label.ends_with('\u{2003}') {
+                    style.px::<1>(style.layout.inset + 24, label_width + 10.0);
+                }
+                style.px::<2>(style.layout.size, icon_size);
+                if icon == "icons/HeartOutline.svg" {
+                    style.put(style.layout.text_color + 4, [0.91f32, 0.75, 0.71, 1.0]);
+                }
+            });
+            row = self.child(row, self.child(button, self.child(layer, glyph)));
+        }
+        row
+    }
+
+    pub fn switch_row(&self, id: &'static str, title: &'static str, description: &'static str, checked: bool, change: fn(&'static str, bool)) -> Div {
+        let controls = CONTROLS.get().unwrap();
+        let mut switch = Switch([0; 0x248]);
+        let mut out = Div([0; 0x88]);
+        let ptr = switch.0.as_mut_ptr();
+        // SAFETY: the identified optional strings and callback are empty in Switch::new.
+        unsafe {
+            let new: extern "C" fn(*mut u8, *const u8, usize, u8) -> *mut u8 = transmute(controls.builders.switch_new);
+            new(ptr, id.as_ptr(), id.len(), checked as u8);
+            #[cfg(windows)]
+            if !title.is_empty() {
+                ptr.add(controls.switch_label).cast::<SharedString>().write_unaligned(SharedString::new(title));
+                ptr.add(controls.switch_description).cast::<SharedString>().write_unaligned(SharedString::new(description));
+            }
+            self.callback(ptr.add(controls.builders.switch_change), [change as usize, id.as_ptr() as usize, id.len()], &SWITCH_CALLBACK);
+            let into_div: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(controls.builders.switch_into_div);
+            into_div(out.0.as_mut_ptr(), ptr);
+        }
+        if cfg!(windows) {
+            return out;
+        }
+        let text = self.style(self.text_block(&SharedString::new(title), &SharedString::new(description)), |style| {
+            style.width(1.0);
+            style.px::<1>(style.layout.min_size, 0.0);
+        });
+        let out = self.style(out, |style| {
+            style.px::<1>(style.layout.size, 66.0);
+            style.put(style.layout.flex_shrink, 1u64);
+        });
+        let row = self.style(self.flex(self.div()), |style| {
+            style.width(1.0);
+            style.put(style.layout.align_items, 4u8);
+            style.px::<2>(style.layout.gap, 16.0);
+        });
+        self.child(self.child(row, text), out)
+    }
+
+    pub fn div(&self) -> Div {
+        let basics = BASICS.get().unwrap();
+        let mut d = Div([0u8; 0x88]);
+        // SAFETY: calling Discord's div_new with its native ABI.
+        unsafe {
+            let f: extern "C" fn(*mut u8, *const u8) -> *mut u8 = transmute(basics.div_new);
+            f(d.0.as_mut_ptr(), basics.location as *const u8);
+        }
+        d
+    }
+
+    pub fn flex_col(&self, mut d: Div) -> Div {
+        let mut out = Div([0u8; 0x88]);
+        // SAFETY: div_flex_col(sret, self); copies the 0x88 handle self->sret.
+        unsafe {
+            let f: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(BASICS.get().unwrap().flex_col);
+            f(out.0.as_mut_ptr(), d.0.as_mut_ptr());
+        }
+        out
+    }
+
+    pub fn text_block(&self, title: &SharedString, subtitle: &SharedString) -> Div {
+        if !cfg!(windows) {
+            let mut parent = self.flex_col(self.flex(self.div()));
+            for text in [title, subtitle] {
+                let mut out = Div([0; 0x88]);
+                let mut text = *text;
+                unsafe {
+                    let add: extern "C" fn(*mut u8, *mut u8, *mut SharedString) =
+                        transmute(BASICS.get().unwrap().div_child_text);
+                    add(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), &mut text);
+                }
+                parent = out;
+            }
+            return parent;
+        }
+        let mut out = Div([0u8; 0x88]);
+        // SAFETY: text_block(sret, *const SharedString, *const SharedString).
+        unsafe {
+            let f: extern "C" fn(*mut u8, *const SharedString, *const SharedString) -> *mut u8 =
+                transmute(BASICS.get().unwrap().text_block);
+            f(out.0.as_mut_ptr(), title, subtitle);
+        }
+        out
+    }
+
+    pub fn child(&self, mut parent: Div, mut child: Div) -> Div {
+        let mut out = Div([0u8; 0x88]);
+        // SAFETY: div_child_div(sret, self, child); child is converted and pushed
+        // into self's children, then self is copied to sret.
+        unsafe {
+            let f: extern "C" fn(*mut u8, *mut u8, *mut u8) -> *mut u8 =
+                transmute(BASICS.get().unwrap().div_child);
+            f(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), child.0.as_mut_ptr());
+        }
+        out
+    }
+
+    pub fn into_any(&self, mut d: Div, sret: *mut u8) {
+        // SAFETY: sret points at the 32-byte AnyElement slot handed to the hook.
+        unsafe {
+            let f: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(BASICS.get().unwrap().into_any);
+            f(sret, d.0.as_mut_ptr());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static SWITCH: AtomicUsize = AtomicUsize::new(0);
+
+    fn change(id: &'static str, checked: bool) {
+        SWITCH.store(id.len() * 2 + usize::from(checked), Ordering::Relaxed);
+    }
+
+    #[test]
+    fn switch_callback_forwards_id_and_value() {
+        let id = "abc";
+        let action = [change as fn(&'static str, bool) as usize, id.as_ptr() as usize, id.len()];
+        let invoke: unsafe extern "C" fn(*const [usize; 3], bool, *mut c_void, *mut c_void) =
+            unsafe { transmute(SWITCH_CALLBACK.call_mut) };
+        unsafe { invoke(&action, true, std::ptr::null_mut(), std::ptr::null_mut()) };
+        assert_eq!(SWITCH.load(Ordering::Relaxed), 7);
+    }
+}

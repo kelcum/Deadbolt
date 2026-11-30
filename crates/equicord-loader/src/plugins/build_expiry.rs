@@ -110,10 +110,7 @@ mod tests {
     }
 
     fn image(code: &[u8]) -> Image {
-        Image {
-            base: code.as_ptr() as usize,
-            size: code.len(),
-        }
+        Image::new(code.as_ptr() as usize, code.len())
     }
 
     #[test]

@@ -130,6 +130,18 @@ fn paste(arg: &'static str) {
     change(key, |_| text.map(|text| Value::from(text.trim())));
 }
 
+fn info(name: &'static str) -> (&'static str, &'static str) {
+    let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else { return (name, "") };
+    let authors: Vec<&str> = plugin.authors.iter().map(|dev| dev.name).collect();
+    let mut message = format!("{}\n\nAuthors: {}", plugin.description, authors.join(", "));
+    if plugin.required {
+        message.push_str("\n\nThis plugin is required.");
+    } else if plugin.restart_needed {
+        message.push_str("\n\nChanges to this plugin need a restart.");
+    }
+    (name, intern(message))
+}
+
 fn row(g: &Gpui, gap: f32, justify: u8) -> Div {
     g.style(g.flex(g.div()), |style| {
         style.px::<2>(style.layout.gap, gap);
@@ -173,10 +185,8 @@ fn tile(g: &Gpui, sections: &[(&'static str, &'static str)]) -> Div {
 
 fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
     // The Mana switch draws about 9px left of its box.
-    let controls = if plugin.settings.iter().any(|setting| !setting.hidden) {
-        let arg = intern(format!("{} settings", plugin.name));
-        let button = g.button_for(g.div(), arg, "\u{2003}", SECONDARY, |arg| open(arg.strip_suffix(" settings")));
-        // The Mana button only catches the click; the bare icon is drawn over it.
+    // The Mana button only catches the click; the bare icon is drawn over it.
+    let overlay = |button: Div, icon: Div| {
         let button = g.style(button, |style| {
             style.put(style.layout.position, 1u8);
             style.px::<4>(style.layout.inset, 0.0);
@@ -185,11 +195,21 @@ fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
             style.put(style.layout.opacity + 4, 0.0f32);
         });
         let area = g.style(g.div(), |style| style.px::<2>(style.layout.size, 20.0));
-        let cog = g.child(g.child(area, button), g.icon("icons/Settings.svg", 20.0, ICON));
-        g.child(row(g, 18.0, START), cog)
-    } else {
-        g.child(row(g, 18.0, START), g.icon("icons/CircleInformation.svg", 20.0, ICON))
+        g.child(g.child(area, button), icon)
     };
+    let icon = if plugin.settings.iter().any(|setting| !setting.hidden) {
+        let arg = intern(format!("{} settings", plugin.name));
+        let button = g.button_for(g.div(), arg, "\u{2003}", SECONDARY, |arg| open(arg.strip_suffix(" settings")));
+        overlay(button, g.icon("icons/Settings.svg", 20.0, ICON))
+    } else {
+        let icon = g.icon("icons/CircleInformation.svg", 20.0, ICON);
+        let id = intern(format!("{}-info", plugin.name));
+        match g.info_button(g.div(), id, plugin.name, info) {
+            Some(button) => overlay(button, icon),
+            None => icon,
+        }
+    };
+    let controls = g.child(row(g, 18.0, START), icon);
     let change: fn(&'static str, bool) = if plugin.required { |_, _| {} } else { set };
     let controls = g.child(controls, g.switch_row(plugin.name, "", "", plugin.enabled(), change));
     let header = g.style(row(g, 8.0, SPACE_BETWEEN), |style| style.px::<1>(style.layout.size + 8, 24.0));

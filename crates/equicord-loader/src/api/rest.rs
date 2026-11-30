@@ -165,7 +165,7 @@ mod native {
 
     pub(super) fn resolve() -> Result<Native, String> {
         let &(base, size) = IMAGE.get().ok_or("host image not found")?;
-        let image = Image { base, size };
+        let image = Image::loaded(base, size);
         let code = image.code().ok_or("executable code range missing")?;
 
         let clone = find(&code, "static Bytes clone", STATIC_CLONE)?;
@@ -476,7 +476,7 @@ mod tests {
             let len = (read(at + 0x10, 4) as usize).min(read(at + 8, 4) as usize);
             copy(read(at + 0xc, 4) as usize, read(at + 0x14, 4) as usize, len);
         }
-        Image { base, size }
+        Image::loaded(base, size)
     }
 
     #[test]
