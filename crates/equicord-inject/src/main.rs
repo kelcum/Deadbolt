@@ -65,7 +65,44 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("--install") => install(),
         Some("--uninstall") => uninstall(),
+        Some("--relaunch") => {
+            if let Err(error) = wait_for_previous_client() {
+                eprintln!("equicord-inject: relaunch failed: {error}");
+                std::process::exit(1);
+            }
+            launch_and_inject();
+        }
         _ => launch_and_inject(),
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_previous_client() -> std::io::Result<()> {
+    use std::ffi::c_void;
+    use std::io::{Error, ErrorKind};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    const SYNCHRONIZE: u32 = 0x00100000;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    let pid = std::env::args().nth(2).and_then(|s| s.parse::<u32>().ok()).filter(|&pid| pid != 0)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "expected a Discord process ID"))?;
+    // SAFETY: the handle is requested only for waiting and closed here.
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            let error = Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER) { Ok(()) } else { Err(error) };
+        }
+        let wait = WaitForSingleObject(handle, u32::MAX);
+        let error = Error::last_os_error();
+        CloseHandle(handle);
+        if wait == 0 { Ok(()) } else { Err(error) }
     }
 }
 

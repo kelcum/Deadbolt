@@ -1,9 +1,10 @@
 // Ctrl+R persistence: Discord restarts via a helper it spawns that relaunches
 // ZED_RESTART_EXECUTABLE; we hook CreateProcessW and repoint that at our injector.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 
 use crate::hook::Hook;
@@ -18,6 +19,12 @@ extern "system" {
     fn SetEnvironmentVariableW(name: *const u16, value: *const u16) -> i32;
     fn GetModuleHandleExW(flags: u32, addr: *const c_void, module: *mut Handle) -> i32;
     fn GetModuleFileNameW(module: Handle, filename: *mut u16, size: u32) -> u32;
+    fn GetCurrentThreadId() -> u32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn PostThreadMessageW(thread: u32, message: u32, wparam: usize, lparam: isize) -> i32;
 }
 
 type CreateProcessWFn = unsafe extern "system" fn(
@@ -34,6 +41,7 @@ type CreateProcessWFn = unsafe extern "system" fn(
 ) -> i32;
 
 static TRAMP: AtomicUsize = AtomicUsize::new(0);
+static REQUESTED: AtomicBool = AtomicBool::new(false);
 
 fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
@@ -78,6 +86,42 @@ fn injector_path() -> Option<PathBuf> {
     let exe =
         PathBuf::from(OsString::from_wide(&buf[..n])).with_file_name("equicord-inject.exe");
     exe.exists().then_some(exe)
+}
+
+pub fn request() {
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    const WM_QUIT: u32 = 0x0012;
+    let Some(injector) = injector_path() else {
+        log("relaunch: injector not found");
+        return;
+    };
+    if REQUESTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: the native button callback runs on Phoenix's message loop.
+    let ui_thread = unsafe { GetCurrentThreadId() };
+    // Starting a child on the UI thread can re-enter GPUI's event dispatch.
+    std::thread::spawn(move || {
+        let result = std::process::Command::new(injector)
+            .args(["--relaunch", &std::process::id().to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+        match result {
+            Ok(mut child) => {
+                // SAFETY: WM_QUIT is a thread message and carries no pointers.
+                if unsafe { PostThreadMessageW(ui_thread, WM_QUIT, 0, 0) } == 0 {
+                    log(&format!("relaunch: {}", std::io::Error::last_os_error()));
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    REQUESTED.store(false, Ordering::Relaxed);
+                }
+            }
+            Err(error) => {
+                log(&format!("relaunch: {error}"));
+                REQUESTED.store(false, Ordering::Relaxed);
+            }
+        }
+    });
 }
 
 fn redirect(environment: *const c_void) {

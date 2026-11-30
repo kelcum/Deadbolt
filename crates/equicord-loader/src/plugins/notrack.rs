@@ -6,6 +6,7 @@ use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::hook::Hook;
+use crate::settings_model::{self, ANALYTICS};
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -29,7 +30,7 @@ extern "system" fn getaddrinfo_detour(
     hints: *const c_void,
     result: *mut *mut c_void,
 ) -> i32 {
-    if !node.is_null() {
+    if !node.is_null() && settings_model::get(ANALYTICS.key) {
         // SAFETY: getaddrinfo's node name is a NUL-terminated C string when non-null.
         let host = unsafe { CStr::from_ptr(node.cast()) }.to_string_lossy().to_lowercase();
         if is_analytics_host(&host) {
@@ -51,7 +52,7 @@ extern "system" fn getaddrinfow_detour(
     hints: *const c_void,
     result: *mut *mut c_void,
 ) -> i32 {
-    if !node.is_null() {
+    if !node.is_null() && settings_model::get(ANALYTICS.key) {
         let mut len = 0usize;
         // SAFETY: a NUL-terminated wide string per the GetAddrInfoW contract.
         while unsafe { *node.add(len) } != 0 {

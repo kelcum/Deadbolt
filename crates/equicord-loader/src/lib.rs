@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod artwork;
 mod gate;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod build_expiry;
@@ -8,15 +10,21 @@ mod image;
 #[cfg(windows)]
 mod krisp;
 #[cfg(windows)]
+mod main_settings;
+#[cfg(windows)]
 mod plugins;
 #[cfg(windows)]
 mod proxy;
 #[cfg(windows)]
 mod relaunch;
 #[cfg(windows)]
+mod recognition;
+#[cfg(windows)]
 mod settings;
 #[cfg(windows)]
 mod settings_model;
+#[cfg(windows)]
+mod startup_timings;
 mod sys;
 
 use std::io::Write;
@@ -28,6 +36,8 @@ use crate::image::Image;
 static GATE_STATUS: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(windows)]
 static DEVTOOLS_STATUS: Mutex<Option<String>> = Mutex::new(None);
+#[cfg(windows)]
+static SETTINGS_STATUS: Mutex<Option<Result<usize, String>>> = Mutex::new(None);
 
 fn on_attach() {
     let host = Image::host();
@@ -43,6 +53,13 @@ fn on_attach() {
             .map_or_else(|| "devtools: host image not found".to_owned(), plugins::devtools::enable);
         if let Ok(mut slot) = DEVTOOLS_STATUS.lock() {
             *slot = Some(status);
+        }
+    }
+    #[cfg(windows)]
+    if let Some(host) = &host {
+        // Install the sidebar before Phoenix can open settings.
+        if let Ok(mut status) = SETTINGS_STATUS.lock() {
+            *status = Some(settings::install(host));
         }
     }
     std::thread::spawn(start);
@@ -83,6 +100,7 @@ static CTOR: extern "C" fn() = {
 };
 
 fn start() {
+
     log(&format!(
         "loaded into {}",
         std::env::current_exe().map_or_else(|_| "the host".into(), |p| p.display().to_string())
@@ -94,6 +112,18 @@ fn start() {
     if let Some(status) = DEVTOOLS_STATUS.lock().ok().and_then(|mut s| s.take()) {
         log(&status);
     }
+    #[cfg(windows)]
+    let developer_mode = match SETTINGS_STATUS.lock().ok().and_then(|mut status| status.take()) {
+        Some(Ok(developer_mode)) => {
+            log("settings: Equicord section installed");
+            Some(developer_mode)
+        }
+        Some(Err(err)) => {
+            log(&format!("settings: {err}"));
+            None
+        }
+        None => None,
+    };
     log(&hook::self_test());
     #[cfg(all(windows, target_arch = "x86_64"))]
     if settings_model::get("patchBuildExpiry") {
@@ -106,11 +136,14 @@ fn start() {
     #[cfg(windows)]
     log(&plugins::notrack::install());
     #[cfg(windows)]
-    if let Some(host) = Image::host() {
-        settings::install(&host);
-    }
-    #[cfg(windows)]
     relaunch::install();
+    #[cfg(windows)]
+    if let (Some(host), Some(developer_mode)) = (Image::host(), developer_mode) {
+        recognition::start();
+        if let Err(err) = gpui::prepare(&host, developer_mode) {
+            log(&format!("settings: GPUI controls unavailable: {err}"));
+        }
+    }
 }
 
 pub(crate) fn home() -> PathBuf {

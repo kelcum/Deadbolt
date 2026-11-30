@@ -1,14 +1,13 @@
-// Native "Equicord" settings section (page id 30): a persistent 7th entry in the
-// sidebar section table plus render/label/nav hooks. See docs/re/settings-pages.md.
+// Native Equicord settings section, prepended to the sidebar's section table.
 
 use core::arch::global_asm;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::mem::transmute;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::gpui;
 use crate::hook::Hook;
 use crate::image::Image;
-use crate::log;
-use crate::settings_model;
+
 use crate::sys;
 
 // r9 id-hash: a map key, exact hash algorithm unknown; a distinct value works live.
@@ -18,18 +17,37 @@ const EQ_SECTION_HASH: u64 = 0x53514569636f7264;
 static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 static SECTION_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static LABEL_TRAMP: AtomicUsize = AtomicUsize::new(0);
-static LABEL_TAIL: AtomicUsize = AtomicUsize::new(0);
+static LABEL_CTOR: AtomicUsize = AtomicUsize::new(0);
 static NAV_TRAMP: AtomicUsize = AtomicUsize::new(0);
-static RENDER_LOGGED: AtomicBool = AtomicBool::new(false);
 
-static EQ_NAME: [u8; 8] = *b"Equicord";
-static EQ_ID: [u8; 16] = *b"DESKTOP_EQUICORD";
+const EQ_NAME: &str = "Equicord Settings";
+const FIRST_PAGE: u8 = 30;
+const PAGE_LABELS: [(&str, &str, &str); 10] = [
+    ("Equicord", "DESKTOP_EQUICORD", "icons/Settings.svg"),
+    ("Plugins", "DESKTOP_EQUICORD_PLUGINS", "icons/Link.svg"),
+    ("Themes", "DESKTOP_EQUICORD_THEMES", "icons/PaintbrushThick.svg"),
+    ("Updater", "DESKTOP_EQUICORD_UPDATER", "icons/Download.svg"),
+    ("Changelog", "DESKTOP_EQUICORD_CHANGELOG", "icons/Paper.svg"),
+    ("Cloud", "DESKTOP_EQUICORD_CLOUD", "icons/Cloud.svg"),
+    ("Backup & Restore", "DESKTOP_EQUICORD_BACKUP_RESTORE", "icons/Refresh.svg"),
+    ("Patch Helper", "DESKTOP_EQUICORD_PATCH_HELPER", "icons/Wrench.svg"),
+    ("Startup Timings", "DESKTOP_EQUICORD_STARTUP_TIMINGS", "icons/Clock.svg"),
+    ("Scan QR Code", "DESKTOP_EQUICORD_SCAN_QR_CODE", "icons/QrCode.svg"),
+];
+const END_PAGE: u8 = FIRST_PAGE + PAGE_LABELS.len() as u8;
 
-static EQ_SECTION_PAGEIDS: [u8; 1] = [30];
+static EQ_SECTION_PAGEIDS: [u8; PAGE_LABELS.len()] = {
+    let mut ids = [0; PAGE_LABELS.len()];
+    let mut i = 0;
+    while i < ids.len() {
+        ids[i] = FIRST_PAGE + i as u8;
+        i += 1;
+    }
+    ids
+};
 
 extern "C" {
     fn eq_section_detour();
-    fn eq_label_detour();
     fn eq_nav_detour();
 }
 
@@ -38,97 +56,97 @@ global_asm!(
     ".p2align 4",
     "eq_section_detour:",
     "    movzx eax, byte ptr [rdx + 0x61f]",
-    "    cmp eax, 30",
-    "    je 2f",
+    "    sub eax, {first}",
+    "    cmp eax, {count}",
+    "    jb 2f",
     "    jmp qword ptr [rip + {tramp}]",
     "2:",
     "    jmp {render}",
     tramp = sym SECTION_TRAMP,
     render = sym eq_section_render,
+    first = const FIRST_PAGE,
+    count = const PAGE_LABELS.len(),
 );
 
-global_asm!(
-    ".globl eq_label_detour",
-    ".p2align 4",
-    "eq_label_detour:",
-    "    cmp dl, 30",
-    "    jne 2f",
-    "    push rsi",
-    "    sub rsp, 0x50",
-    "    mov rsi, rcx",
-    "    lea rcx, [rsp + 0x30]",
-    "    lea rax, [rip + {name}]",
-    "    mov [rcx], rax",
-    "    mov qword ptr [rcx + 0x8], 8",
-    "    mov qword ptr [rcx + 0x10], 1",
-    "    mov qword ptr [rcx + 0x18], 0",
-    "    mov [rsp + 0x20], rcx",
-    "    lea rdx, [rip + {id}]",
-    "    mov r8d, 16",
-    "    movabs r9, {hash}",
-    "    jmp qword ptr [rip + {tail}]",
-    "2:",
-    "    jmp qword ptr [rip + {tramp}]",
-    name = sym EQ_NAME,
-    id = sym EQ_ID,
-    hash = const EQ_ID_HASH,
-    tail = sym LABEL_TAIL,
-    tramp = sym LABEL_TRAMP,
-);
+extern "C" fn eq_label_detour(sret: *mut u8, page: u8) -> *mut u8 {
+    let index = page.wrapping_sub(FIRST_PAGE) as usize;
+    // SAFETY: the trampoline and constructor use the host's Win64 ABI. The
+    // constructor takes the same borrowed name layout as the original label function.
+    unsafe {
+        if let Some(&(name, id, _)) = PAGE_LABELS.get(index) {
+            let text = [name.as_ptr() as usize, name.len(), 1, 0];
+            let ctor: extern "C" fn(*mut u8, *const u8, usize, u64, &[usize; 4]) =
+                transmute(LABEL_CTOR.load(Ordering::Relaxed));
+            ctor(sret, id.as_ptr(), id.len(), EQ_ID_HASH + index as u64, &text);
+            sret
+        } else {
+            let original: extern "C" fn(*mut u8, u8) -> *mut u8 =
+                transmute(LABEL_TRAMP.load(Ordering::Relaxed));
+            original(sret, page)
+        }
+    }
+}
 
-// For id 30 run the original as dev page 24 (shared table arm) then restore 30,
-// avoiding the out-of-bounds jump-table index that would otherwise fault.
+// Run custom pages through the original's shared dev-page arm, then restore the
+// active page so each Equicord tab keeps its own identity.
 global_asm!(
     ".globl eq_nav_detour",
     ".p2align 4",
     "eq_nav_detour:",
     "    movzx eax, byte ptr [rcx + 0x61f]",
-    "    cmp eax, 30",
-    "    jne 2f",
+    "    cmp eax, {first}",
+    "    jb 2f",
+    "    cmp eax, {end}",
+    "    jae 2f",
     "    push rbx",
+    "    push rdi",
     "    mov rbx, rcx",
+    "    mov edi, eax",
     "    mov byte ptr [rcx + 0x61f], 24",
-    "    sub rsp, 0x20",
+    "    sub rsp, 0x28",
     "    call qword ptr [rip + {tramp}]",
-    "    add rsp, 0x20",
-    "    mov byte ptr [rbx + 0x61f], 30",
+    "    add rsp, 0x28",
+    "    mov byte ptr [rbx + 0x61f], dil",
+    "    pop rdi",
     "    pop rbx",
     "    ret",
     "2:",
     "    jmp qword ptr [rip + {tramp}]",
     tramp = sym NAV_TRAMP,
+    first = const FIRST_PAGE,
+    end = const END_PAGE,
 );
 
 extern "C" fn eq_section_render(
     sret: *mut u8,
-    _view: *mut u8,
+    view: *mut u8,
     _r8: usize,
     _r9: usize,
 ) -> *mut u8 {
-    if !RENDER_LOGGED.swap(true, Ordering::Relaxed) {
-        log("settings: Equicord page render invoked");
-    }
     let g = gpui::Gpui::new(IMAGE_BASE.load(Ordering::Relaxed));
-    let title = gpui::SharedString::new("Equicord");
-    let subtitle = gpui::SharedString::new("Native settings (build gb71ec80).");
-    let mut root = g.flex_col(g.div());
-    root = g.child(root, g.text_block(&title, &subtitle));
-    // Switches reflect stored values but are read-only until on_change is wired.
-    for t in &settings_model::TOGGLES {
-        let label = gpui::SharedString::new(t.label);
-        let key = gpui::SharedString::new(t.key);
-        root = g.child(root, g.text_block(&label, &key));
-        root = g.child(root, g.switch_div(g.switch(t.key, settings_model::get(t.key))));
-    }
-    g.into_any(root, sret);
+    // SAFETY: the settings resolver verifies the active-page field used by the detour.
+    let page = unsafe { *view.add(0x61f) };
+    let content = if page == FIRST_PAGE {
+        render_when_ready(&g, "Equicord", crate::main_settings::render)
+    } else if PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize)
+        .is_some_and(|(_, id, _)| *id == "DESKTOP_EQUICORD_STARTUP_TIMINGS")
+    {
+        render_when_ready(&g, "Startup Timings", crate::startup_timings::render)
+    } else {
+        g.div()
+    };
+    g.into_any(content, sret);
     sret
 }
 
-// Signatures resolve every build-specific address at load time so the section
-// survives Discord updates. Each one was checked with capstone against build
-// gb71ec80 to resolve uniquely to the documented VA; on an update that moves a
-// site, its signature fails to resolve and that patch is skipped (logged), so a
-// wrong address is never patched. Re-derive on update. See docs/re/settings-pages.md.
+fn render_when_ready(g: &gpui::Gpui, title: &'static str, render: fn(&gpui::Gpui) -> gpui::Div) -> gpui::Div {
+    match gpui::readiness() {
+        Ok(()) => render(g),
+        Err(message) => g.text_block(&gpui::SharedString::new(title), &gpui::SharedString::new(message)),
+    }
+}
+
+// Resolve the sidebar hooks and tables before installing the settings section.
 
 // 8 pushes + sub rsp,0x8f8: the host::section frame. Shared by other 0x8f8-frame
 // functions, so it is only used as the nearest entry preceding the set-devmode lea.
@@ -176,13 +194,67 @@ const LOOP_MASK: &[bool] = &[
 const ACTIVE_PAGE_SIG: &[u8] = &[0x41, 0x8A, 0x9F, 0x1F, 0x06, 0x00, 0x00];
 
 struct Addrs {
+    developer_mode: usize,
     host_section: usize,
     label: usize,
-    label_tail: usize,
+    label_ctor: usize,
     nav_bridge: usize,
     table: usize,
     lea_sites: Vec<usize>,
     loop_bound: usize,
+    icon_lea: usize,
+    icon_table: usize,
+    page_icons: [u16; PAGE_LABELS.len()],
+}
+
+fn resolve_page_icons(image: &Image) -> Result<[u16; PAGE_LABELS.len()], String> {
+    // IconName's path getter indexes the enum table, then reads the path slice
+    // from its descriptor. The packed asset catalog uses a different index.
+    const PATH_GETTER: &[u8] = &[
+        0x0F, 0xB7, 0xC1, 0x48, 0x6B, 0xC0, 0x50, 0x48, 0x8D, 0x0D, 0, 0, 0, 0,
+        0x48, 0x8B, 0x4C, 0x08, 0x10, 0x48, 0x8B, 0x41, 0x18, 0x48, 0x8B, 0x51, 0x20, 0xC3,
+    ];
+    let mut mask = [true; PATH_GETTER.len()];
+    mask[10..14].fill(false);
+    let getters = image.code().ok_or("executable code range missing")?.find_masked(PATH_GETTER, &mask);
+    let [getter] = getters.as_slice() else {
+        return Err("native icon path getter not unique".to_owned());
+    };
+    let catalog = (getter + 14).wrapping_add(image.read_i32(getter + 10) as usize);
+
+    // SAFETY: these are the mapped bytes of the host image.
+    let bytes = unsafe { std::slice::from_raw_parts(image.base as *const u8, image.size) };
+    let read = |addr: usize, len: usize| {
+        let offset = addr.wrapping_sub(image.base);
+        bytes.get(offset..offset.checked_add(len)?)
+    };
+    let mut icons = [None; PAGE_LABELS.len()];
+    let records = bytes.get(catalog.wrapping_sub(image.base)..).ok_or("native icon table outside image")?;
+    for (id, record) in records.chunks_exact(0x50).enumerate().take(usize::from(u16::MAX)) {
+        let descriptor = usize::from_le_bytes(record[0x10..0x18].try_into().unwrap());
+        let Some(path_slice) = read(descriptor.wrapping_add(0x18), 16) else {
+            break;
+        };
+        let addr = usize::from_le_bytes(path_slice[..8].try_into().unwrap());
+        let len = usize::from_le_bytes(path_slice[8..].try_into().unwrap());
+        let Some(path) = read(addr, len) else {
+            break;
+        };
+        if !path.starts_with(b"icons/") || !path.ends_with(b".svg") {
+            break;
+        }
+        if let Some(index) = PAGE_LABELS.iter().position(|&(_, _, expected)| path == expected.as_bytes()) {
+            icons[index] = Some(id as u16);
+        }
+        if icons.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    let mut result = [0; PAGE_LABELS.len()];
+    for (i, icon) in icons.into_iter().enumerate() {
+        result[i] = icon.ok_or_else(|| format!("native icon {} not found", PAGE_LABELS[i].2))?;
+    }
+    Ok(result)
 }
 
 // The unique E8 call inside [from, from+window) whose target begins with `prologue`.
@@ -211,9 +283,9 @@ fn call_to_prologue(image: &Image, from: usize, window: usize, prologue: &[u8]) 
 }
 
 fn resolve(image: &Image) -> Result<Addrs, String> {
-    let fixed = |n: &[u8]| vec![true; n.len()];
+    let code = image.code().ok_or("executable code range missing")?;
 
-    if image.find_masked(ACTIVE_PAGE_SIG, &fixed(ACTIVE_PAGE_SIG)).is_empty() {
+    if code.find(ACTIVE_PAGE_SIG).is_empty() {
         return Err("active_page +0x61f read not found".to_owned());
     }
 
@@ -225,19 +297,19 @@ fn resolve(image: &Image) -> Result<Addrs, String> {
     let [devlea] = devlea.as_slice() else {
         return Err(format!("set-devmode lea not unique ({} matches)", devlea.len()));
     };
-    let host_section = image
-        .find_masked(HOST_PROLOGUE, &fixed(HOST_PROLOGUE))
+    let host_section = code
+        .find(HOST_PROLOGUE)
         .into_iter()
         .filter(|&a| a < *devlea)
         .max()
         .ok_or("host::section prologue not found before set-devmode lea")?;
 
-    let nav = image.find_masked(NAV_SIG, &fixed(NAV_SIG));
+    let nav = code.find(NAV_SIG);
     let [nav_bridge] = nav.as_slice() else {
         return Err(format!("nav bridge not unique ({} matches)", nav.len()));
     };
 
-    let loops = image.find_masked(LOOP_SIG, LOOP_MASK);
+    let loops = code.find_masked(LOOP_SIG, LOOP_MASK);
     let [loop_bound] = loops.as_slice() else {
         return Err(format!("row-builder loop not unique ({} matches)", loops.len()));
     };
@@ -251,46 +323,75 @@ fn resolve(image: &Image) -> Result<Addrs, String> {
         return Err(format!("section table has {} lea loaders, expected 3", lea_sites.len()));
     }
 
+    // The row builder loads a u16 icon ID indexed by the page byte.
+    let row_window = (*loop_bound - image.base + 0x2000).min(image.size);
+    // SAFETY: the window begins at the resolved loop and ends inside the image.
+    let row_code = unsafe {
+        std::slice::from_raw_parts(*loop_bound as *const u8, row_window - (*loop_bound - image.base))
+    };
+    let icon_loads: Vec<_> = row_code
+        .windows(12)
+        .enumerate()
+        .filter_map(|(offset, bytes)| {
+            matches!(bytes, [0x48, 0x8D, 0x05, _, _, _, _, 0x44, 0x0F, 0xB7, 0x0C, 0x78])
+                .then_some(loop_bound + offset)
+        })
+        .collect();
+    let [icon_lea] = icon_loads.as_slice() else {
+        return Err("sidebar icon table load not unique".to_owned());
+    };
+    let icon_table = (icon_lea + 7).wrapping_add(image.read_i32(icon_lea + 3) as usize);
+    if icon_table.wrapping_sub(image.base) > image.size.saturating_sub(usize::from(FIRST_PAGE) * 2) {
+        return Err("sidebar icon table outside image".to_owned());
+    }
+    let page_icons = resolve_page_icons(image)?;
+
     // label(): the row-builder reaches it by a call within ~0x2000 bytes of the loop.
     let label = call_to_prologue(image, *loop_bound, 0x2000, LABEL_PROLOGUE)
         .ok_or("label call not found in row builder")?;
 
-    let tails: Vec<usize> = image
-        .find_masked(LABEL_TAIL_SIG, LABEL_TAIL_MASK)
-        .into_iter()
-        .filter(|a| (label..label + 0x7a0).contains(a))
-        .collect();
+    let label_body = Image { base: label, size: code.size.saturating_sub(label.wrapping_sub(code.base)).min(0x7a0) };
+    let tails = label_body.find_masked(LABEL_TAIL_SIG, LABEL_TAIL_MASK);
     let [label_tail] = tails.as_slice() else {
         return Err(format!("label tail not unique in body ({} matches)", tails.len()));
     };
 
+    let label_ctor = (label_tail + 8).wrapping_add(image.read_i32(label_tail + 4) as usize);
+    if label_ctor.wrapping_sub(image.base) >= image.size {
+        return Err(format!("label constructor {label_ctor:#x} outside image"));
+    }
+
     Ok(Addrs {
+        developer_mode: *devlea,
         host_section,
         label,
-        label_tail: *label_tail,
+        label_ctor,
         nav_bridge: *nav_bridge,
         table,
         lea_sites,
         loop_bound: *loop_bound,
+        icon_lea: *icon_lea,
+        icon_table,
+        page_icons,
     })
 }
 
-// Widen the loop bound last, so a half-applied repoint only ever reads the 6
-// verbatim copies and never exposes the 7th entry.
 fn install_section(a: &Addrs) -> Result<(), String> {
     const ENTRY: usize = 0x40;
     const SECTIONS: usize = 6;
 
-    let reloc = sys::alloc_exec_near(a.loop_bound, (SECTIONS + 1) * ENTRY);
+    let section_size = (SECTIONS + 1) * ENTRY;
+    let reloc = sys::alloc_exec_near(a.loop_bound, section_size + usize::from(END_PAGE) * 2);
     if reloc == 0 {
         return Err("section table alloc failed".to_owned());
     }
 
-    // SAFETY: reloc is our own (SECTIONS+1)*0x40 allocation; a.table is the mapped
-    // .rdata table with its absolute pointers already relocated.
+    let icon_table = reloc + section_size;
+    // SAFETY: the allocation fits both tables. The native sections contain
+    // absolute pointers already relocated by the host loader.
     unsafe {
-        std::ptr::copy_nonoverlapping(a.table as *const u8, reloc as *mut u8, SECTIONS * ENTRY);
-        let e = (reloc + SECTIONS * ENTRY) as *mut u8;
+        std::ptr::copy_nonoverlapping(a.table as *const u8, (reloc + ENTRY) as *mut u8, SECTIONS * ENTRY);
+        let e = reloc as *mut u8;
         let name = EQ_NAME.as_ptr() as u64;
         std::ptr::write_unaligned(e.add(0x00) as *mut u32, 0);
         std::ptr::write_unaligned(e.add(0x04) as *mut u32, 0);
@@ -301,67 +402,59 @@ fn install_section(a: &Addrs) -> Result<(), String> {
         std::ptr::write_unaligned(e.add(0x28) as *mut u64, EQ_SECTION_HASH);
         std::ptr::write_unaligned(e.add(0x30) as *mut u64, EQ_SECTION_PAGEIDS.as_ptr() as u64);
         std::ptr::write_unaligned(e.add(0x38) as *mut u64, EQ_SECTION_PAGEIDS.len() as u64);
+        let icons = icon_table as *mut u16;
+        std::ptr::copy_nonoverlapping(a.icon_table as *const u16, icons, usize::from(FIRST_PAGE));
+        std::ptr::copy_nonoverlapping(a.page_icons.as_ptr(), icons.add(usize::from(FIRST_PAGE)), a.page_icons.len());
     }
 
-    for &site in &a.lea_sites {
-        let disp = (reloc as i64) - (site as i64 + 7);
-        if i32::try_from(disp).is_err() {
-            return Err(format!("relocated table out of rel32 range of {site:#x}"));
-        }
-        // SAFETY: overwriting the disp32 of a `48 8D /r` rip-relative lea in place.
-        if !unsafe { sys::write_code(site + 3, &(disp as i32).to_le_bytes()) } {
-            return Err(format!("repoint lea {site:#x} failed"));
-        }
-    }
+    let mut patches: Vec<_> = [(a.icon_lea, a.icon_table, icon_table)]
+        .into_iter()
+        .chain(a.lea_sites.iter().map(|&site| (site, a.table, reloc)))
+        .map(|(site, previous, next)| {
+            let rip = (site + 7) as i64;
+            let disp = i32::try_from(next as i64 - rip)
+                .map_err(|_| format!("relocated table out of rel32 range of {site:#x}"))?;
+            Ok::<_, String>((site + 3, disp, (previous as i64 - rip) as i32))
+        })
+        .collect::<Result<_, _>>()?;
 
-    // cmp rsi,0x180 (6*0x40) -> 0x1c0 (7*0x40); applied last.
-    // SAFETY: overwriting the imm32 of the loop-bound cmp in place.
-    if !unsafe { sys::write_code(a.loop_bound + 3, &0x1c0u32.to_le_bytes()) } {
-        return Err("widen loop bound failed".to_owned());
+    // Restore the native table if any write fails. The prepended row would
+    // otherwise displace the last native section with the original loop bound.
+    patches.push((a.loop_bound + 3, section_size as i32, (SECTIONS * ENTRY) as i32));
+    for (i, &(addr, value, _)) in patches.iter().enumerate() {
+        // SAFETY: each address points to a resolved lea displacement or cmp immediate.
+        if !unsafe { sys::write_code(addr, &value.to_le_bytes()) } {
+            let mut rollback_failed = false;
+            for &(site, _, original) in patches[..i].iter().rev() {
+                // SAFETY: restoring the original instruction operand.
+                if !unsafe { sys::write_code(site, &original.to_le_bytes()) } {
+                    rollback_failed = true;
+                }
+            }
+            let rollback = if rollback_failed { "; rollback incomplete" } else { "" };
+            return Err(format!("section table write at {addr:#x} failed{rollback}"));
+        }
     }
     Ok(())
 }
 
-pub fn install(image: &Image) {
+pub fn install(image: &Image) -> Result<usize, String> {
     IMAGE_BASE.store(image.base, Ordering::Relaxed);
-    let a = match resolve(image) {
-        Ok(a) => a,
-        Err(err) => {
-            log(&format!("settings: not installing, resolve failed: {err}"));
-            return;
-        }
-    };
-    LABEL_TAIL.store(a.label_tail, Ordering::Relaxed);
+    let addresses = resolve(image)?;
+    LABEL_CTOR.store(addresses.label_ctor, Ordering::Relaxed);
 
     let hooks: [(&str, usize, usize, &AtomicUsize); 3] = [
-        ("section render", a.host_section, eq_section_detour as *const () as usize, &SECTION_TRAMP),
-        ("label", a.label, eq_label_detour as *const () as usize, &LABEL_TRAMP),
-        ("nav bridge", a.nav_bridge, eq_nav_detour as *const () as usize, &NAV_TRAMP),
+        ("section render", addresses.host_section, eq_section_detour as *const () as usize, &SECTION_TRAMP),
+        ("label", addresses.label, eq_label_detour as *const () as usize, &LABEL_TRAMP),
+        ("nav bridge", addresses.nav_bridge, eq_nav_detour as *const () as usize, &NAV_TRAMP),
     ];
-    let mut hooked = true;
     for (name, target, detour, slot) in hooks {
-        // SAFETY: each target starts a function with a relocatable prologue
-        // (confirmed from the disassembly) and the detour shares its ABI.
-        match unsafe { Hook::install(target, detour) } {
-            Ok(hook) => {
-                slot.store(hook.trampoline(), Ordering::Relaxed);
-                log(&format!("settings: {name} hook at {target:#x}"));
-            }
-            Err(err) => {
-                log(&format!("settings: {name} hook failed: {err}"));
-                hooked = false;
-            }
-        }
+        // SAFETY: each resolved target starts a relocatable function with the detour's ABI.
+        let hook = unsafe { Hook::install(target, detour) }
+            .map_err(|err| format!("{name} hook failed: {err}"))?;
+        slot.store(hook.trampoline(), Ordering::Relaxed);
     }
 
-    // Without the hooks a page-30 row would dispatch out of bounds, so only add
-    // the row once every hook is in.
-    if !hooked {
-        log("settings: a hook failed, skipping the section row");
-        return;
-    }
-    match install_section(&a) {
-        Ok(()) => log("settings: Equicord section installed"),
-        Err(err) => log(&format!("settings: section install failed: {err}")),
-    }
+    install_section(&addresses)?;
+    Ok(addresses.developer_mode)
 }
