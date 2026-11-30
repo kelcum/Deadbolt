@@ -46,6 +46,11 @@ extern "system" {
     fn CoInitializeEx(reserved: *mut c_void, model: u32) -> i32;
 }
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetLocalTime(time: *mut [u16; 8]);
+}
+
 const OFN_OVERWRITEPROMPT: u32 = 0x2;
 const OFN_NOCHANGEDIR: u32 = 0x8;
 const OFN_PATHMUSTEXIST: u32 = 0x800;
@@ -59,7 +64,11 @@ fn pick(save: bool) -> Option<PathBuf> {
     let extension: Vec<u16> = "json\0".encode_utf16().collect();
     let mut file = [0u16; 1024];
     if save {
-        for (slot, unit) in file.iter_mut().zip("equicord-settings-backup.json".encode_utf16()) {
+        let mut time = [0u16; 8];
+        // SAFETY: SYSTEMTIME is eight u16 fields.
+        unsafe { GetLocalTime(&mut time) };
+        let name = format!("equicord-settings-backup-{:04}-{:02}-{:02}.json", time[0], time[1], time[3]);
+        for (slot, unit) in file.iter_mut().zip(name.encode_utf16()) {
             *slot = unit;
         }
     }
