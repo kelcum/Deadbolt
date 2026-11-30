@@ -145,13 +145,19 @@ extern "C" fn eq_section_render(
     view: *mut u8,
     _r8: usize,
     _r9: usize,
+    _arg5: usize,
+    cx: *const *mut core::ffi::c_void,
 ) -> *mut u8 {
     let g = gpui::Gpui::new(IMAGE_BASE.load(Ordering::Relaxed));
     // SAFETY: the settings resolver verifies the active-page field used by the detour.
     let page = unsafe { *view.add(0x61f) };
     let content = match PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize) {
         Some(&(name, "DESKTOP_EQUICORD", _)) => render_when_ready(&g, name, tabs::equicord::render),
-        Some(&(name, "DESKTOP_EQUICORD_PLUGINS", _)) => render_when_ready(&g, name, tabs::plugins::render),
+        Some(&(name, "DESKTOP_EQUICORD_PLUGINS", _)) => {
+            // SAFETY: the section's context argument starts with the app pointer.
+            gpui::remember_workspace(view, unsafe { *cx });
+            render_when_ready(&g, name, tabs::plugins::render)
+        }
         Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
             render_when_ready(&g, name, tabs::backup_restore::render)
         }
@@ -491,6 +497,9 @@ pub fn install(image: &Image) -> Result<usize, String> {
     IMAGE_BASE.store(image.base, Ordering::Relaxed);
     let addresses = resolve(image)?;
     gpui::install(image, addresses.developer_mode)?;
+    if let Err(err) = gpui::prepare_modals(image, addresses.host_section) {
+        crate::log(&format!("settings: plugin modals unavailable: {err}"));
+    }
     LABEL_CTOR.store(addresses.label_ctor, Ordering::Relaxed);
 
     let hooks: [(&str, usize, usize, &AtomicUsize); 5] = [

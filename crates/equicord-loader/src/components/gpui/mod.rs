@@ -1,4 +1,6 @@
 mod locate;
+#[cfg(windows)]
+mod modal;
 
 use core::ffi::c_void;
 use core::mem::transmute;
@@ -7,6 +9,8 @@ use std::sync::OnceLock;
 pub use locate::{anchor, install, readiness, SharedString};
 #[cfg(windows)]
 use locate::direct_calls;
+#[cfg(windows)]
+pub use modal::{prepare_modals, remember_workspace};
 use locate::{Builders, Style, BASICS, PREPARED};
 use crate::utils::image::Image;
 use crate::components::artwork;

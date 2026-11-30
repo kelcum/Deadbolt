@@ -44,6 +44,26 @@ fn count(n: usize) -> &'static str {
     &COUNTS.get_or_init(|| (0..=PLUGINS.len()).map(|n| n.to_string()).collect())[n]
 }
 
+// Modal ids and bodies are borrowed by native strings as well.
+fn details(name: &str) -> &'static (String, String) {
+    static DETAILS: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    let details = DETAILS.get_or_init(|| PLUGINS.iter().map(|plugin| {
+        let authors: Vec<&str> = plugin.authors.iter().map(|dev| dev.name).collect();
+        let mut message = format!("{}\n\nAuthors: {}", plugin.description, authors.join(", "));
+        if plugin.required {
+            message.push_str("\n\nThis plugin is required.");
+        } else if plugin.restart_needed {
+            message.push_str("\n\nChanges to this plugin need a restart.");
+        }
+        (format!("{}-info", plugin.name), message)
+    }).collect());
+    &details[PLUGINS.iter().position(|plugin| plugin.name == name).unwrap_or_default()]
+}
+
+fn info(name: &'static str) -> (&'static str, &'static str) {
+    (name, &details(name).1)
+}
+
 fn row(g: &Gpui, gap: f32, justify: u8) -> Div {
     g.style(g.flex(g.div()), |style| {
         style.px::<2>(style.layout.gap, gap);
@@ -87,7 +107,23 @@ fn tile(g: &Gpui, sections: &[(&'static str, &'static str)]) -> Div {
 
 fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
     // The Mana switch draws about 9px left of its box.
-    let controls = g.child(row(g, 18.0, START), g.icon("icons/CircleInformation.svg", 20.0, ICON));
+    let icon = g.icon("icons/CircleInformation.svg", 20.0, ICON);
+    let icon = match g.info_button(g.div(), &details(plugin.name).0, plugin.name, info) {
+        Some(button) => {
+            // The Mana button only catches the click; the bare icon is drawn over it.
+            let button = g.style(button, |style| {
+                style.put(style.layout.position, 1u8);
+                style.px::<4>(style.layout.inset, 0.0);
+                style.put(style.layout.overflow, [2u8; 2]);
+                style.put(style.layout.opacity, 1u32);
+                style.put(style.layout.opacity + 4, 0.0f32);
+            });
+            let area = g.style(g.div(), |style| style.px::<2>(style.layout.size, 20.0));
+            g.child(g.child(area, button), icon)
+        }
+        None => icon,
+    };
+    let controls = g.child(row(g, 18.0, START), icon);
     let change: fn(&'static str, bool) = if plugin.required { |_, _| {} } else { set };
     let controls = g.child(controls, g.switch_row(plugin.name, "", "", plugin.enabled(), change));
     let header = g.style(row(g, 8.0, SPACE_BETWEEN), |style| style.px::<1>(style.layout.size + 8, 24.0));
