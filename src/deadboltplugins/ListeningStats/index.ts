@@ -31,16 +31,16 @@ const settings = definePluginSettings({
 });
 
 interface Entry {
-    t: number;        // when the listen ended
+    t: number; // when the listen ended
     title: string;
     artists: string[];
     album: string;
-    ms: number;       // time actually listened
+    ms: number; // time actually listened
 }
 
 interface Current {
     key: string;
-    start?: number;   // activity start timestamp, used to spot a repeat of the same song
+    start?: number; // activity start timestamp, used to spot a repeat of the same song
     title: string;
     artists: string[];
     album: string;

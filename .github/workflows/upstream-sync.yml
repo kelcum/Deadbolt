@@ -1,0 +1,83 @@
+name: Upstream Sync
+on:
+    schedule:
+        - cron: "17 * * * *"
+    workflow_dispatch:
+
+permissions:
+    contents: write
+    actions: write
+
+concurrency:
+    group: upstream-sync
+    cancel-in-progress: false
+
+jobs:
+    sync:
+        name: Merge Equicord into main
+        if: github.repository == 'kelcum/Deadbolt'
+        runs-on: ubuntu-latest
+        env:
+            GH_TOKEN: ${{ github.token }}
+            HAS_SYNC_TOKEN: ${{ secrets.SYNC_TOKEN != '' }}
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: main
+                  fetch-depth: 0
+                  token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+            - name: Merge upstream
+              id: merge
+              run: |
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git remote add upstream https://github.com/Equicord/Equicord.git
+                  git fetch --no-tags upstream main
+                  behind=$(git rev-list --count HEAD..upstream/main)
+                  echo "behind=$behind" >> "$GITHUB_OUTPUT"
+                  if [ "$behind" = 0 ]; then
+                      echo "Already up to date with Equicord." >> "$GITHUB_STEP_SUMMARY"
+                      exit 0
+                  fi
+                  if ! git merge --no-ff --no-edit upstream/main; then
+                      if git diff --name-only --diff-filter=U | grep -qx README.md; then
+                          git checkout --ours -- README.md
+                          git add README.md
+                      fi
+                      left=$(git diff --name-only --diff-filter=U)
+                      if [ -n "$left" ]; then
+                          {
+                              echo "Upstream merge has conflicts that need a hand:"
+                              echo '```'
+                              echo "$left"
+                              echo '```'
+                          } >> "$GITHUB_STEP_SUMMARY"
+                          echo "::error::Equicord merge conflicts in: $(echo $left)"
+                          exit 1
+                      fi
+                      git commit --no-edit
+                  fi
+
+            - name: Setup PNPM
+              if: steps.merge.outputs.behind != '0'
+              uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
+              with:
+                  runtime: node@v24
+                  require-lockfile: true
+
+            - name: Run Tests
+              if: steps.merge.outputs.behind != '0'
+              run: pnpm test
+
+            - name: Push
+              if: steps.merge.outputs.behind != '0'
+              run: |
+                  git push origin HEAD:main
+                  echo "Merged ${{ steps.merge.outputs.behind }} Equicord commits into main." >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Publish release
+              if: steps.merge.outputs.behind != '0' && env.HAS_SYNC_TOKEN != 'true'
+              run: gh workflow run deadbolt-release.yml --ref main

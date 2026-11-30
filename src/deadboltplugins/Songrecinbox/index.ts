@@ -58,18 +58,18 @@ const settings = definePluginSettings({
 });
 
 interface Rec {
-    id: string;       // message id
+    id: string; // message id
     url: string;
     fromId: string;
     from: string;
-    t: number;        // when the message was sent
+    t: number; // when the message was sent
     title?: string;
     done: boolean;
 }
 
 let recs: Rec[] = [];
-let lastSeen: number | null = null;   // last moment we know we were connected and up to date
-let caughtUp = false;                 // only advance lastSeen while this is true, so gaps are never skipped
+let lastSeen: number | null = null; // last moment we know we were connected and up to date
+let caughtUp = false; // only advance lastSeen while this is true, so gaps are never skipped
 let catching = false;
 let heartbeat: ReturnType<typeof setInterval> | undefined;
 let startTimeout: ReturnType<typeof setTimeout> | undefined;
