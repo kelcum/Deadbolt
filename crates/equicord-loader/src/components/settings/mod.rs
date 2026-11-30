@@ -21,6 +21,8 @@ static SECTION_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static LABEL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static LABEL_CTOR: AtomicUsize = AtomicUsize::new(0);
 static NAV_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static NORMALIZE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static PARENT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 const EQ_NAME: &str = "Equicord Settings";
 const FIRST_PAGE: u8 = 30;
@@ -119,6 +121,26 @@ global_asm!(
     end = const END_PAGE,
 );
 
+// Phoenix folds Account's sub-pages 4..=7 into Account with `page & 0x1c == 4`,
+// which also matches our pages 36..=39. Keep our range out of both lookups.
+extern "C" fn eq_normalize_detour(page: u32) -> u32 {
+    if (FIRST_PAGE..END_PAGE).contains(&(page as u8)) {
+        return page & 0xff;
+    }
+    // SAFETY: the trampoline runs the original normalizer with the same ABI.
+    let original: extern "C" fn(u32) -> u32 = unsafe { transmute(NORMALIZE_TRAMP.load(Ordering::Relaxed)) };
+    original(page)
+}
+
+extern "C" fn eq_parent_detour(page: u32) -> u32 {
+    if (FIRST_PAGE..END_PAGE).contains(&(page as u8)) {
+        return 0xff;
+    }
+    // SAFETY: the trampoline runs the original parent lookup with the same ABI.
+    let original: extern "C" fn(u32) -> u32 = unsafe { transmute(PARENT_TRAMP.load(Ordering::Relaxed)) };
+    original(page)
+}
+
 extern "C" fn eq_section_render(
     sret: *mut u8,
     view: *mut u8,
@@ -128,14 +150,17 @@ extern "C" fn eq_section_render(
     let g = gpui::Gpui::new(IMAGE_BASE.load(Ordering::Relaxed));
     // SAFETY: the settings resolver verifies the active-page field used by the detour.
     let page = unsafe { *view.add(0x61f) };
-    let content = if page == FIRST_PAGE {
-        render_when_ready(&g, "Equicord", crate::components::settings::tabs::equicord::render)
-    } else if PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize)
-        .is_some_and(|(_, id, _)| *id == "DESKTOP_EQUICORD_STARTUP_TIMINGS")
-    {
-        render_when_ready(&g, "Startup Timings", crate::components::settings::tabs::startup_timings::render)
-    } else {
-        g.div()
+    let content = match PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize) {
+        Some(&(name, "DESKTOP_EQUICORD", _)) => render_when_ready(&g, name, tabs::equicord::render),
+        Some(&(name, "DESKTOP_EQUICORD_PLUGINS", _)) => render_when_ready(&g, name, tabs::plugins::render),
+        Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
+            render_when_ready(&g, name, tabs::backup_restore::render)
+        }
+        Some(&(name, "DESKTOP_EQUICORD_STARTUP_TIMINGS", _)) => {
+            render_when_ready(&g, name, tabs::startup_timings::render)
+        }
+        Some(&(name, ..)) => g.text_block(&gpui::SharedString::new(name), &gpui::SharedString::new("Not available yet.")),
+        None => g.div(),
     };
     g.into_any(content, sret);
     sret
@@ -195,12 +220,24 @@ const LOOP_MASK: &[bool] = &[
 // bake in; if it is gone the whole install is skipped.
 const ACTIVE_PAGE_SIG: &[u8] = &[0x41, 0x8A, 0x9F, 0x1F, 0x06, 0x00, 0x00];
 
+// movzx edx,cl; and cl,0x1c; cmp cl,4; mov eax,1; cmovne eax,edx; ret: the page
+// normalizer the sidebar compares against each row's id.
+const NORMALIZE_SIG: &[u8] = &[
+    0x0F, 0xB6, 0xD1, 0x80, 0xE1, 0x1C, 0x80, 0xF9, 0x04, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x0F, 0x45, 0xC2, 0xC3,
+];
+
+// and cl,0x1c; cmp cl,4; setne al; neg al; or al,1; ret: the parent page lookup
+// (Account or 0xff for none) behind the breadcrumb and expanded group.
+const PARENT_SIG: &[u8] = &[0x80, 0xE1, 0x1C, 0x80, 0xF9, 0x04, 0x0F, 0x95, 0xC0, 0xF6, 0xD8, 0x0C, 0x01, 0xC3];
+
 struct Addrs {
     developer_mode: usize,
     host_section: usize,
     label: usize,
     label_ctor: usize,
     nav_bridge: usize,
+    normalize: usize,
+    parent: usize,
     table: usize,
     lea_sites: Vec<usize>,
     loop_bound: usize,
@@ -311,6 +348,15 @@ fn resolve(image: &Image) -> Result<Addrs, String> {
         return Err(format!("nav bridge not unique ({} matches)", nav.len()));
     };
 
+    let normalizers = code.find(NORMALIZE_SIG);
+    let [normalize] = normalizers.as_slice() else {
+        return Err(format!("page normalizer not unique ({} matches)", normalizers.len()));
+    };
+    let parents = code.find(PARENT_SIG);
+    let [parent] = parents.as_slice() else {
+        return Err(format!("parent page lookup not unique ({} matches)", parents.len()));
+    };
+
     let loops = code.find_masked(LOOP_SIG, LOOP_MASK);
     let [loop_bound] = loops.as_slice() else {
         return Err(format!("row-builder loop not unique ({} matches)", loops.len()));
@@ -369,6 +415,8 @@ fn resolve(image: &Image) -> Result<Addrs, String> {
         label,
         label_ctor,
         nav_bridge: *nav_bridge,
+        normalize: *normalize,
+        parent: *parent,
         table,
         lea_sites,
         loop_bound: *loop_bound,
@@ -445,10 +493,12 @@ pub fn install(image: &Image) -> Result<usize, String> {
     let addresses = resolve(image)?;
     LABEL_CTOR.store(addresses.label_ctor, Ordering::Relaxed);
 
-    let hooks: [(&str, usize, usize, &AtomicUsize); 3] = [
+    let hooks: [(&str, usize, usize, &AtomicUsize); 5] = [
         ("section render", addresses.host_section, eq_section_detour as *const () as usize, &SECTION_TRAMP),
         ("label", addresses.label, eq_label_detour as *const () as usize, &LABEL_TRAMP),
         ("nav bridge", addresses.nav_bridge, eq_nav_detour as *const () as usize, &NAV_TRAMP),
+        ("page normalizer", addresses.normalize, eq_normalize_detour as *const () as usize, &NORMALIZE_TRAMP),
+        ("parent page", addresses.parent, eq_parent_detour as *const () as usize, &PARENT_TRAMP),
     ];
     for (name, target, detour, slot) in hooks {
         // SAFETY: each resolved target starts a relocatable function with the detour's ABI.

@@ -7,7 +7,7 @@ use crate::components::artwork;
 use crate::patches::relaunch;
 use crate::{home, log};
 
-use crate::api::settings_model::ANALYTICS;
+use crate::api::settings_model::{ANALYTICS, CTRL_Q};
 
 #[link(name = "shell32")]
 extern "system" {
@@ -44,10 +44,6 @@ fn open_settings_folder() {
 
 fn open_source() {
     open(OsStr::new("https://github.com/Equicord/Equicord-2"));
-}
-
-fn set_analytics(enabled: bool) {
-    settings_model::set(ANALYTICS.key, enabled);
 }
 
 fn donate() {
@@ -117,9 +113,16 @@ pub fn render(g: &Gpui) -> Div {
         ANALYTICS.label,
         "Block Discord's tracking analytics.",
         settings_model::get(ANALYTICS.key),
-        set_analytics,
+        settings_model::set,
     );
-    let client = g.child(client, analytics);
+    let ctrl_q = g.switch_row(
+        CTRL_Q.key,
+        CTRL_Q.label,
+        "Alternative to Alt+F4.",
+        settings_model::get(CTRL_Q.key),
+        settings_model::set,
+    );
+    let client = g.child(g.child(client, analytics), ctrl_q);
     let content = g.child(g.stack(16.0), support);
     let content = if flags & recognition::CONTRIBUTOR != 0 {
         let card = g.recognition_card(artwork::CONTRIBUTIONS, artwork::CONTRIBUTOR_EMOJI, 138.0, [0.112, 0.74, 0.73, 1.0]);

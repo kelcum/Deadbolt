@@ -28,7 +28,7 @@ struct Svg([u8; 0x600]);
 struct Callback {
     strong: usize,
     weak: usize,
-    action: usize,
+    action: [usize; 3],
 }
 
 #[repr(C)]
@@ -46,17 +46,20 @@ unsafe impl Sync for CallbackVtable {}
 
 impl CallbackVtable {
     const fn new(call: *const c_void) -> Self {
-        Self { drop: 0, size: size_of::<usize>(), align: align_of::<usize>(), call_once: call, call_mut: call, call }
+        Self { drop: 0, size: size_of::<[usize; 3]>(), align: align_of::<usize>(), call_once: call, call_mut: call, call }
     }
 }
 
 static SWITCH_CALLBACK: CallbackVtable = CallbackVtable::new(on_switch as *const c_void);
 static BUTTON_CALLBACK: CallbackVtable = CallbackVtable::new(on_button as *const c_void);
 
-unsafe fn on_switch(action: *const usize, checked: bool, _window: *mut c_void, _app: *mut c_void) {
-    // SAFETY: our GPUI closure captures one function pointer of this type.
-    let change: fn(bool) = unsafe { transmute(*action) };
-    change(checked);
+unsafe fn on_switch(action: *const [usize; 3], checked: bool, _window: *mut c_void, _app: *mut c_void) {
+    // SAFETY: our GPUI closure captures a change handler and the &'static str id it is called with.
+    unsafe {
+        let [change, id, len] = *action;
+        let change: fn(&'static str, bool) = transmute(change);
+        change(std::str::from_utf8_unchecked(std::slice::from_raw_parts(id as *const u8, len)), checked);
+    }
 }
 
 unsafe extern "C" fn on_button(action: *const usize, _event: *const c_void, _window: *mut c_void, _app: *mut c_void) {
@@ -162,24 +165,26 @@ impl SvgBuilders {
     }
 }
 
-struct Layout {
-    size: usize,
-    max_size: usize,
-    padding: usize,
-    gap: usize,
-    align_items: usize,
-    justify_content: usize,
-    corner_radii: usize,
-    border_widths: usize,
-    border_color: usize,
-    background: usize,
-    position: usize,
-    inset: usize,
-    text_color: usize,
-    font_size: usize,
-    font_weight: usize,
-    min_size: usize,
-    overflow: usize,
+pub struct Layout {
+    pub size: usize,
+    pub max_size: usize,
+    pub padding: usize,
+    pub gap: usize,
+    pub align_items: usize,
+    pub justify_content: usize,
+    pub corner_radii: usize,
+    pub border_widths: usize,
+    pub border_color: usize,
+    pub background: usize,
+    pub position: usize,
+    pub inset: usize,
+    pub text_color: usize,
+    pub font_size: usize,
+    pub font_weight: usize,
+    pub line_height: usize,
+    pub min_size: usize,
+    pub overflow: usize,
+    pub opacity: usize,
 }
 
 impl Layout {
@@ -240,38 +245,40 @@ impl Layout {
             text_color: text_field(b"color")?,
             font_size: text_field(b"font_size")?,
             font_weight: text_field(b"font_weight")?,
+            line_height: text_field(b"line_height")?,
             min_size: at(b"min_size")?,
             overflow: at(b"overflow")?,
+            opacity: at(b"opacity")?,
         })
     }
 }
 
-struct Style {
+pub struct Style {
     ptr: *mut u8,
-    layout: &'static Layout,
+    pub layout: &'static Layout,
 }
 
 impl Style {
-    fn put<T>(&self, at: usize, value: T) {
+    pub fn put<T>(&self, at: usize, value: T) {
         // SAFETY: the field offsets come from the host's StyleRefinement formatter.
         unsafe { self.ptr.add(at).cast::<T>().write_unaligned(value) }
     }
 
-    fn px<const N: usize>(&self, at: usize, value: f32) {
+    pub fn px<const N: usize>(&self, at: usize, value: f32) {
         self.put(at, [u64::from(value.to_bits()) << 32; N]);
     }
 
-    fn width(&self, width: f32) {
+    pub fn width(&self, width: f32) {
         self.put(self.layout.size, (u64::from(width.to_bits()) << 32) | 2);
     }
 
-    fn border(&self) {
+    pub fn border(&self) {
         self.px::<4>(self.layout.border_widths, 1.0);
         self.put(self.layout.border_color, 1u32);
         self.put(self.layout.border_color + 4, [0.65f32, 0.05, 0.65, 0.18]);
     }
 
-    fn background(&self, color: [f32; 4]) {
+    pub fn background(&self, color: [f32; 4]) {
         let at = self.layout.background;
         self.put(at, 0u64);
         self.put(at + 8, color);
@@ -442,7 +449,7 @@ impl Gpui {
         self.base + (va - PREF)
     }
 
-    fn callback(&self, target: *mut u8, action: usize, vtable: &'static CallbackVtable) {
+    fn callback(&self, target: *mut u8, action: [usize; 3], vtable: &'static CallbackVtable) {
         let controls = CONTROLS.get().unwrap();
         // SAFETY: Phoenix allocates and later drops this Rc using its own allocator.
         unsafe {
@@ -454,7 +461,7 @@ impl Gpui {
         }
     }
 
-    fn button(&self, mut parent: Div, label: &'static str, click: fn()) -> Div {
+    pub fn button(&self, mut parent: Div, label: &'static str, variant: u8, click: fn()) -> Div {
         let controls = CONTROLS.get().unwrap();
         let mut button = Button([0; 0x400]);
         let mut out = Div([0; 0x88]);
@@ -464,9 +471,9 @@ impl Gpui {
             let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(controls.button_new);
             let id = label.trim();
             new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &text);
-            button.0[controls.button_variant] = 1; // Mana's secondary button.
+            button.0[controls.button_variant] = variant;
             button.0[controls.button_scale] = 1; // Mana's small button.
-            self.callback(button.0.as_mut_ptr().add(controls.button_click), click as usize, &BUTTON_CALLBACK);
+            self.callback(button.0.as_mut_ptr().add(controls.button_click), [click as usize, 0, 0], &BUTTON_CALLBACK);
             let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(controls.div_child_button);
             child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
         }
@@ -483,7 +490,7 @@ impl Gpui {
         out
     }
 
-    fn style(&self, mut div: Div, apply: impl FnOnce(Style)) -> Div {
+    pub fn style(&self, mut div: Div, apply: impl FnOnce(Style)) -> Div {
         let controls = CONTROLS.get().unwrap();
         // SAFETY: the ActionRow style accessor returns this Div's live refinement.
         unsafe {
@@ -505,7 +512,7 @@ impl Gpui {
     pub fn center(&self, content: Div) -> Div {
         let content = self.style(content, |style| {
             style.width(1.0);
-            style.px::<1>(style.layout.max_size, 557.0);
+            style.px::<1>(style.layout.max_size, 696.0);
         });
         let root = self.style(self.stack(0.0), |style| {
             style.width(1.0);
@@ -576,12 +583,16 @@ impl Gpui {
             }
             style.put(style.layout.text_color + 4, [0.0f32, 0.0, 1.0, 0.70]);
         });
-        let mut layer = self.style(self.div(), |style| {
+        let mascot = self.style(self.image(mascot, 56.0), |style| {
             style.put(style.layout.position, 1u8);
             style.px::<1>(style.layout.inset, 24.0);
             style.px::<1>(style.layout.inset + 8, 22.0);
-            style.px::<2>(style.layout.size, 56.0);
         });
+        self.child(card, mascot)
+    }
+
+    pub fn image(&self, asset: &'static str, size: f32) -> Div {
+        let mut layer = self.style(self.div(), |style| style.px::<2>(style.layout.size, size));
         let controls = CONTROLS.get().unwrap();
         let raster = &controls.raster;
         let mut img = Svg([0; 0x600]);
@@ -590,24 +601,38 @@ impl Gpui {
         unsafe {
             let new: extern "C" fn(*mut u8, *const u8, usize, *const u8) = transmute(raster.construct);
             let add: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(raster.add);
-            new(img.0.as_mut_ptr(), mascot.as_ptr(), mascot.len(), self.at(0x1532e51d0) as *const u8);
+            new(img.0.as_mut_ptr(), asset.as_ptr(), asset.len(), self.at(0x1532e51d0) as *const u8);
             let ptr = img.0.as_ptr().add(raster.style_box).cast::<*mut u8>().read_unaligned();
-            Style { ptr, layout: &controls.layout }.px::<2>(controls.layout.size, 56.0);
+            Style { ptr, layout: &controls.layout }.px::<2>(controls.layout.size, size);
             add(out.0.as_mut_ptr(), layer.0.as_mut_ptr(), img.0.as_mut_ptr());
         }
-        self.child(card, out)
+        out
+    }
+
+    pub fn icon(&self, asset: &'static str, size: f32, color: [f32; 4]) -> Div {
+        let group = self.style(self.div(), |style| style.px::<2>(style.layout.size, size));
+        self.svg_layer(group, asset, |style| {
+            style.px::<4>(style.layout.inset, 0.0);
+            style.px::<2>(style.layout.size, size);
+            style.put(style.layout.text_color + 4, color);
+        })
     }
 
     pub fn card_text(&self, text: &'static str, size: f32, bold: bool, dark: bool) -> Div {
+        let color = [0.0, 0.0, if dark { 0.10 } else { 1.0 }, 1.0];
+        let line = self.text(text, size, if bold { 700.0 } else { 0.0 }, color);
+        self.style(line, |style| style.width(0.80))
+    }
+
+    pub fn text(&self, text: &'static str, size: f32, weight: f32, color: [f32; 4]) -> Div {
         let mut line = self.style(self.div(), |style| {
-            style.width(0.80);
             style.px::<1>(style.layout.font_size, size);
-            if bold {
+            if weight > 0.0 {
                 style.put(style.layout.font_weight, 1u32);
-                style.put(style.layout.font_weight + 4, 700.0f32);
+                style.put(style.layout.font_weight + 4, weight);
             }
             style.put(style.layout.text_color, 1u32);
-            style.put(style.layout.text_color + 4, [0.0f32, 0.0, if dark { 0.10 } else { 1.0 }, 1.0]);
+            style.put(style.layout.text_color + 4, color);
         });
         let mut out = Div([0; 0x88]);
         let mut child = SharedString::new(text);
@@ -636,7 +661,11 @@ impl Gpui {
                     style.background(color);
                 });
             }
-            let button = self.button(cell, label, click);
+            let button = self.button(cell, label, 1, click);
+            if icon.is_empty() {
+                row = self.child(row, button);
+                continue;
+            }
             let layer = self.style(self.flex(self.div()), |style| {
                 style.put(style.layout.position, 1u8);
                 style.px::<4>(style.layout.inset, 0.0);
@@ -662,15 +691,17 @@ impl Gpui {
         row
     }
 
-    pub fn switch_row(&self, id: &'static str, title: &'static str, description: &'static str, checked: bool, change: fn(bool)) -> Div {
+    pub fn switch_row(&self, id: &'static str, title: &'static str, description: &'static str, checked: bool, change: fn(&'static str, bool)) -> Div {
         let controls = CONTROLS.get().unwrap();
         let mut switch = self.switch(id, checked);
         let ptr = switch.0.as_mut_ptr();
         // SAFETY: the identified optional strings and callback are empty in Switch::new.
         unsafe {
-            ptr.add(controls.switch_label).cast::<SharedString>().write_unaligned(SharedString::new(title));
-            ptr.add(controls.switch_description).cast::<SharedString>().write_unaligned(SharedString::new(description));
-            self.callback(ptr.add(controls.switch_change), change as usize, &SWITCH_CALLBACK);
+            if !title.is_empty() {
+                ptr.add(controls.switch_label).cast::<SharedString>().write_unaligned(SharedString::new(title));
+                ptr.add(controls.switch_description).cast::<SharedString>().write_unaligned(SharedString::new(description));
+            }
+            self.callback(ptr.add(controls.switch_change), [change as usize, id.as_ptr() as usize, id.len()], &SWITCH_CALLBACK);
         }
         self.switch_div(switch)
     }

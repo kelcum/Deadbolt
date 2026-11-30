@@ -1,9 +1,12 @@
-// Native mirror of Equicord's boolean top-level settings. Stored as key=0|1 lines
-// at home()/settings/native.cfg, keeping Equicord's key names for a later import.
+// Native mirror of Equicord's boolean settings. Stored as key=0|1 lines at
+// home()/settings/native.cfg, keyed by their path in Equicord's settings.json.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
+
+use serde_json::Value;
 
 use crate::home;
 
@@ -14,80 +17,98 @@ pub struct Toggle {
 }
 
 pub const ANALYTICS: Toggle = Toggle {
-    key: "disableAnalytics", label: "Block Discord Analytics", default: true,
+    key: "plugins.NoTrack.disableAnalytics", label: "Block Discord Analytics", default: true,
 };
 
-pub static TOGGLES: [Toggle; 6] = [
+pub const CTRL_Q: Toggle = Toggle {
+    key: "winCtrlQ", label: "Register Ctrl+Q to close Discord", default: false,
+};
+
+pub static TOGGLES: [Toggle; 5] = [
     Toggle { key: "useQuickCss", label: "Enable Custom CSS", default: true },
     ANALYTICS,
     Toggle { key: "autoUpdate", label: "Automatically update Equicord", default: true },
     Toggle { key: "enableReactDevtools", label: "Enable React Developer Tools", default: false },
-    Toggle { key: "winCtrlQ", label: "Register Ctrl+Q to close Discord", default: false },
-    Toggle { key: "patchBuildExpiry", label: "Disable Discord build expiry", default: true },
+    CTRL_Q,
 ];
 
-static STORE: OnceLock<RwLock<Vec<bool>>> = OnceLock::new();
+static STORE: OnceLock<RwLock<BTreeMap<String, bool>>> = OnceLock::new();
 
 fn dir() -> PathBuf {
     home().join("settings")
 }
 
-fn load() -> Vec<bool> {
-    let mut vals: Vec<bool> = TOGGLES.iter().map(|t| t.default).collect();
-    if let Ok(text) = fs::read_to_string(dir().join("native.cfg")) {
-        for line in text.lines() {
-            if let Some((k, v)) = line.split_once('=') {
-                if let Some(i) = TOGGLES.iter().position(|t| t.key == k.trim()) {
-                    vals[i] = v.trim() == "1";
-                }
-            }
-        }
-    }
-    vals
+fn load() -> BTreeMap<String, bool> {
+    let text = fs::read_to_string(dir().join("native.cfg")).unwrap_or_default();
+    text.lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim() == "1"))
+        .collect()
 }
 
-fn store() -> &'static RwLock<Vec<bool>> {
+fn store() -> &'static RwLock<BTreeMap<String, bool>> {
     STORE.get_or_init(|| RwLock::new(load()))
 }
 
-fn save(vals: &[bool]) {
+fn save(values: &BTreeMap<String, bool>) {
     let d = dir();
     let _ = fs::create_dir_all(&d);
     let mut out = String::new();
-    for (t, v) in TOGGLES.iter().zip(vals) {
-        out.push_str(t.key);
+    for (key, value) in values {
+        out.push_str(key);
         out.push('=');
-        out.push(if *v { '1' } else { '0' });
+        out.push(if *value { '1' } else { '0' });
         out.push('\n');
     }
     let _ = fs::write(d.join("native.cfg"), out);
 }
 
 pub fn get(key: &str) -> bool {
-    match TOGGLES.iter().position(|t| t.key == key) {
-        Some(i) => store().read().map_or(TOGGLES[i].default, |v| v[i]),
-        None => false,
-    }
+    get_or(key, TOGGLES.iter().find(|t| t.key == key).is_some_and(|t| t.default))
+}
+
+pub fn get_or(key: &str, default: bool) -> bool {
+    store().read().ok().and_then(|values| values.get(key).copied()).unwrap_or(default)
 }
 
 pub fn set(key: &str, value: bool) {
-    let Some(index) = TOGGLES.iter().position(|t| t.key == key) else { return };
     if let Ok(mut values) = store().write() {
-        values[index] = value;
+        values.insert(key.to_owned(), value);
         save(&values);
     }
 }
 
+// Accepts a backup ({"settings": ...}) or a raw Equicord settings.json. Keys are
+// JSON paths, so only the given keys are read.
+pub fn import(json: &Value, keys: impl IntoIterator<Item = &'static str>) -> usize {
+    let settings = json.get("settings").unwrap_or(json);
+    let Ok(mut values) = store().write() else { return 0 };
+    let mut count = 0;
+    for key in keys {
+        let found = key.split('.').try_fold(settings, |node, part| node.get(part));
+        if let Some(found) = found.and_then(Value::as_bool) {
+            values.insert(key.to_owned(), found);
+            count += 1;
+        }
+    }
+    save(&values);
+    count
+}
+
+// No quickCss key, so desktop Equicord rejects the file instead of wiping its CSS.
+pub fn export(keys: impl IntoIterator<Item = (&'static str, bool)>) -> Value {
+    let mut settings = Value::Null;
+    for (key, default) in keys {
+        let node = key.split('.').fold(&mut settings, |node, part| &mut node[part]);
+        *node = Value::Bool(get_or(key, default));
+    }
+    serde_json::json!({ "settings": settings })
+}
+
 #[allow(dead_code)]
 pub fn toggle(key: &str) -> bool {
-    let i = match TOGGLES.iter().position(|t| t.key == key) {
-        Some(i) => i,
-        None => return false,
-    };
-    let Ok(mut guard) = store().write() else { return get(key) };
-    guard[i] = !guard[i];
-    let now = guard[i];
-    save(&guard);
+    let now = !get(key);
+    set(key, now);
     now
 }
 
@@ -95,8 +116,35 @@ pub fn toggle(key: &str) -> bool {
 mod tests {
     use super::*;
 
+    // Both tests share the cached store and EQUICORD_HOME.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn import_reads_equicord_paths_and_export_round_trips() {
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
+        std::env::set_var("EQUICORD_HOME", &tmp);
+
+        let json = serde_json::json!({
+            "enableReactDevtools": true,
+            "themeLinks": [],
+            "plugins": { "NoTrack": { "enabled": true, "disableAnalytics": false } },
+        });
+        assert_eq!(import(&json, TOGGLES.iter().map(|t| t.key)), 2);
+        assert!(get("enableReactDevtools"));
+        assert!(!get(ANALYTICS.key));
+
+        let exported = export(TOGGLES.iter().map(|t| (t.key, t.default)));
+        assert_eq!(exported["settings"]["plugins"]["NoTrack"]["disableAnalytics"], false);
+        assert!(exported.get("quickCss").is_none());
+        assert_eq!(import(&exported, TOGGLES.iter().map(|t| t.key)), TOGGLES.len());
+        assert!(load()["enableReactDevtools"]);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     fn toggle_persists_and_reloads() {
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
         std::env::set_var("EQUICORD_HOME", &tmp);
         let _ = fs::remove_dir_all(&tmp);
@@ -109,8 +157,7 @@ mod tests {
         assert!(text.contains("useQuickCss=0"));
 
         // Re-parse from disk, independent of the cached store.
-        let reloaded = load();
-        assert!(!reloaded[0]);
+        assert!(!load()["useQuickCss"]);
         let _ = fs::remove_dir_all(&tmp);
     }
 }

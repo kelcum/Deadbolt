@@ -108,9 +108,9 @@ fn start() {
     };
     log(&utils::hook::self_test());
     #[cfg(all(windows, target_arch = "x86_64"))]
-    if api::settings_model::get("patchBuildExpiry") {
+    if plugins::build_expiry::PLUGIN.enabled() {
         if let Some(host) = Image::host() {
-            log(&patches::build_expiry::disable(&host));
+            log(&plugins::build_expiry::disable(&host));
         }
     }
     #[cfg(windows)]
@@ -119,6 +119,8 @@ fn start() {
     log(&plugins::notrack::install());
     #[cfg(windows)]
     patches::relaunch::install();
+    #[cfg(windows)]
+    patches::ctrl_q::install();
     #[cfg(windows)]
     if let (Some(host), Some(developer_mode)) = (Image::host(), developer_mode) {
         api::recognition::start();

@@ -1,4 +1,14 @@
+use crate::plugins::Plugin;
 use crate::utils::image::Image;
+
+pub const PLUGIN: Plugin = Plugin {
+    name: "NoBuildExpiry",
+    description: "Keep using this Discord build after it expires.",
+    key: "plugins.NoBuildExpiry.enabled",
+    restart_needed: true,
+    required: true,
+    enabled_by_default: true,
+};
 
 const CHANNEL: &[u8] = &[0x0F, 0xB6, 0x40, 0x11];
 const CHANNEL_MASK: &[bool] = &[true, true, false, true];

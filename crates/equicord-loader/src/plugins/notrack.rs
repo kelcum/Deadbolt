@@ -7,6 +7,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::utils::hook::Hook;
 use crate::api::settings_model::{self, ANALYTICS};
+use crate::plugins::Plugin;
+
+pub const PLUGIN: Plugin = Plugin {
+    name: "NoTrack",
+    description: "Block Discord's analytics and Sentry crash reporting.",
+    key: "plugins.NoTrack.enabled",
+    restart_needed: false,
+    required: true,
+    enabled_by_default: true,
+};
 
 #[link(name = "kernel32")]
 extern "system" {

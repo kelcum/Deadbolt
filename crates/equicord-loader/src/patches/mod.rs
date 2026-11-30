@@ -1,5 +1,5 @@
-#[cfg(all(windows, target_arch = "x86_64"))]
-pub mod build_expiry;
+#[cfg(windows)]
+pub mod ctrl_q;
 pub mod gate;
 #[cfg(windows)]
 pub mod krisp;

@@ -8,8 +8,18 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::plugins::Plugin;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
+
+pub const PLUGIN: Plugin = Plugin {
+    name: "DevTools",
+    description: "Toggle Phoenix's developer tools with Ctrl+Shift+I.",
+    key: "plugins.DevTools.enabled",
+    restart_needed: false,
+    required: false,
+    enabled_by_default: true,
+};
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -154,7 +164,7 @@ pub fn enable(image: &Image) -> String {
         loop {
             std::thread::sleep(Duration::from_millis(40));
             let i = down(0x49);
-            if i && !prev && down(0x11) && down(0x10) && foreground_is_ours() {
+            if i && !prev && down(0x11) && down(0x10) && foreground_is_ours() && PLUGIN.enabled() {
                 PENDING.store(true, Ordering::Relaxed);
             }
             prev = i;
