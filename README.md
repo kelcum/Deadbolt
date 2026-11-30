@@ -38,16 +38,17 @@ What sets this fork apart from vanilla Equicord:
 
 ## Plugins
 
-Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **182 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
+Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **192 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
 
 <details>
-<summary><b>Chat and messages</b> · 26</summary>
+<summary><b>Chat and messages</b> · 27</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
 | **AltTextShow** | Image and video alt text shown under the message. | k3 |
 | **AutoCodeblock** | Pasted code gets wrapped in a code block with its language picked. | k3 |
 | **BetterFormatting** | Format text as Discord Markdown and copy it without sending. | Zot |
+| **CharInspector** | Every character in a message with its code point, hidden ones flagged. | k3 |
 | **ChatExport** | Save a chat's messages as a text, HTML or JSON file. | k3 |
 | **ChatScreenshot** | Turn selected messages into an image, with optional masking. | Zot |
 | **CollapseLongMessages** | Folds walls of text down to a few lines with a Show more button. | k3 |
@@ -166,7 +167,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 </details>
 
 <details>
-<summary><b>Voice, media and uploads</b> · 23</summary>
+<summary><b>Voice, media and uploads</b> · 24</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
@@ -191,6 +192,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **UploadEditor** | Crop, draw, rotate, redact and compress images before upload. | Zot |
 | **UploadQueue** | Reorder, rename and remove pending attachments. | Zot |
 | **VoiceChatAutoOpen** | Opens a voice channel's text chat as soon as you join it. | k3 |
+| **VoiceHistory** | Voice channels you were in recently, with a Join button. | k3 |
 | **VoiceMixer** | Every person's volume and mute in one panel. | Zot |
 | **VoicePresets** | Save and restore named device and audio setups. | Zot |
 | **VSCodeActivity** | Shows the real file you're editing in VS Code. | k3 |
@@ -198,7 +200,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 </details>
 
 <details>
-<summary><b>Servers and people</b> · 18</summary>
+<summary><b>Servers and people</b> · 20</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
@@ -208,6 +210,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **BetterFriendList** | Search and filter friends by name and status. | Zot |
 | **Birthdays** | Friends' birthdays saved on your device, with a reminder and a cake in chat. | k3 |
 | **ChannelDetails** | Right click a channel for its ID, creation date and topic. | Zot |
+| **FriendSchedule** | When your friends are usually online, on their profile. | k3 |
 | **LastSeen** | When a friend was last online, on their profile. | k3 |
 | **LocalAliases** | Private, searchable nicknames for servers, channels and people. | Zot |
 | **LocalCustomization** | Manage your aliases and show them beside names. | Zot |
@@ -226,14 +229,18 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **ServerCounter** | How many servers you're in. | Zot |
 | **ServerDetails** | A compact summary of the current server. | Zot |
 | **WhoIsThis** | When and where you first saw someone, on their profile. | k3 |
+| **WorldClock** | The local time of every friend with a time zone set. | k3 |
 
 </details>
 
 <details>
-<summary><b>Notes and productivity</b> · 5</summary>
+<summary><b>Notes and productivity</b> · 8</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
+| **ClipboardHistory** | Paste an older copy from the message box's right click menu. | k3 |
+| **DataPackageViewer** | Stats from your Discord data package, read on your own computer. | k3 |
+| **LinkHistory** | A searchable list of links you opened, with a jump back to the message. | k3 |
 | **PersonalChecklist** | A local checklist for your account. | Zot |
 | **PersonalPins** | Private message bookmarks in named folders. | Zot |
 | **QuickNotes** | A local notebook with named entries. | Zot |
@@ -243,15 +250,17 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 </details>
 
 <details>
-<summary><b>Look and shortcuts</b> · 6</summary>
+<summary><b>Look and shortcuts</b> · 8</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
 | **AlwaysOnTop** | Keeps the Discord window above other windows, with Ctrl+Alt+T to switch. | k3 |
 | **BetterAnimations** | Smooth animations for dialogs and menus. | Zot |
 | **ContrastNames** | Makes hard to read role colored names readable. | k3 |
+| **EmojiStats** | Your most used emojis in messages and reactions. | k3 |
 | **KeybindEditor** | Rebind Discord's shortcuts and give Deadbolt actions keys of their own. | k3 |
 | **PerformanceMode** | Cuts blur, shadows and animations on slower PCs. | Zot |
+| **ReactionHistory** | Reactions you added recently, with jump links. | k3 |
 | **ReactionKeybinds** | Alt+1 to Alt+9 react to the latest message with your favorite emojis. | k3 |
 | **ReducedMotionPlus** | Keeps avatars, banners and server icons still. | k3 |
 | **ThemeDesigner** | Design a theme palette visually. | Zot |
@@ -281,7 +290,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 </details>
 
 <details>
-<summary><b>Slash commands</b> · 13</summary>
+<summary><b>Slash commands</b> · 14</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
@@ -296,6 +305,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **RandomColor** | /randomcolor gives a color in hex, RGB and HSL. | k3 |
 | **ReverseText** | /reverse flips text backwards. | k3 |
 | **Slugify** | /slug turns text into a URL slug. | k3 |
+| **SnowflakeInspector** | /snowflake tells you when any ID was created and what it is. | k3 |
 | **UnixTime** | /timestamp turns a time into every Discord timestamp format. | k3 |
 | **WordStats** | /wordstats counts words, characters and sentences. | k3 |
 
