@@ -5,7 +5,7 @@
 [![Tests](https://img.shields.io/github/actions/workflow/status/kelcum/Deadbolt/test.yml?branch=main&style=for-the-badge&label=tests&labelColor=171A21&color=b6c0cb)](https://github.com/kelcum/Deadbolt/actions/workflows/test.yml)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-b6c0cb?style=for-the-badge&labelColor=171A21)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-b6c0cb?style=for-the-badge&labelColor=171A21)](#installing)
-[![Plugins](https://img.shields.io/badge/plugins-300%2B%20%2B%20137%20originals-b6c0cb?style=for-the-badge&labelColor=171A21)](#plugins)
+[![Plugins](https://img.shields.io/badge/plugins-300%2B%20%2B%20141%20originals-b6c0cb?style=for-the-badge&labelColor=171A21)](#plugins)
 
 **The Discord mod that survives Discord updates.**
 
@@ -38,7 +38,7 @@ What sets this fork apart from vanilla Equicord:
 
 ## Plugins
 
-Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **137 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
+Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **141 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
 
 <details>
 <summary><b>Chat and messages</b> · 18</summary>
@@ -91,6 +91,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **SharedMedia** | Every image, video, file and link shared in a chat, in one place. | k3 |
 | **SplitChat** | Open a saved or recent conversation beside the main chat. | Zot |
 | **UnreadChannelsOnly** | Hide every channel in a server that has nothing new. | k3 |
+| **UnreadServersOnly** | Hide every server without unread messages, from the server right click menu. | k3 |
 | **UnreadThreads** | Every joined thread with unread messages, in one list. | k3 |
 | **WorkspaceProfiles** | Save named sets of channels and reopen them together. | Zot |
 
@@ -105,10 +106,12 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **FocusTimer** | A timer for studying, working or taking a break. | Zot |
 | **MessageReminders** | Reminders for messages and tasks. | Zot |
 | **NotificationControl** | Local rules for which notifications reach you. | Zot |
+| **NotificationDigest** | Busy channels' notifications bundled into one summary every few minutes. | k3 |
 | **NotificationHistory** | A bell that lists your DMs and mentions, even on Do Not Disturb. | k3 |
 | **NotificationSoundsPlus** | Extra chimes for the people, channels and servers you pick. | Zot |
 | **OnlineAlerts** | Tells you when people you pick come online or start a game. | k3 |
 | **QuietHours** | Silences notifications on a schedule, except for people you pick. | k3 |
+| **ReactionAlerts** | A notification when someone reacts to your recent messages. | k3 |
 | **SilentFolder** | Mute whole server folders and clear their unread badges. | Zot |
 | **SoundPerSource** | A different notification sound per person, channel or server. | k3 |
 | **UnansweredDMs** | Lists the DMs still waiting on your reply, oldest first. | k3 |
@@ -156,6 +159,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **MutedSpeakingAlert** | Tells you when you start talking while muted. | k3 |
 | **PasteCrop** | Crop or blur part of a pasted screenshot before it uploads. | k3 |
 | **PDFPreview** | Open PDF attachments in a separate viewer. | Zot |
+| **SpeakerHistory** | Who spoke most recently in your call. | k3 |
 | **TextFilePreview** | A full preview for text attachments. | Zot |
 | **UploadEditor** | Crop, draw, rotate, redact and compress images before upload. | Zot |
 | **UploadQueue** | Reorder, rename and remove pending attachments. | Zot |
