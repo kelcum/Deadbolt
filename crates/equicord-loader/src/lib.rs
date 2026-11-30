@@ -1,9 +1,8 @@
-#[cfg(windows)]
 mod api;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod components;
 mod patches;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod plugins;
 #[cfg(windows)]
 mod proxy;
@@ -11,40 +10,62 @@ mod utils;
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::utils::image::Image;
 
-static GATE_STATUS: Mutex<Option<String>> = Mutex::new(None);
-#[cfg(windows)]
-static DEVTOOLS_STATUS: Mutex<Option<String>> = Mutex::new(None);
-#[cfg(windows)]
-static SETTINGS_STATUS: Mutex<Option<Result<usize, String>>> = Mutex::new(None);
-
 fn on_attach() {
     let host = Image::host();
-    let status =
-        host.as_ref().map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open);
-    if let Ok(mut slot) = GATE_STATUS.lock() {
-        *slot = Some(status);
-    }
+    let mut status =
+        vec![host.as_ref().map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open)];
     #[cfg(windows)]
-    {
-        let status = host
-            .as_ref()
-            .map_or_else(|| "devtools: host image not found".to_owned(), plugins::devtools::enable);
-        if let Ok(mut slot) = DEVTOOLS_STATUS.lock() {
-            *slot = Some(status);
-        }
+    status.push(host.as_ref().map_or_else(|| "devtools: host image not found".to_owned(), plugins::devtools::enable));
+    // Install the sidebar before Phoenix can open settings.
+    #[cfg(any(windows, target_os = "linux"))]
+    let settings = host.as_ref().map(components::settings::install);
+    #[cfg(any(windows, target_os = "linux"))]
+    if let (Some(host), true) = (&host, plugins::build_expiry::PLUGIN.enabled()) {
+        status.push(plugins::build_expiry::disable(host));
     }
-    #[cfg(windows)]
-    if let Some(host) = &host {
-        // Install the sidebar before Phoenix can open settings.
-        if let Ok(mut status) = SETTINGS_STATUS.lock() {
-            *status = Some(components::settings::install(host));
+    std::thread::spawn(move || {
+        log(&format!(
+            "loaded into {}",
+            std::env::current_exe().map_or_else(|_| "the host".into(), |p| p.display().to_string())
+        ));
+        log(&format!(
+            "Equicord {} on {} {}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ));
+        for line in status {
+            log(&line);
         }
-    }
-    std::thread::spawn(start);
+        log(&utils::hook::self_test());
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            match &settings {
+                Some(Ok(_)) => {
+                    log("settings: Equicord section installed");
+                    api::recognition::start();
+                }
+                Some(Err(err)) => log(&format!("settings: {err}")),
+                None => {}
+            }
+            log(&plugins::notrack::install());
+        }
+        #[cfg(windows)]
+        {
+            log(&patches::krisp::install());
+            patches::relaunch::install();
+            patches::ctrl_q::install();
+            if let (Some(host), Some(Ok(developer_mode))) = (host, settings) {
+                if let Err(err) = components::gpui::prepare(&host, developer_mode) {
+                    log(&format!("settings: GPUI controls unavailable: {err}"));
+                }
+            }
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -66,6 +87,10 @@ pub extern "system" fn DllMain(
 #[link_section = ".init_array"]
 static CTOR: extern "C" fn() = {
     extern "C" fn ctor() {
+        #[cfg(target_os = "linux")]
+        if !std::env::current_exe().is_ok_and(|path| path.file_name().is_some_and(|name| name == "discord-phoenix")) {
+            return;
+        }
         on_attach();
     }
     ctor
@@ -80,55 +105,6 @@ static CTOR: extern "C" fn() = {
     }
     ctor
 };
-
-fn start() {
-
-    log(&format!(
-        "loaded into {}",
-        std::env::current_exe().map_or_else(|_| "the host".into(), |p| p.display().to_string())
-    ));
-    if let Some(status) = GATE_STATUS.lock().ok().and_then(|mut s| s.take()) {
-        log(&status);
-    }
-    #[cfg(windows)]
-    if let Some(status) = DEVTOOLS_STATUS.lock().ok().and_then(|mut s| s.take()) {
-        log(&status);
-    }
-    #[cfg(windows)]
-    let developer_mode = match SETTINGS_STATUS.lock().ok().and_then(|mut status| status.take()) {
-        Some(Ok(developer_mode)) => {
-            log("settings: Equicord section installed");
-            Some(developer_mode)
-        }
-        Some(Err(err)) => {
-            log(&format!("settings: {err}"));
-            None
-        }
-        None => None,
-    };
-    log(&utils::hook::self_test());
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    if plugins::build_expiry::PLUGIN.enabled() {
-        if let Some(host) = Image::host() {
-            log(&plugins::build_expiry::disable(&host));
-        }
-    }
-    #[cfg(windows)]
-    log(&patches::krisp::install());
-    #[cfg(windows)]
-    log(&plugins::notrack::install());
-    #[cfg(windows)]
-    patches::relaunch::install();
-    #[cfg(windows)]
-    patches::ctrl_q::install();
-    #[cfg(windows)]
-    if let (Some(host), Some(developer_mode)) = (Image::host(), developer_mode) {
-        api::recognition::start();
-        if let Err(err) = components::gpui::prepare(&host, developer_mode) {
-            log(&format!("settings: GPUI controls unavailable: {err}"));
-        }
-    }
-}
 
 pub(crate) fn home() -> PathBuf {
     if let Some(dir) = std::env::var_os("EQUICORD_HOME") {
@@ -155,6 +131,11 @@ pub(crate) fn log(message: &str) {
     if let Ok(mut file) =
         std::fs::OpenOptions::new().create(true).append(true).open(dir.join("equicord.log"))
     {
-        let _ = writeln!(file, "[loader] {message} (pid {})", std::process::id());
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let line = format!("[loader] {message} (pid {}, unix_ms {timestamp})\n", std::process::id());
+        let _ = file.write_all(line.as_bytes());
     }
 }

@@ -1,0 +1,44 @@
+// Drops DNS lookups for Discord's dedicated telemetry hosts (Sentry, metrics)
+// before a socket opens. Only dedicated analytics subdomains, never the shared API host.
+
+use crate::plugins::Plugin;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::install;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::install;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const PLUGIN: Plugin = Plugin {
+    name: "NoTrack",
+    description: "Block Discord's analytics and Sentry crash reporting.",
+    key: "plugins.NoTrack.enabled",
+    restart_needed: false,
+    required: true,
+    enabled_by_default: true,
+};
+
+fn is_analytics_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let under = |root: &str| host == root || host.ends_with(&[".", root].concat());
+    under("sentry.io") || under("vibeyard.tools") || host == "science.discord.com"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_dedicated_analytics_hosts_are_blocked() {
+        for host in ["sentry.io", "o123.ingest.sentry.io", "VIBEYARD.TOOLS.", "science.discord.com"] {
+            assert!(is_analytics_host(host));
+        }
+        for host in ["discord.com", "gateway.discord.gg", "notsentry.io", "sentry.io.example.org"] {
+            assert!(!is_analytics_host(host));
+        }
+    }
+}

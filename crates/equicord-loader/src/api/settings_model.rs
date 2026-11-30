@@ -80,6 +80,7 @@ pub fn set(key: &str, value: bool) {
 
 // Accepts a backup ({"settings": ...}) or a raw Equicord settings.json. Keys are
 // JSON paths, so only the given keys are read.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn import(json: &Value, keys: impl IntoIterator<Item = &'static str>) -> usize {
     let settings = json.get("settings").unwrap_or(json);
     let Ok(mut values) = store().write() else { return 0 };
@@ -96,6 +97,7 @@ pub fn import(json: &Value, keys: impl IntoIterator<Item = &'static str>) -> usi
 }
 
 // No quickCss key, so desktop Equicord rejects the file instead of wiping its CSS.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn export(keys: impl IntoIterator<Item = (&'static str, bool)>) -> Value {
     let mut settings = Value::Null;
     for (key, default) in keys {

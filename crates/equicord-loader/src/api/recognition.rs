@@ -1,6 +1,8 @@
 use core::ffi::{c_char, c_void, CStr};
 use core::sync::atomic::{AtomicU8, Ordering};
+#[cfg(windows)]
 use std::ffi::OsString;
+#[cfg(windows)]
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
@@ -10,7 +12,8 @@ pub const EQUICORD_DONOR: u8 = 2;
 pub const VENCORD_DONOR: u8 = 4;
 static FLAGS: AtomicU8 = AtomicU8::new(0);
 
-#[link(name = "winsqlite3")]
+#[cfg_attr(windows, link(name = "winsqlite3"))]
+#[cfg_attr(target_os = "linux", link(name = "libsqlite3.so.0", kind = "dylib", modifiers = "+verbatim"))]
 extern "C" {
     fn sqlite3_open_v2(path: *const c_char, db: *mut *mut c_void, flags: i32, vfs: *const c_char) -> i32;
     fn sqlite3_close(db: *mut c_void) -> i32;
@@ -21,6 +24,7 @@ extern "C" {
     fn sqlite3_finalize(stmt: *mut c_void) -> i32;
 }
 
+#[cfg(windows)]
 #[link(name = "urlmon")]
 extern "system" {
     fn URLDownloadToCacheFileW(caller: *mut c_void, url: *const u16, path: *mut u16, len: u32, reserved: u32, callback: *mut c_void) -> i32;
@@ -87,6 +91,7 @@ fn local_flags(root: PathBuf, memory: &Db) -> Option<(u64, u8)> {
     Some((id, flags))
 }
 
+#[cfg(windows)]
 fn public_badges(url: &str) -> Option<Vec<u8>> {
     let url: Vec<u16> = url.encode_utf16().chain([0]).collect();
     let mut path = [0u16; 1024];
@@ -103,14 +108,26 @@ fn public_badges(url: &str) -> Option<Vec<u8>> {
 }
 
 pub fn start() {
-    let Some(root) = std::env::var_os("LOCALAPPDATA") else { return };
+    #[cfg(windows)]
+    let root = {
+        let Some(root) = std::env::var_os("LOCALAPPDATA") else { return };
+        PathBuf::from(root).join("DiscordPhoenix")
+    };
+    #[cfg(target_os = "linux")]
+    let root = {
+        let Some(data) = std::env::var_os("XDG_DATA_HOME").filter(|path| !path.is_empty())
+            .map(PathBuf::from).or_else(|| std::env::var_os("HOME")
+                .map(|home| PathBuf::from(home).join(".local/share"))) else { return };
+        data.join("discord-phoenix")
+    };
     let Some(memory) = Db::open(c":memory:", 2 | 4) else { return };
-    let Some((id, flags)) = local_flags(PathBuf::from(root).join("DiscordPhoenix"), &memory) else { return };
+    let Some((_id, flags)) = local_flags(root, &memory) else { return };
     FLAGS.store(flags, Ordering::Relaxed);
     // Public registries are downloaded whole. The account ID stays in this process.
+    #[cfg(windows)]
     std::thread::spawn(move || {
         let Some(memory) = Db::open(c":memory:", 2 | 4) else { return };
-        let id = id.to_string();
+        let id = _id.to_string();
         for (url, flag) in [
             ("https://badge.equicord.org/badges.json", EQUICORD_DONOR),
             ("https://badges.vencord.dev/badges.json", VENCORD_DONOR),

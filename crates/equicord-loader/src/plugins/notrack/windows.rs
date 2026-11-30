@@ -1,22 +1,11 @@
-// Phoenix routes all sockets through ws2_32 getaddrinfo, so we drop the DNS lookup
-// for Discord's dedicated telemetry hosts (Sentry, metrics) before a socket opens.
-// Only dedicated analytics subdomains, never the shared API host.
+// Phoenix routes all sockets through ws2_32 getaddrinfo.
 
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::utils::hook::Hook;
 use crate::api::settings_model::{self, ANALYTICS};
-use crate::plugins::Plugin;
-
-pub const PLUGIN: Plugin = Plugin {
-    name: "NoTrack",
-    description: "Block Discord's analytics and Sentry crash reporting.",
-    key: "plugins.NoTrack.enabled",
-    restart_needed: false,
-    required: true,
-    enabled_by_default: true,
-};
+use super::is_analytics_host;
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -29,11 +18,6 @@ const WSAHOST_NOT_FOUND: i32 = 11001;
 static GAI_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static GAIW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
-fn is_analytics_host(host: &str) -> bool {
-    let under = |root: &str| host == root || host.ends_with(&[".", root].concat());
-    under("sentry.io") || under("vibeyard.tools") || host == "science.discord.com"
-}
-
 extern "system" fn getaddrinfo_detour(
     node: *const u8,
     service: *const u8,
@@ -42,7 +26,7 @@ extern "system" fn getaddrinfo_detour(
 ) -> i32 {
     if !node.is_null() && settings_model::get(ANALYTICS.key) {
         // SAFETY: getaddrinfo's node name is a NUL-terminated C string when non-null.
-        let host = unsafe { CStr::from_ptr(node.cast()) }.to_string_lossy().to_lowercase();
+        let host = unsafe { CStr::from_ptr(node.cast()) }.to_string_lossy();
         if is_analytics_host(&host) {
             if !result.is_null() {
                 // SAFETY: ppResult is a valid out pointer per the getaddrinfo contract.
@@ -69,8 +53,7 @@ extern "system" fn getaddrinfow_detour(
             len += 1;
         }
         // SAFETY: len counts the code units up to the terminator.
-        let host = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(node, len) })
-            .to_lowercase();
+        let host = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(node, len) });
         if is_analytics_host(&host) {
             if !result.is_null() {
                 // SAFETY: ppResult is a valid out pointer per the GetAddrInfoW contract.

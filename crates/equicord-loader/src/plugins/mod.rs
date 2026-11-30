@@ -1,10 +1,9 @@
-#[cfg(windows)]
 pub mod build_expiry;
 #[cfg(windows)]
 pub mod devtools;
-#[cfg(windows)]
 pub mod notrack;
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct Plugin {
     pub name: &'static str,
     pub description: &'static str,
@@ -20,4 +19,5 @@ impl Plugin {
     }
 }
 
+#[cfg(windows)]
 pub static PLUGINS: [Plugin; 3] = [notrack::PLUGIN, devtools::PLUGIN, build_expiry::PLUGIN];
