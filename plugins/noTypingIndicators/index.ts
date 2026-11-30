@@ -14,6 +14,9 @@ const settings = definePluginSettings({
 });
 
 definePlugin({
+    name: "NoTypingIndicators",
+    description: "Hide when other people are typing.",
+    authors: [{ name: "thororen", id: "848339671629299742" }],
     settings,
     gatewayBefore: {
         TYPING_START(data: { guild_id?: string; }) {

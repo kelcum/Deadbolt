@@ -15,6 +15,9 @@ const settings = definePluginSettings({
 });
 
 definePlugin({
+    name: "SilentTyping",
+    description: "Hide that you are typing.",
+    authors: [{ name: "thororen", id: "848339671629299742" }],
     settings,
     start() {
         apply(settings.store.isEnabled);

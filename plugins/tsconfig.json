@@ -9,6 +9,6 @@
         "types": [],
         "skipLibCheck": true
     },
-    "include": ["../crates/equicord-loader/equicord.d.ts", "*/manifest.ts", "*/src/**/*.ts"],
+    "include": ["../crates/equicord-loader/equicord.d.ts", "*/**/*.ts"],
     "exclude": ["node_modules"]
 }

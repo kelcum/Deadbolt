@@ -63,7 +63,7 @@ declare namespace Equicord {
     /** Return new data to replace it, false to drop the event, nothing to leave it alone. */
     type Interceptor = (data: any, event: string) => unknown;
 
-    interface Plugin {
+    interface Plugin extends Manifest {
         settings?: Settings<any>;
         start?(): void | Promise<void>;
         stop?(): void;
