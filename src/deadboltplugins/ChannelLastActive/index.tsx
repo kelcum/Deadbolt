@@ -8,7 +8,7 @@ import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 import { Channel } from "@vencord/discord-types";
-import { Menu, MessageActions, moment, ReadStateStore, SnowflakeUtils } from "@webpack/common";
+import { Menu, moment, NavigationRouter, ReadStateStore, SnowflakeUtils } from "@webpack/common";
 
 const channelMenu: NavContextMenuPatchCallback = (children, { channel }: { channel?: Channel; }) => {
     if (!channel || channel.isCategory() || channel.isGuildVocal()) return;
@@ -20,7 +20,7 @@ const channelMenu: NavContextMenuPatchCallback = (children, { channel }: { chann
             label={last ? `Last message ${moment(at).fromNow()}` : "No messages yet"}
             subtext={last ? moment(at).format("LLL") : undefined}
             disabled={!last}
-            action={() => last && MessageActions.jumpToMessage({ channelId: channel.id, messageId: last, flash: true, jumpType: "INSTANT" })}
+            action={() => last && NavigationRouter.transitionTo(`/channels/${channel.guild_id ?? "@me"}/${channel.id}/${last}`)}
         />
     );
 };

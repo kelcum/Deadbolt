@@ -32,7 +32,7 @@ function onKeyDown(e: KeyboardEvent) {
         return;
     }
     const reacted = message.reactions.some(r => r.me && r.emoji.name === emoji && !r.emoji.id);
-    const url = Constants.Endpoints.REACTION(channelId, message.id, encodeURIComponent(emoji), "@me");
+    const url = Constants.Endpoints.REACTION(channelId, message.id, emoji, "@me");
     (reacted ? RestAPI.del({ url }) : RestAPI.put({ url })).catch(() => showToast({ text: "Couldn't react to that message.", variant: "critical" }));
 }
 

@@ -79,7 +79,7 @@ export default definePlugin({
 
     patches: [
         {
-            find: "getMutablePrivateChannels(),",
+            find: "dm-quick-launcher",
             replacement: {
                 match: /(?<=\{let \i=)\i\.\i\.getPrivateChannelIds\(\)(?=;return)/,
                 replace: "$self.visibleIds($&)"

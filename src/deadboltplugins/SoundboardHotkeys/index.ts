@@ -14,7 +14,7 @@ function onKeyDown(e: KeyboardEvent) {
     if (!voiceId) return;
     e.preventDefault();
 
-    const soundId = SoundboardStore.getOverlaySerializedState().orderedFavoritedSoundIds[Number(e.code.slice(5)) - 1];
+    const soundId = [...SoundboardStore.getFavorites()][Number(e.code.slice(5)) - 1];
     const sound = soundId ? SoundboardStore.getSoundById(soundId) : undefined;
     if (!sound) {
         showToast({ text: "Favorite more soundboard sounds to use this hotkey.", variant: "default" });
