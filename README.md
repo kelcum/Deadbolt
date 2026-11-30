@@ -38,10 +38,10 @@ What sets this fork apart from vanilla Equicord:
 
 ## Plugins
 
-Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **162 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
+Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **172 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
 
 <details>
-<summary><b>Chat and messages</b> · 18</summary>
+<summary><b>Chat and messages</b> · 21</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
@@ -58,6 +58,8 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **DraftIndicator** | A pencil next to channels and DMs with an unsent draft. | k3 |
 | **EnterToNewline** | Enter starts a new line and Ctrl+Enter sends, per kind of chat. | k3 |
 | **FancyTextDecode** | A plain version under messages in fancy Unicode or zalgo text. | k3 |
+| **FocusConversation** | Fades everyone out except you and the people you're talking with. | k3 |
+| **ForgotAttachment** | Stops a message that mentions a file when nothing is attached. | k3 |
 | **FormattingToolbar** | A visual toolbar that formats selected text in your draft. | Zot |
 | **HighlightWords** | Colors words and names you pick wherever they show up in chat. | k3 |
 | **LateNightWarning** | Asks before you DM someone whose local time is the middle of the night. | k3 |
@@ -71,13 +73,14 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **SearchSelection** | Select text in a message and search the channel for it. | k3 |
 | **SentHistory** | Alt+Up and Alt+Down cycle through what you sent in this chat. | k3 |
 | **SmartPaste** | Paste as plain text, a quote, a code block or a spoiler. | k3 |
+| **StickyReply** | Keeps replying to the same message with every send until you stop it. | k3 |
 | **TemplatePicker** | Save and insert the messages you send often. | Zot |
 | **UserFilter** | Show only one person's messages in the open channel. | k3 |
 
 </details>
 
 <details>
-<summary><b>Navigation and search</b> · 14</summary>
+<summary><b>Navigation and search</b> · 16</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
@@ -86,10 +89,12 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **ChannelLastActive** | Right click a channel to see when it was last active and jump there. | k3 |
 | **CollapseAllCategories** | Adds Expand All Categories to the category menu. | k3 |
 | **JumpToDate** | Open any chat at the messages from any day. | k3 |
+| **NextMention** | Alt+M jumps to your next unread mention anywhere. | k3 |
 | **PinsSearch** | A search box in the pinned messages popout. | k3 |
 | **QuickFind** | Ctrl+Shift+F searches every loaded message in a chat, instantly and offline. | k3 |
 | **QuietDMCollapse** | Folds DMs that have been quiet for a while. | k3 |
 | **RecentChannels** | Ctrl+Tab flips through the channels and DMs you visited last. | k3 |
+| **ReopenClosed** | Ctrl+Shift+T reopens the DM you closed last. | k3 |
 | **ReturnFromJump** | After jumping to a reply, search result or pin, one click takes you back. | k3 |
 | **SavedSearches** | Run your favorite searches from a top bar button. | k3 |
 | **SearchUserHere** | Right click someone to list what they sent in this channel, server or DM. | k3 |
@@ -105,16 +110,18 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 </details>
 
 <details>
-<summary><b>Notifications and focus</b> · 13</summary>
+<summary><b>Notifications and focus</b> · 16</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
 | **EventsCalendar** | Scheduled events from all your servers on one calendar. | k3 |
 | **FocusTimer** | A timer for studying, working or taking a break. | Zot |
+| **GoLiveAlerts** | A notification when friends start streaming. | k3 |
 | **MessageReminders** | Reminders for messages and tasks. | Zot |
 | **NotificationControl** | Local rules for which notifications reach you. | Zot |
 | **NotificationDigest** | Busy channels' notifications bundled into one summary every few minutes. | k3 |
 | **NotificationHistory** | A bell that lists your DMs and mentions, even on Do Not Disturb. | k3 |
+| **NotificationOverview** | Every server's notification level and mutes in one list, with unmute buttons. | k3 |
 | **NotificationSoundsPlus** | Extra chimes for the people, channels and servers you pick. | Zot |
 | **OnlineAlerts** | Tells you when people you pick come online or start a game. | k3 |
 | **PrivateNotifications** | Desktop notifications show who wrote, never what they wrote. | k3 |
@@ -122,6 +129,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **ReactionAlerts** | A notification when someone reacts to your recent messages. | k3 |
 | **SilentFolder** | Mute whole server folders and clear their unread badges. | Zot |
 | **SoundPerSource** | A different notification sound per person, channel or server. | k3 |
+| **TypingAlert** | A notification when people you pick start typing to you. | k3 |
 | **UnansweredDMs** | Lists the DMs still waiting on your reply, oldest first. | k3 |
 | **UnreadInbox** | Your unread channels in one list, priority channels first. | Zot |
 | **WhileYouWereAway** | A summary of the mentions, DMs and replies you got while away. | k3 |
@@ -182,7 +190,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 </details>
 
 <details>
-<summary><b>Servers and people</b> · 16</summary>
+<summary><b>Servers and people</b> · 17</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
@@ -190,6 +198,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **BadgeShare** | Share your custom badges with /sharebadge and see who has them. | k3 |
 | **BadgesInChat** | Profile badges next to names in chat. | k3 |
 | **BetterFriendList** | Search and filter friends by name and status. | Zot |
+| **Birthdays** | Friends' birthdays saved on your device, with a reminder and a cake in chat. | k3 |
 | **ChannelDetails** | Right click a channel for its ID, creation date and topic. | Zot |
 | **LastSeen** | When a friend was last online, on their profile. | k3 |
 | **LocalAliases** | Private, searchable nicknames for servers, channels and people. | Zot |
@@ -212,13 +221,14 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 </details>
 
 <details>
-<summary><b>Notes and productivity</b> · 4</summary>
+<summary><b>Notes and productivity</b> · 5</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
 | **PersonalChecklist** | A local checklist for your account. | Zot |
 | **PersonalPins** | Private message bookmarks in named folders. | Zot |
 | **QuickNotes** | A local notebook with named entries. | Zot |
+| **ScreenTime** | How long you spend in Discord each day and where, with an optional break reminder. | k3 |
 | **ZotWorkspace** | Notes, tasks, templates, bookmarks and reminders in one place. | Zot |
 
 </details>

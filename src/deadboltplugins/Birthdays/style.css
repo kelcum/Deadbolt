@@ -1,0 +1,56 @@
+/*
+ * Deadbolt, a Discord client mod
+ * Copyright (c) 2026 k3 and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+.vc-birthdays-cake {
+    margin-left: 4px;
+    cursor: default;
+}
+
+.vc-birthdays-pickers {
+    display: flex;
+    gap: 8px;
+}
+
+.vc-birthdays-pickers > * {
+    flex: 1;
+}
+
+.vc-birthdays-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 60vh;
+    overflow-y: auto;
+}
+
+.vc-birthdays-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 10px;
+    border-radius: 8px;
+}
+
+.vc-birthdays-row:hover {
+    background: var(--background-modifier-hover);
+}
+
+.vc-birthdays-avatar {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+}
+
+.vc-birthdays-name {
+    flex: 1;
+    color: var(--header-primary);
+    font-weight: 600;
+}
+
+.vc-birthdays-when {
+    color: var(--text-muted);
+    font-size: 12px;
+}

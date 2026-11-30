@@ -1,0 +1,66 @@
+/*
+ * Deadbolt, a Discord client mod
+ * Copyright (c) 2026 k3 and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+.vc-screentime-total {
+    color: var(--header-primary);
+    font-size: 28px;
+    font-weight: 700;
+}
+
+.vc-screentime-sub {
+    color: var(--text-muted);
+    font-size: 13px;
+    margin-bottom: 16px;
+}
+
+.vc-screentime-bars {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    height: 120px;
+    margin-bottom: 16px;
+}
+
+.vc-screentime-bar {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    height: 100%;
+    gap: 4px;
+    color: var(--text-muted);
+    font-size: 11px;
+}
+
+.vc-screentime-fill {
+    width: 100%;
+    min-height: 2px;
+    border-radius: 4px 4px 0 0;
+    background: var(--brand-500);
+}
+
+.vc-screentime-today .vc-screentime-fill {
+    background: var(--green-360);
+}
+
+.vc-screentime-place {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 0;
+    color: var(--text-normal);
+}
+
+.vc-screentime-place > span:first-of-type {
+    flex: 1;
+}
+
+.vc-screentime-icon {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+}
