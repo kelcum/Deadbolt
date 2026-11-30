@@ -397,7 +397,7 @@ fn resolve(image: &Image) -> Result<Addrs, String> {
     let label = call_to_prologue(image, *loop_bound, 0x2000, LABEL_PROLOGUE)
         .ok_or("label call not found in row builder")?;
 
-    let label_body = Image { base: label, size: code.size.saturating_sub(label.wrapping_sub(code.base)).min(0x7a0) };
+    let label_body = Image::new(label, code.size.saturating_sub(label.wrapping_sub(code.base)).min(0x7a0));
     let tails = label_body.find_masked(LABEL_TAIL_SIG, LABEL_TAIL_MASK);
     let [label_tail] = tails.as_slice() else {
         return Err(format!("label tail not unique in body ({} matches)", tails.len()));
@@ -490,6 +490,7 @@ fn install_section(a: &Addrs) -> Result<(), String> {
 pub fn install(image: &Image) -> Result<usize, String> {
     IMAGE_BASE.store(image.base, Ordering::Relaxed);
     let addresses = resolve(image)?;
+    gpui::install(image, addresses.developer_mode)?;
     LABEL_CTOR.store(addresses.label_ctor, Ordering::Relaxed);
 
     let hooks: [(&str, usize, usize, &AtomicUsize); 5] = [
@@ -508,4 +509,86 @@ pub fn install(image: &Image) -> Result<usize, String> {
 
     install_section(&addresses)?;
     Ok(addresses.developer_mode)
-}
+}
+#[cfg(test)]
+mod tmp_dump {
+    use super::*;
+    use std::io::{Read, Seek, SeekFrom};
+    fn load(path: &str) -> (Vec<u64>, Image) {
+        let mut file = std::fs::File::open(path).unwrap();
+        let mut head = vec![0u8; 0x1000];
+        file.read_exact(&mut head).unwrap();
+        let int = |bytes: &[u8], at: usize, len: usize| bytes[at..at + len].iter().rev().fold(0, |v, &b| v << 8 | b as usize);
+        let (mut pieces, mut dynamic, mut relocs, mut size) = (Vec::new(), None, None, 0);
+        if head.starts_with(b"MZ") {
+            let pe = int(&head, 0x3c, 4);
+            size = int(&head, pe + 0x50, 4);
+            relocs = Some((int(&head, pe + 0x30, 8), int(&head, pe + 0xb0, 4), int(&head, pe + 0xb4, 4)));
+            pieces.push((0, 0, int(&head, pe + 0x54, 4)));
+            let sections = pe + 0x18 + int(&head, pe + 0x14, 2);
+            for section in (0..int(&head, pe + 6, 2)).map(|i| sections + i * 40) {
+                let len = int(&head, section + 16, 4).min(int(&head, section + 8, 4));
+                pieces.push((int(&head, section + 20, 4), int(&head, section + 12, 4), len));
+            }
+        } else {
+            for header in (0..int(&head, 0x38, 2)).map(|i| int(&head, 0x20, 8) + i * 56) {
+                let vaddr = int(&head, header + 0x10, 8);
+                match int(&head, header, 4) {
+                    1 => {
+                        pieces.push((int(&head, header + 8, 8), vaddr, int(&head, header + 0x20, 8)));
+                        size = size.max(vaddr + int(&head, header + 0x28, 8));
+                    }
+                    2 => dynamic = Some((vaddr, int(&head, header + 0x28, 8))),
+                    _ => {}
+                }
+            }
+        }
+        let mut memory = vec![0u64; size.div_ceil(8)];
+        // SAFETY: the allocation holds at least `size` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(memory.as_mut_ptr().cast::<u8>(), size) };
+        for (offset, rva, len) in pieces {
+            file.seek(SeekFrom::Start(offset as u64)).unwrap();
+            file.read_exact(&mut bytes[rva..rva + len]).unwrap();
+        }
+        let base = bytes.as_ptr() as usize;
+        if let Some((preferred, mut block, end)) = relocs.map(|(preferred, at, len)| (preferred, at, at + len)) {
+            while block < end {
+                let (page, next) = (int(bytes, block, 4), block + int(bytes, block + 4, 4));
+                for entry in (block + 8..next).step_by(2) {
+                    let (kind, offset) = (int(bytes, entry, 2) >> 12, page + (int(bytes, entry, 2) & 0xfff));
+                    if kind != 10 {
+                        continue;
+                    }
+                    let value = int(bytes, offset, 8).wrapping_sub(preferred).wrapping_add(base);
+                    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+                }
+                block = next;
+            }
+        }
+        if let Some((at, len)) = dynamic {
+            let tag = |bytes: &[u8], wanted: usize| (at..at + len).step_by(16).find(|&entry| int(bytes, entry, 8) == wanted).map(|entry| int(bytes, entry + 8, 8));
+            let (rela, rela_size) = (tag(bytes, 7).unwrap(), tag(bytes, 8).unwrap());
+            for entry in (rela..rela + rela_size).step_by(24) {
+                if int(bytes, entry + 8, 4) == 8 {
+                    let (offset, value) = (int(bytes, entry, 8), base.wrapping_add(int(bytes, entry + 16, 8)));
+                    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+        (memory, Image::loaded(base, size))
+    }
+
+    #[test]
+    fn dump_windows_resolve() {
+        let (_m, image) = load(&std::env::var("EQUICORD_TEST_PE").unwrap());
+        let a = resolve(&image).unwrap();
+        let r = |x: usize| x - image.base;
+        println!("DUMP dev={:#x} host={:#x} label={:#x} ctor={:#x} nav={:#x} norm={:#x} parent={:#x} table={:#x} loop={:#x} icon_lea={:#x} icon_table={:#x}",
+            r(a.developer_mode), r(a.host_section), r(a.label), r(a.label_ctor), r(a.nav_bridge), r(a.normalize), r(a.parent), r(a.table), r(a.loop_bound), r(a.icon_lea), r(a.icon_table));
+        println!("DUMP lea_sites={:x?} page_icons={:?}", a.lea_sites.iter().map(|&x| r(x)).collect::<Vec<_>>(), a.page_icons);
+        let code = image.code().unwrap();
+        println!("DUMP active={:x?}", code.find(ACTIVE_PAGE_SIG).iter().map(|&x| r(x)).collect::<Vec<_>>());
+        let t = image.read(a.table, 6 * 0x40).unwrap();
+        for e in t.chunks(0x40) { println!("DUMP entry {:02x?}", e.chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).map(|v| if v > image.base as u64 && v < (image.base + image.size) as u64 { v - image.base as u64 } else { v }).collect::<Vec<_>>()); }
+    }
+}

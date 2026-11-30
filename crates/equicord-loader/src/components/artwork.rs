@@ -117,8 +117,8 @@ pub fn prepare(image: &Image, allocator: usize) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn prepare(base: usize) -> Result<(), String> {
-    ALLOCATE.store(base + 0x95b523b, Ordering::Relaxed);
+pub fn prepare(base: usize, allocator: usize) -> Result<(), String> {
+    ALLOCATE.store(allocator, Ordering::Relaxed);
     let hook = unsafe { Hook::install(base + 0x12afb4f2, load as *const () as usize) }?;
     LOAD.store(hook.trampoline(), Ordering::Release);
     Ok(())

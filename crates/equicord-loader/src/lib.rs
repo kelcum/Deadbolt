@@ -59,10 +59,11 @@ fn on_attach() {
             log(&patches::krisp::install());
             patches::relaunch::install();
             patches::ctrl_q::install();
-            if let (Some(host), Some(Ok(developer_mode))) = (host, settings) {
-                if let Err(err) = components::gpui::prepare(&host, developer_mode) {
-                    log(&format!("settings: GPUI controls unavailable: {err}"));
-                }
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        if let (Some(host), Some(Ok(developer_mode))) = (host, settings) {
+            if let Err(err) = components::gpui::prepare(&host, developer_mode) {
+                log(&format!("settings: GPUI controls unavailable: {err}"));
             }
         }
     });

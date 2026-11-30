@@ -143,22 +143,24 @@ mod imp {
         ) -> c_int;
     }
 
-    // The first object dl_iterate_phdr reports is the main executable. Span only
-    // its executable segment: that holds the gate code we scan and patch, and
-    // unlike the full min..max of PT_LOAD it has no unmapped gaps to fault on.
+    // The first object dl_iterate_phdr reports is the main executable. Report its
+    // load bias and the end of its last PT_LOAD. Image reads the mapped ranges
+    // from the ELF header, so a PT_LOAD must map that header at the bias.
     #[cfg(not(target_os = "macos"))]
     extern "C" fn first_object(info: *mut DlPhdrInfo, _size: usize, data: *mut c_void) -> c_int {
-        const PF_X: u32 = 1;
         // SAFETY: the loader hands us a valid info record and phdr array.
         unsafe {
             let info = &*info;
+            let (mut end, mut header) = (0, false);
             for i in 0..info.phnum as usize {
                 let ph = &*info.phdr.add(i);
-                if ph.p_type == PT_LOAD && ph.p_flags & PF_X != 0 {
-                    let out = data as *mut (usize, usize);
-                    *out = (info.addr + ph.p_vaddr as usize, ph.p_memsz as usize);
-                    break;
+                if ph.p_type == PT_LOAD {
+                    end = end.max((ph.p_vaddr + ph.p_memsz) as usize);
+                    header |= ph.p_offset == 0 && ph.p_vaddr == 0;
                 }
+            }
+            if header {
+                *(data as *mut (usize, usize)) = (info.addr, end);
             }
         }
         // Stop after the first object.
