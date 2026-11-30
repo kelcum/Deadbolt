@@ -50,6 +50,7 @@ import { BadgeDirectoryDetail } from "./BadgeDirectoryDetail";
 import { holdsEveryBadge, isBadgeHidden, loadHiddenBadges } from "./hiddenBadges";
 import { EquicordDonorModal, EquicordTranslatorModal, VencordDonorModal } from "./modals";
 import { loadRequestedBadges, RequestedBadges, requestedBadgesOf } from "./requestedBadges";
+import { loadRoleBadges, roleEdit, RoleKey } from "./roleBadges";
 import team from "./team.json";
 
 const teamUsers = (key: string) => team.find(b => b.key === key)?.users ?? [];
@@ -171,25 +172,31 @@ const EquicordContributorBadge: ProfileBadge = {
 
 const DEADBOLT_CREATED = "September 23, 2026";
 
+const roleClass = (base: string, key: RoleKey) => roleEdit(key)?.shimmer === false ? `${base} deadbolt-role-still` : base;
+const roleTitleStyle = (key: RoleKey) => {
+    const colors = roleEdit(key)?.colors;
+    return colors ? { backgroundImage: `linear-gradient(100deg, ${colors[0]}, ${colors[1]} 45%, #fff 55%, ${colors[0]})` } : undefined;
+};
+
 function AnimatedDeadboltCreatorBadge() {
     return (
         <Tooltip
             text={
-                <div className="deadbolt-creator-tip">
-                    <div className="deadbolt-creator-tip-title">Deadbolt Creator</div>
-                    <div className="deadbolt-creator-tip-sub">Forged {DEADBOLT_CREATED}</div>
+                <div className={roleClass("deadbolt-creator-tip", "owner")}>
+                    <div className="deadbolt-creator-tip-title" style={roleTitleStyle("owner")}>{DeadboltCreatorBadge.name}</div>
+                    <div className="deadbolt-creator-tip-sub">{roleEdit("owner")?.subtitle ?? `Forged ${DEADBOLT_CREATED}`}</div>
                 </div>
             }
         >
             {({ onMouseEnter, onMouseLeave }) => (
                 <span
-                    className="deadbolt-creator-badge"
+                    className={roleClass("deadbolt-creator-badge", "owner")}
                     role="img"
-                    aria-label="Deadbolt Creator"
+                    aria-label={DeadboltCreatorBadge.name}
                     onMouseEnter={onMouseEnter}
                     onMouseLeave={onMouseLeave}
                 >
-                    <img src={DEADBOLT_CREATOR_BADGE_ICON} alt="" draggable={false} />
+                    <img src={DeadboltCreatorBadge.iconSrc} alt="" draggable={false} />
                 </span>
             )}
         </Tooltip>
@@ -340,21 +347,22 @@ function AnimatedDeadboltContributorBadge() {
     return (
         <Tooltip
             text={
-                <div className="deadbolt-contributor-tip">
-                    <div className="deadbolt-contributor-tip-title">Deadbolt Contributor</div>
+                <div className={roleClass("deadbolt-contributor-tip", "contributor")}>
+                    <div className="deadbolt-contributor-tip-title" style={roleTitleStyle("contributor")}>{DeadboltContributorBadge.name}</div>
+                    {roleEdit("contributor")?.subtitle && <div className="deadbolt-creator-tip-sub">{roleEdit("contributor")?.subtitle}</div>}
                 </div>
             }
         >
             {({ onMouseEnter, onMouseLeave }) => (
                 <span
-                    className="deadbolt-contributor-badge"
+                    className={roleClass("deadbolt-contributor-badge", "contributor")}
                     role="img"
-                    aria-label="Deadbolt Contributor"
+                    aria-label={DeadboltContributorBadge.name}
                     onMouseEnter={onMouseEnter}
                     onMouseLeave={onMouseLeave}
                     style={{ cursor: "pointer" }}
                 >
-                    <img src={DEADBOLT_CONTRIBUTOR_BADGE_ICON} alt="" draggable={false} />
+                    <img src={DeadboltContributorBadge.iconSrc} alt="" draggable={false} />
                 </span>
             )}
         </Tooltip>
@@ -383,22 +391,22 @@ function PluginCreatorBadgeComponent({ userId }: ProfileBadge & BadgeUserArgs) {
     return (
         <Tooltip
             text={
-                <div className="deadbolt-plugin-creator-tip">
-                    <div className="deadbolt-plugin-creator-tip-title">Plugin Creator</div>
-                    <div className="deadbolt-plugin-creator-tip-sub">Made {pluralize(count, "Deadbolt plugin")} - click to see</div>
+                <div className={roleClass("deadbolt-plugin-creator-tip", "plugin_creator")}>
+                    <div className="deadbolt-plugin-creator-tip-title" style={roleTitleStyle("plugin_creator")}>{PluginCreatorBadge.name}</div>
+                    <div className="deadbolt-plugin-creator-tip-sub">{(roleEdit("plugin_creator")?.subtitle ?? "Made {plugins} - click to see").replaceAll("{plugins}", pluralize(count, "Deadbolt plugin"))}</div>
                 </div>
             }
         >
             {({ onMouseEnter, onMouseLeave }) => (
                 <span
-                    className="deadbolt-plugin-creator-badge"
+                    className={roleClass("deadbolt-plugin-creator-badge", "plugin_creator")}
                     role="img"
-                    aria-label="Plugin Creator"
+                    aria-label={PluginCreatorBadge.name}
                     onMouseEnter={onMouseEnter}
                     onMouseLeave={onMouseLeave}
                     style={{ cursor: "pointer" }}
                 >
-                    <img src={PLUGIN_CREATOR_BADGE_ICON} alt="" draggable={false} />
+                    <img src={PluginCreatorBadge.iconSrc} alt="" draggable={false} />
                 </span>
             )}
         </Tooltip>
@@ -548,6 +556,32 @@ const UserPluginContributorBadge: ProfileBadge = {
         }
     },
 };
+
+const PROFILE_BADGES = [
+    ContributorBadge,
+    EquicordContributorBadge,
+    RequestedBadges,
+    ...[PluginCreatorBadge, DeadboltContributorBadge].map(hideable),
+    ...[RuinednzBadge, VitraCreatorBadge, VesperCreatorBadge, DeadboltCreatorBadge, NullCreatorBadge, AvoraCreatorBadge].map(hideable),
+    UserPluginContributorBadge
+];
+
+const ROLE_DEFAULTS = ([
+    ["owner", DeadboltCreatorBadge],
+    ["contributor", DeadboltContributorBadge],
+    ["plugin_creator", PluginCreatorBadge],
+] as const).map(([key, badge]) => ({ key, id: badge.id, name: badge.name, detail: badge.detail, icon: badge.iconSrc }));
+
+function applyRoleEdits() {
+    for (const role of ROLE_DEFAULTS) {
+        const edit = roleEdit(role.key);
+        const name = edit?.name ?? role.name;
+        const icon = edit?.image ?? role.icon;
+        for (const badge of [...DEADBOLT_BADGES, ...PROFILE_BADGES]) {
+            if (badge.id === role.id) Object.assign(badge, { name, description: name, detail: edit?.detail || role.detail, iconSrc: icon, largeIconSrc: icon });
+        }
+    }
+}
 
 interface DonorBadge {
     tooltip?: string;
@@ -727,19 +761,12 @@ export default definePlugin({
 
     toolboxActions: {
         async "Refetch Badges"() {
-            await Promise.all([loadAllBadges(true), loadRequestedBadges(), loadHiddenBadges()]);
+            await Promise.all([loadAllBadges(true), loadRequestedBadges(), loadHiddenBadges(), loadRoleBadges(applyRoleEdits)]);
             showToast({ text: "Successfully refetched badges!", variant: "success" });
         }
     },
 
-    userProfileBadges: [
-        ContributorBadge,
-        EquicordContributorBadge,
-        RequestedBadges,
-        ...[PluginCreatorBadge, DeadboltContributorBadge].map(hideable),
-        ...[RuinednzBadge, VitraCreatorBadge, VesperCreatorBadge, DeadboltCreatorBadge, NullCreatorBadge, AvoraCreatorBadge].map(hideable),
-        UserPluginContributorBadge
-    ],
+    userProfileBadges: PROFILE_BADGES,
 
     async start() {
         window.addEventListener("focus", syncBadgePause);
@@ -747,10 +774,12 @@ export default definePlugin({
         syncBadgePause();
         loadRequestedBadges();
         loadHiddenBadges();
+        loadRoleBadges(applyRoleEdits);
         clearInterval(hiddenIntervalId);
         hiddenIntervalId = setInterval(() => {
             loadHiddenBadges();
             loadRequestedBadges();
+            loadRoleBadges(applyRoleEdits);
         }, 1000 * 60 * 5);
         clearInterval(intervalId);
         intervalId = setInterval(() => {

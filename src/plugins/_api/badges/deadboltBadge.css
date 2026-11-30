@@ -279,3 +279,14 @@
         animation: none;
     }
 }
+
+span.deadbolt-role-still,
+span.deadbolt-role-still img,
+div.deadbolt-role-still div {
+    animation: none;
+}
+
+span.deadbolt-role-still::before,
+span.deadbolt-role-still::after {
+    display: none;
+}
