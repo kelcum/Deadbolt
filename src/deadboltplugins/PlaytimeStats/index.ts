@@ -31,7 +31,7 @@ const settings = definePluginSettings({
 });
 
 interface Session {
-    t: number;     // when the session ended
+    t: number; // when the session ended
     game: string;
     ms: number;
 }

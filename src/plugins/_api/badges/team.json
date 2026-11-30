@@ -51,7 +51,12 @@
         "key": "deadbolt_contributor",
         "badgeId": "deadbolt_contributor_badge",
         "name": "Deadbolt Contributor",
-        "users": ["1531412914005606513", "770744865675149323", "720465317226086413"],
+        "users": [
+            "1531412914005606513",
+            "770744865675149323",
+            "720465317226086413",
+            "1193711027456589864"
+        ],
         "colors": ["#c9c0ff", "#7c6ff0"],
         "icon": "roleIcons/deadboltContributor.png"
     },

@@ -87,7 +87,7 @@ function render(title: string, grid: number[]) {
     return [
         `**Activity heatmap: ${title}**`,
         "```",
-        `     0     6     12    18`,
+        "     0     6     12    18",
         ...rows,
         "```",
         `Busiest hours: ${best.join(", ")} (your local time)`,

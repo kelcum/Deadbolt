@@ -43,7 +43,7 @@ const settings = definePluginSettings({
 
 interface Data {
     days: Record<string, { ms: number; plays: number; }>; // "YYYY-MM-DD" -> totals
-    seen: Record<string, number>;                         // track key -> first time we saw it
+    seen: Record<string, number>; // track key -> first time we saw it
 }
 
 interface Current {
