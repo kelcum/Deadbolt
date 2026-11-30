@@ -9,6 +9,7 @@ type Native = fn(&Value) -> Result<Value, String>;
 
 static NATIVES: RwLock<BTreeMap<&'static str, Native>> = RwLock::new(BTreeMap::new());
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn register(name: &'static str, native: Native) {
     if let Ok(mut natives) = NATIVES.write() {
         natives.insert(name, native);

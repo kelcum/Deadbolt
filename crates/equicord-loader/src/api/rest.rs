@@ -11,6 +11,7 @@ pub struct Response {
     pub text: String,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 type Done = Box<dyn FnOnce(Result<Response, String>) + Send>;
 
 #[cfg(windows)]

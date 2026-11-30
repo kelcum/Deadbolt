@@ -174,9 +174,18 @@ fn tile(g: &Gpui, sections: &[(&'static str, &'static str)]) -> Div {
 fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
     // The Mana switch draws about 9px left of its box.
     let controls = if plugin.settings.iter().any(|setting| !setting.hidden) {
-        let cog = g.child(g.div(), g.icon("icons/Settings.svg", 20.0, ICON));
         let arg = intern(format!("{} settings", plugin.name));
-        let cog = g.button_for(cog, arg, "Settings", SECONDARY, |arg| open(arg.strip_suffix(" settings")));
+        let button = g.button_for(g.div(), arg, "\u{2003}", SECONDARY, |arg| open(arg.strip_suffix(" settings")));
+        // The Mana button only catches the click; the bare icon is drawn over it.
+        let button = g.style(button, |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<4>(style.layout.inset, 0.0);
+            style.put(style.layout.overflow, [2u8; 2]);
+            style.put(style.layout.opacity, 1u32);
+            style.put(style.layout.opacity + 4, 0.0f32);
+        });
+        let area = g.style(g.div(), |style| style.px::<2>(style.layout.size, 20.0));
+        let cog = g.child(g.child(area, button), g.icon("icons/Settings.svg", 20.0, ICON));
         g.child(row(g, 18.0, START), cog)
     } else {
         g.child(row(g, 18.0, START), g.icon("icons/CircleInformation.svg", 20.0, ICON))

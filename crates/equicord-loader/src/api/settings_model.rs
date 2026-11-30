@@ -36,6 +36,7 @@ impl Literal {
     }
 
     // 1 and 1.0 are different JSON values but the same setting.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn is(self, value: &Value) -> bool {
         match self {
             Literal::Number(number) => value.as_f64() == Some(number),
@@ -45,11 +46,13 @@ impl Literal {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct Choice {
     pub label: &'static str,
     pub value: Literal,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct Setting {
     pub key: &'static str,
     pub label: &'static str,
@@ -60,6 +63,7 @@ pub struct Setting {
     pub hidden: bool,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl Setting {
     pub fn value(&self) -> Value {
         value(self.key).filter(|value| self.accepts(value)).unwrap_or_else(|| self.default.value())
