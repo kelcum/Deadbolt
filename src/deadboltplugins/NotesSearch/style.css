@@ -1,0 +1,46 @@
+/*
+ * Deadbolt, a Discord client mod
+ * Copyright (c) 2026 k3 and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+.vc-notessearch-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 60vh;
+    margin-top: 12px;
+    overflow-y: auto;
+}
+
+.vc-notessearch-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+}
+
+.vc-notessearch-row:hover {
+    background: var(--background-modifier-hover);
+}
+
+.vc-notessearch-avatar {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.vc-notessearch-name {
+    color: var(--header-primary);
+    font-weight: 600;
+}
+
+.vc-notessearch-note {
+    color: var(--text-normal);
+    font-size: 14px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}

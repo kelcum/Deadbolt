@@ -38,10 +38,10 @@ What sets this fork apart from vanilla Equicord:
 
 ## Plugins
 
-Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **172 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
+Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **182 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
 
 <details>
-<summary><b>Chat and messages</b> · 21</summary>
+<summary><b>Chat and messages</b> · 26</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
@@ -62,6 +62,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **ForgotAttachment** | Stops a message that mentions a file when nothing is attached. | k3 |
 | **FormattingToolbar** | A visual toolbar that formats selected text in your draft. | Zot |
 | **HighlightWords** | Colors words and names you pick wherever they show up in chat. | k3 |
+| **IssueLinker** | #123 becomes a GitHub issue link when you send it, with a repo per channel or server. | k3 |
 | **LateNightWarning** | Asks before you DM someone whose local time is the middle of the night. | k3 |
 | **MentionRecentFirst** | People who spoke recently come first in @ suggestions. | k3 |
 | **MessageTemplates** | Save reusable messages and copy them on demand. | Zot |
@@ -72,15 +73,19 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **ReplyWithQuote** | Select part of a message and press Q to reply quoting just that part. | k3 |
 | **SearchSelection** | Select text in a message and search the channel for it. | k3 |
 | **SentHistory** | Alt+Up and Alt+Down cycle through what you sent in this chat. | k3 |
+| **ShoutGuard** | Asks before an all caps message or a pile of exclamation marks goes out. | k3 |
+| **SilentAtNight** | DMs go out as @silent when it's night for the other person. | k3 |
 | **SmartPaste** | Paste as plain text, a quote, a code block or a spoiler. | k3 |
 | **StickyReply** | Keeps replying to the same message with every send until you stop it. | k3 |
 | **TemplatePicker** | Save and insert the messages you send often. | Zot |
+| **TimestampToCalendar** | Right click a message with a Discord timestamp to save it as a calendar file. | k3 |
+| **TimeTextConvert** | Times like 5pm EST get your local time shown under the message. | k3 |
 | **UserFilter** | Show only one person's messages in the open channel. | k3 |
 
 </details>
 
 <details>
-<summary><b>Navigation and search</b> · 16</summary>
+<summary><b>Navigation and search</b> · 17</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
@@ -88,6 +93,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **ChannelHistory** | A list of the channels you visited this session. | Zot |
 | **ChannelLastActive** | Right click a channel to see when it was last active and jump there. | k3 |
 | **CollapseAllCategories** | Adds Expand All Categories to the category menu. | k3 |
+| **FavoriteHotkeys** | Ctrl+Shift+1 to 9 open channels and DMs you choose. | k3 |
 | **JumpToDate** | Open any chat at the messages from any day. | k3 |
 | **NextMention** | Alt+M jumps to your next unread mention anywhere. | k3 |
 | **PinsSearch** | A search box in the pinned messages popout. | k3 |
@@ -160,10 +166,12 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 </details>
 
 <details>
-<summary><b>Voice, media and uploads</b> · 21</summary>
+<summary><b>Voice, media and uploads</b> · 23</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
+| **AltTextReminder** | Reminds you to add alt text before sending images and videos. | k3 |
+| **AttachmentInfo** | Resolution, size and type under images and videos. | k3 |
 | **AttachmentOrganizer** | Bookmark attachments and search them by filename. | Zot |
 | **BetterMicQuality** | Raw voice and control over echo cancellation. | m0pu |
 | **DownloadManager** | Save attachments with a native dialog and progress. | Zot |
@@ -190,7 +198,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 </details>
 
 <details>
-<summary><b>Servers and people</b> · 17</summary>
+<summary><b>Servers and people</b> · 18</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
@@ -208,6 +216,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **ModQuickActions** | Time out, kick or ban from one right click menu. | k3 |
 | **NameHistoryInChat** | A clock next to names in chat when someone had other names before. | k3 |
 | **NewJoinerHighlight** | Tags messages from members who joined recently. | k3 |
+| **NotesSearch** | Every note you've written on people in one searchable list. | k3 |
 | **OnlineFriendCount** | How many friends are online right now. | Zot |
 | **PermissionDiff** | Right click a channel to see which permissions differ from its category. | k3 |
 | **ProfileHistory** | The usernames, names and avatars people had before. | k3 |
@@ -234,10 +243,11 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 </details>
 
 <details>
-<summary><b>Look and shortcuts</b> · 5</summary>
+<summary><b>Look and shortcuts</b> · 6</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
+| **AlwaysOnTop** | Keeps the Discord window above other windows, with Ctrl+Alt+T to switch. | k3 |
 | **BetterAnimations** | Smooth animations for dialogs and menus. | Zot |
 | **ContrastNames** | Makes hard to read role colored names readable. | k3 |
 | **KeybindEditor** | Rebind Discord's shortcuts and give Deadbolt actions keys of their own. | k3 |

@@ -1,0 +1,11 @@
+/*
+ * Deadbolt, a Discord client mod
+ * Copyright (c) 2026 k3 and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+.vc-timetext {
+    margin-top: 2px;
+    color: var(--text-muted);
+    font-size: 13px;
+}
