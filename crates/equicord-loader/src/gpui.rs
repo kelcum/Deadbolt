@@ -73,6 +73,7 @@ struct Controls {
     button_new: usize,
     button_click: usize,
     button_variant: usize,
+    button_scale: usize,
     div_flex: usize,
     div_child_button: usize,
     style_mut: usize,
@@ -371,6 +372,14 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
     if button_variant >= button_size {
         return Err("Tester Updates button variant outside its buffer".to_owned());
     }
+    let remove = anchor(image, b"forum-reaction-remove")?;
+    let code = image.read(remove, 0x40).ok_or("forum reaction button outside image")?;
+    let scale = code.windows(7).position(|bytes| matches!(bytes, [0xC6, 0x80, _, _, _, _, 1]))
+        .ok_or("forum reaction button size missing")?;
+    let button_scale = image.read_i32(remove + scale + 2) as usize;
+    if button_scale >= button_size {
+        return Err("forum reaction button size outside its buffer".to_owned());
+    }
     let svg = SvgBuilders::resolve(image, *div_child)?;
     let raster = Raster::resolve(image)?;
     let siblings = image.read(*div_child, 0x260).ok_or("Div text siblings outside image")?;
@@ -395,6 +404,7 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
         button_new: *button_new,
         button_click,
         button_variant,
+        button_scale,
         div_flex: *div_flex,
         div_child_button: *div_child_button,
         style_mut,
@@ -452,9 +462,10 @@ impl Gpui {
         // SAFETY: prepared builders consume native button and div buffers.
         unsafe {
             let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(controls.button_new);
-            let id = label.trim_start();
+            let id = label.trim();
             new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &text);
             button.0[controls.button_variant] = 1; // Mana's secondary button.
+            button.0[controls.button_scale] = 1; // Mana's small button.
             self.callback(button.0.as_mut_ptr().add(controls.button_click), click as usize, &BUTTON_CALLBACK);
             let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(controls.div_child_button);
             child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
@@ -494,7 +505,7 @@ impl Gpui {
     pub fn center(&self, content: Div) -> Div {
         let content = self.style(content, |style| {
             style.width(1.0);
-            style.px::<1>(style.layout.max_size, 522.0);
+            style.px::<1>(style.layout.max_size, 557.0);
         });
         let root = self.style(self.stack(0.0), |style| {
             style.width(1.0);
@@ -549,7 +560,7 @@ impl Gpui {
 
     pub fn recognition_card(&self, pattern: &'static str, mascot: &'static str, height: f32, color: [f32; 4]) -> Div {
         let donations = pattern == crate::artwork::DONATIONS;
-        let card = self.style(self.card(7.0, 18.0, color, !donations), |style| {
+        let card = self.style(self.card(7.0, 20.0, color, !donations), |style| {
             style.px::<1>(style.layout.min_size + 8, height);
             style.put(style.layout.overflow, [2u8; 2]); // Hidden in both axes.
         });
@@ -610,11 +621,14 @@ impl Gpui {
     }
 
     pub fn action_row(&self, equal_width: bool, backplate: Option<[f32; 4]>, actions: &[(&'static str, &'static str, f32, fn())]) -> Div {
-        let mut row = self.style(self.flex(self.div()), |style| style.px::<2>(style.layout.gap, 6.0));
+        let mut row = self.style(self.flex(self.div()), |style| style.px::<2>(style.layout.gap, if equal_width { 0.0 } else { 8.0 }));
         for &(label, icon, label_width, click) in actions {
             let mut cell = self.div();
             if equal_width {
-                cell = self.style(cell, |style| style.width(1.0 / 3.0));
+                cell = self.style(cell, |style| {
+                    style.width(1.0 / 3.0);
+                    style.px::<4>(style.layout.padding, 3.0);
+                });
             }
             if let Some(color) = backplate {
                 cell = self.style(cell, |style| {
@@ -630,12 +644,15 @@ impl Gpui {
                 style.put(style.layout.justify_content, 4u8);
             });
             let group = self.style(self.div(), |style| {
-                style.px::<1>(style.layout.size, label_width + 20.0);
-                style.px::<1>(style.layout.size + 8, 14.0);
+                style.px::<1>(style.layout.size, label_width + 28.0);
+                style.px::<1>(style.layout.size + 8, 18.0);
             });
             let glyph = self.svg_layer(group, icon, |style| {
                 style.px::<4>(style.layout.inset, 0.0);
-                style.px::<2>(style.layout.size, 14.0);
+                if label.ends_with('\u{2003}') {
+                    style.px::<1>(style.layout.inset + 24, label_width + 10.0);
+                }
+                style.px::<2>(style.layout.size, 18.0);
                 if icon == "icons/HeartOutline.svg" {
                     style.put(style.layout.text_color + 4, [0.91f32, 0.75, 0.71, 1.0]);
                 }
