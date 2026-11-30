@@ -92,7 +92,7 @@ fn local_flags(root: PathBuf, memory: &Db) -> Option<(u64, u8)> {
 }
 
 #[cfg(windows)]
-fn public_badges(url: &str) -> Option<Vec<u8>> {
+pub fn download(url: &str) -> Option<Vec<u8>> {
     let url: Vec<u16> = url.encode_utf16().chain([0]).collect();
     let mut path = [0u16; 1024];
     // SAFETY: URLMon fills the caller-owned UTF-16 path with its cached download.
@@ -135,7 +135,7 @@ pub fn start() {
             if flags & flag != 0 {
                 continue;
             }
-            if let Some(data) = public_badges(url) {
+            if let Some(data) = download(url) {
                 if memory.int(c"SELECT EXISTS(SELECT 1 FROM json_each(?1) WHERE key=?2)", &[&data, id.as_bytes()]) == Some(1) {
                     FLAGS.fetch_or(flag, Ordering::Relaxed);
                 }

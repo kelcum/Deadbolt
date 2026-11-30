@@ -27,6 +27,7 @@ pub struct Source {
     name: String,
     manifest: Value,
     authors: &'static [Dev],
+    tags: &'static [&'static str],
     enabled: bool,
     userplugin: bool,
     code: String,
@@ -55,6 +56,7 @@ fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
     let mut manifest = json!({ "name": "", "description": "", "version": "", "authors": [] });
     let mut authors = Vec::new();
     let mut enabled = false;
+    let mut tags: Vec<&'static str> = Vec::new();
     for line in code.lines().map(str::trim).take_while(|line| line.is_empty() || line.starts_with("//")) {
         let Some((field, value)) = line.trim_start_matches('/').trim().strip_prefix('@').and_then(|rest| rest.split_once(' '))
         else {
@@ -64,6 +66,10 @@ fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
         match field {
             "name" | "description" | "version" => manifest[field] = Value::from(value),
             "enabled" => enabled = value == "true",
+            "tags" => {
+                tags = value.split(',').map(str::trim).filter(|tag| !tag.is_empty()).map(|tag| &*Box::leak(tag.to_owned().into_boxed_str())).collect();
+                manifest["tags"] = Value::from(tags.clone());
+            }
             "author" => {
                 let (name, id) = value.rsplit_once(' ').unwrap_or((value, ""));
                 let (name, id) = id.parse().map_or((value, 0), |id| (name, id));
@@ -77,7 +83,7 @@ fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
     if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         return Err("its @name must be letters and digits".to_owned());
     }
-    Ok(Source { name, manifest, authors: Vec::leak(authors), enabled, userplugin, code: code.to_owned() })
+    Ok(Source { name, manifest, authors: Vec::leak(authors), tags: Vec::leak(tags), enabled, userplugin, code: code.to_owned() })
 }
 
 // A user plugin replaces a built-in one with the same name. Rust plugins are never replaced.

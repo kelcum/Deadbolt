@@ -5,6 +5,7 @@ pub static PLUGIN: Plugin = define_plugin! {
     name: "NoBuildExpiry",
     description: "Keep using this Discord build after it expires.",
     authors: &[Dev { name: "thororen", id: 848339671629299742 }],
+    tags: &["Utility"],
     restart_needed: true,
     required: true,
 };

@@ -1,4 +1,5 @@
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::RwLock;
 
 use crate::components::gpui;
 use crate::utils::hook::Hook;
@@ -23,6 +24,8 @@ static ASSETS: [(&str, &[u8]); 8] = [
     (FOLDER, include_bytes!("../assets/folder-icon.svg")),
     (GITHUB, include_bytes!("../assets/github-icon.svg")),
 ];
+// Images fetched at run time, such as plugin author avatars.
+static RUNTIME: RwLock<Vec<(&str, &[u8])>> = RwLock::new(Vec::new());
 static LOAD: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATE: AtomicUsize = AtomicUsize::new(0);
 static LOADED: AtomicBool = AtomicBool::new(false);
@@ -35,7 +38,8 @@ struct Loaded {
 }
 
 unsafe extern "C" fn load(sret: *mut Loaded, path: *const u8, len: usize) -> *mut Loaded {
-    for (name, asset) in ASSETS {
+    let runtime = RUNTIME.read().map(|runtime| runtime.clone()).unwrap_or_default();
+    for (name, asset) in ASSETS.into_iter().chain(runtime) {
         if len != name.len() || unsafe { std::slice::from_raw_parts(path, len) } != name.as_bytes() {
             continue;
         }
@@ -62,6 +66,13 @@ unsafe extern "C" fn load(sret: *mut Loaded, path: *const u8, len: usize) -> *mu
     let original: unsafe extern "C" fn(*mut Loaded, *const u8, usize) -> *mut Loaded =
         unsafe { core::mem::transmute(trampoline) };
     unsafe { original(sret, path, len) }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn add(path: &'static str, bytes: &'static [u8]) {
+    if let Ok(mut runtime) = RUNTIME.write() {
+        runtime.push((path, bytes));
+    }
 }
 
 pub fn prepare(image: &Image, allocator: usize) -> Result<(), String> {

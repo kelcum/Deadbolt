@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -6,6 +6,8 @@ use std::sync::Mutex;
 use serde_json::Value;
 
 use crate::api::settings_model::{self, Literal, Setting};
+use crate::api::{recognition, rest};
+use crate::components::artwork;
 use crate::components::gpui::{Div, Gpui};
 use crate::patches::relaunch;
 use crate::plugins::{self, Plugin};
@@ -44,7 +46,6 @@ extern "system" {
 }
 
 static RESTART: AtomicBool = AtomicBool::new(false);
-static OPEN: Mutex<Option<&'static str>> = Mutex::new(None);
 
 // Native text borrows its string for as long as Phoenix keeps the element.
 fn intern(text: String) -> &'static str {
@@ -61,6 +62,51 @@ fn intern(text: String) -> &'static str {
     }
 }
 
+// The asset path once the avatar is downloaded. The first call starts the
+// download: GET /users/<id>/profile for the hash, then the CDN, or Discord's default avatar.
+fn avatar(id: u64) -> Option<&'static str> {
+    static AVATARS: Mutex<BTreeMap<u64, Option<&'static str>>> = Mutex::new(BTreeMap::new());
+    let mut avatars = AVATARS.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(path) = avatars.get(&id) {
+        return *path;
+    }
+    avatars.insert(id, None);
+    drop(avatars);
+    let request = serde_json::json!({ "method": "GET", "path": format!("/users/{id}/profile") }).to_string();
+    rest::send(&request, move |result| {
+        let user = match result {
+            Ok(response) if response.status == 200 => serde_json::from_str::<Value>(&response.text).unwrap_or_default(),
+            Ok(response) => return crate::log(&format!("plugins: avatar {id} lookup failed with status {}", response.status)),
+            Err(err) => return crate::log(&format!("plugins: avatar {id} lookup failed: {err}")),
+        };
+        let hash = user["user"]["avatar"].as_str().map(str::to_owned);
+        std::thread::spawn(move || {
+            let url = match hash {
+                Some(hash) => format!("https://cdn.discordapp.com/avatars/{id}/{hash}.png?size=64"),
+                None => format!("https://cdn.discordapp.com/embed/avatars/{}.png", (id >> 22) % 6),
+            };
+            let Some(bytes) = recognition::download(&url) else {
+                return crate::log(&format!("plugins: avatar {id} could not be downloaded"));
+            };
+            let path = intern(format!("equicord/avatars/{id}.png"));
+            artwork::add(path, Vec::leak(bytes));
+            AVATARS.lock().unwrap_or_else(|err| err.into_inner()).insert(id, Some(path));
+        });
+    });
+    None
+}
+
+fn chip(g: &Gpui, text: &'static str) -> Div {
+    let chip = g.style(g.flex(g.div()), |style| {
+        style.px::<4>(style.layout.padding, 4.0);
+        style.px::<1>(style.layout.padding + 8, 10.0);
+        style.px::<1>(style.layout.padding + 24, 10.0);
+        style.px::<4>(style.layout.corner_radii, 12.0);
+        style.border();
+    });
+    g.child(chip, g.text(text, 12.0, 0.0, TEXT))
+}
+
 fn set(name: &'static str, enabled: bool) {
     let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else { return };
     settings_model::set(&plugin.key(), enabled);
@@ -72,12 +118,6 @@ fn set(name: &'static str, enabled: bool) {
 fn disable_all() {
     for plugin in plugins::all().into_iter().filter(|plugin| !plugin.required && plugin.enabled()) {
         set(plugin.name, false);
-    }
-}
-
-fn open(name: Option<&'static str>) {
-    if let Ok(mut slot) = OPEN.lock() {
-        *slot = name;
     }
 }
 
@@ -101,6 +141,13 @@ fn choose(arg: &'static str) {
 fn step(arg: &'static str) {
     let Some((key, step)) = arg.rsplit_once(' ') else { return };
     change(key, |setting| Some(Value::from(setting.value().as_f64()? + step.parse::<f64>().ok()?)));
+}
+
+fn reset_all(arg: &'static str) {
+    let Some(plugin) = plugins::all().into_iter().find(|plugin| Some(plugin.name) == arg.strip_suffix(" defaults")) else { return };
+    for setting in plugin.settings {
+        change(setting.key, |setting| Some(setting.default.value()));
+    }
 }
 
 fn reset(arg: &'static str) {
@@ -197,17 +244,14 @@ fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
         let area = g.style(g.div(), |style| style.px::<2>(style.layout.size, 20.0));
         g.child(g.child(area, button), icon)
     };
-    let icon = if plugin.settings.iter().any(|setting| !setting.hidden) {
-        let arg = intern(format!("{} settings", plugin.name));
-        let button = g.button_for(g.div(), arg, "\u{2003}", SECONDARY, |arg| open(arg.strip_suffix(" settings")));
-        overlay(button, g.icon("icons/Settings.svg", 20.0, ICON))
-    } else {
-        let icon = g.icon("icons/CircleInformation.svg", 20.0, ICON);
-        let id = intern(format!("{}-info", plugin.name));
-        match g.info_button(g.div(), id, plugin.name, info) {
-            Some(button) => overlay(button, icon),
-            None => icon,
-        }
+    let settings = plugin.settings.iter().any(|setting| !setting.hidden);
+    let icon = g.icon(if settings { "icons/Settings.svg" } else { "icons/CircleInformation.svg" }, 20.0, ICON);
+    let id = intern(format!("{}-info", plugin.name));
+    let button = g.modal_button(g.div(), id, plugin.name, modal);
+    let button = if button.is_none() && !settings { g.info_button(g.div(), id, plugin.name, info) } else { button };
+    let icon = match button {
+        Some(button) => overlay(button, icon),
+        None => icon,
     };
     let controls = g.child(row(g, 18.0, START), icon);
     let change: fn(&'static str, bool) = if plugin.required { |_, _| {} } else { set };
@@ -295,27 +339,42 @@ fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
     g.child(content, controls)
 }
 
-fn details(g: &Gpui, plugin: &'static Plugin) -> Div {
-    let mut page = g.child(g.stack(16.0), g.button(row(g, 0.0, START), "Back", SECONDARY, || open(None)));
-    page = g.child(page, g.text(plugin.name, 20.0, 700.0, TEXT));
-    page = g.child(page, g.text(plugin.description, 14.0, 0.0, MUTED));
+// The body of Phoenix's modal for a plugin, laid out like Equicord's PluginModal.
+fn modal(g: &Gpui, name: &'static str) -> Div {
+    let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else { return g.div() };
+    let mut about = g.child(g.stack(8.0), g.text(plugin.description, 14.0, 0.0, TEXT));
+    if plugin.required {
+        about = g.child(about, g.text("This plugin is required.", 14.0, 0.0, MUTED));
+    } else if plugin.restart_needed {
+        about = g.child(about, g.text("Changes to this plugin need a restart.", 14.0, 0.0, MUTED));
+    }
+    if !plugin.tags.is_empty() {
+        about = g.child(about, plugin.tags.iter().fold(row(g, 6.0, START), |tags, tag| g.child(tags, chip(g, tag))));
+    }
+    let mut body = g.child(g.stack(16.0), about);
     if !plugin.authors.is_empty() {
-        let names: Vec<_> = plugin.authors.iter().map(|author| author.name).collect();
-        page = g.child(page, g.text(intern(names.join(", ")), 14.0, 0.0, MUTED));
+        let avatars = plugin.authors.iter().fold(row(g, 2.0, START), |avatars, author| {
+            match (author.id != 0).then(|| avatar(author.id)).flatten() {
+                Some(path) => g.child(avatars, g.rounded_image(path, 20.0)),
+                None => avatars,
+            }
+        });
+        body = g.child(body, g.child(g.child(g.stack(6.0), g.text("Authors", 16.0, 700.0, TEXT)), avatars));
     }
-    page = g.child(page, g.divider());
-    for setting in plugin.settings.iter().filter(|setting| !setting.hidden) {
-        page = g.child(page, setting_row(g, setting));
+    let mut settings = g.child(g.stack(8.0), g.text("Settings", 16.0, 700.0, TEXT));
+    let visible: Vec<_> = plugin.settings.iter().filter(|setting| !setting.hidden).collect();
+    if visible.is_empty() {
+        return g.child(body, g.child(settings, g.text("There are no settings for this plugin.", 14.0, 0.0, MUTED)));
     }
-    g.center(page)
+    for setting in visible {
+        settings = g.child(settings, setting_row(g, setting));
+    }
+    let reset = g.button_for(row(g, 0.0, START), intern(format!("{name} defaults")), "Reset", DANGER, reset_all);
+    g.child(g.child(body, settings), reset)
 }
 
 pub fn render(g: &Gpui) -> Div {
     let plugins = plugins::all();
-    let name = OPEN.lock().ok().and_then(|name| *name);
-    if let Some(plugin) = plugins.iter().find(|plugin| Some(plugin.name) == name) {
-        return details(g, plugin);
-    }
     let count = |n: usize| intern(n.to_string());
     let enabled = plugins.iter().filter(|plugin| !plugin.required && plugin.enabled()).count();
     let user = plugins.iter().filter(|plugin| plugin.userplugin).count();

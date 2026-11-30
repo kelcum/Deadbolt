@@ -16,6 +16,7 @@ pub static PLUGIN: Plugin = define_plugin! {
     name: "DevTools",
     description: "Toggle Phoenix's developer tools with Ctrl+Shift+I.",
     authors: &[Dev { name: "thororen", id: 848339671629299742 }],
+    tags: &["Developers"],
     enabled_by_default: true,
 };
 

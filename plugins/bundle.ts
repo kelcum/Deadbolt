@@ -45,6 +45,7 @@ await Promise.all(names.map(async dir => {
         ["description", plugin.description],
         ["version", plugin.version ?? "1.0.0"],
         ...plugin.authors.map(author => ["author", [author.name, author.id].filter(Boolean).join(" ")]),
+        ...plugin.tags?.length ? [["tags", plugin.tags.join(", ")]] : [],
         ["enabled", plugin.enabledByDefault ?? false],
     ];
     await writeFile(join(out, `${dir}.js`), header.map(([field, value]) => `// @${field} ${value}\n`).join("") + code);

@@ -272,6 +272,7 @@ impl Engine {
             name: leak(&source.name),
             description: leak(source.manifest["description"].as_str().unwrap_or("")),
             authors: source.authors,
+            tags: source.tags,
             restart_needed: false,
             required: false,
             enabled_by_default: source.enabled,

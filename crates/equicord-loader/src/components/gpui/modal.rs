@@ -1,7 +1,7 @@
 use core::ffi::c_void;
 use core::mem::transmute;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 
@@ -20,12 +20,39 @@ struct Modals {
     variant: usize,
 }
 
+// A view modal: our own AnyView whose render fn wraps our Div in Phoenix's Modal.
+// See docs/re/view-modal.md.
+struct Views {
+    open: usize,
+    close: usize,
+    upgrade: usize,
+    modal_new: usize,
+    modal_child: usize,
+    modal_any: usize,
+    modal_size: usize,
+    on_close: usize,
+}
+
+#[repr(C, align(16))]
+struct ModalBuffer([u8; 0x400]);
+
+type Content = fn(&Gpui, &'static str) -> Div;
+
 static MODALS: OnceLock<Modals> = OnceLock::new();
+static VIEWS: OnceLock<Views> = OnceLock::new();
 static WORKSPACE: AtomicU64 = AtomicU64::new(0);
+// Byte copy of the settings view's api Workspace handle, refreshed on every settings render.
+static WEAK: Mutex<[u8; 0x20]> = Mutex::new([0; 0x20]);
+static SHOWN: Mutex<Option<(&'static str, Content)>> = Mutex::new(None);
+const WORKSPACE_TYPE: &str = "discord_desktop_app_api::workspace::Workspace";
 
 static INFO_CALLBACK: CallbackVtable = CallbackVtable::new(on_info as *const c_void);
 static CLOSE_CALLBACK: CallbackVtable = CallbackVtable::new(on_close as *const c_void);
 static OPEN_CALLBACK: CallbackVtable = CallbackVtable::new(on_workspace as *const c_void);
+static VIEW_CALLBACK: CallbackVtable = CallbackVtable::new(on_view as *const c_void);
+static OPEN_VIEW_CALLBACK: CallbackVtable = CallbackVtable::new(on_open_view as *const c_void);
+static VIEW_CLOSE_CALLBACK: CallbackVtable = CallbackVtable::new(on_view_close as *const c_void);
+static CLOSE_VIEW_CALLBACK: CallbackVtable = CallbackVtable::new(on_close_view as *const c_void);
 
 unsafe extern "C" fn on_info(action: *const [usize; 3], _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
     // SAFETY: our GPUI closure captures a content handler and the &'static str it is called with.
@@ -72,6 +99,174 @@ unsafe extern "C" fn on_workspace(strings: *const [SharedString; 2], workspace: 
 }
 
 unsafe extern "C" fn on_close(_action: *const usize, _window: *mut c_void, _app: *mut c_void) {}
+
+fn update_workspace(app: *mut c_void, data: *mut c_void, vtable: &'static CallbackVtable) {
+    let (Some(modals), id) = (MODALS.get(), WORKSPACE.load(Ordering::Relaxed)) else { return };
+    if id == 0 {
+        return;
+    }
+    // SAFETY: update_entity leases the workspace and calls the closure with it and the app.
+    unsafe {
+        let update: extern "C" fn(*mut c_void, *const u64, *const u8, usize, *mut c_void, *const CallbackVtable) =
+            transmute(modals.update);
+        update(app, &id, WORKSPACE_TYPE.as_ptr(), WORKSPACE_TYPE.len(), data, vtable);
+    }
+}
+
+fn api_slot(app: *mut c_void, slot: usize) -> Option<usize> {
+    // SAFETY: the getter returns null off the main thread or before the table is filled.
+    unsafe {
+        let api: extern "C" fn(*mut c_void) -> *const u8 = transmute(MODALS.get()?.api);
+        let table = api(app);
+        (!table.is_null()).then(|| table.add(slot).cast::<usize>().read())
+    }
+}
+
+unsafe extern "C" fn on_view(action: *const [usize; 3], _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
+    // SAFETY: our GPUI closure captures a content builder and the &'static str it is called with.
+    unsafe {
+        let [content, name, len] = *action;
+        let name = std::str::from_utf8_unchecked(std::slice::from_raw_parts(name as *const u8, len));
+        *SHOWN.lock().unwrap_or_else(|err| err.into_inner()) = Some((name, transmute::<usize, Content>(content)));
+    }
+    update_workspace(app, std::ptr::null_mut(), &OPEN_VIEW_CALLBACK);
+}
+
+unsafe extern "C" fn on_open_view(_data: *mut c_void, workspace: *mut c_void, _vtable: *const c_void, app: *mut c_void) {
+    let views = VIEWS.get().unwrap();
+    let Some(open) = api_slot(app, views.open) else { return };
+    let weak = *WEAK.lock().unwrap_or_else(|err| err.into_inner());
+    // AnyView: the strong entity handle, our render fn, then the type name.
+    let mut view = [0usize; 7];
+    // SAFETY: upgrade writes an Option<AnyEntity>, a zero first word is None. The
+    // modal takes ownership of the strong handle and drops it when it closes.
+    unsafe {
+        let upgrade: extern "C" fn(*mut usize, *const [u8; 0x20]) = transmute(views.upgrade);
+        upgrade(view.as_mut_ptr(), &weak);
+        if view[0] == 0 {
+            return;
+        }
+        view[4] = render_view as *const () as usize;
+        view[5] = WORKSPACE_TYPE.as_ptr() as usize;
+        view[6] = WORKSPACE_TYPE.len();
+        let open: extern "C" fn(*mut c_void, *const SharedString, *const usize, *mut c_void) = transmute(open);
+        open(workspace, &SharedString::new("equicord-plugin-modal"), view.as_ptr(), app);
+    }
+}
+
+unsafe extern "C" fn render_view(sret: *mut u8, _view: *const u8, _window: *mut c_void, _app: *mut c_void) -> *mut u8 {
+    let views = VIEWS.get().unwrap();
+    let (name, content) = SHOWN.lock().unwrap_or_else(|err| err.into_inner()).unwrap_or(("", |g, _| g.div()));
+    let mut modal = ModalBuffer([0; 0x400]);
+    let mut built = ModalBuffer([0; 0x400]);
+    let mut body = content(&Gpui, name);
+    // SAFETY: the Modal builders move their inputs; both buffers fit the Modal.
+    unsafe {
+        let new: extern "C" fn(*mut u8, *const SharedString) = transmute(views.modal_new);
+        new(modal.0.as_mut_ptr(), &SharedString::new(name));
+        Gpui.callback(modal.0.as_mut_ptr().add(views.on_close), [0; 3], &VIEW_CLOSE_CALLBACK);
+        let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(views.modal_child);
+        child(built.0.as_mut_ptr(), modal.0.as_mut_ptr(), body.0.as_mut_ptr());
+        let into_any: extern "C" fn(*mut u8, *mut u8) = transmute(views.modal_any);
+        into_any(sret, built.0.as_mut_ptr());
+    }
+    sret
+}
+
+unsafe extern "C" fn on_view_close(_action: *const usize, _window: *mut c_void, app: *mut c_void) {
+    update_workspace(app, std::ptr::null_mut(), &CLOSE_VIEW_CALLBACK);
+}
+
+unsafe extern "C" fn on_close_view(_data: *mut c_void, workspace: *mut c_void, _vtable: *const c_void, app: *mut c_void) {
+    let Some(close) = api_slot(app, VIEWS.get().unwrap().close) else { return };
+    // SAFETY: the close slot takes the leased api Workspace and the app.
+    let close: extern "C" fn(*mut c_void, *mut c_void) = unsafe { transmute(close) };
+    close(workspace, app);
+}
+
+fn signature(image: &Image, name: &str, text: &str) -> Result<usize, String> {
+    let (bytes, mask): (Vec<u8>, Vec<bool>) =
+        text.split_whitespace().map(|byte| u8::from_str_radix(byte, 16).map_or((0, false), |byte| (byte, true))).unzip();
+    let code = image.code().ok_or("executable code range missing")?;
+    match code.find_masked(&bytes, &mask).as_slice() {
+        [found] => Ok(*found),
+        found => Err(format!("{name} not unique ({} matches)", found.len())),
+    }
+}
+
+fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
+    // Download Apps builds its Modal: new, on_close, child, in that order.
+    let footer = anchor(image, b"download-apps-footer")?;
+    let calls = direct_calls(image, footer, 0x1a0, false)?;
+    let [_, _, _, modal_new, setter, modal_child, ..] = calls.as_slice() else {
+        return Err("Download Apps modal calls missing".to_owned());
+    };
+    let new = signature(image, "Modal::new", "55 56 57 48 81 EC D0 02 00 00 48 8D AC 24 80 00 00 00 48 C7 85 48 02 00 00 FE FF FF FF 48 89 D7 48 89 CE 48 8B 42 10")?;
+    if new != *modal_new {
+        return Err("Modal::new does not match the Download Apps modal".to_owned());
+    }
+    let child = image.read(*modal_child, 0x80).ok_or("Modal::child outside image")?;
+    let modal_size = child
+        .windows(5)
+        .find(|w| w[0] == 0xB9 && w[3..] == [0, 0])
+        .map(|w| u16::from_le_bytes([w[1], w[2]]) as usize)
+        .ok_or("Modal size missing")?;
+
+    // The on_close setter stores the Rc and its vtable as a pair; the vtable's
+    // call jumps to code that reads the close slot from the app API table.
+    let mut lea = 0;
+    let mut stores = Vec::new();
+    for ins in code(image, *setter, 0x200)? {
+        if ins.mnemonic() == Mnemonic::Lea && ins.op0_register() == Register::RAX && ins.memory_base() == Register::RIP {
+            lea = ins.memory_displacement64() as usize;
+        } else if ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Memory && ins.op1_register() == Register::RAX
+            && ins.memory_base() != Register::RSP && ins.memory_base() != Register::RBP
+        {
+            stores.push((ins.memory_displacement64() as usize, lea));
+        }
+    }
+    let (on_close, vtable) = stores
+        .iter()
+        .find_map(|&(at, _)| stores.iter().find(|&&(next, _)| next == at + 8).map(|&(_, vtable)| (at, vtable)))
+        .ok_or("Modal on_close field missing")?;
+    let call = image.read(vtable + 0x20, 8).map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap())).ok_or("on_close vtable outside image")?;
+    let jump = image.read(call, 8).filter(|bytes| bytes[..4] == [0x4C, 0x89, 0xC2, 0xE9]).ok_or("on_close shim changed")?;
+    let close_fn = (call + 8).wrapping_add(i32::from_le_bytes(jump[4..8].try_into().unwrap()) as usize);
+    let close_code = code(image, close_fn, 0x200)?;
+    let getter = close_code
+        .iter()
+        .position(|ins| direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [api]))
+        .ok_or("close getter missing")?;
+    let close = close_code[getter..]
+        .iter()
+        .find(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::RAX && ins.memory_base() == Register::RAX)
+        .ok_or("close slot missing")?
+        .memory_displacement64() as usize;
+
+    // Every view modal wrapper loads the open slot right before the type name.
+    let site = anchor(image, b"discord_desktop_user_settings::nav::download_apps::DownloadAppsModaldiscord_desk")?;
+    let before = image.read(site - 0x50, 0x50).ok_or("view slot outside image")?;
+    let open = before
+        .windows(12)
+        .find(|w| w[..4] == [0x48, 0x85, 0xC0, 0x74] && w[5..8] == [0x48, 0x8B, 0x98])
+        .map(|w| u32::from_le_bytes(w[8..12].try_into().unwrap()) as usize)
+        .ok_or("view slot missing")?;
+
+    let views = Views {
+        open,
+        close,
+        upgrade: signature(image, "upgrade", "55 41 57 41 56 41 54 56 57 53 48 83 EC 40 48 8D 6C 24 40 48 C7 45 F8 FE FF FF FF 48 89 CE 4C 8B 72 08")?,
+        modal_new: new,
+        modal_child: *modal_child,
+        modal_any: signature(image, "Modal into AnyElement", "56 48 81 EC 30 06 00 00 48 89 CE 48 8D 8C 24 B0 02 00 00")?,
+        modal_size,
+        on_close,
+    };
+    if views.modal_size > size_of::<ModalBuffer>() || views.on_close + 0x10 > views.modal_size || open > 0x4000 || close > 0x4000 {
+        return Err("view modal layout changed".to_owned());
+    }
+    Ok(views)
+}
 
 fn code(image: &Image, start: usize, len: usize) -> Result<Vec<Instruction>, String> {
     let bytes = image.read(start, len).ok_or("modal code outside image")?;
@@ -136,6 +331,12 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
     if cancel + size_of::<SharedString>() > variant || variant >= body || body > 0x100 || confirm > 0x4000 {
         return Err("confirm modal layout changed".to_owned());
     }
+    match prepare_views(image, api) {
+        Ok(views) => {
+            let _ = VIEWS.set(views);
+        }
+        Err(err) => crate::log(&format!("settings: view modals unavailable: {err}")),
+    }
     MODALS.set(Modals { settings, read, workspace, update, api, confirm, builder, cancel, variant })
         .map_err(|_| "modals already prepared".to_owned())
 }
@@ -149,11 +350,34 @@ pub fn remember_workspace(view: *const u8, app: *mut c_void) {
             return;
         }
         let read: extern "C" fn(*const u8, *mut c_void) -> *const u8 = transmute(modals.read);
-        WORKSPACE.store(read(entity, app).add(modals.workspace).cast::<u64>().read_unaligned(), Ordering::Relaxed);
+        let handle = read(entity, app).add(modals.workspace);
+        WORKSPACE.store(handle.cast::<u64>().read_unaligned(), Ordering::Relaxed);
+        *WEAK.lock().unwrap_or_else(|err| err.into_inner()) = handle.cast::<[u8; 0x20]>().read_unaligned();
     }
 }
 
 impl Gpui {
+    // Opens Phoenix's modal with content(name) as its body.
+    pub fn modal_button(&self, mut parent: Div, id: &'static str, name: &'static str, content: Content) -> Option<Div> {
+        VIEWS.get()?;
+        let controls = CONTROLS.get().unwrap();
+        let builders = &controls.builders;
+        let mut button = Button([0; 0x400]);
+        let mut out = Div([0; 0x88]);
+        let text = SharedString::new("\u{2003}");
+        // SAFETY: prepared builders consume native button and div buffers.
+        unsafe {
+            let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
+            new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &text);
+            button.0[builders.button_variant] = 3;
+            button.0[controls.button_scale] = 1;
+            self.callback(button.0.as_mut_ptr().add(builders.button_click), [content as usize, name.as_ptr() as usize, name.len()], &VIEW_CALLBACK);
+            let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
+            child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
+        }
+        Some(out)
+    }
+
     pub fn info_button(&self, mut parent: Div, id: &'static str, name: &'static str, content: fn(&'static str) -> (&'static str, &'static str)) -> Option<Div> {
         MODALS.get()?;
         let controls = CONTROLS.get().unwrap();

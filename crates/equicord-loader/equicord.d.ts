@@ -4,6 +4,7 @@ declare namespace Equicord {
         description: string;
         version?: string;
         authors: { name: string; id?: string; }[];
+        tags?: string[];
         enabledByDefault?: boolean;
     }
 

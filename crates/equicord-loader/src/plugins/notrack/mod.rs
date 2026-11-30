@@ -43,6 +43,7 @@ pub static PLUGIN: Plugin = define_plugin! {
         Dev { name: "Cramber", id: 342564015974907914 },
     ],
     required: true,
+    tags: &["Privacy"],
     settings: &[Setting {
         key: ANALYTICS.key,
         label: ANALYTICS.label,

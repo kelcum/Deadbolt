@@ -316,6 +316,15 @@ impl Gpui {
     }
 
     pub fn image(&self, asset: &'static str, size: f32) -> Div {
+        self.raster(asset, size, 0.0)
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn rounded_image(&self, asset: &'static str, size: f32) -> Div {
+        self.raster(asset, size, size / 2.0)
+    }
+
+    fn raster(&self, asset: &'static str, size: f32, radius: f32) -> Div {
         let mut layer = self.style(self.div(), |style| style.px::<2>(style.layout.size, size));
         let controls = &CONTROLS.get().unwrap().builders;
         let raster = &controls.raster;
@@ -327,7 +336,11 @@ impl Gpui {
             let add: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(raster.add);
             new(img.0.as_mut_ptr(), asset.as_ptr(), asset.len(), BASICS.get().unwrap().location as *const u8);
             let ptr = img.0.as_ptr().add(raster.style_box).cast::<*mut u8>().read_unaligned();
-            Style { ptr, layout: &controls.layout }.px::<2>(controls.layout.size, size);
+            let style = Style { ptr, layout: &controls.layout };
+            style.px::<2>(controls.layout.size, size);
+            if radius > 0.0 {
+                style.px::<4>(controls.layout.corner_radii, radius);
+            }
             add(out.0.as_mut_ptr(), layer.0.as_mut_ptr(), img.0.as_mut_ptr());
         }
         out
