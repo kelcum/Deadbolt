@@ -1,0 +1,17 @@
+/*
+ * Deadbolt, a Discord client mod
+ * Copyright (c) 2026 k3 and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+.vc-namehistoryinchat-icon {
+    display: inline-flex;
+    margin-left: 4px;
+    color: var(--text-muted);
+    vertical-align: middle;
+    cursor: default;
+}
+
+.vc-namehistoryinchat-tooltip {
+    white-space: pre-line;
+}

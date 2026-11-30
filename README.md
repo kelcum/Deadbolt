@@ -5,7 +5,7 @@
 [![Tests](https://img.shields.io/github/actions/workflow/status/kelcum/Deadbolt/test.yml?branch=main&style=for-the-badge&label=tests&labelColor=171A21&color=b6c0cb)](https://github.com/kelcum/Deadbolt/actions/workflows/test.yml)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-b6c0cb?style=for-the-badge&labelColor=171A21)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-b6c0cb?style=for-the-badge&labelColor=171A21)](#installing)
-[![Plugins](https://img.shields.io/badge/plugins-300%2B%20%2B%20141%20originals-b6c0cb?style=for-the-badge&labelColor=171A21)](#plugins)
+[![Plugins](https://img.shields.io/badge/plugins-300%2B%20%2B%20146%20originals-b6c0cb?style=for-the-badge&labelColor=171A21)](#plugins)
 
 **The Discord mod that survives Discord updates.**
 
@@ -38,13 +38,14 @@ What sets this fork apart from vanilla Equicord:
 
 ## Plugins
 
-Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **141 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
+Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://equicord.org/plugins)) plus **146 plugins of its own**. Harmless helpers like QuickFind, ScamLinkGuard and TokenGuard start switched on, and everything that changes how Discord behaves waits for you to turn it on in the Plugins tab.
 
 <details>
 <summary><b>Chat and messages</b> · 18</summary>
 
 | Plugin | What it does | By |
 | --- | --- | --- |
+| **AltTextShow** | Image and video alt text shown under the message. | k3 |
 | **AutoCodeblock** | Pasted code gets wrapped in a code block with its language picked. | k3 |
 | **BetterFormatting** | Format text as Discord Markdown and copy it without sending. | Zot |
 | **ChatExport** | Save a chat's messages as a text, HTML or JSON file. | k3 |
@@ -130,6 +131,8 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **LinkInspector** | Inspect a link without opening it. | Zot |
 | **LinkUnmask** | Shows where masked links really go, under the message. | k3 |
 | **NewAccountWarning** | Tags messages from recently created accounts. | k3 |
+| **PanicHide** | A hotkey that hides Discord behind a blank screen. | k3 |
+| **PasteSecretCheck** | Warns when you paste a key, token, card number or IBAN. | k3 |
 | **PrivacyMode** | Hides message bodies and attachments in the main chat. | Zot |
 | **SafeFileWarning** | Warns when an attachment is a program, script or disguised file. | k3 |
 | **ScamLinkGuard** | Warns about links that imitate Discord, Steam and other big sites. | k3 |
@@ -184,6 +187,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **ModContextCard** | Right click a member for account age, join date, roles and warning signs. | k3 |
 | **ModNotes** | Private notes about members, kept per server. | k3 |
 | **ModQuickActions** | Time out, kick or ban from one right click menu. | k3 |
+| **NameHistoryInChat** | A clock next to names in chat when someone had other names before. | k3 |
 | **NewJoinerHighlight** | Tags messages from members who joined recently. | k3 |
 | **OnlineFriendCount** | How many friends are online right now. | Zot |
 | **ProfileHistory** | The usernames, names and avatars people had before. | k3 |
@@ -191,6 +195,7 @@ Deadbolt ships the full Equicord library of 300+ plugins ([browse them](https://
 | **RoleExplorer** | Browse a server's roles and their members. | Zot |
 | **ServerCounter** | How many servers you're in. | Zot |
 | **ServerDetails** | A compact summary of the current server. | Zot |
+| **WhoIsThis** | When and where you first saw someone, on their profile. | k3 |
 
 </details>
 
