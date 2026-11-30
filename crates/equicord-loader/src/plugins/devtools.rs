@@ -8,14 +8,14 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crate::plugins::{devs, Plugin};
+use crate::plugins::{Dev, Plugin};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
 pub static PLUGIN: Plugin = define_plugin! {
     name: "DevTools",
     description: "Toggle Phoenix's developer tools with Ctrl+Shift+I.",
-    authors: &[devs::THOROREN],
+    authors: &[Dev { name: "thororen", id: 848339671629299742 }],
     enabled_by_default: true,
 };
 

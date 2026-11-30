@@ -6,7 +6,7 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::api::settings_model::{self, Literal, Setting, ANALYTICS};
-use crate::plugins::{devs, Plugin};
+use crate::plugins::{Dev, Plugin};
 use crate::utils::hook::Hook;
 
 #[cfg(windows)]
@@ -35,7 +35,13 @@ static GAIW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 pub static PLUGIN: Plugin = define_plugin! {
     name: "NoTrack",
     description: "Block Discord's analytics and Sentry crash reporting.",
-    authors: &[devs::CYN, devs::VEN, devs::NUCKYZ, devs::ARROW, devs::CRAMBER],
+    authors: &[
+        Dev { name: "Cynosphere", id: 150745989836308480 },
+        Dev { name: "V", id: 343383572805058560 },
+        Dev { name: "Nuckyz", id: 235834946571337729 },
+        Dev { name: "arrow", id: 958158495302176778 },
+        Dev { name: "Cramber", id: 342564015974907914 },
+    ],
     required: true,
     settings: &[Setting {
         key: ANALYTICS.key,

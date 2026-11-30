@@ -6,7 +6,6 @@ macro_rules! define_plugin {
 }
 
 pub mod build_expiry;
-pub mod devs;
 #[cfg(windows)]
 pub mod devtools;
 pub mod natives;
