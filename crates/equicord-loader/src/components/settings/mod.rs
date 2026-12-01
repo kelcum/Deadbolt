@@ -30,7 +30,7 @@ const EQ_NAME: &str = "Equicord Settings";
 const FIRST_PAGE: u8 = 30;
 const PAGE_LABELS: [(&str, &str, &str); 10] = [
     ("Equicord", "DESKTOP_EQUICORD", "icons/Settings.svg"),
-    ("Plugins", "DESKTOP_EQUICORD_PLUGINS", "icons/Link.svg"),
+    ("Plugins", "DESKTOP_EQUICORD_PLUGINS", crate::components::artwork::PLUGINS),
     ("Themes", "DESKTOP_EQUICORD_THEMES", "icons/PaintbrushThick.svg"),
     ("Updater", "DESKTOP_EQUICORD_UPDATER", "icons/Download.svg"),
     ("Changelog", "DESKTOP_EQUICORD_CHANGELOG", "icons/Paper.svg"),
@@ -322,6 +322,18 @@ pub fn install(image: &Image) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_icons_are_native() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let developer_mode = gpui::anchor(&image, b"set-devmode").unwrap();
+            let sidebar = gpui::sidebar(&image, developer_mode, &PAGE_LABELS.map(|(_, _, icon)| icon));
+            assert!(sidebar.is_ok(), "{variable}: {:?}", sidebar.err());
+        }
+    }
 
     static SEEN: AtomicUsize = AtomicUsize::new(0);
 

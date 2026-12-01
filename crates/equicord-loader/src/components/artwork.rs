@@ -13,8 +13,10 @@ pub const CONTRIBUTOR_EMOJI: &str = "equicord/settings/contributor.png";
 pub const RESTART: &str = "equicord/settings/restart.svg";
 pub const FOLDER: &str = "equicord/settings/folder.svg";
 pub const GITHUB: &str = "equicord/settings/github.svg";
+// The sidebar only takes Phoenix's own icons, so an unused one carries Equicord's plugins icon.
+pub const PLUGINS: &str = "icons/ExperimentalPineappleHouse.svg";
 // Equicord SpecialCard artwork from sticker 1311070116305436712, wrapped for GPUI.
-static ASSETS: [(&str, &[u8]); 8] = [
+static ASSETS: [(&str, &[u8]); 9] = [
     (DONATIONS, include_bytes!("../assets/donation-pattern.svg")),
     (CONTRIBUTIONS, include_bytes!("../assets/contribution-pattern.svg")),
     (DONOR_EMOJI, include_bytes!("../assets/donor-emoji.png")),
@@ -23,6 +25,7 @@ static ASSETS: [(&str, &[u8]); 8] = [
     (RESTART, include_bytes!("../assets/restart-icon.svg")),
     (FOLDER, include_bytes!("../assets/folder-icon.svg")),
     (GITHUB, include_bytes!("../assets/github-icon.svg")),
+    (PLUGINS, include_bytes!("../assets/plugins-icon.svg")),
 ];
 // Images fetched at run time, such as plugin author avatars.
 static RUNTIME: RwLock<Vec<(&str, &[u8])>> = RwLock::new(Vec::new());
