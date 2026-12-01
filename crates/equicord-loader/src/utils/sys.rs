@@ -86,6 +86,9 @@ mod imp {
     const MAP_ANONYMOUS: c_int = 0x20;
     #[cfg(target_os = "macos")]
     const MAP_ANONYMOUS: c_int = 0x1000;
+    #[cfg(target_os = "macos")]
+    const MAP_JIT: c_int = 0x800;
+    #[cfg(not(target_os = "macos"))]
     const PAGE: usize = 0x1000;
 
     #[cfg(not(target_os = "macos"))]
@@ -117,6 +120,7 @@ mod imp {
     const MAP_FIXED_NOREPLACE: c_int = 0x100000;
 
     extern "C" {
+        #[cfg(not(target_os = "macos"))]
         fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
         fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
     }
@@ -195,7 +199,14 @@ mod imp {
     extern "C" {
         fn _dyld_get_image_header(index: u32) -> *const MachHeader64;
         fn _dyld_get_image_vmaddr_slide(index: u32) -> isize;
+        static mach_task_self_: u32;
+        fn mach_vm_protect(task: u32, addr: u64, size: u64, set_maximum: i32, prot: c_int) -> c_int;
+        fn pthread_jit_write_protect_np(enabled: c_int);
+        fn sys_icache_invalidate(start: *mut c_void, len: usize);
     }
+
+    #[cfg(target_os = "macos")]
+    static JIT: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
 
     #[cfg(target_os = "macos")]
     pub fn host_image() -> Option<(usize, usize)> {
@@ -224,6 +235,7 @@ mod imp {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub fn alloc_exec(size: usize) -> usize {
         // SAFETY: a fresh anonymous mapping.
         let p = unsafe {
@@ -241,6 +253,29 @@ mod imp {
         } else {
             p as usize
         }
+    }
+
+    // Apple silicon only maps W+X with MAP_JIT; write into it through write_code.
+    #[cfg(target_os = "macos")]
+    pub fn alloc_exec(size: usize) -> usize {
+        // SAFETY: a fresh anonymous mapping.
+        let p = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                size,
+                PROT_READ | PROT_WRITE | PROT_EXEC,
+                MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT,
+                -1,
+                0,
+            )
+        };
+        if p as isize == -1 {
+            return 0;
+        }
+        JIT.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((p as usize, p as usize + size));
+        p as usize
     }
 
     // No MAP_FIXED_NOREPLACE on macOS, and hardened runtime bars RWX anyway.
@@ -291,6 +326,7 @@ mod imp {
     /// # Safety
     ///
     /// `addr..addr + bytes.len()` must be mapped code.
+    #[cfg(not(target_os = "macos"))]
     pub unsafe fn write_code(addr: usize, bytes: &[u8]) -> bool {
         let start = addr & !(PAGE - 1);
         let len = (addr + bytes.len() - start).div_ceil(PAGE) * PAGE;
@@ -299,6 +335,38 @@ mod imp {
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
         mprotect(start as *mut c_void, len, PROT_READ | PROT_EXEC);
+        true
+    }
+
+    // No W+X outside MAP_JIT: VM_PROT_COPY maps a private RW copy, executable again after the restore.
+    /// # Safety
+    ///
+    /// `addr..addr + bytes.len()` must be mapped code.
+    #[cfg(target_os = "macos")]
+    pub unsafe fn write_code(addr: usize, bytes: &[u8]) -> bool {
+        const VM_PROT_READ: c_int = 0x1;
+        const VM_PROT_WRITE: c_int = 0x2;
+        const VM_PROT_EXECUTE: c_int = 0x4;
+        const VM_PROT_COPY: c_int = 0x10;
+        let end = addr + bytes.len();
+        let jit = JIT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|&(lo, hi)| lo <= addr && end <= hi);
+        if jit {
+            pthread_jit_write_protect_np(0);
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
+            pthread_jit_write_protect_np(1);
+        } else {
+            let (task, len) = (mach_task_self_, bytes.len() as u64);
+            if mach_vm_protect(task, addr as u64, len, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != 0 {
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
+            mach_vm_protect(task, addr as u64, len, 0, VM_PROT_READ | VM_PROT_EXECUTE);
+        }
+        sys_icache_invalidate(addr as *mut c_void, bytes.len());
         true
     }
 }
