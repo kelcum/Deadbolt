@@ -496,7 +496,7 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
     const SECTIONS: usize = 6;
     const ENTRY: usize = 0x40;
     let (args, _) = abi(image);
-    let bytes = if args[0] == Register::RDI { [Register::DIL, Register::SIL, Register::DI] } else { [Register::CL, Register::DL, Register::CX] };
+    let bytes = if args[0] == Register::RDI { [Register::DIL, Register::SIL] } else { [Register::CL, Register::DL] };
 
     let render = image.function_start(developer_mode).ok_or("settings section renderer missing")?;
     let page_at = page_read(image, render, args[1]).ok_or("settings active page field missing")?;
@@ -653,33 +653,35 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
     };
     let icon_sites = image.lea_refs(icon_table);
 
-    // IconName's path getter indexes the enum table, then reads the path slice
-    // from its descriptor. The packed asset catalog uses a different index.
-    const PATH_GETTER: &[u8] = &[
-        0x0F, 0xB7, 0xC1, 0x48, 0x6B, 0xC0, 0x50, 0x48, 0x8D, 0x0D, 0, 0, 0, 0,
-        0x48, 0x8B, 0x4C, 0x08, 0x10, 0x48, 0x8B, 0x41, 0x18, 0x48, 0x8B, 0x51, 0x20, 0xC3,
-    ];
-    let mut mask = [true; PATH_GETTER.len()];
-    mask[2] = false;
-    mask[10..14].fill(false);
-    let getters: Vec<_> = image.code().ok_or("executable code range missing")?.find_masked(PATH_GETTER, &mask)
-        .into_iter()
-        .filter(|&getter| decode(image, getter, 3).is_ok_and(|mut code| code.decode().op1_register() == bytes[2]))
-        .collect();
-    let [getter] = getters[..] else {
-        return Err("native icon path getter not unique".to_owned());
+    // IconName records are 0x50 bytes; the packed asset catalog uses a different index.
+    let path = |record: usize| {
+        let descriptor = usize::from_le_bytes(image.read(record + 0x10, 8)?.try_into().ok()?);
+        let slice = image.read(descriptor.wrapping_add(0x18), 16)?;
+        let path = image.read(usize::from_le_bytes(slice[..8].try_into().ok()?), usize::from_le_bytes(slice[8..].try_into().ok()?))?;
+        (path.starts_with(b"icons/") && path.ends_with(b".svg")).then_some(path)
     };
-    let catalog = (getter + 14).wrapping_add(image.read_i32(getter + 10) as usize);
+    let first = icons.first().ok_or("no native icons requested")?.as_bytes();
+    let mut catalogs: Vec<usize> = image.find(first).into_iter()
+        .flat_map(|string| image.pointer_refs(string))
+        .filter(|&slice| image.read(slice + 8, 8) == Some(&first.len().to_le_bytes()[..]))
+        .flat_map(|slice| image.pointer_refs(slice - 0x18))
+        .map(|slot| slot - 0x10)
+        .filter(|&record| path(record) == Some(first))
+        .map(|mut record| {
+            while path(record - 0x50).is_some() {
+                record -= 0x50;
+            }
+            record
+        })
+        .collect();
+    catalogs.sort_unstable();
+    catalogs.dedup();
+    catalogs.retain(|&catalog| !image.lea_refs(catalog).is_empty());
+    let [catalog] = catalogs[..] else {
+        return Err(format!("native icon table not unique ({} matches)", catalogs.len()));
+    };
     let mut ids = vec![None; icons.len()];
-    for (id, record) in (0..usize::from(u16::MAX)).map_while(|id| Some((id, image.read(catalog + id * 0x50, 0x50)?))) {
-        let descriptor = usize::from_le_bytes(record[0x10..0x18].try_into().unwrap());
-        let Some(path_slice) = image.read(descriptor.wrapping_add(0x18), 16) else { break };
-        let addr = usize::from_le_bytes(path_slice[..8].try_into().unwrap());
-        let len = usize::from_le_bytes(path_slice[8..].try_into().unwrap());
-        let Some(path) = image.read(addr, len) else { break };
-        if !path.starts_with(b"icons/") || !path.ends_with(b".svg") {
-            break;
-        }
+    for (id, path) in (0..usize::from(u16::MAX)).map_while(|id| Some((id, path(catalog + id * 0x50)?))) {
         if let Some(index) = icons.iter().position(|&expected| path == expected.as_bytes()) {
             ids[index] = Some(id as u16);
         }

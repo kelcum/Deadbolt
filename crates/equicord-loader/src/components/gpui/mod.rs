@@ -10,6 +10,8 @@ pub use locate::{anchor, asset_loader, install, readiness, sidebar, SharedString
 #[cfg(windows)]
 use locate::direct_calls;
 #[cfg(windows)]
+use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind};
+#[cfg(windows)]
 pub use modal::{prepare_modals, remember_workspace};
 use locate::{Builders, Style, BASICS, PREPARED};
 use crate::utils::image::Image;
@@ -101,21 +103,46 @@ static HOVER: OnceLock<(usize, usize)> = OnceLock::new();
 const STYLE_REFINEMENT_SIZE: usize = 0x280;
 
 #[cfg(windows)]
-fn prepare_hover(image: &Image) -> Result<(usize, usize), String> {
-    let text = image.code().ok_or("executable code range missing")?;
-    let find = |name: &str, pattern: &str| {
-        let (bytes, mask): (Vec<u8>, Vec<bool>) =
-            pattern.split_whitespace().map(|byte| u8::from_str_radix(byte, 16).map_or((0, false), |byte| (byte, true))).unzip();
-        match text.find_masked(&bytes, &mask).as_slice() {
-            [found] => Ok(*found),
-            found => Err(format!("{name} not unique ({} matches)", found.len())),
-        }
+fn prepare_hover(image: &Image, div_new: usize) -> Result<(usize, usize), String> {
+    let calls = |function: usize| -> Vec<usize> {
+        image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
+            image.calls_in(start, end).into_iter().map(|(_, target)| target).filter(|target| !(start..end).contains(target)).collect()
+        })
     };
-    let default = find("StyleRefinement::default", "48 83 EC 28 48 89 C8 0F 57 C0 0F 11 44 24 18 C7 81 ?? ?? 00 00 02 00 00 00")?;
-    // should_insert_hitbox checks the hover style among the Interactivity fields.
-    let hitbox = find("should_insert_hitbox", "80 B9 ?? ?? 00 00 00 B0 01 75 ?? 80 B9 ?? ?? 00 00 FF 75 ?? 80 BA ?? ?? 00 00 FF 75 ?? \
-        80 B9 ?? ?? 00 00 FF 75 ?? 48 83 B9 ?? ?? 00 00 00 75 ?? 80 B9 ?? ?? 00 00 02 75 ?? 48 83 B9 ?? ?? 00 00 00 75 ?? 80 B9 ?? ?? 00 00 FF 75")?;
-    let offset = image.read_i32(hitbox + 60) as usize;
+    // Interactivity::default allocates the base style the same way div_new allocates it.
+    let defaults: Vec<usize> = calls(div_new).windows(3).filter_map(|window| match calls(window[2])[..] {
+        [probe, allocate, default, ..] if [probe, allocate] == window[..2] => Some(default),
+        _ => None,
+    }).collect();
+    let [default] = defaults[..] else {
+        return Err(format!("StyleRefinement::default not unique ({} matches)", defaults.len()));
+    };
+    // should_insert_hitbox is three calls under Interactivity::prepaint.
+    let mut reached: Vec<usize> = image.location(b"div.rs", 2507, 59).into_iter()
+        .flat_map(|location| image.lea_refs(location))
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    for _ in 0..3 {
+        reached = reached.into_iter().flat_map(calls).collect();
+        reached.sort_unstable();
+        reached.dedup();
+    }
+    let offsets: Vec<usize> = reached.into_iter().filter_map(|function| {
+        let code: Vec<Instruction> = Decoder::with_ip(64, image.read(function, 0x100)?, function as u64, DecoderOptions::NONE)
+            .into_iter().take_while(|ins| ins.mnemonic() != Mnemonic::Ret).collect();
+        code.windows(3).find_map(|window| {
+            let [hover, jne, group] = window else { return None };
+            (hover.mnemonic() == Mnemonic::Cmp && hover.memory_size() == MemorySize::UInt64
+                && hover.op1_kind() == OpKind::Immediate8to64 && hover.immediate8to64() == 0
+                && jne.mnemonic() == Mnemonic::Jne
+                && group.mnemonic() == Mnemonic::Cmp && group.memory_size() == MemorySize::UInt8
+                && group.op1_kind() == OpKind::Immediate8 && group.immediate8() == 0xff)
+                .then(|| hover.memory_displacement64() as usize)
+        })
+    }).collect();
+    let [offset] = offsets[..] else {
+        return Err(format!("should_insert_hitbox not unique ({} matches)", offsets.len()));
+    };
     if offset + 8 > size_of::<Svg>() {
         return Err("hover style outside the svg".to_owned());
     }
@@ -162,7 +189,7 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
     };
     artwork::prepare(image, builders.allocate)?;
     #[cfg(windows)]
-    match prepare_hover(image) {
+    match prepare_hover(image, basics.div_new) {
         Ok(hover) => {
             let _ = HOVER.set(hover);
         }
@@ -622,5 +649,14 @@ mod tests {
             unsafe { transmute(SWITCH_CALLBACK.call_mut) };
         unsafe { invoke(&action, true, std::ptr::null_mut(), std::ptr::null_mut()) };
         assert_eq!(SWITCH.load(Ordering::Relaxed), 7);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locates_hover_style() {
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else { return };
+        install(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
+        let (default, offset) = prepare_hover(&image, BASICS.get().unwrap().div_new).unwrap();
+        assert_eq!((default - image.base, offset), (0x9831ff0, 0x460));
     }
 }
