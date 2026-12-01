@@ -190,18 +190,35 @@ fn profile_drop(profile: &Profile) -> Option<usize> {
     let image = Image::loaded(profile.image.0, profile.image.1);
     let code = image.code()?;
     let bytes = code.read(code.base, code.size)?;
+    // Other callers pass the view on instead; the drop is the call whose `lea rcx`
+    // names the same stack slot the wrapper returned into.
     let mut drops: Vec<usize> = memchr::memchr_iter(0xE8, bytes)
         .filter(|&at| at + 5 <= bytes.len())
-        .filter(|&at| (code.base + at + 5).wrapping_add(i32::from_le_bytes(bytes[at + 1..at + 5].try_into().unwrap()) as usize) == profile.wrapper)
-        .filter_map(|at| direct_calls(&image, code.base + at + 5, 0x40, false).ok()?.first().copied())
+        .map(|at| code.base + at)
+        .filter(|&at| (at + 5).wrapping_add(image.read_i32(at + 1) as usize) == profile.wrapper)
+        .filter_map(|at| {
+            let instructions = code_from(&image, image.function_start(at)?, at + 0x40)?;
+            let call = instructions.iter().position(|ins| ins.ip() as usize == at)?;
+            let slot = |ins: &Instruction| {
+                (ins.mnemonic() == Mnemonic::Lea && ins.op0_register() == Register::RCX).then(|| (ins.memory_base(), ins.memory_displacement64()))
+            };
+            let sret = instructions[..call].iter().rev().find_map(slot)?;
+            let after = &instructions[call + 1..];
+            let next = after.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
+            (next > 0 && slot(&after[next - 1]) == Some(sret)).then(|| after[next].near_branch_target() as usize)
+        })
         .collect();
-    drops.sort_unstable();
-    let most = drops.chunk_by(|a, b| a == b).max_by_key(|run| run.len())?;
-    if most.len() < 2 {
+    drops.dedup();
+    let [drop] = drops[..] else {
         crate::log("settings: profile view drop not found, opened profiles leak their view");
         return None;
-    }
-    Some(most[0])
+    };
+    Some(drop)
+}
+
+fn code_from(image: &Image, start: usize, end: usize) -> Option<Vec<Instruction>> {
+    let bytes = image.read(start, end.checked_sub(start)?)?;
+    Some(Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE).into_iter().collect())
 }
 
 fn update_workspace(app: *mut c_void, data: *mut c_void, vtable: &'static CallbackVtable) {
