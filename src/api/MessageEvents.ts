@@ -63,7 +63,7 @@ export interface SendMessageProps {
     openWarningPopout: (props: any) => any;
 }
 
-export type MessageSendListener = (channelId: string, messageObj: MessageObject, options: SendMessageOptions, props: SendMessageProps) => Promisable<void | { cancel: boolean; }>;
+export type MessageSendListener = (channelId: string, messageObj: MessageObject, options: SendMessageOptions, props: SendMessageProps) => Promisable<void | { cancel: boolean; shouldClear?: boolean; }>;
 export type MessageEditListener = (channelId: string, messageId: string, messageObj: MessageObject) => Promisable<void | { cancel: boolean; }>;
 
 const sendListeners = new Set<MessageSendListener>();
@@ -76,7 +76,7 @@ export async function _handlePreSend(channelId: string, messageObj: MessageObjec
         try {
             const result = await listener(channelId, messageObj, options, props);
             if (result?.cancel) {
-                return true;
+                return { shouldClear: result.shouldClear ?? false };
             }
         } catch (e) {
             MessageEventsLogger.error("MessageSendHandler: Listener encountered an unknown error\n", e);
