@@ -272,7 +272,7 @@ export const requestedBadges: RequestedBadgeEntry[] = [
     },
     {
         id: "c5d57d55e5db79b2",
-        users: ["1531412914005606513"],
+        users: ["1531412914005606513", "1193711027456589864"],
         name: ".gg/sl8",
         image: `data:image/png;base64,${img_c5d57d55e5db79b2}`,
         design: { shape: "rounded", background: "solid", colors: [0x000000], effects: ["glint"], speed: 1.1, zoom: 1, x: 0, y: 0, rotate: 0 },
