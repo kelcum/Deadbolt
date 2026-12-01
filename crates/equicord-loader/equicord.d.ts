@@ -6,6 +6,18 @@ declare namespace Equicord {
         authors: { name: string; id?: string; }[];
         tags?: string[];
         enabledByDefault?: boolean;
+        required?: boolean;
+        /** Read at build time and applied by Rust before Phoenix runs, so they can't be computed at runtime. */
+        patches?: Patch[];
+    }
+
+    interface Patch {
+        /** A string Phoenix uses. Only matches inside the function that loads it, or pointing at that function, count. */
+        find?: string;
+        /** Hex bytes with ?? for any byte. Must match exactly once. */
+        match: { windows?: string; linux?: string; };
+        /** Hex bytes written over the start of the match, put back when the plugin is disabled. */
+        replace: string;
     }
 
     type Json = string | number | boolean | null | Json[] | { [key: string]: Json; };

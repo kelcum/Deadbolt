@@ -29,14 +29,7 @@ const CALL: usize = 7;
 
 // No file I/O, so it is safe to call from the entry point under the loader lock.
 pub fn open(image: &Image) -> String {
-    #[allow(unused_mut)]
-    let mut status = access_gate(image);
-    #[cfg(windows)]
-    {
-        status.push_str("; ");
-        status.push_str(&select_users(image));
-    }
-    status
+    access_gate(image)
 }
 
 fn access_gate(image: &Image) -> String {
@@ -57,49 +50,5 @@ fn access_gate(image: &Image) -> String {
         format!("access gate: opened (access fn at {target:#x})")
     } else {
         format!("access gate: found fn at {target:#x} but could not patch it")
-    }
-}
-
-#[cfg(windows)]
-fn select_users(image: &Image) -> String {
-    // je +6; add rsp,20h; pop rsi; ret; lea rdx,[rip+render]; render disp wildcarded
-    const JE: &[u8] =
-        &[0x74, 0x06, 0x48, 0x83, 0xC4, 0x20, 0x5E, 0xC3, 0x48, 0x8D, 0x15, 0, 0, 0, 0];
-    const MASK: &[bool] = &[
-        true, true, true, true, true, true, true, true, true, true, true, false, false, false,
-        false,
-    ];
-    const STRING: &[u8] = b"This app isn't available for your account";
-    const WINDOW: usize = 0x2000;
-
-    let Some(&string) = image.find(STRING).first() else {
-        return "select-users: gate string not found".to_owned();
-    };
-    let leas = image.lea_refs(string);
-    if leas.is_empty() {
-        return "select-users: gate string is never loaded".to_owned();
-    }
-
-    let sites: Vec<usize> = image
-        .find_masked(JE, MASK)
-        .into_iter()
-        .filter(|&je| {
-            // Keep the site only if its lea rdx loads the fn that loads the string.
-            let render = je.wrapping_add(15).wrapping_add(image.read_i32(je + 11) as usize);
-            leas.iter().any(|&l| (render..render + WINDOW).contains(&l))
-        })
-        .collect();
-
-    match sites.as_slice() {
-        [je] => {
-            // SAFETY: the first two bytes are the je; two NOPs replace them.
-            if unsafe { image.write(*je, &[0x90, 0x90]) } {
-                format!("select-users: opened (je at {je:#x})")
-            } else {
-                format!("select-users: found je at {je:#x} but could not patch it")
-            }
-        }
-        [] => "select-users: no string-verified site".to_owned(),
-        many => format!("select-users: ambiguous, {} sites", many.len()),
     }
 }

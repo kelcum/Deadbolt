@@ -22,6 +22,8 @@ fn on_attach() {
     plugins::register_native();
     let mut status =
         vec![host.as_ref().map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open)];
+    #[cfg(any(windows, target_os = "linux"))]
+    status.extend(host.as_ref().map(bridge::patch_builtins).unwrap_or_default());
     #[cfg(windows)]
     status.push(host.as_ref().map_or_else(|| "devtools: host image not found".to_owned(), plugins::devtools::enable));
     #[cfg(any(windows, target_os = "linux"))]

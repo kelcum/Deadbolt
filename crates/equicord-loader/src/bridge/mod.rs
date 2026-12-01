@@ -8,7 +8,9 @@ use serde_json::{json, Value};
 
 use crate::api::gateway::Verdict;
 use crate::api::settings_model;
+use crate::patches::declared;
 use crate::plugins::{self, Dev};
+use crate::utils::image::Image;
 use crate::{home, log};
 
 include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
@@ -29,7 +31,9 @@ pub struct Source {
     authors: &'static [Dev],
     tags: &'static [&'static str],
     enabled: bool,
+    required: bool,
     userplugin: bool,
+    patches: Vec<Value>,
     code: String,
 }
 
@@ -56,6 +60,8 @@ fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
     let mut manifest = json!({ "name": "", "description": "", "version": "", "authors": [] });
     let mut authors = Vec::new();
     let mut enabled = false;
+    let mut required = false;
+    let mut patches = Vec::new();
     let mut tags: Vec<&'static str> = Vec::new();
     for line in code.lines().map(str::trim).take_while(|line| line.is_empty() || line.starts_with("//")) {
         let Some((field, value)) = line.trim_start_matches('/').trim().strip_prefix('@').and_then(|rest| rest.split_once(' '))
@@ -66,6 +72,8 @@ fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
         match field {
             "name" | "description" | "version" => manifest[field] = Value::from(value),
             "enabled" => enabled = value == "true",
+            "required" => required = value == "true",
+            "patch" => patches.push(serde_json::from_str(value).map_err(|err| format!("a @patch is not JSON: {err}"))?),
             "tags" => {
                 tags = value.split(',').map(str::trim).filter(|tag| !tag.is_empty()).map(|tag| &*Box::leak(tag.to_owned().into_boxed_str())).collect();
                 manifest["tags"] = Value::from(tags.clone());
@@ -83,7 +91,7 @@ fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
     if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         return Err("its @name must be letters and digits".to_owned());
     }
-    Ok(Source { name, manifest, authors: Vec::leak(authors), tags: Vec::leak(tags), enabled, userplugin, code: code.to_owned() })
+    Ok(Source { name, manifest, authors: Vec::leak(authors), tags: Vec::leak(tags), enabled, required, userplugin, patches, code: code.to_owned() })
 }
 
 // A user plugin replaces a built-in one with the same name. Rust plugins are never replaced.
@@ -119,6 +127,18 @@ fn sources() -> Vec<Source> {
     sources
 }
 
+// Built-ins patch here, before Phoenix runs. User plugins patch when they load, which is too late for code that only runs at startup.
+pub fn patch_builtins(image: &Image) -> Vec<String> {
+    BUILTIN
+        .iter()
+        .filter_map(|(_, code)| parse(code, false).ok())
+        .filter_map(|source| {
+            let enabled = source.required || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled);
+            declared::load(image, &source.name, &source.patches, enabled)
+        })
+        .collect()
+}
+
 pub fn start() {
     let (sender, tasks) = channel();
     if let Ok(mut slot) = TASKS.lock() {
@@ -134,7 +154,14 @@ pub fn start() {
             Ok(engine) => engine,
             Err(err) => return log(&format!("plugins: the JS engine could not start: {err}")),
         };
+        let host = Image::host();
         for source in sources() {
+            if let (true, Some(host)) = (source.userplugin, &host) {
+                let enabled = source.required || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled);
+                if let Some(status) = declared::load(host, &source.name, &source.patches, enabled) {
+                    log(&status);
+                }
+            }
             engine.load(source);
         }
         log(&format!("plugins: {} loaded", plugins::all().len()));

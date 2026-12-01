@@ -490,5 +490,10 @@ mod tests {
         let native = super::native::resolve().unwrap();
         let found = [native.send_bytes, native.join_drop, native.box_drop, native.error_drop, native.body, native.static_bytes];
         assert_eq!(found.map(|va| va - image.base), [0x790be0f, 0x7a63ef0, 0x1010, 0xfe18010, 0x790b82a, 0x16cbd6d0]);
+        let site = image.base + 0x58d4c56;
+        assert_eq!(crate::bridge::patch_builtins(&image), [format!("NoAccountGate: patch 0 at {site:#x}")]);
+        assert_eq!(image.read(site, 2), Some(&[0x90, 0x90][..]));
+        crate::patches::declared::toggle("NoAccountGate", false);
+        assert_eq!(image.read(site, 2), Some(&[0x74, 0x06][..]));
     }
 }

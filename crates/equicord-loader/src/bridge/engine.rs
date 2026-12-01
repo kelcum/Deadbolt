@@ -13,6 +13,7 @@ use super::{Source, Task};
 use crate::api::gateway::{self, Verdict};
 use crate::api::{rest, settings_model};
 use crate::api::settings_model::{Choice, Literal, Setting};
+use crate::patches::declared;
 use crate::plugins::{self, Plugin};
 use crate::{home, log};
 
@@ -274,7 +275,7 @@ impl Engine {
             authors: source.authors,
             tags: source.tags,
             restart_needed: false,
-            required: false,
+            required: source.required,
             enabled_by_default: source.enabled,
             userplugin: source.userplugin,
             settings: settings(&source.name, &defined),
@@ -346,6 +347,7 @@ impl Engine {
 
     fn sync(&mut self, index: usize) {
         let loaded = &self.loaded[index];
+        declared::toggle(loaded.plugin.name, loaded.plugin.enabled());
         let wanted = loaded.plugin.enabled() && loaded.strikes < MAX_STRIKES;
         if wanted == loaded.running {
             return;
