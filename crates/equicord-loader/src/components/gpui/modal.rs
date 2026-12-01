@@ -42,20 +42,22 @@ static MODALS: OnceLock<Modals> = OnceLock::new();
 static VIEWS: OnceLock<Views> = OnceLock::new();
 // Mana Button tooltip text (Option<SharedString>) and position (Option<u8>) offsets.
 static TOOLTIP: OnceLock<(usize, usize)> = OnceLock::new();
-// App API slot that opens a user's full profile. See docs/re/user-profile.md.
-// (slot, account window scope fn) for the user profile.
-static PROFILE: OnceLock<(usize, usize)> = OnceLock::new();
-// The profile surface a popout's View Full Profile calls. Every popout view gets a
-// clone of it, so the loader keeps the first one it sees. See docs/re/user-profile.md.
-struct Popout {
-    call: usize,
-    drop: usize,
+// Phoenix's account window scope key fn: {app, entity id} -> (u64, u64) in rax:rdx.
+static SCOPE: OnceLock<usize> = OnceLock::new();
+// The profile card's View Full Profile: the app API slot that opens a user's full
+// profile, the builder of its context argument and the context's "not from a popout"
+// flag, and the wrapper Phoenix calls the slot through. See docs/re/user-profile.md.
+struct Profile {
+    slot: usize,
+    context: usize,
+    flag: usize,
+    wrapper: usize,
+    image: (usize, usize),
 }
-#[repr(C, align(16))]
-struct Surface([u8; 0x100]);
-static POPOUT: OnceLock<Popout> = OnceLock::new();
-static CLONE_TRAMP: AtomicUsize = AtomicUsize::new(0);
-static SURFACE: Mutex<Option<Box<Surface>>> = Mutex::new(None);
+static PROFILE: OnceLock<Profile> = OnceLock::new();
+// Drop of the Option<AnyView> the slot returns, looked up on first use.
+static PROFILE_DROP: OnceLock<Option<usize>> = OnceLock::new();
+static PROFILE_OPEN_CALLBACK: CallbackVtable = CallbackVtable::new(on_profile_workspace as *const c_void);
 // Phoenix's own avatar path: user store lookup, CDN URL, image pipeline and the
 // Mana Avatar component. See docs/re/avatars.md.
 struct Avatars {
@@ -152,39 +154,54 @@ core::arch::global_asm!(
     "    ret",
 );
 
-extern "C" fn clone_surface(out: *mut u8, source: *const u8) -> *mut u8 {
-    let clone: extern "C" fn(*mut u8, *const u8) -> *mut u8 =
-        // SAFETY: the trampoline runs the original Option clone.
-        unsafe { transmute(crate::utils::hook::trampoline(&CLONE_TRAMP)) };
-    let result = clone(out, source);
-    // SAFETY: the source is an Option whose zero first dword is None.
-    if unsafe { source.cast::<u32>().read_unaligned() } != 0 {
-        let mut kept = SURFACE.lock().unwrap_or_else(|err| err.into_inner());
-        if kept.is_none() {
-            let mut surface = Box::new(Surface([0; 0x100]));
-            clone(surface.0.as_mut_ptr(), source);
-            *kept = Some(surface);
-        }
-    }
-    result
+unsafe extern "C" fn on_profile(action: *const usize, _event: *const c_void, window: *mut c_void, app: *mut c_void) {
+    let mut data = [unsafe { *action }, window as usize];
+    update_workspace(app, data.as_mut_ptr().cast(), &PROFILE_OPEN_CALLBACK);
 }
 
-unsafe extern "C" fn on_profile(action: *const usize, _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
-    let Some(popout) = POPOUT.get() else { return };
-    let kept = SURFACE.lock().unwrap_or_else(|err| err.into_inner());
-    let Some(kept) = kept.as_ref() else { return };
-    let mut surface = Surface([0; 0x100]);
-    // SAFETY: what a popout's own View Full Profile does: clone the surface, call
-    // its open fn with (user, no guild, no tab, source moved, app), drop the clone.
+unsafe extern "C" fn on_profile_workspace(data: *mut [usize; 2], workspace: *mut c_void, _vtable: *const c_void, app: *mut c_void) {
+    #[repr(C, align(16))]
+    struct Buffer([u8; 0x100]);
+    let Some(profile) = PROFILE.get() else { return };
+    let Some(open) = api_slot(app, profile.slot) else { return };
+    let [user, window] = unsafe { *data };
+    let (mut context, mut view) = (Buffer([0; 0x100]), Buffer([0; 0x100]));
+    // SAFETY: what the profile card's View Full Profile does: an empty context, then
+    // the slot in mode 0, which opens the profile and returns its view to drop.
     unsafe {
-        let clone: extern "C" fn(*mut u8, *const u8) -> *mut u8 = transmute(crate::utils::hook::trampoline(&CLONE_TRAMP));
-        clone(surface.0.as_mut_ptr(), kept.0.as_ptr());
-        let open: extern "C" fn(*mut u8, u64, u64, u64, u8, *const SharedString, *mut c_void) =
-            transmute(surface.0.as_ptr().add(popout.call).cast::<usize>().read_unaligned());
-        open(surface.0.as_mut_ptr(), *action as u64, 0, 0, 0xff, &SharedString::new("equicord-plugin-author"), app);
-        let drop: extern "C" fn(*mut u8) = transmute(popout.drop);
-        drop(surface.0.as_mut_ptr());
+        let build: extern "C" fn(*mut u8, u8, *const u8) = transmute(profile.context);
+        build(context.0.as_mut_ptr(), 0, std::ptr::null());
+        context.0[profile.flag] = 1;
+        let open: extern "C" fn(*mut u8, *mut c_void, *const u8, u64, u64, u64, u8, *mut c_void, *mut c_void) = transmute(open);
+        open(view.0.as_mut_ptr(), workspace, context.0.as_ptr(), user as u64, 0, 0, 0, window as *mut c_void, app);
+        if view.0.as_ptr().cast::<u32>().read_unaligned() == 0 {
+            return;
+        }
+        if let Some(drop) = *PROFILE_DROP.get_or_init(|| profile_drop(profile)) {
+            let drop: extern "C" fn(*mut u8) = transmute(drop);
+            drop(view.0.as_mut_ptr());
+        }
     }
+}
+
+// Phoenix drops the returned view right after its calls to the wrapper. Only run on
+// first use, since it scans all code for those calls.
+fn profile_drop(profile: &Profile) -> Option<usize> {
+    let image = Image::loaded(profile.image.0, profile.image.1);
+    let code = image.code()?;
+    let bytes = code.read(code.base, code.size)?;
+    let mut drops: Vec<usize> = memchr::memchr_iter(0xE8, bytes)
+        .filter(|&at| at + 5 <= bytes.len())
+        .filter(|&at| (code.base + at + 5).wrapping_add(i32::from_le_bytes(bytes[at + 1..at + 5].try_into().unwrap()) as usize) == profile.wrapper)
+        .filter_map(|at| direct_calls(&image, code.base + at + 5, 0x40, false).ok()?.first().copied())
+        .collect();
+    drops.sort_unstable();
+    let most = drops.chunk_by(|a, b| a == b).max_by_key(|run| run.len())?;
+    if most.len() < 2 {
+        crate::log("settings: profile view drop not found, opened profiles leak their view");
+        return None;
+    }
+    Some(most[0])
 }
 
 fn update_workspace(app: *mut c_void, data: *mut c_void, vtable: &'static CallbackVtable) {
@@ -283,30 +300,14 @@ fn signature(image: &Image, name: &str, text: &str) -> Result<usize, String> {
     }
 }
 
-// Discord sets a tooltip on the devtools "Already subscribed" button with
-// tooltip_text then tooltip; their stores give the field offsets.
-// The DM panel's View Full Profile goes through a wrapper that reads the slot
-// right after calling the app API getter.
-fn prepare_profile(image: &Image, api: usize) -> Result<(usize, usize), String> {
+// The DM panel's View Full Profile computes the account window's host key with the
+// call right before a wrapper around an app API slot.
+fn prepare_scope(image: &Image) -> Result<usize, String> {
     let wrapper = signature(image, "profile wrapper", "55 41 57 41 56 41 55 41 54 56 57 53 48 83 EC 78 48 8D 6C 24 70 48 C7 45 00 FE FF FF FF \
         4C 89 CE 4C 89 C7 48 89 D3 49 89 CE 4C 8B BD 88 00 00 00 48 8B 85 80 00 00 00 48 89 45 F0 \
         44 8A 6D 78 4C 8B 65 70 C6 45 FF 01 4C 89 F9")?;
-    let instructions = code(image, wrapper, 0x80)?;
-    let getter = instructions
-        .iter()
-        .position(|ins| direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [api]))
-        .ok_or("profile getter missing")?;
-    let slot = instructions[getter..]
-        .iter()
-        .find(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::RAX && ins.memory_base() == Register::RAX)
-        .ok_or("profile slot missing")?
-        .memory_displacement64() as usize;
-    if slot > 0x4000 {
-        return Err("profile slot out of range".to_owned());
-    }
-    // The DM panel's View Full Profile handler computes its host key with the call
-    // right before the wrapper. Its string has several leas; this one leads to the wrapper.
-    let scope = image
+    // The string has several leas; this one leads to the wrapper.
+    image
         .find(b"dm-profile-view-full")
         .into_iter()
         .flat_map(|string| image.lea_refs(string))
@@ -315,8 +316,7 @@ fn prepare_profile(image: &Image, api: usize) -> Result<(usize, usize), String> 
             let at = calls.iter().position(|&call| call == wrapper)?;
             calls.get(at.checked_sub(1)?).copied()
         })
-        .ok_or("profile host key fn missing")?;
-    Ok((slot, scope))
+        .ok_or_else(|| "profile host key fn missing".to_owned())
 }
 
 fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
@@ -373,32 +373,40 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
     })
 }
 
-fn prepare_popout(image: &Image) -> Result<Popout, String> {
-    // View Full Profile: lea of the surface field, its clone, the open thunk
-    // (`mov rax,[rcx+imm8]; jmp`), then the drop of the clone.
-    let full = signature(image, "view_full_profile", "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 98 01 00 00 48 8D AC 24 \
-        80 00 00 00 48 C7 85 10 01 00 00 FE FF FF FF 4C 8B 71 18 49 83 FE 02 0F 84 ?? ?? ?? ?? 4D 89 C5 \
-        88 D3 48 89 CE 4C 8B 79 20")?;
-    let body = code(image, full, 0x200)?;
-    let lea = body
+// The profile card's View Full Profile calls an app API slot through a wrapper that
+// reads it right after the getter.
+fn prepare_profile(image: &Image, api: usize) -> Result<Profile, String> {
+    let wrapper = signature(image, "profile card wrapper", "41 57 41 56 56 57 53 48 83 EC 50 4C 89 CF 4D 89 C6 48 89 D3 48 89 CE \
+        48 8B 84 24 B8 00 00 00 4C 8B 38 4C 89 F9 E8 ?? ?? ?? ?? 48 85 C0 74 4C 48 8B 8C 24 B0 00 00 00 \
+        48 8B 94 24 A8 00 00 00 4C 8B 84 24 A0 00 00 00 48 8B 80 ?? ?? ?? ??")?;
+    let instructions = code(image, wrapper, 0x80)?;
+    let getter = instructions
         .iter()
-        .position(|ins| ins.mnemonic() == Mnemonic::Lea && ins.op0_register() == Register::RDX && ins.memory_base() == Register::RSI
-            && ins.memory_displacement64() >= 0x100)
-        .ok_or("popout surface field missing")?;
-    let calls: Vec<usize> = body[lea..].iter().filter_map(|ins| direct_calls(image, ins.ip() as usize, ins.len(), false).ok()?.first().copied()).collect();
-    let clone = *calls.first().ok_or("popout surface clone missing")?;
-    let thunk = calls.iter().position(|&call| image.read(call, 3) == Some(&[0x48, 0x8B, 0x41][..])).ok_or("popout surface open missing")?;
-    let call = image.read(calls[thunk] + 3, 1).ok_or("popout surface open outside image")?[0] as usize;
-    let drop = *calls.get(thunk + 1).ok_or("popout surface drop missing")?;
-    if call + 8 > size_of::<Surface>() {
-        return Err("popout surface layout changed".to_owned());
+        .position(|ins| direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [api]))
+        .ok_or("profile getter missing")?;
+    let slot = instructions[getter..]
+        .iter()
+        .find(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::RAX && ins.memory_base() == Register::RAX)
+        .ok_or("profile slot missing")?
+        .memory_displacement64() as usize;
+    // The context builder (out in rsi) stores its has-context argument, then clears the flag.
+    let context = signature(image, "profile context", "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC B8 00 00 00 48 8D AC \
+        24 80 00 00 00 48 C7 45 30 FE FF FF FF 4D 89 C7 41 89 D0 48 89 CE 4D 85 FF 0F 84")?;
+    let body = code(image, context, 0x300)?;
+    let store = |ins: &Instruction| ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Memory && ins.memory_base() == Register::RSI;
+    let flag = body
+        .windows(2)
+        .find(|pair| store(&pair[0]) && pair[0].op1_register() == Register::R8L && store(&pair[1]) && pair[1].op1_kind() == OpKind::Immediate8)
+        .ok_or("profile context flag missing")?[1]
+        .memory_displacement64() as usize;
+    if slot > 0x4000 || flag >= 0x58 {
+        return Err("profile layout changed".to_owned());
     }
-    // SAFETY: the clone takes (sret, &Option) and the detour forwards both.
-    let hook = unsafe { crate::utils::hook::Hook::install(clone, clone_surface as *const () as usize) }?;
-    CLONE_TRAMP.store(hook.trampoline(), Ordering::Release);
-    Ok(Popout { call, drop })
+    Ok(Profile { slot, context, flag, wrapper, image: (image.base, image.size) })
 }
 
+// Discord sets a tooltip on the devtools "Already subscribed" button with
+// tooltip_text then tooltip; their stores give the field offsets.
 fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
     let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
     let calls = direct_calls(image, site, 0x70, false)?;
@@ -549,11 +557,11 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
     if cancel + size_of::<SharedString>() > variant || variant >= body || body > 0x100 || confirm > 0x4000 {
         return Err("confirm modal layout changed".to_owned());
     }
-    match prepare_profile(image, api) {
-        Ok(slot) => {
-            let _ = PROFILE.set(slot);
+    match prepare_scope(image) {
+        Ok(scope) => {
+            let _ = SCOPE.set(scope);
         }
-        Err(err) => crate::log(&format!("settings: profiles unavailable: {err}")),
+        Err(err) => crate::log(&format!("settings: account scope unavailable: {err}")),
     }
     match prepare_avatars(image) {
         Ok(avatars) => {
@@ -561,11 +569,11 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
         }
         Err(err) => crate::log(&format!("settings: native avatars unavailable: {err}")),
     }
-    match prepare_popout(image) {
-        Ok(popout) => {
-            let _ = POPOUT.set(popout);
+    match prepare_profile(image, api) {
+        Ok(profile) => {
+            let _ = PROFILE.set(profile);
         }
-        Err(err) => crate::log(&format!("settings: popout profiles unavailable: {err}")),
+        Err(err) => crate::log(&format!("settings: profiles unavailable: {err}")),
     }
     match prepare_tooltip(image) {
         Ok(tooltip) => {
@@ -611,7 +619,7 @@ impl Gpui {
         #[repr(C, align(16))]
         struct AvatarBuffer([u8; 0x200]);
 
-        let (avatars, &(_, scope)) = (AVATARS.get()?, PROFILE.get()?);
+        let (avatars, &scope) = (AVATARS.get()?, SCOPE.get()?);
         let (app, id) = (RENDER_APP.load(Ordering::Relaxed), WORKSPACE.load(Ordering::Relaxed));
         if app == 0 || id == 0 {
             return None;
