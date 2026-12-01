@@ -1,5 +1,5 @@
 #[cfg(target_arch = "x86_64")]
-use iced_x86::{BlockEncoder, BlockEncoderOptions, Decoder, DecoderOptions, InstructionBlock};
+use iced_x86::{BlockEncoder, BlockEncoderOptions, Decoder, DecoderOptions, InstructionBlock, Mnemonic};
 
 use crate::utils::sys;
 
@@ -156,41 +156,51 @@ pub struct Hook {
 impl Hook {
     /// # Safety
     ///
-    /// `target` must begin a function with >= 14 bytes of relocatable
-    /// instructions, and `detour` must share its ABI.
+    /// `target` must begin a function with enough relocatable instructions
+    /// for the entry jump, and `detour` must share its ABI.
     #[cfg(target_arch = "x86_64")]
     pub unsafe fn install(target: usize, detour: usize) -> Result<Hook, String> {
+        let trampoline = sys::alloc_exec_near(target, TRAMPOLINE_CAP);
+        if trampoline == 0 {
+            return Err("trampoline allocation failed".to_owned());
+        }
+        let stub = trampoline + TRAMPOLINE_CAP - JMP_LEN;
+        let rel = i32::try_from((stub as i64).wrapping_sub(target as i64 + 5)).ok();
+        let patch_len = if rel.is_some() { 5 } else { JMP_LEN };
+
         let head = std::slice::from_raw_parts(target as *const u8, 32);
         let mut decoder = Decoder::with_ip(64, head, target as u64, DecoderOptions::NONE);
         let mut instrs = Vec::new();
         let mut taken = 0usize;
-        while taken < JMP_LEN {
+        while taken < patch_len {
             let insn = decoder.decode();
             if insn.is_invalid() {
                 return Err(format!("undecodable instruction at {:#x}", target + taken));
             }
             taken += insn.len();
             instrs.push(insn);
+            if taken < patch_len && matches!(insn.mnemonic(), Mnemonic::Ret | Mnemonic::Jmp | Mnemonic::Int3 | Mnemonic::Ud2) {
+                return Err(format!("function at {target:#x} is shorter than the {patch_len} byte entry jump"));
+            }
         }
 
-        let trampoline = sys::alloc_exec_near(target, TRAMPOLINE_CAP);
-        if trampoline == 0 {
-            return Err("trampoline allocation failed".to_owned());
-        }
         let block = InstructionBlock::new(&instrs, trampoline as u64);
         let mut moved = BlockEncoder::encode(64, block, BlockEncoderOptions::NONE)
             .map_err(|e| format!("relocating stolen bytes: {e}"))?
             .code_buffer;
         moved.extend_from_slice(&abs_jmp(target + taken));
-        if moved.len() > TRAMPOLINE_CAP {
+        if moved.len() > TRAMPOLINE_CAP - JMP_LEN {
             return Err("trampoline larger than reserved".to_owned());
         }
-        if !sys::write_code(trampoline, &moved) {
+        if !sys::write_code(trampoline, &moved) || !sys::write_code(stub, &abs_jmp(detour)) {
             return Err("could not write trampoline".to_owned());
         }
 
         let stolen = head[..taken].to_vec();
-        let mut patch = abs_jmp(detour).to_vec();
+        let mut patch = match rel {
+            Some(rel) => [&[0xE9][..], &rel.to_le_bytes()].concat(),
+            None => abs_jmp(detour).to_vec(),
+        };
         patch.resize(taken, 0x90);
         if !sys::write_code(target, &patch) {
             return Err(format!("could not patch entry at {target:#x}"));
@@ -308,6 +318,35 @@ pub fn self_test() -> String {
 #[cfg(test)]
 mod tests {
     use super::aarch64::{abs_jmp, branch_into, relocate};
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn hooks_a_function_shorter_than_the_absolute_jump() {
+        extern "sysv64" fn detour(value: u32) -> u32 {
+            value + 100
+        }
+        // Linux Phoenix's 13 byte settings page normalizer, then the start of the function after it.
+        const CODE: [u8; 19] = [
+            0x89, 0xF8, 0x24, 0x1C, 0x3C, 0x04, 0x6A, 0x01, 0x58, 0x0F, 0x45, 0xC7, 0xC3, 0x31, 0xC0, 0x40, 0x80, 0xFF,
+            0x0D,
+        ];
+        // SAFETY: the code is ours, in memory allocated executable, and every call matches its ABI.
+        unsafe {
+            let code = crate::utils::sys::alloc_exec(64);
+            assert!(crate::utils::sys::write_code(code, &CODE));
+            let hook = super::Hook::install(code, detour as *const () as usize).unwrap();
+            assert_eq!(std::slice::from_raw_parts((code + 13) as *const u8, 6), &CODE[13..]);
+            let hooked: extern "sysv64" fn(u32) -> u32 = std::mem::transmute(code);
+            let original: extern "sysv64" fn(u32) -> u32 = std::mem::transmute(hook.trampoline());
+            assert_eq!((hooked(8), original(8), original(4)), (108, 8, 1));
+            hook.remove();
+
+            let short = crate::utils::sys::alloc_exec(64);
+            assert!(crate::utils::sys::write_code(short, &[0x6A, 0x01, 0x58, 0xC3, 0x31, 0xC0]));
+            assert!(super::Hook::install(short, detour as *const () as usize).is_err());
+            assert_eq!(std::slice::from_raw_parts(short as *const u8, 6), &[0x6A, 0x01, 0x58, 0xC3, 0x31, 0xC0]);
+        }
+    }
 
     const FAR: u64 = 0x7F12_3456_7000;
 
