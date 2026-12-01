@@ -36,30 +36,13 @@ mod native {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::OnceLock;
 
+    use iced_x86::{Code, Decoder, DecoderOptions};
     use serde_json::Value;
 
     use super::{Done, Response};
     use crate::log;
     use crate::utils::hook::Hook;
     use crate::utils::image::Image;
-
-    const SPAWN: &str = "55 41 57 41 56 56 57 53 48 81 EC 58 01 00 00 48 8D AC 24 80 00 00 00 48 C7 85 D0 00 00 00 \
-        FE FF FF FF 4D 89 CE 4D 89 C7 4C 89 45 18";
-    const SEND_BYTES: &str = "48 83 EC 78 4C 8B 94 24 A8 00 00 00 4C 8B 9C 24 A0 00 00 00 48 8D 44 24 20";
-    const SEND_BYTES_POLL: &str = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 48 02 00 00 48 8D AC 24 80 00 00 00 \
-        48 C7 85 C0 01 00 00 FE FF FF FF 4C 89 C7 49 89 D1";
-    const SEND_POLL: &str = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 28 07 00 00 48 8D AC 24 80 00 00 00 \
-        48 C7 85 A0 06 00 00 FE FF FF FF 4D 89 C6 49 89 D3";
-    const JOIN_DROP: &str = "48 8B 09 BA 84 00 00 00 B8 CC 00 00 00 F0 48 0F B1 11";
-    const BODY: &str = "55 41 57 41 56 41 54 56 57 53 48 81 EC 00 01 00 00 48 8D AC 24 80 00 00 00 0F 29 75 70 \
-        48 C7 45 68 FE FF FF FF 48 89 CE 49 83 B8 50 01 00 00 FF";
-    // Bytes::from_static's clone, which loads the static vtable.
-    const STATIC_CLONE: &str = "48 89 C8 4C 89 41 08 4C 89 49 10 48 83 61 18 00 48 8D 0D ? ? ? ? 48 89 08 C3";
-    // Box<dyn> drop: drop_in_place through the vtable, then free by its layout.
-    const BOX_DROP: &str = "55 48 83 EC 30 48 8D 6C 24 30 48 C7 45 F8 FE FF FF FF 48 89 4D F0 48 8B 41 08 48 8B 00 \
-        48 85 C0 74 0E 48 8B 4D F0 48 8B 09 FF 15 ? ? ? ? 90 48 8B 4D F0 48 83 C4 30 5D E9";
-    // Result<_, Error> drop: both error arms jump to the Error drop.
-    const RESULT_DROP: &str = "83 39 FF 74 05 E9 ? ? ? ? 48 83 C1 08 E9 ? ? ? ? 83 39 FF 0F 85 ? ? ? ? C3";
 
     // Offsets from the shared client state Arc.
     const CLIENT: usize = 0x690;
@@ -143,77 +126,95 @@ mod native {
         done: Option<Done>,
     }
 
-    fn pattern(text: &str) -> (Vec<u8>, Vec<bool>) {
-        text.split_whitespace().map(|byte| u8::from_str_radix(byte, 16).map_or((0, false), |byte| (byte, true))).unzip()
-    }
-
-    fn find(image: &Image, name: &str, text: &str) -> Result<usize, String> {
-        let (bytes, mask) = pattern(text);
-        match image.find_masked(&bytes, &mask).as_slice() {
+    fn function(image: &Image, name: &str, sites: Vec<usize>) -> Result<usize, String> {
+        let mut found: Vec<_> = sites.into_iter().filter_map(|site| image.function_start(site)).collect();
+        found.sort_unstable();
+        found.dedup();
+        match found.as_slice() {
             [found] => Ok(*found),
             found => Err(format!("{name} not unique ({} matches)", found.len())),
         }
     }
 
-    fn calls(image: &Image, from: usize, len: usize) -> Vec<usize> {
-        let code = image.read(from, len).unwrap_or_default();
-        (0..code.len().saturating_sub(5))
-            .filter(|&i| code[i] == 0xE8)
-            .map(|i| (from + i + 5).wrapping_add(image.read_i32(from + i + 1) as usize))
-            .collect()
+    fn callees(image: &Image, function: usize) -> Vec<usize> {
+        let Some((start, end)) = image.function_bounds(function) else { return Vec::new() };
+        let calls = image.calls_in(start, end).into_iter().map(|(_, target)| target);
+        calls.filter(|target| !(start..end).contains(target)).collect()
     }
 
-    pub(super) fn resolve() -> Result<Native, String> {
-        let &(base, size) = IMAGE.get().ok_or("host image not found")?;
-        let image = Image::loaded(base, size);
-        let code = image.code().ok_or("executable code range missing")?;
+    fn located(image: &Image, file: &[u8], line: u32, col: u32) -> Vec<usize> {
+        image.location(file, line, col).into_iter().flat_map(|at| image.lea_refs(at)).collect()
+    }
 
-        let clone = find(&code, "static Bytes clone", STATIC_CLONE)?;
-        let static_bytes = (clone + 23).wrapping_add(image.read_i32(clone + 19) as usize);
-        if image.read(static_bytes, 8).map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap())) != Some(clone) {
-            return Err("static Bytes vtable does not match its clone".to_owned());
+    // typing.rs:81 passes its Location to spawn, then drops the JoinHandle.
+    pub(super) fn spawn(image: &Image) -> Result<[usize; 2], String> {
+        let sites = located(image, b"typing.rs", 81, 14);
+        let [site] = sites[..] else { return Err(format!("spawn caller not unique ({} matches)", sites.len())) };
+        let (start, end) = image.function_bounds(site).ok_or("spawn caller has no unwind info")?;
+        let calls = image.calls_in(site, end).into_iter().map(|(_, target)| target);
+        match calls.filter(|target| !(start..end).contains(target)).collect::<Vec<_>>()[..] {
+            [spawn, join_drop, ..] => Ok([spawn, join_drop]),
+            _ => Err("spawn call not found".to_owned()),
         }
+    }
 
-        let (box_bytes, box_mask) = pattern(BOX_DROP);
-        let sb_poll = find(&code, "send_bytes poll", SEND_BYTES_POLL)?;
-        let mut boxes: Vec<_> = calls(&image, sb_poll, 0x400)
+    pub(super) fn resolve(image: &Image) -> Result<Native, String> {
+        let code = image.code().ok_or("executable code range missing")?;
+        let word = |at: usize| image.read(at, 8).map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()));
+
+        // Bytes::split_off makes empty Bytes with the static vtable, the only lea there pointing at code.
+        let split = function(image, "Bytes::split_off", located(image, b"bytes.rs", 533, 9))?;
+        let (start, end) = image.function_bounds(split).ok_or("Bytes::split_off has no unwind info")?;
+        let split = image.read(start, end - start).unwrap_or_default();
+        let mut vtables: Vec<_> = Decoder::with_ip(64, split, start as u64, DecoderOptions::NONE)
             .into_iter()
-            .filter(|&target| {
-                image.read(target, box_bytes.len()).is_some_and(|code| {
-                    code.iter().zip(&box_bytes).zip(&box_mask).all(|((a, b), &fixed)| !fixed || a == b)
-                })
-            })
+            .filter(|ins| ins.code() == Code::Lea_r64_m && ins.is_ip_rel_memory_operand())
+            .map(|ins| ins.ip_rel_memory_address() as usize)
+            .filter(|&at| word(at).is_some_and(|slot| (code.base..code.base + code.size).contains(&slot)))
             .collect();
-        boxes.dedup();
-        let [box_drop] = boxes.as_slice() else {
-            return Err(format!("Box drop not unique ({} matches)", boxes.len()));
+        vtables.sort_unstable();
+        vtables.dedup();
+        let [static_bytes] = vtables[..] else {
+            return Err(format!("static Bytes vtable not unique ({} matches)", vtables.len()));
         };
 
-        let (result_bytes, result_mask) = pattern(RESULT_DROP);
-        let error_drops: Vec<_> = code
-            .find_masked(&result_bytes, &result_mask)
-            .into_iter()
-            .filter_map(|stub| {
-                let jmp = (stub + 19).wrapping_add(image.read_i32(stub + 15) as usize);
-                let jne = (stub + 28).wrapping_add(image.read_i32(stub + 24) as usize);
-                (jmp == jne).then_some(jmp)
-            })
+        let send_bytes_poll = function(image, "send_bytes poll", located(image, b"client.rs", 2550, 22))?;
+        let slots = image.pointer_refs(send_bytes_poll);
+        let [slot] = slots[..] else { return Err(format!("send_bytes vtable not unique ({} matches)", slots.len())) };
+        let vtable = slot - 0x18;
+        let boxer = function(image, "send_bytes boxer", image.lea_refs(vtable))?;
+        let send_bytes = function(image, "send_bytes", image.call_refs(boxer))?;
+
+        // The future's drop frees the boxed send future, then the arguments.
+        let box_drop = match callees(image, word(vtable).unwrap_or_default())[..] {
+            [box_drop, _] => box_drop,
+            ref found => return Err(format!("Box drop not found ({} calls)", found.len())),
+        };
+
+        // Dropped by send and discovery but not send_bytes. The Error drop calls the Value drop, keep the outer.
+        let send_poll = function(image, "send poll", located(image, b"client.rs", 2052, 22))?;
+        let discovery = callees(image, function(image, "discovery poll", located(image, b"discovery.rs", 72, 18))?);
+        let skip = callees(image, send_bytes_poll);
+        let mut shared: Vec<_> = callees(image, send_poll);
+        shared.retain(|target| discovery.contains(target) && !skip.contains(target));
+        shared.sort_unstable();
+        shared.dedup();
+        let errors: Vec<_> = shared
+            .iter()
+            .copied()
+            .filter(|target| !shared.iter().any(|&other| callees(image, other).contains(target)))
             .collect();
-        let send_poll = find(&code, "send poll", SEND_POLL)?;
-        let mut errors: Vec<_> =
-            calls(&image, send_poll, 0x1800).into_iter().filter(|target| error_drops.contains(target)).collect();
-        errors.sort_unstable();
-        errors.dedup();
-        let [error_drop] = errors.as_slice() else {
+        let [error_drop] = errors[..] else {
             return Err(format!("Error drop not unique ({} matches)", errors.len()));
         };
 
+        let body = image.find(b"invalid Content-Type").into_iter().flat_map(|at| image.lea_refs(at)).collect();
         Ok(Native {
-            send_bytes: find(&code, "send_bytes", SEND_BYTES)?,
-            join_drop: find(&code, "JoinHandle drop", JOIN_DROP)?,
-            box_drop: *box_drop,
-            error_drop: *error_drop,
-            body: find(&code, "body builder", BODY)?,
+            send_bytes,
+            join_drop: spawn(image)?[1],
+            box_drop,
+            error_drop,
+            body: function(image, "body builder", body)?,
             static_bytes,
         })
     }
@@ -236,9 +237,8 @@ mod native {
     // resolved on the first request.
     pub fn install(image: &Image) -> String {
         let _ = IMAGE.set((image.base, image.size));
-        let Some(code) = image.code() else { return "rest: executable code range missing".to_owned() };
-        let spawn = match find(&code, "spawn", SPAWN) {
-            Ok(spawn) => spawn,
+        let spawn = match spawn(image) {
+            Ok([spawn, _]) => spawn,
             Err(err) => return format!("rest: {err}"),
         };
         // SAFETY: the signature starts at spawn's entry and the detour matches its ABI.
@@ -371,7 +371,10 @@ mod native {
 
     pub fn send(request: &Value, done: Done) {
         let native = match NATIVE.get_or_init(|| {
-            let native = resolve();
+            let native = IMAGE
+                .get()
+                .ok_or_else(|| "host image not found".to_owned())
+                .and_then(|&(base, size)| resolve(&Image::loaded(base, size)));
             if let Err(err) = &native {
                 log(&format!("rest: {err}"));
             }
@@ -480,6 +483,16 @@ mod tests {
     }
 
     #[test]
+    fn locates_rest_functions() {
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else { return };
+        let [spawn, join_drop] = super::native::spawn(&image).unwrap();
+        let native = super::native::resolve(&image).unwrap();
+        let found = [spawn, join_drop, native.send_bytes, native.box_drop, native.error_drop, native.body, native.static_bytes];
+        assert_eq!(native.join_drop, join_drop);
+        assert_eq!(found.map(|va| va - image.base), [0x6a8ae80, 0x7a63ef0, 0x790be0f, 0x1010, 0xfe18010, 0x790b82a, 0x16cbd6d0]);
+    }
+
+    #[test]
     #[ignore = "Maps the local Phoenix Discord.exe."]
     fn locators_resolve_on_the_installed_build() {
         let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("DiscordPhoenix/app/Discord.exe");
@@ -487,7 +500,7 @@ mod tests {
         assert!(crate::patches::gateway::install(&image).starts_with("gateway: hooked"));
         assert!(super::native::install(&image).starts_with("rest: spawn hooked"));
         assert_eq!(crate::patches::typing::install(&image), format!("typing: hooked at {:#x}", image.base + 0x7061400));
-        let native = super::native::resolve().unwrap();
+        let native = super::native::resolve(&image).unwrap();
         let found = [native.send_bytes, native.join_drop, native.box_drop, native.error_drop, native.body, native.static_bytes];
         assert_eq!(found.map(|va| va - image.base), [0x790be0f, 0x7a63ef0, 0x1010, 0xfe18010, 0x790b82a, 0x16cbd6d0]);
         let site = image.base + 0x58d4c56;
