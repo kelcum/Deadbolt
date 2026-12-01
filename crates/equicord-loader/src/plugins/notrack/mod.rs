@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::api::settings_model::{self, Literal, Setting, ANALYTICS};
 use crate::plugins::{Dev, Plugin};
-use crate::utils::hook::Hook;
+use crate::utils::hook::{self, Hook};
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
@@ -79,7 +79,7 @@ extern "C" fn getaddrinfo_detour(
         }
     }
     let orig: extern "C" fn(*const c_char, *const c_char, *const c_void, *mut *mut c_void) -> c_int =
-        unsafe { std::mem::transmute(GAI_TRAMP.load(Ordering::Relaxed)) };
+        unsafe { std::mem::transmute(hook::trampoline(&GAI_TRAMP)) };
     orig(node, service, hints, result)
 }
 
@@ -107,7 +107,7 @@ extern "C" fn getaddrinfow_detour(
         }
     }
     let orig: extern "C" fn(*const u16, *const u16, *const c_void, *mut *mut c_void) -> c_int =
-        unsafe { std::mem::transmute(GAIW_TRAMP.load(Ordering::Relaxed)) };
+        unsafe { std::mem::transmute(hook::trampoline(&GAIW_TRAMP)) };
     orig(node, service, hints, result)
 }
 
@@ -148,7 +148,7 @@ pub fn install() -> String {
         // SAFETY: the resolver export has a relocatable prologue; the detour matches its ABI.
         match unsafe { Hook::install(target, detour) } {
             Ok(hook) => {
-                slot.store(hook.trampoline(), Ordering::Relaxed);
+                slot.store(hook.trampoline(), Ordering::Release);
                 hooked.push(name);
             }
             Err(err) if i == 0 => return format!("notrack: {name} hook failed: {err}"),

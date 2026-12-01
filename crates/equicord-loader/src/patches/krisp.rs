@@ -8,7 +8,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::RwLock;
 
-use crate::utils::hook::Hook;
+use crate::utils::hook::{self, Hook};
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -103,7 +103,7 @@ extern "system" fn create_section_detour(
         && !file.is_null()
         && is_discord_exe(file);
     let protect = if upgrade { protect & !0xFF | PAGE_WRITECOPY } else { protect };
-    let orig: NtCreateSectionFn = unsafe { std::mem::transmute(CS_TRAMP.load(Ordering::Relaxed)) };
+    let orig: NtCreateSectionFn = unsafe { std::mem::transmute(hook::trampoline(&CS_TRAMP)) };
     let status = unsafe {
         orig(section_handle, access, object_attributes, maximum_size, protect, allocation, file)
     };
@@ -137,7 +137,7 @@ extern "system" fn map_view_detour(
         && (want == 0 || off + 2 <= start + want)
         && SECTIONS.read().unwrap().as_ref().is_some_and(|s| s.contains(&(section as usize)));
     let protect = if covers { protect & !0xFF | PAGE_WRITECOPY } else { protect };
-    let orig: NtMapViewFn = unsafe { std::mem::transmute(MV_TRAMP.load(Ordering::Relaxed)) };
+    let orig: NtMapViewFn = unsafe { std::mem::transmute(hook::trampoline(&MV_TRAMP)) };
     let status = unsafe {
         orig(section, process, base, zero_bits, commit, section_offset, view_size, inherit, allocation, protect)
     };
@@ -176,11 +176,15 @@ pub fn install() -> String {
     }
     // SAFETY: both have relocatable syscall-stub prologues; detours match their ABI.
     let cs = unsafe { Hook::install(create, create_section_detour as *const () as usize) };
+    if let Ok(c) = &cs {
+        CS_TRAMP.store(c.trampoline(), Ordering::Release);
+    }
     let mv = unsafe { Hook::install(map, map_view_detour as *const () as usize) };
+    if let Ok(m) = &mv {
+        MV_TRAMP.store(m.trampoline(), Ordering::Release);
+    }
     match (cs, mv) {
-        (Ok(c), Ok(m)) => {
-            CS_TRAMP.store(c.trampoline(), Ordering::Relaxed);
-            MV_TRAMP.store(m.trampoline(), Ordering::Relaxed);
+        (Ok(_), Ok(_)) => {
             format!("krisp: section-hash spoof installed (flags {orig:#06x} at {off:#x})")
         }
         (c, m) => format!("krisp: hook failed (create={:?} map={:?})", c.err(), m.err()),

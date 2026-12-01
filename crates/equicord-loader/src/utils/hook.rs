@@ -14,6 +14,18 @@ fn abs_jmp(target: usize) -> [u8; JMP_LEN] {
     j
 }
 
+// For hooks installed while other threads run: one of them can enter the detour
+// between patching the entry and publishing the trampoline.
+pub fn trampoline(slot: &std::sync::atomic::AtomicUsize) -> usize {
+    loop {
+        let trampoline = slot.load(std::sync::atomic::Ordering::Acquire);
+        if trampoline != 0 {
+            return trampoline;
+        }
+        std::hint::spin_loop();
+    }
+}
+
 pub struct Hook {
     target: usize,
     stolen: Vec<u8>,
