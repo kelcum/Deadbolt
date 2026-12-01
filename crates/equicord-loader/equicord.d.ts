@@ -26,7 +26,7 @@ declare namespace Equicord {
      * conditional branch before that load is removed or made unconditional. One site only. */
     interface SkipPatch {
         find: string;
-        skip: "lea";
+        skip: "load";
     }
 
     type Json = string | number | boolean | null | Json[] | { [key: string]: Json; };

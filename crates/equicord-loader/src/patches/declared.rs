@@ -47,13 +47,13 @@ fn functions(image: &Image, text: &str) -> Vec<usize> {
         .collect()
 }
 
-// `skip: "lea"`: the code that loads a find function's address is guarded by a
+// `skip: "load"`: the code that loads a find function's address is guarded by a
 // conditional branch, the last one before the load. It is rewritten so the load
 // is never reached: removed when it jumps to the load, made unconditional when it
 // jumps past it.
 fn locate_skip(image: &Image, patch: &Value) -> Result<Site, String> {
-    if patch["skip"].as_str() != Some("lea") {
-        return Err("skip is not \"lea\"".to_owned());
+    if patch["skip"].as_str() != Some("load") {
+        return Err("skip is not \"load\"".to_owned());
     }
     let text = patch["find"].as_str().ok_or("skip needs find")?;
     let mut sites: Vec<(usize, Vec<u8>)> = Vec::new();
@@ -202,7 +202,7 @@ mod tests {
     #[test]
     #[ignore = "Maps the local Phoenix binaries."]
     fn skip_finds_the_gate_branch() {
-        let patch = json!({ "find": "This app isn't available for your account", "skip": "lea" });
+        let patch = json!({ "find": "This app isn't available for your account", "skip": "load" });
         for (variable, rva, original, replace) in [
             ("EQUICORD_TEST_PE", 0x58d4c56, &[0x74u8, 0x06][..], &[0x90u8, 0x90][..]),
             ("EQUICORD_TEST_ELF", 0xe4714e5, &[0x75], &[0xEB]),
