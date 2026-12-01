@@ -417,3 +417,27 @@ fn silent_typing_follows_its_setting_and_the_plugin_switch() {
     assert_eq!(*CALLS.lock().unwrap(), [true, false, true, false]);
     plugins::unregister("SilentTyping");
 }
+
+#[test]
+fn reload_replaces_a_plugin_and_unload_removes_it() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestReload",
+        "equicord.definePlugin({ gatewayBefore: { TEST: () => false } })",
+    );
+    assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Drop)));
+    let code =
+        "// @name TestReload\n// @enabled true\nequicord.definePlugin({ gatewayBefore: { OTHER: () => false } })";
+    rig.engine.handle(Task::Reload {
+        name: "TestReload".to_owned(),
+        source: Some(parse(code, true).unwrap()),
+    });
+    assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
+    assert!(matches!(rig.before("OTHER", "{}"), Some(Verdict::Drop)));
+    rig.engine.handle(Task::Reload {
+        name: "TestReload".to_owned(),
+        source: None,
+    });
+    assert!(matches!(rig.before("OTHER", "{}"), Some(Verdict::Pass)));
+    assert!(!plugins::all().iter().any(|plugin| plugin.name == "TestReload"));
+}

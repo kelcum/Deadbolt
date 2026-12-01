@@ -15,6 +15,7 @@ use crate::api::settings_model::{Choice, Literal, Setting};
 use crate::api::{rest, settings_model};
 use crate::patches::declared;
 use crate::plugins::{self, Plugin};
+use crate::utils::image::Image;
 use crate::{home, log};
 
 const PRELUDE: &str = include_str!("prelude.js");
@@ -535,6 +536,39 @@ impl Engine {
                             });
                         }
                     }
+                }
+            }
+            Task::Reload { name, source } => {
+                let native = |name: &str| {
+                    plugins::all().iter().any(|plugin| plugin.name == name)
+                        && !self.loaded.iter().any(|loaded| loaded.plugin.name == name)
+                };
+                if native(&name) {
+                    return log(&format!("plugins: {name} is the name of a native plugin"));
+                }
+                if let Some(index) = self.loaded.iter().position(|loaded| loaded.plugin.name == name) {
+                    if self.loaded[index].running {
+                        self.stop(index);
+                    }
+                    self.loaded.remove(index);
+                    plugins::unregister(&name);
+                }
+                if let Some(host) = Image::host() {
+                    let patches = source.as_ref().map_or(&[][..], |source| &source.patches[..]);
+                    let enabled = source.as_ref().is_some_and(|source| {
+                        source.required
+                            || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled)
+                    });
+                    if let Some(status) = declared::load(&host, &name, patches, enabled) {
+                        log(&status);
+                    }
+                }
+                match source {
+                    Some(source) => {
+                        self.load(source);
+                        log(&format!("plugins: reloaded {name}"));
+                    }
+                    None => log(&format!("plugins: unloaded {name}")),
                 }
             }
             Task::Settled { plugin, id, json } => {

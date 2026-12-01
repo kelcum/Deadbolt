@@ -1,8 +1,10 @@
 mod engine;
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 
@@ -34,6 +36,11 @@ pub enum Task {
         plugin: String,
         id: u32,
         json: String,
+    },
+    // Unloads the plugin with this name, then loads the source if there is one.
+    Reload {
+        name: String,
+        source: Option<Source>,
     },
 }
 
@@ -189,6 +196,82 @@ pub fn patch_builtins(image: &Image) -> Vec<String> {
         .collect()
 }
 
+fn plugin_files() -> BTreeMap<PathBuf, SystemTime> {
+    std::fs::read_dir(home().join("plugins"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "js"))
+        .filter_map(|entry| Some((entry.path(), entry.metadata().ok()?.modified().ok()?)))
+        .collect()
+}
+
+// Reloads a user plugin when its file changes, and brings back the built-in it
+// replaced when the file is removed.
+fn watch() {
+    let mut seen = plugin_files();
+    let mut names: BTreeMap<PathBuf, String> = seen
+        .keys()
+        .filter_map(|path| {
+            Some((
+                path.clone(),
+                parse(&std::fs::read_to_string(path).ok()?, true).ok()?.name,
+            ))
+        })
+        .collect();
+    let spawned = std::thread::Builder::new()
+        .name("equicord-plugin-watch".to_owned())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let now = plugin_files();
+            for (path, modified) in &now {
+                if seen.get(path) == Some(modified) {
+                    continue;
+                }
+                let source = std::fs::read_to_string(path)
+                    .map_err(|err| err.to_string())
+                    .and_then(|code| parse(&code, true));
+                match source {
+                    Ok(source) => {
+                        if let Some(old) = names
+                            .insert(path.clone(), source.name.clone())
+                            .filter(|old| *old != source.name)
+                        {
+                            send(Task::Reload {
+                                name: old.clone(),
+                                source: builtin(&old),
+                            });
+                        }
+                        send(Task::Reload {
+                            name: source.name.clone(),
+                            source: Some(source),
+                        });
+                    }
+                    Err(err) => log(&format!("plugins: {} could not be read: {err}", path.display())),
+                }
+            }
+            for path in seen.keys().filter(|path| !now.contains_key(*path)) {
+                if let Some(name) = names.remove(path) {
+                    send(Task::Reload {
+                        source: builtin(&name),
+                        name,
+                    });
+                }
+            }
+            seen = now;
+        });
+    if let Err(err) = spawned {
+        log(&format!("plugins: the plugin folder watch could not start: {err}"));
+    }
+}
+
+fn builtin(name: &str) -> Option<Source> {
+    BUILTIN
+        .iter()
+        .filter_map(|(_, code)| parse(code, false).ok())
+        .find(|source| source.name == name)
+}
+
 pub fn start() {
     let (sender, tasks) = channel();
     if let Ok(mut slot) = TASKS.lock() {
@@ -219,6 +302,7 @@ pub fn start() {
                 engine.load(source);
             }
             log(&format!("plugins: {} loaded", plugins::all().len()));
+            watch();
             engine.run(&tasks);
         });
     if let Err(err) = spawned {
