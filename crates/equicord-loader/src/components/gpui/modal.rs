@@ -1,6 +1,6 @@
 use core::ffi::c_void;
 use core::mem::transmute;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
@@ -40,6 +40,35 @@ type Content = fn(&Gpui, &'static str) -> Div;
 
 static MODALS: OnceLock<Modals> = OnceLock::new();
 static VIEWS: OnceLock<Views> = OnceLock::new();
+// Mana Button tooltip text (Option<SharedString>) and position (Option<u8>) offsets.
+static TOOLTIP: OnceLock<(usize, usize)> = OnceLock::new();
+// App API slot that opens a user's full profile. See docs/re/user-profile.md.
+// (slot, account window scope fn) for the user profile.
+static PROFILE: OnceLock<(usize, usize)> = OnceLock::new();
+// Phoenix's own avatar path: user store lookup, CDN URL, image pipeline and the
+// Mana Avatar component. See docs/re/avatars.md.
+struct Avatars {
+    session: usize,
+    url: usize,
+    image: usize,
+    image_flag: usize,
+    new: usize,
+    source: usize,
+    into_any: usize,
+    size: usize,
+}
+static AVATARS: OnceLock<Avatars> = OnceLock::new();
+// Mana icon button: icon id and icon-only flag offsets, the IconOnly variant, and
+// the settings and info icon ids. See docs/re/icon-button.md.
+struct IconButton {
+    icon: usize,
+    icon_only: usize,
+    variant: u8,
+    icons: [u16; 2],
+}
+static ICON_BUTTON: OnceLock<IconButton> = OnceLock::new();
+// The app while our modal renders, for content that reads Phoenix state.
+static RENDER_APP: AtomicUsize = AtomicUsize::new(0);
 static WORKSPACE: AtomicU64 = AtomicU64::new(0);
 // Byte copy of the settings view's api Workspace handle, refreshed on every settings render.
 static WEAK: Mutex<[u8; 0x20]> = Mutex::new([0; 0x20]);
@@ -53,6 +82,7 @@ static VIEW_CALLBACK: CallbackVtable = CallbackVtable::new(on_view as *const c_v
 static OPEN_VIEW_CALLBACK: CallbackVtable = CallbackVtable::new(on_open_view as *const c_void);
 static VIEW_CLOSE_CALLBACK: CallbackVtable = CallbackVtable::new(on_view_close as *const c_void);
 static CLOSE_VIEW_CALLBACK: CallbackVtable = CallbackVtable::new(on_close_view as *const c_void);
+static PROFILE_CALLBACK: CallbackVtable = CallbackVtable::new(on_profile as *const c_void);
 
 unsafe extern "C" fn on_info(action: *const [usize; 3], _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
     // SAFETY: our GPUI closure captures a content handler and the &'static str it is called with.
@@ -99,6 +129,41 @@ unsafe extern "C" fn on_workspace(strings: *const [SharedString; 2], workspace: 
 }
 
 unsafe extern "C" fn on_close(_action: *const usize, _window: *mut c_void, _app: *mut c_void) {}
+
+extern "C" {
+    fn eq_call_pair(arg: *const [u64; 2], target: usize, out: *mut [u64; 2]);
+}
+
+// Calls a one argument function that returns a pair in rax:rdx.
+core::arch::global_asm!(
+    ".globl eq_call_pair",
+    ".p2align 4",
+    "eq_call_pair:",
+    "    push rbx",
+    "    sub rsp, 0x20",
+    "    mov rbx, r8",
+    "    call rdx",
+    "    mov [rbx], rax",
+    "    mov [rbx + 8], rdx",
+    "    add rsp, 0x20",
+    "    pop rbx",
+    "    ret",
+);
+
+unsafe extern "C" fn on_profile(action: *const usize, _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
+    let (Some(&(slot, scope)), user) = (PROFILE.get(), unsafe { *action } as u64) else { return };
+    let id = WORKSPACE.load(Ordering::Relaxed);
+    let Some(open) = api_slot(app, slot).filter(|_| id != 0) else { return };
+    // SAFETY: the scope fn reads an {app, entity id} pair and returns the account
+    // window's host key, which the profile slot looks its popout up by. The slot takes
+    // (host key, user id, no guild, no tab, source moved, app).
+    unsafe {
+        let mut key = [0u64; 2];
+        eq_call_pair(&[app as u64, id], scope, &mut key);
+        let open: extern "C" fn(u64, u64, u64, u64, u64, u8, *const SharedString, *mut c_void) = transmute(open);
+        open(key[0], key[1], user, 0, 0, 0xff, &SharedString::new("equicord-plugin-author"), app);
+    }
+}
 
 fn update_workspace(app: *mut c_void, data: *mut c_void, vtable: &'static CallbackVtable) {
     let (Some(modals), id) = (MODALS.get(), WORKSPACE.load(Ordering::Relaxed)) else { return };
@@ -159,7 +224,9 @@ unsafe extern "C" fn render_view(sret: *mut u8, _view: *const u8, _window: *mut 
     let (name, content) = SHOWN.lock().unwrap_or_else(|err| err.into_inner()).unwrap_or(("", |g, _| g.div()));
     let mut modal = ModalBuffer([0; 0x400]);
     let mut built = ModalBuffer([0; 0x400]);
+    RENDER_APP.store(_app as usize, Ordering::Relaxed);
     let mut body = content(&Gpui, name);
+    RENDER_APP.store(0, Ordering::Relaxed);
     // SAFETY: the Modal builders move their inputs; both buffers fit the Modal.
     unsafe {
         let new: extern "C" fn(*mut u8, *const SharedString) = transmute(views.modal_new);
@@ -187,10 +254,135 @@ unsafe extern "C" fn on_close_view(_data: *mut c_void, workspace: *mut c_void, _
 fn signature(image: &Image, name: &str, text: &str) -> Result<usize, String> {
     let (bytes, mask): (Vec<u8>, Vec<bool>) =
         text.split_whitespace().map(|byte| u8::from_str_radix(byte, 16).map_or((0, false), |byte| (byte, true))).unzip();
-    let code = image.code().ok_or("executable code range missing")?;
-    match code.find_masked(&bytes, &mask).as_slice() {
+    let text = image.code().ok_or("executable code range missing")?;
+    match text.find_masked(&bytes, &mask).as_slice() {
         [found] => Ok(*found),
         found => Err(format!("{name} not unique ({} matches)", found.len())),
+    }
+}
+
+// Discord sets a tooltip on the devtools "Already subscribed" button with
+// tooltip_text then tooltip; their stores give the field offsets.
+// The DM panel's View Full Profile goes through a wrapper that reads the slot
+// right after calling the app API getter.
+fn prepare_profile(image: &Image, api: usize) -> Result<(usize, usize), String> {
+    let wrapper = signature(image, "profile wrapper", "55 41 57 41 56 41 55 41 54 56 57 53 48 83 EC 78 48 8D 6C 24 70 48 C7 45 00 FE FF FF FF \
+        4C 89 CE 4C 89 C7 48 89 D3 49 89 CE 4C 8B BD 88 00 00 00 48 8B 85 80 00 00 00 48 89 45 F0 \
+        44 8A 6D 78 4C 8B 65 70 C6 45 FF 01 4C 89 F9")?;
+    let instructions = code(image, wrapper, 0x80)?;
+    let getter = instructions
+        .iter()
+        .position(|ins| direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [api]))
+        .ok_or("profile getter missing")?;
+    let slot = instructions[getter..]
+        .iter()
+        .find(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::RAX && ins.memory_base() == Register::RAX)
+        .ok_or("profile slot missing")?
+        .memory_displacement64() as usize;
+    if slot > 0x4000 {
+        return Err("profile slot out of range".to_owned());
+    }
+    // The DM panel's View Full Profile handler computes its host key with the call
+    // right before the wrapper. Its string has several leas; this one leads to the wrapper.
+    let scope = image
+        .find(b"dm-profile-view-full")
+        .into_iter()
+        .flat_map(|string| image.lea_refs(string))
+        .find_map(|site| {
+            let calls = direct_calls(image, site, 0x100, false).ok()?;
+            let at = calls.iter().position(|&call| call == wrapper)?;
+            calls.get(at.checked_sub(1)?).copied()
+        })
+        .ok_or("profile host key fn missing")?;
+    Ok((slot, scope))
+}
+
+fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
+    let string_from = signature(image, "SharedString::from", "41 57 41 56 56 57 53 48 83 EC 40 4C 89 C7 48 89 D3 48 89 CE 4C 8D 74 24 28")?;
+    // Avatar::new has copies for other name types; the &str one calls SharedString::from.
+    let (bytes, mask): (Vec<u8>, Vec<bool>) = "55 56 48 83 EC 68 48 8D 6C 24 60 48 C7 45 00 FE FF FF FF 48 83 4D D8 FF 48 89 CE 48 83 65 F8 00 48 8D 4D C0 E8 ?? ?? ?? ?? 90 0F 10 45 D8"
+        .split_whitespace()
+        .map(|byte| u8::from_str_radix(byte, 16).map_or((0, false), |byte| (byte, true)))
+        .unzip();
+    let text = image.code().ok_or("executable code range missing")?;
+    let news: Vec<_> = text
+        .find_masked(&bytes, &mask)
+        .into_iter()
+        .filter(|&new| (new + 0x29).wrapping_add(image.read_i32(new + 0x25) as usize) == string_from)
+        .collect();
+    let [new] = news.as_slice() else { return Err(format!("Avatar::new not unique ({} matches)", news.len())) };
+    // Avatar::new sets the ring (none) and the size index (3, 32px) with one word
+    // store, `mov word [reg+imm32], 0x3ff`; the size is its high byte.
+    let size = image
+        .read(*new, 0x100)
+        .and_then(|body| body.windows(9).find(|w| w[..2] == [0x66, 0xC7] && w[2] & 0xF8 == 0x80 && w[7..] == [0xFF, 0x03]))
+        .map(|w| u32::from_le_bytes(w[3..7].try_into().unwrap()) as usize + 1)
+        .ok_or("Avatar size field missing")?;
+    // The same into AnyElement body exists for another component; ours names the Avatar type.
+    let (bytes, mask): (Vec<u8>, Vec<bool>) = "56 48 81 EC 50 04 00 00 48 89 CE 48 8D 8C 24 B0 02 00 00 41 B8 78 01 00 00 E8"
+        .split_whitespace()
+        .map(|byte| (u8::from_str_radix(byte, 16).unwrap(), true))
+        .unzip();
+    let name = b"mana_gpui::components::avatar::Avatar";
+    let converts: Vec<_> = text
+        .find_masked(&bytes, &mask)
+        .into_iter()
+        .filter(|&at| {
+            code(image, at, 0x80).is_ok_and(|body| body.iter().any(|ins| {
+                ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == Register::RIP
+                    && image.read(ins.memory_displacement64() as usize, name.len()) == Some(&name[..])
+            }))
+        })
+        .collect();
+    let [into_any] = converts.as_slice() else { return Err(format!("Avatar into AnyElement not unique ({} matches)", converts.len())) };
+    let into_any = *into_any;
+    if size >= 0x178 {
+        return Err("Avatar layout changed".to_owned());
+    }
+    Ok(Avatars {
+        session: signature(image, "session_lookup", "41 56 56 57 53 48 81 EC 98 00 00 00 4C 89 C7 49 89 D6")?,
+        url: signature(image, "avatar_url", "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 38 01 00 00 48 8D AC 24 80 00 00 00 48 C7 85 B0 00 00 00 FE FF FF FF 4D 89 CF 4D 89 C4 48 89 D7 48 89 CE")?,
+        image: signature(image, "image_from_string", "56 48 83 EC 40 48 89 CA 48 8D 74 24 28 48 89 F1 E8 ?? ?? ?? ?? 48 C7 46 F8 06 00 00 00 48 8D 4C 24 20 E8 ?? ?? ?? ?? 90 48 83 C4 40 5E C3 48 83 EC 48")?,
+        image_flag: signature(image, "image_flag", "55 53 48 83 EC 38 48 8D 6C 24 30 48 C7 45 00 FE FF FF FF 88 D3 48 89 4D F8 48 8D 4D F8 E8 ?? ?? ?? ?? 90 88 58 6D")?,
+        new: *new,
+        source: signature(image, "avatar_src", "55 56 48 83 EC 48 48 8D 6C 24 40 48 C7 45 00 FE FF FF FF 4C 89 45 F0 48 89 CE 48 89 55 F8")?,
+        into_any,
+        size,
+    })
+}
+
+// The Log Out session button is an icon button: its builder stores the icon id and
+// the icon-only flag, and its caller then sets the IconOnly variant.
+fn prepare_icon_button(image: &Image, icons: [u16; 2]) -> Result<IconButton, String> {
+    let site = anchor(image, b"AUTH_SESSIONS_SESSION_LOG_OUTconnected_games")?;
+    let calls = direct_calls(image, site, 0x50, false)?;
+    let [_, builder, ..] = calls.as_slice() else { return Err("icon button builder missing".to_owned()) };
+    let body = image.read(*builder, 0x200).ok_or("icon button builder outside image")?;
+    let imm = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap()) as usize;
+    let icon = body.windows(7).find(|w| w[..2] == [0x66, 0x89] && w[2] & 0xC0 == 0x80).map(|w| imm(&w[3..])).ok_or("icon field missing")?;
+    let icon_only = body.windows(7).find(|w| w[0] == 0xC6 && w[1] & 0xF8 == 0x80 && w[6] == 1).map(|w| imm(&w[2..6])).ok_or("icon-only field missing")?;
+    let after = code(image, site, 0x60)?;
+    let call = after.iter().position(|ins| direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [*builder]));
+    let variant = call
+        .and_then(|call| after[call + 1..].iter().find(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Memory && ins.op1_kind() == OpKind::Immediate8))
+        .map(|ins| ins.immediate8())
+        .ok_or("icon button variant missing")?;
+    if icon + 2 > 0x400 || icon_only >= 0x400 || icons.contains(&0) {
+        return Err("icon button layout changed".to_owned());
+    }
+    Ok(IconButton { icon, icon_only, variant, icons })
+}
+
+fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
+    let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
+    let calls = direct_calls(image, site, 0x70, false)?;
+    let [_, text, position, ..] = calls.as_slice() else { return Err("tooltip setters missing".to_owned()) };
+    let imm = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap()) as usize;
+    let text = image.read(*text, 0x40).and_then(|code| code.windows(7).find(|w| w[..3] == [0x48, 0x8D, 0x8A]).map(|w| imm(&w[3..])));
+    let position = image.read(*position, 0x60).and_then(|code| code.windows(7).find(|w| w[..2] == [0xC6, 0x82] && w[6] == 0).map(|w| imm(&w[2..6])));
+    match (text, position) {
+        (Some(text), Some(position)) => Ok((text, position)),
+        _ => Err("tooltip fields missing".to_owned()),
     }
 }
 
@@ -273,7 +465,7 @@ fn code(image: &Image, start: usize, len: usize) -> Result<Vec<Instruction>, Str
     Ok(Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE).into_iter().collect())
 }
 
-pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), String> {
+pub fn prepare_modals(image: &Image, settings_section: usize, icons: [u16; 2]) -> Result<(), String> {
     // The settings section reads its user view entity, clones the view's
     // workspace handle and updates that view through update_entity.
     let section = code(image, settings_section, 0x1000)?;
@@ -331,6 +523,30 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
     if cancel + size_of::<SharedString>() > variant || variant >= body || body > 0x100 || confirm > 0x4000 {
         return Err("confirm modal layout changed".to_owned());
     }
+    match prepare_profile(image, api) {
+        Ok(slot) => {
+            let _ = PROFILE.set(slot);
+        }
+        Err(err) => crate::log(&format!("settings: profiles unavailable: {err}")),
+    }
+    match prepare_avatars(image) {
+        Ok(avatars) => {
+            let _ = AVATARS.set(avatars);
+        }
+        Err(err) => crate::log(&format!("settings: native avatars unavailable: {err}")),
+    }
+    match prepare_icon_button(image, icons) {
+        Ok(button) => {
+            let _ = ICON_BUTTON.set(button);
+        }
+        Err(err) => crate::log(&format!("settings: icon buttons unavailable: {err}")),
+    }
+    match prepare_tooltip(image) {
+        Ok(tooltip) => {
+            let _ = TOOLTIP.set(tooltip);
+        }
+        Err(err) => crate::log(&format!("settings: tooltips unavailable: {err}")),
+    }
     match prepare_views(image, api) {
         Ok(views) => {
             let _ = VIEWS.set(views);
@@ -357,6 +573,117 @@ pub fn remember_workspace(view: *const u8, app: *mut c_void) {
 }
 
 impl Gpui {
+    // Phoenix's own avatar for a user it has cached, at a Mana size index (1 = 20px).
+    // Only inside our modal's render, which provides the app.
+    pub fn native_avatar(&self, user: u64, name: &'static str, size: u8) -> Option<Div> {
+        #[repr(C)]
+        struct Options {
+            px: u32,
+            scale: f32,
+            flags: u16,
+        }
+        #[repr(C, align(16))]
+        struct AvatarBuffer([u8; 0x200]);
+
+        let (avatars, &(_, scope)) = (AVATARS.get()?, PROFILE.get()?);
+        let (app, id) = (RENDER_APP.load(Ordering::Relaxed), WORKSPACE.load(Ordering::Relaxed));
+        if app == 0 || id == 0 {
+            return None;
+        }
+        let basics = BASICS.get().unwrap();
+        let mut div = self.div();
+        // SAFETY: the same calls Phoenix's user avatar helper makes, on our buffers. The
+        // URL String comes from Phoenix and image_from_string consumes it.
+        unsafe {
+            let mut key = [0u64; 2];
+            eq_call_pair(&[app as u64, id], scope, &mut key);
+            let session: extern "C" fn(u64, u64, usize) -> usize = transmute(avatars.session);
+            let entry = session(key[0], key[1], app);
+            if entry == 0 {
+                return None;
+            }
+            let mut url = [0u64; 3];
+            let options = Options { px: 80, scale: 1.0, flags: 0 };
+            let avatar_url: extern "C" fn(*mut u64, u64, u64, u64, usize, *const Options) = transmute(avatars.url);
+            avatar_url(url.as_mut_ptr(), user, 0, 0, entry + 0x20, &options);
+            if url[0] == u64::MAX {
+                return None;
+            }
+            let image: extern "C" fn(*mut u64) -> usize = transmute(avatars.image);
+            let flag: extern "C" fn(usize, u8) -> usize = transmute(avatars.image_flag);
+            let source = flag(image(url.as_mut_ptr()), 1);
+            let (mut avatar, mut built) = (AvatarBuffer([0; 0x200]), AvatarBuffer([0; 0x200]));
+            let new: extern "C" fn(*mut u8, *const u8, usize) = transmute(avatars.new);
+            new(avatar.0.as_mut_ptr(), name.as_ptr(), name.len());
+            avatar.0[avatars.size] = size;
+            let set_source: extern "C" fn(*mut u8, *mut u8, usize) = transmute(avatars.source);
+            set_source(built.0.as_mut_ptr(), avatar.0.as_mut_ptr(), source);
+            let mut element = [0u64; 4];
+            let into_any: extern "C" fn(*mut u64, *mut u8) = transmute(avatars.into_any);
+            into_any(element.as_mut_ptr(), built.0.as_mut_ptr());
+            let push: extern "C" fn(*mut u8, *mut u64) = transmute(basics.push);
+            push(div.0.as_mut_ptr().add(basics.children), element.as_mut_ptr());
+        }
+        Some(div)
+    }
+
+    // Shows the user's name as a tooltip and opens their profile on click.
+    pub fn profile_button(&self, mut parent: Div, id: &'static str, text: &'static str, user: u64) -> Option<Div> {
+        let &(tooltip, position) = TOOLTIP.get()?;
+        let controls = CONTROLS.get().unwrap();
+        let builders = &controls.builders;
+        if tooltip + size_of::<SharedString>() > builders.button_size || position >= builders.button_size {
+            return None;
+        }
+        let mut button = Button([0; 0x400]);
+        let mut out = Div([0; 0x88]);
+        let label = SharedString::new("\u{2003}");
+        // SAFETY: prepared builders consume native button and div buffers. On a fresh
+        // button both tooltip fields are None, so writing them drops nothing.
+        unsafe {
+            let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
+            new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &label);
+            button.0.as_mut_ptr().add(tooltip).cast::<SharedString>().write_unaligned(SharedString::new(text));
+            button.0[position] = 0;
+            button.0[builders.button_variant] = 3;
+            button.0[controls.button_scale] = 1;
+            self.callback(button.0.as_mut_ptr().add(builders.button_click), [user as usize, 0, 0], &PROFILE_CALLBACK);
+            let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
+            child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
+        }
+        Some(out)
+    }
+
+    // Phoenix's settings (or info) icon button, which opens our modal for name.
+    pub fn modal_icon(&self, id: &'static str, name: &'static str, content: Content, settings: bool) -> Option<Div> {
+        VIEWS.get()?;
+        let icon_button = ICON_BUTTON.get()?;
+        let controls = CONTROLS.get().unwrap();
+        let builders = &controls.builders;
+        if icon_button.icon + 2 > builders.button_size || icon_button.icon_only >= builders.button_size {
+            return None;
+        }
+        let mut button = Button([0; 0x400]);
+        let mut out = Div([0; 0x88]);
+        let mut parent = self.div();
+        let label = SharedString::new(name);
+        // SAFETY: prepared builders consume native button and div buffers; the icon
+        // fields are plain values on a fresh button.
+        unsafe {
+            let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
+            new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &label);
+            let icon = icon_button.icons[usize::from(!settings)];
+            button.0.as_mut_ptr().add(icon_button.icon).cast::<u16>().write_unaligned(icon);
+            button.0[icon_button.icon_only] = 1;
+            button.0[builders.button_variant] = icon_button.variant;
+            button.0[controls.button_scale] = 1;
+            self.callback(button.0.as_mut_ptr().add(builders.button_click), [content as usize, name.as_ptr() as usize, name.len()], &VIEW_CALLBACK);
+            let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
+            child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
+        }
+        Some(out)
+    }
+
     // Opens Phoenix's modal with content(name) as its body.
     pub fn modal_button(&self, mut parent: Div, id: &'static str, name: &'static str, content: Content) -> Option<Div> {
         VIEWS.get()?;

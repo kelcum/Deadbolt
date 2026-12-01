@@ -96,6 +96,22 @@ fn avatar(id: u64) -> Option<&'static str> {
     None
 }
 
+// The Mana button only catches the click and hover; the bare icon is drawn over it.
+// It is wider than the icon, so center it to keep its tooltip over the icon.
+fn overlay(g: &Gpui, button: Div, icon: Div) -> Div {
+    let button = g.style(g.flex(button), |style| {
+        style.put(style.layout.align_items, CENTER);
+        style.put(style.layout.justify_content, CENTER);
+        style.put(style.layout.position, 1u8);
+        style.px::<4>(style.layout.inset, 0.0);
+        style.put(style.layout.overflow, [2u8; 2]);
+        style.put(style.layout.opacity, 1u32);
+        style.put(style.layout.opacity + 4, 0.0f32);
+    });
+    let area = g.style(g.div(), |style| style.px::<2>(style.layout.size, 20.0));
+    g.child(g.child(area, button), icon)
+}
+
 fn chip(g: &Gpui, text: &'static str) -> Div {
     let chip = g.style(g.flex(g.div()), |style| {
         style.px::<4>(style.layout.padding, 4.0);
@@ -233,26 +249,17 @@ fn tile(g: &Gpui, sections: &[(&'static str, &'static str)]) -> Div {
 fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
     // The Mana switch draws about 9px left of its box.
     // The Mana button only catches the click; the bare icon is drawn over it.
-    let overlay = |button: Div, icon: Div| {
-        let button = g.style(button, |style| {
-            style.put(style.layout.position, 1u8);
-            style.px::<4>(style.layout.inset, 0.0);
-            style.put(style.layout.overflow, [2u8; 2]);
-            style.put(style.layout.opacity, 1u32);
-            style.put(style.layout.opacity + 4, 0.0f32);
-        });
-        let area = g.style(g.div(), |style| style.px::<2>(style.layout.size, 20.0));
-        g.child(g.child(area, button), icon)
-    };
     let settings = plugin.settings.iter().any(|setting| !setting.hidden);
-    let icon = g.icon(if settings { "icons/Settings.svg" } else { "icons/CircleInformation.svg" }, 20.0, ICON);
     let id = intern(format!("{}-info", plugin.name));
-    let button = g.modal_button(g.div(), id, plugin.name, modal);
-    let button = if button.is_none() && !settings { g.info_button(g.div(), id, plugin.name, info) } else { button };
-    let icon = match button {
-        Some(button) => overlay(button, icon),
-        None => icon,
-    };
+    let icon = g.modal_icon(id, plugin.name, modal, settings).unwrap_or_else(|| {
+        let icon = g.icon(if settings { "icons/Settings.svg" } else { "icons/CircleInformation.svg" }, 20.0, ICON);
+        let button = g.modal_button(g.div(), id, plugin.name, modal);
+        let button = if button.is_none() && !settings { g.info_button(g.div(), id, plugin.name, info) } else { button };
+        match button {
+            Some(button) => overlay(g, button, icon),
+            None => icon,
+        }
+    });
     let controls = g.child(row(g, 18.0, START), icon);
     let change: fn(&'static str, bool) = if plugin.required { |_, _| {} } else { set };
     let controls = g.child(controls, g.switch_row(plugin.name, "", "", plugin.enabled(), change));
@@ -354,8 +361,18 @@ fn modal(g: &Gpui, name: &'static str) -> Div {
     let mut body = g.child(g.stack(16.0), about);
     if !plugin.authors.is_empty() {
         let avatars = plugin.authors.iter().fold(row(g, 2.0, START), |avatars, author| {
-            match (author.id != 0).then(|| avatar(author.id)).flatten() {
-                Some(path) => g.child(avatars, g.rounded_image(path, 20.0)),
+            let image = (author.id != 0)
+                .then(|| g.native_avatar(author.id, author.name, 1).or_else(|| avatar(author.id).map(|path| g.rounded_image(path, 20.0))))
+                .flatten();
+            match image {
+                Some(image) => {
+                    let id = intern(format!("{name}-author-{}", author.id));
+                    let image = match g.profile_button(g.div(), id, author.name, author.id) {
+                        Some(button) => overlay(g, button, image),
+                        None => image,
+                    };
+                    g.child(avatars, image)
+                }
                 None => avatars,
             }
         });
