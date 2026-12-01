@@ -30,7 +30,7 @@ const EQ_NAME: &str = "Equicord Settings";
 const FIRST_PAGE: u8 = 30;
 const PAGE_LABELS: [(&str, &str, &str); 10] = [
     ("Equicord", "DESKTOP_EQUICORD", "icons/Settings.svg"),
-    ("Plugins", "DESKTOP_EQUICORD_PLUGINS", crate::components::artwork::PLUGINS),
+    ("Plugins", "DESKTOP_EQUICORD_PLUGINS", "icons/PuzzlePiece.svg"),
     ("Themes", "DESKTOP_EQUICORD_THEMES", "icons/PaintbrushThick.svg"),
     ("Updater", "DESKTOP_EQUICORD_UPDATER", "icons/Download.svg"),
     ("Changelog", "DESKTOP_EQUICORD_CHANGELOG", "icons/Paper.svg"),
