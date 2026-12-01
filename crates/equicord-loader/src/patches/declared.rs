@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 
+use iced_x86::{Decoder, DecoderOptions};
 use serde_json::Value;
 
 use crate::utils::image::Image;
@@ -36,7 +37,63 @@ fn hex(text: &str) -> Option<(Vec<u8>, Vec<bool>)> {
         .map(|bytes| bytes.into_iter().unzip())
 }
 
+// Functions that load the find string.
+fn functions(image: &Image, text: &str) -> Vec<usize> {
+    image
+        .find(text.as_bytes())
+        .into_iter()
+        .flat_map(|string| image.lea_refs(string))
+        .filter_map(|lea| image.function_start(lea))
+        .collect()
+}
+
+// `skip: "lea"`: the code that loads a find function's address is guarded by a
+// conditional branch, the last one before the load. It is rewritten so the load
+// is never reached: removed when it jumps to the load, made unconditional when it
+// jumps past it.
+fn locate_skip(image: &Image, patch: &Value) -> Result<Site, String> {
+    if patch["skip"].as_str() != Some("lea") {
+        return Err("skip is not \"lea\"".to_owned());
+    }
+    let text = patch["find"].as_str().ok_or("skip needs find")?;
+    let mut sites: Vec<(usize, Vec<u8>)> = Vec::new();
+    for load in functions(image, text).into_iter().flat_map(|function| image.lea_refs(function)) {
+        let Some(start) = image.function_start(load) else { continue };
+        let Some(code) = image.read(start, load - start) else { continue };
+        let branch = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
+            .into_iter()
+            .filter(|ins| matches!(image.read(ins.ip() as usize, 2), Some([0x70..=0x7F, _] | [0x0F, 0x80..=0x8F])))
+            .last();
+        let Some(branch) = branch else { continue };
+        let at = branch.ip() as usize;
+        let replace = if branch.near_branch_target() as usize <= load {
+            vec![0x90; branch.len()]
+        } else {
+            match image.read(at, 2) {
+                Some([0x70..=0x7F, _]) => vec![0xEB],
+                Some([0x0F, 0x80..=0x8F]) => vec![0x90, 0xE9],
+                _ => continue,
+            }
+        };
+        if !sites.iter().any(|(site, _)| *site == at) {
+            sites.push((at, replace));
+        }
+    }
+    let [(addr, replace)] = &sites[..] else {
+        return Err(format!("skip found {} times", sites.len()));
+    };
+    let original = image.read(*addr, replace.len()).ok_or("skip is outside the image")?.to_vec();
+    Ok(Site {
+        addr: *addr,
+        original,
+        replace: replace.clone(),
+    })
+}
+
 fn locate(image: &Image, patch: &Value) -> Result<Site, String> {
+    if !patch["skip"].is_null() {
+        return locate_skip(image, patch);
+    }
     let pattern = patch["match"][PLATFORM].as_str().ok_or("match is not a string")?;
     let (needle, mask) = hex(pattern).ok_or("match is not hex bytes")?;
     let replace = hex(patch["replace"].as_str().unwrap_or_default())
@@ -48,12 +105,7 @@ fn locate(image: &Image, patch: &Value) -> Result<Site, String> {
     }
     let mut found = image.code().ok_or("no code section")?.find_masked(&needle, &mask);
     if let Some(text) = patch["find"].as_str() {
-        let functions: Vec<usize> = image
-            .find(text.as_bytes())
-            .into_iter()
-            .flat_map(|string| image.lea_refs(string))
-            .filter_map(|lea| image.function_start(lea))
-            .collect();
+        let functions = functions(image, text);
         // A run of four ?? is taken as a rip relative operand ending the instruction.
         found.retain(|&site| {
             image
@@ -113,7 +165,7 @@ pub fn load(image: &Image, plugin: &str, patches: &[Value], enabled: bool) -> Op
     for (index, patch) in patches
         .iter()
         .enumerate()
-        .filter(|(_, patch)| !patch["match"][PLATFORM].is_null())
+        .filter(|(_, patch)| !patch["skip"].is_null() || !patch["match"][PLATFORM].is_null())
     {
         match locate(image, patch) {
             Ok(site) => {
@@ -137,6 +189,27 @@ pub fn toggle(plugin: &str, enabled: bool) {
     if let Ok(mut all) = PATCHED.lock() {
         if let Some(patched) = all.iter_mut().find(|patched| patched.plugin == plugin) {
             write(patched, enabled);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    // The branch before the gate screen's load; a new branch in between would be
+    // picked silently, so the sites are pinned here.
+    #[test]
+    #[ignore = "Maps the local Phoenix binaries."]
+    fn skip_finds_the_gate_branch() {
+        let patch = json!({ "find": "This app isn't available for your account", "skip": "lea" });
+        for (variable, rva, original, replace) in [
+            ("EQUICORD_TEST_PE", 0x58d4c56, &[0x74u8, 0x06][..], &[0x90u8, 0x90][..]),
+            ("EQUICORD_TEST_ELF", 0xe4714e5, &[0x75], &[0xEB]),
+        ] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else { continue };
+            let site = super::locate(&image, &patch).unwrap();
+            assert_eq!((site.addr - image.base, &site.original[..], &site.replace[..]), (rva, original, replace), "{variable}");
         }
     }
 }
