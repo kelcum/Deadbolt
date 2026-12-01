@@ -30,6 +30,11 @@ fn main() {
         std::process::exit(1);
     }
 
+    #[cfg(target_os = "macos")]
+    let target = args
+        .next()
+        .unwrap_or_else(|| PathBuf::from("/Applications/Discord Phoenix.app"));
+    #[cfg(not(target_os = "macos"))]
     let Some(target) = args.next() else {
         eprintln!("equicord-inject: usage: equicord-inject [LIBRARY] <discord-binary> [args...]");
         std::process::exit(1);
@@ -38,6 +43,74 @@ fn main() {
         eprintln!("equicord-inject: Discord Phoenix not found at {}", target.display());
         std::process::exit(1);
     }
+
+    // The shipped app uses the hardened runtime, which ignores DYLD_INSERT_LIBRARIES.
+    #[cfg(target_os = "macos")]
+    let target = if target.extension().is_some_and(|e| e == "app") {
+        use std::os::unix::fs::MetadataExt;
+        let apps = std::env::var_os("HOME")
+            .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
+            .join("Applications");
+        let copy = apps.join("Equicord Phoenix.app");
+        let meta = match std::fs::metadata(target.join("Contents/MacOS/Discord")) {
+            Ok(meta) => meta,
+            Err(err) => {
+                eprintln!("equicord-inject: {} is not Discord Phoenix: {err}", target.display());
+                std::process::exit(1);
+            }
+        };
+        let stamp = format!("{} {} {}", meta.size(), meta.mtime(), lib.display());
+        let stamp_file = copy.join("Contents/Resources/equicord-source");
+        let adhoc = Command::new("/usr/bin/codesign")
+            .arg("-dv")
+            .arg(&copy)
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stderr).contains("Signature=adhoc"));
+        if !adhoc || std::fs::read_to_string(&stamp_file).ok().as_deref() != Some(stamp.as_str()) {
+            println!("equicord-inject: copying {} to {}", target.display(), copy.display());
+            let _ = std::fs::remove_dir_all(&copy);
+            let _ = std::fs::create_dir_all(&apps);
+            let ready = Command::new("/usr/bin/ditto")
+                .arg(&target)
+                .arg(&copy)
+                .status()
+                .is_ok_and(|s| s.success())
+                && std::fs::write(&stamp_file, &stamp).is_ok()
+                && [
+                    ("LSEnvironment.DYLD_INSERT_LIBRARIES", lib.as_os_str()),
+                    ("LSEnvironment.DISCORD_DESKTOP_MALLOC_REEXEC", "1".as_ref()),
+                ]
+                .iter()
+                .all(|(key, value)| {
+                    Command::new("/usr/bin/plutil")
+                        .arg("-replace")
+                        .arg(key)
+                        .arg("-string")
+                        .arg(value)
+                        .arg(copy.join("Contents/Info.plist"))
+                        .status()
+                        .is_ok_and(|s| s.success())
+                })
+                && Command::new("/usr/bin/xattr")
+                    .arg("-cr")
+                    .arg(&copy)
+                    .status()
+                    .is_ok_and(|s| s.success())
+                && Command::new("/usr/bin/codesign")
+                    .args(["--force", "--deep", "--sign", "-"])
+                    .arg(&copy)
+                    .status()
+                    .is_ok_and(|s| s.success());
+            if !ready {
+                eprintln!("equicord-inject: could not prepare {}", copy.display());
+                let _ = std::fs::remove_dir_all(&copy);
+                std::process::exit(1);
+            }
+        }
+        copy.join("Contents/MacOS/Discord")
+    } else {
+        target
+    };
 
     let mut cmd = Command::new(&target);
     // AppImages need FUSE; extract-and-run avoids it and keeps the preload valid.

@@ -124,6 +124,19 @@ static CTOR: extern "C" fn() = {
 #[link_section = "__DATA,__mod_init_func"]
 static CTOR: extern "C" fn() = {
     extern "C" fn ctor() {
+        if !std::env::current_exe().is_ok_and(|path| {
+            path.file_name().is_some_and(|name| name == "Discord")
+                && path.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS"))
+        }) {
+            return;
+        }
+        // Phoenix re-execs itself with its malloc settings unless this is set.
+        if std::env::var_os("DISCORD_DESKTOP_MALLOC_REEXEC").is_none() {
+            log("macOS: skipping the image before Phoenix's malloc re-exec");
+            return;
+        }
+        std::env::remove_var("DYLD_INSERT_LIBRARIES");
+        log("macOS: attaching to the re-exec'd Phoenix image");
         on_attach();
     }
     ctor
