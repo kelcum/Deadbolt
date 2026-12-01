@@ -1,3 +1,5 @@
+use iced_x86::{Code, Decoder, DecoderOptions};
+
 use crate::plugins::{Dev, Plugin};
 use crate::utils::image::Image;
 
@@ -11,10 +13,6 @@ pub static PLUGIN: Plugin = define_plugin! {
 };
 
 #[cfg(windows)]
-const CHANNEL: &[u8] = &[0x0F, 0xB6, 0x40, 0x11];
-#[cfg(windows)]
-const CHANNEL_MASK: &[bool] = &[true, true, false, true];
-#[cfg(windows)]
 const EXPIRY: &[u8] = &[0x00, 0x08, 0x19, 0x48];
 #[cfg(windows)]
 const NAG: &[u8] = &[0x00, 0x84, 0x0C, 0x24];
@@ -22,10 +20,6 @@ const NAG: &[u8] = &[0x00, 0x84, 0x0C, 0x24];
 const NEVER: &[u8] = &[0x31, 0xC0, 0x89, 0x01, 0x48, 0x89, 0xC8, 0xC3];
 #[cfg(windows)]
 const WINDOW: usize = 0x800;
-#[cfg(target_os = "linux")]
-const CHANNEL: &[u8] = b"\x0f\xb6\x46\x11\x48\x83\xf8\x03\x77";
-#[cfg(target_os = "linux")]
-const CHANNEL_MASK: &[bool] = &[true; 9];
 #[cfg(target_os = "linux")]
 const EXPIRY: &[u8] = b"\x48\x05\x00\x08\x19\x48";
 #[cfg(target_os = "linux")]
@@ -36,13 +30,13 @@ const NEVER: &[u8] = b"\x31\xc0\x89\x07\x48\x89\xf8\xc3";
 const WINDOW: usize = 0x120;
 
 pub fn disable(image: &Image) -> String {
-    let state = match locate(image) {
+    let state = match locate(image, [EXPIRY, NAG, NEVER]) {
         Ok(state) => state,
         Err(error) => return error,
     };
 
-    // SAFETY: the unique candidate starts with the verified channel dispatch,
-    // contains both expiry constants and its ABI's position-independent no-expiry tail.
+    // SAFETY: the unique candidate is a function called next to the build_expiry.rs:161
+    // function, and contains both expiry constants and its ABI's position-independent no-expiry tail.
     if unsafe { image.write(state, NEVER) } {
         format!("build expiry: disabled at {state:#x}")
     } else {
@@ -50,21 +44,56 @@ pub fn disable(image: &Image) -> String {
     }
 }
 
-fn locate(image: &Image) -> Result<usize, String> {
-    let anchors = image.find_masked(CHANNEL, CHANNEL_MASK);
-    let candidates: Vec<_> = anchors
-        .into_iter()
-        .filter(|&anchor| valid_channel_anchor(image, anchor))
-        .filter(|&anchor| {
-            [EXPIRY, NAG, NEVER].into_iter().all(|needle| {
-                #[cfg(windows)]
-                let start = anchor.saturating_sub(WINDOW).max(image.base);
-                #[cfg(target_os = "linux")]
-                let start = anchor;
-                let end = anchor.saturating_add(WINDOW).min(image.base.saturating_add(image.size));
-                image.contains_in(start, end, needle)
-            })
+// The expiry state fn shares its callers with the build_expiry.rs:161 fn, on Linux through the GOT.
+fn locate(image: &Image, needles: [&[u8]; 3]) -> Result<usize, String> {
+    let refs: Vec<usize> =
+        image.location(b"build_expiry.rs", 161, 49).into_iter().flat_map(|at| image.lea_refs(at)).collect();
+    let [lea] = refs.as_slice() else {
+        return Err(format!("build expiry: anchor not unique ({} matches)", refs.len()));
+    };
+    let Some(sibling) = image.function_start(*lea) else {
+        return Err(format!("build expiry: no function around {lea:#x}"));
+    };
+    let slots = image.pointer_refs(sibling);
+    let mut callers = image.call_refs(sibling);
+    if let Some(code) = image.code().filter(|_| !slots.is_empty()) {
+        let bytes = code.read(code.base, code.size).unwrap_or_default();
+        for at in memchr::memchr_iter(0xFF, &bytes[..bytes.len().saturating_sub(6)]) {
+            let rel = i32::from_le_bytes([bytes[at + 2], bytes[at + 3], bytes[at + 4], bytes[at + 5]]) as usize;
+            if bytes[at + 1] == 0x15 && slots.contains(&(code.base + at + 6).wrapping_add(rel)) {
+                callers.push(code.base + at);
+            }
+        }
+    }
+
+    let mut targets = Vec::new();
+    for caller in callers {
+        let Some((start, end)) = image.function_bounds(caller) else { continue };
+        let Some(bytes) = image.read(start, end - start) else { continue };
+        for ins in Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE) {
+            match ins.code() {
+                Code::Call_rel32_64 => targets.push(ins.near_branch_target() as usize),
+                Code::Call_rm64 if ins.is_ip_rel_memory_operand() => {
+                    if let Some(slot) = image.read(ins.ip_rel_memory_address() as usize, 8) {
+                        targets.push(usize::from_le_bytes(slot.try_into().unwrap()));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    targets.sort_unstable();
+    targets.dedup();
+    // Leaf functions have no unwind entry, so their window stops at the next callee.
+    let candidates: Vec<usize> = targets
+        .iter()
+        .enumerate()
+        .filter(|&(i, &target)| {
+            let next = targets.get(i + 1).copied().unwrap_or(usize::MAX);
+            let end = image.function_bounds(target).map_or(target.saturating_add(WINDOW).min(next), |(_, end)| end);
+            needles.into_iter().all(|needle| image.contains_in(target, end, needle))
         })
+        .map(|(_, &target)| target)
         .collect();
 
     let [state] = candidates.as_slice() else {
@@ -77,64 +106,20 @@ fn locate(image: &Image) -> Result<usize, String> {
     Ok(*state)
 }
 
-fn valid_channel_anchor(image: &Image, anchor: usize) -> bool {
-    let Some(code) = image.read(anchor, 12) else {
-        return false;
-    };
-    // The build's release-channel field is loaded into eax. Allow any base
-    // register, then accept either the eax or rax encoding of `cmp ..., 3`.
-    if code[2] & 0xF8 != 0x40 {
-        return false;
-    }
-    let branch = if code[4..].starts_with(&[0x48, 0x83, 0xF8, 0x03]) {
-        &code[8..]
-    } else if code[4..].starts_with(&[0x83, 0xF8, 0x03]) {
-        &code[7..]
-    } else {
-        return false;
-    };
-    branch.first().is_some_and(|op| (0x70..=0x7F).contains(op))
-        || branch.starts_with(&[0x0F]) && branch.get(1).is_some_and(|op| (0x80..=0x8F).contains(op))
-}
-
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    fn fixture() -> Vec<u8> {
-        let mut code = vec![0xcc; WINDOW];
-        code[..10].copy_from_slice(b"\x0f\xb6\x46\x11\x48\x83\xf8\x03\x77\x6e");
-        code[0x51..0x51 + EXPIRY.len()].copy_from_slice(EXPIRY);
-        code[0xd2..0xd2 + NAG.len()].copy_from_slice(NAG);
-        code[0xda..0xda + NEVER.len()].copy_from_slice(NEVER);
-        code
-    }
-
-    fn image(code: &[u8]) -> Image {
-        Image::new(code.as_ptr() as usize, code.len())
-    }
+    use crate::utils::image::testing::load;
 
     #[test]
-    fn locator_requires_unique_dispatch_constants_and_system_v_tail() {
-        let code = fixture();
-        assert_eq!(locate(&image(&code)), Ok(code.as_ptr() as usize));
-        for offset in [0, 2, 0x51, 0xd2, 0xdc, 0xe0] {
-            let mut changed = code.clone();
-            changed[offset] ^= 1;
-            assert!(locate(&image(&changed)).is_err(), "Accepted changed byte {offset:#x}");
+    fn locates_the_expiry_state() {
+        let pe: [&[u8]; 3] =
+            [b"\x00\x08\x19\x48", b"\x00\x84\x0c\x24", b"\x31\xc0\x89\x01\x48\x89\xc8\xc3"];
+        let elf: [&[u8]; 3] =
+            [b"\x48\x05\x00\x08\x19\x48", b"\x48\x3d\x00\x84\x0c\x24", b"\x31\xc0\x89\x07\x48\x89\xf8\xc3"];
+        for (variable, needles, expected) in [("EQUICORD_TEST_PE", pe, 0x7fe6560), ("EQUICORD_TEST_ELF", elf, 0x1924ad40)] {
+            let Some((_memory, image)) = load(variable) else { continue };
+            assert_eq!(locate(&image, needles).map(|at| at - image.base), Ok(expected), "{variable}");
         }
-        let mut duplicate = code.clone();
-        duplicate.extend_from_slice(&code);
-        assert!(locate(&image(&duplicate)).unwrap_err().contains("2 matches"));
-        assert!(locate(&image(&code[..0xd2])).is_err());
-    }
-
-    #[test]
-    fn constants_before_the_entry_do_not_validate_an_unrelated_function() {
-        let code = fixture();
-        let mut changed = code.clone();
-        changed[0x51..0x51 + EXPIRY.len()].fill(0xcc);
-        changed.extend_from_slice(&code[..10]);
-        assert!(locate(&image(&changed)).is_err());
     }
 }

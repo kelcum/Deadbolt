@@ -1,7 +1,7 @@
 // Discord staff-gates devtools. On Ctrl+Shift+I we flip the real devtools flag
 // (bit 0 of byte 5 of the settings record) so its own close and pop-out controls
-// keep working. The four code sites are resolved at runtime by signature scan;
-// the byte shapes are build gb71ec80 anchors, re-derive if a scan ever misses.
+// keep working. The code sites are found from the DISCORD_DESKTOP_DEVTOOLS_OPEN
+// string and the devtools.rs:315 panic Location.
 
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
@@ -33,18 +33,6 @@ extern "system" {
     fn GetWindowThreadProcessId(wnd: *mut c_void, pid: *mut u32) -> u32;
 }
 
-// Render-gate chain: call readiness; test al,al; je render-gate; set rcx; call
-// bitfield-getter; bt rax,0x28. One masked scan yields readiness, the render-gate
-// je, and the bitfield getter. The bt bit index and the 74/84 shapes are the
-// build gb71ec80 anchors.
-const RENDER_CHAIN: &[u8] = &[
-    0xE8, 0, 0, 0, 0, 0x84, 0xC0, 0x74, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x48, 0x0F, 0xBA, 0xE0, 0x28,
-];
-const RENDER_CHAIN_MASK: &[bool] = &[
-    true, false, false, false, false, true, true, true, false, false, false, false, true, false,
-    false, false, false, true, true, true, true, true,
-];
-
 static PENDING: AtomicBool = AtomicBool::new(false);
 static BITS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static RESOLVE: AtomicUsize = AtomicUsize::new(0);
@@ -74,6 +62,59 @@ fn foreground_is_ours() -> bool {
     }
 }
 
+// (render-gate je, bitfield getter, popout jne sites, record resolver)
+fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), String> {
+    let refs: Vec<usize> =
+        image.find(b"DISCORD_DESKTOP_DEVTOOLS_OPEN").into_iter().flat_map(|at| image.lea_refs(at)).collect();
+    let [lea] = refs.as_slice() else {
+        return Err(format!("devtools: bitfield getter not unique ({} refs)", refs.len()));
+    };
+    let Some((getter, getter_end)) = image.function_bounds(*lea) else {
+        return Err(format!("devtools: no function around {lea:#x}"));
+    };
+    let refs: Vec<usize> =
+        image.location(b"devtools.rs", 315, 17).into_iter().flat_map(|at| image.lea_refs(at)).collect();
+    let [lea] = refs.as_slice() else {
+        return Err(format!("devtools: popout fn not unique ({} refs)", refs.len()));
+    };
+    let Some((start, end)) = image.function_bounds(*lea) else {
+        return Err(format!("devtools: no function around {lea:#x}"));
+    };
+    let calls = image.calls_in(start, end);
+
+    // Render gate: call readiness; test al,al; je; ...; call getter.
+    let mut chain = Vec::new();
+    for &(_, render) in &calls {
+        let Some((from, to)) = image.function_bounds(render).filter(|&(from, _)| from == render) else { continue };
+        for pair in image.calls_in(from, to).windows(2) {
+            if pair[1].1 == getter && image.read(pair[0].0 + 5, 3) == Some(&[0x84, 0xC0, 0x74][..]) {
+                chain.push(pair[0]);
+            }
+        }
+    }
+    chain.sort_unstable();
+    chain.dedup();
+    let [(site, readiness)] = chain[..] else {
+        return Err(format!("devtools: render-gate signature not unique ({} matches)", chain.len()));
+    };
+
+    let mut popout = Vec::new();
+    for &(call, _) in calls.iter().filter(|&&(_, target)| target == readiness) {
+        let test = if image.read(call + 5, 1) == Some(&[0x90][..]) { call + 6 } else { call + 5 };
+        if image.read(test, 3) == Some(&[0x84, 0xC0, 0x75][..]) {
+            popout.push(test + 2);
+        }
+    }
+
+    // Record resolver: the first `call rel32; test rax,rax` in the getter.
+    let resolver = image
+        .calls_in(getter, getter_end)
+        .into_iter()
+        .find(|&(call, _)| image.read(call + 5, 3) == Some(&[0x48, 0x85, 0xC0][..]))
+        .map(|(_, target)| target);
+    Ok((site + 7, getter, popout, resolver))
+}
+
 pub fn enable(image: &Image) -> String {
     let name: Vec<u16> =
         OsStr::new("DISCORD_DESKTOP_DEVTOOLS_OPEN").encode_wide().chain(std::iter::once(0)).collect();
@@ -81,14 +122,10 @@ pub fn enable(image: &Image) -> String {
     // SAFETY: two null-terminated UTF-16 strings.
     unsafe { SetEnvironmentVariableW(name.as_ptr(), one.as_ptr()) };
 
-    let chain = image.find_masked(RENDER_CHAIN, RENDER_CHAIN_MASK);
-    let [base] = chain.as_slice() else {
-        return format!("devtools: render-gate signature not unique ({} matches)", chain.len());
+    let (render_je, getter, popout, resolver) = match locate(image) {
+        Ok(found) => found,
+        Err(error) => return error,
     };
-    let base = *base;
-    let readiness = (base + 5).wrapping_add(image.read_i32(base + 1) as usize);
-    let render_je = base + 7;
-    let getter = (base + 17).wrapping_add(image.read_i32(base + 13) as usize);
 
     let mut status = String::from("devtools: Ctrl+Shift+I toggles devtools");
 
@@ -100,24 +137,7 @@ pub fn enable(image: &Image) -> String {
     }
 
     // Popout teardown branch: the readiness `jne` skips the window close when the
-    // staff gate passes. Of all test-al/jne sites, keep the one whose preceding
-    // call (an optional nop apart) targets readiness, then flip it to jmp.
-    let mut popout: Vec<usize> = Vec::new();
-    for test in image.find(&[0x84, 0xC0, 0x75]) {
-        if test < image.base + 6 {
-            continue;
-        }
-        let near = test - 5;
-        let far = test - 6;
-        let hit = ((image.read_i32(near) as u32 & 0xFF) == 0xE8
-            && (near + 5).wrapping_add(image.read_i32(near + 1) as usize) == readiness)
-            || ((image.read_i32(test - 1) as u32 & 0xFF) == 0x90
-                && (image.read_i32(far) as u32 & 0xFF) == 0xE8
-                && (far + 5).wrapping_add(image.read_i32(far + 1) as usize) == readiness);
-        if hit {
-            popout.push(test + 2);
-        }
-    }
+    // staff gate passes. Flip it to jmp.
     match popout.as_slice() {
         [jne] => {
             let jne = *jne;
@@ -135,17 +155,6 @@ pub fn enable(image: &Image) -> String {
         }
     }
 
-    // Record resolver: the first `call rel32; test rax,rax` in the getter prologue.
-    let mut resolver = None;
-    for off in 0..0x30 {
-        let a = getter + off;
-        if (image.read_i32(a) as u32 & 0xFF) == 0xE8
-            && (image.read_i32(a + 5) as u32 & 0x00FF_FFFF) == 0x00C0_8548
-        {
-            resolver = Some((a + 5).wrapping_add(image.read_i32(a + 1) as usize));
-            break;
-        }
-    }
     let Some(resolver) = resolver else {
         return format!("{status}; record resolver not found, getter left unhooked");
     };
@@ -171,4 +180,20 @@ pub fn enable(image: &Image) -> String {
     });
 
     status
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::utils::image::testing::load;
+
+    #[test]
+    fn locates_the_devtools_sites() {
+        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else { return };
+        let (render_je, getter, popout, resolver) = super::locate(&image).unwrap();
+        let rva = |at: usize| at - image.base;
+        assert_eq!(
+            (rva(render_je), rva(getter), popout.into_iter().map(rva).collect::<Vec<_>>(), resolver.map(rva)),
+            (0x3c54daf, 0x3c54ac3, vec![0x3aabfad], Some(0xe457410))
+        );
+    }
 }

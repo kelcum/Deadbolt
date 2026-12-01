@@ -9,13 +9,6 @@ use crate::log;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
-#[cfg(windows)]
-const FRAME: &str = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 80 00 00 00 48 C7 85 ? ? ? ? \
-    FE FF FF FF 4C 89 CF 49 89 D4 49 89 CE 48 8B 82 38 04 00 00 48 89 85 ? ? ? ? 48 C7 82 38 04 00 00 00 00 00 00";
-#[cfg(target_os = "linux")]
-const FRAME: &str = "55 41 57 41 56 41 55 41 54 53 48 81 EC ? ? ? ? 4C 89 8C 24 ? ? ? ? 44 89 84 24 ? ? ? ? \
-    48 89 8C 24 ? ? ? ? 48 89 D3 49 89 F4 48 89 FD 48 8B 86 38 04 00 00";
-
 type Handle = extern "C-unwind" fn(*mut u8, *mut u8, *const [usize; 2], u64, u8, *mut u8) -> *mut u8;
 
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
@@ -60,21 +53,61 @@ extern "C-unwind" fn detour(
     result
 }
 
-pub fn install(image: &Image) -> String {
-    let (bytes, mask): (Vec<u8>, Vec<bool>) = FRAME
-        .split_whitespace()
-        .map(|byte| u8::from_str_radix(byte, 16).map_or((0, false), |byte| (byte, true)))
-        .unzip();
-    let found = image.find_masked(&bytes, &mask);
-    let [target] = found.as_slice() else {
-        return format!("gateway: frame handler not unique ({} matches)", found.len());
+fn frame(image: &Image) -> Result<usize, String> {
+    let mut inflate: Vec<(usize, usize)> = image
+        .find(b"gateway: zstd-stream failed; reconnecting with zlib-stream")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|lea| image.function_bounds(lea))
+        .collect();
+    inflate.dedup();
+    let [(start, end)] = inflate[..] else {
+        return Err(format!("gateway: inflate fn not unique ({} matches)", inflate.len()));
     };
-    // SAFETY: the signature starts at the entry and the detour matches its ABI.
-    match unsafe { Hook::install(*target, detour as *const () as usize) } {
+    // Of the inflate fn's callees only the frame handler inlines serde_json's serializer.
+    let locations = image.location(b"ser.rs", 678, 42);
+    let mut found: Vec<usize> = image
+        .calls_in(start, end)
+        .into_iter()
+        .filter_map(|(_, target)| image.function_bounds(target).filter(|&(from, _)| from == target))
+        .filter(|&(from, to)| {
+            let body = Image::new(from, to - from);
+            locations.iter().any(|&at| !body.lea_refs(at).is_empty())
+        })
+        .map(|(from, _)| from)
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    let [target] = found[..] else {
+        return Err(format!("gateway: frame handler not unique ({} matches)", found.len()));
+    };
+    Ok(target)
+}
+
+pub fn install(image: &Image) -> String {
+    let target = match frame(image) {
+        Ok(target) => target,
+        Err(error) => return error,
+    };
+    // SAFETY: target starts the frame handler and the detour matches its ABI.
+    match unsafe { Hook::install(target, detour as *const () as usize) } {
         Ok(hook) => {
             TRAMPOLINE.store(hook.trampoline(), Ordering::Release);
             format!("gateway: hooked at {target:#x}")
         }
         Err(err) => format!("gateway: hook failed: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::utils::image::testing::load;
+
+    #[test]
+    fn locates_the_frame_handler() {
+        for (variable, expected) in [("EQUICORD_TEST_PE", 0xb458fe0), ("EQUICORD_TEST_ELF", 0x177b5670)] {
+            let Some((_memory, image)) = load(variable) else { continue };
+            assert_eq!(super::frame(&image).map(|at| at - image.base), Ok(expected), "{variable}");
+        }
     }
 }
