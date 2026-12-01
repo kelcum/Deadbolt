@@ -16,7 +16,10 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
         let path = fs::canonicalize(&path).unwrap();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        out.push_str(&format!("    ({name:?}, include_str!({:?})),\n", path.to_string_lossy()));
+        out.push_str(&format!(
+            "    ({name:?}, include_str!({:?})),\n",
+            path.to_string_lossy()
+        ));
     }
     out.push_str("];\n");
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("builtin.rs"), out).unwrap();

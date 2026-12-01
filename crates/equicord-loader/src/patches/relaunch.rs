@@ -7,8 +7,8 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 
-use crate::utils::hook::{self, Hook};
 use crate::log;
+use crate::utils::hook::{self, Hook};
 
 type Handle = *mut c_void;
 
@@ -73,7 +73,11 @@ fn injector_path() -> Option<PathBuf> {
     let mut module: Handle = std::ptr::null_mut();
     // SAFETY: our own function address locates the module we are loaded in.
     if unsafe {
-        GetModuleHandleExW(FROM_ADDRESS | UNCHANGED_REFCOUNT, injector_path as *const c_void, &mut module)
+        GetModuleHandleExW(
+            FROM_ADDRESS | UNCHANGED_REFCOUNT,
+            injector_path as *const c_void,
+            &mut module,
+        )
     } == 0
     {
         return None;
@@ -83,8 +87,7 @@ fn injector_path() -> Option<PathBuf> {
     if n == 0 || n >= buf.len() {
         return None;
     }
-    let exe =
-        PathBuf::from(OsString::from_wide(&buf[..n])).with_file_name("equicord-inject.exe");
+    let exe = PathBuf::from(OsString::from_wide(&buf[..n])).with_file_name("equicord-inject.exe");
     exe.exists().then_some(exe)
 }
 

@@ -23,9 +23,17 @@ const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
 fn hex(text: &str) -> Option<(Vec<u8>, Vec<bool>)> {
     let bytes: Option<Vec<(u8, bool)>> = text
         .split_whitespace()
-        .map(|byte| if byte == "??" { Some((0, false)) } else { u8::from_str_radix(byte, 16).ok().map(|byte| (byte, true)) })
+        .map(|byte| {
+            if byte == "??" {
+                Some((0, false))
+            } else {
+                u8::from_str_radix(byte, 16).ok().map(|byte| (byte, true))
+            }
+        })
         .collect();
-    bytes.filter(|bytes| !bytes.is_empty()).map(|bytes| bytes.into_iter().unzip())
+    bytes
+        .filter(|bytes| !bytes.is_empty())
+        .map(|bytes| bytes.into_iter().unzip())
 }
 
 fn locate(image: &Image, patch: &Value) -> Result<Site, String> {
@@ -48,17 +56,34 @@ fn locate(image: &Image, patch: &Value) -> Result<Site, String> {
             .collect();
         // A run of four ?? is taken as a rip relative operand ending the instruction.
         found.retain(|&site| {
-            image.function_start(site).is_some_and(|function| functions.contains(&function))
-                || mask.windows(4).enumerate().filter(|(_, run)| run.iter().all(|&known| !known)).any(|(at, _)| {
-                    functions.contains(&site.wrapping_add(at + 4).wrapping_add(image.read_i32(site + at) as usize))
-                })
+            image
+                .function_start(site)
+                .is_some_and(|function| functions.contains(&function))
+                || mask
+                    .windows(4)
+                    .enumerate()
+                    .filter(|(_, run)| run.iter().all(|&known| !known))
+                    .any(|(at, _)| {
+                        functions.contains(
+                            &site
+                                .wrapping_add(at + 4)
+                                .wrapping_add(image.read_i32(site + at) as usize),
+                        )
+                    })
         });
     }
     let [addr] = found[..] else {
         return Err(format!("match found {} times", found.len()));
     };
-    let original = image.read(addr, replace.len()).ok_or("match is outside the image")?.to_vec();
-    Ok(Site { addr, original, replace })
+    let original = image
+        .read(addr, replace.len())
+        .ok_or("match is outside the image")?
+        .to_vec();
+    Ok(Site {
+        addr,
+        original,
+        replace,
+    })
 }
 
 fn write(patched: &mut Patched, applied: bool) {
@@ -85,7 +110,11 @@ pub fn load(image: &Image, plugin: &str, patches: &[Value], enabled: bool) -> Op
     }
     let mut status = Vec::new();
     let mut sites = Vec::new();
-    for (index, patch) in patches.iter().enumerate().filter(|(_, patch)| !patch["match"][PLATFORM].is_null()) {
+    for (index, patch) in patches
+        .iter()
+        .enumerate()
+        .filter(|(_, patch)| !patch["match"][PLATFORM].is_null())
+    {
         match locate(image, patch) {
             Ok(site) => {
                 status.push(format!("patch {index} at {:#x}", site.addr));
@@ -94,7 +123,11 @@ pub fn load(image: &Image, plugin: &str, patches: &[Value], enabled: bool) -> Op
             Err(err) => status.push(format!("patch {index} skipped, {err}")),
         }
     }
-    let mut patched = Patched { plugin: plugin.to_owned(), sites, applied: false };
+    let mut patched = Patched {
+        plugin: plugin.to_owned(),
+        sites,
+        applied: false,
+    };
     write(&mut patched, enabled);
     all.push(patched);
     (!status.is_empty()).then(|| format!("{plugin}: {}", status.join("; ")))

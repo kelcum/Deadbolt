@@ -6,16 +6,16 @@ use core::ffi::c_void;
 use core::mem::transmute;
 use std::sync::OnceLock;
 
-pub use locate::{anchor, asset_loader, install, readiness, sidebar, SharedString, Sidebar};
-#[cfg(windows)]
-use locate::direct_calls;
+use crate::components::artwork;
+use crate::utils::image::Image;
 #[cfg(windows)]
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind};
 #[cfg(windows)]
-pub use modal::{prepare_modals, remember_workspace};
+use locate::direct_calls;
+pub use locate::{anchor, asset_loader, install, readiness, sidebar, SharedString, Sidebar};
 use locate::{Builders, Style, BASICS, PREPARED};
-use crate::utils::image::Image;
-use crate::components::artwork;
+#[cfg(windows)]
+pub use modal::{prepare_modals, remember_workspace};
 
 #[repr(C, align(16))]
 pub struct Div([u8; 0x88]);
@@ -51,7 +51,14 @@ unsafe impl Sync for CallbackVtable {}
 
 impl CallbackVtable {
     const fn new(call: *const c_void) -> Self {
-        Self { drop: 0, size: size_of::<[usize; 3]>(), align: align_of::<usize>(), call_once: call, call_mut: call, call }
+        Self {
+            drop: 0,
+            size: size_of::<[usize; 3]>(),
+            align: align_of::<usize>(),
+            call_once: call,
+            call_mut: call,
+            call,
+        }
     }
 }
 
@@ -65,7 +72,10 @@ unsafe extern "C" fn on_switch(action: *const [usize; 3], checked: bool, _window
     unsafe {
         let [change, id, len] = *action;
         let change: fn(&'static str, bool) = transmute(change);
-        change(std::str::from_utf8_unchecked(std::slice::from_raw_parts(id as *const u8, len)), checked);
+        change(
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(id as *const u8, len)),
+            checked,
+        );
     }
 }
 
@@ -76,12 +86,20 @@ unsafe extern "C" fn on_button(action: *const usize, _event: *const c_void, _win
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-unsafe extern "C" fn on_button_for(action: *const [usize; 3], _event: *const c_void, _window: *mut c_void, _app: *mut c_void) {
+unsafe extern "C" fn on_button_for(
+    action: *const [usize; 3],
+    _event: *const c_void,
+    _window: *mut c_void,
+    _app: *mut c_void,
+) {
     // SAFETY: our GPUI closure captures a click handler and the &'static str it is called with.
     unsafe {
         let [click, arg, len] = *action;
         let click: fn(&'static str) = transmute(click);
-        click(std::str::from_utf8_unchecked(std::slice::from_raw_parts(arg as *const u8, len)));
+        click(std::str::from_utf8_unchecked(std::slice::from_raw_parts(
+            arg as *const u8,
+            len,
+        )));
     }
 }
 
@@ -106,19 +124,32 @@ const STYLE_REFINEMENT_SIZE: usize = 0x280;
 fn prepare_hover(image: &Image, div_new: usize) -> Result<(usize, usize), String> {
     let calls = |function: usize| -> Vec<usize> {
         image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
-            image.calls_in(start, end).into_iter().map(|(_, target)| target).filter(|target| !(start..end).contains(target)).collect()
+            image
+                .calls_in(start, end)
+                .into_iter()
+                .map(|(_, target)| target)
+                .filter(|target| !(start..end).contains(target))
+                .collect()
         })
     };
     // Interactivity::default allocates the base style the same way div_new allocates it.
-    let defaults: Vec<usize> = calls(div_new).windows(3).filter_map(|window| match calls(window[2])[..] {
-        [probe, allocate, default, ..] if [probe, allocate] == window[..2] => Some(default),
-        _ => None,
-    }).collect();
+    let defaults: Vec<usize> = calls(div_new)
+        .windows(3)
+        .filter_map(|window| match calls(window[2])[..] {
+            [probe, allocate, default, ..] if [probe, allocate] == window[..2] => Some(default),
+            _ => None,
+        })
+        .collect();
     let [default] = defaults[..] else {
-        return Err(format!("StyleRefinement::default not unique ({} matches)", defaults.len()));
+        return Err(format!(
+            "StyleRefinement::default not unique ({} matches)",
+            defaults.len()
+        ));
     };
     // should_insert_hitbox is three calls under Interactivity::prepaint.
-    let mut reached: Vec<usize> = image.location(b"div.rs", 2507, 59).into_iter()
+    let mut reached: Vec<usize> = image
+        .location(b"div.rs", 2507, 59)
+        .into_iter()
         .flat_map(|location| image.lea_refs(location))
         .filter_map(|site| image.function_start(site))
         .collect();
@@ -127,19 +158,29 @@ fn prepare_hover(image: &Image, div_new: usize) -> Result<(usize, usize), String
         reached.sort_unstable();
         reached.dedup();
     }
-    let offsets: Vec<usize> = reached.into_iter().filter_map(|function| {
-        let code: Vec<Instruction> = Decoder::with_ip(64, image.read(function, 0x100)?, function as u64, DecoderOptions::NONE)
-            .into_iter().take_while(|ins| ins.mnemonic() != Mnemonic::Ret).collect();
-        code.windows(3).find_map(|window| {
-            let [hover, jne, group] = window else { return None };
-            (hover.mnemonic() == Mnemonic::Cmp && hover.memory_size() == MemorySize::UInt64
-                && hover.op1_kind() == OpKind::Immediate8to64 && hover.immediate8to64() == 0
-                && jne.mnemonic() == Mnemonic::Jne
-                && group.mnemonic() == Mnemonic::Cmp && group.memory_size() == MemorySize::UInt8
-                && group.op1_kind() == OpKind::Immediate8 && group.immediate8() == 0xff)
-                .then(|| hover.memory_displacement64() as usize)
+    let offsets: Vec<usize> = reached
+        .into_iter()
+        .filter_map(|function| {
+            let code: Vec<Instruction> =
+                Decoder::with_ip(64, image.read(function, 0x100)?, function as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
+                    .collect();
+            code.windows(3).find_map(|window| {
+                let [hover, jne, group] = window else { return None };
+                (hover.mnemonic() == Mnemonic::Cmp
+                    && hover.memory_size() == MemorySize::UInt64
+                    && hover.op1_kind() == OpKind::Immediate8to64
+                    && hover.immediate8to64() == 0
+                    && jne.mnemonic() == Mnemonic::Jne
+                    && group.mnemonic() == Mnemonic::Cmp
+                    && group.memory_size() == MemorySize::UInt8
+                    && group.op1_kind() == OpKind::Immediate8
+                    && group.immediate8() == 0xff)
+                    .then(|| hover.memory_displacement64() as usize)
+            })
         })
-    }).collect();
+        .collect();
     let [offset] = offsets[..] else {
         return Err(format!("should_insert_hitbox not unique ({} matches)", offsets.len()));
     };
@@ -152,7 +193,10 @@ fn prepare_hover(image: &Image, div_new: usize) -> Result<(usize, usize), String
 #[cfg(windows)]
 fn field(image: &Image, func: usize, opcode: &[u8]) -> Result<usize, String> {
     let code = image.read(func, 0x150).ok_or("GPUI setter outside image")?;
-    let at = code.windows(opcode.len()).position(|bytes| bytes == opcode).ok_or("GPUI setter field missing")?;
+    let at = code
+        .windows(opcode.len())
+        .position(|bytes| bytes == opcode)
+        .ok_or("GPUI setter field missing")?;
     let offset = func + at + opcode.len();
     Ok(image.read_i32(offset) as usize)
 }
@@ -165,7 +209,14 @@ pub fn prepare(image: &Image, developer_mode: usize) -> Result<(), String> {
 
 fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> {
     let basics = BASICS.get().ok_or("GPUI builders not located")?;
-    let builders = locate::builders(image, developer_mode, basics, size_of::<Switch>(), size_of::<Button>(), size_of::<Svg>())?;
+    let builders = locate::builders(
+        image,
+        developer_mode,
+        basics,
+        size_of::<Switch>(),
+        size_of::<Button>(),
+        size_of::<Svg>(),
+    )?;
     #[cfg(windows)]
     let (switch_label, switch_description, button_scale) = {
         let switches = direct_calls(image, developer_mode, 0x202, false)?;
@@ -179,7 +230,9 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
         }
         let remove = anchor(image, b"forum-reaction-remove")?;
         let code = image.read(remove, 0x40).ok_or("forum reaction button outside image")?;
-        let scale = code.windows(7).position(|bytes| matches!(bytes, [0xC6, 0x80, _, _, _, _, 1]))
+        let scale = code
+            .windows(7)
+            .position(|bytes| matches!(bytes, [0xC6, 0x80, _, _, _, _, 1]))
             .ok_or("forum reaction button size missing")?;
         let button_scale = image.read_i32(remove + scale + 2) as usize;
         if button_scale >= builders.button_size {
@@ -195,15 +248,17 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
         }
         Err(err) => crate::log(&format!("settings: hover styles unavailable: {err}")),
     }
-    CONTROLS.set(Controls {
-        builders,
-        #[cfg(windows)]
-        switch_label,
-        #[cfg(windows)]
-        switch_description,
-        #[cfg(windows)]
-        button_scale,
-    }).map_err(|_| "GPUI controls already prepared".to_owned())
+    CONTROLS
+        .set(Controls {
+            builders,
+            #[cfg(windows)]
+            switch_label,
+            #[cfg(windows)]
+            switch_description,
+            #[cfg(windows)]
+            button_scale,
+        })
+        .map_err(|_| "GPUI controls already prepared".to_owned())
 }
 
 pub struct Gpui;
@@ -219,20 +274,38 @@ impl Gpui {
         unsafe {
             let allocate: extern "C" fn(usize, usize) -> *mut Callback = transmute(controls.allocate);
             let rc = allocate(align_of::<Callback>(), size_of::<Callback>());
-            rc.write(Callback { strong: 1, weak: 1, action });
+            rc.write(Callback {
+                strong: 1,
+                weak: 1,
+                action,
+            });
             target.cast::<*mut Callback>().write_unaligned(rc);
-            target.add(size_of::<usize>()).cast::<*const CallbackVtable>().write_unaligned(vtable);
+            target
+                .add(size_of::<usize>())
+                .cast::<*const CallbackVtable>()
+                .write_unaligned(vtable);
         }
     }
 
     pub fn button(&self, parent: Div, label: &'static str, variant: u8, click: fn()) -> Div {
-        let id = if cfg!(windows) { label.trim() } else { label.trim_start() };
+        let id = if cfg!(windows) {
+            label.trim()
+        } else {
+            label.trim_start()
+        };
         self.any_button(parent, id, label, variant, [click as usize, 0, 0], &BUTTON_CALLBACK)
     }
 
     // arg doubles as the element ID, so it must be unique on the page.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn button_for(&self, parent: Div, arg: &'static str, label: &'static str, variant: u8, click: fn(&'static str)) -> Div {
+    pub fn button_for(
+        &self,
+        parent: Div,
+        arg: &'static str,
+        label: &'static str,
+        variant: u8,
+        click: fn(&'static str),
+    ) -> Div {
         let action = [click as usize, arg.as_ptr() as usize, arg.len()];
         self.any_button(parent, arg, label, variant, action, &BUTTON_FOR_CALLBACK)
     }
@@ -257,7 +330,9 @@ impl Gpui {
             new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &text);
             button.0[builders.button_variant] = variant;
             #[cfg(windows)]
-            { button.0[controls.button_scale] = 1; } // Mana's small button.
+            {
+                button.0[controls.button_scale] = 1;
+            } // Mana's small button.
             self.callback(button.0.as_mut_ptr().add(builders.button_click), action, vtable);
             let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
             child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
@@ -279,7 +354,10 @@ impl Gpui {
         // SAFETY: the ActionRow style accessor returns this Div's live refinement.
         unsafe {
             let style_mut: extern "C" fn(*mut u8) -> *mut u8 = transmute(BASICS.get().unwrap().style_mut);
-            apply(Style { ptr: style_mut(div.0.as_mut_ptr()), layout: &CONTROLS.get().unwrap().builders.layout });
+            apply(Style {
+                ptr: style_mut(div.0.as_mut_ptr()),
+                layout: &CONTROLS.get().unwrap().builders.layout,
+            });
         }
         div
     }
@@ -290,7 +368,11 @@ impl Gpui {
 
     pub fn stack(&self, gap: f32) -> Div {
         let div = self.gap(self.flex_col(self.flex(self.div())), gap);
-        if cfg!(windows) { div } else { self.style(div, |style| style.width(1.0)) }
+        if cfg!(windows) {
+            div
+        } else {
+            self.style(div, |style| style.width(1.0))
+        }
     }
 
     pub fn center(&self, content: Div) -> Div {
@@ -328,7 +410,13 @@ impl Gpui {
     }
 
     // hover is the text color the svg takes while the pointer is over it.
-    fn hover_svg_layer(&self, mut div: Div, asset: &'static str, hover: Option<[f32; 4]>, layout: impl FnOnce(&Style)) -> Div {
+    fn hover_svg_layer(
+        &self,
+        mut div: Div,
+        asset: &'static str,
+        hover: Option<[f32; 4]>,
+        layout: impl FnOnce(&Style),
+    ) -> Div {
         let controls = &CONTROLS.get().unwrap().builders;
         let basics = BASICS.get().unwrap();
         let svg = &controls.svg;
@@ -344,7 +432,10 @@ impl Gpui {
             new(initial.0.as_mut_ptr(), basics.location as *const u8);
             path(art.0.as_mut_ptr(), initial.0.as_mut_ptr(), asset.as_ptr(), asset.len());
             let ptr = art.0.as_ptr().add(svg.style_box).cast::<*mut u8>().read_unaligned();
-            let style = Style { ptr, layout: &controls.layout };
+            let style = Style {
+                ptr,
+                layout: &controls.layout,
+            };
             style.put(style.layout.position, 1u8);
             style.put(style.layout.text_color, 1u32);
             style.put(style.layout.text_color + 4, [0.0f32, 0.0, 1.0, 1.0]);
@@ -356,10 +447,17 @@ impl Gpui {
                 let default: extern "C" fn(*mut u8) = transmute(default);
                 let refinement = allocate(8, STYLE_REFINEMENT_SIZE);
                 default(refinement);
-                let hover = Style { ptr: refinement, layout: &controls.layout };
+                let hover = Style {
+                    ptr: refinement,
+                    layout: &controls.layout,
+                };
                 hover.put(hover.layout.text_color, 1u32);
                 hover.put(hover.layout.text_color + 4, color);
-                art.0.as_mut_ptr().add(offset).cast::<*mut u8>().write_unaligned(refinement);
+                art.0
+                    .as_mut_ptr()
+                    .add(offset)
+                    .cast::<*mut u8>()
+                    .write_unaligned(refinement);
             }
             #[cfg(not(windows))]
             let _ = hover;
@@ -371,10 +469,13 @@ impl Gpui {
 
     pub fn recognition_card(&self, pattern: &'static str, mascot: &'static str, height: f32, color: [f32; 4]) -> Div {
         let donations = pattern == crate::components::artwork::DONATIONS;
-        let card = self.style(self.card(7.0, if cfg!(windows) { 20.0 } else { 18.0 }, color, !donations), |style| {
-            style.px::<1>(style.layout.min_size + 8, height);
-            style.put(style.layout.overflow, [2u8; 2]); // Hidden in both axes.
-        });
+        let card = self.style(
+            self.card(7.0, if cfg!(windows) { 20.0 } else { 18.0 }, color, !donations),
+            |style| {
+                style.px::<1>(style.layout.min_size + 8, height);
+                style.put(style.layout.overflow, [2u8; 2]); // Hidden in both axes.
+            },
+        );
         let card = self.svg_layer(card, pattern, |style| {
             let percent = |fraction: f32| (u64::from(fraction.to_bits()) << 32) | 2;
             // GPUI fits SVGs inside their bounds. Extend the donation art into the clipped edges.
@@ -414,9 +515,17 @@ impl Gpui {
         unsafe {
             let new: extern "C" fn(*mut u8, *const u8, usize, *const u8) = transmute(raster.construct);
             let add: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(raster.add);
-            new(img.0.as_mut_ptr(), asset.as_ptr(), asset.len(), BASICS.get().unwrap().location as *const u8);
+            new(
+                img.0.as_mut_ptr(),
+                asset.as_ptr(),
+                asset.len(),
+                BASICS.get().unwrap().location as *const u8,
+            );
             let ptr = img.0.as_ptr().add(raster.style_box).cast::<*mut u8>().read_unaligned();
-            let style = Style { ptr, layout: &controls.layout };
+            let style = Style {
+                ptr,
+                layout: &controls.layout,
+            };
             style.px::<2>(controls.layout.size, size);
             if radius > 0.0 {
                 style.px::<4>(controls.layout.corner_radii, radius);
@@ -439,7 +548,12 @@ impl Gpui {
 
     pub fn card_text(&self, text: &'static str, size: f32, bold: bool, dark: bool) -> Div {
         let color = [0.0, 0.0, if dark { 0.10 } else { 1.0 }, 1.0];
-        let line = self.text(text, if cfg!(windows) { size } else { size + 3.0 }, if bold { 700.0 } else { 0.0 }, color);
+        let line = self.text(
+            text,
+            if cfg!(windows) { size } else { size + 3.0 },
+            if bold { 700.0 } else { 0.0 },
+            color,
+        );
         self.style(line, |style| style.width(0.80))
     }
 
@@ -464,7 +578,12 @@ impl Gpui {
         out
     }
 
-    pub fn action_row(&self, equal_width: bool, backplate: Option<[f32; 4]>, actions: &[(&'static str, &'static str, f32, fn())]) -> Div {
+    pub fn action_row(
+        &self,
+        equal_width: bool,
+        backplate: Option<[f32; 4]>,
+        actions: &[(&'static str, &'static str, f32, fn())],
+    ) -> Div {
         let mut row = self.style(self.flex(self.div()), |style| {
             if cfg!(windows) {
                 style.px::<2>(style.layout.gap, if equal_width { 0.0 } else { 8.0 });
@@ -526,7 +645,14 @@ impl Gpui {
         row
     }
 
-    pub fn switch_row(&self, id: &'static str, title: &'static str, description: &'static str, checked: bool, change: fn(&'static str, bool)) -> Div {
+    pub fn switch_row(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        description: &'static str,
+        checked: bool,
+        change: fn(&'static str, bool),
+    ) -> Div {
         let controls = CONTROLS.get().unwrap();
         let mut switch = Switch([0; 0x248]);
         let mut out = Div([0; 0x88]);
@@ -537,20 +663,31 @@ impl Gpui {
             new(ptr, id.as_ptr(), id.len(), checked as u8);
             #[cfg(windows)]
             if !title.is_empty() {
-                ptr.add(controls.switch_label).cast::<SharedString>().write_unaligned(SharedString::new(title));
-                ptr.add(controls.switch_description).cast::<SharedString>().write_unaligned(SharedString::new(description));
+                ptr.add(controls.switch_label)
+                    .cast::<SharedString>()
+                    .write_unaligned(SharedString::new(title));
+                ptr.add(controls.switch_description)
+                    .cast::<SharedString>()
+                    .write_unaligned(SharedString::new(description));
             }
-            self.callback(ptr.add(controls.builders.switch_change), [change as usize, id.as_ptr() as usize, id.len()], &SWITCH_CALLBACK);
+            self.callback(
+                ptr.add(controls.builders.switch_change),
+                [change as usize, id.as_ptr() as usize, id.len()],
+                &SWITCH_CALLBACK,
+            );
             let into_div: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(controls.builders.switch_into_div);
             into_div(out.0.as_mut_ptr(), ptr);
         }
         if cfg!(windows) {
             return out;
         }
-        let text = self.style(self.text_block(&SharedString::new(title), &SharedString::new(description)), |style| {
-            style.width(1.0);
-            style.px::<1>(style.layout.min_size, 0.0);
-        });
+        let text = self.style(
+            self.text_block(&SharedString::new(title), &SharedString::new(description)),
+            |style| {
+                style.width(1.0);
+                style.px::<1>(style.layout.min_size, 0.0);
+            },
+        );
         let out = self.style(out, |style| {
             style.px::<1>(style.layout.size, 66.0);
             style.put(style.layout.flex_shrink, 1u64);
@@ -614,8 +751,7 @@ impl Gpui {
         // SAFETY: div_child_div(sret, self, child); child is converted and pushed
         // into self's children, then self is copied to sret.
         unsafe {
-            let f: extern "C" fn(*mut u8, *mut u8, *mut u8) -> *mut u8 =
-                transmute(BASICS.get().unwrap().div_child);
+            let f: extern "C" fn(*mut u8, *mut u8, *mut u8) -> *mut u8 = transmute(BASICS.get().unwrap().div_child);
             f(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), child.0.as_mut_ptr());
         }
         out
@@ -644,7 +780,11 @@ mod tests {
     #[test]
     fn switch_callback_forwards_id_and_value() {
         let id = "abc";
-        let action = [change as fn(&'static str, bool) as usize, id.as_ptr() as usize, id.len()];
+        let action = [
+            change as fn(&'static str, bool) as usize,
+            id.as_ptr() as usize,
+            id.len(),
+        ];
         let invoke: unsafe extern "C" fn(*const [usize; 3], bool, *mut c_void, *mut c_void) =
             unsafe { transmute(SWITCH_CALLBACK.call_mut) };
         unsafe { invoke(&action, true, std::ptr::null_mut(), std::ptr::null_mut()) };
@@ -654,7 +794,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn locates_hover_style() {
-        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else { return };
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+            return;
+        };
         install(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
         let (default, offset) = prepare_hover(&image, BASICS.get().unwrap().div_new).unwrap();
         assert_eq!((default - image.base, offset), (0x9831ff0, 0x460));

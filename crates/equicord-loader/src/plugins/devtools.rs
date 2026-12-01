@@ -64,16 +64,22 @@ fn foreground_is_ours() -> bool {
 
 // (render-gate je, bitfield getter, popout jne sites, record resolver)
 fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), String> {
-    let refs: Vec<usize> =
-        image.find(b"DISCORD_DESKTOP_DEVTOOLS_OPEN").into_iter().flat_map(|at| image.lea_refs(at)).collect();
+    let refs: Vec<usize> = image
+        .find(b"DISCORD_DESKTOP_DEVTOOLS_OPEN")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .collect();
     let [lea] = refs.as_slice() else {
         return Err(format!("devtools: bitfield getter not unique ({} refs)", refs.len()));
     };
     let Some((getter, getter_end)) = image.function_bounds(*lea) else {
         return Err(format!("devtools: no function around {lea:#x}"));
     };
-    let refs: Vec<usize> =
-        image.location(b"devtools.rs", 315, 17).into_iter().flat_map(|at| image.lea_refs(at)).collect();
+    let refs: Vec<usize> = image
+        .location(b"devtools.rs", 315, 17)
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .collect();
     let [lea] = refs.as_slice() else {
         return Err(format!("devtools: popout fn not unique ({} refs)", refs.len()));
     };
@@ -85,7 +91,9 @@ fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), St
     // Render gate: call readiness; test al,al; je; ...; call getter.
     let mut chain = Vec::new();
     for &(_, render) in &calls {
-        let Some((from, to)) = image.function_bounds(render).filter(|&(from, _)| from == render) else { continue };
+        let Some((from, to)) = image.function_bounds(render).filter(|&(from, _)| from == render) else {
+            continue;
+        };
         for pair in image.calls_in(from, to).windows(2) {
             if pair[1].1 == getter && image.read(pair[0].0 + 5, 3) == Some(&[0x84, 0xC0, 0x74][..]) {
                 chain.push(pair[0]);
@@ -95,12 +103,19 @@ fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), St
     chain.sort_unstable();
     chain.dedup();
     let [(site, readiness)] = chain[..] else {
-        return Err(format!("devtools: render-gate signature not unique ({} matches)", chain.len()));
+        return Err(format!(
+            "devtools: render-gate signature not unique ({} matches)",
+            chain.len()
+        ));
     };
 
     let mut popout = Vec::new();
     for &(call, _) in calls.iter().filter(|&&(_, target)| target == readiness) {
-        let test = if image.read(call + 5, 1) == Some(&[0x90][..]) { call + 6 } else { call + 5 };
+        let test = if image.read(call + 5, 1) == Some(&[0x90][..]) {
+            call + 6
+        } else {
+            call + 5
+        };
         if image.read(test, 3) == Some(&[0x84, 0xC0, 0x75][..]) {
             popout.push(test + 2);
         }
@@ -116,8 +131,10 @@ fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), St
 }
 
 pub fn enable(image: &Image) -> String {
-    let name: Vec<u16> =
-        OsStr::new("DISCORD_DESKTOP_DEVTOOLS_OPEN").encode_wide().chain(std::iter::once(0)).collect();
+    let name: Vec<u16> = OsStr::new("DISCORD_DESKTOP_DEVTOOLS_OPEN")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     let one: Vec<u16> = OsStr::new("1").encode_wide().chain(std::iter::once(0)).collect();
     // SAFETY: two null-terminated UTF-16 strings.
     unsafe { SetEnvironmentVariableW(name.as_ptr(), one.as_ptr()) };
@@ -150,9 +167,10 @@ pub fn enable(image: &Image) -> String {
             }
         }
         [] => status.push_str("; popout jne site not found, left unpatched"),
-        many => {
-            status.push_str(&format!("; popout jne ambiguous ({} sites), left unpatched", many.len()))
-        }
+        many => status.push_str(&format!(
+            "; popout jne ambiguous ({} sites), left unpatched",
+            many.len()
+        )),
     }
 
     let Some(resolver) = resolver else {
@@ -188,11 +206,18 @@ mod tests {
 
     #[test]
     fn locates_the_devtools_sites() {
-        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else { return };
+        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
         let (render_je, getter, popout, resolver) = super::locate(&image).unwrap();
         let rva = |at: usize| at - image.base;
         assert_eq!(
-            (rva(render_je), rva(getter), popout.into_iter().map(rva).collect::<Vec<_>>(), resolver.map(rva)),
+            (
+                rva(render_je),
+                rva(getter),
+                popout.into_iter().map(rva).collect::<Vec<_>>(),
+                resolver.map(rva)
+            ),
             (0x3c54daf, 0x3c54ac3, vec![0x3aabfad], Some(0xe457410))
         );
     }

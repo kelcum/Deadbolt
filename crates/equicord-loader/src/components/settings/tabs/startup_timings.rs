@@ -30,36 +30,58 @@ impl Trace {
         if row["message"] == "startup summary" {
             self.summary = fields["line"].as_str().unwrap_or_default().to_owned();
         }
-        let Some(time) = fields["uptime_ms"].as_u64() else { return };
-        let name = fields["step"].as_str().or(fields["milestone"].as_str())
-            .or(row["message"].as_str()).unwrap_or_default();
-        self.events.push(Event { uptime: time, name: name.to_owned(), delta: fields["delta_ms"].as_f64() });
+        let Some(time) = fields["uptime_ms"].as_u64() else {
+            return;
+        };
+        let name = fields["step"]
+            .as_str()
+            .or(fields["milestone"].as_str())
+            .or(row["message"].as_str())
+            .unwrap_or_default();
+        self.events.push(Event {
+            uptime: time,
+            name: name.to_owned(),
+            delta: fields["delta_ms"].as_f64(),
+        });
         if let Some(end) = fields["utc"].as_str().or(row["timestamp"].as_str()) {
             self.end = end.to_owned();
         }
     }
 
     fn record_text(&mut self, line: &str) {
-        let Some((_, message)) = line.split_once(" startup: ") else { return };
+        let Some((_, message)) = line.split_once(" startup: ") else {
+            return;
+        };
         if let Some(summary) = message.strip_prefix("startup summary line=") {
             self.summary = summary.to_owned();
             return;
         }
-        let Some((_, fields)) = message.split_once(" utc=") else { return };
+        let Some((_, fields)) = message.split_once(" utc=") else {
+            return;
+        };
         let mut fields = fields.split_whitespace();
         let end = fields.next().unwrap_or_default();
-        let Some(uptime) = fields.find_map(|field| field.strip_prefix("uptime_ms=")?.parse().ok()) else { return };
+        let Some(uptime) = fields.find_map(|field| field.strip_prefix("uptime_ms=")?.parse().ok()) else {
+            return;
+        };
         let name = if let Some(step) = message.strip_prefix("startup step step=") {
             step.split_once(" ms=").map(|(name, _)| name)
         } else {
-            message.strip_prefix("startup milestone milestone=").and_then(|name| name.split_whitespace().next())
+            message
+                .strip_prefix("startup milestone milestone=")
+                .and_then(|name| name.split_whitespace().next())
         };
         let Some(name) = name else { return };
-        let delta = message.split_whitespace().find_map(|field| field.strip_prefix("delta_ms=")?.parse().ok());
-        self.events.push(Event { uptime, name: name.to_owned(), delta });
+        let delta = message
+            .split_whitespace()
+            .find_map(|field| field.strip_prefix("delta_ms=")?.parse().ok());
+        self.events.push(Event {
+            uptime,
+            name: name.to_owned(),
+            delta,
+        });
         self.end = end.to_owned();
     }
-
 }
 
 // Phoenix appends launches to a shared JSON-lines file. Work backwards to the
@@ -76,16 +98,27 @@ fn latest_launch(file: &mut (impl Read + Seek)) -> io::Result<u64> {
         let len = (end - start) as usize;
         file.seek(SeekFrom::Start(start))?;
         file.read_exact(&mut block[..len])?;
-        if let Some(pos) = SESSIONS.iter().filter_map(|marker| {
-            block[..len].windows(marker.len()).rposition(|w| w == *marker)
-                .map(|pos| pos + marker.len())
-        }).max() {
+        if let Some(pos) = SESSIONS
+            .iter()
+            .filter_map(|marker| {
+                block[..len]
+                    .windows(marker.len())
+                    .rposition(|w| w == *marker)
+                    .map(|pos| pos + marker.len())
+            })
+            .max()
+        {
             return Ok(start + pos as u64);
         }
-        if start == 0 { break }
+        if start == 0 {
+            break;
+        }
         end = start + SESSIONS.iter().map(|marker| marker.len()).max().unwrap() as u64 - 1;
     }
-    Err(io::Error::new(io::ErrorKind::NotFound, "No Phoenix startup trace in this log"))
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "No Phoenix startup trace in this log",
+    ))
 }
 
 fn load() -> io::Result<Trace> {
@@ -97,14 +130,18 @@ fn load() -> io::Result<Trace> {
     };
     #[cfg(target_os = "linux")]
     let path = {
-        let state = std::env::var_os("XDG_STATE_HOME").filter(|value| !value.is_empty())
+        let state = std::env::var_os("XDG_STATE_HOME")
+            .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "The Phoenix log directory is unavailable."))?;
         state.join("discord-phoenix/logs/discord-desktop.log")
     };
     let trace = read_trace(File::open(path)?, std::process::id())?;
-    crate::log(&format!("startup timings: loaded {} events for the current process", trace.events.len()));
+    crate::log(&format!(
+        "startup timings: loaded {} events for the current process",
+        trace.events.len()
+    ));
     Ok(trace)
 }
 
@@ -114,8 +151,16 @@ fn read_trace(mut file: impl Read + Seek, pid: u32) -> io::Result<Trace> {
     let mut trace = Trace::default();
     let mut lines = BufReader::new(file).lines();
     let session = lines.next().transpose()?.unwrap_or_default();
-    if session.split([',', '}', ' ']).next().and_then(|value| value.parse::<u32>().ok()) != Some(pid) {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "No trace for the running Phoenix process"));
+    if session
+        .split([',', '}', ' '])
+        .next()
+        .and_then(|value| value.parse::<u32>().ok())
+        != Some(pid)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "No trace for the running Phoenix process",
+        ));
     }
     for line in lines {
         let line = line?;
@@ -140,11 +185,16 @@ fn columns(trace: &Trace, first: u64) -> [String; 4] {
             "ready_supplemental" => "ready supplemental took ",
             _ => "",
         };
-        let delta = event.delta.or_else(|| {
-            trace.summary.split(" | ").find_map(|field| {
-                field.strip_prefix(measured)?.strip_suffix(" ms")?.parse().ok()
+        let delta = event
+            .delta
+            .or_else(|| {
+                trace
+                    .summary
+                    .split(" | ")
+                    .find_map(|field| field.strip_prefix(measured)?.strip_suffix(" ms")?.parse().ok())
             })
-        }).map(|ms| format!("{ms:.0}")).unwrap_or_default();
+            .map(|ms| format!("{ms:.0}"))
+            .unwrap_or_default();
         let name = match event.name.as_str() {
             "gateway_connect" => "Gateway connect",
             "identify" => "Gateway IDENTIFY",
@@ -183,7 +233,10 @@ pub fn render(g: &Gpui) -> Div {
 
     let mut table = g.gap(g.flex(g.div()), 18.0);
     for (title, values) in ["Start", "Interval", "Delta", "Event"].into_iter().zip(values) {
-        table = g.child(table, g.text_block(&SharedString::new(title), &SharedString::new(values)));
+        table = g.child(
+            table,
+            g.text_block(&SharedString::new(title), &SharedString::new(values)),
+        );
     }
     let page = g.gap(g.flex_col(g.flex(g.div())), 12.0);
     g.child(g.child(page, heading), table)
@@ -195,12 +248,18 @@ mod tests {
     use std::io::Cursor;
 
     const TRACE: &str = concat!(
-        r#"{"message":"session start","fields":{"pid":7}}"#, "\n",
-        r#"{"target":"startup","message":"startup milestone","fields":{"uptime_ms":1,"milestone":"old"}}"#, "\n",
-        r#"{"message":"session start","fields":{"pid":42}}"#, "\n",
-        r#"{"target":"startup","message":"startup step","fields":{"uptime_ms":100,"step":"core runtime","utc":"2026-11-29T00:00:00Z"}}"#, "\n",
-        r#"{"target":"other","message":"ignored","fields":{"uptime_ms":101}}"#, "\n",
-        r#"{"target":"startup","message":"startup milestone","fields":{"uptime_ms":225,"milestone":"fully_loaded","delta_ms":7,"utc":"2026-11-29T00:00:01Z"}}"#, "\n",
+        r#"{"message":"session start","fields":{"pid":7}}"#,
+        "\n",
+        r#"{"target":"startup","message":"startup milestone","fields":{"uptime_ms":1,"milestone":"old"}}"#,
+        "\n",
+        r#"{"message":"session start","fields":{"pid":42}}"#,
+        "\n",
+        r#"{"target":"startup","message":"startup step","fields":{"uptime_ms":100,"step":"core runtime","utc":"2026-11-29T00:00:00Z"}}"#,
+        "\n",
+        r#"{"target":"other","message":"ignored","fields":{"uptime_ms":101}}"#,
+        "\n",
+        r#"{"target":"startup","message":"startup milestone","fields":{"uptime_ms":225,"milestone":"fully_loaded","delta_ms":7,"utc":"2026-11-29T00:00:01Z"}}"#,
+        "\n",
     );
 
     #[test]
@@ -240,7 +299,10 @@ mod tests {
 
     #[test]
     fn a_different_process_is_rejected() {
-        assert_eq!(read_trace(Cursor::new(TRACE), 7).err().unwrap().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            read_trace(Cursor::new(TRACE), 7).err().unwrap().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]
@@ -265,14 +327,20 @@ mod tests {
 
     #[test]
     fn an_empty_log_has_no_startup_trace() {
-        assert_eq!(read_trace(Cursor::new(""), 42).err().unwrap().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            read_trace(Cursor::new(""), 42).err().unwrap().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]
     #[ignore = "Requires EQUICORD_PHOENIX_LOG and EQUICORD_PHOENIX_PID for a local Phoenix session."]
     fn local_phoenix_startup_trace_is_readable() {
         let path = std::env::var_os("EQUICORD_PHOENIX_LOG").expect("Set EQUICORD_PHOENIX_LOG.");
-        let pid = std::env::var("EQUICORD_PHOENIX_PID").expect("Set EQUICORD_PHOENIX_PID.").parse().unwrap();
+        let pid = std::env::var("EQUICORD_PHOENIX_PID")
+            .expect("Set EQUICORD_PHOENIX_PID.")
+            .parse()
+            .unwrap();
         let trace = read_trace(File::open(path).unwrap(), pid).unwrap();
         assert!(!trace.events.is_empty());
         assert!(trace.events.iter().any(|event| event.name == "fully_loaded"));

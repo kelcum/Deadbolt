@@ -46,8 +46,11 @@ pub fn disable(image: &Image) -> String {
 
 // The expiry state fn shares its callers with the build_expiry.rs:161 fn, on Linux through the GOT.
 fn locate(image: &Image, needles: [&[u8]; 3]) -> Result<usize, String> {
-    let refs: Vec<usize> =
-        image.location(b"build_expiry.rs", 161, 49).into_iter().flat_map(|at| image.lea_refs(at)).collect();
+    let refs: Vec<usize> = image
+        .location(b"build_expiry.rs", 161, 49)
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .collect();
     let [lea] = refs.as_slice() else {
         return Err(format!("build expiry: anchor not unique ({} matches)", refs.len()));
     };
@@ -68,8 +71,12 @@ fn locate(image: &Image, needles: [&[u8]; 3]) -> Result<usize, String> {
 
     let mut targets = Vec::new();
     for caller in callers {
-        let Some((start, end)) = image.function_bounds(caller) else { continue };
-        let Some(bytes) = image.read(start, end - start) else { continue };
+        let Some((start, end)) = image.function_bounds(caller) else {
+            continue;
+        };
+        let Some(bytes) = image.read(start, end - start) else {
+            continue;
+        };
         for ins in Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE) {
             match ins.code() {
                 Code::Call_rel32_64 => targets.push(ins.near_branch_target() as usize),
@@ -90,7 +97,9 @@ fn locate(image: &Image, needles: [&[u8]; 3]) -> Result<usize, String> {
         .enumerate()
         .filter(|&(i, &target)| {
             let next = targets.get(i + 1).copied().unwrap_or(usize::MAX);
-            let end = image.function_bounds(target).map_or(target.saturating_add(WINDOW).min(next), |(_, end)| end);
+            let end = image
+                .function_bounds(target)
+                .map_or(target.saturating_add(WINDOW).min(next), |(_, end)| end);
             needles.into_iter().all(|needle| image.contains_in(target, end, needle))
         })
         .map(|(_, &target)| target)
@@ -113,13 +122,28 @@ mod tests {
 
     #[test]
     fn locates_the_expiry_state() {
-        let pe: [&[u8]; 3] =
-            [b"\x00\x08\x19\x48", b"\x00\x84\x0c\x24", b"\x31\xc0\x89\x01\x48\x89\xc8\xc3"];
-        let elf: [&[u8]; 3] =
-            [b"\x48\x05\x00\x08\x19\x48", b"\x48\x3d\x00\x84\x0c\x24", b"\x31\xc0\x89\x07\x48\x89\xf8\xc3"];
-        for (variable, needles, expected) in [("EQUICORD_TEST_PE", pe, 0x7fe6560), ("EQUICORD_TEST_ELF", elf, 0x1924ad40)] {
-            let Some((_memory, image)) = load(variable) else { continue };
-            assert_eq!(locate(&image, needles).map(|at| at - image.base), Ok(expected), "{variable}");
+        let pe: [&[u8]; 3] = [
+            b"\x00\x08\x19\x48",
+            b"\x00\x84\x0c\x24",
+            b"\x31\xc0\x89\x01\x48\x89\xc8\xc3",
+        ];
+        let elf: [&[u8]; 3] = [
+            b"\x48\x05\x00\x08\x19\x48",
+            b"\x48\x3d\x00\x84\x0c\x24",
+            b"\x31\xc0\x89\x07\x48\x89\xf8\xc3",
+        ];
+        for (variable, needles, expected) in [
+            ("EQUICORD_TEST_PE", pe, 0x7fe6560),
+            ("EQUICORD_TEST_ELF", elf, 0x1924ad40),
+        ] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            assert_eq!(
+                locate(&image, needles).map(|at| at - image.base),
+                Ok(expected),
+                "{variable}"
+            );
         }
     }
 }

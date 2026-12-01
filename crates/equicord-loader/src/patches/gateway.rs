@@ -34,7 +34,11 @@ extern "C-unwind" fn detour(
         } else {
             (ptr, len)
         };
-        if len == 0 { &[] } else { std::slice::from_raw_parts(ptr as *const u8, len) }
+        if len == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(ptr as *const u8, len)
+        }
     };
     if bytes.first() == Some(&0x83) && !ETF_SEEN.swap(true, Ordering::Relaxed) {
         log("gateway: this session uses ETF, plugins will not see its events");
@@ -106,8 +110,14 @@ mod tests {
     #[test]
     fn locates_the_frame_handler() {
         for (variable, expected) in [("EQUICORD_TEST_PE", 0xb458fe0), ("EQUICORD_TEST_ELF", 0x177b5670)] {
-            let Some((_memory, image)) = load(variable) else { continue };
-            assert_eq!(super::frame(&image).map(|at| at - image.base), Ok(expected), "{variable}");
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            assert_eq!(
+                super::frame(&image).map(|at| at - image.base),
+                Ok(expected),
+                "{variable}"
+            );
         }
     }
 }

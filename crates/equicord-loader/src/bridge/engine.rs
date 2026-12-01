@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 
 use super::{Source, Task};
 use crate::api::gateway::{self, Verdict};
-use crate::api::{rest, settings_model};
 use crate::api::settings_model::{Choice, Literal, Setting};
+use crate::api::{rest, settings_model};
 use crate::patches::declared;
 use crate::plugins::{self, Plugin};
 use crate::{home, log};
@@ -74,7 +74,10 @@ fn settings(name: &str, defined: &Value) -> &'static [Setting] {
             .into_iter()
             .flatten()
             .filter_map(|choice| {
-                Some(Choice { label: leak(choice["label"].as_str()?), value: literal(&choice["value"])? })
+                Some(Choice {
+                    label: leak(choice["label"].as_str()?),
+                    value: literal(&choice["value"])?,
+                })
             })
             .collect();
         out.push(Setting {
@@ -108,99 +111,160 @@ fn unsubscribe(shared: &Shared, name: &str, kind: &str, event: &str) {
 
 fn add_timer(shared: &Shared, name: &str, id: u32, wait: f64) {
     let wait = Duration::from_millis(wait.clamp(0.0, 1e10) as u64);
-    shared.timers.borrow_mut().insert((Instant::now() + wait, id), name.to_owned());
+    shared
+        .timers
+        .borrow_mut()
+        .insert((Instant::now() + wait, id), name.to_owned());
 }
 
 fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Result<Object<'js>> {
     let host = Object::new(ctx.clone())?;
     let owner = name.to_owned();
-    host.set("log", Function::new(ctx.clone(), move |level: String, message: String| {
-        log(&format!("{owner}: {}{message}", if level == "info" { String::new() } else { format!("{level}: ") }));
-    })?)?;
-    let owner = name.to_owned();
-    host.set("getSetting", Function::new(ctx.clone(), move |key: String| {
-        settings_model::value(&format!("plugins.{owner}.{key}")).map(|value| value.to_string())
-    })?)?;
-    let owner = name.to_owned();
-    host.set("setSetting", Function::new(ctx.clone(), move |key: String, json: String| {
-        let Ok(value) = serde_json::from_str(&json) else { return false };
-        settings_model::put(&format!("plugins.{owner}.{key}"), value);
-        true
-    })?)?;
-    let (owner, state) = (name.to_owned(), shared.clone());
-    host.set("defineSettings", Function::new(ctx.clone(), move |json: String| {
-        let defined = serde_json::from_str(&json).unwrap_or_default();
-        state.settings.borrow_mut().insert(owner.clone(), defined);
-    })?)?;
-    let (owner, state) = (name.to_owned(), shared.clone());
-    host.set("subscribe", Function::new(ctx.clone(), move |kind: String, event: String| {
-        let mut subscriptions = state.subscriptions.borrow_mut();
-        let entry = subscriptions.entry((kind.clone(), event.clone())).or_insert_with(|| {
-            let id = if kind == "before" {
-                gateway::before(&event, super::ask)
-            } else {
-                gateway::after(&event, |event, data| {
-                    super::send(Task::After { event: event.to_owned(), data: data.to_owned() });
-                })
-            };
-            (id, Vec::new())
-        });
-        entry.1.push(owner.clone());
-    })?)?;
-    let (owner, state) = (name.to_owned(), shared.clone());
-    host.set("unsubscribe", Function::new(ctx.clone(), move |kind: String, event: String| {
-        unsubscribe(&state, &owner, &kind, &event);
-    })?)?;
-    let (owner, state) = (name.to_owned(), shared.clone());
-    host.set("setTimer", Function::new(ctx.clone(), move |wait: f64| {
-        let id = state.next_timer.get() + 1;
-        state.next_timer.set(id);
-        add_timer(&state, &owner, id, wait);
-        id
-    })?)?;
-    let (owner, state) = (name.to_owned(), shared.clone());
-    host.set("restartTimer", Function::new(ctx.clone(), move |id: u32, wait: f64| {
-        add_timer(&state, &owner, id, wait);
-    })?)?;
-    let (owner, state) = (name.to_owned(), shared.clone());
-    host.set("clearTimer", Function::new(ctx.clone(), move |id: u32| {
-        state.timers.borrow_mut().retain(|(_, other), name| *other != id || *name != owner);
-    })?)?;
-    let owner = name.to_owned();
-    host.set("readStorage", Function::new(ctx.clone(), move || std::fs::read_to_string(storage_path(&owner)).ok())?)?;
-    let owner = name.to_owned();
-    host.set("writeStorage", Function::new(ctx.clone(), move |json: String| {
-        let path = storage_path(&owner);
-        let tmp = path.with_extension("json.tmp");
-        let written = std::fs::create_dir_all(home().join("plugins-data"))
-            .and_then(|()| std::fs::write(&tmp, json))
-            .and_then(|()| std::fs::rename(&tmp, &path));
-        if let Err(err) = written {
-            log(&format!("{owner}: storage could not be saved: {err}"));
-        }
-    })?)?;
-    let owner = name.to_owned();
-    host.set("request", Function::new(ctx.clone(), move |id: u32, json: String| {
-        let owner = owner.clone();
-        rest::send(&json, move |result| {
-            let json = match result {
-                Ok(response) => {
-                    json!({ "status": response.status, "headers": response.headers, "text": response.text })
+    host.set(
+        "log",
+        Function::new(ctx.clone(), move |level: String, message: String| {
+            log(&format!(
+                "{owner}: {}{message}",
+                if level == "info" {
+                    String::new()
+                } else {
+                    format!("{level}: ")
                 }
-                Err(error) => json!({ "error": error }),
+            ));
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "getSetting",
+        Function::new(ctx.clone(), move |key: String| {
+            settings_model::value(&format!("plugins.{owner}.{key}")).map(|value| value.to_string())
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "setSetting",
+        Function::new(ctx.clone(), move |key: String, json: String| {
+            let Ok(value) = serde_json::from_str(&json) else {
+                return false;
             };
-            super::send(Task::Settled { plugin: owner, id, json: json.to_string() });
-        });
-    })?)?;
+            settings_model::put(&format!("plugins.{owner}.{key}"), value);
+            true
+        })?,
+    )?;
+    let (owner, state) = (name.to_owned(), shared.clone());
+    host.set(
+        "defineSettings",
+        Function::new(ctx.clone(), move |json: String| {
+            let defined = serde_json::from_str(&json).unwrap_or_default();
+            state.settings.borrow_mut().insert(owner.clone(), defined);
+        })?,
+    )?;
+    let (owner, state) = (name.to_owned(), shared.clone());
+    host.set(
+        "subscribe",
+        Function::new(ctx.clone(), move |kind: String, event: String| {
+            let mut subscriptions = state.subscriptions.borrow_mut();
+            let entry = subscriptions.entry((kind.clone(), event.clone())).or_insert_with(|| {
+                let id = if kind == "before" {
+                    gateway::before(&event, super::ask)
+                } else {
+                    gateway::after(&event, |event, data| {
+                        super::send(Task::After {
+                            event: event.to_owned(),
+                            data: data.to_owned(),
+                        });
+                    })
+                };
+                (id, Vec::new())
+            });
+            entry.1.push(owner.clone());
+        })?,
+    )?;
+    let (owner, state) = (name.to_owned(), shared.clone());
+    host.set(
+        "unsubscribe",
+        Function::new(ctx.clone(), move |kind: String, event: String| {
+            unsubscribe(&state, &owner, &kind, &event);
+        })?,
+    )?;
+    let (owner, state) = (name.to_owned(), shared.clone());
+    host.set(
+        "setTimer",
+        Function::new(ctx.clone(), move |wait: f64| {
+            let id = state.next_timer.get() + 1;
+            state.next_timer.set(id);
+            add_timer(&state, &owner, id, wait);
+            id
+        })?,
+    )?;
+    let (owner, state) = (name.to_owned(), shared.clone());
+    host.set(
+        "restartTimer",
+        Function::new(ctx.clone(), move |id: u32, wait: f64| {
+            add_timer(&state, &owner, id, wait);
+        })?,
+    )?;
+    let (owner, state) = (name.to_owned(), shared.clone());
+    host.set(
+        "clearTimer",
+        Function::new(ctx.clone(), move |id: u32| {
+            state
+                .timers
+                .borrow_mut()
+                .retain(|(_, other), name| *other != id || *name != owner);
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "readStorage",
+        Function::new(ctx.clone(), move || std::fs::read_to_string(storage_path(&owner)).ok())?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "writeStorage",
+        Function::new(ctx.clone(), move |json: String| {
+            let path = storage_path(&owner);
+            let tmp = path.with_extension("json.tmp");
+            let written = std::fs::create_dir_all(home().join("plugins-data"))
+                .and_then(|()| std::fs::write(&tmp, json))
+                .and_then(|()| std::fs::rename(&tmp, &path));
+            if let Err(err) = written {
+                log(&format!("{owner}: storage could not be saved: {err}"));
+            }
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "request",
+        Function::new(ctx.clone(), move |id: u32, json: String| {
+            let owner = owner.clone();
+            rest::send(&json, move |result| {
+                let json = match result {
+                    Ok(response) => {
+                        json!({ "status": response.status, "headers": response.headers, "text": response.text })
+                    }
+                    Err(error) => json!({ "error": error }),
+                };
+                super::send(Task::Settled {
+                    plugin: owner,
+                    id,
+                    json: json.to_string(),
+                });
+            });
+        })?,
+    )?;
     host.set("natives", Function::new(ctx.clone(), || plugins::natives::names())?)?;
-    host.set("callNative", Function::new(ctx.clone(), |name: String, args: String| {
-        let args = serde_json::from_str(&args).unwrap_or_default();
-        match plugins::natives::call(&name, &args) {
-            Ok(value) => json!({ "value": value }),
-            Err(error) => json!({ "error": error }),
-        }
-        .to_string()
-    })?)?;
+    host.set(
+        "callNative",
+        Function::new(ctx.clone(), |name: String, args: String| {
+            let args = serde_json::from_str(&args).unwrap_or_default();
+            match plugins::natives::call(&name, &args) {
+                Ok(value) => json!({ "value": value }),
+                Err(error) => json!({ "error": error }),
+            }
+            .to_string()
+        })?,
+    )?;
     Ok(host)
 }
 
@@ -234,7 +298,11 @@ impl Engine {
                 .unwrap_or_else(|| "unknown error".to_owned());
             log(&format!("{name}: unhandled rejection: {reason}"));
         })));
-        Ok(Engine { loaded: Vec::new(), shared, runtime })
+        Ok(Engine {
+            loaded: Vec::new(),
+            shared,
+            runtime,
+        })
     }
 
     pub fn load(&mut self, source: Source) {
@@ -268,7 +336,12 @@ impl Engine {
             return Err("it never called definePlugin".to_owned());
         }
 
-        let defined = self.shared.settings.borrow_mut().remove(&source.name).unwrap_or_default();
+        let defined = self
+            .shared
+            .settings
+            .borrow_mut()
+            .remove(&source.name)
+            .unwrap_or_default();
         let plugin: &'static Plugin = Box::leak(Box::new(Plugin {
             name: leak(&source.name),
             description: leak(source.manifest["description"].as_str().unwrap_or("")),
@@ -281,7 +354,13 @@ impl Engine {
             settings: settings(&source.name, &defined),
         }));
         plugins::register(plugin);
-        self.loaded.push(Loaded { plugin, context, bridge, running: false, strikes: 0 });
+        self.loaded.push(Loaded {
+            plugin,
+            context,
+            bridge,
+            running: false,
+            strikes: 0,
+        });
         self.sync(self.loaded.len() - 1);
         Ok(())
     }
@@ -341,7 +420,9 @@ impl Engine {
 
     fn stop(&mut self, index: usize) {
         self.loaded[index].running = false;
-        self.call(index, TASK_LIMIT, |_, bridge| bridge.get::<_, Function>("stop")?.call::<_, ()>(()));
+        self.call(index, TASK_LIMIT, |_, bridge| {
+            bridge.get::<_, Function>("stop")?.call::<_, ()>(())
+        });
         self.release(self.loaded[index].plugin.name);
     }
 
@@ -356,7 +437,9 @@ impl Engine {
             return self.stop(index);
         }
         self.loaded[index].running = true;
-        let started = self.call(index, TASK_LIMIT, |_, bridge| bridge.get::<_, Function>("start")?.call::<_, ()>(()));
+        let started = self.call(index, TASK_LIMIT, |_, bridge| {
+            bridge.get::<_, Function>("start")?.call::<_, ()>(())
+        });
         if started.is_none() && self.loaded[index].running {
             self.stop(index);
         }
@@ -364,12 +447,20 @@ impl Engine {
 
     fn listeners(&self, kind: &str, event: &str) -> Vec<usize> {
         let subscriptions = self.shared.subscriptions.borrow();
-        let listed = |event: &str| subscriptions.get(&(kind.to_owned(), event.to_owned())).map(|(_, names)| names);
+        let listed = |event: &str| {
+            subscriptions
+                .get(&(kind.to_owned(), event.to_owned()))
+                .map(|(_, names)| names)
+        };
         self.loaded
             .iter()
             .enumerate()
             .filter(|(_, loaded)| {
-                [event, "*"].into_iter().filter_map(listed).flatten().any(|name| name == loaded.plugin.name)
+                [event, "*"]
+                    .into_iter()
+                    .filter_map(listed)
+                    .flatten()
+                    .any(|name| name == loaded.plugin.name)
             })
             .map(|(index, _)| index)
             .collect()
@@ -402,12 +493,21 @@ impl Engine {
                 Some(Verdict::Pass) | None => {}
             }
         }
-        if changed { Verdict::Replace(data) } else { Verdict::Pass }
+        if changed {
+            Verdict::Replace(data)
+        } else {
+            Verdict::Pass
+        }
     }
 
     pub fn handle(&mut self, task: Task) {
         match task {
-            Task::Before { event, data, deadline, reply } => {
+            Task::Before {
+                event,
+                data,
+                deadline,
+                reply,
+            } => {
                 if Instant::now() < deadline {
                     let verdict = self.before(&event, data, deadline);
                     let _ = reply.try_send(verdict);
@@ -416,7 +516,9 @@ impl Engine {
             Task::After { event, data } => {
                 for index in self.listeners("after", &event) {
                     self.call(index, TASK_LIMIT, |_, bridge| {
-                        bridge.get::<_, Function>("after")?.call::<_, ()>((event.as_str(), data.as_str()))
+                        bridge
+                            .get::<_, Function>("after")?
+                            .call::<_, ()>((event.as_str(), data.as_str()))
                     });
                 }
             }
@@ -454,8 +556,14 @@ impl Engine {
                 std::mem::replace(&mut *timers, later).into_iter().collect()
             };
             for ((_, id), name) in due {
-                if let Some(index) = self.loaded.iter().position(|loaded| loaded.plugin.name == name && loaded.running) {
-                    self.call(index, TASK_LIMIT, |_, bridge| bridge.get::<_, Function>("timer")?.call::<_, ()>((id,)));
+                if let Some(index) = self
+                    .loaded
+                    .iter()
+                    .position(|loaded| loaded.plugin.name == name && loaded.running)
+                {
+                    self.call(index, TASK_LIMIT, |_, bridge| {
+                        bridge.get::<_, Function>("timer")?.call::<_, ()>((id,))
+                    });
                 }
             }
             let next = self.shared.timers.borrow().keys().next().map(|(at, _)| *at);

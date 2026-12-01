@@ -76,7 +76,12 @@ fn avatar(id: u64) -> Option<&'static str> {
     rest::send(&request, move |result| {
         let user = match result {
             Ok(response) if response.status == 200 => serde_json::from_str::<Value>(&response.text).unwrap_or_default(),
-            Ok(response) => return crate::log(&format!("plugins: avatar {id} lookup failed with status {}", response.status)),
+            Ok(response) => {
+                return crate::log(&format!(
+                    "plugins: avatar {id} lookup failed with status {}",
+                    response.status
+                ))
+            }
             Err(err) => return crate::log(&format!("plugins: avatar {id} lookup failed: {err}")),
         };
         let hash = user["user"]["avatar"].as_str().map(str::to_owned);
@@ -90,7 +95,10 @@ fn avatar(id: u64) -> Option<&'static str> {
             };
             let path = intern(format!("equicord/avatars/{id}.png"));
             artwork::add(path, Vec::leak(bytes));
-            AVATARS.lock().unwrap_or_else(|err| err.into_inner()).insert(id, Some(path));
+            AVATARS
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .insert(id, Some(path));
         });
     });
     None
@@ -124,7 +132,9 @@ fn chip(g: &Gpui, text: &'static str) -> Div {
 }
 
 fn set(name: &'static str, enabled: bool) {
-    let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else { return };
+    let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
+        return;
+    };
     settings_model::set(&plugin.key(), enabled);
     if plugin.restart_needed {
         RESTART.store(true, Ordering::Relaxed);
@@ -132,14 +142,23 @@ fn set(name: &'static str, enabled: bool) {
 }
 
 fn disable_all() {
-    for plugin in plugins::all().into_iter().filter(|plugin| !plugin.required && plugin.enabled()) {
+    for plugin in plugins::all()
+        .into_iter()
+        .filter(|plugin| !plugin.required && plugin.enabled())
+    {
         set(plugin.name, false);
     }
 }
 
 fn change(key: &str, value: impl FnOnce(&Setting) -> Option<Value>) {
     let all = plugins::all();
-    let Some(setting) = all.iter().flat_map(|plugin| plugin.settings).find(|setting| setting.key == key) else { return };
+    let Some(setting) = all
+        .iter()
+        .flat_map(|plugin| plugin.settings)
+        .find(|setting| setting.key == key)
+    else {
+        return;
+    };
     if let Some(value) = value(setting) {
         settings_model::put(key, value);
         if setting.restart_needed {
@@ -150,17 +169,30 @@ fn change(key: &str, value: impl FnOnce(&Setting) -> Option<Value>) {
 
 // Button arguments are "<key> <choice index>" or "<key> <step>".
 fn choose(arg: &'static str) {
-    let Some((key, index)) = arg.rsplit_once(' ') else { return };
-    change(key, |setting| Some(setting.choices.get(index.parse::<usize>().ok()?)?.value.value()));
+    let Some((key, index)) = arg.rsplit_once(' ') else {
+        return;
+    };
+    change(key, |setting| {
+        Some(setting.choices.get(index.parse::<usize>().ok()?)?.value.value())
+    });
 }
 
 fn step(arg: &'static str) {
-    let Some((key, step)) = arg.rsplit_once(' ') else { return };
-    change(key, |setting| Some(Value::from(setting.value().as_f64()? + step.parse::<f64>().ok()?)));
+    let Some((key, step)) = arg.rsplit_once(' ') else {
+        return;
+    };
+    change(key, |setting| {
+        Some(Value::from(setting.value().as_f64()? + step.parse::<f64>().ok()?))
+    });
 }
 
 fn reset_all(arg: &'static str) {
-    let Some(plugin) = plugins::all().into_iter().find(|plugin| Some(plugin.name) == arg.strip_suffix(" defaults")) else { return };
+    let Some(plugin) = plugins::all()
+        .into_iter()
+        .find(|plugin| Some(plugin.name) == arg.strip_suffix(" defaults"))
+    else {
+        return;
+    };
     for setting in plugin.settings {
         change(setting.key, |setting| Some(setting.default.value()));
     }
@@ -179,7 +211,11 @@ fn paste(arg: &'static str) {
             return;
         }
         let memory = GetClipboardData(CF_UNICODETEXT);
-        let units = if memory.is_null() { std::ptr::null() } else { GlobalLock(memory) };
+        let units = if memory.is_null() {
+            std::ptr::null()
+        } else {
+            GlobalLock(memory)
+        };
         let text = (!units.is_null()).then(|| {
             let units = std::slice::from_raw_parts(units, GlobalSize(memory) / 2);
             let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
@@ -194,7 +230,9 @@ fn paste(arg: &'static str) {
 }
 
 fn info(name: &'static str) -> (&'static str, &'static str) {
-    let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else { return (name, "") };
+    let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
+        return (name, "");
+    };
     let authors: Vec<&str> = plugin.authors.iter().map(|dev| dev.name).collect();
     let mut message = format!("{}\n\nAuthors: {}", plugin.description, authors.join(", "));
     if plugin.required {
@@ -227,7 +265,10 @@ fn halves(g: &Gpui, left: Div, right: Div) -> Div {
 
 fn stat(g: &Gpui, label: &'static str, value: &'static str) -> Div {
     let section = g.style(g.stack(4.0), |style| style.put(style.layout.align_items, CENTER));
-    g.child(g.child(section, g.text(label, 14.0, 600.0, TEXT)), g.text(value, 20.0, 700.0, TEXT))
+    g.child(
+        g.child(section, g.text(label, 14.0, 600.0, TEXT)),
+        g.text(value, 20.0, 700.0, TEXT),
+    )
 }
 
 fn tile(g: &Gpui, sections: &[(&'static str, &'static str)]) -> Div {
@@ -251,9 +292,22 @@ fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
     // The Mana button only catches the click; the bare icon is drawn over it.
     let settings = plugin.settings.iter().any(|setting| !setting.hidden);
     let id = intern(format!("{}-info", plugin.name));
-    let icon = g.hover_icon(if settings { "icons/Settings.svg" } else { "icons/CircleInformation.svg" }, 20.0, ICON, TEXT);
+    let icon = g.hover_icon(
+        if settings {
+            "icons/Settings.svg"
+        } else {
+            "icons/CircleInformation.svg"
+        },
+        20.0,
+        ICON,
+        TEXT,
+    );
     let button = g.modal_button(g.div(), id, plugin.name, modal);
-    let button = if button.is_none() && !settings { g.info_button(g.div(), id, plugin.name, info) } else { button };
+    let button = if button.is_none() && !settings {
+        g.info_button(g.div(), id, plugin.name, info)
+    } else {
+        button
+    };
     let icon = match button {
         Some(button) => overlay(g, button, icon),
         None => icon,
@@ -261,7 +315,9 @@ fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
     let controls = g.child(row(g, 18.0, START), icon);
     let change: fn(&'static str, bool) = if plugin.required { |_, _| {} } else { set };
     let controls = g.child(controls, g.switch_row(plugin.name, "", "", plugin.enabled(), change));
-    let header = g.style(row(g, 8.0, SPACE_BETWEEN), |style| style.px::<1>(style.layout.size + 8, 24.0));
+    let header = g.style(row(g, 8.0, SPACE_BETWEEN), |style| {
+        style.px::<1>(style.layout.size + 8, 24.0)
+    });
     let header = g.child(g.child(header, g.text(plugin.name, 16.0, 700.0, TEXT)), controls);
     let note = g.style(g.text(plugin.description, 13.0, 0.0, MUTED), |style| {
         style.px::<1>(style.layout.line_height, 16.25);
@@ -279,7 +335,10 @@ fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
 }
 
 fn grid(g: &Gpui, mut page: Div, required: bool) -> Div {
-    let plugins: Vec<_> = plugins::all().into_iter().filter(|plugin| plugin.required == required).collect();
+    let plugins: Vec<_> = plugins::all()
+        .into_iter()
+        .filter(|plugin| plugin.required == required)
+        .collect();
     for pair in plugins.chunks(2) {
         let right = pair.get(1).map_or_else(|| g.div(), |plugin| card(g, plugin));
         page = g.child(page, halves(g, card(g, pair[0]), right));
@@ -291,25 +350,56 @@ fn management(g: &Gpui, enabled: usize) -> Div {
     let card = g.card(4.0, 16.0, SURFACE, true);
     if RESTART.load(Ordering::Relaxed) {
         let card = g.child(card, g.text("Restart required!", 16.0, 700.0, TEXT));
-        let card = g.child(card, g.text("Restart now to apply new plugins and their settings", 14.0, 0.0, MUTED));
-        return g.child(card, g.button(row(g, 0.0, START), "Restart", PRIMARY, relaunch::request));
+        let card = g.child(
+            card,
+            g.text("Restart now to apply new plugins and their settings", 14.0, 0.0, MUTED),
+        );
+        return g.child(
+            card,
+            g.button(row(g, 0.0, START), "Restart", PRIMARY, relaunch::request),
+        );
     }
     let card = g.child(card, g.text("Plugin Management", 16.0, 700.0, TEXT));
-    let card = g.child(card, g.text("Press the cog wheel or info icon to get more info on a plugin", 14.0, 0.0, MUTED));
-    let card = g.child(card, g.text("Plugins with a cog wheel have settings you can modify!", 14.0, 0.0, MUTED));
+    let card = g.child(
+        card,
+        g.text(
+            "Press the cog wheel or info icon to get more info on a plugin",
+            14.0,
+            0.0,
+            MUTED,
+        ),
+    );
+    let card = g.child(
+        card,
+        g.text(
+            "Plugins with a cog wheel have settings you can modify!",
+            14.0,
+            0.0,
+            MUTED,
+        ),
+    );
     if enabled == 0 {
         return card;
     }
-    g.child(card, g.button(row(g, 0.0, FLEX_END), "Disable All Plugins", DANGER, disable_all))
+    g.child(
+        card,
+        g.button(row(g, 0.0, FLEX_END), "Disable All Plugins", DANGER, disable_all),
+    )
 }
 
 fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
     let value = setting.value();
     if setting.choices.is_empty() && matches!(setting.default, Literal::Bool(_)) {
         let checked = value.as_bool().unwrap_or_default();
-        return g.switch_row(setting.key, setting.label, setting.description, checked, |key, checked| {
-            change(key, |_| Some(Value::Bool(checked)));
-        });
+        return g.switch_row(
+            setting.key,
+            setting.label,
+            setting.description,
+            checked,
+            |key, checked| {
+                change(key, |_| Some(Value::Bool(checked)));
+            },
+        );
     }
     let mut content = g.child(g.stack(8.0), g.text(setting.label, 16.0, 600.0, TEXT));
     if !setting.description.is_empty() {
@@ -329,7 +419,13 @@ fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
         };
         let shown = g.text(intern(text), 14.0, 0.0, TEXT);
         let button = |label, action: &str, click| {
-            g.button_for(g.div(), intern(format!("{} {action}", setting.key)), label, SECONDARY, click)
+            g.button_for(
+                g.div(),
+                intern(format!("{} {action}", setting.key)),
+                label,
+                SECONDARY,
+                click,
+            )
         };
         if number {
             controls = g.child(controls, button("-", "-1", step));
@@ -346,21 +442,35 @@ fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
 
 // The body of Phoenix's modal for a plugin, laid out like Equicord's PluginModal.
 fn modal(g: &Gpui, name: &'static str) -> Div {
-    let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else { return g.div() };
+    let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
+        return g.div();
+    };
     let mut about = g.child(g.stack(8.0), g.text(plugin.description, 14.0, 0.0, TEXT));
     if plugin.required {
         about = g.child(about, g.text("This plugin is required.", 14.0, 0.0, MUTED));
     } else if plugin.restart_needed {
-        about = g.child(about, g.text("Changes to this plugin need a restart.", 14.0, 0.0, MUTED));
+        about = g.child(
+            about,
+            g.text("Changes to this plugin need a restart.", 14.0, 0.0, MUTED),
+        );
     }
     if !plugin.tags.is_empty() {
-        about = g.child(about, plugin.tags.iter().fold(row(g, 6.0, START), |tags, tag| g.child(tags, chip(g, tag))));
+        about = g.child(
+            about,
+            plugin
+                .tags
+                .iter()
+                .fold(row(g, 6.0, START), |tags, tag| g.child(tags, chip(g, tag))),
+        );
     }
     let mut body = g.child(g.stack(16.0), about);
     if !plugin.authors.is_empty() {
         let avatars = plugin.authors.iter().fold(row(g, 2.0, START), |avatars, author| {
             let image = (author.id != 0)
-                .then(|| g.native_avatar(author.id, author.name, 1).or_else(|| avatar(author.id).map(|path| g.rounded_image(path, 20.0))))
+                .then(|| {
+                    g.native_avatar(author.id, author.name, 1)
+                        .or_else(|| avatar(author.id).map(|path| g.rounded_image(path, 20.0)))
+                })
                 .flatten();
             match image {
                 Some(image) => {
@@ -374,33 +484,60 @@ fn modal(g: &Gpui, name: &'static str) -> Div {
                 None => avatars,
             }
         });
-        body = g.child(body, g.child(g.child(g.stack(6.0), g.text("Authors", 16.0, 700.0, TEXT)), avatars));
+        body = g.child(
+            body,
+            g.child(g.child(g.stack(6.0), g.text("Authors", 16.0, 700.0, TEXT)), avatars),
+        );
     }
     let mut settings = g.child(g.stack(8.0), g.text("Settings", 16.0, 700.0, TEXT));
     let visible: Vec<_> = plugin.settings.iter().filter(|setting| !setting.hidden).collect();
     if visible.is_empty() {
-        return g.child(body, g.child(settings, g.text("There are no settings for this plugin.", 14.0, 0.0, MUTED)));
+        return g.child(
+            body,
+            g.child(
+                settings,
+                g.text("There are no settings for this plugin.", 14.0, 0.0, MUTED),
+            ),
+        );
     }
     for setting in visible {
         settings = g.child(settings, setting_row(g, setting));
     }
-    let reset = g.button_for(row(g, 0.0, START), intern(format!("{name} defaults")), "Reset", DANGER, reset_all);
+    let reset = g.button_for(
+        row(g, 0.0, START),
+        intern(format!("{name} defaults")),
+        "Reset",
+        DANGER,
+        reset_all,
+    );
     g.child(g.child(body, settings), reset)
 }
 
 pub fn render(g: &Gpui) -> Div {
     let plugins = plugins::all();
     let count = |n: usize| intern(n.to_string());
-    let enabled = plugins.iter().filter(|plugin| !plugin.required && plugin.enabled()).count();
+    let enabled = plugins
+        .iter()
+        .filter(|plugin| !plugin.required && plugin.enabled())
+        .count();
     let user = plugins.iter().filter(|plugin| plugin.userplugin).count();
     let page = g.child(g.stack(16.0), management(g, enabled));
     let stats = halves(
         g,
-        tile(g, &[("Enabled Plugins", count(enabled)), ("Total Plugins", count(plugins.len()))]),
+        tile(
+            g,
+            &[
+                ("Enabled Plugins", count(enabled)),
+                ("Total Plugins", count(plugins.len())),
+            ],
+        ),
         tile(g, &[("Total Userplugins", count(user))]),
     );
     let page = g.child(page, stats);
     let page = grid(g, g.child(page, g.text("Plugins", 16.0, 700.0, TEXT)), false);
-    let page = g.child(g.child(page, g.divider()), g.text("Required Plugins", 16.0, 700.0, TEXT));
+    let page = g.child(
+        g.child(page, g.divider()),
+        g.text("Required Plugins", 16.0, 700.0, TEXT),
+    );
     g.center(grid(g, page, true))
 }

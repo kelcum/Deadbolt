@@ -27,7 +27,11 @@ pub struct SharedString {
 
 impl SharedString {
     pub fn new(text: &'static str) -> SharedString {
-        SharedString { tag: 0x18, ptr: text.as_ptr(), len: text.len() }
+        SharedString {
+            tag: 0x18,
+            ptr: text.as_ptr(),
+            len: text.len(),
+        }
     }
 }
 
@@ -111,8 +115,13 @@ impl Raster {
         let mut matches = Vec::new();
         for literal in image.find(b"features_ui/orbs/balance_widget_card_asset.png") {
             for site in image.lea_refs(literal) {
-                let Some(location) = decode(image, site, 0x20).ok().and_then(|code| code.into_iter().nth(1)) else { continue };
-                if location.mnemonic() != Mnemonic::Lea || location.op0_register() != args[3] || !location.is_ip_rel_memory_operand() {
+                let Some(location) = decode(image, site, 0x20).ok().and_then(|code| code.into_iter().nth(1)) else {
+                    continue;
+                };
+                if location.mnemonic() != Mnemonic::Lea
+                    || location.op0_register() != args[3]
+                    || !location.is_ip_rel_memory_operand()
+                {
                     continue;
                 }
                 let calls = direct_calls(image, site, 0x85, false)?;
@@ -121,7 +130,11 @@ impl Raster {
                     let secondary = load(image, *height, args[1])?;
                     let extent = immediate(image, *add, args32[2])?;
                     if secondary == style_box && style_box + 8 <= extent && extent <= limit {
-                        matches.push(Self { construct: *construct, add: *add, style_box });
+                        matches.push(Self {
+                            construct: *construct,
+                            add: *add,
+                            style_box,
+                        });
                     }
                 }
             }
@@ -159,7 +172,12 @@ impl SvgBuilders {
         if style_box + 8 > size || size > limit {
             return Err("SVG builders use an unsupported layout".to_owned());
         }
-        Ok(Self { new, path: *path, into_any: *into_any, style_box })
+        Ok(Self {
+            new,
+            path: *path,
+            into_any: *into_any,
+            style_box,
+        })
     }
 }
 
@@ -203,16 +221,21 @@ impl Layout {
             let (mut name, mut length, mut offset, mut pushed) = (None, None, None, None);
             for ins in Decoder::with_ip(64, &code[start - formatter..], start as u64, DecoderOptions::NONE) {
                 match (ins.mnemonic(), ins.op0_kind(), ins.op1_kind()) {
-                    (Mnemonic::Lea, OpKind::Register, OpKind::Memory) if ins.op0_register() == args[1] && ins.is_ip_rel_memory_operand() => {
+                    (Mnemonic::Lea, OpKind::Register, OpKind::Memory)
+                        if ins.op0_register() == args[1] && ins.is_ip_rel_memory_operand() =>
+                    {
                         name = Some(ins.ip_rel_memory_address() as usize);
                     }
                     (Mnemonic::Lea, OpKind::Register, OpKind::Memory)
-                        if ins.op0_register() == args[3] && !matches!(ins.memory_base(), Register::RSP | Register::RIP) =>
+                        if ins.op0_register() == args[3]
+                            && !matches!(ins.memory_base(), Register::RSP | Register::RIP) =>
                     {
                         this = Some(ins.memory_base());
                         offset = Some(ins.memory_displacement64() as usize);
                     }
-                    (Mnemonic::Mov, OpKind::Register, OpKind::Register) if ins.op0_register() == args[3] && Some(ins.op1_register()) == this => {
+                    (Mnemonic::Mov, OpKind::Register, OpKind::Register)
+                        if ins.op0_register() == args[3] && Some(ins.op1_register()) == this =>
+                    {
                         offset = Some(0);
                     }
                     (Mnemonic::Mov, OpKind::Register, OpKind::Immediate32) if ins.op0_register() == args32[2] => {
@@ -248,12 +271,19 @@ impl Layout {
     fn resolve(image: &Image) -> Result<Self, String> {
         let formatter = anchor(image, b"StyleRefinement")?;
         let fields = Self::fields(image, formatter)?;
-        let at = |field: &[u8]| fields.get(field).copied()
-            .ok_or_else(|| format!("style formatter field {} missing", String::from_utf8_lossy(field)));
+        let at = |field: &[u8]| {
+            fields
+                .get(field)
+                .copied()
+                .ok_or_else(|| format!("style formatter field {} missing", String::from_utf8_lossy(field)))
+        };
         let text = Self::fields(image, anchor(image, b"TextStyleRefinement")?)?;
         let text_base = at(b"text")?;
-        let text_field = |name: &[u8]| text.get(name).map(|&at| text_base + at)
-            .ok_or_else(|| format!("text formatter field {} missing", String::from_utf8_lossy(name)));
+        let text_field = |name: &[u8]| {
+            text.get(name)
+                .map(|&at| text_base + at)
+                .ok_or_else(|| format!("text formatter field {} missing", String::from_utf8_lossy(name)))
+        };
         Ok(Self {
             size: at(b"size")?,
             max_size: at(b"max_size")?,
@@ -284,9 +314,15 @@ impl Layout {
 
 fn abi(image: &Image) -> ([Register; 4], [Register; 4]) {
     if image.read(image.base, 4) == Some(&b"\x7fELF"[..]) {
-        ([Register::RDI, Register::RSI, Register::RDX, Register::RCX], [Register::EDI, Register::ESI, Register::EDX, Register::ECX])
+        (
+            [Register::RDI, Register::RSI, Register::RDX, Register::RCX],
+            [Register::EDI, Register::ESI, Register::EDX, Register::ECX],
+        )
     } else {
-        ([Register::RCX, Register::RDX, Register::R8, Register::R9], [Register::ECX, Register::EDX, Register::R8D, Register::R9D])
+        (
+            [Register::RCX, Register::RDX, Register::R8, Register::R9],
+            [Register::ECX, Register::EDX, Register::R8D, Register::R9D],
+        )
     }
 }
 
@@ -320,7 +356,11 @@ pub fn direct_calls(image: &Image, start: usize, len: usize, through_return: boo
 }
 
 pub fn anchor(image: &Image, key: &[u8]) -> Result<usize, String> {
-    let sites: Vec<_> = image.find(key).into_iter().flat_map(|addr| image.lea_refs(addr)).collect();
+    let sites: Vec<_> = image
+        .find(key)
+        .into_iter()
+        .flat_map(|addr| image.lea_refs(addr))
+        .collect();
     match sites.as_slice() {
         [site] => Ok(*site),
         _ => Err(format!("GPUI anchor {:?} is ambiguous", String::from_utf8_lossy(key))),
@@ -338,7 +378,9 @@ fn load(image: &Image, func: usize, base: Register) -> Result<usize, String> {
 fn immediate(image: &Image, func: usize, register: Register) -> Result<usize, String> {
     decode(image, func, 0x150)?
         .into_iter()
-        .find(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == register && ins.op1_kind() == OpKind::Immediate32)
+        .find(|ins| {
+            ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == register && ins.op1_kind() == OpKind::Immediate32
+        })
         .map(|ins| ins.immediate32() as usize)
         .ok_or_else(|| "GPUI setter size missing".to_owned())
 }
@@ -364,7 +406,13 @@ fn callback_layout(image: &Image, setter: usize) -> Result<(usize, usize), Strin
                 && size.mnemonic() == Mnemonic::Mov
                 && size.op0_register() == Register::ECX
                 && size.op1_kind() == OpKind::Immediate32)
-                .then(|| (data.memory_displacement64() as usize, vtable.memory_displacement64() as usize, size.immediate32() as usize))
+                .then(|| {
+                    (
+                        data.memory_displacement64() as usize,
+                        vtable.memory_displacement64() as usize,
+                        size.immediate32() as usize,
+                    )
+                })
         })
         .ok_or("GPUI callback setter stores missing")?;
     if data.checked_add(8) != Some(vtable) || vtable + 8 > size {
@@ -375,7 +423,9 @@ fn callback_layout(image: &Image, setter: usize) -> Result<(usize, usize), Strin
 
 pub fn install(image: &Image, developer_mode: usize) -> Result<(), String> {
     let basics = basics(image, developer_mode)?;
-    BASICS.set(basics).map_err(|_| "GPUI builders already located".to_owned())
+    BASICS
+        .set(basics)
+        .map_err(|_| "GPUI builders already located".to_owned())
 }
 
 fn basics(image: &Image, developer_mode: usize) -> Result<Basics, String> {
@@ -386,11 +436,13 @@ fn basics(image: &Image, developer_mode: usize) -> Result<Basics, String> {
         return Err("Tester Updates button builders missing".to_owned());
     };
     let calls = direct_calls(image, *row, 0x300, true)?;
-    let [div_new, _, pad_axes, div_flex, _, _, _, _, text_block, .., div_child_button, div_child] = calls.as_slice() else {
+    let [div_new, _, pad_axes, div_flex, _, _, _, _, text_block, .., div_child_button, div_child] = calls.as_slice()
+    else {
         return Err("Tester Updates row builders missing".to_owned());
     };
     let style_mut = *direct_calls(image, *pad_axes, 0x60, true)?
-        .first().ok_or("ActionRow style accessor missing")?;
+        .first()
+        .ok_or("ActionRow style accessor missing")?;
 
     let (location, flex_col) = (developer_mode.saturating_sub(0x100)..developer_mode)
         .rev()
@@ -401,7 +453,9 @@ fn basics(image: &Image, developer_mode: usize) -> Result<Basics, String> {
             }
             let calls = direct_calls(image, site, developer_mode - site, false).ok()?;
             match calls.as_slice() {
-                [new, flex, flex_col, ..] if new == div_new && flex == div_flex => Some((lea.ip_rel_memory_address() as usize, *flex_col)),
+                [new, flex, flex_col, ..] if new == div_new && flex == div_flex => {
+                    Some((lea.ip_rel_memory_address() as usize, *flex_col))
+                }
                 _ => None,
             }
         })
@@ -428,17 +482,23 @@ fn basics(image: &Image, developer_mode: usize) -> Result<Basics, String> {
     let children = children.ok_or("Div child storage field missing")?;
     let siblings = image.read(*div_child, 0x260).ok_or("Div text siblings outside image")?;
     let head = &siblings[..head.ok_or("Div child builder missing")?];
-    let div_child_text = siblings.windows(head.len()).enumerate().skip(1)
+    let div_child_text = siblings
+        .windows(head.len())
+        .enumerate()
+        .skip(1)
         .filter(|&(_, code)| code == head)
         .find_map(|(offset, _)| {
             let function = div_child + offset;
             let calls = direct_calls(image, function, 0xd0, true).ok()?;
-            let [convert, sibling, ..] = calls.as_slice() else { return None };
+            let [convert, sibling, ..] = calls.as_slice() else {
+                return None;
+            };
             let code = image.read(*convert, 0xe0)?;
             let checks = code.windows(3).any(|bytes| bytes == [0x80, 0xF9, 0xFF])
                 && code.windows(3).any(|bytes| bytes == [0x80, 0xF9, 0x19]);
             (checks && sibling == push).then_some(function)
-        }).ok_or("Div SharedString child builder missing")?;
+        })
+        .ok_or("Div SharedString child builder missing")?;
 
     Ok(Basics {
         sign_in,
@@ -479,7 +539,10 @@ fn page_read(image: &Image, function: usize, arg: Register) -> Option<usize> {
     decode(image, function, 0x200).ok()?.into_iter().find_map(|ins| {
         if ins.op0_kind() == OpKind::Register {
             copies.retain(|&copy| copy != ins.op0_register());
-            if ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Register && copies.contains(&ins.op1_register()) {
+            if ins.mnemonic() == Mnemonic::Mov
+                && ins.op1_kind() == OpKind::Register
+                && copies.contains(&ins.op1_register())
+            {
                 copies.push(ins.op0_register());
             }
         }
@@ -496,9 +559,15 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
     const SECTIONS: usize = 6;
     const ENTRY: usize = 0x40;
     let (args, _) = abi(image);
-    let bytes = if args[0] == Register::RDI { [Register::DIL, Register::SIL] } else { [Register::CL, Register::DL] };
+    let bytes = if args[0] == Register::RDI {
+        [Register::DIL, Register::SIL]
+    } else {
+        [Register::CL, Register::DL]
+    };
 
-    let render = image.function_start(developer_mode).ok_or("settings section renderer missing")?;
+    let render = image
+        .function_start(developer_mode)
+        .ok_or("settings section renderer missing")?;
     let page_at = page_read(image, render, args[1]).ok_or("settings active page field missing")?;
 
     // The settings view stores a new page byte, then calls the nav bridge.
@@ -507,7 +576,9 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
     let mut navs = Vec::new();
     for hit in memchr::memmem::find_iter(view, &(page_at as u32).to_le_bytes()).map(|offset| around + offset) {
         for store in [hit.wrapping_sub(2), hit.wrapping_sub(3)] {
-            let Ok(mut code) = decode(image, store, 0x30) else { continue };
+            let Ok(mut code) = decode(image, store, 0x30) else {
+                continue;
+            };
             let ins = code.decode();
             if ins.mnemonic() == Mnemonic::Mov
                 && ins.op0_kind() == OpKind::Memory
@@ -515,7 +586,12 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
                 && ins.memory_displacement64() as usize == page_at
                 && ins.next_ip() as usize == hit + 4
             {
-                navs.extend(code.into_iter().take(4).find(|ins| ins.mnemonic() == Mnemonic::Call).and_then(|ins| call_target(image, &ins)));
+                navs.extend(
+                    code.into_iter()
+                        .take(4)
+                        .find(|ins| ins.mnemonic() == Mnemonic::Call)
+                        .and_then(|ins| call_target(image, &ins)),
+                );
             }
         }
     }
@@ -535,7 +611,9 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
             for site in image.lea_refs(slot - 8) {
                 let code: Vec<_> = decode(image, site, 0x10)?.into_iter().take(2).collect();
                 if let [lea, load] = &code[..] {
-                    if load.mnemonic() == Mnemonic::Mov && load.op1_kind() == OpKind::Memory && load.memory_index_scale() == 1
+                    if load.mnemonic() == Mnemonic::Mov
+                        && load.op1_kind() == OpKind::Memory
+                        && load.memory_index_scale() == 1
                         && (load.memory_base() == lea.op0_register() || load.memory_index() == lea.op0_register())
                     {
                         loops.push((slot - 8, site));
@@ -552,10 +630,13 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
     let table_starts = image.lea_refs(table);
     let (mut table_ends, mut bounds) = (Vec::new(), Vec::new());
     for &site in &table_starts {
-        let function = image.function_start(site).ok_or("settings table loader outside a function")?;
+        let function = image
+            .function_start(site)
+            .ok_or("settings table loader outside a function")?;
         for ins in decode(image, function, site + 0x60 - function)? {
             let ip = ins.ip() as usize;
-            if ip + 0x20 >= site && ip < site + 0x60
+            if ip + 0x20 >= site
+                && ip < site + 0x60
                 && ins.mnemonic() == Mnemonic::Cmp
                 && ins.op1_kind() == OpKind::Immediate32to64
                 && ((SECTIONS - 1) * ENTRY..=(SECTIONS + 1) * ENTRY).contains(&(ins.immediate32to64() as usize))
@@ -563,7 +644,9 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
             {
                 bounds.push(ins.next_ip() as usize - 4);
             }
-            if (site..site + 0x20).contains(&ip) && ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand()
+            if (site..site + 0x20).contains(&ip)
+                && ins.mnemonic() == Mnemonic::Lea
+                && ins.is_ip_rel_memory_operand()
                 && ins.ip_rel_memory_address() as usize == table + SECTIONS * ENTRY
             {
                 table_ends.push(ip);
@@ -603,22 +686,41 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
     }
     .ok_or("settings row label constructor missing")?;
 
-    let normalizers: Vec<_> = callees.iter().copied().filter(|&function| {
-        let body: Vec<_> = decode(image, function, 0x20)
-            .map(|code| code.into_iter().take_while(|ins| ins.mnemonic() != Mnemonic::Ret).collect())
-            .unwrap_or_default();
-        body.len() <= 8
-            && body.iter().any(|ins| ins.mnemonic() == Mnemonic::And && ins.op1_kind() == OpKind::Immediate8 && ins.immediate8() == 0x1c)
-            && body.iter().any(|ins| ins.mnemonic() == Mnemonic::Cmp && ins.op1_kind() == OpKind::Immediate8 && ins.immediate8() == 4)
-            && body.iter().any(|ins| ins.mnemonic() == Mnemonic::Cmovne)
-    }).collect();
+    let normalizers: Vec<_> = callees
+        .iter()
+        .copied()
+        .filter(|&function| {
+            let body: Vec<_> = decode(image, function, 0x20)
+                .map(|code| {
+                    code.into_iter()
+                        .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
+                        .collect()
+                })
+                .unwrap_or_default();
+            body.len() <= 8
+                && body.iter().any(|ins| {
+                    ins.mnemonic() == Mnemonic::And && ins.op1_kind() == OpKind::Immediate8 && ins.immediate8() == 0x1c
+                })
+                && body.iter().any(|ins| {
+                    ins.mnemonic() == Mnemonic::Cmp && ins.op1_kind() == OpKind::Immediate8 && ins.immediate8() == 4
+                })
+                && body.iter().any(|ins| ins.mnemonic() == Mnemonic::Cmovne)
+        })
+        .collect();
     let [normalize] = normalizers[..] else {
-        return Err(format!("settings page normalizer not unique ({} matches)", normalizers.len()));
+        return Err(format!(
+            "settings page normalizer not unique ({} matches)",
+            normalizers.len()
+        ));
     };
 
     // and arg,0x1c; cmp arg,4; setne al; neg al; or al,1; ret: the parent page lookup.
     let mut parents = Vec::new();
-    for tail in image.code().ok_or("executable code range missing")?.find(&[0x0F, 0x95, 0xC0, 0xF6, 0xD8, 0x0C, 0x01, 0xC3]) {
+    for tail in image
+        .code()
+        .ok_or("executable code range missing")?
+        .find(&[0x0F, 0x95, 0xC0, 0xF6, 0xD8, 0x0C, 0x01, 0xC3])
+    {
         parents.extend((6..=10).map(|len| tail - len).filter(|&start| {
             let code: Vec<_> = decode(image, start, tail - start).map(|code| code.into_iter().collect()).unwrap_or_default();
             matches!(&code[..], [and, cmp]
@@ -627,14 +729,20 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         }));
     }
     let [parent] = parents[..] else {
-        return Err(format!("settings parent page lookup not unique ({} matches)", parents.len()));
+        return Err(format!(
+            "settings parent page lookup not unique ({} matches)",
+            parents.len()
+        ));
     };
 
     // The row builder, or a getter it calls, reads a u16 icon id indexed by page.
     let mut icon_tables = Vec::new();
     for (start, len) in std::iter::once((row_loop, 0x2000)).chain(callees.iter().map(|&function| (function, 0x20))) {
         let Ok(code) = decode(image, start, len) else { continue };
-        let code: Vec<_> = code.into_iter().take_while(|ins| len == 0x2000 || ins.mnemonic() != Mnemonic::Ret).collect();
+        let code: Vec<_> = code
+            .into_iter()
+            .take_while(|ins| len == 0x2000 || ins.mnemonic() != Mnemonic::Ret)
+            .collect();
         icon_tables.extend(code.windows(2).filter_map(|pair| {
             let [lea, load] = pair else { return None };
             (lea.mnemonic() == Mnemonic::Lea
@@ -649,7 +757,10 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
     icon_tables.sort_unstable();
     icon_tables.dedup();
     let [icon_table] = icon_tables[..] else {
-        return Err(format!("settings icon table not unique ({} matches)", icon_tables.len()));
+        return Err(format!(
+            "settings icon table not unique ({} matches)",
+            icon_tables.len()
+        ));
     };
     let icon_sites = image.lea_refs(icon_table);
 
@@ -657,11 +768,16 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
     let path = |record: usize| {
         let descriptor = usize::from_le_bytes(image.read(record + 0x10, 8)?.try_into().ok()?);
         let slice = image.read(descriptor.wrapping_add(0x18), 16)?;
-        let path = image.read(usize::from_le_bytes(slice[..8].try_into().ok()?), usize::from_le_bytes(slice[8..].try_into().ok()?))?;
+        let path = image.read(
+            usize::from_le_bytes(slice[..8].try_into().ok()?),
+            usize::from_le_bytes(slice[8..].try_into().ok()?),
+        )?;
         (path.starts_with(b"icons/") && path.ends_with(b".svg")).then_some(path)
     };
     let first = icons.first().ok_or("no native icons requested")?.as_bytes();
-    let mut catalogs: Vec<usize> = image.find(first).into_iter()
+    let mut catalogs: Vec<usize> = image
+        .find(first)
+        .into_iter()
         .flat_map(|string| image.pointer_refs(string))
         .filter(|&slice| image.read(slice + 8, 8) == Some(&first.len().to_le_bytes()[..]))
         .flat_map(|slice| image.pointer_refs(slice - 0x18))
@@ -689,11 +805,28 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
             break;
         }
     }
-    let icons = ids.into_iter().zip(icons)
+    let icons = ids
+        .into_iter()
+        .zip(icons)
         .map(|(id, path)| id.ok_or_else(|| format!("native icon {path} not found")))
         .collect::<Result<_, _>>()?;
 
-    Ok(Sidebar { render, nav, page_at, label, label_ctor, normalize, parent, table, table_starts, table_ends, bounds, icon_table, icon_sites, icons })
+    Ok(Sidebar {
+        render,
+        nav,
+        page_at,
+        label,
+        label_ctor,
+        normalize,
+        parent,
+        table,
+        table_starts,
+        table_ends,
+        bounds,
+        icon_table,
+        icon_sites,
+        icons,
+    })
 }
 
 pub fn asset_loader(image: &Image) -> Result<usize, String> {
@@ -723,7 +856,14 @@ pub fn asset_loader(image: &Image) -> Result<usize, String> {
     }
 }
 
-pub fn builders(image: &Image, developer_mode: usize, basics: &Basics, switch: usize, button: usize, svg: usize) -> Result<Builders, String> {
+pub fn builders(
+    image: &Image,
+    developer_mode: usize,
+    basics: &Basics,
+    switch: usize,
+    button: usize,
+    svg: usize,
+) -> Result<Builders, String> {
     let switches = direct_calls(image, developer_mode, 0x202, false)?;
     let [switch_new, _, _, _, _, _, _, on_change, switch_into_div, ..] = switches.as_slice() else {
         return Err("Developer Mode switch builders missing".to_owned());
@@ -733,7 +873,8 @@ pub fn builders(image: &Image, developer_mode: usize, basics: &Basics, switch: u
         return Err("Developer Mode switch layout changed".to_owned());
     }
     let allocate = *direct_calls(image, *on_change, 0x80, true)?
-        .first().ok_or("GPUI callback allocator missing")?;
+        .first()
+        .ok_or("GPUI callback allocator missing")?;
 
     let buttons = direct_calls(image, basics.sign_in, 0x1b0, false)?;
     let [button_new, _, _, _, on_click, ..] = buttons.as_slice() else {
@@ -743,8 +884,12 @@ pub fn builders(image: &Image, developer_mode: usize, basics: &Basics, switch: u
     if button_size > button {
         return Err("Tester Updates button exceeds its buffer".to_owned());
     }
-    let code = image.read(basics.sign_in, 0x50).ok_or("Tester Updates button outside image")?;
-    let variant = code.windows(7).position(|bytes| matches!(bytes, [0xC6, 0x80, _, _, _, _, 0]))
+    let code = image
+        .read(basics.sign_in, 0x50)
+        .ok_or("Tester Updates button outside image")?;
+    let variant = code
+        .windows(7)
+        .position(|bytes| matches!(bytes, [0xC6, 0x80, _, _, _, _, 0]))
         .ok_or("Tester Updates button variant missing")?;
     let button_variant = image.read_i32(basics.sign_in + variant + 2) as usize;
     if button_variant >= button_size {
@@ -779,23 +924,61 @@ mod tests {
         let builders = builders(&image, developer_mode, &basics, switch, button, svg).unwrap();
         let l = &builders.layout;
         assert_eq!(
-            [l.size, l.max_size, l.padding, l.gap, l.align_items, l.justify_content, l.corner_radii, l.border_widths],
+            [
+                l.size,
+                l.max_size,
+                l.padding,
+                l.gap,
+                l.align_items,
+                l.justify_content,
+                l.corner_radii,
+                l.border_widths
+            ],
             [0x1e8, 0x208, 0x198, 0x1b8, 0x279, 0x27c, 0x130, 0x110],
         );
         assert_eq!(
-            [l.border_color, l.background, l.position, l.inset, l.text_color, l.font_size, l.font_weight, l.line_height],
+            [
+                l.border_color,
+                l.background,
+                l.position,
+                l.inset,
+                l.text_color,
+                l.font_size,
+                l.font_weight,
+                l.line_height
+            ],
             [0x250, 0x150, 0x275, 0x1c8, 0x88, 0x38, 0x30, 0x58],
         );
         assert_eq!(
-            [l.min_size, l.overflow, l.opacity, l.flex_wrap, l.flex_basis, l.flex_grow, l.flex_shrink],
+            [
+                l.min_size,
+                l.overflow,
+                l.opacity,
+                l.flex_wrap,
+                l.flex_basis,
+                l.flex_grow,
+                l.flex_shrink
+            ],
             [0x1f8, 0x270, 0x100, 0x276, 0x238, 0xf0, 0xf8],
         );
         assert_eq!(
-            [basics.children, builders.switch_change, builders.switch_size, builders.button_click, builders.button_size, builders.button_variant],
+            [
+                basics.children,
+                builders.switch_change,
+                builders.switch_size,
+                builders.button_click,
+                builders.button_size,
+                builders.button_variant
+            ],
             [0x40, 0x230, 0x248, 0x298, 0x328, 0x323],
         );
         assert_eq!([builders.svg.style_box, builders.raster.style_box], [0x410, 0x410]);
-        let sidebar = sidebar(&image, developer_mode, &["icons/Settings.svg", "icons/Clock.svg", "icons/QrCode.svg"]).unwrap();
+        let sidebar = sidebar(
+            &image,
+            developer_mode,
+            &["icons/Settings.svg", "icons/Clock.svg", "icons/QrCode.svg"],
+        )
+        .unwrap();
         assert_eq!((sidebar.page_at, &sidebar.icons[..]), (0x61f, &[547, 136, 510][..]));
         let loader = asset_loader(&image).unwrap();
         Some((memory, image, basics, builders, sidebar, loader))
@@ -803,57 +986,152 @@ mod tests {
 
     #[test]
     fn locates_windows_builders() {
-        let Some((_memory, image, basics, builders, sidebar, loader)) = located("EQUICORD_TEST_PE", [0x248, 0x400, 0x600]) else { return };
+        let Some((_memory, image, basics, builders, sidebar, loader)) =
+            located("EQUICORD_TEST_PE", [0x248, 0x400, 0x600])
+        else {
+            return;
+        };
         let rva = |addr: usize| addr - image.base;
         let thunk = decode(&image, image.base + 0x8460650, 5).unwrap().decode();
-        assert_eq!((thunk.mnemonic(), thunk.near_branch_target() as usize), (Mnemonic::Jmp, basics.into_any));
         assert_eq!(
-            [basics.div_new, basics.location, basics.div_flex, basics.flex_col, basics.style_mut, basics.text_block, basics.div_child].map(rva),
+            (thunk.mnemonic(), thunk.near_branch_target() as usize),
+            (Mnemonic::Jmp, basics.into_any)
+        );
+        assert_eq!(
+            [
+                basics.div_new,
+                basics.location,
+                basics.div_flex,
+                basics.flex_col,
+                basics.style_mut,
+                basics.text_block,
+                basics.div_child
+            ]
+            .map(rva),
             [0x8457500, 0x132e51d0, 0x84600f0, 0x8460490, 0x845b430, 0x14b98b, 0x842bc60],
         );
         assert_eq!(
-            [basics.div_child_button, basics.div_child_text, basics.push, builders.allocate, builders.switch_new, builders.switch_into_div, builders.button_new].map(rva),
+            [
+                basics.div_child_button,
+                basics.div_child_text,
+                basics.push,
+                builders.allocate,
+                builders.switch_new,
+                builders.switch_into_div,
+                builders.button_new
+            ]
+            .map(rva),
             [0x8cf0198, 0x842bcf0, 0x8b3aec0, 0xc4447, 0x8b8d766, 0x15c1f1, 0x9139375],
         );
         assert_eq!(
-            [builders.svg.new, builders.svg.path, builders.svg.into_any, builders.raster.construct, builders.raster.add].map(rva),
+            [
+                builders.svg.new,
+                builders.svg.path,
+                builders.svg.into_any,
+                builders.raster.construct,
+                builders.raster.add
+            ]
+            .map(rva),
             [0x8457710, 0x62ad0e0, 0x6342bf0, 0x8c6aaf0, 0x6427f60],
         );
         let s = &sidebar;
         assert_eq!(
-            [s.render, s.nav, s.label, s.label_ctor, s.normalize, s.parent, s.table, s.icon_table, loader].map(rva),
+            [
+                s.render,
+                s.nav,
+                s.label,
+                s.label_ctor,
+                s.normalize,
+                s.parent,
+                s.table,
+                s.icon_table,
+                loader
+            ]
+            .map(rva),
             [0x10e06a, 0x10a711, 0x8b77abe, 0x89b0190, 0x8b77a96, 0x8b78255, 0x132e4e90, 0x132e8aee, 0x5e96e86],
         );
         assert_eq!(
-            [&s.table_starts, &s.table_ends, &s.bounds, &s.icon_sites].map(|sites| sites.iter().map(|&site| rva(site)).collect::<Vec<_>>()),
-            [vec![0x10d625, 0x1139eb, 0x113ab9], vec![0x10d634], vec![0x1139da], vec![0x113d16]],
+            [&s.table_starts, &s.table_ends, &s.bounds, &s.icon_sites]
+                .map(|sites| sites.iter().map(|&site| rva(site)).collect::<Vec<_>>()),
+            [
+                vec![0x10d625, 0x1139eb, 0x113ab9],
+                vec![0x10d634],
+                vec![0x1139da],
+                vec![0x113d16]
+            ],
         );
     }
 
     #[test]
     fn locates_linux_builders() {
-        let Some((_memory, image, basics, builders, sidebar, loader)) = located("EQUICORD_TEST_ELF", [0x248, 0x328, 0x558]) else { return };
+        let Some((_memory, image, basics, builders, sidebar, loader)) =
+            located("EQUICORD_TEST_ELF", [0x248, 0x328, 0x558])
+        else {
+            return;
+        };
         let rva = |addr: usize| addr - image.base;
         assert_eq!(
-            [basics.div_new, basics.location, basics.div_flex, basics.flex_col, basics.style_mut, basics.div_child, basics.div_child_button].map(rva),
+            [
+                basics.div_new,
+                basics.location,
+                basics.div_flex,
+                basics.flex_col,
+                basics.style_mut,
+                basics.div_child,
+                basics.div_child_button
+            ]
+            .map(rva),
             [0x15446f60, 0x19372700, 0x1547e1f0, 0x1547e510, 0x154669d0, 0x15331d60, 0x133b9368],
         );
         assert_eq!(
-            [basics.div_child_text, basics.into_any, basics.push, builders.allocate, builders.switch_new, builders.switch_into_div, builders.button_new].map(rva),
+            [
+                basics.div_child_text,
+                basics.into_any,
+                basics.push,
+                builders.allocate,
+                builders.switch_new,
+                builders.switch_into_div,
+                builders.button_new
+            ]
+            .map(rva),
             [0x15331dd0, 0x15285e60, 0x1532de10, 0x95b523b, 0x132e1ec7, 0x946dd6b, 0x13481af2],
         );
         assert_eq!(
-            [builders.svg.new, builders.svg.path, builders.svg.into_any, builders.raster.construct, builders.raster.add].map(rva),
+            [
+                builders.svg.new,
+                builders.svg.path,
+                builders.svg.into_any,
+                builders.raster.construct,
+                builders.raster.add
+            ]
+            .map(rva),
             [0x154470e0, 0x14016ea0, 0x14658a10, 0x14180890, 0x150d96b0],
         );
         let s = &sidebar;
         assert_eq!(
-            [s.render, s.nav, s.label, s.label_ctor, s.normalize, s.parent, s.table, s.icon_table, loader].map(rva),
+            [
+                s.render,
+                s.nav,
+                s.label,
+                s.label_ctor,
+                s.normalize,
+                s.parent,
+                s.table,
+                s.icon_table,
+                loader
+            ]
+            .map(rva),
             [0x957f6f0, 0x957de69, 0x1267546b, 0x144901c0, 0x12675449, 0x12675b25, 0x193724f0, 0x2933948, 0x12afb4f2],
         );
         assert_eq!(
-            [&s.table_starts, &s.table_ends, &s.bounds, &s.icon_sites].map(|sites| sites.iter().map(|&site| rva(site)).collect::<Vec<_>>()),
-            [vec![0x955f2da, 0x9583a93, 0x9583b2a, 0x95e1bc4], vec![0x955f2ea], vec![0x9583a89, 0x95e1bd3, 0x95e1c13], vec![0x95798ef]],
+            [&s.table_starts, &s.table_ends, &s.bounds, &s.icon_sites]
+                .map(|sites| sites.iter().map(|&site| rva(site)).collect::<Vec<_>>()),
+            [
+                vec![0x955f2da, 0x9583a93, 0x9583b2a, 0x95e1bc4],
+                vec![0x955f2ea],
+                vec![0x9583a89, 0x95e1bd3, 0x95e1c13],
+                vec![0x95798ef]
+            ],
         );
     }
 }

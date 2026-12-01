@@ -74,7 +74,11 @@ impl Hook {
             return Err(format!("could not patch entry at {target:#x}"));
         }
 
-        Ok(Hook { target, stolen, trampoline })
+        Ok(Hook {
+            target,
+            stolen,
+            trampoline,
+        })
     }
 
     pub fn trampoline(&self) -> usize {
@@ -96,8 +100,7 @@ extern "system" fn selftest_detour() -> u32 {
 pub fn self_test() -> String {
     // mov eax,0x1234; nop*9; ret; pad
     const STUB: [u8; 16] = [
-        0xB8, 0x34, 0x12, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xC3,
-        0x90,
+        0xB8, 0x34, 0x12, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xC3, 0x90,
     ];
     // SAFETY: a stub we author, in memory we allocate executable.
     unsafe {

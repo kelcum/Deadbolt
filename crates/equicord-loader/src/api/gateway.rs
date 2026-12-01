@@ -33,7 +33,11 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 fn add(event: &str, handler: Handler) -> u64 {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut entries) = ENTRIES.write() {
-        entries.push(Entry { id, event: event.to_owned(), handler });
+        entries.push(Entry {
+            id,
+            event: event.to_owned(),
+            handler,
+        });
     }
     id
 }
@@ -114,7 +118,12 @@ pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
                     envelope.insert("t", &dropped);
                     envelope.insert("d", &empty);
                     let frame = serde_json::to_vec(&envelope).ok();
-                    return Some(Dispatch { event, data, after: Vec::new(), frame });
+                    return Some(Dispatch {
+                        event,
+                        data,
+                        after: Vec::new(),
+                        frame,
+                    });
                 }
             },
         }
@@ -126,7 +135,12 @@ pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
     } else {
         None
     };
-    Some(Dispatch { event, data, after, frame })
+    Some(Dispatch {
+        event,
+        data,
+        after,
+        frame,
+    })
 }
 
 #[cfg(test)]
@@ -142,7 +156,10 @@ mod tests {
     #[test]
     fn frames_nobody_listens_to_are_untouched() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("EQUICORD_HOME", std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())));
+        std::env::set_var(
+            "EQUICORD_HOME",
+            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
+        );
         assert!(inbound(FRAME).is_none());
         let id = after("OTHER_EVENT", |_, _| {});
         assert!(inbound(FRAME).is_none());
@@ -154,7 +171,10 @@ mod tests {
     #[test]
     fn before_handlers_chain_and_after_sees_the_result() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("EQUICORD_HOME", std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())));
+        std::env::set_var(
+            "EQUICORD_HOME",
+            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
+        );
         let seen = Arc::new(Mutex::new(String::new()));
         let out = seen.clone();
         let ids = [
@@ -174,7 +194,10 @@ mod tests {
     #[test]
     fn dropped_events_keep_their_sequence() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("EQUICORD_HOME", std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())));
+        std::env::set_var(
+            "EQUICORD_HOME",
+            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
+        );
         let id = before("TEST_EVENT", |_, _| Verdict::Drop);
         let dispatch = inbound(FRAME).unwrap();
         let frame: Value = serde_json::from_slice(dispatch.frame.as_ref().unwrap()).unwrap();

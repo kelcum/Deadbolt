@@ -164,10 +164,20 @@ mod tests {
 
     #[test]
     fn only_dedicated_analytics_hosts_are_blocked() {
-        for host in ["sentry.io", "o123.ingest.sentry.io", "VIBEYARD.TOOLS.", "science.discord.com"] {
+        for host in [
+            "sentry.io",
+            "o123.ingest.sentry.io",
+            "VIBEYARD.TOOLS.",
+            "science.discord.com",
+        ] {
             assert!(is_analytics_host(host));
         }
-        for host in ["discord.com", "gateway.discord.gg", "notsentry.io", "sentry.io.example.org"] {
+        for host in [
+            "discord.com",
+            "gateway.discord.gg",
+            "notsentry.io",
+            "sentry.io.example.org",
+        ] {
             assert!(!is_analytics_host(host));
         }
     }

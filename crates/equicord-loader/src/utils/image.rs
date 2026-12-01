@@ -12,7 +12,13 @@ pub struct Image {
 
 impl Image {
     pub fn new(base: usize, size: usize) -> Image {
-        Image { base, size, mapped: vec![(0, size)], code: None, unwind: None }
+        Image {
+            base,
+            size,
+            mapped: vec![(0, size)],
+            code: None,
+            unwind: None,
+        }
     }
 
     pub fn host() -> Option<Image> {
@@ -23,7 +29,9 @@ impl Image {
     pub fn loaded(base: usize, size: usize) -> Image {
         let whole = Image::new(base, size);
         let int = |offset: usize, len: usize| {
-            whole.read(base.checked_add(offset)?, len).map(|bytes| bytes.iter().rev().fold(0, |v, &b| v << 8 | b as usize))
+            whole
+                .read(base.checked_add(offset)?, len)
+                .map(|bytes| bytes.iter().rev().fold(0, |v, &b| v << 8 | b as usize))
         };
         let mut mapped = vec![(0, size)];
         let mut code = None;
@@ -39,11 +47,18 @@ impl Image {
             const PT_GNU_EH_FRAME: usize = 0x6474e550;
             const PF_X: usize = 1;
             mapped.clear();
-            let (phoff, phentsize, phnum) = (int(0x20, 8).unwrap_or(0), int(0x36, 2).unwrap_or(0), int(0x38, 2).unwrap_or(0));
+            let (phoff, phentsize, phnum) = (
+                int(0x20, 8).unwrap_or(0),
+                int(0x36, 2).unwrap_or(0),
+                int(0x38, 2).unwrap_or(0),
+            );
             for header in (0..phnum).map(|i| phoff + i * phentsize) {
-                let (Some(kind), Some(flags), Some(vaddr), Some(memsz)) =
-                    (int(header, 4), int(header + 4, 4), int(header + 0x10, 8), int(header + 0x28, 8))
-                else {
+                let (Some(kind), Some(flags), Some(vaddr), Some(memsz)) = (
+                    int(header, 4),
+                    int(header + 4, 4),
+                    int(header + 0x10, 8),
+                    int(header + 0x28, 8),
+                ) else {
                     continue;
                 };
                 if kind == PT_GNU_EH_FRAME {
@@ -62,13 +77,21 @@ impl Image {
                 }
             }
         }
-        Image { base, size, mapped, code, unwind }
+        Image {
+            base,
+            size,
+            mapped,
+            code,
+            unwind,
+        }
     }
 
     fn segments(&self) -> impl Iterator<Item = (usize, &[u8])> {
         // SAFETY: each recorded range of a loaded module is mapped.
         self.mapped.iter().map(|&(start, end)| {
-            (self.base + start, unsafe { std::slice::from_raw_parts((self.base + start) as *const u8, end - start) })
+            (self.base + start, unsafe {
+                std::slice::from_raw_parts((self.base + start) as *const u8, end - start)
+            })
         })
     }
 
@@ -100,7 +123,9 @@ impl Image {
     pub fn contains_in(&self, start: usize, end: usize, needle: &[u8]) -> bool {
         !needle.is_empty()
             && start <= end
-            && self.read(start, end - start).is_some_and(|bytes| bytes.windows(needle.len()).any(|w| w == needle))
+            && self
+                .read(start, end - start)
+                .is_some_and(|bytes| bytes.windows(needle.len()).any(|w| w == needle))
     }
 
     // A false in `mask` makes that position a wildcard.
@@ -134,9 +159,12 @@ impl Image {
             let mut start = 0;
             while let Some(offset) = finder.find(&search[start..]) {
                 let offset = start + offset;
-                if needle.iter().zip(mask).enumerate().all(|(i, (&byte, &fixed))| {
-                    !fixed || haystack[offset + i] == byte
-                }) {
+                if needle
+                    .iter()
+                    .zip(mask)
+                    .enumerate()
+                    .all(|(i, (&byte, &fixed))| !fixed || haystack[offset + i] == byte)
+                {
                     out.push(base + offset);
                 }
                 start = offset + 1;
@@ -157,7 +185,9 @@ impl Image {
         let image = code.as_ref().unwrap_or(self);
         let mut out = Vec::new();
         for (base, h) in image.segments() {
-            let Some(opcodes) = h.get(1..h.len().saturating_sub(6)) else { continue };
+            let Some(opcodes) = h.get(1..h.len().saturating_sub(6)) else {
+                continue;
+            };
             for i in memchr::memchr_iter(0x8D, opcodes) {
                 if (h[i] == 0x48 || h[i] == 0x4C) && h[i + 2] & 0xC7 == 0x05 {
                     let rel = i32::from_le_bytes([h[i + 3], h[i + 4], h[i + 5], h[i + 6]]);
@@ -176,7 +206,9 @@ impl Image {
         let image = code.as_ref().unwrap_or(self);
         let mut out = Vec::new();
         for (base, h) in image.segments() {
-            let Some(opcodes) = h.get(..h.len().saturating_sub(4)) else { continue };
+            let Some(opcodes) = h.get(..h.len().saturating_sub(4)) else {
+                continue;
+            };
             for i in memchr::memchr2_iter(0xE8, 0xE9, opcodes) {
                 let rel = i32::from_le_bytes([h[i + 1], h[i + 2], h[i + 3], h[i + 4]]);
                 if (base + i).wrapping_add(5).wrapping_add(rel as usize) == target {
@@ -189,7 +221,9 @@ impl Image {
 
     #[allow(dead_code)]
     pub fn calls_in(&self, start: usize, end: usize) -> Vec<(usize, usize)> {
-        let Some(bytes) = end.checked_sub(start).and_then(|len| self.read(start, len)) else { return Vec::new() };
+        let Some(bytes) = end.checked_sub(start).and_then(|len| self.read(start, len)) else {
+            return Vec::new();
+        };
         Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
             .into_iter()
             .filter(|ins| matches!(ins.code(), Code::Call_rel32_64 | Code::Jmp_rel32_64))
@@ -211,13 +245,18 @@ impl Image {
     pub fn location(&self, file: &[u8], line: u32, col: u32) -> Vec<usize> {
         let ends: Vec<usize> = self.find(file).into_iter().map(|at| at + file.len()).collect();
         let code = self.code.map(|(start, end)| self.base + start..self.base + end);
-        let int = |addr: usize| self.read(addr, 8).map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()));
+        let int = |addr: usize| {
+            self.read(addr, 8)
+                .map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()))
+        };
         self.find(&[line.to_le_bytes(), col.to_le_bytes()].concat())
             .into_iter()
             .filter_map(|at| at.checked_sub(16))
             .filter(|&at| at % 8 == 0 && !code.as_ref().is_some_and(|code| code.contains(&at)))
             .filter(|&at| {
-                int(at).zip(int(at + 8)).is_some_and(|(ptr, len)| len >= file.len() && ends.contains(&ptr.wrapping_add(len)))
+                int(at)
+                    .zip(int(at + 8))
+                    .is_some_and(|(ptr, len)| len >= file.len() && ends.contains(&ptr.wrapping_add(len)))
             })
             .collect()
     }
@@ -229,16 +268,27 @@ impl Image {
     pub fn function_bounds(&self, addr: usize) -> Option<(usize, usize)> {
         let (start, len) = self.unwind?;
         let at = self.base + start;
-        let int = |addr: usize, len: usize| self.read(addr, len).map(|bytes| bytes.iter().rev().fold(0, |v, &b| v << 8 | b as usize));
+        let int = |addr: usize, len: usize| {
+            self.read(addr, len)
+                .map(|bytes| bytes.iter().rev().fold(0, |v, &b| v << 8 | b as usize))
+        };
         let elf = self.read(self.base, 4) == Some(&b"\x7fELF"[..]);
         // .eh_frame_hdr must use the usual pcrel/udata4/datarel sdata4 encodings.
         if elf && self.read(at, 4)? != [1, 0x1b, 0x03, 0x3b] {
             return None;
         }
-        let (table, stride, count) = if elf { (at + 12, 8, int(at + 8, 4)?) } else { (at, 12, len / 12) };
+        let (table, stride, count) = if elf {
+            (at + 12, 8, int(at + 8, 4)?)
+        } else {
+            (at, 12, len / 12)
+        };
         let begin = |i: usize| {
             let value = int(table + i * stride, 4)?;
-            Some(if elf { at.wrapping_add(value as u32 as i32 as usize) } else { self.base + value })
+            Some(if elf {
+                at.wrapping_add(value as u32 as i32 as usize)
+            } else {
+                self.base + value
+            })
         };
         let (mut low, mut high) = (0, count);
         while low < high {
@@ -287,12 +337,17 @@ pub(crate) mod testing {
         let mut file = std::fs::File::open(path).unwrap();
         let mut head = vec![0u8; 0x1000];
         file.read_exact(&mut head).unwrap();
-        let int = |bytes: &[u8], at: usize, len: usize| bytes[at..at + len].iter().rev().fold(0, |v, &b| v << 8 | b as usize);
+        let int =
+            |bytes: &[u8], at: usize, len: usize| bytes[at..at + len].iter().rev().fold(0, |v, &b| v << 8 | b as usize);
         let (mut pieces, mut dynamic, mut relocs, mut size) = (Vec::new(), None, None, 0);
         if head.starts_with(b"MZ") {
             let pe = int(&head, 0x3c, 4);
             size = int(&head, pe + 0x50, 4);
-            relocs = Some((int(&head, pe + 0x30, 8), int(&head, pe + 0xb0, 4), int(&head, pe + 0xb4, 4)));
+            relocs = Some((
+                int(&head, pe + 0x30, 8),
+                int(&head, pe + 0xb0, 4),
+                int(&head, pe + 0xb4, 4),
+            ));
             pieces.push((0, 0, int(&head, pe + 0x54, 4)));
             let sections = pe + 0x18 + int(&head, pe + 0x14, 2);
             for section in (0..int(&head, pe + 6, 2)).map(|i| sections + i * 40) {
@@ -335,7 +390,12 @@ pub(crate) mod testing {
             }
         }
         if let Some((at, len)) = dynamic {
-            let tag = |bytes: &[u8], wanted: usize| (at..at + len).step_by(16).find(|&entry| int(bytes, entry, 8) == wanted).map(|entry| int(bytes, entry + 8, 8));
+            let tag = |bytes: &[u8], wanted: usize| {
+                (at..at + len)
+                    .step_by(16)
+                    .find(|&entry| int(bytes, entry, 8) == wanted)
+                    .map(|entry| int(bytes, entry + 8, 8))
+            };
             let (rela, rela_size) = (tag(bytes, 7).unwrap(), tag(bytes, 8).unwrap());
             for entry in (rela..rela + rela_size).step_by(24) {
                 if int(bytes, entry + 8, 4) == 8 {
@@ -354,8 +414,13 @@ mod tests {
 
     #[test]
     fn locates_typing_entry_through_its_location() {
-        for (variable, expected) in [("EQUICORD_TEST_PE", Some([0x15ffbcb8, 0x706172b, 0x7061400])), ("EQUICORD_TEST_ELF", None)] {
-            let Some((_memory, image)) = load(variable) else { continue };
+        for (variable, expected) in [
+            ("EQUICORD_TEST_PE", Some([0x15ffbcb8, 0x706172b, 0x7061400])),
+            ("EQUICORD_TEST_ELF", None),
+        ] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
             let locations = image.location(b"typing.rs", 81, 14);
             assert_eq!(locations.len(), 1);
             let refs = image.lea_refs(locations[0]);
@@ -368,7 +433,11 @@ mod tests {
             }
             let file = usize::from_le_bytes(image.read(locations[0], 8).unwrap().try_into().unwrap());
             assert!(image.pointer_refs(file).contains(&locations[0]));
-            let &(site, target) = image.calls_in(start, end).iter().find(|&&(site, _)| site > refs[0]).unwrap();
+            let &(site, target) = image
+                .calls_in(start, end)
+                .iter()
+                .find(|&&(site, _)| site > refs[0])
+                .unwrap();
             assert!(image.call_refs(target).contains(&site));
         }
     }

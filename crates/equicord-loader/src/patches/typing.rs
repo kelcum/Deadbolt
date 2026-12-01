@@ -24,11 +24,17 @@ extern "C-unwind" fn detour(handle: usize, channel: u64, text: *const u8, len: u
 }
 
 fn entry(image: &Image) -> Result<usize, String> {
-    let found: Vec<usize> = image.location(b"typing.rs", 81, 14).into_iter().flat_map(|at| image.lea_refs(at)).collect();
+    let found: Vec<usize> = image
+        .location(b"typing.rs", 81, 14)
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .collect();
     let [lea] = found.as_slice() else {
         return Err(format!("typing: entry not unique ({} matches)", found.len()));
     };
-    image.function_start(*lea).ok_or_else(|| format!("typing: no function around {lea:#x}"))
+    image
+        .function_start(*lea)
+        .ok_or_else(|| format!("typing: no function around {lea:#x}"))
 }
 
 pub fn install(image: &Image) -> String {
@@ -59,8 +65,14 @@ mod tests {
     #[test]
     fn locates_the_entry() {
         for (variable, expected) in [("EQUICORD_TEST_PE", 0x7061400), ("EQUICORD_TEST_ELF", 0x16c5fa10)] {
-            let Some((_memory, image)) = load(variable) else { continue };
-            assert_eq!(super::entry(&image).map(|at| at - image.base), Ok(expected), "{variable}");
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            assert_eq!(
+                super::entry(&image).map(|at| at - image.base),
+                Ok(expected),
+                "{variable}"
+            );
         }
     }
 }

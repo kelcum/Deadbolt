@@ -24,17 +24,13 @@ mod imp {
         }
         // PE32+: SizeOfImage is 0x38 into the optional header (0x18 past the PE sig).
         let e_lfanew = unsafe { std::ptr::read_unaligned((base + 0x3C) as *const u32) } as usize;
-        let size =
-            unsafe { std::ptr::read_unaligned((base + e_lfanew + 0x18 + 0x38) as *const u32) }
-                as usize;
+        let size = unsafe { std::ptr::read_unaligned((base + e_lfanew + 0x18 + 0x38) as *const u32) } as usize;
         (size != 0).then_some((base, size))
     }
 
     pub fn alloc_exec(size: usize) -> usize {
         // SAFETY: a fresh anonymous allocation.
-        let p = unsafe {
-            VirtualAlloc(std::ptr::null(), size, MEM_COMMIT_RESERVE, PAGE_EXECUTE_READWRITE)
-        };
+        let p = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_COMMIT_RESERVE, PAGE_EXECUTE_READWRITE) };
         p as usize
     }
 
@@ -52,9 +48,8 @@ mod imp {
                     continue;
                 }
                 // SAFETY: fixed-address; VirtualAlloc returns null if already taken.
-                let p = unsafe {
-                    VirtualAlloc(cand as *const c_void, size, MEM_COMMIT_RESERVE, PAGE_EXECUTE_READWRITE)
-                };
+                let p =
+                    unsafe { VirtualAlloc(cand as *const c_void, size, MEM_COMMIT_RESERVE, PAGE_EXECUTE_READWRITE) };
                 if !p.is_null() {
                     return p as usize;
                 }
@@ -68,8 +63,7 @@ mod imp {
     /// `addr..addr + bytes.len()` must be mapped code.
     pub unsafe fn write_code(addr: usize, bytes: &[u8]) -> bool {
         let mut old = 0u32;
-        if VirtualProtect(addr as *const c_void, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0
-        {
+        if VirtualProtect(addr as *const c_void, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0 {
             return false;
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
@@ -124,14 +118,7 @@ mod imp {
 
     extern "C" {
         fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
-        fn mmap(
-            addr: *mut c_void,
-            len: usize,
-            prot: c_int,
-            flags: c_int,
-            fd: c_int,
-            off: i64,
-        ) -> *mut c_void;
+        fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
     }
 
     #[cfg(not(target_os = "macos"))]

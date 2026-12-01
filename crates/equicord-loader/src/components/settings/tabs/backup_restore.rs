@@ -67,7 +67,10 @@ fn pick(save: bool) -> Option<PathBuf> {
         let mut time = [0u16; 8];
         // SAFETY: SYSTEMTIME is eight u16 fields.
         unsafe { GetLocalTime(&mut time) };
-        let name = format!("equicord-settings-backup-{:04}-{:02}-{:02}.json", time[0], time[1], time[3]);
+        let name = format!(
+            "equicord-settings-backup-{:04}-{:02}-{:02}.json",
+            time[0], time[1], time[3]
+        );
         for (slot, unit) in file.iter_mut().zip(name.encode_utf16()) {
             *slot = unit;
         }
@@ -85,12 +88,16 @@ fn pick(save: bool) -> Option<PathBuf> {
     dialog.max_file = file.len() as u32;
     dialog.initial_dir = initial.as_ref().map_or(std::ptr::null(), |dir| dir.as_ptr());
     dialog.default_ext = extension.as_ptr();
-    dialog.flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST
-        | if save { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST };
+    dialog.flags =
+        OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | if save { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST };
     // SAFETY: every buffer the dialog points at outlives the modal call.
     let picked = unsafe {
         CoInitializeEx(std::ptr::null_mut(), 0x2);
-        if save { GetSaveFileNameW(&mut dialog) } else { GetOpenFileNameW(&mut dialog) }
+        if save {
+            GetSaveFileNameW(&mut dialog)
+        } else {
+            GetOpenFileNameW(&mut dialog)
+        }
     };
     let len = file.iter().position(|&unit| unit == 0).unwrap_or(file.len());
     (picked != 0).then(|| PathBuf::from(OsString::from_wide(&file[..len])))
@@ -111,7 +118,10 @@ fn import_settings() {
         let json = std::fs::read_to_string(&path)
             .map_err(|err| err.to_string())
             .and_then(|text| serde_json::from_str(&text).map_err(|err| err.to_string()));
-        let keys = TOGGLES.iter().map(|t| (t.key.to_owned(), Literal::Bool(t.default))).chain(plugins::setting_keys());
+        let keys = TOGGLES
+            .iter()
+            .map(|t| (t.key.to_owned(), Literal::Bool(t.default)))
+            .chain(plugins::setting_keys());
         report(match json.map(|json| settings_model::import(&json, keys)) {
             Ok(0) => "That file has no Equicord settings.".to_owned(),
             Ok(count) => format!("Imported {count} settings."),
@@ -123,7 +133,10 @@ fn import_settings() {
 fn export_settings() {
     std::thread::spawn(|| {
         let Some(path) = pick(true) else { return };
-        let keys = TOGGLES.iter().map(|t| (t.key.to_owned(), Literal::Bool(t.default))).chain(plugins::setting_keys());
+        let keys = TOGGLES
+            .iter()
+            .map(|t| (t.key.to_owned(), Literal::Bool(t.default)))
+            .chain(plugins::setting_keys());
         let text = serde_json::to_string_pretty(&settings_model::export(keys)).unwrap_or_default();
         report(match std::fs::write(&path, text) {
             Ok(()) => format!("Exported to {}.", path.display()),
@@ -134,13 +147,23 @@ fn export_settings() {
 
 pub fn render(g: &Gpui) -> Div {
     let status = STATUS.lock().ok().and_then(|status| *status);
-    let page = g.child(g.stack(16.0), g.text_block(
-        &SharedString::new("Backup & Restore"),
-        &SharedString::new(status.unwrap_or("Import and export your Equicord settings as a JSON file.")),
-    ));
-    let page = g.child(page, g.action_row(false, None, &[
-        ("Import Settings", "", 0.0, import_settings),
-        ("Export Settings", "", 0.0, export_settings),
-    ]));
+    let page = g.child(
+        g.stack(16.0),
+        g.text_block(
+            &SharedString::new("Backup & Restore"),
+            &SharedString::new(status.unwrap_or("Import and export your Equicord settings as a JSON file.")),
+        ),
+    );
+    let page = g.child(
+        page,
+        g.action_row(
+            false,
+            None,
+            &[
+                ("Import Settings", "", 0.0, import_settings),
+                ("Export Settings", "", 0.0, export_settings),
+            ],
+        ),
+    );
     g.center(page)
 }

@@ -90,19 +90,30 @@ fn wait_for_previous_client() -> std::io::Result<()> {
 
     const SYNCHRONIZE: u32 = 0x00100000;
     const ERROR_INVALID_PARAMETER: i32 = 87;
-    let pid = std::env::args().nth(2).and_then(|s| s.parse::<u32>().ok()).filter(|&pid| pid != 0)
+    let pid = std::env::args()
+        .nth(2)
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|&pid| pid != 0)
         .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "expected a Discord process ID"))?;
     // SAFETY: the handle is requested only for waiting and closed here.
     unsafe {
         let handle = OpenProcess(SYNCHRONIZE, 0, pid);
         if handle.is_null() {
             let error = Error::last_os_error();
-            return if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER) { Ok(()) } else { Err(error) };
+            return if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER) {
+                Ok(())
+            } else {
+                Err(error)
+            };
         }
         let wait = WaitForSingleObject(handle, u32::MAX);
         let error = Error::last_os_error();
         CloseHandle(handle);
-        if wait == 0 { Ok(()) } else { Err(error) }
+        if wait == 0 {
+            Ok(())
+        } else {
+            Err(error)
+        }
     }
 }
 

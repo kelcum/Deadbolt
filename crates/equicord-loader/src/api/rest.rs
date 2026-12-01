@@ -78,7 +78,12 @@ mod native {
     // SAFETY: points at a static string.
     unsafe impl Sync for Location {}
 
-    static LOCATION: Location = Location { file: "equicord".as_ptr(), len: 8, line: 1, col: 1 };
+    static LOCATION: Location = Location {
+        file: "equicord".as_ptr(),
+        len: 8,
+        line: 1,
+        col: 1,
+    };
 
     // Box<dyn Future<Output = ()> + Send>. Size 0 so Phoenix never frees our memory.
     #[repr(C)]
@@ -89,7 +94,12 @@ mod native {
         poll: unsafe extern "C-unwind" fn(*mut Request, *mut c_void) -> u8,
     }
 
-    static FUTURE_VTABLE: FutureVtable = FutureVtable { drop: drop_request, size: 0, align: 8, poll: poll_request };
+    static FUTURE_VTABLE: FutureVtable = FutureVtable {
+        drop: drop_request,
+        size: 0,
+        align: 8,
+        poll: poll_request,
+    };
 
     extern "C" {
         fn eq_call_fat(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, target: usize, out: *mut [usize; 2]);
@@ -127,7 +137,10 @@ mod native {
     }
 
     fn function(image: &Image, name: &str, sites: Vec<usize>) -> Result<usize, String> {
-        let mut found: Vec<_> = sites.into_iter().filter_map(|site| image.function_start(site)).collect();
+        let mut found: Vec<_> = sites
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .collect();
         found.sort_unstable();
         found.dedup();
         match found.as_slice() {
@@ -137,22 +150,33 @@ mod native {
     }
 
     fn callees(image: &Image, function: usize) -> Vec<usize> {
-        let Some((start, end)) = image.function_bounds(function) else { return Vec::new() };
+        let Some((start, end)) = image.function_bounds(function) else {
+            return Vec::new();
+        };
         let calls = image.calls_in(start, end).into_iter().map(|(_, target)| target);
         calls.filter(|target| !(start..end).contains(target)).collect()
     }
 
     fn located(image: &Image, file: &[u8], line: u32, col: u32) -> Vec<usize> {
-        image.location(file, line, col).into_iter().flat_map(|at| image.lea_refs(at)).collect()
+        image
+            .location(file, line, col)
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+            .collect()
     }
 
     // typing.rs:81 passes its Location to spawn, then drops the JoinHandle.
     pub(super) fn spawn(image: &Image) -> Result<[usize; 2], String> {
         let sites = located(image, b"typing.rs", 81, 14);
-        let [site] = sites[..] else { return Err(format!("spawn caller not unique ({} matches)", sites.len())) };
+        let [site] = sites[..] else {
+            return Err(format!("spawn caller not unique ({} matches)", sites.len()));
+        };
         let (start, end) = image.function_bounds(site).ok_or("spawn caller has no unwind info")?;
         let calls = image.calls_in(site, end).into_iter().map(|(_, target)| target);
-        match calls.filter(|target| !(start..end).contains(target)).collect::<Vec<_>>()[..] {
+        match calls
+            .filter(|target| !(start..end).contains(target))
+            .collect::<Vec<_>>()[..]
+        {
             [spawn, join_drop, ..] => Ok([spawn, join_drop]),
             _ => Err("spawn call not found".to_owned()),
         }
@@ -160,11 +184,17 @@ mod native {
 
     pub(super) fn resolve(image: &Image) -> Result<Native, String> {
         let code = image.code().ok_or("executable code range missing")?;
-        let word = |at: usize| image.read(at, 8).map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()));
+        let word = |at: usize| {
+            image
+                .read(at, 8)
+                .map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()))
+        };
 
         // Bytes::split_off makes empty Bytes with the static vtable, the only lea there pointing at code.
         let split = function(image, "Bytes::split_off", located(image, b"bytes.rs", 533, 9))?;
-        let (start, end) = image.function_bounds(split).ok_or("Bytes::split_off has no unwind info")?;
+        let (start, end) = image
+            .function_bounds(split)
+            .ok_or("Bytes::split_off has no unwind info")?;
         let split = image.read(start, end - start).unwrap_or_default();
         let mut vtables: Vec<_> = Decoder::with_ip(64, split, start as u64, DecoderOptions::NONE)
             .into_iter()
@@ -180,7 +210,9 @@ mod native {
 
         let send_bytes_poll = function(image, "send_bytes poll", located(image, b"client.rs", 2550, 22))?;
         let slots = image.pointer_refs(send_bytes_poll);
-        let [slot] = slots[..] else { return Err(format!("send_bytes vtable not unique ({} matches)", slots.len())) };
+        let [slot] = slots[..] else {
+            return Err(format!("send_bytes vtable not unique ({} matches)", slots.len()));
+        };
         let vtable = slot - 0x18;
         let boxer = function(image, "send_bytes boxer", image.lea_refs(vtable))?;
         let send_bytes = function(image, "send_bytes", image.call_refs(boxer))?;
@@ -193,7 +225,10 @@ mod native {
 
         // Dropped by send and discovery but not send_bytes. The Error drop calls the Value drop, keep the outer.
         let send_poll = function(image, "send poll", located(image, b"client.rs", 2052, 22))?;
-        let discovery = callees(image, function(image, "discovery poll", located(image, b"discovery.rs", 72, 18))?);
+        let discovery = callees(
+            image,
+            function(image, "discovery poll", located(image, b"discovery.rs", 72, 18))?,
+        );
         let skip = callees(image, send_bytes_poll);
         let mut shared: Vec<_> = callees(image, send_poll);
         shared.retain(|target| discovery.contains(target) && !skip.contains(target));
@@ -208,7 +243,11 @@ mod native {
             return Err(format!("Error drop not unique ({} matches)", errors.len()));
         };
 
-        let body = image.find(b"invalid Content-Type").into_iter().flat_map(|at| image.lea_refs(at)).collect();
+        let body = image
+            .find(b"invalid Content-Type")
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+            .collect();
         Ok(Native {
             send_bytes,
             join_drop: spawn(image)?[1],
@@ -270,7 +309,8 @@ mod native {
     unsafe fn take_bytes(bytes: *mut u64) -> String {
         let [vtable, ptr, len] = [*bytes, *bytes.add(1), *bytes.add(2)].map(|word| word as usize);
         let text = String::from_utf8_lossy(std::slice::from_raw_parts(ptr as *const u8, len)).into_owned();
-        let drop: extern "C-unwind" fn(*mut u64, usize, usize) = std::mem::transmute(*((vtable + 0x20) as *const usize));
+        let drop: extern "C-unwind" fn(*mut u64, usize, usize) =
+            std::mem::transmute(*((vtable + 0x20) as *const usize));
         drop(bytes.add(3), ptr, len);
         text
     }
@@ -281,7 +321,11 @@ mod native {
         if out[0] == OK {
             let status = *words.cast::<u8>().add(0x50).cast::<u16>();
             let text = take_bytes(words.add(6));
-            return Ok(Response { status, headers: Default::default(), text });
+            return Ok(Response {
+                status,
+                headers: Default::default(),
+                text,
+            });
         }
         let tag = out[0];
         let status = match tag {
@@ -304,7 +348,11 @@ mod native {
         let drop: extern "C-unwind" fn(*mut u64) = std::mem::transmute(native.error_drop);
         drop(words);
         match status {
-            Some(status) => Ok(Response { status, headers: Default::default(), text }),
+            Some(status) => Ok(Response {
+                status,
+                headers: Default::default(),
+                text,
+            }),
             None => Err(format!("request failed (error {tag})")),
         }
     }
@@ -402,10 +450,17 @@ mod native {
             content_type = "application/json";
             // Phoenix's static Bytes vtable needs data that lives forever.
             let body: &'static [u8] = Vec::leak(request["body"].to_string().into_bytes());
-            options[0x150 / 8..0x168 / 8]
-                .copy_from_slice(&[content_type.len() as u64, content_type.as_ptr() as u64, content_type.len() as u64]);
-            options[0x168 / 8..0x188 / 8]
-                .copy_from_slice(&[native.static_bytes as u64, body.as_ptr() as u64, body.len() as u64, 0]);
+            options[0x150 / 8..0x168 / 8].copy_from_slice(&[
+                content_type.len() as u64,
+                content_type.as_ptr() as u64,
+                content_type.len() as u64,
+            ]);
+            options[0x168 / 8..0x188 / 8].copy_from_slice(&[
+                native.static_bytes as u64,
+                body.as_ptr() as u64,
+                body.len() as u64,
+                0,
+            ]);
         }
         let header_text: Vec<String> = request["headers"]
             .as_object()
@@ -418,12 +473,22 @@ mod native {
             .chunks(2)
             .map(|pair| {
                 let [key, value] = [&pair[0], &pair[1]];
-                [key.len(), key.as_ptr() as usize, key.len(), value.len(), value.as_ptr() as usize, value.len()]
+                [
+                    key.len(),
+                    key.as_ptr() as usize,
+                    key.len(),
+                    value.len(),
+                    value.as_ptr() as usize,
+                    value.len(),
+                ]
             })
             .collect();
         if !headers.is_empty() {
-            options[0x1a0 / 8..0x1b8 / 8]
-                .copy_from_slice(&[headers.len() as u64, headers.as_ptr() as u64, headers.len() as u64]);
+            options[0x1a0 / 8..0x1b8 / 8].copy_from_slice(&[
+                headers.len() as u64,
+                headers.as_ptr() as u64,
+                headers.len() as u64,
+            ]);
         }
 
         let request = Box::into_raw(Box::new(Request {
@@ -440,7 +505,13 @@ mod native {
         unsafe {
             let spawn: extern "C-unwind" fn(*const AtomicUsize, usize, usize, usize, *const Location) -> usize =
                 std::mem::transmute(SPAWN_TRAMP.load(Ordering::Acquire));
-            let handle = spawn(&CORE, 0, request as usize, &FUTURE_VTABLE as *const FutureVtable as usize, &LOCATION);
+            let handle = spawn(
+                &CORE,
+                0,
+                request as usize,
+                &FUTURE_VTABLE as *const FutureVtable as usize,
+                &LOCATION,
+            );
             let join_drop: extern "C-unwind" fn(*const usize) = std::mem::transmute(native.join_drop);
             join_drop(&handle);
         }
@@ -462,7 +533,9 @@ mod tests {
     // pointers in the image are right without applying relocations.
     fn map(path: &std::path::Path) -> Image {
         let file = std::fs::read(path).unwrap();
-        let read = |at: usize, len: usize| u64::from_le_bytes(file[at..at + 8].try_into().unwrap()) & (u64::MAX >> (64 - 8 * len));
+        let read = |at: usize, len: usize| {
+            u64::from_le_bytes(file[at..at + 8].try_into().unwrap()) & (u64::MAX >> (64 - 8 * len))
+        };
         let pe = read(0x3c, 4) as usize;
         let (base, size) = (read(pe + 0x30, 8) as usize, read(pe + 0x50, 4) as usize);
         // SAFETY: a fresh allocation at the image's preferred base.
@@ -484,27 +557,57 @@ mod tests {
 
     #[test]
     fn locates_rest_functions() {
-        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else { return };
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+            return;
+        };
         let [spawn, join_drop] = super::native::spawn(&image).unwrap();
         let native = super::native::resolve(&image).unwrap();
-        let found = [spawn, join_drop, native.send_bytes, native.box_drop, native.error_drop, native.body, native.static_bytes];
+        let found = [
+            spawn,
+            join_drop,
+            native.send_bytes,
+            native.box_drop,
+            native.error_drop,
+            native.body,
+            native.static_bytes,
+        ];
         assert_eq!(native.join_drop, join_drop);
-        assert_eq!(found.map(|va| va - image.base), [0x6a8ae80, 0x7a63ef0, 0x790be0f, 0x1010, 0xfe18010, 0x790b82a, 0x16cbd6d0]);
+        assert_eq!(
+            found.map(|va| va - image.base),
+            [0x6a8ae80, 0x7a63ef0, 0x790be0f, 0x1010, 0xfe18010, 0x790b82a, 0x16cbd6d0]
+        );
     }
 
     #[test]
     #[ignore = "Maps the local Phoenix Discord.exe."]
     fn locators_resolve_on_the_installed_build() {
-        let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("DiscordPhoenix/app/Discord.exe");
+        let path =
+            std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("DiscordPhoenix/app/Discord.exe");
         let image = map(&path);
         assert!(crate::patches::gateway::install(&image).starts_with("gateway: hooked"));
         assert!(super::native::install(&image).starts_with("rest: spawn hooked"));
-        assert_eq!(crate::patches::typing::install(&image), format!("typing: hooked at {:#x}", image.base + 0x7061400));
+        assert_eq!(
+            crate::patches::typing::install(&image),
+            format!("typing: hooked at {:#x}", image.base + 0x7061400)
+        );
         let native = super::native::resolve(&image).unwrap();
-        let found = [native.send_bytes, native.join_drop, native.box_drop, native.error_drop, native.body, native.static_bytes];
-        assert_eq!(found.map(|va| va - image.base), [0x790be0f, 0x7a63ef0, 0x1010, 0xfe18010, 0x790b82a, 0x16cbd6d0]);
+        let found = [
+            native.send_bytes,
+            native.join_drop,
+            native.box_drop,
+            native.error_drop,
+            native.body,
+            native.static_bytes,
+        ];
+        assert_eq!(
+            found.map(|va| va - image.base),
+            [0x790be0f, 0x7a63ef0, 0x1010, 0xfe18010, 0x790b82a, 0x16cbd6d0]
+        );
         let site = image.base + 0x58d4c56;
-        assert_eq!(crate::bridge::patch_builtins(&image), [format!("NoAccountGate: patch 0 at {site:#x}")]);
+        assert_eq!(
+            crate::bridge::patch_builtins(&image),
+            [format!("NoAccountGate: patch 0 at {site:#x}")]
+        );
         assert_eq!(image.read(site, 2), Some(&[0x90, 0x90][..]));
         crate::patches::declared::toggle("NoAccountGate", false);
         assert_eq!(image.read(site, 2), Some(&[0x74, 0x06][..]));

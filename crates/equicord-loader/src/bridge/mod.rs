@@ -19,10 +19,22 @@ include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
 const BEFORE_LIMIT: Duration = Duration::from_millis(100);
 
 pub enum Task {
-    Before { event: String, data: String, deadline: Instant, reply: SyncSender<Verdict> },
-    After { event: String, data: String },
+    Before {
+        event: String,
+        data: String,
+        deadline: Instant,
+        reply: SyncSender<Verdict>,
+    },
+    After {
+        event: String,
+        data: String,
+    },
     Setting(String),
-    Settled { plugin: String, id: u32, json: String },
+    Settled {
+        plugin: String,
+        id: u32,
+        json: String,
+    },
 }
 
 pub struct Source {
@@ -47,7 +59,12 @@ fn send(task: Task) -> bool {
 fn ask(event: &str, data: &str) -> Verdict {
     let (reply, answer) = sync_channel(1);
     let deadline = Instant::now() + BEFORE_LIMIT;
-    if !send(Task::Before { event: event.to_owned(), data: data.to_owned(), deadline, reply }) {
+    if !send(Task::Before {
+        event: event.to_owned(),
+        data: data.to_owned(),
+        deadline,
+        reply,
+    }) {
         return Verdict::Pass;
     }
     answer.recv_timeout(BEFORE_LIMIT).unwrap_or_else(|_| {
@@ -63,26 +80,45 @@ fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
     let mut required = false;
     let mut patches = Vec::new();
     let mut tags: Vec<&'static str> = Vec::new();
-    for line in code.lines().map(str::trim).take_while(|line| line.is_empty() || line.starts_with("//")) {
-        let Some((field, value)) = line.trim_start_matches('/').trim().strip_prefix('@').and_then(|rest| rest.split_once(' '))
+    for line in code
+        .lines()
+        .map(str::trim)
+        .take_while(|line| line.is_empty() || line.starts_with("//"))
+    {
+        let Some((field, value)) = line
+            .trim_start_matches('/')
+            .trim()
+            .strip_prefix('@')
+            .and_then(|rest| rest.split_once(' '))
         else {
             continue;
         };
         let value = value.trim();
         match field {
-            "name" | "description" =>manifest[field] = Value::from(value),
+            "name" | "description" => manifest[field] = Value::from(value),
             "enabled" => enabled = value == "true",
             "required" => required = value == "true",
             "patch" => patches.push(serde_json::from_str(value).map_err(|err| format!("a @patch is not JSON: {err}"))?),
             "tags" => {
-                tags = value.split(',').map(str::trim).filter(|tag| !tag.is_empty()).map(|tag| &*Box::leak(tag.to_owned().into_boxed_str())).collect();
+                tags = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+                    .map(|tag| &*Box::leak(tag.to_owned().into_boxed_str()))
+                    .collect();
                 manifest["tags"] = Value::from(tags.clone());
             }
             "author" => {
                 let (name, id) = value.rsplit_once(' ').unwrap_or((value, ""));
                 let (name, id) = id.parse().map_or((value, 0), |id| (name, id));
-                authors.push(Dev { name: Box::leak(name.to_owned().into_boxed_str()), id });
-                manifest["authors"].as_array_mut().unwrap().push(json!({ "name": name, "id": id.to_string() }));
+                authors.push(Dev {
+                    name: Box::leak(name.to_owned().into_boxed_str()),
+                    id,
+                });
+                manifest["authors"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({ "name": name, "id": id.to_string() }));
             }
             _ => {}
         }
@@ -91,7 +127,17 @@ fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
     if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         return Err("its @name must be letters and digits".to_owned());
     }
-    Ok(Source { name, manifest, authors: Vec::leak(authors), tags: Vec::leak(tags), enabled, required, userplugin, patches, code: code.to_owned() })
+    Ok(Source {
+        name,
+        manifest,
+        authors: Vec::leak(authors),
+        tags: Vec::leak(tags),
+        enabled,
+        required,
+        userplugin,
+        patches,
+        code: code.to_owned(),
+    })
 }
 
 // A user plugin replaces a built-in one with the same name. Rust plugins are never replaced.
@@ -99,7 +145,10 @@ fn sources() -> Vec<Source> {
     let mut sources: Vec<Source> = Vec::new();
     let mut add = |label: &str, code: &str, userplugin: bool| match parse(code, userplugin) {
         Ok(source) if plugins::all().iter().any(|plugin| plugin.name == source.name) => {
-            log(&format!("plugins: {label} uses the name of a native plugin, {}", source.name));
+            log(&format!(
+                "plugins: {label} uses the name of a native plugin, {}",
+                source.name
+            ));
         }
         Ok(source) => match sources.iter_mut().find(|other| other.name == source.name) {
             Some(slot) => *slot = source,
@@ -133,7 +182,8 @@ pub fn patch_builtins(image: &Image) -> Vec<String> {
         .iter()
         .filter_map(|(_, code)| parse(code, false).ok())
         .filter_map(|source| {
-            let enabled = source.required || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled);
+            let enabled =
+                source.required || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled);
             declared::load(image, &source.name, &source.patches, enabled)
         })
         .collect()
@@ -149,24 +199,28 @@ pub fn start() {
             send(Task::Setting(key.to_owned()));
         }
     });
-    let spawned = std::thread::Builder::new().name("equicord-js".to_owned()).stack_size(8 << 20).spawn(move || {
-        let mut engine = match engine::Engine::new() {
-            Ok(engine) => engine,
-            Err(err) => return log(&format!("plugins: the JS engine could not start: {err}")),
-        };
-        let host = Image::host();
-        for source in sources() {
-            if let (true, Some(host)) = (source.userplugin, &host) {
-                let enabled = source.required || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled);
-                if let Some(status) = declared::load(host, &source.name, &source.patches, enabled) {
-                    log(&status);
+    let spawned = std::thread::Builder::new()
+        .name("equicord-js".to_owned())
+        .stack_size(8 << 20)
+        .spawn(move || {
+            let mut engine = match engine::Engine::new() {
+                Ok(engine) => engine,
+                Err(err) => return log(&format!("plugins: the JS engine could not start: {err}")),
+            };
+            let host = Image::host();
+            for source in sources() {
+                if let (true, Some(host)) = (source.userplugin, &host) {
+                    let enabled = source.required
+                        || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled);
+                    if let Some(status) = declared::load(host, &source.name, &source.patches, enabled) {
+                        log(&status);
+                    }
                 }
+                engine.load(source);
             }
-            engine.load(source);
-        }
-        log(&format!("plugins: {} loaded", plugins::all().len()));
-        engine.run(&tasks);
-    });
+            log(&format!("plugins: {} loaded", plugins::all().len()));
+            engine.run(&tasks);
+        });
     if let Err(err) = spawned {
         log(&format!("plugins: the JS thread could not start: {err}"));
     }

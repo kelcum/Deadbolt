@@ -30,7 +30,8 @@ pub fn install() {
                 // SAFETY: GetForegroundWindow may return null; GetWindowThreadProcessId tolerates it.
                 let thread = unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
                 // SAFETY: WM_QUIT is a thread message and carries no pointers.
-                if pid == unsafe { GetCurrentProcessId() } && unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) } == 0 {
+                if pid == unsafe { GetCurrentProcessId() } && unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) } == 0
+                {
                     crate::log(&format!("ctrl+q: {}", std::io::Error::last_os_error()));
                 }
             }

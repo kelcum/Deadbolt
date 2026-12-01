@@ -20,11 +20,17 @@ impl Rig {
         std::env::set_var("EQUICORD_HOME", &home);
         let (sender, tasks) = channel();
         *TASKS.lock().unwrap() = Some(sender);
-        Rig { engine: Engine::new().unwrap(), tasks, home, _lock: lock }
+        Rig {
+            engine: Engine::new().unwrap(),
+            tasks,
+            home,
+            _lock: lock,
+        }
     }
 
     fn load(&mut self, name: &str, body: &str) {
-        self.engine.load(parse(&format!("// @name {name}\n// @enabled true\n{body}"), true).unwrap());
+        self.engine
+            .load(parse(&format!("// @name {name}\n// @enabled true\n{body}"), true).unwrap());
     }
 
     fn pump(&mut self) {
@@ -36,17 +42,28 @@ impl Rig {
     fn before(&mut self, event: &str, data: &str) -> Option<Verdict> {
         let (reply, answer) = sync_channel(1);
         let deadline = Instant::now() + BEFORE_LIMIT;
-        self.engine.handle(Task::Before { event: event.to_owned(), data: data.to_owned(), deadline, reply });
+        self.engine.handle(Task::Before {
+            event: event.to_owned(),
+            data: data.to_owned(),
+            deadline,
+            reply,
+        });
         answer.try_recv().ok()
     }
 
     fn after(&mut self, event: &str, data: &str) {
-        self.engine.handle(Task::After { event: event.to_owned(), data: data.to_owned() });
+        self.engine.handle(Task::After {
+            event: event.to_owned(),
+            data: data.to_owned(),
+        });
     }
 
     fn storage(&self, name: &str) -> Value {
         let path = self.home.join("plugins-data").join(format!("{name}.json"));
-        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
     }
 }
 
@@ -80,8 +97,14 @@ fn header_fields_are_parsed_and_bad_names_rejected() {
 #[test]
 fn before_handlers_chain_across_plugins_and_stop_when_disabled() {
     let mut rig = Rig::new();
-    rig.load("TestFirst", "equicord.definePlugin({ gatewayBefore: { TEST: d => ({ ...d, n: d.n + 1 }) } })");
-    rig.load("TestSecond", "equicord.definePlugin({ gatewayBefore: { TEST: d => ({ ...d, n: d.n * 10 }) } })");
+    rig.load(
+        "TestFirst",
+        "equicord.definePlugin({ gatewayBefore: { TEST: d => ({ ...d, n: d.n + 1 }) } })",
+    );
+    rig.load(
+        "TestSecond",
+        "equicord.definePlugin({ gatewayBefore: { TEST: d => ({ ...d, n: d.n * 10 }) } })",
+    );
     assert!(matches!(rig.before("TEST", r#"{"n":1}"#), Some(Verdict::Replace(json)) if json == r#"{"n":20}"#));
     assert!(matches!(rig.before("OTHER", "{}"), Some(Verdict::Pass)));
 
@@ -97,7 +120,10 @@ fn before_handlers_chain_across_plugins_and_stop_when_disabled() {
 fn returning_nothing_passes_and_false_drops() {
     let mut rig = Rig::new();
     rig.load("TestDrop", "equicord.definePlugin({ gatewayBefore: { A: d => { d.x = 1 }, B: () => false, C: () => { throw new Error('no') } } })");
-    assert!(matches!(rig.before("A", r#"{"big":12345678901234567890}"#), Some(Verdict::Pass)));
+    assert!(matches!(
+        rig.before("A", r#"{"big":12345678901234567890}"#),
+        Some(Verdict::Pass)
+    ));
     assert!(matches!(rig.before("B", "{}"), Some(Verdict::Drop)));
     assert!(matches!(rig.before("C", "{}"), Some(Verdict::Pass)));
 }
@@ -105,18 +131,27 @@ fn returning_nothing_passes_and_false_drops() {
 #[test]
 fn plugins_cannot_see_each_other() {
     let mut rig = Rig::new();
-    rig.load("TestLeakA", "globalThis.secret = 1; Array.prototype.evil = 1; equicord.definePlugin({})");
+    rig.load(
+        "TestLeakA",
+        "globalThis.secret = 1; Array.prototype.evil = 1; equicord.definePlugin({})",
+    );
     rig.load(
         "TestLeakB",
         "equicord.definePlugin({ start() { equicord.storage.set('seen', [typeof secret, typeof [].evil, typeof host, equicord.name]) } })",
     );
-    assert_eq!(rig.storage("TestLeakB")["seen"], json!(["undefined", "undefined", "undefined", "TestLeakB"]));
+    assert_eq!(
+        rig.storage("TestLeakB")["seen"],
+        json!(["undefined", "undefined", "undefined", "TestLeakB"])
+    );
 }
 
 #[test]
 fn a_plugin_that_fails_to_load_is_removed() {
     let mut rig = Rig::new();
-    rig.load("TestThrows", "equicord.gateway.on('TEST', () => {}); throw new Error('boom')");
+    rig.load(
+        "TestThrows",
+        "equicord.gateway.on('TEST', () => {}); throw new Error('boom')",
+    );
     rig.load("TestNever", "1");
     rig.load("TestSyntax", "equicord.definePlugin({");
     assert!(!plugins::all().iter().any(|plugin| plugin.name.starts_with("Test")));
@@ -127,8 +162,14 @@ fn a_plugin_that_fails_to_load_is_removed() {
 #[test]
 fn an_endless_loop_is_interrupted_and_stopped_after_three_strikes() {
     let mut rig = Rig::new();
-    rig.load("TestLoop", "equicord.definePlugin({ gatewayBefore: { TEST: () => { for (;;); } } })");
-    rig.load("TestAfterLoop", "equicord.definePlugin({ gatewayBefore: { OTHER: () => false } })");
+    rig.load(
+        "TestLoop",
+        "equicord.definePlugin({ gatewayBefore: { TEST: () => { for (;;); } } })",
+    );
+    rig.load(
+        "TestAfterLoop",
+        "equicord.definePlugin({ gatewayBefore: { OTHER: () => false } })",
+    );
     for _ in 0..3 {
         let started = Instant::now();
         assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
@@ -143,10 +184,18 @@ fn an_endless_loop_is_interrupted_and_stopped_after_three_strikes() {
 #[test]
 fn a_late_request_is_skipped() {
     let mut rig = Rig::new();
-    rig.load("TestLate", "equicord.definePlugin({ gatewayBefore: { TEST: () => false } })");
+    rig.load(
+        "TestLate",
+        "equicord.definePlugin({ gatewayBefore: { TEST: () => false } })",
+    );
     let (reply, answer) = sync_channel(1);
     let deadline = Instant::now() - Duration::from_millis(1);
-    rig.engine.handle(Task::Before { event: "TEST".to_owned(), data: "{}".to_owned(), deadline, reply });
+    rig.engine.handle(Task::Before {
+        event: "TEST".to_owned(),
+        data: "{}".to_owned(),
+        deadline,
+        reply,
+    });
     assert!(answer.try_recv().is_err());
 }
 
@@ -166,16 +215,23 @@ fn settings_have_types_defaults_and_change_handlers() {
         equicord.definePlugin({ settings, start() { equicord.storage.set("store", { ...settings.store }); settings.store.size = 9 } });
         "#,
     );
-    let plugin = plugins::all().into_iter().find(|plugin| plugin.name == "TestSettings").unwrap();
+    let plugin = plugins::all()
+        .into_iter()
+        .find(|plugin| plugin.name == "TestSettings")
+        .unwrap();
     assert_eq!(plugin.settings[0].label, "Some Flag");
     assert_eq!(plugin.settings[0].key, "plugins.TestSettings.someFlag");
     assert_eq!(plugin.settings[2].choices.len(), 2);
     assert!(plugin.settings[3].hidden);
-    assert_eq!(rig.storage("TestSettings")["store"], json!({ "someFlag": true, "size": 4, "mode": "b", "note": "" }));
+    assert_eq!(
+        rig.storage("TestSettings")["store"],
+        json!({ "someFlag": true, "size": 4, "mode": "b", "note": "" })
+    );
     assert_eq!(plugin.settings[1].value(), 9);
 
     settings_model::set("plugins.TestSettings.someFlag", false);
-    rig.engine.handle(Task::Setting("plugins.TestSettings.someFlag".to_owned()));
+    rig.engine
+        .handle(Task::Setting("plugins.TestSettings.someFlag".to_owned()));
     assert_eq!(rig.storage("TestSettings")["changed"], false);
 }
 
@@ -222,14 +278,22 @@ fn absolute_urls_are_rejected() {
             },
         })"#,
     );
-    assert_eq!(rig.storage("TestUrls")["failed"], json!(["TypeError", "TypeError", "TypeError"]));
+    assert_eq!(
+        rig.storage("TestUrls")["failed"],
+        json!(["TypeError", "TypeError", "TypeError"])
+    );
 }
 
 #[test]
 fn natives_return_values_and_throw_errors() {
     let mut rig = Rig::new();
     plugins::natives::register("testAdd", |args| {
-        let sum = args.as_array().ok_or("no arguments")?.iter().map(|n| n.as_i64().ok_or("not a number")).sum::<Result<i64, _>>()?;
+        let sum = args
+            .as_array()
+            .ok_or("no arguments")?
+            .iter()
+            .map(|n| n.as_i64().ok_or("not a number"))
+            .sum::<Result<i64, _>>()?;
         Ok(json!(sum))
     });
     rig.load(
@@ -291,7 +355,10 @@ fn bundled_plugins_load_and_start() {
         let source = parse(code, false).unwrap();
         let (name, key) = (source.name.clone(), format!("plugins.{}.enabled", source.name));
         rig.engine.load(source);
-        assert!(plugins::all().iter().any(|plugin| plugin.name == name), "{label} did not load");
+        assert!(
+            plugins::all().iter().any(|plugin| plugin.name == name),
+            "{label} did not load"
+        );
         settings_model::set(&key, true);
         rig.engine.handle(Task::Setting(key));
         plugins::unregister(&name);
@@ -301,13 +368,22 @@ fn bundled_plugins_load_and_start() {
 #[test]
 fn typing_is_hidden_per_place() {
     let mut rig = Rig::new();
-    let (_, code) = BUILTIN.iter().find(|(label, _)| label.starts_with("noTypingIndicators")).unwrap();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(label, _)| label.starts_with("noTypingIndicators"))
+        .unwrap();
     settings_model::set("plugins.NoTypingIndicators.enabled", true);
     rig.engine.load(parse(code, false).unwrap());
-    assert!(matches!(rig.before("TYPING_START", r#"{"guild_id":"1"}"#), Some(Verdict::Drop)));
+    assert!(matches!(
+        rig.before("TYPING_START", r#"{"guild_id":"1"}"#),
+        Some(Verdict::Drop)
+    ));
     assert!(matches!(rig.before("TYPING_START", "{}"), Some(Verdict::Drop)));
     settings_model::set("plugins.NoTypingIndicators.servers", false);
-    assert!(matches!(rig.before("TYPING_START", r#"{"guild_id":"1"}"#), Some(Verdict::Pass)));
+    assert!(matches!(
+        rig.before("TYPING_START", r#"{"guild_id":"1"}"#),
+        Some(Verdict::Pass)
+    ));
     assert!(matches!(rig.before("TYPING_START", "{}"), Some(Verdict::Drop)));
     plugins::unregister("NoTypingIndicators");
 }
@@ -317,18 +393,27 @@ fn silent_typing_follows_its_setting_and_the_plugin_switch() {
     static CALLS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();
     plugins::natives::register("setSilentTyping", |args| {
-        CALLS.lock().unwrap().push(args[0].as_bool().ok_or("expected a boolean")?);
+        CALLS
+            .lock()
+            .unwrap()
+            .push(args[0].as_bool().ok_or("expected a boolean")?);
         Ok(Value::Null)
     });
-    let (_, code) = BUILTIN.iter().find(|(label, _)| label.starts_with("silentTyping")).unwrap();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(label, _)| label.starts_with("silentTyping"))
+        .unwrap();
     settings_model::set("plugins.SilentTyping.enabled", true);
     rig.engine.load(parse(code, false).unwrap());
     settings_model::set("plugins.SilentTyping.isEnabled", false);
-    rig.engine.handle(Task::Setting("plugins.SilentTyping.isEnabled".to_owned()));
+    rig.engine
+        .handle(Task::Setting("plugins.SilentTyping.isEnabled".to_owned()));
     settings_model::set("plugins.SilentTyping.isEnabled", true);
-    rig.engine.handle(Task::Setting("plugins.SilentTyping.isEnabled".to_owned()));
+    rig.engine
+        .handle(Task::Setting("plugins.SilentTyping.isEnabled".to_owned()));
     settings_model::set("plugins.SilentTyping.enabled", false);
-    rig.engine.handle(Task::Setting("plugins.SilentTyping.enabled".to_owned()));
+    rig.engine
+        .handle(Task::Setting("plugins.SilentTyping.enabled".to_owned()));
     assert_eq!(*CALLS.lock().unwrap(), [true, false, true, false]);
     plugins::unregister("SilentTyping");
 }

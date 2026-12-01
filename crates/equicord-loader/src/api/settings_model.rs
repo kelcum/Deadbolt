@@ -66,7 +66,9 @@ pub struct Setting {
 #[cfg_attr(not(windows), allow(dead_code))]
 impl Setting {
     pub fn value(&self) -> Value {
-        value(self.key).filter(|value| self.accepts(value)).unwrap_or_else(|| self.default.value())
+        value(self.key)
+            .filter(|value| self.accepts(value))
+            .unwrap_or_else(|| self.default.value())
     }
 
     pub fn accepts(&self, value: &Value) -> bool {
@@ -84,18 +86,34 @@ pub struct Toggle {
 }
 
 pub const ANALYTICS: Toggle = Toggle {
-    key: "plugins.NoTrack.disableAnalytics", label: "Block Discord Analytics", default: true,
+    key: "plugins.NoTrack.disableAnalytics",
+    label: "Block Discord Analytics",
+    default: true,
 };
 
 pub const CTRL_Q: Toggle = Toggle {
-    key: "winCtrlQ", label: "Register Ctrl+Q to close Discord", default: false,
+    key: "winCtrlQ",
+    label: "Register Ctrl+Q to close Discord",
+    default: false,
 };
 
 pub static TOGGLES: [Toggle; 5] = [
-    Toggle { key: "useQuickCss", label: "Enable Custom CSS", default: true },
+    Toggle {
+        key: "useQuickCss",
+        label: "Enable Custom CSS",
+        default: true,
+    },
     ANALYTICS,
-    Toggle { key: "autoUpdate", label: "Automatically update Equicord", default: true },
-    Toggle { key: "enableReactDevtools", label: "Enable React Developer Tools", default: false },
+    Toggle {
+        key: "autoUpdate",
+        label: "Automatically update Equicord",
+        default: true,
+    },
+    Toggle {
+        key: "enableReactDevtools",
+        label: "Enable React Developer Tools",
+        default: false,
+    },
     CTRL_Q,
 ];
 
@@ -154,7 +172,11 @@ pub fn get(key: &str) -> bool {
 }
 
 pub fn get_or(key: &str, default: bool) -> bool {
-    store().read().ok().and_then(|values| values.get(key).and_then(Value::as_bool)).unwrap_or(default)
+    store()
+        .read()
+        .ok()
+        .and_then(|values| values.get(key).and_then(Value::as_bool))
+        .unwrap_or(default)
 }
 
 pub fn value(key: &str) -> Option<Value> {
@@ -305,8 +327,14 @@ pub(crate) mod tests {
             description: "",
             default: Literal::Text("a"),
             choices: &[
-                Choice { label: "A", value: Literal::Text("a") },
-                Choice { label: "One", value: Literal::Number(1.0) },
+                Choice {
+                    label: "A",
+                    value: Literal::Text("a"),
+                },
+                Choice {
+                    label: "One",
+                    value: Literal::Number(1.0),
+                },
             ],
             restart_needed: false,
             hidden: false,

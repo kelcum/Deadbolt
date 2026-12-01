@@ -35,7 +35,11 @@ const PAGE_LABELS: [(&str, &str, &str); 10] = [
     ("Updater", "DESKTOP_EQUICORD_UPDATER", "icons/Download.svg"),
     ("Changelog", "DESKTOP_EQUICORD_CHANGELOG", "icons/Paper.svg"),
     ("Cloud", "DESKTOP_EQUICORD_CLOUD", "icons/Cloud.svg"),
-    ("Backup & Restore", "DESKTOP_EQUICORD_BACKUP_RESTORE", "icons/Refresh.svg"),
+    (
+        "Backup & Restore",
+        "DESKTOP_EQUICORD_BACKUP_RESTORE",
+        "icons/Refresh.svg",
+    ),
     ("Patch Helper", "DESKTOP_EQUICORD_PATCH_HELPER", "icons/Wrench.svg"),
     ("Startup Timings", "DESKTOP_EQUICORD_STARTUP_TIMINGS", "icons/Clock.svg"),
     ("Scan QR Code", "DESKTOP_EQUICORD_SCAN_QR_CODE", "icons/QrCode.svg"),
@@ -96,8 +100,7 @@ extern "C" fn eq_label_detour(sret: *mut u8, page: u8) -> *mut u8 {
             ctor(sret, id.as_ptr(), id.len(), EQ_ID_HASH + index as u64, &text);
             sret
         } else {
-            let original: extern "C" fn(*mut u8, u8) -> *mut u8 =
-                transmute(LABEL_TRAMP.load(Ordering::Relaxed));
+            let original: extern "C" fn(*mut u8, u8) -> *mut u8 = transmute(LABEL_TRAMP.load(Ordering::Relaxed));
             original(sret, page)
         }
     }
@@ -169,7 +172,10 @@ extern "C" fn eq_section_render(
             render_when_ready(&g, name, tabs::startup_timings::render)
         }
         #[cfg(windows)]
-        Some(&(name, ..)) => g.text_block(&gpui::SharedString::new(name), &gpui::SharedString::new("Not available yet.")),
+        Some(&(name, ..)) => g.text_block(
+            &gpui::SharedString::new(name),
+            &gpui::SharedString::new("Not available yet."),
+        ),
         _ => g.div(),
     };
     g.into_any(content, sret);
@@ -214,9 +220,16 @@ fn install_section(image: &Image, s: &gpui::Sidebar) -> Result<(), String> {
         std::ptr::copy_nonoverlapping(s.icons.as_ptr(), icons.add(usize::from(FIRST_PAGE)), s.icons.len());
     }
 
-    let mut patches: Vec<_> = s.icon_sites.iter().map(|&site| (site, s.icon_table, icon_table))
+    let mut patches: Vec<_> = s
+        .icon_sites
+        .iter()
+        .map(|&site| (site, s.icon_table, icon_table))
         .chain(s.table_starts.iter().map(|&site| (site, s.table, reloc)))
-        .chain(s.table_ends.iter().map(|&site| (site, s.table + SECTIONS * ENTRY, reloc + section_size)))
+        .chain(
+            s.table_ends
+                .iter()
+                .map(|&site| (site, s.table + SECTIONS * ENTRY, reloc + section_size)),
+        )
         .map(|(site, previous, next)| {
             let rip = (site + 7) as i64;
             let disp = i32::try_from(next as i64 - rip)
@@ -227,7 +240,11 @@ fn install_section(image: &Image, s: &gpui::Sidebar) -> Result<(), String> {
 
     // Restore the native table if any write fails. The prepended row would
     // otherwise displace the last native section with the original loop bound.
-    patches.extend(s.bounds.iter().map(|&bound| (bound, image.read_i32(bound) + ENTRY as i32, image.read_i32(bound))));
+    patches.extend(
+        s.bounds
+            .iter()
+            .map(|&bound| (bound, image.read_i32(bound) + ENTRY as i32, image.read_i32(bound))),
+    );
     for (i, &(addr, value, _)) in patches.iter().enumerate() {
         // SAFETY: each address points to a located lea displacement or cmp immediate.
         if !unsafe { sys::write_code(addr, &value.to_le_bytes()) } {
@@ -261,16 +278,40 @@ pub fn install(image: &Image) -> Result<usize, String> {
     LABEL_CTOR.store(sidebar.label_ctor, Ordering::Relaxed);
 
     let hooks: [(&str, usize, usize, &AtomicUsize); 5] = [
-        ("section render", sidebar.render, eq_section_detour as *const () as usize, &SECTION_TRAMP),
-        ("label", sidebar.label, eq_label_detour as *const () as usize, &LABEL_TRAMP),
-        ("nav bridge", sidebar.nav, eq_nav_detour as *const () as usize, &NAV_TRAMP),
-        ("page normalizer", sidebar.normalize, eq_normalize_detour as *const () as usize, &NORMALIZE_TRAMP),
-        ("parent page", sidebar.parent, eq_parent_detour as *const () as usize, &PARENT_TRAMP),
+        (
+            "section render",
+            sidebar.render,
+            eq_section_detour as *const () as usize,
+            &SECTION_TRAMP,
+        ),
+        (
+            "label",
+            sidebar.label,
+            eq_label_detour as *const () as usize,
+            &LABEL_TRAMP,
+        ),
+        (
+            "nav bridge",
+            sidebar.nav,
+            eq_nav_detour as *const () as usize,
+            &NAV_TRAMP,
+        ),
+        (
+            "page normalizer",
+            sidebar.normalize,
+            eq_normalize_detour as *const () as usize,
+            &NORMALIZE_TRAMP,
+        ),
+        (
+            "parent page",
+            sidebar.parent,
+            eq_parent_detour as *const () as usize,
+            &PARENT_TRAMP,
+        ),
     ];
     for (name, target, detour, slot) in hooks {
         // SAFETY: each located target starts a relocatable function with the detour's ABI.
-        let hook = unsafe { Hook::install(target, detour) }
-            .map_err(|err| format!("{name} hook failed: {err}"))?;
+        let hook = unsafe { Hook::install(target, detour) }.map_err(|err| format!("{name} hook failed: {err}"))?;
         slot.store(hook.trampoline(), Ordering::Relaxed);
     }
 
@@ -285,7 +326,10 @@ mod tests {
     static SEEN: AtomicUsize = AtomicUsize::new(0);
 
     extern "C" fn native_nav(view: *mut u8, context: usize) {
-        SEEN.store(((unsafe { *view.add(0x61f) } as usize) << 32) | context, Ordering::Relaxed);
+        SEEN.store(
+            ((unsafe { *view.add(0x61f) } as usize) << 32) | context,
+            Ordering::Relaxed,
+        );
     }
 
     #[test]
@@ -296,7 +340,11 @@ mod tests {
         for page in 0..=END_PAGE {
             view[0x61f] = page;
             eq_nav_detour(view.as_mut_ptr(), 0x1234);
-            let native_page = if (FIRST_PAGE..END_PAGE).contains(&page) { 24 } else { page };
+            let native_page = if (FIRST_PAGE..END_PAGE).contains(&page) {
+                24
+            } else {
+                page
+            };
             assert_eq!(SEEN.load(Ordering::Relaxed), (usize::from(native_page) << 32) | 0x1234);
             assert_eq!(view[0x61f], page);
         }

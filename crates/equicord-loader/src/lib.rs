@@ -20,18 +20,31 @@ fn on_attach() {
     let host = Image::host();
     #[cfg(any(windows, target_os = "linux"))]
     plugins::register_native();
-    let mut status =
-        vec![host.as_ref().map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open)];
+    let mut status = vec![host
+        .as_ref()
+        .map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open)];
     #[cfg(any(windows, target_os = "linux"))]
     status.extend(host.as_ref().map(bridge::patch_builtins).unwrap_or_default());
     #[cfg(windows)]
-    status.push(host.as_ref().map_or_else(|| "devtools: host image not found".to_owned(), plugins::devtools::enable));
+    status.push(host.as_ref().map_or_else(
+        || "devtools: host image not found".to_owned(),
+        plugins::devtools::enable,
+    ));
     #[cfg(any(windows, target_os = "linux"))]
-    status.push(host.as_ref().map_or_else(|| "gateway: host image not found".to_owned(), patches::gateway::install));
+    status.push(
+        host.as_ref()
+            .map_or_else(|| "gateway: host image not found".to_owned(), patches::gateway::install),
+    );
     #[cfg(windows)]
-    status.push(host.as_ref().map_or_else(|| "rest: host image not found".to_owned(), api::rest::install));
+    status.push(
+        host.as_ref()
+            .map_or_else(|| "rest: host image not found".to_owned(), api::rest::install),
+    );
     #[cfg(windows)]
-    status.push(host.as_ref().map_or_else(|| "typing: host image not found".to_owned(), patches::typing::install));
+    status.push(
+        host.as_ref()
+            .map_or_else(|| "typing: host image not found".to_owned(), patches::typing::install),
+    );
     // Install the sidebar before Phoenix can open settings.
     #[cfg(any(windows, target_os = "linux"))]
     let settings = host.as_ref().map(components::settings::install);
@@ -84,11 +97,7 @@ fn on_attach() {
 
 #[cfg(windows)]
 #[no_mangle]
-pub extern "system" fn DllMain(
-    _module: *mut std::ffi::c_void,
-    reason: u32,
-    _reserved: *mut std::ffi::c_void,
-) -> i32 {
+pub extern "system" fn DllMain(_module: *mut std::ffi::c_void, reason: u32, _reserved: *mut std::ffi::c_void) -> i32 {
     const DLL_PROCESS_ATTACH: u32 = 1;
     if reason == DLL_PROCESS_ATTACH {
         on_attach();
@@ -142,8 +151,10 @@ pub(crate) fn home() -> PathBuf {
 pub(crate) fn log(message: &str) {
     let dir = home();
     let _ = std::fs::create_dir_all(&dir);
-    if let Ok(mut file) =
-        std::fs::OpenOptions::new().create(true).append(true).open(dir.join("equicord.log"))
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("equicord.log"))
     {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)

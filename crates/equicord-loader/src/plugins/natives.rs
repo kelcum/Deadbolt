@@ -17,7 +17,10 @@ pub fn register(name: &'static str, native: Native) {
 }
 
 pub fn names() -> Vec<&'static str> {
-    NATIVES.read().map(|natives| natives.keys().copied().collect()).unwrap_or_default()
+    NATIVES
+        .read()
+        .map(|natives| natives.keys().copied().collect())
+        .unwrap_or_default()
 }
 
 pub fn call(name: &str, args: &Value) -> Result<Value, String> {

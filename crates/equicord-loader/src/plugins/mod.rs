@@ -82,7 +82,12 @@ pub fn setting_keys() -> Vec<(String, Literal)> {
     let mut keys = Vec::new();
     for plugin in all() {
         keys.push((plugin.key(), Literal::Bool(plugin.enabled())));
-        keys.extend(plugin.settings.iter().map(|setting| (setting.key.to_owned(), setting.default)));
+        keys.extend(
+            plugin
+                .settings
+                .iter()
+                .map(|setting| (setting.key.to_owned(), setting.default)),
+        );
     }
     keys
 }

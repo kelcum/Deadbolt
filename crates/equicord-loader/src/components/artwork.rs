@@ -52,7 +52,11 @@ unsafe extern "C" fn load(sret: *mut Loaded, path: *const u8, len: usize) -> *mu
                 core::mem::transmute(ALLOCATE.load(Ordering::Relaxed));
             let bytes = allocate(1, asset.len());
             core::ptr::copy_nonoverlapping(asset.as_ptr(), bytes, asset.len());
-            sret.write(Loaded { capacity: asset.len(), bytes, len: asset.len() });
+            sret.write(Loaded {
+                capacity: asset.len(),
+                bytes,
+                len: asset.len(),
+            });
         }
         return sret;
     }

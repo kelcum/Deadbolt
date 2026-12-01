@@ -84,7 +84,10 @@ fn is_discord_exe(handle: *mut c_void) -> bool {
     if n == 0 || n as usize >= buf.len() {
         return false;
     }
-    OsString::from_wide(&buf[..n as usize]).to_string_lossy().to_lowercase().ends_with("discord.exe")
+    OsString::from_wide(&buf[..n as usize])
+        .to_string_lossy()
+        .to_lowercase()
+        .ends_with("discord.exe")
 }
 
 extern "system" fn create_section_detour(
@@ -98,18 +101,32 @@ extern "system" fn create_section_detour(
 ) -> i32 {
     // Only an upgraded read-only Discord.exe section is tagged, so the later write
     // can only land on a copy-on-write page, never read-only or file-backed shared.
-    let upgrade = !DONE.load(Ordering::Relaxed)
-        && protect & 0xFF == PAGE_READONLY
-        && !file.is_null()
-        && is_discord_exe(file);
-    let protect = if upgrade { protect & !0xFF | PAGE_WRITECOPY } else { protect };
+    let upgrade =
+        !DONE.load(Ordering::Relaxed) && protect & 0xFF == PAGE_READONLY && !file.is_null() && is_discord_exe(file);
+    let protect = if upgrade {
+        protect & !0xFF | PAGE_WRITECOPY
+    } else {
+        protect
+    };
     let orig: NtCreateSectionFn = unsafe { std::mem::transmute(hook::trampoline(&CS_TRAMP)) };
     let status = unsafe {
-        orig(section_handle, access, object_attributes, maximum_size, protect, allocation, file)
+        orig(
+            section_handle,
+            access,
+            object_attributes,
+            maximum_size,
+            protect,
+            allocation,
+            file,
+        )
     };
     if status >= 0 && upgrade && !section_handle.is_null() {
         let section = unsafe { *section_handle } as usize;
-        SECTIONS.write().unwrap().get_or_insert_with(HashSet::new).insert(section);
+        SECTIONS
+            .write()
+            .unwrap()
+            .get_or_insert_with(HashSet::new)
+            .insert(section);
     }
     status
 }
@@ -129,20 +146,51 @@ extern "system" fn map_view_detour(
     // Copy-on-write only the one view that will cover our byte; wintrust maps the
     // file in hundreds of chunks and upgrading them all makes the hash crawl.
     let off = FLAGS_OFFSET.load(Ordering::Relaxed);
-    let start = if section_offset.is_null() { 0 } else { (unsafe { *section_offset }) as u64 };
-    let want = if view_size.is_null() { 0 } else { (unsafe { *view_size }) as u64 };
+    let start = if section_offset.is_null() {
+        0
+    } else {
+        (unsafe { *section_offset }) as u64
+    };
+    let want = if view_size.is_null() {
+        0
+    } else {
+        (unsafe { *view_size }) as u64
+    };
     let covers = !DONE.load(Ordering::Relaxed)
         && protect & 0xFF == PAGE_READONLY
         && start <= off
         && (want == 0 || off + 2 <= start + want)
-        && SECTIONS.read().unwrap().as_ref().is_some_and(|s| s.contains(&(section as usize)));
-    let protect = if covers { protect & !0xFF | PAGE_WRITECOPY } else { protect };
+        && SECTIONS
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|s| s.contains(&(section as usize)));
+    let protect = if covers {
+        protect & !0xFF | PAGE_WRITECOPY
+    } else {
+        protect
+    };
     let orig: NtMapViewFn = unsafe { std::mem::transmute(hook::trampoline(&MV_TRAMP)) };
     let status = unsafe {
-        orig(section, process, base, zero_bits, commit, section_offset, view_size, inherit, allocation, protect)
+        orig(
+            section,
+            process,
+            base,
+            zero_bits,
+            commit,
+            section_offset,
+            view_size,
+            inherit,
+            allocation,
+            protect,
+        )
     };
     if status >= 0 && covers && !base.is_null() {
-        let size = if view_size.is_null() { 0 } else { (unsafe { *view_size }) as u64 };
+        let size = if view_size.is_null() {
+            0
+        } else {
+            (unsafe { *view_size }) as u64
+        };
         if off + 2 <= start + size {
             let addr = unsafe { *base } as usize + (off - start) as usize;
             let bytes = (ORIGINAL_FLAGS.load(Ordering::Relaxed) as u16).to_le_bytes();
