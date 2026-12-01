@@ -254,6 +254,22 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             });
         })?,
     )?;
+    host.set(
+        "getUser",
+        Function::new(ctx.clone(), |id: String| {
+            #[cfg(windows)]
+            return id
+                .parse()
+                .ok()
+                .and_then(crate::api::users::get)
+                .map(|user| user.to_string());
+            #[cfg(not(windows))]
+            return {
+                let _ = id;
+                None::<String>
+            };
+        })?,
+    )?;
     host.set("natives", Function::new(ctx.clone(), || plugins::natives::names())?)?;
     host.set(
         "callNative",

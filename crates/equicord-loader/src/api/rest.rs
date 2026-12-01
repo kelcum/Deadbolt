@@ -15,7 +15,7 @@ pub struct Response {
 type Done = Box<dyn FnOnce(Result<Response, String>) + Send>;
 
 #[cfg(windows)]
-pub use native::install;
+pub use native::{core, install};
 
 // request is {"method", "path", "body"?, "headers"?}.
 pub fn send(request: &str, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
@@ -66,6 +66,10 @@ mod native {
     static SPAWN_TRAMP: AtomicUsize = AtomicUsize::new(0);
     // Pointer to the shared client state Arc, kept alive by one strong count.
     static CORE: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn core() -> usize {
+        CORE.load(Ordering::Acquire)
+    }
 
     #[repr(C)]
     struct Location {

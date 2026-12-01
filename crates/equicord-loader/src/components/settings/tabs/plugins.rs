@@ -74,15 +74,10 @@ fn avatar(id: u64) -> Option<&'static str> {
     drop(avatars);
     let request = serde_json::json!({ "method": "GET", "path": format!("/users/{id}/profile") }).to_string();
     rest::send(&request, move |result| {
+        // Discord refuses profiles of users you share no server with; those get the default avatar.
         let user = match result {
             Ok(response) if response.status == 200 => serde_json::from_str::<Value>(&response.text).unwrap_or_default(),
-            Ok(response) => {
-                return crate::log(&format!(
-                    "plugins: avatar {id} lookup failed with status {}",
-                    response.status
-                ))
-            }
-            Err(err) => return crate::log(&format!("plugins: avatar {id} lookup failed: {err}")),
+            _ => Value::Null,
         };
         let hash = user["user"]["avatar"].as_str().map(str::to_owned);
         std::thread::spawn(move || {

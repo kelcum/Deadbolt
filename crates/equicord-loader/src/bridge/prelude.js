@@ -156,6 +156,18 @@
             get: request("GET"), post: request("POST"), put: request("PUT"), patch: request("PATCH"), del: request("DELETE"),
         }),
         native: Object.freeze(native),
+        messages: Object.freeze({
+            onBeforeSend: handler => listen("before")("equicord:send", message => {
+                handler(message.channelId, message);
+                return message;
+            }),
+        }),
+        users: Object.freeze({
+            get(id) {
+                const user = host.getUser(String(id));
+                return user ? JSON.parse(user) : undefined;
+            },
+        }),
     });
 
     const define = (name, value) => Object.defineProperty(globalThis, name, { value, enumerable: false });
@@ -173,6 +185,7 @@
                 const listed = (kind === "before" ? plugin.gatewayBefore : plugin.gateway) ?? {};
                 for (const [event, handler] of Object.entries(listed)) listen(kind)(event, handler.bind(plugin));
             }
+            if (plugin.onBeforeMessageSend) equicord.messages.onBeforeSend(plugin.onBeforeMessageSend.bind(plugin));
             const result = plugin.start?.();
             if (result instanceof Promise) result.catch(error => log.error("start:", error));
         },
@@ -188,7 +201,8 @@
         before(event, json) {
             let value = JSON.parse(json);
             let changed = false;
-            for (const { handler } of [...handlers.before.get(event) ?? [], ...handlers.before.get("*") ?? []]) {
+            const wildcard = event.startsWith("equicord:") ? [] : handlers.before.get("*") ?? [];
+            for (const { handler } of [...handlers.before.get(event) ?? [], ...wildcard]) {
                 const result = guard(event, () => handler(value, event));
                 if (result === false) return false;
                 if (result !== undefined && !(result instanceof Promise)) {

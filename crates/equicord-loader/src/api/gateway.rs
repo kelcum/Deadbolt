@@ -62,7 +62,7 @@ fn handlers(event: &str) -> Vec<Handler> {
         .map(|entries| {
             entries
                 .iter()
-                .filter(|entry| entry.event == event || entry.event == "*")
+                .filter(|entry| entry.event == event || (entry.event == "*" && !event.starts_with("equicord:")))
                 .map(|entry| entry.handler.clone())
                 .collect()
         })
@@ -82,6 +82,30 @@ impl Dispatch {
             handler(&self.event, &self.data);
         }
     }
+}
+
+// Runs the before handlers of an event Phoenix raises in process. None means nobody listens.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn local(event: &str, data: String) -> Option<Verdict> {
+    let handlers = handlers(event);
+    if handlers.is_empty() {
+        return None;
+    }
+    let mut data = data;
+    let mut changed = false;
+    for handler in handlers {
+        if let Handler::Before(handler) = handler {
+            match handler(event, &data) {
+                Verdict::Pass => {}
+                Verdict::Replace(next) => {
+                    data = next;
+                    changed = true;
+                }
+                Verdict::Drop => return Some(Verdict::Drop),
+            }
+        }
+    }
+    Some(if changed { Verdict::Replace(data) } else { Verdict::Pass })
 }
 
 // Runs the before handlers on a JSON frame. None means nobody listens, so the

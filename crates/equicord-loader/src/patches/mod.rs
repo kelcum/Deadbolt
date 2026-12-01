@@ -8,6 +8,8 @@ pub mod gateway;
 #[cfg(windows)]
 pub mod krisp;
 #[cfg(windows)]
+pub mod messages;
+#[cfg(windows)]
 pub mod relaunch;
 #[cfg(windows)]
 pub mod typing;

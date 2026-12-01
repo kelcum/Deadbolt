@@ -29,6 +29,14 @@ declare namespace Equicord {
         skip: "load";
     }
 
+    interface User {
+        id: string;
+        username: string;
+        globalName: string | null;
+        /** Avatar hash for cdn.discordapp.com/avatars/<id>/<hash>.png, null for the default avatar. */
+        avatar: string | null;
+    }
+
     type Json = string | number | boolean | null | Json[] | { [key: string]: Json; };
 
     interface OptionBase<T> {
@@ -93,6 +101,13 @@ declare namespace Equicord {
         gateway?: Record<string, Listener>;
         /** Runs before Discord sees the event. Keep it fast, it holds the event for at most 100 ms. */
         gatewayBefore?: Record<string, Interceptor>;
+        /** Runs before a message is sent. Change message.content to rewrite it. */
+        onBeforeMessageSend?(channelId: string, message: Equicord.OutgoingMessage): void;
+    }
+
+    interface OutgoingMessage {
+        content: string;
+        nonce: string;
     }
 
     interface RequestOptions {
@@ -155,6 +170,14 @@ declare const equicord: {
         readonly del: Equicord.Request;
     };
     readonly native: Equicord.Natives;
+    /** Users Phoenix has cached, and the signed in user. Undefined for anyone else. */
+    readonly messages: {
+        /** Runs before a message is sent. Keep it fast, the send waits at most 100 ms. Returns a function that removes it. */
+        onBeforeSend(handler: (channelId: string, message: Equicord.OutgoingMessage) => void): () => void;
+    };
+    readonly users: {
+        get(id: string): Equicord.User | undefined;
+    };
 };
 
 declare const console: Pick<typeof equicord.log, "info" | "warn" | "error"> & {
