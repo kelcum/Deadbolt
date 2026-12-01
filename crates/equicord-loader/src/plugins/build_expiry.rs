@@ -15,27 +15,26 @@ pub static PLUGIN: Plugin = define_plugin! {
 const EXPIRY: u64 = 0x4819_0800;
 const NAG: u64 = 0x240C_8400;
 #[cfg(windows)]
-const NEVER: &[u8] = &[0x31, 0xC0, 0x89, 0x01, 0x48, 0x89, 0xC8, 0xC3];
-#[cfg(windows)]
 const ARG: Register = Register::RCX;
 #[cfg(windows)]
 const WINDOW: usize = 0x800;
-#[cfg(target_os = "linux")]
-const NEVER: &[u8] = b"\x31\xc0\x89\x07\x48\x89\xf8\xc3";
 #[cfg(target_os = "linux")]
 const ARG: Register = Register::RDI;
 #[cfg(target_os = "linux")]
 const WINDOW: usize = 0x120;
 
 pub fn disable(image: &Image) -> String {
-    let state = match locate(image, ARG) {
-        Ok(state) => state,
+    let (state, never) = match locate(image, ARG) {
+        Ok(found) => found,
         Err(error) => return error,
+    };
+    let Some(never) = image.read(never.start, never.len()).map(<[u8]>::to_vec) else {
+        return format!("build expiry: could not read {:#x}", never.start);
     };
 
     // SAFETY: the unique candidate is a function called next to the build_expiry.rs:161
-    // function, and contains both expiry constants and its ABI's position-independent no-expiry tail.
-    if unsafe { image.write(state, NEVER) } {
+    // function, and gets its own position-independent no-expiry tail as its entry.
+    if unsafe { image.write(state, &never) } {
         format!("build expiry: disabled at {state:#x}")
     } else {
         format!("build expiry: could not patch {state:#x}")
@@ -43,7 +42,7 @@ pub fn disable(image: &Image) -> String {
 }
 
 // The expiry state fn shares its callers with the build_expiry.rs:161 fn, on Linux through the GOT.
-fn locate(image: &Image, arg: Register) -> Result<usize, String> {
+fn locate(image: &Image, arg: Register) -> Result<(usize, std::ops::Range<usize>), String> {
     let refs: Vec<usize> = image
         .location(b"build_expiry.rs", 161, 49)
         .into_iter()
@@ -90,10 +89,10 @@ fn locate(image: &Image, arg: Register) -> Result<usize, String> {
     targets.sort_unstable();
     targets.dedup();
     // Leaf functions have no unwind entry, so their window stops at the next callee.
-    let candidates: Vec<usize> = targets
+    let candidates: Vec<(usize, std::ops::Range<usize>)> = targets
         .iter()
         .enumerate()
-        .filter(|&(i, &target)| {
+        .filter_map(|(i, &target)| {
             let next = targets.get(i + 1).copied().unwrap_or(usize::MAX);
             let end = image
                 .function_bounds(target)
@@ -110,11 +109,11 @@ fn locate(image: &Image, arg: Register) -> Result<usize, String> {
                 .iter()
                 .flat_map(|ins| (0..ins.op_count()).filter_map(move |op| ins.try_immediate(op).ok()))
                 .collect();
-            let never = code.windows(4).any(|tail| {
+            let never = code.windows(4).find_map(|tail| {
                 let [xor, store, mov, ret] = tail else {
-                    return false;
+                    return None;
                 };
-                xor.mnemonic() == Mnemonic::Xor
+                (xor.mnemonic() == Mnemonic::Xor
                     && (xor.op0_register(), xor.op1_register()) == (Register::EAX, Register::EAX)
                     && store.code() == Code::Mov_rm32_r32
                     && (store.memory_base(), store.memory_index(), store.memory_displacement64())
@@ -122,11 +121,11 @@ fn locate(image: &Image, arg: Register) -> Result<usize, String> {
                     && store.op1_register() == Register::EAX
                     && mov.mnemonic() == Mnemonic::Mov
                     && (mov.op0_register(), mov.op1_register()) == (Register::RAX, arg)
-                    && ret.code() == Code::Retnq
-            });
-            never && immediates.contains(&EXPIRY) && immediates.contains(&NAG)
+                    && ret.code() == Code::Retnq)
+                    .then(|| xor.ip() as usize..ret.next_ip() as usize)
+            })?;
+            (immediates.contains(&EXPIRY) && immediates.contains(&NAG)).then_some((target, never))
         })
-        .map(|(_, &target)| target)
         .collect();
 
     let [state] = candidates.as_slice() else {
@@ -136,7 +135,7 @@ fn locate(image: &Image, arg: Register) -> Result<usize, String> {
         ));
     };
 
-    Ok(*state)
+    Ok(state.clone())
 }
 
 #[cfg(test)]
@@ -154,8 +153,8 @@ mod tests {
                 continue;
             };
             assert_eq!(
-                locate(&image, arg).map(|at| at - image.base),
-                Ok(expected),
+                locate(&image, arg).map(|(at, never)| (at - image.base, never.len())),
+                Ok((expected, 8)),
                 "{variable}"
             );
         }
