@@ -248,16 +248,13 @@ fn install_section(image: &Image, s: &gpui::Sidebar) -> Result<(), String> {
 pub fn install(image: &Image) -> Result<usize, String> {
     IMAGE_BASE.store(image.base, Ordering::Relaxed);
     let developer_mode = gpui::anchor(image, b"set-devmode")?;
-    let icons: Vec<_> = PAGE_LABELS.iter().map(|&(_, _, icon)| icon).chain(["icons/CircleInformation.svg"]).collect();
-    let mut sidebar = gpui::sidebar(image, developer_mode, &icons)?;
-    #[cfg_attr(not(windows), allow(unused_variables))]
-    let info_icon = sidebar.icons.pop().unwrap_or_default();
+    let sidebar = gpui::sidebar(image, developer_mode, &PAGE_LABELS.map(|(_, _, icon)| icon))?;
     if image.read(sidebar.icon_table, usize::from(FIRST_PAGE) * 2).is_none() {
         return Err("sidebar icon table outside image".to_owned());
     }
     gpui::install(image, developer_mode)?;
     #[cfg(windows)]
-    if let Err(err) = gpui::prepare_modals(image, sidebar.render, [sidebar.icons[0], info_icon]) {
+    if let Err(err) = gpui::prepare_modals(image, sidebar.render) {
         crate::log(&format!("settings: plugin modals unavailable: {err}"));
     }
     PAGE_AT.store(sidebar.page_at, Ordering::Relaxed);

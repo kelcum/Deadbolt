@@ -251,15 +251,13 @@ fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
     // The Mana button only catches the click; the bare icon is drawn over it.
     let settings = plugin.settings.iter().any(|setting| !setting.hidden);
     let id = intern(format!("{}-info", plugin.name));
-    let icon = g.modal_icon(id, plugin.name, modal, settings).unwrap_or_else(|| {
-        let icon = g.icon(if settings { "icons/Settings.svg" } else { "icons/CircleInformation.svg" }, 20.0, ICON);
-        let button = g.modal_button(g.div(), id, plugin.name, modal);
-        let button = if button.is_none() && !settings { g.info_button(g.div(), id, plugin.name, info) } else { button };
-        match button {
-            Some(button) => overlay(g, button, icon),
-            None => icon,
-        }
-    });
+    let icon = g.hover_icon(if settings { "icons/Settings.svg" } else { "icons/CircleInformation.svg" }, 20.0, ICON, TEXT);
+    let button = g.modal_button(g.div(), id, plugin.name, modal);
+    let button = if button.is_none() && !settings { g.info_button(g.div(), id, plugin.name, info) } else { button };
+    let icon = match button {
+        Some(button) => overlay(g, button, icon),
+        None => icon,
+    };
     let controls = g.child(row(g, 18.0, START), icon);
     let change: fn(&'static str, bool) = if plugin.required { |_, _| {} } else { set };
     let controls = g.child(controls, g.switch_row(plugin.name, "", "", plugin.enabled(), change));

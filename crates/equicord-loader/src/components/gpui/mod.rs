@@ -94,6 +94,33 @@ struct Controls {
 }
 
 static CONTROLS: OnceLock<Controls> = OnceLock::new();
+// StyleRefinement::default and the Interactivity hover_style offset. See docs/re/hover.md.
+#[cfg(windows)]
+static HOVER: OnceLock<(usize, usize)> = OnceLock::new();
+#[cfg(windows)]
+const STYLE_REFINEMENT_SIZE: usize = 0x280;
+
+#[cfg(windows)]
+fn prepare_hover(image: &Image) -> Result<(usize, usize), String> {
+    let text = image.code().ok_or("executable code range missing")?;
+    let find = |name: &str, pattern: &str| {
+        let (bytes, mask): (Vec<u8>, Vec<bool>) =
+            pattern.split_whitespace().map(|byte| u8::from_str_radix(byte, 16).map_or((0, false), |byte| (byte, true))).unzip();
+        match text.find_masked(&bytes, &mask).as_slice() {
+            [found] => Ok(*found),
+            found => Err(format!("{name} not unique ({} matches)", found.len())),
+        }
+    };
+    let default = find("StyleRefinement::default", "48 83 EC 28 48 89 C8 0F 57 C0 0F 11 44 24 18 C7 81 ?? ?? 00 00 02 00 00 00")?;
+    // should_insert_hitbox checks the hover style among the Interactivity fields.
+    let hitbox = find("should_insert_hitbox", "80 B9 ?? ?? 00 00 00 B0 01 75 ?? 80 B9 ?? ?? 00 00 FF 75 ?? 80 BA ?? ?? 00 00 FF 75 ?? \
+        80 B9 ?? ?? 00 00 FF 75 ?? 48 83 B9 ?? ?? 00 00 00 75 ?? 80 B9 ?? ?? 00 00 02 75 ?? 48 83 B9 ?? ?? 00 00 00 75 ?? 80 B9 ?? ?? 00 00 FF 75")?;
+    let offset = image.read_i32(hitbox + 60) as usize;
+    if offset + 8 > size_of::<Svg>() {
+        return Err("hover style outside the svg".to_owned());
+    }
+    Ok((default, offset))
+}
 
 #[cfg(windows)]
 fn field(image: &Image, func: usize, opcode: &[u8]) -> Result<usize, String> {
@@ -134,6 +161,13 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
         (switch_label, switch_description, button_scale)
     };
     artwork::prepare(image, builders.allocate)?;
+    #[cfg(windows)]
+    match prepare_hover(image) {
+        Ok(hover) => {
+            let _ = HOVER.set(hover);
+        }
+        Err(err) => crate::log(&format!("settings: hover styles unavailable: {err}")),
+    }
     CONTROLS.set(Controls {
         builders,
         #[cfg(windows)]
@@ -262,7 +296,12 @@ impl Gpui {
         })
     }
 
-    fn svg_layer(&self, mut div: Div, asset: &'static str, layout: impl FnOnce(&Style)) -> Div {
+    fn svg_layer(&self, div: Div, asset: &'static str, layout: impl FnOnce(&Style)) -> Div {
+        self.hover_svg_layer(div, asset, None, layout)
+    }
+
+    // hover is the text color the svg takes while the pointer is over it.
+    fn hover_svg_layer(&self, mut div: Div, asset: &'static str, hover: Option<[f32; 4]>, layout: impl FnOnce(&Style)) -> Div {
         let controls = &CONTROLS.get().unwrap().builders;
         let basics = BASICS.get().unwrap();
         let svg = &controls.svg;
@@ -283,6 +322,20 @@ impl Gpui {
             style.put(style.layout.text_color, 1u32);
             style.put(style.layout.text_color + 4, [0.0f32, 0.0, 1.0, 1.0]);
             layout(&style);
+            #[cfg(windows)]
+            if let (Some(color), Some(&(default, offset))) = (hover, HOVER.get()) {
+                // gpui owns the Box<StyleRefinement> and frees it with the element.
+                let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
+                let default: extern "C" fn(*mut u8) = transmute(default);
+                let refinement = allocate(8, STYLE_REFINEMENT_SIZE);
+                default(refinement);
+                let hover = Style { ptr: refinement, layout: &controls.layout };
+                hover.put(hover.layout.text_color, 1u32);
+                hover.put(hover.layout.text_color + 4, color);
+                art.0.as_mut_ptr().add(offset).cast::<*mut u8>().write_unaligned(refinement);
+            }
+            #[cfg(not(windows))]
+            let _ = hover;
             into_any(element.as_mut_ptr(), art.0.as_mut_ptr());
             push(div.0.as_mut_ptr().add(basics.children), element.as_mut_ptr());
         }
@@ -347,9 +400,10 @@ impl Gpui {
     }
 
     #[cfg(windows)]
-    pub fn icon(&self, asset: &'static str, size: f32, color: [f32; 4]) -> Div {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn hover_icon(&self, asset: &'static str, size: f32, color: [f32; 4], hover: [f32; 4]) -> Div {
         let group = self.style(self.div(), |style| style.px::<2>(style.layout.size, size));
-        self.svg_layer(group, asset, |style| {
+        self.hover_svg_layer(group, asset, Some(hover), |style| {
             style.px::<4>(style.layout.inset, 0.0);
             style.px::<2>(style.layout.size, size);
             style.put(style.layout.text_color + 4, color);

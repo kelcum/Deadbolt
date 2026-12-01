@@ -45,6 +45,17 @@ static TOOLTIP: OnceLock<(usize, usize)> = OnceLock::new();
 // App API slot that opens a user's full profile. See docs/re/user-profile.md.
 // (slot, account window scope fn) for the user profile.
 static PROFILE: OnceLock<(usize, usize)> = OnceLock::new();
+// The profile surface a popout's View Full Profile calls. Every popout view gets a
+// clone of it, so the loader keeps the first one it sees. See docs/re/user-profile.md.
+struct Popout {
+    call: usize,
+    drop: usize,
+}
+#[repr(C, align(16))]
+struct Surface([u8; 0x100]);
+static POPOUT: OnceLock<Popout> = OnceLock::new();
+static CLONE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static SURFACE: Mutex<Option<Box<Surface>>> = Mutex::new(None);
 // Phoenix's own avatar path: user store lookup, CDN URL, image pipeline and the
 // Mana Avatar component. See docs/re/avatars.md.
 struct Avatars {
@@ -58,15 +69,6 @@ struct Avatars {
     size: usize,
 }
 static AVATARS: OnceLock<Avatars> = OnceLock::new();
-// Mana icon button: icon id and icon-only flag offsets, the IconOnly variant, and
-// the settings and info icon ids. See docs/re/icon-button.md.
-struct IconButton {
-    icon: usize,
-    icon_only: usize,
-    variant: u8,
-    icons: [u16; 2],
-}
-static ICON_BUTTON: OnceLock<IconButton> = OnceLock::new();
 // The app while our modal renders, for content that reads Phoenix state.
 static RENDER_APP: AtomicUsize = AtomicUsize::new(0);
 static WORKSPACE: AtomicU64 = AtomicU64::new(0);
@@ -150,18 +152,38 @@ core::arch::global_asm!(
     "    ret",
 );
 
+extern "C" fn clone_surface(out: *mut u8, source: *const u8) -> *mut u8 {
+    let clone: extern "C" fn(*mut u8, *const u8) -> *mut u8 =
+        // SAFETY: the trampoline runs the original Option clone.
+        unsafe { transmute(crate::utils::hook::trampoline(&CLONE_TRAMP)) };
+    let result = clone(out, source);
+    // SAFETY: the source is an Option whose zero first dword is None.
+    if unsafe { source.cast::<u32>().read_unaligned() } != 0 {
+        let mut kept = SURFACE.lock().unwrap_or_else(|err| err.into_inner());
+        if kept.is_none() {
+            let mut surface = Box::new(Surface([0; 0x100]));
+            clone(surface.0.as_mut_ptr(), source);
+            *kept = Some(surface);
+        }
+    }
+    result
+}
+
 unsafe extern "C" fn on_profile(action: *const usize, _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
-    let (Some(&(slot, scope)), user) = (PROFILE.get(), unsafe { *action } as u64) else { return };
-    let id = WORKSPACE.load(Ordering::Relaxed);
-    let Some(open) = api_slot(app, slot).filter(|_| id != 0) else { return };
-    // SAFETY: the scope fn reads an {app, entity id} pair and returns the account
-    // window's host key, which the profile slot looks its popout up by. The slot takes
-    // (host key, user id, no guild, no tab, source moved, app).
+    let Some(popout) = POPOUT.get() else { return };
+    let kept = SURFACE.lock().unwrap_or_else(|err| err.into_inner());
+    let Some(kept) = kept.as_ref() else { return };
+    let mut surface = Surface([0; 0x100]);
+    // SAFETY: what a popout's own View Full Profile does: clone the surface, call
+    // its open fn with (user, no guild, no tab, source moved, app), drop the clone.
     unsafe {
-        let mut key = [0u64; 2];
-        eq_call_pair(&[app as u64, id], scope, &mut key);
-        let open: extern "C" fn(u64, u64, u64, u64, u64, u8, *const SharedString, *mut c_void) = transmute(open);
-        open(key[0], key[1], user, 0, 0, 0xff, &SharedString::new("equicord-plugin-author"), app);
+        let clone: extern "C" fn(*mut u8, *const u8) -> *mut u8 = transmute(crate::utils::hook::trampoline(&CLONE_TRAMP));
+        clone(surface.0.as_mut_ptr(), kept.0.as_ptr());
+        let open: extern "C" fn(*mut u8, u64, u64, u64, u8, *const SharedString, *mut c_void) =
+            transmute(surface.0.as_ptr().add(popout.call).cast::<usize>().read_unaligned());
+        open(surface.0.as_mut_ptr(), *action as u64, 0, 0, 0xff, &SharedString::new("equicord-plugin-author"), app);
+        let drop: extern "C" fn(*mut u8) = transmute(popout.drop);
+        drop(surface.0.as_mut_ptr());
     }
 }
 
@@ -351,26 +373,30 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
     })
 }
 
-// The Log Out session button is an icon button: its builder stores the icon id and
-// the icon-only flag, and its caller then sets the IconOnly variant.
-fn prepare_icon_button(image: &Image, icons: [u16; 2]) -> Result<IconButton, String> {
-    let site = anchor(image, b"AUTH_SESSIONS_SESSION_LOG_OUTconnected_games")?;
-    let calls = direct_calls(image, site, 0x50, false)?;
-    let [_, builder, ..] = calls.as_slice() else { return Err("icon button builder missing".to_owned()) };
-    let body = image.read(*builder, 0x200).ok_or("icon button builder outside image")?;
-    let imm = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap()) as usize;
-    let icon = body.windows(7).find(|w| w[..2] == [0x66, 0x89] && w[2] & 0xC0 == 0x80).map(|w| imm(&w[3..])).ok_or("icon field missing")?;
-    let icon_only = body.windows(7).find(|w| w[0] == 0xC6 && w[1] & 0xF8 == 0x80 && w[6] == 1).map(|w| imm(&w[2..6])).ok_or("icon-only field missing")?;
-    let after = code(image, site, 0x60)?;
-    let call = after.iter().position(|ins| direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [*builder]));
-    let variant = call
-        .and_then(|call| after[call + 1..].iter().find(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Memory && ins.op1_kind() == OpKind::Immediate8))
-        .map(|ins| ins.immediate8())
-        .ok_or("icon button variant missing")?;
-    if icon + 2 > 0x400 || icon_only >= 0x400 || icons.contains(&0) {
-        return Err("icon button layout changed".to_owned());
+fn prepare_popout(image: &Image) -> Result<Popout, String> {
+    // View Full Profile: lea of the surface field, its clone, the open thunk
+    // (`mov rax,[rcx+imm8]; jmp`), then the drop of the clone.
+    let full = signature(image, "view_full_profile", "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 98 01 00 00 48 8D AC 24 \
+        80 00 00 00 48 C7 85 10 01 00 00 FE FF FF FF 4C 8B 71 18 49 83 FE 02 0F 84 ?? ?? ?? ?? 4D 89 C5 \
+        88 D3 48 89 CE 4C 8B 79 20")?;
+    let body = code(image, full, 0x200)?;
+    let lea = body
+        .iter()
+        .position(|ins| ins.mnemonic() == Mnemonic::Lea && ins.op0_register() == Register::RDX && ins.memory_base() == Register::RSI
+            && ins.memory_displacement64() >= 0x100)
+        .ok_or("popout surface field missing")?;
+    let calls: Vec<usize> = body[lea..].iter().filter_map(|ins| direct_calls(image, ins.ip() as usize, ins.len(), false).ok()?.first().copied()).collect();
+    let clone = *calls.first().ok_or("popout surface clone missing")?;
+    let thunk = calls.iter().position(|&call| image.read(call, 3) == Some(&[0x48, 0x8B, 0x41][..])).ok_or("popout surface open missing")?;
+    let call = image.read(calls[thunk] + 3, 1).ok_or("popout surface open outside image")?[0] as usize;
+    let drop = *calls.get(thunk + 1).ok_or("popout surface drop missing")?;
+    if call + 8 > size_of::<Surface>() {
+        return Err("popout surface layout changed".to_owned());
     }
-    Ok(IconButton { icon, icon_only, variant, icons })
+    // SAFETY: the clone takes (sret, &Option) and the detour forwards both.
+    let hook = unsafe { crate::utils::hook::Hook::install(clone, clone_surface as *const () as usize) }?;
+    CLONE_TRAMP.store(hook.trampoline(), Ordering::Release);
+    Ok(Popout { call, drop })
 }
 
 fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
@@ -465,7 +491,7 @@ fn code(image: &Image, start: usize, len: usize) -> Result<Vec<Instruction>, Str
     Ok(Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE).into_iter().collect())
 }
 
-pub fn prepare_modals(image: &Image, settings_section: usize, icons: [u16; 2]) -> Result<(), String> {
+pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), String> {
     // The settings section reads its user view entity, clones the view's
     // workspace handle and updates that view through update_entity.
     let section = code(image, settings_section, 0x1000)?;
@@ -535,11 +561,11 @@ pub fn prepare_modals(image: &Image, settings_section: usize, icons: [u16; 2]) -
         }
         Err(err) => crate::log(&format!("settings: native avatars unavailable: {err}")),
     }
-    match prepare_icon_button(image, icons) {
-        Ok(button) => {
-            let _ = ICON_BUTTON.set(button);
+    match prepare_popout(image) {
+        Ok(popout) => {
+            let _ = POPOUT.set(popout);
         }
-        Err(err) => crate::log(&format!("settings: icon buttons unavailable: {err}")),
+        Err(err) => crate::log(&format!("settings: popout profiles unavailable: {err}")),
     }
     match prepare_tooltip(image) {
         Ok(tooltip) => {
@@ -648,36 +674,6 @@ impl Gpui {
             button.0[builders.button_variant] = 3;
             button.0[controls.button_scale] = 1;
             self.callback(button.0.as_mut_ptr().add(builders.button_click), [user as usize, 0, 0], &PROFILE_CALLBACK);
-            let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
-            child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
-        }
-        Some(out)
-    }
-
-    // Phoenix's settings (or info) icon button, which opens our modal for name.
-    pub fn modal_icon(&self, id: &'static str, name: &'static str, content: Content, settings: bool) -> Option<Div> {
-        VIEWS.get()?;
-        let icon_button = ICON_BUTTON.get()?;
-        let controls = CONTROLS.get().unwrap();
-        let builders = &controls.builders;
-        if icon_button.icon + 2 > builders.button_size || icon_button.icon_only >= builders.button_size {
-            return None;
-        }
-        let mut button = Button([0; 0x400]);
-        let mut out = Div([0; 0x88]);
-        let mut parent = self.div();
-        let label = SharedString::new(name);
-        // SAFETY: prepared builders consume native button and div buffers; the icon
-        // fields are plain values on a fresh button.
-        unsafe {
-            let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
-            new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &label);
-            let icon = icon_button.icons[usize::from(!settings)];
-            button.0.as_mut_ptr().add(icon_button.icon).cast::<u16>().write_unaligned(icon);
-            button.0[icon_button.icon_only] = 1;
-            button.0[builders.button_variant] = icon_button.variant;
-            button.0[controls.button_scale] = 1;
-            self.callback(button.0.as_mut_ptr().add(builders.button_click), [content as usize, name.as_ptr() as usize, name.len()], &VIEW_CALLBACK);
             let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
             child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
         }
