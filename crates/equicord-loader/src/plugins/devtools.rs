@@ -8,6 +8,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use iced_x86::{Code, Decoder, DecoderOptions, Mnemonic, Register};
+
 use crate::plugins::{Dev, Plugin};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
@@ -95,14 +97,24 @@ fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), St
             continue;
         };
         for pair in image.calls_in(from, to).windows(2) {
-            if pair[1].1 == getter && image.read(pair[0].0 + 5, 3) == Some(&[0x84, 0xC0, 0x74][..]) {
-                chain.push(pair[0]);
+            if pair[1].1 != getter {
+                continue;
+            }
+            let code = image.read(pair[0].0, 0x20).unwrap_or_default();
+            let mut decoder = Decoder::with_ip(64, code, pair[0].0 as u64, DecoderOptions::NONE);
+            let [_, test, je] = [decoder.decode(), decoder.decode(), decoder.decode()];
+            if test.mnemonic() == Mnemonic::Test
+                && test.op0_register() == Register::AL
+                && test.op1_register() == Register::AL
+                && je.mnemonic() == Mnemonic::Je
+            {
+                chain.push((je.ip() as usize, pair[0].1));
             }
         }
     }
     chain.sort_unstable();
     chain.dedup();
-    let [(site, readiness)] = chain[..] else {
+    let [(je, readiness)] = chain[..] else {
         return Err(format!(
             "devtools: render-gate signature not unique ({} matches)",
             chain.len()
@@ -111,13 +123,20 @@ fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), St
 
     let mut popout = Vec::new();
     for &(call, _) in calls.iter().filter(|&&(_, target)| target == readiness) {
-        let test = if image.read(call + 5, 1) == Some(&[0x90][..]) {
-            call + 6
+        let code = image.read(call, 0x20).unwrap_or_default();
+        let mut decoder = Decoder::with_ip(64, code, call as u64, DecoderOptions::NONE);
+        let [_, test, jne, after] = [decoder.decode(), decoder.decode(), decoder.decode(), decoder.decode()];
+        let (test, jne) = if test.mnemonic() == Mnemonic::Nop {
+            (jne, after)
         } else {
-            call + 5
+            (test, jne)
         };
-        if image.read(test, 3) == Some(&[0x84, 0xC0, 0x75][..]) {
-            popout.push(test + 2);
+        if test.mnemonic() == Mnemonic::Test
+            && test.op0_register() == Register::AL
+            && test.op1_register() == Register::AL
+            && jne.mnemonic() == Mnemonic::Jne
+        {
+            popout.push(jne.ip() as usize);
         }
     }
 
@@ -125,9 +144,19 @@ fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), St
     let resolver = image
         .calls_in(getter, getter_end)
         .into_iter()
-        .find(|&(call, _)| image.read(call + 5, 3) == Some(&[0x48, 0x85, 0xC0][..]))
+        .find(|&(call, _)| {
+            let code = image.read(call, 0x20).unwrap_or_default();
+            Decoder::with_ip(64, code, call as u64, DecoderOptions::NONE)
+                .into_iter()
+                .nth(1)
+                .is_some_and(|test| {
+                    test.mnemonic() == Mnemonic::Test
+                        && test.op0_register() == Register::RAX
+                        && test.op1_register() == Register::RAX
+                })
+        })
         .map(|(_, target)| target);
-    Ok((site + 7, getter, popout, resolver))
+    Ok((je, getter, popout, resolver))
 }
 
 pub fn enable(image: &Image) -> String {
@@ -146,7 +175,12 @@ pub fn enable(image: &Image) -> String {
 
     let mut status = String::from("devtools: Ctrl+Shift+I toggles devtools");
 
-    if (image.read_i32(render_je) as u32) & 0xFFFF == 0x0F74 {
+    let code = image.read(render_je, 2).unwrap_or_default();
+    if Decoder::with_ip(64, code, render_je as u64, DecoderOptions::NONE)
+        .decode()
+        .code()
+        == Code::Je_rel8_64
+    {
         // SAFETY: replacing the readiness je rel8 with two NOPs in the image's code.
         unsafe { image.write(render_je, &[0x90, 0x90]) };
     } else {
@@ -158,8 +192,12 @@ pub fn enable(image: &Image) -> String {
     match popout.as_slice() {
         [jne] => {
             let jne = *jne;
-            let window = image.read_i32(jne - 2) as u32;
-            if window & 0xFFFF == 0xC084 && (window >> 16) & 0xFF == 0x75 {
+            let code = image.read(jne, 2).unwrap_or_default();
+            if Decoder::with_ip(64, code, jne as u64, DecoderOptions::NONE)
+                .decode()
+                .code()
+                == Code::Jne_rel8_64
+            {
                 // SAFETY: flipping the jne opcode to jmp (rel8 unchanged) in the image's code.
                 unsafe { image.write(jne, &[0xEB]) };
             } else {

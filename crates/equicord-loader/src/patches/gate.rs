@@ -1,18 +1,7 @@
-use crate::utils::image::Image;
+use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 
-// cmp [rdi+?],3; jne; push rax; call access; cmp al,2; setne al; add rsp,8; ret
-#[cfg(target_os = "macos")]
-const CALLER: &[u8] = &[
-    0x83, 0x7F, 0x00, 0x03, 0x75, 0x00, 0x50, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x3C, 0x02, 0x0F, 0x95, 0xC0, 0x48, 0x83,
-    0xC4, 0x08, 0xC3,
-];
-#[cfg(target_os = "macos")]
-const MASK: &[bool] = &[
-    true, true, false, true, true, false, true, true, false, false, false, false, true, true, true, true, true, true,
-    true, true, true, true,
-];
-#[cfg(target_os = "macos")]
-const CALL: usize = 7;
+use crate::utils::arm64::{self, Ins};
+use crate::utils::image::Image;
 
 // No file I/O, so it is safe to call from the entry point under the loader lock.
 pub fn open(image: &Image) -> String {
@@ -21,38 +10,20 @@ pub fn open(image: &Image) -> String {
 
 fn access_gate(image: &Image) -> String {
     const ALLOWED: &[u8] = &[0xB0, 0x02, 0xC3]; // mov al,2; ret
+    const ALLOWED_ARM64: &[u8] = &[0x40, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6]; // mov w0,#2; ret
 
     let target = match access(image) {
         Ok(target) => target,
         Err(error) => return error,
     };
     // SAFETY: target starts the access function, inside this image's code.
-    if unsafe { image.write(target, ALLOWED) } {
+    if unsafe { image.write(target, if image.arm64 { ALLOWED_ARM64 } else { ALLOWED }) } {
         format!("access gate: opened (access fn at {target:#x})")
     } else {
         format!("access gate: found fn at {target:#x} but could not patch it")
     }
 }
 
-#[cfg(target_os = "macos")]
-fn access(image: &Image) -> Result<usize, String> {
-    let callers = image.find_masked(CALLER, MASK);
-    let [caller] = callers.as_slice() else {
-        return Err(format!(
-            "access gate: caller pattern not unique ({} matches)",
-            callers.len()
-        ));
-    };
-    let target = caller
-        .wrapping_add(CALL + 5)
-        .wrapping_add(image.read_i32(*caller + CALL + 1) as usize);
-    if target.wrapping_sub(image.base) >= image.size {
-        return Err(format!("access gate: call target {target:#x} is outside the image"));
-    }
-    Ok(target)
-}
-
-#[cfg(not(target_os = "macos"))]
 fn access(image: &Image) -> Result<usize, String> {
     let refs: Vec<usize> = image
         .find(b"desktop_access_gate_blocked")
@@ -72,7 +43,50 @@ fn access(image: &Image) -> Result<usize, String> {
             continue;
         };
         for (site, target) in image.calls_in(from, to) {
-            if calls.iter().any(|&(_, called)| called == target) && image.read(site + 5, 2) == Some(&[0x3C, 0x02][..]) {
+            if !calls.iter().any(|&(_, called)| called == target) {
+                continue;
+            }
+            let compares = if image.arm64 {
+                let word = |at: usize| {
+                    image.read(at, 4).map_or(Ins::Other, |word| {
+                        arm64::decode(u32::from_le_bytes(word.try_into().unwrap()), at)
+                    })
+                };
+                // The outliner can move `and w8, w0, #0xff; cmp w8, #2` into a shared helper.
+                let mut at = match word(site + 4) {
+                    Ins::Bl(helper) => helper,
+                    _ => site + 4,
+                };
+                let mut register = 0;
+                loop {
+                    match word(at) {
+                        Ins::And { rd, rn, imm: 0xff } if rn == register => register = rd,
+                        Ins::Add {
+                            rd: 31,
+                            rn,
+                            imm: -2,
+                            flags: true,
+                        } if rn == register => break true,
+                        _ => break false,
+                    }
+                    at += 4;
+                }
+            } else {
+                image
+                    .read(site, 20)
+                    .and_then(|code| {
+                        Decoder::with_ip(64, code, site as u64, DecoderOptions::NONE)
+                            .into_iter()
+                            .nth(1)
+                    })
+                    .is_some_and(|ins| {
+                        ins.mnemonic() == Mnemonic::Cmp
+                            && ins.op0_register() == Register::AL
+                            && ins.op1_kind() == OpKind::Immediate8
+                            && ins.immediate8() == 2
+                    })
+            };
+            if compares {
                 found.push(target);
             }
         }
@@ -91,7 +105,11 @@ mod tests {
 
     #[test]
     fn locates_the_access_fn() {
-        for (variable, expected) in [("EQUICORD_TEST_PE", 0x49b47fb), ("EQUICORD_TEST_ELF", 0xe315a1a)] {
+        for (variable, expected) in [
+            ("EQUICORD_TEST_PE", 0x49b47fb),
+            ("EQUICORD_TEST_ELF", 0xe315a1a),
+            ("EQUICORD_TEST_MACHO", 0x4a8dbf0),
+        ] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };

@@ -9,6 +9,7 @@ pub enum Ins {
     LoadPair { rt: u8, rt2: u8, rn: u8, offset: i64, size: u8 },
     StorePair { rt: u8, rt2: u8, rn: u8, offset: i64, size: u8 },
     Mov { rd: u8, imm: u64 },
+    And { rd: u8, rn: u8, imm: u64 },
     Movk { rd: u8, imm: u16, shift: u8 },
     Bl(usize),
     B(usize),
@@ -89,7 +90,7 @@ pub fn decode(word: u32, pc: usize) -> Ins {
                 }
             }
         }
-        _ if word & 0x7F80_03E0 == 0x3200_03E0 => {
+        _ if word & 0x7F80_03E0 == 0x3200_03E0 || word & 0x7F80_0000 == 0x1200_0000 => {
             let (n, immr, imms) = (word >> 22 & 1, word >> 16 & 63, word >> 10 & 63);
             let combined = n << 6 | (!imms & 63);
             if combined == 0 || (!wide && n == 1) {
@@ -108,9 +109,11 @@ pub fn decode(word: u32, pc: usize) -> Ins {
                 imm |= imm << width;
                 width *= 2;
             }
-            Ins::Mov {
-                rd: reg(0),
-                imm: if wide { imm } else { imm & 0xffff_ffff },
+            let imm = if wide { imm } else { imm & 0xffff_ffff };
+            if word >> 29 & 3 == 0 {
+                Ins::And { rd: reg(0), rn: reg(5), imm }
+            } else {
+                Ins::Mov { rd: reg(0), imm }
             }
         }
         _ if word & 0x7C00_0000 == 0x1400_0000 => {
@@ -162,6 +165,7 @@ mod tests {
             (0x12800000, Ins::Mov { rd: 0, imm: 0xffff_ffff }),
             (0xf2a00020, Ins::Movk { rd: 0, imm: 1, shift: 16 }),
             (0xb200c3e0, Ins::Mov { rd: 0, imm: 0x0101_0101_0101_0101 }),
+            (0x12001c08, Ins::And { rd: 8, rn: 0, imm: 0xff }),
             (0x94000002, Ins::Bl(pc + 8)),
             (0x17ffffff, Ins::B(pc - 4)),
             (0x54000041, Ins::BCond { cond: 1, target: pc + 8 }),

@@ -11,7 +11,7 @@ pub struct Image {
     mapped: Vec<(usize, usize)>,
     code: Option<(usize, usize)>,
     unwind: Option<(usize, usize)>,
-    arm64: bool,
+    pub arm64: bool,
     index: Arc<Index>,
 }
 
@@ -205,6 +205,7 @@ impl Image {
     }
 
     // A false in `mask` makes that position a wildcard.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn find_masked(&self, needle: &[u8], mask: &[bool]) -> Vec<usize> {
         let mut out = Vec::new();
         if needle.is_empty() || needle.len() != mask.len() {
@@ -353,7 +354,6 @@ impl Image {
 
     // Every `lea reg, [rip + disp]` whose effective address is `target`. On arm64 every `adr`, and
     // every `adrp` (the reported site) followed by an `add`/`ldr`/`str` on its register.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn lea_refs(&self, target: usize) -> Vec<usize> {
         self.refs(false, target)
     }
@@ -490,6 +490,7 @@ impl Image {
         (addr < end).then_some((function, end))
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn read_i32(&self, addr: usize) -> i32 {
         // SAFETY: callers pass an address within this mapped image.
         unsafe { std::ptr::read_unaligned(addr as *const i32) }

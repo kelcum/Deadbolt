@@ -12,25 +12,19 @@ pub static PLUGIN: Plugin = define_plugin! {
     required: true,
 };
 
-#[cfg(windows)]
-const EXPIRY: &[u8] = &[0x00, 0x08, 0x19, 0x48];
-#[cfg(windows)]
-const NAG: &[u8] = &[0x00, 0x84, 0x0C, 0x24];
+const EXPIRY: u64 = 0x4819_0800;
+const NAG: u64 = 0x240C_8400;
 #[cfg(windows)]
 const NEVER: &[u8] = &[0x31, 0xC0, 0x89, 0x01, 0x48, 0x89, 0xC8, 0xC3];
 #[cfg(windows)]
 const WINDOW: usize = 0x800;
-#[cfg(target_os = "linux")]
-const EXPIRY: &[u8] = b"\x48\x05\x00\x08\x19\x48";
-#[cfg(target_os = "linux")]
-const NAG: &[u8] = b"\x48\x3d\x00\x84\x0c\x24";
 #[cfg(target_os = "linux")]
 const NEVER: &[u8] = b"\x31\xc0\x89\x07\x48\x89\xf8\xc3";
 #[cfg(target_os = "linux")]
 const WINDOW: usize = 0x120;
 
 pub fn disable(image: &Image) -> String {
-    let state = match locate(image, [EXPIRY, NAG, NEVER]) {
+    let state = match locate(image, NEVER) {
         Ok(state) => state,
         Err(error) => return error,
     };
@@ -45,7 +39,7 @@ pub fn disable(image: &Image) -> String {
 }
 
 // The expiry state fn shares its callers with the build_expiry.rs:161 fn, on Linux through the GOT.
-fn locate(image: &Image, needles: [&[u8]; 3]) -> Result<usize, String> {
+fn locate(image: &Image, never: &[u8]) -> Result<usize, String> {
     let refs: Vec<usize> = image
         .location(b"build_expiry.rs", 161, 49)
         .into_iter()
@@ -100,7 +94,18 @@ fn locate(image: &Image, needles: [&[u8]; 3]) -> Result<usize, String> {
             let end = image
                 .function_bounds(target)
                 .map_or(target.saturating_add(WINDOW).min(next), |(_, end)| end);
-            needles.into_iter().all(|needle| image.contains_in(target, end, needle))
+            image.contains_in(target, end, never) && {
+                let immediates: Vec<u64> = Decoder::with_ip(
+                    64,
+                    image.read(target, end - target).unwrap_or_default(),
+                    target as u64,
+                    DecoderOptions::NONE,
+                )
+                .into_iter()
+                .flat_map(|ins| (0..ins.op_count()).filter_map(move |op| ins.try_immediate(op).ok()))
+                .collect();
+                immediates.contains(&EXPIRY) && immediates.contains(&NAG)
+            }
         })
         .map(|(_, &target)| target)
         .collect();
@@ -122,25 +127,15 @@ mod tests {
 
     #[test]
     fn locates_the_expiry_state() {
-        let pe: [&[u8]; 3] = [
-            b"\x00\x08\x19\x48",
-            b"\x00\x84\x0c\x24",
-            b"\x31\xc0\x89\x01\x48\x89\xc8\xc3",
-        ];
-        let elf: [&[u8]; 3] = [
-            b"\x48\x05\x00\x08\x19\x48",
-            b"\x48\x3d\x00\x84\x0c\x24",
-            b"\x31\xc0\x89\x07\x48\x89\xf8\xc3",
-        ];
-        for (variable, needles, expected) in [
-            ("EQUICORD_TEST_PE", pe, 0x7fe6560),
-            ("EQUICORD_TEST_ELF", elf, 0x1924ad40),
+        for (variable, never, expected) in [
+            ("EQUICORD_TEST_PE", b"\x31\xc0\x89\x01\x48\x89\xc8\xc3", 0x7fe6560),
+            ("EQUICORD_TEST_ELF", b"\x31\xc0\x89\x07\x48\x89\xf8\xc3", 0x1924ad40),
         ] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
             assert_eq!(
-                locate(&image, needles).map(|at| at - image.base),
+                locate(&image, never).map(|at| at - image.base),
                 Ok(expected),
                 "{variable}"
             );

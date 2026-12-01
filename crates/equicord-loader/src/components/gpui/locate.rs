@@ -493,9 +493,17 @@ fn basics(image: &Image, developer_mode: usize) -> Result<Basics, String> {
             let [convert, sibling, ..] = calls.as_slice() else {
                 return None;
             };
-            let code = image.read(*convert, 0xe0)?;
-            let checks = code.windows(3).any(|bytes| bytes == [0x80, 0xF9, 0xFF])
-                && code.windows(3).any(|bytes| bytes == [0x80, 0xF9, 0x19]);
+            let compares: Vec<u8> = decode(image, *convert, 0xe0)
+                .ok()?
+                .into_iter()
+                .filter(|ins| {
+                    ins.mnemonic() == Mnemonic::Cmp
+                        && ins.op0_register() == Register::CL
+                        && ins.op1_kind() == OpKind::Immediate8
+                })
+                .map(|ins| ins.immediate8())
+                .collect();
+            let checks = compares.contains(&0xFF) && compares.contains(&0x19);
             (checks && sibling == push).then_some(function)
         })
         .ok_or("Div SharedString child builder missing")?;
