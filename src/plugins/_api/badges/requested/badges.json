@@ -1055,7 +1055,7 @@
     {
         "id": "7ad758d21b0b1066",
         "users": ["1193711027456589864"],
-        "name": "guess who's back",
+        "name": "look who's back",
         "colors": ["#c50003", "#ffffff", "#000000"],
         "image": "7ad758d21b0b1066.gif",
         "imageType": "image/gif",
@@ -1070,7 +1070,7 @@
             "rotate": 0
         },
         "request": {
-            "badge": "guess who's back",
+            "badge": "look who's back",
             "for": "inmymaws"
         },
         "imageHash": "337b185820cf09c5"

@@ -371,7 +371,7 @@ export const requestedBadges: RequestedBadgeEntry[] = [
     {
         id: "7ad758d21b0b1066",
         users: ["1193711027456589864"],
-        name: "guess who's back",
+        name: "look who's back",
         image: `data:image/gif;base64,${img_7ad758d21b0b1066}`,
         design: { shape: "none", background: "gradient", colors: [0xc50003, 0xffffff, 0x000000], effects: ["pulse"], speed: 3, zoom: 1, x: 0, y: 0, rotate: 0 },
     },
