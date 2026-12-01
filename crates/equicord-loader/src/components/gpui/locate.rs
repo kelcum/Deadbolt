@@ -466,9 +466,7 @@ fn basics(image: &Image, developer_mode: usize) -> Result<Basics, String> {
         return Err("native Div child storage missing".to_owned());
     };
     let mut children = None;
-    let mut head = None;
     for ins in decode(image, *div_child, 0x80)? {
-        head = head.or((ins.mnemonic() == Mnemonic::Call).then(|| ins.ip() as usize - div_child));
         if call_target(image, &ins) == Some(*push) {
             break;
         }
@@ -480,15 +478,11 @@ fn basics(image: &Image, developer_mode: usize) -> Result<Basics, String> {
         }
     }
     let children = children.ok_or("Div child storage field missing")?;
-    let siblings = image.read(*div_child, 0x260).ok_or("Div text siblings outside image")?;
-    let head = &siblings[..head.ok_or("Div child builder missing")?];
-    let div_child_text = siblings
-        .windows(head.len())
-        .enumerate()
-        .skip(1)
-        .filter(|&(_, code)| code == head)
-        .find_map(|(offset, _)| {
-            let function = div_child + offset;
+    let div_child_text = decode(image, *div_child, 0x260)?
+        .into_iter()
+        .map(|ins| ins.ip() as usize)
+        .filter(|&function| function != *div_child && image.function_start(function) == Some(function))
+        .find_map(|function| {
             let calls = direct_calls(image, function, 0xd0, true).ok()?;
             let [convert, sibling, ..] = calls.as_slice() else {
                 return None;

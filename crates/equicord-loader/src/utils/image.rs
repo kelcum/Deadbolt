@@ -196,14 +196,6 @@ impl Image {
         out
     }
 
-    pub fn contains_in(&self, start: usize, end: usize, needle: &[u8]) -> bool {
-        !needle.is_empty()
-            && start <= end
-            && self
-                .read(start, end - start)
-                .is_some_and(|bytes| bytes.windows(needle.len()).any(|w| w == needle))
-    }
-
     // A false in `mask` makes that position a wildcard.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn find_masked(&self, needle: &[u8], mask: &[bool]) -> Vec<usize> {
