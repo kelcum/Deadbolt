@@ -3,6 +3,5 @@ Cargo.lock
 node_modules
 docs/
 dist/
-*.md
-!README.md
 /tools/equicord-devkit/target
+/crates/*/src/target

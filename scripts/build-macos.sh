@@ -21,7 +21,7 @@ ssh -o BatchMode=yes "$host" "set -e
     out=~/$dir/target/aarch64-apple-darwin/release
     mkdir ~/$dir/$name
     cp \$out/libequicord.dylib \$out/equicord-inject ~/$dir/$name/
-    cp scripts/macos-README.txt ~/$dir/$name/README.txt
+    cp scripts/macos-README.md ~/$dir/$name/README.md
     codesign --force --sign - ~/$dir/$name/libequicord.dylib ~/$dir/$name/equicord-inject
     cd ~/$dir && zip -qr $name.zip $name"
 
