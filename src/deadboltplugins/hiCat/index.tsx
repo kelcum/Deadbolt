@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+import { Link } from "@components/Link";
 import { Paragraph } from "@components/Paragraph";
 import { Devs } from "@utils/constants";
 import { sendMessage } from "@utils/discord";
@@ -20,9 +21,10 @@ const farewell = /^(?:bye|bye\s*bye|goodbye|good\s*night|gn|farewell|see\s+(?:yo
 export default definePlugin({
     name: "HiCat",
     description: "Replaces greetings and farewells with pictures (when possible).",
-    authors: [Devs.Ven],
+    authors: [Devs.eye4eye_imp],
     settingsAboutComponent: () => <Paragraph>
-        Add JPG, PNG, GIF, WebP or AVIF pictures to src/plugins/hiCat/hi for greetings or src/plugins/hiCat/bye for farewells.
+        Created by <Link href="https://github.com/eye4eye-imp">eye4eye-imp</Link>.
+        Add JPG, PNG, GIF, WebP or AVIF pictures to ~/Deadbolt/src/deadboltplugins/hiCat/hi for greetings or ~/Deadbolt/src/deadboltplugins/hiCat/bye for farewells.
     </Paragraph>,
     async onBeforeMessageSend(channelId, message, options, props) {
         if (!Native || props.hasAttachments || props.hasStickers || options.command || options.scheduledTimestamp || options.alsoForwardToChannelId) return;

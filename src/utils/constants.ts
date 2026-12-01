@@ -68,6 +68,10 @@ export interface Dev {
  * If you are fine with attribution but don't want the badge, add badge: false
  */
 export const Devs = /* #__PURE__*/ Object.freeze({
+    eye4eye_imp: {
+        name: "eye4eye-imp",
+        id: 0n
+    },
     Zot: {
         name: "Zot",
         id: 1531412914005606513n,

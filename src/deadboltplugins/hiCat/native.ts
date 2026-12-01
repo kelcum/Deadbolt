@@ -6,9 +6,10 @@
 
 import type { IpcMainInvokeEvent } from "electron";
 import { readdir, readFile, realpath, stat } from "fs/promises";
+import { homedir } from "os";
 import { extname, normalize, resolve, sep } from "path";
 
-const root = normalize("/Users/32teg5/Desktop/GitHub/Deadbolt/src/plugins/hiCat");
+const root = resolve(homedir(), "Deadbolt/src/deadboltplugins/hiCat");
 const mimeTypes: Record<string, string> = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -24,8 +25,9 @@ export async function randomImage(_: IpcMainInvokeEvent, category: unknown): Pro
     if (category !== "hi" && category !== "bye") return { success: false, error: "Unknown picture folder." };
 
     try {
-        const directory = normalize(await realpath(resolve(root, category)));
-        if (!directory.startsWith(root + sep)) return { success: false, error: "Picture folder must stay inside HiCat." };
+        const base = normalize(await realpath(root));
+        const directory = normalize(await realpath(resolve(base, category)));
+        if (!directory.startsWith(base + sep)) return { success: false, error: "Picture folder must stay inside HiCat." };
 
         const files = (await readdir(directory, { withFileTypes: true }))
             .filter(entry => entry.isFile() && Object.hasOwn(mimeTypes, extname(entry.name).toLowerCase()));
