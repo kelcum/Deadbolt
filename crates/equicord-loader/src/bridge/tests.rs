@@ -441,3 +441,27 @@ fn reload_replaces_a_plugin_and_unload_removes_it() {
     assert!(matches!(rig.before("OTHER", "{}"), Some(Verdict::Pass)));
     assert!(!plugins::all().iter().any(|plugin| plugin.name == "TestReload"));
 }
+
+#[test]
+fn message_handlers_rewrite_and_cancel() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestMessages",
+        r#"equicord.definePlugin({
+            onBeforeMessageSend: (channelId, message) => message.content === "stop" ? { cancel: true } : void (message.content += channelId),
+            onBeforeMessageEdit: (channelId, messageId, message) => message.content === "stop" ? { cancel: true } : void (message.content += messageId),
+        })"#,
+    );
+    let send = |content: &str| json!({ "channelId": "1", "content": content, "nonce": "3" }).to_string();
+    let edit = |content: &str| json!({ "channelId": "1", "messageId": "2", "content": content }).to_string();
+    assert!(matches!(rig.before("equicord:send", &send("hi")), Some(Verdict::Replace(json)) if json == send("hi1")));
+    assert!(matches!(
+        rig.before("equicord:send", &send("stop")),
+        Some(Verdict::Drop)
+    ));
+    assert!(matches!(rig.before("equicord:edit", &edit("hi")), Some(Verdict::Replace(json)) if json == edit("hi2")));
+    assert!(matches!(
+        rig.before("equicord:edit", &edit("stop")),
+        Some(Verdict::Drop)
+    ));
+}

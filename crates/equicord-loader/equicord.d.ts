@@ -101,13 +101,24 @@ declare namespace Equicord {
         gateway?: Record<string, Listener>;
         /** Runs before Discord sees the event. Keep it fast, it holds the event for at most 100 ms. */
         gatewayBefore?: Record<string, Interceptor>;
-        /** Runs before a message is sent. Change message.content to rewrite it. */
-        onBeforeMessageSend?(channelId: string, message: Equicord.OutgoingMessage): void;
+        /** Runs before a message is sent. Change message.content to rewrite it, return { cancel: true } to stop it. */
+        onBeforeMessageSend?(channelId: string, message: Equicord.OutgoingMessage): void | Equicord.Cancel;
+        /** Runs before a message edit is saved. Change message.content to rewrite it, return { cancel: true } to stop it. */
+        onBeforeMessageEdit?(channelId: string, messageId: string, message: Equicord.EditedMessage): void | Equicord.Cancel;
     }
 
     interface OutgoingMessage {
         content: string;
         nonce: string;
+    }
+
+    interface EditedMessage {
+        content: string;
+    }
+
+    /** A cancelled send stays in the chat as a failed message. */
+    interface Cancel {
+        cancel: boolean;
     }
 
     interface RequestOptions {
@@ -170,11 +181,17 @@ declare const equicord: {
         readonly del: Equicord.Request;
     };
     readonly native: Equicord.Natives;
-    /** Users Phoenix has cached, and the signed in user. Undefined for anyone else. */
     readonly messages: {
         /** Runs before a message is sent. Keep it fast, the send waits at most 100 ms. Returns a function that removes it. */
-        onBeforeSend(handler: (channelId: string, message: Equicord.OutgoingMessage) => void): () => void;
+        onBeforeSend(
+            handler: (channelId: string, message: Equicord.OutgoingMessage) => void | Equicord.Cancel,
+        ): () => void;
+        /** Runs before a message edit is saved. Keep it fast, the edit waits at most 100 ms. Returns a function that removes it. */
+        onBeforeEdit(
+            handler: (channelId: string, messageId: string, message: Equicord.EditedMessage) => void | Equicord.Cancel,
+        ): () => void;
     };
+    /** Users Phoenix has cached, and the signed in user. Undefined for anyone else. */
     readonly users: {
         get(id: string): Equicord.User | undefined;
     };

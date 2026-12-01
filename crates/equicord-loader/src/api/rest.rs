@@ -15,7 +15,7 @@ pub struct Response {
 type Done = Box<dyn FnOnce(Result<Response, String>) + Send>;
 
 #[cfg(windows)]
-pub use native::{core, install};
+pub use native::{core, defaults, install, resolved, take_bytes};
 
 // request is {"method", "path", "body"?, "headers"?}.
 pub fn send(request: &str, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
@@ -52,13 +52,13 @@ mod native {
     const PENDING: u64 = -2i64 as u64;
     const OK: u64 = -1i64 as u64;
 
-    pub(super) struct Native {
-        pub(super) send_bytes: usize,
-        pub(super) join_drop: usize,
-        pub(super) box_drop: usize,
-        pub(super) error_drop: usize,
-        pub(super) body: usize,
-        pub(super) static_bytes: usize,
+    pub(crate) struct Native {
+        pub(crate) send_bytes: usize,
+        pub(crate) join_drop: usize,
+        pub(crate) box_drop: usize,
+        pub(crate) error_drop: usize,
+        pub(crate) body: usize,
+        pub(crate) static_bytes: usize,
     }
 
     static NATIVE: OnceLock<Result<Native, String>> = OnceLock::new();
@@ -69,6 +69,10 @@ mod native {
 
     pub fn core() -> usize {
         CORE.load(Ordering::Acquire)
+    }
+
+    pub fn resolved(image: &Image) -> Result<&'static Native, String> {
+        NATIVE.get_or_init(|| resolve(image)).as_ref().map_err(Clone::clone)
     }
 
     #[repr(C)]
@@ -294,7 +298,7 @@ mod native {
         }
     }
 
-    fn defaults() -> [u64; OPTIONS] {
+    pub fn defaults() -> [u64; OPTIONS] {
         let mut options = [0u64; OPTIONS];
         options[0x10 / 8] = 2;
         options[0xc8 / 8] = 8;
@@ -310,7 +314,7 @@ mod native {
     }
 
     // Bytes is {vtable, ptr, len, data}; its vtable drop is at +0x20.
-    unsafe fn take_bytes(bytes: *mut u64) -> String {
+    pub unsafe fn take_bytes(bytes: *mut u64) -> String {
         let [vtable, ptr, len] = [*bytes, *bytes.add(1), *bytes.add(2)].map(|word| word as usize);
         let text = String::from_utf8_lossy(std::slice::from_raw_parts(ptr as *const u8, len)).into_owned();
         let drop: extern "C-unwind" fn(*mut u64, usize, usize) =

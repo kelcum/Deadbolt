@@ -158,7 +158,11 @@
         native: Object.freeze(native),
         messages: Object.freeze({
             onBeforeSend: handler => listen("before")("equicord:send", message => {
-                handler(message.channelId, message);
+                if (handler(message.channelId, message)?.cancel) return false;
+                return message;
+            }),
+            onBeforeEdit: handler => listen("before")("equicord:edit", message => {
+                if (handler(message.channelId, message.messageId, message)?.cancel) return false;
                 return message;
             }),
         }),
@@ -186,6 +190,7 @@
                 for (const [event, handler] of Object.entries(listed)) listen(kind)(event, handler.bind(plugin));
             }
             if (plugin.onBeforeMessageSend) equicord.messages.onBeforeSend(plugin.onBeforeMessageSend.bind(plugin));
+            if (plugin.onBeforeMessageEdit) equicord.messages.onBeforeEdit(plugin.onBeforeMessageEdit.bind(plugin));
             const result = plugin.start?.();
             if (result instanceof Promise) result.catch(error => log.error("start:", error));
         },
