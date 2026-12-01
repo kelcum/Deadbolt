@@ -18,6 +18,8 @@ struct Patched {
 
 static PATCHED: Mutex<Vec<Patched>> = Mutex::new(Vec::new());
 
+const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
+
 fn hex(text: &str) -> Option<(Vec<u8>, Vec<bool>)> {
     let bytes: Option<Vec<(u8, bool)>> = text
         .split_whitespace()
@@ -27,8 +29,7 @@ fn hex(text: &str) -> Option<(Vec<u8>, Vec<bool>)> {
 }
 
 fn locate(image: &Image, patch: &Value) -> Result<Site, String> {
-    let platform = if cfg!(windows) { "windows" } else { "linux" };
-    let pattern = patch["match"][platform].as_str().ok_or_else(|| format!("no {platform} match"))?;
+    let pattern = patch["match"][PLATFORM].as_str().ok_or("match is not a string")?;
     let (needle, mask) = hex(pattern).ok_or("match is not hex bytes")?;
     let replace = hex(patch["replace"].as_str().unwrap_or_default())
         .filter(|(_, mask)| mask.iter().all(|&known| known))
@@ -84,7 +85,7 @@ pub fn load(image: &Image, plugin: &str, patches: &[Value], enabled: bool) -> Op
     }
     let mut status = Vec::new();
     let mut sites = Vec::new();
-    for (index, patch) in patches.iter().enumerate() {
+    for (index, patch) in patches.iter().enumerate().filter(|(_, patch)| !patch["match"][PLATFORM].is_null()) {
         match locate(image, patch) {
             Ok(site) => {
                 status.push(format!("patch {index} at {:#x}", site.addr));
@@ -96,7 +97,7 @@ pub fn load(image: &Image, plugin: &str, patches: &[Value], enabled: bool) -> Op
     let mut patched = Patched { plugin: plugin.to_owned(), sites, applied: false };
     write(&mut patched, enabled);
     all.push(patched);
-    Some(format!("{plugin}: {}", status.join("; ")))
+    (!status.is_empty()).then(|| format!("{plugin}: {}", status.join("; ")))
 }
 
 pub fn toggle(plugin: &str, enabled: bool) {
