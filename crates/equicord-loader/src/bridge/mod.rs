@@ -57,7 +57,7 @@ fn ask(event: &str, data: &str) -> Verdict {
 }
 
 fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
-    let mut manifest = json!({ "name": "", "description": "", "version": "", "authors": [] });
+    let mut manifest = json!({ "name": "", "description": "", "authors": [] });
     let mut authors = Vec::new();
     let mut enabled = false;
     let mut required = false;
@@ -70,7 +70,7 @@ fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
         };
         let value = value.trim();
         match field {
-            "name" | "description" | "version" => manifest[field] = Value::from(value),
+            "name" | "description" =>manifest[field] = Value::from(value),
             "enabled" => enabled = value == "true",
             "required" => required = value == "true",
             "patch" => patches.push(serde_json::from_str(value).map_err(|err| format!("a @patch is not JSON: {err}"))?),

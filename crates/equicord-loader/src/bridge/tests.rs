@@ -64,11 +64,10 @@ impl Drop for Rig {
 
 #[test]
 fn header_fields_are_parsed_and_bad_names_rejected() {
-    let code = "// @name TestHeader\n// @description Does it.\n// @author some one 123\n// @author anon\n// @tags Chat, Fun ,\n// @enabled true\n\n(() => {})(); // @version 9";
+    let code = "// @name TestHeader\n// @description Does it.\n// @author some one 123\n// @author anon\n// @tags Chat, Fun ,\n// @enabled true\n\n(() => {})(); // @description Late";
     let source = parse(code, false).unwrap();
     assert_eq!(source.name, "TestHeader");
     assert_eq!(source.manifest["description"], "Does it.");
-    assert_eq!(source.manifest["version"], "");
     assert_eq!((source.authors[0].name, source.authors[0].id), ("some one", 123));
     assert_eq!((source.authors[1].name, source.authors[1].id), ("anon", 0));
     assert!(source.enabled);
