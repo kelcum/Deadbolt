@@ -1,5 +1,6 @@
 use core::ffi::c_void;
 use core::mem::transmute;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -71,8 +72,30 @@ struct Avatars {
     size: usize,
 }
 static AVATARS: OnceLock<Avatars> = OnceLock::new();
-// The app while our modal renders, for content that reads Phoenix state.
+// Mana's text input: a FieldState entity that owns the text and a TextInput element
+// built from it on every render. See docs/re/text-input.md.
+struct Inputs {
+    lookup: usize,
+    field_new: usize,
+    field_value: usize,
+    value_at: usize,
+    field_size: usize,
+    input_new: usize,
+    input_child: usize,
+}
+static INPUTS: OnceLock<Inputs> = OnceLock::new();
+// The strong FieldState handle is never dropped, so the entity keeps its text and focus.
+struct Field {
+    handle: [u8; 0x20],
+    text: String,
+    value: Option<String>,
+}
+static FIELDS: Mutex<BTreeMap<&'static str, Field>> = Mutex::new(BTreeMap::new());
+#[repr(C, align(16))]
+struct InputBuffer([u8; 0x200]);
+// The app and window while our modal renders, for content that reads Phoenix state.
 static RENDER_APP: AtomicUsize = AtomicUsize::new(0);
+static RENDER_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static WORKSPACE: AtomicU64 = AtomicU64::new(0);
 // Byte copy of the settings view's api Workspace handle, refreshed on every settings render.
 static WEAK: Mutex<[u8; 0x20]> = Mutex::new([0; 0x20]);
@@ -334,7 +357,7 @@ unsafe extern "C" fn on_open_view(
     }
 }
 
-unsafe extern "C" fn render_view(sret: *mut u8, _view: *const u8, _window: *mut c_void, _app: *mut c_void) -> *mut u8 {
+unsafe extern "C" fn render_view(sret: *mut u8, _view: *const u8, window: *mut c_void, _app: *mut c_void) -> *mut u8 {
     let views = VIEWS.get().unwrap();
     let (name, content) = SHOWN
         .lock()
@@ -343,8 +366,10 @@ unsafe extern "C" fn render_view(sret: *mut u8, _view: *const u8, _window: *mut 
     let mut modal = ModalBuffer([0; 0x400]);
     let mut built = ModalBuffer([0; 0x400]);
     RENDER_APP.store(_app as usize, Ordering::Relaxed);
+    RENDER_WINDOW.store(window as usize, Ordering::Relaxed);
     let mut body = content(&Gpui, name);
     RENDER_APP.store(0, Ordering::Relaxed);
+    RENDER_WINDOW.store(0, Ordering::Relaxed);
     // SAFETY: the Modal builders move their inputs; both buffers fit the Modal.
     unsafe {
         let new: extern "C" fn(*mut u8, *const SharedString) = transmute(views.modal_new);
@@ -566,6 +591,73 @@ fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
         (Some(text), Some(position)) => Ok((text, position)),
         _ => Err("tooltip fields missing".to_owned()),
     }
+}
+
+fn prepare_inputs(image: &Image, read: usize) -> Result<Inputs, String> {
+    // Entity::read looks the entity up before it checks the type.
+    let lookup = *direct_calls(image, read, 0x20, false)?
+        .first()
+        .ok_or("entity lookup missing")?;
+    // The devtools shop creates its FieldState right after its marketing id.
+    let shop = direct_calls(image, anchor(image, b"-devtools-shop-marketing")?, 0x38, false)?;
+    let [_, field_new] = shop[..] else {
+        return Err("FieldState constructor missing".to_owned());
+    };
+    // The platform picker's FieldState gets its value right after this string.
+    let field_value = *direct_calls(image, anchor(image, b"8080Choose your platform")?, 0x18, false)?
+        .first()
+        .ok_or("FieldState value setter missing")?;
+    let setter = code(image, field_value, 0xc0)?;
+    let value_at = setter
+        .iter()
+        .find(|ins| {
+            ins.mnemonic() == Mnemonic::Lea
+                && ins.op0_register() == Register::RCX
+                && !matches!(ins.memory_base(), Register::RBP | Register::RSP | Register::RIP)
+        })
+        .map(|ins| ins.memory_displacement64() as usize)
+        .ok_or("FieldState value field missing")?;
+    let field_size = setter
+        .iter()
+        .find(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.op0_register() == Register::ECX
+                && ins.op1_kind() == OpKind::Immediate32
+        })
+        .map(|ins| ins.immediate32() as usize)
+        .ok_or("FieldState size missing")?;
+    // Discord's text input story: TextInput::new, label, description, helper, then the Div child.
+    let story = direct_calls(image, anchor(image, b"ti-helperEnter some text")?, 0x1a8, false)?;
+    let [.., input_new, _, _, _, input_child] = story[..] else {
+        return Err("text input story calls missing".to_owned());
+    };
+    let into_any = *direct_calls(image, input_child, 0x40, false)?
+        .first()
+        .ok_or("TextInput into AnyElement missing")?;
+    let input_size = code(image, into_any, 0x20)?
+        .iter()
+        .find(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.op0_register() == Register::R8D
+                && ins.op1_kind() == OpKind::Immediate32
+        })
+        .map(|ins| ins.immediate32() as usize)
+        .ok_or("TextInput size missing")?;
+    if value_at + size_of::<SharedString>() > field_size
+        || field_size > size_of::<InputBuffer>()
+        || input_size > size_of::<InputBuffer>()
+    {
+        return Err("text input layout changed".to_owned());
+    }
+    Ok(Inputs {
+        lookup,
+        field_new,
+        field_value,
+        value_at,
+        field_size,
+        input_new,
+        input_child,
+    })
 }
 
 fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
@@ -837,6 +929,12 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
         }
         Err(err) => crate::log(&format!("settings: tooltips unavailable: {err}")),
     }
+    match prepare_inputs(image, read) {
+        Ok(inputs) => {
+            let _ = INPUTS.set(inputs);
+        }
+        Err(err) => crate::log(&format!("settings: text inputs unavailable: {err}")),
+    }
     match prepare_views(image, api) {
         Ok(views) => {
             let _ = VIEWS.set(views);
@@ -930,6 +1028,96 @@ impl Gpui {
             push(div.0.as_mut_ptr().add(basics.children), element.as_mut_ptr());
         }
         Some(div)
+    }
+
+    // A Mana text input showing value. edited gets the text after each change the
+    // user makes. Only inside our modal's render, which provides the app and window.
+    pub fn text_input(
+        &self,
+        mut parent: Div,
+        id: &'static str,
+        value: &str,
+        edited: fn(&'static str, &str),
+    ) -> Option<Div> {
+        let inputs = INPUTS.get()?;
+        let (app, window) = (
+            RENDER_APP.load(Ordering::Relaxed),
+            RENDER_WINDOW.load(Ordering::Relaxed),
+        );
+        if app == 0 || window == 0 {
+            return None;
+        }
+        let mut fields = FIELDS.lock().unwrap_or_else(|err| err.into_inner());
+        let mut changed = None;
+        let mut out = Div([0; 0x88]);
+        // SAFETY: the calls Discord's text input story makes, with the value set right
+        // after the FieldState is inserted. FieldState::new defers moving the value into
+        // its editor, so it still shows. Nothing leases the entity during our render.
+        unsafe {
+            let lookup: extern "C" fn(usize, u32, u32) -> *mut u8 = transmute(inputs.lookup);
+            let state = |handle: &[u8; 0x20]| {
+                let [generation, slot] = [0, 4].map(|at| u32::from_le_bytes(handle[at..at + 4].try_into().unwrap()));
+                lookup(app + 0x28, generation, slot)
+            };
+            if let Some(field) = fields.get_mut(id) {
+                let state = state(&field.handle);
+                if state.is_null() {
+                    return None;
+                }
+                // SharedString: inline below tag 0x18, then &'static str, then Arc<str>.
+                let at = state.add(inputs.value_at);
+                let (ptr, len) = (
+                    at.add(8).cast::<*const u8>().read_unaligned(),
+                    at.add(0x10).cast::<usize>().read_unaligned(),
+                );
+                let (ptr, len) = match *at {
+                    tag @ 0..0x18 => (at.add(1).cast_const(), usize::from(tag)),
+                    0x18 => (ptr, len),
+                    0x19 => (ptr.add(0x10), len),
+                    _ => return None,
+                };
+                let text = String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned();
+                if text != field.text {
+                    field.text = text.clone();
+                    field.value = None;
+                    changed = Some(text);
+                } else if field.value.get_or_insert_with(|| value.to_owned()).as_str() != value {
+                    // Changed elsewhere, like Reset. The editor only takes a value when created.
+                    fields.remove(id);
+                }
+            }
+            if !fields.contains_key(id) {
+                let mut handle = [0u8; 0x20];
+                let new: extern "C" fn(*mut u8, usize, usize) = transmute(inputs.field_new);
+                new(handle.as_mut_ptr(), app, window);
+                let state = state(&handle);
+                if state.is_null() {
+                    return None;
+                }
+                let mut moved = InputBuffer([0; 0x200]);
+                let set: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(inputs.field_value);
+                set(moved.0.as_mut_ptr(), state, value.as_ptr(), value.len());
+                std::ptr::copy_nonoverlapping(moved.0.as_ptr(), state, inputs.field_size);
+                fields.insert(
+                    id,
+                    Field {
+                        handle,
+                        text: value.to_owned(),
+                        value: Some(value.to_owned()),
+                    },
+                );
+            }
+            let mut input = InputBuffer([0; 0x200]);
+            let new: extern "C" fn(*mut u8, *const [u8; 0x20]) = transmute(inputs.input_new);
+            new(input.0.as_mut_ptr(), &fields[id].handle);
+            let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(inputs.input_child);
+            child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), input.0.as_mut_ptr());
+        }
+        drop(fields);
+        if let Some(text) = changed {
+            edited(id, &text);
+        }
+        Some(out)
     }
 
     // Shows the user's name as a tooltip and opens their profile on click.
@@ -1067,6 +1255,12 @@ mod tests {
             [0x928, 0x5c2195a, 0x51, 0x5c2ef8c]
         );
         assert_eq!(prepare_tooltip(&image).unwrap(), (0x238, 0x321));
+        let i = prepare_inputs(&image, m.read).unwrap();
+        assert_eq!(
+            [i.lookup, i.field_new, i.field_value, i.input_new, i.input_child].map(rva),
+            [0x876ffb0, 0xe481db0, 0x9053fcf, 0x8c947d0, 0x8cee80b]
+        );
+        assert_eq!((i.value_at, i.field_size), (0x78, 0x98));
         let v = prepare_views(&image, m.api).unwrap();
         assert_eq!(
             [

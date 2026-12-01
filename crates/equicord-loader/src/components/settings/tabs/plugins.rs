@@ -224,6 +224,18 @@ fn paste(arg: &'static str) {
     change(key, |_| text.map(|text| Value::from(text.trim())));
 }
 
+fn edit(key: &'static str, text: &str) {
+    change(key, |setting| match setting.default {
+        Literal::Number(_) => text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .map(Value::from),
+        _ => Some(Value::from(text)),
+    });
+}
+
 fn info(name: &'static str) -> (&'static str, &'static str) {
     let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
         return (name, "");
@@ -412,7 +424,6 @@ fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
             Value::String(text) => (text.clone(), false),
             other => (other.as_f64().unwrap_or_default().to_string(), true),
         };
-        let shown = g.text(intern(text), 14.0, 0.0, TEXT);
         let button = |label, action: &str, click| {
             g.button_for(
                 g.div(),
@@ -422,12 +433,17 @@ fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
                 click,
             )
         };
-        if number {
+        let input = g.style(g.div(), |style| {
+            style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
+        });
+        if let Some(input) = g.text_input(input, setting.key, value.as_str().unwrap_or(&text), edit) {
+            controls = g.child(controls, input);
+        } else if number {
             controls = g.child(controls, button("-", "-1", step));
-            controls = g.child(controls, shown);
+            controls = g.child(controls, g.text(intern(text), 14.0, 0.0, TEXT));
             controls = g.child(controls, button("+", "1", step));
         } else {
-            controls = g.child(controls, shown);
+            controls = g.child(controls, g.text(intern(text), 14.0, 0.0, TEXT));
             controls = g.child(controls, button("Paste", "paste", paste));
         }
         controls = g.child(controls, button("Reset", "reset", reset));
