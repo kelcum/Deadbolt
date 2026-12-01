@@ -767,78 +767,10 @@ pub fn builders(image: &Image, developer_mode: usize, basics: &Basics, switch: u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Seek, SeekFrom};
-
-    fn load(path: &str) -> (Vec<u64>, Image) {
-        let mut file = std::fs::File::open(path).unwrap();
-        let mut head = vec![0u8; 0x1000];
-        file.read_exact(&mut head).unwrap();
-        let int = |bytes: &[u8], at: usize, len: usize| bytes[at..at + len].iter().rev().fold(0, |v, &b| v << 8 | b as usize);
-        let (mut pieces, mut dynamic, mut relocs, mut size) = (Vec::new(), None, None, 0);
-        if head.starts_with(b"MZ") {
-            let pe = int(&head, 0x3c, 4);
-            size = int(&head, pe + 0x50, 4);
-            relocs = Some((int(&head, pe + 0x30, 8), int(&head, pe + 0xb0, 4), int(&head, pe + 0xb4, 4)));
-            pieces.push((0, 0, int(&head, pe + 0x54, 4)));
-            let sections = pe + 0x18 + int(&head, pe + 0x14, 2);
-            for section in (0..int(&head, pe + 6, 2)).map(|i| sections + i * 40) {
-                let len = int(&head, section + 16, 4).min(int(&head, section + 8, 4));
-                pieces.push((int(&head, section + 20, 4), int(&head, section + 12, 4), len));
-            }
-        } else {
-            for header in (0..int(&head, 0x38, 2)).map(|i| int(&head, 0x20, 8) + i * 56) {
-                let vaddr = int(&head, header + 0x10, 8);
-                match int(&head, header, 4) {
-                    1 => {
-                        pieces.push((int(&head, header + 8, 8), vaddr, int(&head, header + 0x20, 8)));
-                        size = size.max(vaddr + int(&head, header + 0x28, 8));
-                    }
-                    2 => dynamic = Some((vaddr, int(&head, header + 0x28, 8))),
-                    _ => {}
-                }
-            }
-        }
-        let mut memory = vec![0u64; size.div_ceil(8)];
-        // SAFETY: the allocation holds at least `size` bytes.
-        let bytes = unsafe { std::slice::from_raw_parts_mut(memory.as_mut_ptr().cast::<u8>(), size) };
-        for (offset, rva, len) in pieces {
-            file.seek(SeekFrom::Start(offset as u64)).unwrap();
-            file.read_exact(&mut bytes[rva..rva + len]).unwrap();
-        }
-        let base = bytes.as_ptr() as usize;
-        if let Some((preferred, mut block, end)) = relocs.map(|(preferred, at, len)| (preferred, at, at + len)) {
-            while block < end {
-                let (page, next) = (int(bytes, block, 4), block + int(bytes, block + 4, 4));
-                for entry in (block + 8..next).step_by(2) {
-                    let (kind, offset) = (int(bytes, entry, 2) >> 12, page + (int(bytes, entry, 2) & 0xfff));
-                    if kind != 10 {
-                        continue;
-                    }
-                    let value = int(bytes, offset, 8).wrapping_sub(preferred).wrapping_add(base);
-                    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-                }
-                block = next;
-            }
-        }
-        if let Some((at, len)) = dynamic {
-            let tag = |bytes: &[u8], wanted: usize| (at..at + len).step_by(16).find(|&entry| int(bytes, entry, 8) == wanted).map(|entry| int(bytes, entry + 8, 8));
-            let (rela, rela_size) = (tag(bytes, 7).unwrap(), tag(bytes, 8).unwrap());
-            for entry in (rela..rela + rela_size).step_by(24) {
-                if int(bytes, entry + 8, 4) == 8 {
-                    let (offset, value) = (int(bytes, entry, 8), base.wrapping_add(int(bytes, entry + 16, 8)));
-                    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-                }
-            }
-        }
-        (memory, Image::loaded(base, size))
-    }
+    use crate::utils::image::testing::load;
 
     fn located(variable: &str, buffers: [usize; 3]) -> Option<(Vec<u64>, Image, Basics, Builders, Sidebar, usize)> {
-        let Ok(path) = std::env::var(variable) else {
-            println!("{variable} is not set, skipping");
-            return None;
-        };
-        let (memory, image) = load(&path);
+        let (memory, image) = load(variable)?;
         let developer_mode = anchor(&image, b"set-devmode").unwrap();
         let basics = basics(&image, developer_mode).unwrap();
         let [switch, button, svg] = buffers;

@@ -1,3 +1,5 @@
+use iced_x86::{Code, Decoder, DecoderOptions};
+
 use crate::utils::sys;
 
 pub struct Image {
@@ -168,7 +170,63 @@ impl Image {
         out
     }
 
+    #[allow(dead_code)]
+    pub fn call_refs(&self, target: usize) -> Vec<usize> {
+        let code = self.code();
+        let image = code.as_ref().unwrap_or(self);
+        let mut out = Vec::new();
+        for (base, h) in image.segments() {
+            let Some(opcodes) = h.get(..h.len().saturating_sub(4)) else { continue };
+            for i in memchr::memchr2_iter(0xE8, 0xE9, opcodes) {
+                let rel = i32::from_le_bytes([h[i + 1], h[i + 2], h[i + 3], h[i + 4]]);
+                if (base + i).wrapping_add(5).wrapping_add(rel as usize) == target {
+                    out.push(base + i);
+                }
+            }
+        }
+        out
+    }
+
+    #[allow(dead_code)]
+    pub fn calls_in(&self, start: usize, end: usize) -> Vec<(usize, usize)> {
+        let Some(bytes) = end.checked_sub(start).and_then(|len| self.read(start, len)) else { return Vec::new() };
+        Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+            .into_iter()
+            .filter(|ins| matches!(ins.code(), Code::Call_rel32_64 | Code::Jmp_rel32_64))
+            .map(|ins| (ins.ip() as usize, ins.near_branch_target() as usize))
+            .collect()
+    }
+
+    #[allow(dead_code)]
+    pub fn pointer_refs(&self, target: usize) -> Vec<usize> {
+        let code = self.code.map(|(start, end)| self.base + start..self.base + end);
+        self.find(&target.to_le_bytes())
+            .into_iter()
+            .filter(|&at| at % 8 == 0 && !code.as_ref().is_some_and(|code| code.contains(&at)))
+            .collect()
+    }
+
+    // `core::panic::Location` structs whose file path ends with `file`.
+    #[allow(dead_code)]
+    pub fn location(&self, file: &[u8], line: u32, col: u32) -> Vec<usize> {
+        let ends: Vec<usize> = self.find(file).into_iter().map(|at| at + file.len()).collect();
+        let code = self.code.map(|(start, end)| self.base + start..self.base + end);
+        let int = |addr: usize| self.read(addr, 8).map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()));
+        self.find(&[line.to_le_bytes(), col.to_le_bytes()].concat())
+            .into_iter()
+            .filter_map(|at| at.checked_sub(16))
+            .filter(|&at| at % 8 == 0 && !code.as_ref().is_some_and(|code| code.contains(&at)))
+            .filter(|&at| {
+                int(at).zip(int(at + 8)).is_some_and(|(ptr, len)| len >= file.len() && ends.contains(&ptr.wrapping_add(len)))
+            })
+            .collect()
+    }
+
     pub fn function_start(&self, addr: usize) -> Option<usize> {
+        self.function_bounds(addr).map(|(start, _)| start)
+    }
+
+    pub fn function_bounds(&self, addr: usize) -> Option<(usize, usize)> {
         let (start, len) = self.unwind?;
         let at = self.base + start;
         let int = |addr: usize, len: usize| self.read(addr, len).map(|bytes| bytes.iter().rev().fold(0, |v, &b| v << 8 | b as usize));
@@ -200,7 +258,7 @@ impl Image {
         } else {
             self.base + int(table + index * 12 + 4, 4)?
         };
-        (addr < end).then_some(function)
+        (addr < end).then_some((function, end))
     }
 
     pub fn read_i32(&self, addr: usize) -> i32 {
@@ -213,5 +271,105 @@ impl Image {
     /// `addr..addr + bytes.len()` must be this image's code and stay valid code.
     pub unsafe fn write(&self, addr: usize, bytes: &[u8]) -> bool {
         sys::write_code(addr, bytes)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::Image;
+    use std::io::{Read, Seek, SeekFrom};
+
+    pub fn load(variable: &str) -> Option<(Vec<u64>, Image)> {
+        let Ok(path) = std::env::var(variable) else {
+            println!("{variable} is not set, skipping");
+            return None;
+        };
+        let mut file = std::fs::File::open(path).unwrap();
+        let mut head = vec![0u8; 0x1000];
+        file.read_exact(&mut head).unwrap();
+        let int = |bytes: &[u8], at: usize, len: usize| bytes[at..at + len].iter().rev().fold(0, |v, &b| v << 8 | b as usize);
+        let (mut pieces, mut dynamic, mut relocs, mut size) = (Vec::new(), None, None, 0);
+        if head.starts_with(b"MZ") {
+            let pe = int(&head, 0x3c, 4);
+            size = int(&head, pe + 0x50, 4);
+            relocs = Some((int(&head, pe + 0x30, 8), int(&head, pe + 0xb0, 4), int(&head, pe + 0xb4, 4)));
+            pieces.push((0, 0, int(&head, pe + 0x54, 4)));
+            let sections = pe + 0x18 + int(&head, pe + 0x14, 2);
+            for section in (0..int(&head, pe + 6, 2)).map(|i| sections + i * 40) {
+                let len = int(&head, section + 16, 4).min(int(&head, section + 8, 4));
+                pieces.push((int(&head, section + 20, 4), int(&head, section + 12, 4), len));
+            }
+        } else {
+            for header in (0..int(&head, 0x38, 2)).map(|i| int(&head, 0x20, 8) + i * 56) {
+                let vaddr = int(&head, header + 0x10, 8);
+                match int(&head, header, 4) {
+                    1 => {
+                        pieces.push((int(&head, header + 8, 8), vaddr, int(&head, header + 0x20, 8)));
+                        size = size.max(vaddr + int(&head, header + 0x28, 8));
+                    }
+                    2 => dynamic = Some((vaddr, int(&head, header + 0x28, 8))),
+                    _ => {}
+                }
+            }
+        }
+        let mut memory = vec![0u64; size.div_ceil(8)];
+        // SAFETY: the allocation holds at least `size` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(memory.as_mut_ptr().cast::<u8>(), size) };
+        for (offset, rva, len) in pieces {
+            file.seek(SeekFrom::Start(offset as u64)).unwrap();
+            file.read_exact(&mut bytes[rva..rva + len]).unwrap();
+        }
+        let base = bytes.as_ptr() as usize;
+        if let Some((preferred, mut block, end)) = relocs.map(|(preferred, at, len)| (preferred, at, at + len)) {
+            while block < end {
+                let (page, next) = (int(bytes, block, 4), block + int(bytes, block + 4, 4));
+                for entry in (block + 8..next).step_by(2) {
+                    let (kind, offset) = (int(bytes, entry, 2) >> 12, page + (int(bytes, entry, 2) & 0xfff));
+                    if kind != 10 {
+                        continue;
+                    }
+                    let value = int(bytes, offset, 8).wrapping_sub(preferred).wrapping_add(base);
+                    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+                }
+                block = next;
+            }
+        }
+        if let Some((at, len)) = dynamic {
+            let tag = |bytes: &[u8], wanted: usize| (at..at + len).step_by(16).find(|&entry| int(bytes, entry, 8) == wanted).map(|entry| int(bytes, entry + 8, 8));
+            let (rela, rela_size) = (tag(bytes, 7).unwrap(), tag(bytes, 8).unwrap());
+            for entry in (rela..rela + rela_size).step_by(24) {
+                if int(bytes, entry + 8, 4) == 8 {
+                    let (offset, value) = (int(bytes, entry, 8), base.wrapping_add(int(bytes, entry + 16, 8)));
+                    bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+        Some((memory, Image::loaded(base, size)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::load;
+
+    #[test]
+    fn locates_typing_entry_through_its_location() {
+        for (variable, expected) in [("EQUICORD_TEST_PE", Some([0x15ffbcb8, 0x706172b, 0x7061400])), ("EQUICORD_TEST_ELF", None)] {
+            let Some((_memory, image)) = load(variable) else { continue };
+            let locations = image.location(b"typing.rs", 81, 14);
+            assert_eq!(locations.len(), 1);
+            let refs = image.lea_refs(locations[0]);
+            assert_eq!(refs.len(), 1);
+            let (start, end) = image.function_bounds(refs[0]).unwrap();
+            let found = [locations[0], refs[0], start].map(|addr| addr - image.base);
+            println!("{variable}: location, lea, function {found:x?}");
+            if let Some(expected) = expected {
+                assert_eq!(found, expected);
+            }
+            let file = usize::from_le_bytes(image.read(locations[0], 8).unwrap().try_into().unwrap());
+            assert!(image.pointer_refs(file).contains(&locations[0]));
+            let &(site, target) = image.calls_in(start, end).iter().find(|&&(site, _)| site > refs[0]).unwrap();
+            assert!(image.call_refs(target).contains(&site));
+        }
     }
 }
