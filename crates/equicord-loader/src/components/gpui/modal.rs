@@ -307,65 +307,52 @@ unsafe extern "C" fn on_close_view(_data: *mut c_void, workspace: *mut c_void, _
     close(workspace, app);
 }
 
-fn signature(image: &Image, name: &str, text: &str) -> Result<usize, String> {
-    let (bytes, mask): (Vec<u8>, Vec<bool>) =
-        text.split_whitespace().map(|byte| u8::from_str_radix(byte, 16).map_or((0, false), |byte| (byte, true))).unzip();
-    let text = image.code().ok_or("executable code range missing")?;
-    match text.find_masked(&bytes, &mask).as_slice() {
-        [found] => Ok(*found),
-        found => Err(format!("{name} not unique ({} matches)", found.len())),
+fn located(image: &Image, file: &[u8], line: u32, col: u32) -> Result<usize, String> {
+    let sites: Vec<usize> = image.location(file, line, col).into_iter().flat_map(|at| image.lea_refs(at)).collect();
+    match sites.as_slice() {
+        [site] => Ok(*site),
+        _ => Err(format!("{}:{line}:{col} not unique ({} leas)", String::from_utf8_lossy(file), sites.len())),
     }
 }
 
 // The DM panel's View Full Profile computes the account window's host key with the
 // call right before a wrapper around an app API slot.
-fn prepare_scope(image: &Image) -> Result<usize, String> {
-    let wrapper = signature(image, "profile wrapper", "55 41 57 41 56 41 55 41 54 56 57 53 48 83 EC 78 48 8D 6C 24 70 48 C7 45 00 FE FF FF FF \
-        4C 89 CE 4C 89 C7 48 89 D3 49 89 CE 4C 8B BD 88 00 00 00 48 8B 85 80 00 00 00 48 89 45 F0 \
-        44 8A 6D 78 4C 8B 65 70 C6 45 FF 01 4C 89 F9")?;
+fn prepare_scope(image: &Image, api: usize) -> Result<usize, String> {
     // The string has several leas; this one leads to the wrapper.
-    image
+    let scopes: Vec<usize> = image
         .find(b"dm-profile-view-full")
         .into_iter()
         .flat_map(|string| image.lea_refs(string))
-        .find_map(|site| {
+        .filter_map(|site| {
             let calls = direct_calls(image, site, 0x100, false).ok()?;
-            let at = calls.iter().position(|&call| call == wrapper)?;
+            let at = calls.iter().position(|&call| direct_calls(image, call, 0x80, false).is_ok_and(|calls| calls.first() == Some(&api)))?;
             calls.get(at.checked_sub(1)?).copied()
         })
-        .ok_or_else(|| "profile host key fn missing".to_owned())
+        .collect();
+    let [scope] = scopes[..] else { return Err(format!("profile host key fn not unique ({} matches)", scopes.len())) };
+    Ok(scope)
 }
 
 fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
-    let string_from = signature(image, "SharedString::from", "41 57 41 56 56 57 53 48 83 EC 40 4C 89 C7 48 89 D3 48 89 CE 4C 8D 74 24 28")?;
-    // Avatar::new has copies for other name types; the &str one calls SharedString::from.
-    let (bytes, mask): (Vec<u8>, Vec<bool>) = "55 56 48 83 EC 68 48 8D 6C 24 60 48 C7 45 00 FE FF FF FF 48 83 4D D8 FF 48 89 CE 48 83 65 F8 00 48 8D 4D C0 E8 ?? ?? ?? ?? 90 0F 10 45 D8"
-        .split_whitespace()
-        .map(|byte| u8::from_str_radix(byte, 16).map_or((0, false), |byte| (byte, true)))
-        .unzip();
-    let text = image.code().ok_or("executable code range missing")?;
-    let news: Vec<_> = text
-        .find_masked(&bytes, &mask)
-        .into_iter()
-        .filter(|&new| (new + 0x29).wrapping_add(image.read_i32(new + 0x25) as usize) == string_from)
-        .collect();
-    let [new] = news.as_slice() else { return Err(format!("Avatar::new not unique ({} matches)", news.len())) };
+    // Avatar::new(&str) is called right before this lea, then the image calls.
+    let site = anchor(image, b"a11y-preview-status")?;
+    let (start, end) = image.function_bounds(site).ok_or("avatar preview function missing")?;
+    let (before, after): (Vec<_>, Vec<_>) =
+        image.calls_in(start, end).into_iter().filter(|&(_, target)| !(start..end).contains(&target)).partition(|&(at, _)| at < site);
+    let (Some(&(_, new)), [_, (_, from_string), (_, flag), (_, source), ..]) = (before.last(), after.as_slice()) else {
+        return Err("avatar preview calls missing".to_owned());
+    };
     // Avatar::new sets the ring (none) and the size index (3, 32px) with one word
     // store, `mov word [reg+imm32], 0x3ff`; the size is its high byte.
-    let size = image
-        .read(*new, 0x100)
-        .and_then(|body| body.windows(9).find(|w| w[..2] == [0x66, 0xC7] && w[2] & 0xF8 == 0x80 && w[7..] == [0xFF, 0x03]))
-        .map(|w| u32::from_le_bytes(w[3..7].try_into().unwrap()) as usize + 1)
+    let size = code(image, new, 0x100)?
+        .iter()
+        .find(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Memory && ins.op1_kind() == OpKind::Immediate16 && ins.immediate16() == 0x3ff)
+        .map(|ins| ins.memory_displacement64() as usize + 1)
         .ok_or("Avatar size field missing")?;
-    // The same into AnyElement body exists for another component; ours names the Avatar type.
-    let (bytes, mask): (Vec<u8>, Vec<bool>) = "56 48 81 EC 50 04 00 00 48 89 CE 48 8D 8C 24 B0 02 00 00 41 B8 78 01 00 00 E8"
-        .split_whitespace()
-        .map(|byte| (u8::from_str_radix(byte, 16).unwrap(), true))
-        .unzip();
     let name = b"mana_gpui::components::avatar::Avatar";
-    let converts: Vec<_> = text
-        .find_masked(&bytes, &mask)
-        .into_iter()
+    let converts: Vec<_> = after
+        .iter()
+        .map(|&(_, target)| target)
         .filter(|&at| {
             code(image, at, 0x80).is_ok_and(|body| body.iter().any(|ins| {
                 ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == Register::RIP
@@ -379,12 +366,12 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
         return Err("Avatar layout changed".to_owned());
     }
     Ok(Avatars {
-        session: signature(image, "session_lookup", "41 56 56 57 53 48 81 EC 98 00 00 00 4C 89 C7 49 89 D6")?,
-        url: signature(image, "avatar_url", "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 38 01 00 00 48 8D AC 24 80 00 00 00 48 C7 85 B0 00 00 00 FE FF FF FF 4D 89 CF 4D 89 C4 48 89 D7 48 89 CE")?,
-        image: signature(image, "image_from_string", "56 48 83 EC 40 48 89 CA 48 8D 74 24 28 48 89 F1 E8 ?? ?? ?? ?? 48 C7 46 F8 06 00 00 00 48 8D 4C 24 20 E8 ?? ?? ?? ?? 90 48 83 C4 40 5E C3 48 83 EC 48")?,
-        image_flag: signature(image, "image_flag", "55 53 48 83 EC 38 48 8D 6C 24 30 48 C7 45 00 FE FF FF FF 88 D3 48 89 4D F8 48 8D 4D F8 E8 ?? ?? ?? ?? 90 88 58 6D")?,
-        new: *new,
-        source: signature(image, "avatar_src", "55 56 48 83 EC 48 48 8D 6C 24 40 48 C7 45 00 FE FF FF FF 4C 89 45 F0 48 89 CE 48 89 55 F8")?,
+        session: image.function_start(anchor(image, b"call for an ended sign-in; using its connection")?).ok_or("session_lookup missing")?,
+        url: image.function_start(located(image, b"media.rs", 2512, 24)?).ok_or("avatar_url missing")?,
+        image: *from_string,
+        image_flag: *flag,
+        new,
+        source: *source,
         into_any,
         size,
     })
@@ -393,9 +380,18 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
 // The profile card's View Full Profile calls an app API slot through a wrapper that
 // reads it right after the getter.
 fn prepare_profile(image: &Image, api: usize) -> Result<Profile, String> {
-    let wrapper = signature(image, "profile card wrapper", "41 57 41 56 56 57 53 48 83 EC 50 4C 89 CF 4D 89 C6 48 89 D3 48 89 CE \
-        48 8B 84 24 B8 00 00 00 4C 8B 38 4C 89 F9 E8 ?? ?? ?? ?? 48 85 C0 74 4C 48 8B 8C 24 B0 00 00 00 \
-        48 8B 94 24 A8 00 00 00 4C 8B 84 24 A0 00 00 00 48 8B 80 ?? ?? ?? ??")?;
+    // The card builds the slot's context argument in the second call after this Location.
+    let calls = direct_calls(image, located(image, b"render.rs", 2208, 47)?, 0x40, false)?;
+    let [_, card, ..] = calls.as_slice() else { return Err("profile card calls missing".to_owned()) };
+    let [context] = direct_calls(image, *card, 0x80, true)?[..] else { return Err("profile context missing".to_owned()) };
+    // The click handler calls the wrapper right after the context builder.
+    let wrappers: Vec<usize> = image
+        .call_refs(context)
+        .into_iter()
+        .filter_map(|at| direct_calls(image, at, 0x40, true).ok()?.get(1).copied())
+        .filter(|&call| direct_calls(image, call, 0x80, false).is_ok_and(|calls| calls.first() == Some(&api)))
+        .collect();
+    let [wrapper] = wrappers[..] else { return Err(format!("profile card wrapper not unique ({} matches)", wrappers.len())) };
     let instructions = code(image, wrapper, 0x80)?;
     let getter = instructions
         .iter()
@@ -407,8 +403,6 @@ fn prepare_profile(image: &Image, api: usize) -> Result<Profile, String> {
         .ok_or("profile slot missing")?
         .memory_displacement64() as usize;
     // The context builder (out in rsi) stores its has-context argument, then clears the flag.
-    let context = signature(image, "profile context", "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC B8 00 00 00 48 8D AC \
-        24 80 00 00 00 48 C7 45 30 FE FF FF FF 4D 89 C7 41 89 D0 48 89 CE 4D 85 FF 0F 84")?;
     let body = code(image, context, 0x300)?;
     let store = |ins: &Instruction| ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Memory && ins.memory_base() == Register::RSI;
     let flag = body
@@ -428,9 +422,15 @@ fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
     let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
     let calls = direct_calls(image, site, 0x70, false)?;
     let [_, text, position, ..] = calls.as_slice() else { return Err("tooltip setters missing".to_owned()) };
-    let imm = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap()) as usize;
-    let text = image.read(*text, 0x40).and_then(|code| code.windows(7).find(|w| w[..3] == [0x48, 0x8D, 0x8A]).map(|w| imm(&w[3..])));
-    let position = image.read(*position, 0x60).and_then(|code| code.windows(7).find(|w| w[..2] == [0xC6, 0x82] && w[6] == 0).map(|w| imm(&w[2..6])));
+    let text = code(image, *text, 0x40)?
+        .iter()
+        .find(|ins| ins.mnemonic() == Mnemonic::Lea && ins.op0_register() == Register::RCX && ins.memory_base() == Register::RDX)
+        .map(|ins| ins.memory_displacement64() as usize);
+    let position = code(image, *position, 0x60)?
+        .iter()
+        .find(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Memory && ins.memory_base() == Register::RDX
+            && ins.op1_kind() == OpKind::Immediate8 && ins.immediate8() == 0)
+        .map(|ins| ins.memory_displacement64() as usize);
     match (text, position) {
         (Some(text), Some(position)) => Ok((text, position)),
         _ => Err("tooltip fields missing".to_owned()),
@@ -444,15 +444,10 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
     let [_, _, _, modal_new, setter, modal_child, ..] = calls.as_slice() else {
         return Err("Download Apps modal calls missing".to_owned());
     };
-    let new = signature(image, "Modal::new", "55 56 57 48 81 EC D0 02 00 00 48 8D AC 24 80 00 00 00 48 C7 85 48 02 00 00 FE FF FF FF 48 89 D7 48 89 CE 48 8B 42 10")?;
-    if new != *modal_new {
-        return Err("Modal::new does not match the Download Apps modal".to_owned());
-    }
-    let child = image.read(*modal_child, 0x80).ok_or("Modal::child outside image")?;
-    let modal_size = child
-        .windows(5)
-        .find(|w| w[0] == 0xB9 && w[3..] == [0, 0])
-        .map(|w| u16::from_le_bytes([w[1], w[2]]) as usize)
+    let modal_size = code(image, *modal_child, 0x80)?
+        .iter()
+        .find(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::ECX && ins.op1_kind() == OpKind::Immediate32 && ins.immediate32() < 0x10000)
+        .map(|ins| ins.immediate32() as usize)
         .ok_or("Modal size missing")?;
 
     // The on_close setter stores the Rc and its vtable as a pair; the vtable's
@@ -473,8 +468,11 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
         .find_map(|&(at, _)| stores.iter().find(|&&(next, _)| next == at + 8).map(|&(_, vtable)| (at, vtable)))
         .ok_or("Modal on_close field missing")?;
     let call = image.read(vtable + 0x20, 8).map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap())).ok_or("on_close vtable outside image")?;
-    let jump = image.read(call, 8).filter(|bytes| bytes[..4] == [0x4C, 0x89, 0xC2, 0xE9]).ok_or("on_close shim changed")?;
-    let close_fn = (call + 8).wrapping_add(i32::from_le_bytes(jump[4..8].try_into().unwrap()) as usize);
+    let close_fn = match code(image, call, 8)?.as_slice() {
+        [mov, jump] if mov.mnemonic() == Mnemonic::Mov && mov.op0_register() == Register::RDX && mov.op1_register() == Register::R8
+            && jump.mnemonic() == Mnemonic::Jmp => jump.near_branch_target() as usize,
+        _ => return Err("on_close shim changed".to_owned()),
+    };
     let close_code = code(image, close_fn, 0x200)?;
     let getter = close_code
         .iter()
@@ -488,20 +486,27 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
 
     // Every view modal wrapper loads the open slot right before the type name.
     let site = anchor(image, b"discord_desktop_user_settings::nav::download_apps::DownloadAppsModaldiscord_desk")?;
-    let before = image.read(site - 0x50, 0x50).ok_or("view slot outside image")?;
-    let open = before
-        .windows(12)
-        .find(|w| w[..4] == [0x48, 0x85, 0xC0, 0x74] && w[5..8] == [0x48, 0x8B, 0x98])
-        .map(|w| u32::from_le_bytes(w[8..12].try_into().unwrap()) as usize)
+    let start = image.function_start(site).ok_or("view slot wrapper missing")?;
+    let open = code(image, start, site - start)?
+        .windows(3)
+        .rfind(|w| w[0].mnemonic() == Mnemonic::Test && w[0].op0_register() == Register::RAX && w[1].mnemonic() == Mnemonic::Je
+            && w[2].mnemonic() == Mnemonic::Mov && w[2].op0_register() == Register::RBX && w[2].memory_base() == Register::RAX)
+        .map(|w| w[2].memory_displacement64() as usize)
         .ok_or("view slot missing")?;
+    // Server Settings upgrades its weak Workspace handle before anything else.
+    let settings = image.function_start(anchor(image, b"Server Settings opened from a live app workspace")?).ok_or("Server Settings opener missing")?;
+    let upgrade = *direct_calls(image, settings, 0x100, false)?.first().ok_or("upgrade missing")?;
+    let modal_any = image
+        .function_start(anchor(image, b"mana_html::hosted::modal::Modalmana_html::hosted::display::Div")?)
+        .ok_or("Modal into AnyElement missing")?;
 
     let views = Views {
         open,
         close,
-        upgrade: signature(image, "upgrade", "55 41 57 41 56 41 54 56 57 53 48 83 EC 40 48 8D 6C 24 40 48 C7 45 F8 FE FF FF FF 48 89 CE 4C 8B 72 08")?,
-        modal_new: new,
+        upgrade,
+        modal_new: *modal_new,
         modal_child: *modal_child,
-        modal_any: signature(image, "Modal into AnyElement", "56 48 81 EC 30 06 00 00 48 89 CE 48 8D 8C 24 B0 02 00 00")?,
+        modal_any,
         modal_size,
         on_close,
     };
@@ -524,17 +529,19 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
         .filter(|(_, ins)| ins.mnemonic() == Mnemonic::Call && ins.op0_kind() == OpKind::NearBranch64)
         .map(|(at, ins)| (at, ins.near_branch_target() as usize))
         .collect();
+    let add = |ins: &Instruction| (ins.mnemonic() == Mnemonic::Add && ins.op0_register() == Register::RDX && ins.op1_kind() == OpKind::Immediate32to64)
+        .then(|| ins.immediate32to64() as usize);
     let settings = calls.iter().find_map(|&(_, target)| {
-        let bytes = image.read(target, 0x60)?;
-        let add = bytes.windows(7).position(|w| w.starts_with(&[0x48, 0x81, 0xC2]))?;
-        let offset = &bytes[add + 3..add + 7];
-        bytes.windows(8).any(|w| w.starts_with(&[0x41, 0x83, 0xBE]) && &w[3..7] == offset && w[7] == 0)
-            .then(|| u32::from_le_bytes(offset.try_into().unwrap()) as usize)
+        let body = code(image, target, 0x60).ok()?;
+        let offset = body.iter().find_map(add)?;
+        body.iter().any(|ins| ins.mnemonic() == Mnemonic::Cmp && ins.memory_base() == Register::R14 && ins.memory_displacement64() as usize == offset
+            && ins.op1_kind() == OpKind::Immediate8to32 && ins.immediate8to32() == 0)
+            .then_some(offset)
     }).ok_or("settings user view field missing")?;
     let (read, workspace) = calls.windows(2).find_map(|pair| {
-        let bytes = image.read(pair[1].1, 8)?;
-        (bytes[..3] == [0x48, 0x81, 0xC2] && bytes[7] == 0xE9)
-            .then(|| (pair[0].1, u32::from_le_bytes(bytes[3..7].try_into().unwrap()) as usize))
+        let body = code(image, pair[1].1, 12).ok()?;
+        let [offset, jump] = body.as_slice() else { return None };
+        (jump.mnemonic() == Mnemonic::Jmp).then_some((pair[0].1, add(offset)?))
     }).ok_or("settings workspace handle missing")?;
     let updates: Vec<usize> = calls.iter()
         .filter(|&&(at, _)| section[at.saturating_sub(3)..at].windows(2).any(|pair| pair[0].mnemonic() == Mnemonic::Push
@@ -574,7 +581,7 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
     if cancel + size_of::<SharedString>() > variant || variant >= body || body > 0x100 || confirm > 0x4000 {
         return Err("confirm modal layout changed".to_owned());
     }
-    match prepare_scope(image) {
+    match prepare_scope(image, api) {
         Ok(scope) => {
             let _ = SCOPE.set(scope);
         }
@@ -744,5 +751,37 @@ impl Gpui {
             child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
         }
         Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locates_modal_functions() {
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else { return };
+        let rva = |addr: usize| addr - image.base;
+        prepare_modals(&image, image.function_start(anchor(&image, b"set-devmode").unwrap()).unwrap()).unwrap();
+        let m = MODALS.get().unwrap();
+        assert_eq!(
+            [m.settings, rva(m.read), m.workspace, rva(m.update), rva(m.api), m.confirm, rva(m.builder), m.cancel, m.variant],
+            [0x2e0, 0x120902, 0x1d0, 0x8784dd0, 0x5c5df1d, 0x788, 0x87a1784, 0x48, 0x60]
+        );
+        assert_eq!(rva(prepare_scope(&image, m.api).unwrap()), 0xad2c93);
+        let a = prepare_avatars(&image).unwrap();
+        assert_eq!(
+            [a.session, a.url, a.image, a.image_flag, a.new, a.source, a.into_any].map(rva),
+            [0x8de7b3a, 0x907af07, 0x8e9a4a2, 0x831e8d0, 0x9052e86, 0x883f020, 0x9d753a0]
+        );
+        assert_eq!(a.size, 0x176);
+        let p = prepare_profile(&image, m.api).unwrap();
+        assert_eq!([p.slot, rva(p.context), p.flag, rva(p.wrapper)], [0x928, 0x5c2195a, 0x51, 0x5c2ef8c]);
+        assert_eq!(prepare_tooltip(&image).unwrap(), (0x238, 0x321));
+        let v = prepare_views(&image, m.api).unwrap();
+        assert_eq!(
+            [v.open, v.close, rva(v.upgrade), rva(v.modal_new), rva(v.modal_child), rva(v.modal_any), v.modal_size, v.on_close],
+            [0x778, 0x7c0, 0x8788c10, 0x9883b90, 0x5dc314d, 0x99724a0, 0x358, 0x208]
+        );
     }
 }
