@@ -11,7 +11,7 @@ import { sendMessage } from "@utils/discord";
 import { Logger } from "@utils/Logger";
 import definePlugin, { PluginNative } from "@utils/types";
 import { CloudUploadPlatform } from "@vencord/discord-types/enums";
-import { ChannelStore, CloudUploader, ComponentDispatch, FluxDispatcher, PermissionsBits, PermissionStore, SelectedChannelStore, showToast } from "@webpack/common";
+import { ChannelStore, CloudUploader, FluxDispatcher, PermissionsBits, PermissionStore, showToast } from "@webpack/common";
 
 const Native = !IS_WEB ? VencordNative.pluginHelpers.HiCat as PluginNative<typeof import("./native")> : undefined;
 const logger = new Logger("HiCat");
@@ -21,9 +21,8 @@ const farewell = /^(?:bye|bye\s*bye|goodbye|good\s*night|gn|farewell|see\s+(?:yo
 export default definePlugin({
     name: "HiCat",
     description: "Replaces greetings and farewells with pictures (when possible).",
-    authors: [Devs.eye4eye_imp],
+    authors: [Devs.maws],
     settingsAboutComponent: () => <Paragraph>
-        Created by <Link href="https://github.com/eye4eye-imp">eye4eye-imp</Link>.
         Add JPG, PNG, GIF, WebP or AVIF pictures to ~/Deadbolt/src/deadboltplugins/hiCat/hi for greetings or ~/Deadbolt/src/deadboltplugins/hiCat/bye for farewells.
     </Paragraph>,
     async onBeforeMessageSend(channelId, message, options, props) {
@@ -57,8 +56,8 @@ export default definePlugin({
                 },
                 attachmentsToUpload: [upload]
             });
-            if (SelectedChannelStore.getChannelId() === channelId) ComponentDispatch.dispatchToLastSubscribed("CLEAR_TEXT");
             if (options.messageReference) FluxDispatcher.dispatch({ type: "DELETE_PENDING_REPLY", channelId });
+            return { cancel: true, shouldClear: true };
         } catch (error) {
             logger.error("Could not send a picture.", error);
             showToast({ text: "Could not send the picture. Your greeting is still in the composer.", variant: "critical" });
