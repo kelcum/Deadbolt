@@ -179,8 +179,15 @@ impl Hook {
             }
             taken += insn.len();
             instrs.push(insn);
-            if taken < patch_len && matches!(insn.mnemonic(), Mnemonic::Ret | Mnemonic::Jmp | Mnemonic::Int3 | Mnemonic::Ud2) {
-                return Err(format!("function at {target:#x} is shorter than the {patch_len} byte entry jump"));
+            if taken < patch_len
+                && matches!(
+                    insn.mnemonic(),
+                    Mnemonic::Ret | Mnemonic::Jmp | Mnemonic::Int3 | Mnemonic::Ud2
+                )
+            {
+                return Err(format!(
+                    "function at {target:#x} is shorter than the {patch_len} byte entry jump"
+                ));
             }
         }
 
@@ -342,9 +349,15 @@ mod tests {
             hook.remove();
 
             let short = crate::utils::sys::alloc_exec(64);
-            assert!(crate::utils::sys::write_code(short, &[0x6A, 0x01, 0x58, 0xC3, 0x31, 0xC0]));
+            assert!(crate::utils::sys::write_code(
+                short,
+                &[0x6A, 0x01, 0x58, 0xC3, 0x31, 0xC0]
+            ));
             assert!(super::Hook::install(short, detour as *const () as usize).is_err());
-            assert_eq!(std::slice::from_raw_parts(short as *const u8, 6), &[0x6A, 0x01, 0x58, 0xC3, 0x31, 0xC0]);
+            assert_eq!(
+                std::slice::from_raw_parts(short as *const u8, 6),
+                &[0x6A, 0x01, 0x58, 0xC3, 0x31, 0xC0]
+            );
         }
     }
 

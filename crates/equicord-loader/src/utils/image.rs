@@ -268,9 +268,9 @@ impl Image {
                             for j in i + 1..(i + 9).min(h.len() / 4) {
                                 let ins = arm64::decode(word(j), base + j * 4);
                                 match ins {
-                                    Ins::Add { rn, imm, flags: false, .. } if rn == rd => {
-                                        found(at, page.wrapping_add(imm as usize))
-                                    }
+                                    Ins::Add {
+                                        rn, imm, flags: false, ..
+                                    } if rn == rd => found(at, page.wrapping_add(imm as usize)),
                                     Ins::Load { rn, offset, .. } | Ins::Store { rn, offset, .. } if rn == rd => {
                                         found(at, page + offset)
                                     }
@@ -278,9 +278,15 @@ impl Image {
                                 }
                                 let reads = matches!(
                                     ins,
-                                    Ins::Store { .. } | Ins::StorePair { .. } | Ins::BCond { .. } | Ins::Cbz { .. } | Ins::Tbz { .. }
+                                    Ins::Store { .. }
+                                        | Ins::StorePair { .. }
+                                        | Ins::BCond { .. }
+                                        | Ins::Cbz { .. }
+                                        | Ins::Tbz { .. }
                                 );
-                                if (word(j) & 31 == rd as u32 && !reads) || matches!(ins, Ins::B(_) | Ins::Bl(_) | Ins::Ret) {
+                                if (word(j) & 31 == rd as u32 && !reads)
+                                    || matches!(ins, Ins::B(_) | Ins::Bl(_) | Ins::Ret)
+                                {
                                     break;
                                 }
                             }
@@ -435,7 +441,11 @@ impl Image {
             let i = starts
                 .partition_point(|&function| self.base + function as usize <= addr)
                 .checked_sub(1)?;
-            let end = self.base + starts.get(i + 1).map(|&next| next as usize).or(self.code.map(|(_, end)| end))?;
+            let end = self.base
+                + starts
+                    .get(i + 1)
+                    .map(|&next| next as usize)
+                    .or(self.code.map(|(_, end)| end))?;
             return (addr < end).then_some((self.base + starts[i] as usize, end));
         }
         let at = self.base + start;
@@ -682,9 +692,15 @@ mod tests {
                 let started = std::time::Instant::now();
                 let function = image.function_start(image.lea_refs(location)[0]).unwrap();
                 image.call_refs(function);
-                println!("{variable}: lea_refs, function_start, call_refs {:?}", started.elapsed());
+                println!(
+                    "{variable}: lea_refs, function_start, call_refs {:?}",
+                    started.elapsed()
+                );
             }
-            let (calls, loads) = (image.index.calls.get().unwrap().len(), image.index.loads.get().unwrap().len());
+            let (calls, loads) = (
+                image.index.calls.get().unwrap().len(),
+                image.index.loads.get().unwrap().len(),
+            );
             println!("{variable}: index {calls} calls, {loads} loads");
         }
     }

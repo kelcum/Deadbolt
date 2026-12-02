@@ -57,12 +57,24 @@ fn locate_skip(image: &Image, patch: &Value) -> Result<Site, String> {
     }
     let text = patch["find"].as_str().ok_or("skip needs find")?;
     let mut sites: Vec<(usize, Vec<u8>)> = Vec::new();
-    for load in functions(image, text).into_iter().flat_map(|function| image.lea_refs(function)) {
-        let Some(start) = image.function_start(load) else { continue };
-        let Some(code) = image.read(start, load - start) else { continue };
+    for load in functions(image, text)
+        .into_iter()
+        .flat_map(|function| image.lea_refs(function))
+    {
+        let Some(start) = image.function_start(load) else {
+            continue;
+        };
+        let Some(code) = image.read(start, load - start) else {
+            continue;
+        };
         let branch = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
             .into_iter()
-            .filter(|ins| matches!(image.read(ins.ip() as usize, 2), Some([0x70..=0x7F, _] | [0x0F, 0x80..=0x8F])))
+            .filter(|ins| {
+                matches!(
+                    image.read(ins.ip() as usize, 2),
+                    Some([0x70..=0x7F, _] | [0x0F, 0x80..=0x8F])
+                )
+            })
             .last();
         let Some(branch) = branch else { continue };
         let at = branch.ip() as usize;
@@ -82,7 +94,10 @@ fn locate_skip(image: &Image, patch: &Value) -> Result<Site, String> {
     let [(addr, replace)] = &sites[..] else {
         return Err(format!("skip found {} times", sites.len()));
     };
-    let original = image.read(*addr, replace.len()).ok_or("skip is outside the image")?.to_vec();
+    let original = image
+        .read(*addr, replace.len())
+        .ok_or("skip is outside the image")?
+        .to_vec();
     Ok(Site {
         addr: *addr,
         original,
@@ -207,9 +222,15 @@ mod tests {
             ("EQUICORD_TEST_PE", 0x58d4c56, &[0x74u8, 0x06][..], &[0x90u8, 0x90][..]),
             ("EQUICORD_TEST_ELF", 0xe4714e5, &[0x75], &[0xEB]),
         ] {
-            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else { continue };
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
             let site = super::locate(&image, &patch).unwrap();
-            assert_eq!((site.addr - image.base, &site.original[..], &site.replace[..]), (rva, original, replace), "{variable}");
+            assert_eq!(
+                (site.addr - image.base, &site.original[..], &site.replace[..]),
+                (rva, original, replace),
+                "{variable}"
+            );
         }
     }
 }

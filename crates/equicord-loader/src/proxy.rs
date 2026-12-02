@@ -26,7 +26,7 @@ fn real(name: &[u8]) -> *const c_void {
 }
 
 macro_rules! forward {
-    ($name:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty) => {
+    ($name:ident ( $($arg:ident : $ty:ty),* $(,)? ) -> $ret:ty) => {
         #[no_mangle]
         pub extern "system" fn $name($($arg: $ty),*) -> $ret {
             // SAFETY: forwarding the exact ABI to the real export.
@@ -46,10 +46,54 @@ forward!(GetFileVersionInfoSizeExA(a: u32, b: *const u8, c: *mut u32) -> u32);
 forward!(GetFileVersionInfoSizeExW(a: u32, b: *const u16, c: *mut u32) -> u32);
 forward!(GetFileVersionInfoSizeW(a: *const u16, b: *mut u32) -> u32);
 forward!(GetFileVersionInfoW(a: *const u16, b: u32, c: u32, d: *mut c_void) -> i32);
-forward!(VerFindFileA(a: u32, b: *const u8, c: *const u8, d: *const u8, e: *mut u8, f: *mut u32, g: *mut u8, h: *mut u32) -> u32);
-forward!(VerFindFileW(a: u32, b: *const u16, c: *const u16, d: *const u16, e: *mut u16, f: *mut u32, g: *mut u16, h: *mut u32) -> u32);
-forward!(VerInstallFileA(a: u32, b: *const u8, c: *const u8, d: *const u8, e: *const u8, f: *const u8, g: *mut u8, h: *mut u32) -> u32);
-forward!(VerInstallFileW(a: u32, b: *const u16, c: *const u16, d: *const u16, e: *const u16, f: *const u16, g: *mut u16, h: *mut u32) -> u32);
+forward!(
+    VerFindFileA(
+        a: u32,
+        b: *const u8,
+        c: *const u8,
+        d: *const u8,
+        e: *mut u8,
+        f: *mut u32,
+        g: *mut u8,
+        h: *mut u32,
+    ) -> u32
+);
+forward!(
+    VerFindFileW(
+        a: u32,
+        b: *const u16,
+        c: *const u16,
+        d: *const u16,
+        e: *mut u16,
+        f: *mut u32,
+        g: *mut u16,
+        h: *mut u32,
+    ) -> u32
+);
+forward!(
+    VerInstallFileA(
+        a: u32,
+        b: *const u8,
+        c: *const u8,
+        d: *const u8,
+        e: *const u8,
+        f: *const u8,
+        g: *mut u8,
+        h: *mut u32,
+    ) -> u32
+);
+forward!(
+    VerInstallFileW(
+        a: u32,
+        b: *const u16,
+        c: *const u16,
+        d: *const u16,
+        e: *const u16,
+        f: *const u16,
+        g: *mut u16,
+        h: *mut u32,
+    ) -> u32
+);
 forward!(VerLanguageNameA(a: u32, b: *mut u8, c: u32) -> u32);
 forward!(VerLanguageNameW(a: u32, b: *mut u16, c: u32) -> u32);
 forward!(VerQueryValueA(a: *const c_void, b: *const u8, c: *mut *mut c_void, d: *mut u32) -> i32);
