@@ -16,7 +16,7 @@ declare namespace Equicord {
     interface MatchPatch {
         /** A string Phoenix uses. Only matches inside the function that loads it, or pointing at that function, count. */
         find?: string;
-        /** Hex bytes with ?? for any byte. Must match exactly once. Skipped on a platform without a pattern. */
+        /** Hex bytes with ?? for any byte. Needs four fixed bytes in a row and must match exactly once. Skipped on a platform without a pattern. */
         match: { windows?: string; linux?: string; };
         /** Hex bytes written over the start of the match, put back when the plugin is disabled. */
         replace: string;

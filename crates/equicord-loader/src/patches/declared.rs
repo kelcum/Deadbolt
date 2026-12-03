@@ -20,6 +20,29 @@ struct Patched {
 static PATCHED: Mutex<Vec<Patched>> = Mutex::new(Vec::new());
 
 const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
+// A match needs this many fixed bytes in a row. With fewer, close to every
+// address in the code is a candidate.
+const FIXED_RUN: usize = 4;
+
+// A stretch of code, as (address, length).
+type Range = (usize, usize);
+
+fn anchored(mask: &[bool]) -> bool {
+    mask.split(|&fixed| !fixed).any(|run| run.len() >= FIXED_RUN)
+}
+
+// The plugin that declares a patch over part of this stretch, applied or not.
+// A plugin that is off still holds its site, its restore would undo the other's bytes.
+// Returned with the address of that patch.
+fn owner(all: &[Patched], (addr, len): Range) -> Option<(&str, usize)> {
+    all.iter().find_map(|patched| {
+        patched
+            .sites
+            .iter()
+            .find(|site| site.addr < addr + len && addr < site.addr + site.replace.len())
+            .map(|site| (patched.plugin.as_str(), site.addr))
+    })
+}
 
 fn hex(text: &str) -> Option<(Vec<u8>, Vec<bool>)> {
     let bytes: Option<Vec<(u8, bool)>> = text
@@ -50,8 +73,9 @@ fn functions(image: &Image, text: &str) -> Vec<usize> {
 // `skip: "load"`: the code that loads a find function's address is guarded by a
 // conditional branch, the last one before the load. It is rewritten so the load
 // is never reached: removed when it jumps to the load, made unconditional when it
-// jumps past it.
-fn locate_skip(image: &Image, patch: &Value) -> Result<Site, String> {
+// jumps past it. The branch is picked by reading the code before the load, so a
+// patch of another plugin in that code is refused, it has changed what is read.
+fn locate_skip(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, String> {
     if patch["skip"].as_str() != Some("load") {
         return Err("skip is not \"load\"".to_owned());
     }
@@ -67,6 +91,9 @@ fn locate_skip(image: &Image, patch: &Value) -> Result<Site, String> {
         let Some(code) = image.read(start, load - start) else {
             continue;
         };
+        if let Some((addr, _)) = taken.iter().find(|&&(addr, len)| addr < load && start < addr + len) {
+            return Err(format!("another plugin declares a patch in this code at {addr:#x}"));
+        }
         let branch = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
             .into_iter()
             .filter(|ins| {
@@ -105,12 +132,15 @@ fn locate_skip(image: &Image, patch: &Value) -> Result<Site, String> {
     })
 }
 
-fn locate(image: &Image, patch: &Value) -> Result<Site, String> {
+fn locate(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, String> {
     if !patch["skip"].is_null() {
-        return locate_skip(image, patch);
+        return locate_skip(image, patch, taken);
     }
     let pattern = patch["match"][PLATFORM].as_str().ok_or("match is not a string")?;
     let (needle, mask) = hex(pattern).ok_or("match is not hex bytes")?;
+    if !anchored(&mask) {
+        return Err(format!("match needs {FIXED_RUN} fixed bytes in a row"));
+    }
     let replace = hex(patch["replace"].as_str().unwrap_or_default())
         .filter(|(_, mask)| mask.iter().all(|&known| known))
         .ok_or("replace is not hex bytes")?
@@ -193,6 +223,11 @@ pub fn load(image: &Image, plugin: &str, patches: &[Value], enabled: bool) -> Op
     if patches.is_empty() {
         return None;
     }
+    let taken: Vec<Range> = all
+        .iter()
+        .flat_map(|patched| &patched.sites)
+        .map(|site| (site.addr, site.replace.len()))
+        .collect();
     let mut status = Vec::new();
     let mut sites = Vec::new();
     for (index, patch) in patches
@@ -200,11 +235,16 @@ pub fn load(image: &Image, plugin: &str, patches: &[Value], enabled: bool) -> Op
         .enumerate()
         .filter(|(_, patch)| !patch["skip"].is_null() || !patch["match"][PLATFORM].is_null())
     {
-        match locate(image, patch) {
-            Ok(site) => {
-                status.push(format!("patch {index} at {:#x}", site.addr));
-                sites.push(site);
-            }
+        match locate(image, patch, &taken) {
+            Ok(site) => match owner(&all, (site.addr, site.replace.len())) {
+                Some((other, at)) => {
+                    status.push(format!("patch {index} skipped, {other} declares a patch at {at:#x}"));
+                }
+                None => {
+                    status.push(format!("patch {index} at {:#x}", site.addr));
+                    sites.push(site);
+                }
+            },
             Err(err) => status.push(format!("patch {index} skipped, {err}")),
         }
     }
@@ -236,6 +276,55 @@ pub fn toggle(plugin: &str, enabled: bool) {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    use super::{anchored, hex, locate, owner, Patched, Site};
+    use crate::utils::image::Image;
+
+    // Nothing is mapped in this image, so a search would fault.
+    #[test]
+    fn a_match_without_a_run_of_fixed_bytes_is_refused_before_any_search() {
+        let image = Image::new(0, 0);
+        for weak in ["??", "E8 ?? ?? ?? ??", "48 8B ?? 05 ?? 90 90 90"] {
+            let patch = json!({ "match": { "windows": weak, "linux": weak }, "replace": "90" });
+            let refused = locate(&image, &patch, &[]).err().unwrap();
+            assert_eq!(refused, "match needs 4 fixed bytes in a row", "{weak}");
+        }
+    }
+
+    #[test]
+    fn four_fixed_bytes_in_a_row_anchor_a_match() {
+        let mask = |text| hex(text).unwrap().1;
+        assert!(anchored(&mask("?? 48 8B 05 90 ??")));
+        assert!(anchored(&mask("48 8B 05 90")));
+        assert!(!anchored(&mask("48 8B 05 ?? 90 90 90")));
+    }
+
+    #[test]
+    fn a_stretch_another_plugin_patches_has_an_owner() {
+        let site = |addr, len| Site {
+            addr,
+            original: vec![0x74; len],
+            replace: vec![0x90; len],
+        };
+        let all = [
+            Patched {
+                plugin: "First".to_owned(),
+                sites: vec![site(0x1000, 2)],
+                applied: true,
+            },
+            Patched {
+                plugin: "Second".to_owned(),
+                sites: vec![site(0x2000, 5), site(0x3000, 1)],
+                applied: false,
+            },
+        ];
+        assert_eq!(owner(&all, (0x1000, 2)), Some(("First", 0x1000)));
+        assert_eq!(owner(&all, (0x1001, 4)), Some(("First", 0x1000)));
+        assert_eq!(owner(&all, (0x0ffe, 2)), None);
+        assert_eq!(owner(&all, (0x1002, 6)), None);
+        assert_eq!(owner(&all, (0x2004, 1)), Some(("Second", 0x2000)));
+        assert_eq!(owner(&all, (0x2fff, 2)), Some(("Second", 0x3000)));
+    }
 
     #[test]
     fn a_failed_write_puts_the_earlier_sites_back_and_stays_unapplied() {
@@ -287,12 +376,46 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let site = super::locate(&image, &patch).unwrap();
+            let site = locate(&image, &patch, &[]).unwrap();
             assert_eq!(
                 (site.addr - image.base, &site.original[..], &site.replace[..]),
                 (rva, original, replace),
                 "{variable}"
             );
+
+            let taken = [(image.base + rva, replace.len())];
+            let refused = locate(&image, &patch, &taken).err().unwrap();
+            let at = format!("{:#x}", image.base + rva);
+            assert_eq!(
+                refused,
+                format!("another plugin declares a patch in this code at {at}"),
+                "{variable}"
+            );
+
+            let bytes: Vec<String> = image
+                .read(image.base + rva - 1, 16)
+                .unwrap()
+                .iter()
+                .map(|byte| format!("{byte:02X}"))
+                .collect();
+            let same = json!({ "match": { "windows": bytes.join(" "), "linux": bytes.join(" ") }, "replace": "90 90" });
+            let load =
+                |plugin, patch: &serde_json::Value| super::load(&image, plugin, std::slice::from_ref(patch), false);
+            assert_eq!(
+                load("TestGateFirst", &patch).unwrap(),
+                format!("TestGateFirst: patch 0 at {at}")
+            );
+            assert_eq!(
+                load("TestGateSecond", &patch).unwrap(),
+                format!("TestGateSecond: patch 0 skipped, another plugin declares a patch in this code at {at}")
+            );
+            assert_eq!(
+                load("TestGateThird", &same).unwrap(),
+                format!("TestGateThird: patch 0 skipped, TestGateFirst declares a patch at {at}")
+            );
+            for plugin in ["TestGateFirst", "TestGateSecond", "TestGateThird"] {
+                assert!(super::load(&image, plugin, &[], false).is_none());
+            }
         }
     }
 }
