@@ -111,19 +111,38 @@ static CONTROLS: OnceLock<Controls> = OnceLock::new();
 // StyleRefinement::default and the Interactivity hover_style offset. See docs/re/hover.md.
 static HOVER: OnceLock<(usize, usize)> = OnceLock::new();
 const STYLE_REFINEMENT_SIZE: usize = 0x280;
-// App's clipboard read and ClipboardItem::text.
-static CLIPBOARD: OnceLock<(usize, usize)> = OnceLock::new();
+// App's clipboard read, ClipboardItem::text and the drops of the item and the text.
+static CLIPBOARD: OnceLock<(usize, usize, [usize; 2], [usize; 2])> = OnceLock::new();
 static CLICK_APP: AtomicUsize = AtomicUsize::new(0);
 
 // Phoenix's text input pastes from a future whose spawner first reads the clipboard
 // through App, then hands the item to a paste fn that starts with ClipboardItem::text.
-fn prepare_clipboard(image: &Image) -> Result<(usize, usize), String> {
+fn prepare_clipboard(image: &Image) -> Result<(usize, usize, [usize; 2], [usize; 2]), String> {
     let calls = |function: usize| -> Vec<usize> {
         image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
             direct_calls(image, start, end - start, false).unwrap_or_default()
         })
     };
-    let mut found: Vec<(usize, usize)> = image
+    let follow = |mut ip: usize, count: usize| -> Option<Vec<usize>> {
+        let mut found = Vec::new();
+        for _ in 0..64 {
+            if found.len() == count {
+                return Some(found);
+            }
+            let ins = Decoder::with_ip(64, image.read(ip, 16)?, ip as u64, DecoderOptions::NONE).decode();
+            ip = match ins.mnemonic() {
+                Mnemonic::Jmp if ins.op0_kind() == OpKind::NearBranch64 => ins.near_branch_target() as usize,
+                Mnemonic::Jmp | Mnemonic::Ret | Mnemonic::Ud2 => return None,
+                Mnemonic::Call => {
+                    found.push(*direct_calls(image, ip, ins.len(), false).ok()?.first()?);
+                    ins.next_ip() as usize
+                }
+                _ => ins.next_ip() as usize,
+            };
+        }
+        None
+    };
+    let mut found: Vec<(usize, usize, [usize; 2], [usize; 2])> = image
         .find(b"failed to read the clipboard for paste: ")
         .into_iter()
         // The format template starts with the piece's length byte.
@@ -134,7 +153,22 @@ fn prepare_clipboard(image: &Image) -> Result<(usize, usize), String> {
         .flat_map(|slot| image.lea_refs(slot - 0x18))
         .filter_map(|site| {
             let spawner = calls(image.function_start(site)?);
-            Some((*spawner.first()?, *calls(*spawner.get(1)?).first()?))
+            let paste = *spawner.get(1)?;
+            let (start, end) = image.function_bounds(paste)?;
+            // After ClipboardItem::text, no text drops the item and empty text drops the text, then the item.
+            let mut branches =
+                Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .skip_while(|ins| ins.mnemonic() != Mnemonic::Call)
+                    .filter(|ins| ins.mnemonic() == Mnemonic::Je)
+                    .map(|ins| ins.near_branch_target() as usize);
+            let (item, both) = (follow(branches.next()?, 2)?, follow(branches.next()?, 4)?);
+            (both[2..] == item[..]).then_some((
+                *spawner.first()?,
+                *calls(paste).first()?,
+                [item[0], item[1]],
+                [both[0], both[1]],
+            ))
         })
         .collect();
     found.sort_unstable();
@@ -369,15 +403,15 @@ impl Gpui {
 
     // Only inside a button_for click, which provides the app.
     pub fn clipboard_text(&self) -> Option<String> {
-        let &(read, text) = CLIPBOARD.get()?;
+        let &(read, text, item_drops, text_drops) = CLIPBOARD.get()?;
         let app = CLICK_APP.load(Ordering::Relaxed);
         if app == 0 {
             return None;
         }
         let (mut item, mut string) = ([0usize; 3], [0usize; 3]);
         // SAFETY: the calls Phoenix's text input pastes with. Both write an Option whose
-        // None is a first word of usize::MAX. The item and text stay allocated, since only
-        // Phoenix's allocator can free them.
+        // None is a first word of usize::MAX. Phoenix's own drops free the item and text,
+        // since only Phoenix's allocator can.
         unsafe {
             let read: extern "C" fn(*mut [usize; 3], usize) = transmute(read);
             read(&mut item, app);
@@ -386,9 +420,18 @@ impl Gpui {
             }
             let text: extern "C" fn(*mut [usize; 3], *const [usize; 3]) = transmute(text);
             text(&mut string, &item);
-            (string[0] != usize::MAX).then(|| {
-                String::from_utf8_lossy(std::slice::from_raw_parts(string[1] as *const u8, string[2])).into_owned()
-            })
+            let pasted = (string[0] != usize::MAX).then(|| {
+                let pasted =
+                    String::from_utf8_lossy(std::slice::from_raw_parts(string[1] as *const u8, string[2])).into_owned();
+                for drop in text_drops {
+                    transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut string);
+                }
+                pasted
+            });
+            for drop in item_drops {
+                transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut item);
+            }
+            pasted
         }
     }
 
@@ -859,14 +902,33 @@ mod tests {
     #[test]
     fn locates_clipboard() {
         for (variable, expected) in [
-            ("EQUICORD_TEST_PE", (0x8784d90, 0x9816210)),
-            ("EQUICORD_TEST_ELF", (0x153de570, 0x153c1170)),
+            (
+                "EQUICORD_TEST_PE",
+                (0x8784d90, 0x9816210, [0x873c770, 0x5c60aa0], [0x45600, 0x5c60ac0]),
+            ),
+            (
+                "EQUICORD_TEST_ELF",
+                (
+                    0x153de570,
+                    0x153c1170,
+                    [0x154787c0, 0x13cba330],
+                    [0x1932da3e, 0x1932d9aa],
+                ),
+            ),
         ] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let (read, text) = prepare_clipboard(&image).unwrap();
-            assert_eq!((read - image.base, text - image.base), expected);
+            let (read, text, item_drops, text_drops) = prepare_clipboard(&image).unwrap();
+            assert_eq!(
+                (
+                    read - image.base,
+                    text - image.base,
+                    item_drops.map(|drop| drop - image.base),
+                    text_drops.map(|drop| drop - image.base),
+                ),
+                expected
+            );
         }
     }
 
