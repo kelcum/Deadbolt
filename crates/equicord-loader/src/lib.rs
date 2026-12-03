@@ -145,7 +145,6 @@ fn on_attach() {
         #[cfg(windows)]
         {
             log(&patches::krisp::install());
-            patches::relaunch::install();
             patches::ctrl_q::install();
         }
         #[cfg(any(windows, target_os = "linux"))]
@@ -171,6 +170,7 @@ pub extern "system" fn DllMain(_module: *mut std::ffi::c_void, reason: u32, _res
     const DLL_PROCESS_ATTACH: u32 = 1;
     if reason == DLL_PROCESS_ATTACH {
         if first_loader_in_this_process() {
+            patches::relaunch::wait_for_previous();
             on_attach();
         } else {
             std::thread::spawn(|| log("already loaded into this process, the second copy stays idle"));

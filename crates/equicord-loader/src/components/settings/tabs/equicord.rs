@@ -7,7 +7,6 @@ use std::os::windows::ffi::OsStrExt;
 use crate::api::{recognition, settings_model};
 use crate::components::artwork;
 use crate::components::gpui::{Div, Gpui, SharedString};
-#[cfg(windows)]
 use crate::patches::relaunch;
 use crate::{home, log};
 
@@ -135,7 +134,6 @@ pub fn render(g: &Gpui) -> Div {
         true,
         None,
         &[
-            #[cfg(windows)]
             (
                 "\u{2003}\u{2002}Relaunch Discord",
                 artwork::RESTART,

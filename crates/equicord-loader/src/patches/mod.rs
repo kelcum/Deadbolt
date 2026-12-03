@@ -9,7 +9,7 @@ pub mod gateway;
 pub mod krisp;
 #[cfg(windows)]
 pub mod messages;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod relaunch;
 #[cfg(windows)]
 pub mod typing;
