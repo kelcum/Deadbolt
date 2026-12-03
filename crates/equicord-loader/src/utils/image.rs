@@ -9,6 +9,7 @@ pub struct Image {
     pub base: usize,
     pub size: usize,
     mapped: Vec<(usize, usize)>,
+    literals: Vec<(usize, usize)>,
     code: Option<(usize, usize)>,
     unwind: Option<(usize, usize)>,
     pub arm64: bool,
@@ -30,6 +31,7 @@ impl Image {
             base,
             size,
             mapped: vec![(0, size)],
+            literals: vec![(0, size)],
             code: None,
             unwind: None,
             arm64: false,
@@ -50,6 +52,7 @@ impl Image {
                 .map(|bytes| bytes.iter().rev().fold(0, |v, &b| v << 8 | b as usize))
         };
         let mut mapped = vec![(0, size)];
+        let mut sections = Vec::new();
         let mut code = None;
         let mut unwind = None;
         let mut arm64 = false;
@@ -59,6 +62,23 @@ impl Image {
                 .map(|(start, len)| (start, start + len))
                 .filter(|&(_, end)| end <= size);
             unwind = int(pe + 0xa0, 4).zip(int(pe + 0xa4, 4));
+            const MEM_EXECUTE: usize = 0x2000_0000;
+            const NEVER_LITERALS: [&[u8; 8]; 4] = [b".pdata\0\0", b".xdata\0\0", b".reloc\0\0", b".rsrc\0\0\0"];
+            let table = pe + 0x18 + int(pe + 0x14, 2).unwrap_or(0);
+            for header in (0..int(pe + 6, 2).unwrap_or(0)).map(|i| table + i * 40) {
+                let (Some(name), Some(len), Some(start), Some(flags)) = (
+                    whole.read(base + header, 8),
+                    int(header + 8, 4),
+                    int(header + 12, 4),
+                    int(header + 36, 4),
+                ) else {
+                    break;
+                };
+                let end = start.saturating_add(len).min(size);
+                if flags & MEM_EXECUTE == 0 && start < end && !NEVER_LITERALS.iter().any(|skip| name == &skip[..]) {
+                    sections.push((start, end));
+                }
+            }
         } else if whole.read(base, 4) == Some(&b"\x7fELF"[..]) {
             const PT_LOAD: usize = 1;
             const PT_GNU_EH_FRAME: usize = 0x6474e550;
@@ -94,6 +114,7 @@ impl Image {
                     code = Some((vaddr, vaddr + memsz));
                 }
             }
+            sections.clone_from(&mapped);
         } else if int(0, 4) == Some(0xfeedfacf) {
             const LC_SEGMENT_64: usize = 0x19;
             const LC_FUNCTION_STARTS: usize = 0x26;
@@ -141,6 +162,16 @@ impl Image {
                     .map(|&(offset, _, rva)| (rva + at - offset, len))
             });
         }
+        let literals = if sections.is_empty() {
+            let (from, to) = code.unwrap_or((0, 0));
+            mapped
+                .iter()
+                .flat_map(|&(start, end)| [(start, end.min(from)), (start.max(to), end)])
+                .filter(|&(start, end)| start < end)
+                .collect()
+        } else {
+            sections
+        };
         let mut indexes = INDEXES.lock().unwrap_or_else(PoisonError::into_inner);
         indexes.retain(|(_, _, index)| index.strong_count() > 0);
         let index = match indexes.iter().find(|&&(at, len, _)| (at, len) == (base, size)) {
@@ -155,6 +186,7 @@ impl Image {
             base,
             size,
             mapped,
+            literals,
             code,
             unwind,
             arm64,
@@ -162,13 +194,17 @@ impl Image {
         }
     }
 
-    fn segments(&self) -> impl Iterator<Item = (usize, &[u8])> {
+    fn slices<'a>(&'a self, ranges: &'a [(usize, usize)]) -> impl Iterator<Item = (usize, &'a [u8])> {
         // SAFETY: each recorded range of a loaded module is mapped.
-        self.mapped.iter().map(|&(start, end)| {
+        ranges.iter().map(|&(start, end)| {
             (self.base + start, unsafe {
                 std::slice::from_raw_parts((self.base + start) as *const u8, end - start)
             })
         })
+    }
+
+    fn segments(&self) -> impl Iterator<Item = (usize, &[u8])> {
+        self.slices(&self.mapped)
     }
 
     pub fn read(&self, addr: usize, len: usize) -> Option<&[u8]> {
@@ -185,7 +221,7 @@ impl Image {
             return out;
         }
         let finder = memchr::memmem::Finder::new(needle);
-        for (base, haystack) in self.segments() {
+        for (base, haystack) in self.slices(&self.literals) {
             let mut start = 0;
             while let Some(offset) = finder.find(&haystack[start..]) {
                 let offset = start + offset;
@@ -676,6 +712,36 @@ mod tests {
                 .unwrap();
             assert!(image.call_refs(target).contains(&site));
         }
+    }
+
+    #[test]
+    fn find_reads_literal_sections_and_skips_code_and_unwind_data() {
+        let mut memory = vec![0u8; 0x4000];
+        let mut put = |at: usize, bytes: &[u8]| memory[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0x3c, &0x80u32.to_le_bytes());
+        put(0x80, b"PE\0\0");
+        put(0x86, &3u16.to_le_bytes());
+        put(0x94, &0xf0u16.to_le_bytes());
+        put(0x9c, &0x1000u32.to_le_bytes());
+        put(0xac, &0x1000u32.to_le_bytes());
+        for (i, (name, start, flags)) in [
+            (b".text\0\0\0", 0x1000u32, 0x6000_0020u32),
+            (b".rdata\0\0", 0x2000, 0x4000_0040),
+            (b".pdata\0\0", 0x3000, 0x4000_0040),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let header = 0x188 + i * 40;
+            put(header, name);
+            put(header + 8, &0x1000u32.to_le_bytes());
+            put(header + 12, &start.to_le_bytes());
+            put(header + 36, &flags.to_le_bytes());
+            put(start as usize + 0x100, b"anchor");
+        }
+        let image = super::Image::loaded(memory.as_ptr() as usize, memory.len());
+        assert_eq!(image.find(b"anchor"), [image.base + 0x2100]);
+        assert_eq!(image.code().unwrap().find(b"anchor"), [image.base + 0x1100]);
     }
 
     #[test]
