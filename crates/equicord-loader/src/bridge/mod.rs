@@ -166,15 +166,7 @@ fn sources() -> Vec<Source> {
     for (label, code) in BUILTIN {
         add(label, code, false);
     }
-    let mut files: Vec<_> = std::fs::read_dir(home().join("plugins"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "js"))
-        .collect();
-    files.sort();
-    for path in files {
+    for path in plugin_files().into_keys() {
         match std::fs::read_to_string(&path) {
             Ok(code) => add(&path.display().to_string(), &code, true),
             Err(err) => log(&format!("plugins: {} could not be read: {err}", path.display())),
@@ -196,7 +188,11 @@ pub fn patch_builtins(image: &Image) -> Vec<String> {
         .collect()
 }
 
+// Any file there runs as code, so only dev builds read it.
 fn plugin_files() -> BTreeMap<PathBuf, SystemTime> {
+    if !cfg!(feature = "dev") {
+        return BTreeMap::new();
+    }
     std::fs::read_dir(home().join("plugins"))
         .into_iter()
         .flatten()
