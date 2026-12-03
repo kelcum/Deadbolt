@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use crate::api::gateway::{self, Verdict};
 use crate::api::rest;
 use crate::log;
-use crate::utils::hook::{self, Hook};
+use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
 static POLL: AtomicUsize = AtomicUsize::new(0);
@@ -48,13 +48,13 @@ impl Drop for Restore {
 }
 
 extern "C-unwind" fn poll(out: usize, future: usize, cx: usize) -> usize {
-    let original: Poll = unsafe { std::mem::transmute(hook::trampoline(&POLL)) };
+    let original: Poll = unsafe { std::mem::transmute(POLL.load(Ordering::Acquire)) };
     let _restore = Restore(&FUTURE, FUTURE.replace(future));
     original(out, future, cx)
 }
 
 extern "C-unwind" fn create(out: usize, text: *const u8, len: usize, nonce: u64) -> usize {
-    let original: Create = unsafe { std::mem::transmute(hook::trampoline(&CREATE)) };
+    let original: Create = unsafe { std::mem::transmute(CREATE.load(Ordering::Acquire)) };
     let future = FUTURE.get();
     if future == 0 {
         return original(out, text, len, nonce);
@@ -95,14 +95,14 @@ extern "C-unwind" fn create(out: usize, text: *const u8, len: usize, nonce: u64)
 }
 
 extern "C-unwind" fn post(future: usize, cx: usize) -> usize {
-    let original: Lookup = unsafe { std::mem::transmute(hook::trampoline(&OUTBOX)) };
+    let original: Lookup = unsafe { std::mem::transmute(OUTBOX.load(Ordering::Acquire)) };
     let _restore = Restore(&POST, POST.replace(future));
     original(future, cx)
 }
 
 // Answering "send_fail_100" makes the outbox fail the POST with Phoenix's own error.
 extern "C-unwind" fn flag(client: usize, index: usize) -> usize {
-    let original: Lookup = unsafe { std::mem::transmute(hook::trampoline(&FLAG)) };
+    let original: Lookup = unsafe { std::mem::transmute(FLAG.load(Ordering::Acquire)) };
     let future = POST.get();
     if future == 0 || index as u8 != SEND_FAIL.load(Ordering::Relaxed) {
         return original(client, index);

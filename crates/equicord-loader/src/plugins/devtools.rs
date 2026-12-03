@@ -217,9 +217,8 @@ pub fn enable(image: &Image) -> String {
     RESOLVE.store(resolver, Ordering::Relaxed);
 
     // SAFETY: a wrapper over the settings getter; the detour matches its ABI.
-    match unsafe { Hook::install(getter, bitfield_detour as *const () as usize) } {
-        Ok(hook) => BITS_TRAMP.store(hook.trampoline(), Ordering::Relaxed),
-        Err(err) => return format!("{status}; getter hook failed: {err}"),
+    if let Err(err) = unsafe { Hook::install(getter, bitfield_detour as *const () as usize, &BITS_TRAMP) } {
+        return format!("{status}; getter hook failed: {err}");
     }
 
     std::thread::spawn(|| {

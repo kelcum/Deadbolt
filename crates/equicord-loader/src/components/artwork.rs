@@ -61,14 +61,8 @@ unsafe extern "C" fn load(sret: *mut Loaded, path: *const u8, len: usize) -> *mu
         return sret;
     }
     // SAFETY: the hook trampoline shares the asset loader's ABI.
-    let mut trampoline = LOAD.load(Ordering::Acquire);
-    // A renderer can enter the hook between patching the entry and publishing the trampoline.
-    while trampoline == 0 {
-        core::hint::spin_loop();
-        trampoline = LOAD.load(Ordering::Acquire);
-    }
     let original: unsafe extern "C" fn(*mut Loaded, *const u8, usize) -> *mut Loaded =
-        unsafe { core::mem::transmute(trampoline) };
+        unsafe { core::mem::transmute(LOAD.load(Ordering::Acquire)) };
     unsafe { original(sret, path, len) }
 }
 
@@ -83,7 +77,6 @@ pub fn prepare(image: &Image, allocator: usize) -> Result<(), String> {
     let loader = gpui::asset_loader(image)?;
     ALLOCATE.store(allocator, Ordering::Relaxed);
     // SAFETY: this is the native asset loader, matched by bundle identity and call shape.
-    let hook = unsafe { Hook::install(loader, load as *const () as usize) }?;
-    LOAD.store(hook.trampoline(), Ordering::Release);
+    unsafe { Hook::install(loader, load as *const () as usize, &LOAD) }?;
     Ok(())
 }

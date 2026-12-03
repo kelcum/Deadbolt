@@ -94,11 +94,8 @@ pub fn install(image: &Image) -> String {
         Err(error) => return error,
     };
     // SAFETY: target starts the frame handler and the detour matches its ABI.
-    match unsafe { Hook::install(target, detour as *const () as usize) } {
-        Ok(hook) => {
-            TRAMPOLINE.store(hook.trampoline(), Ordering::Release);
-            format!("gateway: hooked at {target:#x}")
-        }
+    match unsafe { Hook::install(target, detour as *const () as usize, &TRAMPOLINE) } {
+        Ok(_) => format!("gateway: hooked at {target:#x}"),
         Err(err) => format!("gateway: hook failed: {err}"),
     }
 }

@@ -289,11 +289,8 @@ mod native {
             Err(err) => return format!("rest: {err}"),
         };
         // SAFETY: the signature starts at spawn's entry and the detour matches its ABI.
-        match unsafe { Hook::install(spawn, spawn_detour as *const () as usize) } {
-            Ok(hook) => {
-                SPAWN_TRAMP.store(hook.trampoline(), Ordering::Release);
-                format!("rest: spawn hooked at {spawn:#x}")
-            }
+        match unsafe { Hook::install(spawn, spawn_detour as *const () as usize, &SPAWN_TRAMP) } {
+            Ok(_) => format!("rest: spawn hooked at {spawn:#x}"),
             Err(err) => format!("rest: spawn hook failed: {err}"),
         }
     }

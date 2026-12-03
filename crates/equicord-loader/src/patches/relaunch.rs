@@ -8,7 +8,7 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 
 use crate::log;
-use crate::utils::hook::{self, Hook};
+use crate::utils::hook::Hook;
 
 type Handle = *mut c_void;
 
@@ -171,7 +171,7 @@ extern "system" fn detour(
         }
     }
     // SAFETY: the trampoline is the relocated original CreateProcessW; identical ABI.
-    let orig: CreateProcessWFn = unsafe { std::mem::transmute(hook::trampoline(&TRAMP)) };
+    let orig: CreateProcessWFn = unsafe { std::mem::transmute(TRAMP.load(Ordering::Acquire)) };
     unsafe {
         orig(
             application,
@@ -197,11 +197,8 @@ pub fn install() {
         return;
     }
     // SAFETY: CreateProcessW begins a relocatable prologue; the detour shares its ABI.
-    match unsafe { Hook::install(target, detour as *const () as usize) } {
-        Ok(hook) => {
-            TRAMP.store(hook.trampoline(), Ordering::Release);
-            log(&format!("relaunch: CreateProcessW hook at {target:#x}"));
-        }
+    match unsafe { Hook::install(target, detour as *const () as usize, &TRAMP) } {
+        Ok(_) => log(&format!("relaunch: CreateProcessW hook at {target:#x}")),
         Err(err) => log(&format!("relaunch: CreateProcessW hook failed: {err}")),
     }
 }

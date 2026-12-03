@@ -44,9 +44,8 @@ pub fn install(image: &Image) -> String {
     };
     // SAFETY: target starts the function that spawns the typing.rs:81 task, and
     // the detour matches its ABI.
-    match unsafe { Hook::install(target, detour as *const () as usize) } {
-        Ok(hook) => {
-            TRAMPOLINE.store(hook.trampoline(), Ordering::Release);
+    match unsafe { Hook::install(target, detour as *const () as usize, &TRAMPOLINE) } {
+        Ok(_) => {
             natives::register("setSilentTyping", |args| {
                 let enabled = args[0].as_bool().ok_or("expected a boolean")?;
                 SILENT.store(enabled, Ordering::Relaxed);

@@ -8,7 +8,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::RwLock;
 
-use crate::utils::hook::{self, Hook};
+use crate::utils::hook::Hook;
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -108,7 +108,7 @@ extern "system" fn create_section_detour(
     } else {
         protect
     };
-    let orig: NtCreateSectionFn = unsafe { std::mem::transmute(hook::trampoline(&CS_TRAMP)) };
+    let orig: NtCreateSectionFn = unsafe { std::mem::transmute(CS_TRAMP.load(Ordering::Acquire)) };
     let status = unsafe {
         orig(
             section_handle,
@@ -170,7 +170,7 @@ extern "system" fn map_view_detour(
     } else {
         protect
     };
-    let orig: NtMapViewFn = unsafe { std::mem::transmute(hook::trampoline(&MV_TRAMP)) };
+    let orig: NtMapViewFn = unsafe { std::mem::transmute(MV_TRAMP.load(Ordering::Acquire)) };
     let status = unsafe {
         orig(
             section,
@@ -223,14 +223,8 @@ pub fn install() -> String {
         return "krisp: section calls not found".to_owned();
     }
     // SAFETY: both have relocatable syscall-stub prologues; detours match their ABI.
-    let cs = unsafe { Hook::install(create, create_section_detour as *const () as usize) };
-    if let Ok(c) = &cs {
-        CS_TRAMP.store(c.trampoline(), Ordering::Release);
-    }
-    let mv = unsafe { Hook::install(map, map_view_detour as *const () as usize) };
-    if let Ok(m) = &mv {
-        MV_TRAMP.store(m.trampoline(), Ordering::Release);
-    }
+    let cs = unsafe { Hook::install(create, create_section_detour as *const () as usize, &CS_TRAMP) };
+    let mv = unsafe { Hook::install(map, map_view_detour as *const () as usize, &MV_TRAMP) };
     match (cs, mv) {
         (Ok(_), Ok(_)) => {
             format!("krisp: section-hash spoof installed (flags {orig:#06x} at {off:#x})")
