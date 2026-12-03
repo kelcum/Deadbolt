@@ -10,6 +10,9 @@ use crate::plugins::{Dev, Plugin};
 use crate::utils::hook::Hook;
 
 #[cfg(windows)]
+pub mod events;
+
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn GetModuleHandleW(name: *const u16) -> *mut c_void;
@@ -26,6 +29,8 @@ extern "C" {
 const HOST_NOT_FOUND: c_int = 11001;
 #[cfg(not(windows))]
 const HOST_NOT_FOUND: c_int = -2;
+
+const BADGES: &str = "plugins.NoTrack.allowBadgeTracking";
 
 static GAI_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(windows)]
@@ -44,15 +49,26 @@ pub static PLUGIN: Plugin = define_plugin! {
     ],
     required: true,
     tags: &["Privacy"],
-    settings: &[Setting {
-        key: ANALYTICS.key,
-        label: ANALYTICS.label,
-        description: "",
-        default: Literal::Bool(ANALYTICS.default),
-        choices: Choices::Free,
-        restart_needed: false,
-        hidden: false,
-    }],
+    settings: &[
+        Setting {
+            key: ANALYTICS.key,
+            label: ANALYTICS.label,
+            description: "",
+            default: Literal::Bool(ANALYTICS.default),
+            choices: Choices::Free,
+            restart_needed: false,
+            hidden: false,
+        },
+        Setting {
+            key: BADGES,
+            label: "Allow Badge Tracking",
+            description: "Still send the events badges need, like hours played and hours streamed",
+            default: Literal::Bool(true),
+            choices: Choices::Free,
+            restart_needed: false,
+            hidden: false,
+        },
+    ],
 };
 
 fn is_analytics_host(host: &str) -> bool {

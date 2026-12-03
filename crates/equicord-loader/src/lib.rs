@@ -102,6 +102,11 @@ fn on_attach() {
         || "messages: host image not found".to_owned(),
         patches::messages::install,
     ));
+    #[cfg(windows)]
+    status.push(host.as_ref().map_or_else(
+        || "notrack: host image not found".to_owned(),
+        plugins::notrack::events::install,
+    ));
     // Install the sidebar before Phoenix can open settings.
     #[cfg(any(windows, target_os = "linux"))]
     let settings = host.as_ref().map(components::settings::install);
