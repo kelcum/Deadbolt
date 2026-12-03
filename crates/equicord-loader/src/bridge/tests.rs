@@ -117,6 +117,33 @@ fn before_handlers_chain_across_plugins_and_stop_when_disabled() {
 }
 
 #[test]
+fn a_plugin_that_is_off_gets_no_events_and_no_replies() {
+    let mut rig = Rig::new();
+    let off = "// @name TestOff
+equicord.gateway.before('TEST_OFF', () => false); equicord.definePlugin({})";
+    rig.engine.load(parse(off, true).unwrap());
+    assert!(matches!(rig.before("TEST_OFF", "{}"), Some(Verdict::Pass)));
+
+    rig.load(
+        "TestReply",
+        r#"equicord.definePlugin({ start() {
+            equicord.RestAPI.get("/users/@me").catch(() => equicord.gateway.before("TEST_OFF", () => false));
+        } })"#,
+    );
+    settings_model::set("plugins.TestReply.enabled", false);
+    rig.engine.handle(Task::Setting("plugins.TestReply.enabled".to_owned()));
+    rig.pump();
+    assert!(matches!(rig.before("TEST_OFF", "{}"), Some(Verdict::Pass)));
+
+    assert_eq!(crate::api::gateway::registered("TEST_OFF"), 1);
+    rig.engine.handle(Task::Reload {
+        name: "TestOff".to_owned(),
+        source: None,
+    });
+    assert_eq!(crate::api::gateway::registered("TEST_OFF"), 0);
+}
+
+#[test]
 fn returning_nothing_passes_and_false_drops() {
     let mut rig = Rig::new();
     rig.load("TestDrop", "equicord.definePlugin({ gatewayBefore: { A: d => { d.x = 1 }, B: () => false, C: () => { throw new Error('no') } } })");

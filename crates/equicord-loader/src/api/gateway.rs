@@ -75,6 +75,13 @@ pub fn remove(id: u64) {
     }
 }
 
+#[cfg(test)]
+pub fn registered(event: &str) -> usize {
+    ENTRIES
+        .read()
+        .map_or(0, |entries| entries.iter().filter(|entry| entry.event == event).count())
+}
+
 fn handlers(event: &str) -> Vec<Handler> {
     ENTRIES
         .read()

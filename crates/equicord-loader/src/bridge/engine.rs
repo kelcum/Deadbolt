@@ -530,11 +530,12 @@ impl Engine {
             .iter()
             .enumerate()
             .filter(|(_, loaded)| {
-                [event, "*"]
-                    .into_iter()
-                    .filter_map(listed)
-                    .flatten()
-                    .any(|name| name == loaded.plugin.name)
+                loaded.running
+                    && [event, "*"]
+                        .into_iter()
+                        .filter_map(listed)
+                        .flatten()
+                        .any(|name| name == loaded.plugin.name)
             })
             .map(|(index, _)| index)
             .collect()
@@ -623,6 +624,7 @@ impl Engine {
                     if self.loaded[index].running {
                         self.stop(index);
                     }
+                    self.release(&name);
                     self.loaded.remove(index);
                     plugins::unregister(&name);
                 }
@@ -645,7 +647,8 @@ impl Engine {
                 }
             }
             Task::Settled { plugin, id, json } => {
-                if let Some(index) = self.loaded.iter().position(|loaded| loaded.plugin.name == plugin) {
+                let running = |loaded: &Loaded| loaded.plugin.name == plugin && loaded.running;
+                if let Some(index) = self.loaded.iter().position(running) {
                     self.call(index, TASK_LIMIT, |_, bridge| {
                         bridge.get::<_, Function>("settled")?.call::<_, ()>((id, json.as_str()))
                     });
