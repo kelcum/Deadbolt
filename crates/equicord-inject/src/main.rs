@@ -136,8 +136,11 @@ fn main() {
 #[cfg(windows)]
 fn main() {
     match std::env::args().nth(1).as_deref() {
-        Some("--install") => install(),
-        Some("--uninstall") => uninstall(),
+        Some("--install") => report(app_dir().and_then(|app| {
+            let loader = std::env::current_exe().map_err(SetupError::NoInstallerPath)?;
+            install(&app, &loader.with_file_name("equicord.dll"))
+        })),
+        Some("--uninstall") => report(app_dir().and_then(|app| uninstall(&app))),
         Some("--relaunch") => {
             if let Err(error) = wait_for_previous_client() {
                 eprintln!("equicord-inject: relaunch failed: {error}");
@@ -191,32 +194,94 @@ fn wait_for_previous_client() -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn app_dir() -> std::path::PathBuf {
-    let local = std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA is not set");
-    std::path::PathBuf::from(local).join("DiscordPhoenix").join("app")
+const LOAD_LIBRARY_SEARCH_APPLICATION_DIR: u16 = 0x0200;
+
+#[cfg(windows)]
+#[derive(Debug)]
+enum SetupError {
+    NoLocalAppData,
+    NoInstallerPath(std::io::Error),
+    DiscordMissing(std::path::PathBuf),
+    LoaderMissing(std::path::PathBuf),
+    LoadFlagsNotFound,
+    ExeNotWritable(std::io::Error),
+    Write(&'static str, std::io::Error),
 }
 
-// Discord.exe DependentLoadFlags (load config + 0x4E): file offset and value.
 #[cfg(windows)]
-fn load_flags(exe: &std::path::Path) -> Option<(u64, u16)> {
+impl std::fmt::Display for SetupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            SetupError::NoLocalAppData => write!(f, "LOCALAPPDATA is not set"),
+            SetupError::NoInstallerPath(err) => write!(f, "could not find the installer's own path: {err}"),
+            SetupError::DiscordMissing(path) => write!(f, "Discord Phoenix not found at {}", path.display()),
+            SetupError::LoaderMissing(path) => write!(f, "{} not found next to the installer", path.display()),
+            SetupError::LoadFlagsNotFound => write!(f, "could not locate DependentLoadFlags in Discord.exe"),
+            SetupError::ExeNotWritable(err) => write!(
+                f,
+                "could not open Discord.exe for writing ({err}). Close Discord Phoenix if it is running. Nothing was changed"
+            ),
+            SetupError::Write(what, err) => write!(f, "could not write {what}: {err}"),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn app_dir() -> Result<std::path::PathBuf, SetupError> {
+    let local = std::env::var_os("LOCALAPPDATA").ok_or(SetupError::NoLocalAppData)?;
+    Ok(std::path::PathBuf::from(local).join("DiscordPhoenix").join("app"))
+}
+
+#[cfg(windows)]
+#[derive(Debug, PartialEq)]
+struct LoadFlags {
+    offset: u64,
+    value: u16,
+    build: u32,
+}
+
+#[cfg(windows)]
+impl LoadFlags {
+    fn saved(text: &str) -> Option<(u64, u16, Option<u32>)> {
+        let mut fields = text.split_whitespace();
+        let (offset, value) = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
+        Some((offset, value, fields.next().and_then(|build| build.parse().ok())))
+    }
+
+    fn was_patched_from(&self, (offset, value, build): (u64, u16, Option<u32>)) -> bool {
+        self.offset == offset
+            && build.is_none_or(|build| build == self.build)
+            && value & LOAD_LIBRARY_SEARCH_APPLICATION_DIR == 0
+            && self.value == value | LOAD_LIBRARY_SEARCH_APPLICATION_DIR
+    }
+}
+
+// Discord.exe DependentLoadFlags (load config + 0x4E) and the build's TimeDateStamp.
+#[cfg(windows)]
+fn load_flags(exe: &std::path::Path) -> Option<LoadFlags> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(exe).ok()?;
     let mut h = vec![0u8; 0x2000];
     f.read_exact(&mut h).ok()?;
-    let g16 = |o: usize| u16::from_le_bytes(h[o..o + 2].try_into().unwrap());
-    let g32 = |o: usize| u32::from_le_bytes(h[o..o + 4].try_into().unwrap());
-    let pe = g32(0x3C) as usize;
-    let num_sec = g16(pe + 6) as usize;
-    let opt = pe + 24;
-    let lc_rva = g32(opt + 112 + 10 * 8) as u64;
+    let g16 = |o: usize| Some(u16::from_le_bytes(h.get(o..o.checked_add(2)?)?.try_into().ok()?));
+    let g32 = |o: usize| Some(u32::from_le_bytes(h.get(o..o.checked_add(4)?)?.try_into().ok()?));
+    let pe = g32(0x3C)? as usize;
+    const PE32_PLUS: u16 = 0x20B;
+    if !h.starts_with(b"MZ") || h.get(pe..pe.checked_add(4)?)? != b"PE\0\0" || g16(pe.checked_add(24)?)? != PE32_PLUS {
+        return None;
+    }
+    let num_sec = g16(pe.checked_add(6)?)? as usize;
+    let build = g32(pe.checked_add(8)?)?;
+    let opt = pe.checked_add(24)?;
+    let lc_rva = g32(opt + 112 + 10 * 8)? as u64;
     if lc_rva == 0 {
         return None;
     }
-    let sec = opt + g16(pe + 20) as usize;
+    let sec = opt + g16(pe + 20)? as usize;
     let mut lc_off = None;
     for i in 0..num_sec {
         let o = sec + i * 40;
-        let (vsize, vaddr, raw) = (g32(o + 8) as u64, g32(o + 12) as u64, g32(o + 20) as u64);
+        let (vsize, vaddr, raw) = (g32(o + 8)? as u64, g32(o + 12)? as u64, g32(o + 20)? as u64);
         if vaddr <= lc_rva && lc_rva < vaddr + vsize {
             lc_off = Some(raw + (lc_rva - vaddr));
             break;
@@ -226,61 +291,121 @@ fn load_flags(exe: &std::path::Path) -> Option<(u64, u16)> {
     f.seek(SeekFrom::Start(off)).ok()?;
     let mut b = [0u8; 2];
     f.read_exact(&mut b).ok()?;
-    Some((off, u16::from_le_bytes(b)))
+    Some(LoadFlags {
+        offset: off,
+        value: u16::from_le_bytes(b),
+        build,
+    })
 }
 
 #[cfg(windows)]
-fn install() {
+fn open_for_patching(exe: &std::path::Path) -> Result<std::fs::File, SetupError> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(exe)
+        .map_err(SetupError::ExeNotWritable)
+}
+
+#[cfg(windows)]
+fn write_flags(exe: &mut std::fs::File, off: u64, val: u16) -> Result<(), SetupError> {
     use std::io::{Seek, SeekFrom, Write};
-    const APP_DIR: u16 = 0x0200; // LOAD_LIBRARY_SEARCH_APPLICATION_DIR
-    let app = app_dir();
+    exe.seek(SeekFrom::Start(off))
+        .and_then(|_| exe.write_all(&val.to_le_bytes()))
+        .and_then(|()| exe.sync_all())
+        .map_err(|err| SetupError::Write("Discord.exe", err))
+}
+
+#[cfg(windows)]
+fn remove_if_present(path: &std::path::Path, what: &'static str) -> Result<(), SetupError> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(SetupError::Write(what, err)),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(windows)]
+fn install(app: &std::path::Path, loader: &std::path::Path) -> Result<Vec<String>, SetupError> {
+    if !loader.is_file() {
+        return Err(SetupError::LoaderMissing(loader.to_owned()));
+    }
     let exe = app.join("Discord.exe");
-    let src = std::env::current_exe().unwrap().with_file_name("equicord.dll");
-    if !src.exists() {
-        return eprintln!("equicord-inject: equicord.dll not found next to the installer");
+    if !exe.is_file() {
+        return Err(SetupError::DiscordMissing(exe));
     }
-    let Some((off, val)) = load_flags(&exe) else {
-        return eprintln!("equicord-inject: could not locate DependentLoadFlags in Discord.exe");
-    };
-    if val & APP_DIR == 0 {
-        let _ = std::fs::write(app.join("equicord-loadcfg.bak"), format!("{off} {val}"));
-        let mut f = std::fs::OpenOptions::new().write(true).open(&exe).unwrap();
-        f.seek(SeekFrom::Start(off)).unwrap();
-        f.write_all(&(val | APP_DIR).to_le_bytes()).unwrap();
-        println!(
-            "equicord-inject: DependentLoadFlags {val:#06x} -> {:#06x}",
-            val | APP_DIR
-        );
+    let LoadFlags {
+        offset: off,
+        value: val,
+        build,
+    } = load_flags(&exe).ok_or(SetupError::LoadFlagsNotFound)?;
+    let mut patching = open_for_patching(&exe)?;
+    let staged = app.join("version.dll.new");
+    std::fs::copy(loader, &staged)
+        .and_then(|_| std::fs::rename(&staged, app.join("version.dll")))
+        .map_err(|err| {
+            let _ = std::fs::remove_file(&staged);
+            SetupError::Write("version.dll", err)
+        })?;
+    let mut done = Vec::new();
+    if val & LOAD_LIBRARY_SEARCH_APPLICATION_DIR == 0 {
+        std::fs::write(app.join("equicord-loadcfg.bak"), format!("{off} {val} {build}"))
+            .map_err(|err| SetupError::Write("equicord-loadcfg.bak", err))?;
+        let patched = val | LOAD_LIBRARY_SEARCH_APPLICATION_DIR;
+        write_flags(&mut patching, off, patched)?;
+        done.push(format!("DependentLoadFlags {val:#06x} -> {patched:#06x}"));
     } else {
-        println!("equicord-inject: DependentLoadFlags already allows the app dir");
+        done.push("DependentLoadFlags already allows the app dir".to_owned());
     }
-    match std::fs::copy(&src, app.join("version.dll")) {
-        Ok(_) => println!("equicord-inject: installed. Launch Discord Phoenix normally."),
-        Err(e) => eprintln!("equicord-inject: could not write version.dll: {e}"),
-    }
+    done.push("installed. Launch Discord Phoenix normally.".to_owned());
+    Ok(done)
 }
 
 #[cfg(windows)]
-fn uninstall() {
-    use std::io::{Seek, SeekFrom, Write};
-    let app = app_dir();
+fn uninstall(app: &std::path::Path) -> Result<Vec<String>, SetupError> {
+    let exe = app.join("Discord.exe");
     let bak = app.join("equicord-loadcfg.bak");
-    if let Ok(s) = std::fs::read_to_string(&bak) {
-        let mut it = s.split_whitespace();
-        if let (Some(off), Some(val)) = (
-            it.next().and_then(|x| x.parse::<u64>().ok()),
-            it.next().and_then(|x| x.parse::<u16>().ok()),
-        ) {
-            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(app.join("Discord.exe")) {
-                let _ = f.seek(SeekFrom::Start(off));
-                let _ = f.write_all(&val.to_le_bytes());
-                println!("equicord-inject: restored DependentLoadFlags to {val:#06x}");
-            }
-        }
-        let _ = std::fs::remove_file(&bak);
+    if !exe.is_file() {
+        return Err(SetupError::DiscordMissing(exe));
     }
-    let _ = std::fs::remove_file(app.join("version.dll"));
-    println!("equicord-inject: uninstalled.");
+    let saved = std::fs::read_to_string(&bak)
+        .ok()
+        .and_then(|text| LoadFlags::saved(&text));
+    let mut patching = open_for_patching(&exe)?;
+    remove_if_present(&app.join("version.dll"), "version.dll")?;
+    let mut done = Vec::new();
+    if let Some(saved) = saved {
+        match load_flags(&exe) {
+            Some(now) if now.was_patched_from(saved) => {
+                write_flags(&mut patching, now.offset, saved.1)?;
+                done.push(format!("restored DependentLoadFlags to {:#06x}", saved.1));
+            }
+            Some(now) if (now.offset, now.value) == (saved.0, saved.1) => {}
+            Some(now) if (now.offset, saved.2.unwrap_or(now.build)) == (saved.0, now.build) => done.push(format!(
+                "Discord.exe has other DependentLoadFlags ({:#06x}) than the install wrote, left its DependentLoadFlags alone",
+                now.value
+            )),
+            Some(_) => {
+                done.push("Discord.exe is not the build that was patched, left its DependentLoadFlags alone".to_owned())
+            }
+            None => return Err(SetupError::LoadFlagsNotFound),
+        }
+    } else if load_flags(&exe).is_some_and(|now| now.value & LOAD_LIBRARY_SEARCH_APPLICATION_DIR != 0) {
+        done.push("no install record, left DependentLoadFlags as it is".to_owned());
+    }
+    remove_if_present(&bak, "equicord-loadcfg.bak")?;
+    done.push("uninstalled.".to_owned());
+    Ok(done)
+}
+
+#[cfg(windows)]
+fn report(result: Result<Vec<String>, SetupError>) {
+    match result {
+        Ok(done) => done.iter().for_each(|line| println!("equicord-inject: {line}")),
+        Err(err) => {
+            eprintln!("equicord-inject: {err}");
+            std::process::exit(1);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -423,4 +548,201 @@ fn launch_and_inject() {
         CloseHandle(info.process);
     }
     println!("equicord-inject: loaded into Discord Phoenix (pid {})", info.process_id);
+    if app_dir().is_ok_and(|app| app.join("version.dll").is_file()) {
+        println!(
+            "equicord-inject: version.dll is installed there, so that copy attached first and this one stays idle"
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::{Path, PathBuf};
+
+    const SHIPPED_FLAGS: u16 = 0x0800;
+    const BUILD: u32 = 0x6000_0001;
+    const RECORD: &str = "8286 2048 1610612737";
+    const FILE_SHARE_READ: u32 = 1;
+
+    fn discord_exe(build: u32, load_config_rva: u32, flags: u16) -> Vec<u8> {
+        let mut exe = vec![0u8; 0x3000];
+        let put16 = |exe: &mut [u8], at: usize, value: u16| exe[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        let put32 = |exe: &mut [u8], at: usize, value: u32| exe[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        exe[..2].copy_from_slice(b"MZ");
+        put32(&mut exe, 0x3C, 0x80);
+        exe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        put16(&mut exe, 0x86, 1);
+        put32(&mut exe, 0x88, build);
+        put16(&mut exe, 0x98, 0x20B);
+        put16(&mut exe, 0x94, 240);
+        put32(&mut exe, 0x98 + 192, load_config_rva);
+        put32(&mut exe, 0x188 + 8, 0x1000);
+        put32(&mut exe, 0x188 + 12, 0x3000);
+        put32(&mut exe, 0x188 + 20, 0x2000);
+        put16(&mut exe, 0x2000 + (load_config_rva as usize - 0x3000) + 0x4E, flags);
+        exe
+    }
+
+    fn shipped() -> Vec<u8> {
+        discord_exe(BUILD, 0x3010, SHIPPED_FLAGS)
+    }
+
+    fn app_with(name: &str, exe: &[u8]) -> (PathBuf, PathBuf) {
+        let app = std::env::temp_dir().join(format!("equicord-inject-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&app);
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("Discord.exe"), exe).unwrap();
+        let loader = app.join("equicord.dll");
+        std::fs::write(&loader, b"loader bytes").unwrap();
+        (app, loader)
+    }
+
+    fn hold_like_a_running_image(path: &Path) -> std::fs::File {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .unwrap()
+    }
+
+    #[test]
+    fn install_patches_the_flags_and_uninstall_puts_every_byte_back() {
+        let shipped = shipped();
+        let (app, loader) = app_with("roundtrip", &shipped);
+
+        install(&app, &loader).unwrap();
+        let mut patched = shipped.clone();
+        patched[0x205E..0x2060].copy_from_slice(&0x0A00u16.to_le_bytes());
+        assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), patched);
+        assert_eq!(std::fs::read(app.join("version.dll")).unwrap(), b"loader bytes");
+        assert_eq!(
+            std::fs::read_to_string(app.join("equicord-loadcfg.bak")).unwrap(),
+            RECORD
+        );
+
+        install(&app, &loader).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(app.join("equicord-loadcfg.bak")).unwrap(),
+            RECORD
+        );
+
+        uninstall(&app).unwrap();
+        assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), shipped);
+        assert!(!app.join("version.dll").exists());
+        assert!(!app.join("equicord-loadcfg.bak").exists());
+        std::fs::remove_dir_all(&app).unwrap();
+    }
+
+    #[test]
+    fn install_changes_nothing_while_discord_holds_its_exe() {
+        let shipped = shipped();
+        let (app, loader) = app_with("install-locked", &shipped);
+        let running = hold_like_a_running_image(&app.join("Discord.exe"));
+
+        assert!(matches!(install(&app, &loader), Err(SetupError::ExeNotWritable(_))));
+        drop(running);
+        assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), shipped);
+        assert!(!app.join("version.dll").exists());
+        assert!(!app.join("equicord-loadcfg.bak").exists());
+        std::fs::remove_dir_all(&app).unwrap();
+    }
+
+    #[test]
+    fn install_without_the_loader_leaves_discord_alone() {
+        let shipped = shipped();
+        let (app, loader) = app_with("no-loader", &shipped);
+        std::fs::remove_file(&loader).unwrap();
+
+        assert!(matches!(install(&app, &loader), Err(SetupError::LoaderMissing(_))));
+        assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), shipped);
+        assert!(!app.join("equicord-loadcfg.bak").exists());
+        std::fs::remove_dir_all(&app).unwrap();
+    }
+
+    #[test]
+    fn uninstall_keeps_its_record_while_discord_holds_its_exe() {
+        let (app, loader) = app_with("uninstall-locked", &shipped());
+        install(&app, &loader).unwrap();
+        let installed = std::fs::read(app.join("Discord.exe")).unwrap();
+        let running = hold_like_a_running_image(&app.join("Discord.exe"));
+
+        assert!(matches!(uninstall(&app), Err(SetupError::ExeNotWritable(_))));
+        drop(running);
+        assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), installed);
+        assert!(app.join("version.dll").exists());
+        assert_eq!(
+            std::fs::read_to_string(app.join("equicord-loadcfg.bak")).unwrap(),
+            RECORD
+        );
+
+        uninstall(&app).unwrap();
+        assert!(!app.join("equicord-loadcfg.bak").exists());
+        std::fs::remove_dir_all(&app).unwrap();
+    }
+
+    #[test]
+    fn uninstall_does_not_write_into_another_build() {
+        let later_builds = [
+            discord_exe(BUILD + 1, 0x3400, SHIPPED_FLAGS),
+            discord_exe(BUILD + 1, 0x3400, 0x0A00),
+            discord_exe(BUILD + 1, 0x3010, 0x0A00),
+            discord_exe(BUILD, 0x3010, 0x0100),
+        ];
+        for (case, updated) in later_builds.iter().enumerate() {
+            let (app, loader) = app_with(&format!("updated-{case}"), &shipped());
+            install(&app, &loader).unwrap();
+            std::fs::write(app.join("Discord.exe"), updated).unwrap();
+
+            let done = uninstall(&app).unwrap();
+            assert_eq!(&std::fs::read(app.join("Discord.exe")).unwrap(), updated, "case {case}");
+            assert!(
+                done.iter()
+                    .any(|line| line.contains("left its DependentLoadFlags alone")),
+                "case {case}"
+            );
+            assert!(!app.join("version.dll").exists());
+            assert!(!app.join("equicord-loadcfg.bak").exists());
+            std::fs::remove_dir_all(&app).unwrap();
+        }
+    }
+
+    #[test]
+    fn uninstall_keeps_its_record_when_discord_cannot_be_read() {
+        let (app, loader) = app_with("unreadable", &shipped());
+        install(&app, &loader).unwrap();
+        std::fs::write(app.join("Discord.exe"), b"MZ, cut short by an update").unwrap();
+
+        assert!(matches!(uninstall(&app), Err(SetupError::LoadFlagsNotFound)));
+        assert_eq!(
+            std::fs::read_to_string(app.join("equicord-loadcfg.bak")).unwrap(),
+            RECORD
+        );
+        std::fs::remove_dir_all(&app).unwrap();
+    }
+
+    #[test]
+    fn uninstall_restores_from_a_record_without_a_build() {
+        let (app, loader) = app_with("old-record", &shipped());
+        install(&app, &loader).unwrap();
+        std::fs::write(app.join("equicord-loadcfg.bak"), "8286 2048").unwrap();
+
+        uninstall(&app).unwrap();
+        assert_eq!(std::fs::read(app.join("Discord.exe")).unwrap(), shipped());
+        std::fs::remove_dir_all(&app).unwrap();
+    }
+
+    #[test]
+    fn setup_without_discord_says_where_it_looked() {
+        let (app, loader) = app_with("no-discord", &shipped());
+        std::fs::remove_file(app.join("Discord.exe")).unwrap();
+
+        assert!(
+            matches!(install(&app, &loader), Err(SetupError::DiscordMissing(path)) if path == app.join("Discord.exe"))
+        );
+        assert!(matches!(uninstall(&app), Err(SetupError::DiscordMissing(_))));
+        assert!(!app.join("version.dll").exists());
+        std::fs::remove_dir_all(&app).unwrap();
+    }
 }
