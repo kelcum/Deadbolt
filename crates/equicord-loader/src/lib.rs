@@ -105,9 +105,40 @@ fn on_attach() {
 pub extern "system" fn DllMain(_module: *mut std::ffi::c_void, reason: u32, _reserved: *mut std::ffi::c_void) -> i32 {
     const DLL_PROCESS_ATTACH: u32 = 1;
     if reason == DLL_PROCESS_ATTACH {
-        on_attach();
+        if first_loader_in_this_process() {
+            on_attach();
+        } else {
+            std::thread::spawn(|| log("already loaded into this process, the second copy stays idle"));
+        }
     }
     1
+}
+
+#[cfg(windows)]
+fn first_loader_in_this_process() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(attributes: *const std::ffi::c_void, owned: i32, name: *const u16) -> *mut std::ffi::c_void;
+        fn GetLastError() -> u32;
+    }
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    let name: Vec<u16> = format!("Local\\Equicord-loader-{}\0", std::process::id())
+        .encode_utf16()
+        .collect();
+    // SAFETY: the name is null-terminated, and the handle is kept open for the life of the process on purpose.
+    unsafe {
+        CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn only_the_first_loader_in_a_process_attaches() {
+        assert!(super::first_loader_in_this_process());
+        assert!(!super::first_loader_in_this_process());
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
