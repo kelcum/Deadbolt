@@ -20,6 +20,8 @@ use crate::{home, log};
 
 const PRELUDE: &str = include_str!("prelude.js");
 const TASK_LIMIT: Duration = Duration::from_secs(2);
+// How long past a time limit the jobs still queued keep being run.
+const FLUSH_LIMIT: Duration = Duration::from_millis(50);
 const MEMORY_LIMIT: usize = 256 << 20;
 const STACK_LIMIT: usize = 1 << 20;
 // A plugin that keeps hitting the time limit is stopped.
@@ -342,7 +344,7 @@ impl Engine {
 
     fn try_load(&mut self, source: Source) -> Result<(), String> {
         let context = Context::full(&self.runtime).map_err(|err| err.to_string())?;
-        self.arm(TASK_LIMIT);
+        let deadline = self.arm(TASK_LIMIT);
         let bridge = context.with(|ctx| {
             let run = || -> rquickjs::Result<(bool, Persistent<Object<'static>>)> {
                 let setup: Function = ctx.eval(PRELUDE)?;
@@ -356,8 +358,12 @@ impl Engine {
             };
             run().catch(&ctx).map_err(|err| err.to_string())
         });
+        self.drain(&context, deadline);
         self.disarm();
         let (ready, bridge) = bridge?;
+        if self.shared.interrupted.get() {
+            return Err("the work it queued while loading took too long".to_owned());
+        }
         if !ready {
             return Err("it never called definePlugin".to_owned());
         }
@@ -391,45 +397,60 @@ impl Engine {
         Ok(())
     }
 
-    fn arm(&self, limit: Duration) {
+    fn arm(&self, limit: Duration) -> Instant {
+        let deadline = Instant::now() + limit;
         self.shared.interrupted.set(false);
-        self.shared.deadline.set(Some(Instant::now() + limit));
+        self.shared.deadline.set(Some(deadline));
+        deadline
     }
 
     fn disarm(&self) {
         self.shared.deadline.set(None);
     }
 
-    // Runs one bridge function, then whatever promise jobs it queued.
+    // Runs the queued promise jobs under the armed time limit. A job that throws
+    // does not stop the rest. Past the limit a job runs until an interrupt check
+    // lands in it, short ones finish. The run goes on a moment past the limit to
+    // get through the jobs still waiting.
+    // TODO: jobs still queued after that, such as ones that queue themselves
+    // again, run in the next call and count against its plugin. All plugins
+    // share one runtime and so one job queue.
+    fn drain(&self, context: &Context, deadline: Instant) {
+        context.with(|ctx| while ctx.drain_jobs().is_err() && Instant::now() < deadline + FLUSH_LIMIT {});
+    }
+
+    // Runs one bridge function, then whatever promise jobs it queued. The jobs
+    // share the function's time limit, and running past it in either is a strike.
     fn call<T>(
         &mut self,
         index: usize,
         limit: Duration,
         run: impl for<'js> FnOnce(&Ctx<'js>, &Object<'js>) -> rquickjs::Result<T>,
     ) -> Option<T> {
-        self.arm(limit);
+        let deadline = self.arm(limit);
         let loaded = &self.loaded[index];
         let result = loaded.context.with(|ctx| {
             let run = || run(&ctx, &loaded.bridge.clone().restore(&ctx)?);
             run().catch(&ctx).map_err(|err| err.to_string())
         });
+        let stopped = self.shared.interrupted.get();
+        self.drain(&loaded.context, deadline);
         let interrupted = self.shared.interrupted.get();
-        self.arm(TASK_LIMIT);
-        loaded.context.with(|ctx| while ctx.drain_jobs().is_err() {});
         self.disarm();
+        let loaded = &mut self.loaded[index];
+        if interrupted {
+            loaded.strikes += 1;
+            log(&format!("{}: took too long and was interrupted", loaded.plugin.name));
+            if loaded.strikes == MAX_STRIKES {
+                log(&format!("{}: stopped until the next restart", loaded.plugin.name));
+                self.stop(index);
+            }
+        }
         match result {
             Ok(value) => Some(value),
             Err(err) => {
-                let loaded = &mut self.loaded[index];
-                if !interrupted {
-                    log(&format!("{}: {err}", loaded.plugin.name));
-                    return None;
-                }
-                loaded.strikes += 1;
-                log(&format!("{}: took too long and was interrupted", loaded.plugin.name));
-                if loaded.strikes == MAX_STRIKES {
-                    log(&format!("{}: stopped until the next restart", loaded.plugin.name));
-                    self.stop(index);
+                if !stopped {
+                    log(&format!("{}: {err}", self.loaded[index].plugin.name));
                 }
                 None
             }

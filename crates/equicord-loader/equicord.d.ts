@@ -90,7 +90,7 @@ declare namespace Equicord {
 
     /** Event data is the raw gateway payload, not Discord's Flux shape. */
     type Listener = (data: any, event: string) => void | Promise<void>;
-    /** Return new data to replace it, false to drop the event, nothing to leave it alone. */
+    /** Return new data to replace it, false to drop the event, nothing to leave it alone. Answer at once: a promise is ignored. */
     type Interceptor = (data: any, event: string) => unknown;
 
     interface Plugin extends Manifest {

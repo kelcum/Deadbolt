@@ -182,6 +182,63 @@ fn an_endless_loop_is_interrupted_and_stopped_after_three_strikes() {
 }
 
 #[test]
+fn work_left_in_promise_jobs_counts_against_the_time_limit() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestJobs",
+        "equicord.definePlugin({ gatewayBefore: { TEST: async () => { await null; for (;;); } } })",
+    );
+    for _ in 0..3 {
+        let started = Instant::now();
+        assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+    let started = Instant::now();
+    assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
+    assert!(started.elapsed() < Duration::from_millis(50));
+    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    assert_eq!(log.matches("a before handler returned a promise").count(), 1);
+    assert_eq!(log.matches("TestJobs: stopped until the next restart").count(), 1);
+}
+
+#[test]
+fn jobs_that_queue_themselves_again_end_with_the_time_limit() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestChain",
+        "equicord.definePlugin({ gatewayBefore: { TEST: () => { const again = () => Promise.resolve().then(again); again(); } } })",
+    );
+    let started = Instant::now();
+    assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    assert_eq!(log.matches("TestChain: took too long and was interrupted").count(), 1);
+}
+
+#[test]
+fn jobs_a_plugin_queues_while_loading_run_inside_its_own_load() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestTop",
+        "for (const _ of [1, 2, 3]) Promise.resolve().then(() => { for (;;); }); equicord.definePlugin({})",
+    );
+    rig.load(
+        "TestNext",
+        "equicord.definePlugin({ gatewayBefore: { TEST: () => false } })",
+    );
+    let started = Instant::now();
+    assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Drop)));
+    assert!(started.elapsed() < Duration::from_millis(50));
+    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    assert_eq!(
+        log.matches("TestTop: failed to load: the work it queued while loading took too long")
+            .count(),
+        1
+    );
+    assert_eq!(log.matches("TestNext: took too long").count(), 0);
+}
+
+#[test]
 fn a_late_request_is_skipped() {
     let mut rig = Rig::new();
     rig.load(
