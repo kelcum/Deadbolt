@@ -1,6 +1,6 @@
 #[cfg(windows)]
 use std::collections::BTreeMap;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 #[cfg(windows)]
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,6 +70,9 @@ fn intern(text: String) -> &'static str {
     }
 }
 
+// Users whose profile Discord refuses, so Phoenix's profile view would show only the ID.
+static REFUSED: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
 // The asset path once the avatar is downloaded. The first call starts the
 // download: GET /users/<id>/profile for the hash, then the CDN, or Discord's default avatar.
 #[cfg(windows)]
@@ -86,12 +89,10 @@ fn avatar(id: u64) -> Option<&'static str> {
         // Discord refuses profiles of users you share no server with; those get the default avatar.
         let user = match result {
             Ok(response) if response.status == 200 => serde_json::from_str::<Value>(&response.text).unwrap_or_default(),
-            Ok(response) => {
-                crate::log(&format!("plugins: avatar {id} lookup failed with status {}", response.status));
-                Value::Null
-            }
-            Err(err) => {
-                crate::log(&format!("plugins: avatar {id} lookup failed: {err}"));
+            failed => {
+                let reason = failed.map_or_else(|err| err, |response| format!("status {}", response.status));
+                crate::log(&format!("plugins: avatar {id} lookup failed: {reason}"));
+                REFUSED.lock().unwrap_or_else(|err| err.into_inner()).insert(id);
                 Value::Null
             }
         };
@@ -520,7 +521,11 @@ fn modal(g: &Gpui, name: &'static str) -> Div {
             match image {
                 Some(image) => {
                     let id = intern(format!("{name}-author-{}", author.id));
-                    let image = match g.profile_button(g.div(), id, author.name, author.id) {
+                    let refused = REFUSED.lock().unwrap_or_else(|err| err.into_inner()).contains(&author.id);
+                    let image = match (!refused)
+                        .then(|| g.profile_button(g.div(), id, author.name, author.id))
+                        .flatten()
+                    {
                         Some(button) => overlay(g, button, image),
                         None => image,
                     };
