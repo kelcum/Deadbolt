@@ -23,4 +23,18 @@ fn main() {
     }
     out.push_str("];\n");
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("builtin.rs"), out).unwrap();
+
+    let git = Path::new(&root).join("../../.git");
+    for path in ["HEAD", "refs/heads", "packed-refs"] {
+        println!("cargo:rerun-if-changed={}", git.join(path).display());
+    }
+    let hash = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&root)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .unwrap_or_default();
+    println!("cargo:rustc-env=EQUICORD_GIT_HASH={hash}");
 }

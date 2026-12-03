@@ -25,7 +25,26 @@ pub fn send(request: &str, done: impl FnOnce(Result<Response, String>) + Send + 
         return done(Err("url must be an API path like /users/@me".to_owned()));
     }
     #[cfg(windows)]
-    native::send(&request, Box::new(done));
+    native::send(&request, false, Box::new(done));
+    #[cfg(not(windows))]
+    done(Err("RestAPI is not available on this platform yet".to_owned()));
+}
+
+// Our own calls to other hosts. Phoenix sends them without the Discord token.
+pub fn external(request: &Value, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
+    if !request["path"].as_str().unwrap_or_default().starts_with("https://") {
+        return done(Err("url must start with https://".to_owned()));
+    }
+    // Any header list replaces Phoenix's default headers (super properties, locale),
+    // and a Cookie header keeps its cookie jar out.
+    let mut request = request.clone();
+    for (name, value) in [("User-Agent", "Equicord"), ("Cookie", "")] {
+        if request["headers"][name].is_null() {
+            request["headers"][name] = Value::from(value);
+        }
+    }
+    #[cfg(windows)]
+    native::send(&request, true, Box::new(done));
     #[cfg(not(windows))]
     done(Err("RestAPI is not available on this platform yet".to_owned()));
 }
@@ -422,7 +441,7 @@ mod native {
         }
     }
 
-    pub fn send(request: &Value, done: Done) {
+    pub fn send(request: &Value, anonymous: bool, done: Done) {
         let native = match NATIVE.get_or_init(|| {
             let native = IMAGE
                 .get()
@@ -450,6 +469,10 @@ mod native {
         };
 
         let mut options = defaults();
+        if anonymous {
+            // +0x208 no token, +0x20c no shared rate limiter, +0x20d no error observer.
+            options[0x208 / 8] = u64::from_le_bytes([1, 0, 0, 0, 1, 1, 0, 0]);
+        }
         let mut content_type = "";
         if !request["body"].is_null() {
             content_type = "application/json";
