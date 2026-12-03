@@ -9,7 +9,7 @@ use crate::api::settings_model::{self, Choices, Literal, Setting, ANALYTICS};
 use crate::plugins::{Dev, Plugin};
 use crate::utils::hook::Hook;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod events;
 
 #[cfg(windows)]

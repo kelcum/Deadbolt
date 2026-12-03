@@ -1,6 +1,8 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use iced_x86::{Code, Decoder, DecoderOptions};
+
 use super::BADGES;
 use crate::api::settings_model::{self, ANALYTICS};
 use crate::utils::hook::Hook;
@@ -103,13 +105,21 @@ fn locate(image: &Image) -> Result<[usize; 2], String> {
             .filter_map(|site| image.function_start(site))
             .collect(),
     )?;
+    // The Linux build calls through GOT slots as well as directly.
     let calls = |function: usize| {
-        image
-            .function_bounds(function)
-            .map(|(start, end)| image.calls_in(start, end))
-            .unwrap_or_default()
+        let Some((start, end)) = image.function_bounds(function) else {
+            return Vec::new();
+        };
+        let bytes = image.read(start, end - start).unwrap_or_default();
+        Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
             .into_iter()
-            .map(|(_, target)| target)
+            .filter_map(|ins| match ins.code() {
+                Code::Call_rel32_64 | Code::Jmp_rel32_64 => Some(ins.near_branch_target() as usize),
+                Code::Call_rm64 if ins.is_ip_rel_memory_operand() => image
+                    .read(ins.ip_rel_memory_address() as usize, 8)
+                    .map(|slot| usize::from_le_bytes(slot.try_into().unwrap())),
+                _ => None,
+            })
             .collect::<Vec<_>>()
     };
     let launch = unique(
@@ -155,12 +165,18 @@ mod tests {
 
     #[test]
     fn locates_the_event_gate() {
-        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
-            return;
-        };
-        assert_eq!(
-            super::locate(&image).map(|found| found.map(|at| at - image.base)),
-            Ok([0x7a7be00, 0x7a765dc])
-        );
+        for (variable, expected) in [
+            ("EQUICORD_TEST_PE", [0x7a7be00, 0x7a765dc]),
+            ("EQUICORD_TEST_ELF", [0x18748624, 0x18742f55]),
+        ] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            assert_eq!(
+                super::locate(&image).map(|found| found.map(|at| at - image.base)),
+                Ok(expected),
+                "{variable}"
+            );
+        }
     }
 }
