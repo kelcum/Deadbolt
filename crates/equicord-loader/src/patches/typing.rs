@@ -63,7 +63,7 @@ mod tests {
 
     #[test]
     fn locates_the_entry() {
-        for (variable, expected) in [("EQUICORD_TEST_PE", 0x7061400), ("EQUICORD_TEST_ELF", 0x16c5fa10)] {
+        for (variable, expected) in [("EQUICORD_TEST_PE", 0xac0830), ("EQUICORD_TEST_ELF", 0x16c5fa10)] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };

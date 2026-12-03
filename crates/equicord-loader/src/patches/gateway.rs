@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn locates_the_frame_handler() {
-        for (variable, expected) in [("EQUICORD_TEST_PE", 0xb458fe0), ("EQUICORD_TEST_ELF", 0x177b5670)] {
+        for (variable, expected) in [("EQUICORD_TEST_PE", 0xbbc9470), ("EQUICORD_TEST_ELF", 0x177b5670)] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };

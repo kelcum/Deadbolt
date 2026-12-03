@@ -155,11 +155,12 @@ extern "C" fn eq_section_render(
     let g = gpui::Gpui::new(IMAGE_BASE.load(Ordering::Relaxed));
     // SAFETY: the settings locator found the active-page field used by the detour.
     let page = unsafe { *view.add(PAGE_AT.load(Ordering::Relaxed)) };
-    let content = match PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize) {
+    // SAFETY: the section's context argument starts with the app pointer.
+    let app = unsafe { *cx };
+    let content = gpui::render_with_app(app, || match PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize) {
         Some(&(name, "DESKTOP_EQUICORD", _)) => render_when_ready(&g, name, tabs::equicord::render),
         Some(&(name, "DESKTOP_EQUICORD_PLUGINS", _)) => {
-            // SAFETY: the section's context argument starts with the app pointer.
-            gpui::remember_workspace(view, unsafe { *cx });
+            gpui::remember_workspace(view, app);
             render_when_ready(&g, name, tabs::plugins::render)
         }
         Some(&(name, "DESKTOP_EQUICORD_CHANGELOG", _)) => render_when_ready(&g, name, tabs::changelog::render),
@@ -175,7 +176,7 @@ extern "C" fn eq_section_render(
             &gpui::SharedString::new("Not available yet."),
         ),
         _ => g.div(),
-    };
+    });
     g.into_any(content, sret);
     sret
 }

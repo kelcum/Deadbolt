@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 
-use crate::utils::image::Image;
+use crate::utils::image::{choose, Image, Survivors};
 
 pub static BASICS: OnceLock<Basics> = OnceLock::new();
 pub static PREPARED: OnceLock<bool> = OnceLock::new();
@@ -101,10 +101,18 @@ pub struct Builders {
     pub raster: Raster,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RasterArg {
+    Location,
+    App,
+}
+
+#[derive(PartialEq)]
 pub struct Raster {
     pub construct: usize,
     pub add: usize,
     pub style_box: usize,
+    pub fourth: RasterArg,
 }
 
 impl Raster {
@@ -112,38 +120,50 @@ impl Raster {
         // This use of the balance card's PNG constructs an embedded GPUI Img,
         // sets its width and height, then adds it directly to a Div.
         let (args, args32) = abi(image);
-        let mut matches = Vec::new();
-        for literal in image.find(b"features_ui/orbs/balance_widget_card_asset.png") {
-            for site in image.lea_refs(literal) {
-                let Some(location) = decode(image, site, 0x20).ok().and_then(|code| code.into_iter().nth(1)) else {
-                    continue;
-                };
-                if location.mnemonic() != Mnemonic::Lea
-                    || location.op0_register() != args[3]
-                    || !location.is_ip_rel_memory_operand()
-                {
-                    continue;
-                }
-                let calls = direct_calls(image, site, 0x85, false)?;
-                if let [construct, width, height, add] = calls.as_slice() {
-                    let style_box = load(image, *width, args[1])?;
-                    let secondary = load(image, *height, args[1])?;
-                    let extent = immediate(image, *add, args32[2])?;
-                    if secondary == style_box && style_box + 8 <= extent && extent <= limit {
-                        matches.push(Self {
-                            construct: *construct,
-                            add: *add,
-                            style_box,
-                        });
-                    }
-                }
+        let sites = image
+            .find(b"features_ui/orbs/balance_widget_card_asset.png")
+            .into_iter()
+            .flat_map(|literal| image.lea_refs(literal));
+        choose(sites, Survivors::One, |site| {
+            let fourth = decode(image, site, 0x20)?
+                .into_iter()
+                .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
+                .filter(|ins| ins.op0_register() == args[3] && ins.op1_kind() == OpKind::Memory)
+                .find_map(|ins| match ins.mnemonic() {
+                    Mnemonic::Lea if ins.is_ip_rel_memory_operand() => Some(RasterArg::Location),
+                    Mnemonic::Mov if !ins.is_ip_rel_memory_operand() => Some(RasterArg::App),
+                    _ => None,
+                })
+                .ok_or("fourth argument not set")?;
+            let calls = direct_calls(image, site, 0x85, false)?;
+            let [construct, width, height, add] = calls[..] else {
+                return Err(format!("{} calls after the asset, not 4", calls.len()));
+            };
+            if fourth == RasterArg::App && !reads_before_call(image, construct, args[3])? {
+                return Err("constructor ignores the app".to_owned());
             }
-        }
-        match matches.pop() {
-            Some(raster) if matches.is_empty() => Ok(raster),
-            _ => Err("native raster image builders not unique".to_owned()),
-        }
+            let style_box = load(image, width, args[1])?;
+            let secondary = load(image, height, args[1])?;
+            let extent = immediate(image, add, args32[2])?;
+            if secondary != style_box || style_box + 8 > extent || extent > limit {
+                return Err("unsupported image layout".to_owned());
+            }
+            Ok(Self {
+                construct,
+                add,
+                style_box,
+                fourth,
+            })
+        })
+        .named("native raster image builders")
     }
+}
+
+fn reads_before_call(image: &Image, function: usize, register: Register) -> Result<bool, String> {
+    Ok(decode(image, function, 0x60)?
+        .into_iter()
+        .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
+        .any(|ins| ins.op_count() > 1 && ins.op1_kind() == OpKind::Register && ins.op1_register() == register))
 }
 
 pub struct SvgBuilders {
@@ -312,7 +332,7 @@ impl Layout {
     }
 }
 
-pub(super) fn abi(image: &Image) -> ([Register; 4], [Register; 4]) {
+pub fn abi(image: &Image) -> ([Register; 4], [Register; 4]) {
     if image.read(image.base, 4) == Some(&b"\x7fELF"[..]) {
         (
             [Register::RDI, Register::RSI, Register::RDX, Register::RCX],
@@ -331,10 +351,14 @@ fn decode<'a>(image: &'a Image, start: usize, len: usize) -> Result<Decoder<'a>,
     Ok(Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE))
 }
 
-fn call_target(image: &Image, ins: &Instruction) -> Option<usize> {
+pub fn call_target(image: &Image, ins: &Instruction) -> Option<usize> {
     if ins.mnemonic() != Mnemonic::Call {
         return None;
     }
+    branch_target(image, ins)
+}
+
+pub(super) fn branch_target(image: &Image, ins: &Instruction) -> Option<usize> {
     match ins.op0_kind() {
         OpKind::NearBranch64 => Some(ins.near_branch_target() as usize),
         OpKind::Memory if ins.is_ip_rel_memory_operand() => {
@@ -362,8 +386,13 @@ pub fn anchor(image: &Image, key: &[u8]) -> Result<usize, String> {
         .flat_map(|addr| image.lea_refs(addr))
         .collect();
     match sites.as_slice() {
+        [] => Err(format!("GPUI anchor {:?} is missing", String::from_utf8_lossy(key))),
         [site] => Ok(*site),
-        _ => Err(format!("GPUI anchor {:?} is ambiguous", String::from_utf8_lossy(key))),
+        sites => Err(format!(
+            "GPUI anchor {:?} is ambiguous ({} leas)",
+            String::from_utf8_lossy(key),
+            sites.len()
+        )),
     }
 }
 
@@ -478,29 +507,40 @@ pub(super) fn basics(image: &Image, developer_mode: usize) -> Result<Basics, Str
         }
     }
     let children = children.ok_or("Div child storage field missing")?;
-    let div_child_text = decode(image, *div_child, 0x260)?
+    let mut texts: Vec<usize> = super::modal::callers(image, *push)
         .into_iter()
-        .map(|ins| ins.ip() as usize)
-        .filter(|&function| function != *div_child && image.function_start(function) == Some(function))
-        .find_map(|function| {
-            let calls = direct_calls(image, function, 0xd0, true).ok()?;
-            let [convert, sibling, ..] = calls.as_slice() else {
-                return None;
-            };
-            let compares: Vec<u8> = decode(image, *convert, 0xe0)
-                .ok()?
-                .into_iter()
-                .filter(|ins| {
-                    ins.mnemonic() == Mnemonic::Cmp
-                        && ins.op0_register() == Register::CL
-                        && ins.op1_kind() == OpKind::Immediate8
-                })
-                .map(|ins| ins.immediate8())
-                .collect();
-            let checks = compares.contains(&0xFF) && compares.contains(&0x19);
-            (checks && sibling == push).then_some(function)
-        })
-        .ok_or("Div SharedString child builder missing")?;
+        .filter_map(|site| image.function_start(site))
+        .filter(|function| function != div_child)
+        .collect();
+    texts.sort_unstable();
+    texts.dedup();
+    texts.retain(|&function| {
+        let Ok(calls) = direct_calls(image, function, 0xd0, true) else {
+            return false;
+        };
+        let [convert, sibling, ..] = calls.as_slice() else {
+            return false;
+        };
+        let Ok(convert) = decode(image, *convert, 0xe0) else {
+            return false;
+        };
+        let compares: Vec<u8> = convert
+            .into_iter()
+            .filter(|ins| {
+                ins.mnemonic() == Mnemonic::Cmp
+                    && ins.op0_register() == Register::CL
+                    && ins.op1_kind() == OpKind::Immediate8
+            })
+            .map(|ins| ins.immediate8())
+            .collect();
+        compares.contains(&0xFF) && compares.contains(&0x19) && sibling == push
+    });
+    let [div_child_text] = texts[..] else {
+        return Err(format!(
+            "Div SharedString child builder not unique ({} matches)",
+            texts.len()
+        ));
+    };
 
     Ok(Basics {
         sign_in,
@@ -548,8 +588,12 @@ fn page_read(image: &Image, function: usize, arg: Register) -> Option<usize> {
                 copies.push(ins.op0_register());
             }
         }
-        (ins.mnemonic() == Mnemonic::Mov
-            && ins.op1_kind() == OpKind::Memory
+        let reads = match ins.mnemonic() {
+            Mnemonic::Mov => ins.op1_kind() == OpKind::Memory,
+            Mnemonic::Cmp => ins.op0_kind() == OpKind::Memory,
+            _ => false,
+        };
+        (reads
             && ins.memory_size() == MemorySize::UInt8
             && ins.memory_index() == Register::None
             && copies.contains(&ins.memory_base()))
@@ -573,38 +617,35 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
     let page_at = page_read(image, render, args[1]).ok_or("settings active page field missing")?;
 
     // The settings view stores a new page byte, then calls the nav bridge.
-    let around = render.saturating_sub(0x8000);
-    let view = image.read(around, 0x10000).ok_or("settings view code outside image")?;
-    let mut navs = Vec::new();
-    for hit in memchr::memmem::find_iter(view, &(page_at as u32).to_le_bytes()).map(|offset| around + offset) {
-        for store in [hit.wrapping_sub(2), hit.wrapping_sub(3)] {
-            let Ok(mut code) = decode(image, store, 0x30) else {
-                continue;
-            };
-            let ins = code.decode();
-            if ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_kind() == OpKind::Memory
-                && ins.memory_size() == MemorySize::UInt8
-                && ins.memory_displacement64() as usize == page_at
-                && ins.next_ip() as usize == hit + 4
-            {
-                navs.extend(
-                    code.into_iter()
-                        .take(4)
-                        .find(|ins| ins.mnemonic() == Mnemonic::Call)
-                        .and_then(|ins| call_target(image, &ins)),
-                );
-            }
+    let stores = image
+        .find_code(&(page_at as u32).to_le_bytes())
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|hit| [(hit, hit.wrapping_sub(2)), (hit, hit.wrapping_sub(3))]);
+    let nav = choose(stores, Survivors::Agree, |(hit, store)| {
+        let mut code = decode(image, store, 0x30)?;
+        let ins = code.decode();
+        if ins.mnemonic() != Mnemonic::Mov
+            || ins.op0_kind() != OpKind::Memory
+            || ins.memory_size() != MemorySize::UInt8
+            || matches!(ins.memory_base(), Register::RBP | Register::RSP)
+            || ins.memory_displacement64() as usize != page_at
+            || ins.next_ip() as usize != hit + 4
+        {
+            return Err(format!("no page store at {store:#x}"));
         }
-    }
-    navs.sort_unstable();
-    navs.dedup();
-    let [nav] = navs[..] else {
-        return Err(format!("settings nav bridge not unique ({} matches)", navs.len()));
-    };
-    if page_read(image, nav, args[0]) != Some(page_at) {
-        return Err("settings nav bridge reads another page field".to_owned());
-    }
+        let nav = code
+            .into_iter()
+            .take(4)
+            .find(|ins| ins.mnemonic() == Mnemonic::Call)
+            .and_then(|ins| call_target(image, &ins))
+            .ok_or_else(|| format!("no call after the page store at {store:#x}"))?;
+        if page_read(image, nav, args[0]) != Some(page_at) {
+            return Err(format!("{nav:#x} reads another page field"));
+        }
+        Ok(nav)
+    })
+    .named("settings nav bridge")?;
 
     // The row builder indexes the section table right after loading it.
     let mut loops = Vec::new();
@@ -920,7 +961,12 @@ mod tests {
     use super::*;
     use crate::utils::image::testing::load;
 
-    fn located(variable: &str, buffers: [usize; 3]) -> Option<(Vec<u64>, Image, Basics, Builders, Sidebar, usize)> {
+    fn located(
+        variable: &str,
+        buffers: [usize; 3],
+        widgets: [usize; 6],
+        page_at: usize,
+    ) -> Option<(Vec<u64>, Image, Basics, Builders, Sidebar, usize)> {
         let (memory, image) = load(variable)?;
         let developer_mode = anchor(&image, b"set-devmode").unwrap();
         let basics = basics(&image, developer_mode).unwrap();
@@ -974,7 +1020,7 @@ mod tests {
                 builders.button_size,
                 builders.button_variant
             ],
-            [0x40, 0x230, 0x248, 0x298, 0x328, 0x323],
+            widgets,
         );
         assert_eq!([builders.svg.style_box, builders.raster.style_box], [0x410, 0x410]);
         let sidebar = sidebar(
@@ -983,20 +1029,23 @@ mod tests {
             &["icons/Settings.svg", "icons/Clock.svg", "icons/QrCode.svg"],
         )
         .unwrap();
-        assert_eq!((sidebar.page_at, &sidebar.icons[..]), (0x61f, &[547, 136, 510][..]));
+        assert_eq!((sidebar.page_at, &sidebar.icons[..]), (page_at, &[547, 136, 510][..]));
         let loader = asset_loader(&image).unwrap();
         Some((memory, image, basics, builders, sidebar, loader))
     }
 
     #[test]
     fn locates_windows_builders() {
-        let Some((_memory, image, basics, builders, sidebar, loader)) =
-            located("EQUICORD_TEST_PE", [0x248, 0x400, 0x600])
-        else {
+        let Some((_memory, image, basics, builders, sidebar, loader)) = located(
+            "EQUICORD_TEST_PE",
+            [0x258, 0x400, 0x600],
+            [0x40, 0x240, 0x258, 0x2b0, 0x320, 0x31c],
+            0x5bc,
+        ) else {
             return;
         };
         let rva = |addr: usize| addr - image.base;
-        let thunk = decode(&image, image.base + 0x8460650, 5).unwrap().decode();
+        let thunk = decode(&image, image.base + 0x351210, 5).unwrap().decode();
         assert_eq!(
             (thunk.mnemonic(), thunk.near_branch_target() as usize),
             (Mnemonic::Jmp, basics.into_any)
@@ -1012,7 +1061,7 @@ mod tests {
                 basics.div_child
             ]
             .map(rva),
-            [0x8457500, 0x132e51d0, 0x84600f0, 0x8460490, 0x845b430, 0x14b98b, 0x842bc60],
+            [0x350730, 0x12b03678, 0x4d8070, 0x4d8100, 0x350e90, 0xfab70f, 0x35a180],
         );
         assert_eq!(
             [
@@ -1025,7 +1074,7 @@ mod tests {
                 builders.button_new
             ]
             .map(rva),
-            [0x8cf0198, 0x842bcf0, 0x8b3aec0, 0xc4447, 0x8b8d766, 0x15c1f1, 0x9139375],
+            [0x8c236a6, 0x6eeac0, 0xa1d78b0, 0x10b6a34, 0x8f689ce, 0xfc122d, 0x92a9e7a],
         );
         assert_eq!(
             [
@@ -1036,8 +1085,9 @@ mod tests {
                 builders.raster.add
             ]
             .map(rva),
-            [0x8457710, 0x62ad0e0, 0x6342bf0, 0x8c6aaf0, 0x6427f60],
+            [0x59ca20, 0x59cad0, 0x59d6c0, 0x9e746b0, 0xa113d70],
         );
+        assert_eq!(builders.raster.fourth, RasterArg::App);
         let s = &sidebar;
         assert_eq!(
             [
@@ -1052,25 +1102,28 @@ mod tests {
                 loader
             ]
             .map(rva),
-            [0x10e06a, 0x10a711, 0x8b77abe, 0x89b0190, 0x8b77a96, 0x8b78255, 0x132e4e90, 0x132e8aee, 0x5e96e86],
+            [0xeb0184, 0xe90c0e, 0xea1083, 0x202e10, 0xe9be58, 0xeaebef, 0x12b03338, 0x12b17690, 0xd49ab4],
         );
         assert_eq!(
             [&s.table_starts, &s.table_ends, &s.bounds, &s.icon_sites]
                 .map(|sites| sites.iter().map(|&site| rva(site)).collect::<Vec<_>>()),
             [
-                vec![0x10d625, 0x1139eb, 0x113ab9],
-                vec![0x10d634],
-                vec![0x1139da],
-                vec![0x113d16]
+                vec![0x105d8b3, 0x10ad2cd, 0x10ad39a],
+                vec![0x105d8c2],
+                vec![0x10ad2bc],
+                vec![0x10ad8ce]
             ],
         );
     }
 
     #[test]
     fn locates_linux_builders() {
-        let Some((_memory, image, basics, builders, sidebar, loader)) =
-            located("EQUICORD_TEST_ELF", [0x248, 0x328, 0x558])
-        else {
+        let Some((_memory, image, basics, builders, sidebar, loader)) = located(
+            "EQUICORD_TEST_ELF",
+            [0x248, 0x328, 0x558],
+            [0x40, 0x230, 0x248, 0x298, 0x328, 0x323],
+            0x61f,
+        ) else {
             return;
         };
         let rva = |addr: usize| addr - image.base;

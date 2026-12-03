@@ -370,7 +370,7 @@ mod tests {
     fn skip_finds_the_gate_branch() {
         let patch = json!({ "find": "This app isn't available for your account", "skip": "load" });
         for (variable, rva, original, replace) in [
-            ("EQUICORD_TEST_PE", 0x58d4c56, &[0x74u8, 0x06][..], &[0x90u8, 0x90][..]),
+            ("EQUICORD_TEST_PE", 0x3d7c16, &[0x75u8][..], &[0xEBu8][..]),
             ("EQUICORD_TEST_ELF", 0xe4714e5, &[0x75], &[0xEB]),
         ] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {

@@ -1,18 +1,18 @@
 // Discord staff-gates devtools. On Ctrl+Shift+I we flip the real devtools flag
 // (bit 0 of byte 5 of the settings record) so its own close and pop-out controls
 // keep working. The code sites are found from the DISCORD_DESKTOP_DEVTOOLS_OPEN
-// string and the devtools.rs:315 panic Location.
+// string and the devtools.rs column 17 panic Locations.
 
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use iced_x86::{Code, Decoder, DecoderOptions, Mnemonic, Register};
+use iced_x86::{Code, Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 
 use crate::plugins::{Dev, Plugin};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{choose, Image, Survivors};
 
 pub static PLUGIN: Plugin = define_plugin! {
     name: "DevTools",
@@ -77,59 +77,57 @@ fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), St
     let Some((getter, getter_end)) = image.function_bounds(*lea) else {
         return Err(format!("devtools: no function around {lea:#x}"));
     };
-    let refs: Vec<usize> = image
-        .location(b"devtools.rs", 315, 17)
-        .into_iter()
-        .flat_map(|at| image.lea_refs(at))
-        .collect();
-    let [lea] = refs.as_slice() else {
-        return Err(format!("devtools: popout fn not unique ({} refs)", refs.len()));
-    };
-    let Some((start, end)) = image.function_bounds(*lea) else {
-        return Err(format!("devtools: no function around {lea:#x}"));
-    };
-    let calls = image.calls_in(start, end);
-
     // Render gate: call readiness; test al,al; je; ...; call getter.
-    let mut chain = Vec::new();
-    for &(_, render) in &calls {
-        let Some((from, to)) = image.function_bounds(render).filter(|&(from, _)| from == render) else {
-            continue;
-        };
-        for pair in image.calls_in(from, to).windows(2) {
-            if pair[1].1 != getter {
+    let functions = image.functions_at_column(b"ui/devtools.rs", 17);
+    let (je, readiness, calls) = choose(functions, Survivors::One, |(start, end)| {
+        let calls = image.calls_in(start, end);
+        let mut chain = Vec::new();
+        for &(_, render) in &calls {
+            let Some((from, to)) = image.function_bounds(render).filter(|&(from, _)| from == render) else {
                 continue;
-            }
-            let code = image.read(pair[0].0, 0x20).unwrap_or_default();
-            let mut decoder = Decoder::with_ip(64, code, pair[0].0 as u64, DecoderOptions::NONE);
-            let [_, test, je] = [decoder.decode(), decoder.decode(), decoder.decode()];
-            if test.mnemonic() == Mnemonic::Test
-                && test.op0_register() == Register::AL
-                && test.op1_register() == Register::AL
-                && je.mnemonic() == Mnemonic::Je
-            {
-                chain.push((je.ip() as usize, pair[0].1));
+            };
+            for pair in image.calls_in(from, to).windows(2) {
+                if pair[1].1 != getter {
+                    continue;
+                }
+                let code = image.read(pair[0].0, 0x20).unwrap_or_default();
+                let mut decoder = Decoder::with_ip(64, code, pair[0].0 as u64, DecoderOptions::NONE);
+                let [_, test, je] = [decoder.decode(), decoder.decode(), decoder.decode()];
+                if test.mnemonic() == Mnemonic::Test
+                    && test.op0_register() == Register::AL
+                    && test.op1_register() == Register::AL
+                    && je.mnemonic() == Mnemonic::Je
+                {
+                    chain.push((je.ip() as usize, pair[0].1));
+                }
             }
         }
-    }
-    chain.sort_unstable();
-    chain.dedup();
-    let [(je, readiness)] = chain[..] else {
-        return Err(format!(
-            "devtools: render-gate signature not unique ({} matches)",
-            chain.len()
-        ));
-    };
+        chain.sort_unstable();
+        chain.dedup();
+        match chain[..] {
+            [(je, readiness)] => Ok((je, readiness, calls)),
+            _ => Err(format!("render gate not unique ({} matches)", chain.len())),
+        }
+    })
+    .named("devtools: popout fn")?;
 
     let mut popout = Vec::new();
     for &(call, _) in calls.iter().filter(|&&(_, target)| target == readiness) {
         let code = image.read(call, 0x20).unwrap_or_default();
-        let mut decoder = Decoder::with_ip(64, code, call as u64, DecoderOptions::NONE);
-        let [_, test, jne, after] = [decoder.decode(), decoder.decode(), decoder.decode(), decoder.decode()];
-        let (test, jne) = if test.mnemonic() == Mnemonic::Nop {
-            (jne, after)
-        } else {
-            (test, jne)
+        let mut code = Decoder::with_ip(64, code, call as u64, DecoderOptions::NONE)
+            .into_iter()
+            .skip(1)
+            .skip_while(|ins| {
+                ins.mnemonic() == Mnemonic::Nop
+                    || (ins.mnemonic() == Mnemonic::Mov
+                        && ins.op0_kind() == OpKind::Register
+                        && !matches!(
+                            ins.op0_register(),
+                            Register::RAX | Register::EAX | Register::AX | Register::AL | Register::AH
+                        ))
+            });
+        let (Some(test), Some(jne)) = (code.next(), code.next()) else {
+            continue;
         };
         if test.mnemonic() == Mnemonic::Test
             && test.op0_register() == Register::AL
@@ -255,7 +253,7 @@ mod tests {
                 popout.into_iter().map(rva).collect::<Vec<_>>(),
                 resolver.map(rva)
             ),
-            (0x3c54daf, 0x3c54ac3, vec![0x3aabfad], Some(0xe457410))
+            (0x522d5f, 0x4d8670, vec![0x54d019], Some(0x4d88fe))
         );
     }
 }

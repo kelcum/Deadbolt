@@ -78,7 +78,10 @@ extern "C-unwind" fn track_detour(
 ) -> usize {
     // The tracker asks the gate before anything else, so it reads this skip.
     // SAFETY: the event name is a &str.
-    SKIP_NEXT.set(blocked(unsafe { std::slice::from_raw_parts(name, len) }, Some(properties)));
+    SKIP_NEXT.set(blocked(
+        unsafe { std::slice::from_raw_parts(name, len) },
+        Some(properties),
+    ));
     // SAFETY: set before the entry is patched.
     let original: Track = unsafe { std::mem::transmute(TRACK_TRAMP.load(Ordering::Acquire)) };
     original(out, analytics, flag, name, len, properties, a, b, c)
@@ -166,7 +169,7 @@ mod tests {
     #[test]
     fn locates_the_event_gate() {
         for (variable, expected) in [
-            ("EQUICORD_TEST_PE", [0x7a7be00, 0x7a765dc]),
+            ("EQUICORD_TEST_PE", [0xad259, 0xaddbe]),
             ("EQUICORD_TEST_ELF", [0x18748624, 0x18742f55]),
         ] {
             let Some((_memory, image)) = load(variable) else {

@@ -1,26 +1,74 @@
 use core::ffi::c_void;
 use core::mem::transmute;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 
-use super::locate::abi;
+use super::locate::{abi, branch_target, call_target};
 use super::{anchor, direct_calls, Button, Callback, CallbackVtable, Div, Gpui, SharedString, BASICS, CONTROLS};
-use crate::utils::image::Image;
+use crate::utils::image::{choose, Image, Survivors};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EntityLookup {
+    function: usize,
+    entities: usize,
+}
+
+const ENTITY_MAP_MAX: usize = 0x1000;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EntityRead {
+    read: usize,
+    workspace: usize,
+    lookup: EntityLookup,
+}
 
 struct Modals {
     settings: usize,
-    read: usize,
-    workspace: usize,
+    entity: Result<EntityRead, String>,
     update: usize,
     api: usize,
     confirm: usize,
     builder: usize,
-    cancel: usize,
-    variant: usize,
+    wrapper: usize,
+    body: usize,
 }
+
+#[derive(Debug, PartialEq)]
+enum Confirm {
+    Labels { cancel: usize, variant: usize },
+    Records { cancel_drop: usize },
+}
+
+#[repr(C)]
+struct IntlRecord {
+    key: *const u8,
+    key_len: usize,
+    text: *const u8,
+    text_len: usize,
+    hash: u64,
+}
+
+impl IntlRecord {
+    const fn new(key: &'static str, text: &'static str) -> IntlRecord {
+        let (bytes, mut hash, mut at) = (key.as_bytes(), 0xcbf2_9ce4_8422_2325u64, 0);
+        while at < bytes.len() {
+            hash = (hash ^ bytes[at] as u64).wrapping_mul(0x0100_0000_01b3);
+            at += 1;
+        }
+        IntlRecord {
+            key: key.as_ptr(),
+            key_len: key.len(),
+            text: text.as_ptr(),
+            text_len: text.len(),
+            hash,
+        }
+    }
+}
+
+const CONFIRM_RECORDS_BODY: usize = 0xf0;
 
 // A view modal: our own AnyView whose render fn wraps our Div in Phoenix's Modal.
 // See docs/re/view-modal.md.
@@ -41,6 +89,7 @@ struct ModalBuffer([u8; 0x400]);
 type Content = fn(&Gpui, &'static str) -> Div;
 
 static MODALS: OnceLock<Modals> = OnceLock::new();
+static CONFIRM: OnceLock<Confirm> = OnceLock::new();
 static VIEWS: OnceLock<Views> = OnceLock::new();
 // Mana Button tooltip text (Option<SharedString>) and position (Option<u8>) offsets.
 static TOOLTIP: OnceLock<(usize, usize)> = OnceLock::new();
@@ -49,6 +98,7 @@ static SCOPE: OnceLock<usize> = OnceLock::new();
 // The profile card's View Full Profile: the app API slot that opens a user's full
 // profile, the builder of its context argument and the context's "not from a popout"
 // flag, and the wrapper Phoenix calls the slot through. See docs/re/user-profile.md.
+#[derive(PartialEq)]
 struct Profile {
     slot: usize,
     context: usize,
@@ -73,10 +123,32 @@ struct Avatars {
     size: usize,
 }
 static AVATARS: OnceLock<Avatars> = OnceLock::new();
+#[derive(Clone, Copy)]
+enum AvatarOutcome {
+    Unprepared,
+    NoScope,
+    OutsideRender,
+    NoSession,
+    NotCached,
+    Built,
+}
+impl AvatarOutcome {
+    fn describe(self) -> &'static str {
+        match self {
+            AvatarOutcome::Unprepared => "refused, the avatar calls were not found",
+            AvatarOutcome::NoScope => "refused, the account scope was not found",
+            AvatarOutcome::OutsideRender => "refused, no app or workspace while rendering",
+            AvatarOutcome::NoSession => "refused, no session for the workspace account",
+            AvatarOutcome::NotCached => "refused, the user is not cached and has no member entry",
+            AvatarOutcome::Built => "built from the user store",
+        }
+    }
+}
+static AVATAR_OUTCOMES: AtomicU8 = AtomicU8::new(0);
 // Mana's text input: a FieldState entity that owns the text and a TextInput element
 // built from it on every render. See docs/re/text-input.md.
 struct Inputs {
-    lookup: usize,
+    lookup: EntityLookup,
     field_new: usize,
     field_value: usize,
     value_at: usize,
@@ -94,6 +166,8 @@ struct Field {
 static FIELDS: Mutex<BTreeMap<&'static str, Field>> = Mutex::new(BTreeMap::new());
 #[repr(C, align(16))]
 struct InputBuffer([u8; 0x200]);
+#[repr(C, align(16))]
+struct AvatarBuffer([u8; 0x200]);
 // The app and window while our modal renders, for content that reads Phoenix state.
 static RENDER_APP: AtomicUsize = AtomicUsize::new(0);
 static RENDER_WINDOW: AtomicUsize = AtomicUsize::new(0);
@@ -128,11 +202,11 @@ unsafe extern "C" fn on_info(action: *const [usize; 3], _event: *const c_void, _
     if id == 0 {
         return;
     }
-    let mut strings = [SharedString::new(title), SharedString::new(message)];
+    let mut strings = [title, message];
     let name = "discord_desktop_app_api::workspace::Workspace";
     // SAFETY: update_entity leases the workspace and calls our closure with it and the app.
     unsafe {
-        let update: extern "C" fn(*mut c_void, *const u64, *const u8, usize, *mut SharedString, *const CallbackVtable) =
+        let update: extern "C" fn(*mut c_void, *const u64, *const u8, usize, *mut &'static str, *const CallbackVtable) =
             transmute(modals.update);
         update(
             app,
@@ -146,22 +220,46 @@ unsafe extern "C" fn on_info(action: *const [usize; 3], _event: *const c_void, _
 }
 
 unsafe extern "C" fn on_workspace(
-    strings: *const [SharedString; 2],
+    strings: *const [&'static str; 2],
     workspace: *mut c_void,
     _vtable: *const c_void,
     app: *mut c_void,
 ) {
-    let modals = MODALS.get().unwrap();
+    let (Some(modals), Some(layout)) = (MODALS.get(), CONFIRM.get()) else {
+        return;
+    };
     let mut body = [0u8; 0x100];
     let mut close = [0usize; 2];
     // SAFETY: the confirm body builder and the app API slot take these buffers and the leased workspace.
     unsafe {
         let [title, message] = *strings;
-        let builder: extern "C" fn(*mut u8, *const SharedString, *const SharedString, *const SharedString) =
-            transmute(modals.builder);
-        builder(body.as_mut_ptr(), &title, &message, &SharedString::new("Close"));
-        body[modals.cancel] = 0xff; // None hides the cancel button.
-        body[modals.variant] = 0;
+        match *layout {
+            Confirm::Labels { cancel, variant } => {
+                let builder: extern "C" fn(*mut u8, *const SharedString, *const SharedString, *const SharedString) =
+                    transmute(modals.builder);
+                builder(
+                    body.as_mut_ptr(),
+                    &SharedString::new(title),
+                    &SharedString::new(message),
+                    &SharedString::new("Close"),
+                );
+                body[cancel] = 0xff;
+                body[variant] = 0;
+            }
+            Confirm::Records { cancel_drop } => {
+                let records = [
+                    IntlRecord::new("EQUICORD_INFO_TITLE", title),
+                    IntlRecord::new("EQUICORD_INFO_BODY", message),
+                    IntlRecord::new("EQUICORD_INFO_CLOSE", "Close"),
+                ];
+                let builder: extern "C" fn(*mut u8, *const IntlRecord, *const IntlRecord, *const IntlRecord) =
+                    transmute(modals.builder);
+                builder(body.as_mut_ptr(), &records[0], &records[1], &records[2]);
+                let drop: extern "C" fn(*mut u8) = transmute(cancel_drop);
+                drop(body.as_mut_ptr());
+                info_records(&mut body);
+            }
+        }
         let api: extern "C" fn(*mut c_void) -> *const u8 = transmute(modals.api);
         let table = api(app);
         if table.is_null() {
@@ -178,6 +276,11 @@ unsafe extern "C" fn on_workspace(
             app,
         );
     }
+}
+
+fn info_records(body: &mut [u8; 0x100]) {
+    body[..8].fill(0);
+    body[CONFIRM_RECORDS_BODY - 8] = 0;
 }
 
 unsafe extern "C" fn on_close(_action: *const usize, _window: *mut c_void, _app: *mut c_void) {}
@@ -334,7 +437,7 @@ fn update_workspace(app: *mut c_void, data: *mut c_void, vtable: &'static Callba
 }
 
 // Direct calls of target and, on Linux, calls through its GOT slot.
-fn callers(image: &Image, target: usize) -> Vec<usize> {
+pub(super) fn callers(image: &Image, target: usize) -> Vec<usize> {
     let slots = image.pointer_refs(target);
     let mut callers = image.call_refs(target);
     if let Some(code) = image.code().filter(|_| !slots.is_empty()) {
@@ -400,8 +503,17 @@ unsafe extern "C" fn on_open_view(
     }
 }
 
-unsafe extern "C" fn render_view(sret: *mut u8, _view: *const u8, window: *mut c_void, _app: *mut c_void) -> *mut u8 {
+unsafe extern "C" fn render_view(sret: *mut u8, view: *const u8, window: *mut c_void, _app: *mut c_void) -> *mut u8 {
     let views = VIEWS.get().unwrap();
+    if let Some(entity) = entity_read().map(|entity| entity.lookup) {
+        // SAFETY: the AnyView starts with its entity id, which Entity::read passes to this
+        // lookup the same way. Reading the entity in render lets its notify redraw the modal.
+        unsafe {
+            let [generation, slot] = view.cast::<[u32; 2]>().read_unaligned();
+            let lookup: extern "C" fn(usize, u32, u32) -> *const u8 = transmute(entity.function);
+            lookup(_app as usize + entity.entities, generation, slot);
+        }
+    }
     let (name, content) = SHOWN
         .lock()
         .unwrap_or_else(|err| err.into_inner())
@@ -410,7 +522,7 @@ unsafe extern "C" fn render_view(sret: *mut u8, _view: *const u8, window: *mut c
     let mut built = ModalBuffer([0; 0x400]);
     RENDER_APP.store(_app as usize, Ordering::Relaxed);
     RENDER_WINDOW.store(window as usize, Ordering::Relaxed);
-    let mut body = content(&Gpui, name);
+    let mut body = super::render_with_app(_app, || content(&Gpui, name));
     RENDER_APP.store(0, Ordering::Relaxed);
     RENDER_WINDOW.store(0, Ordering::Relaxed);
     // SAFETY: the Modal builders move their inputs; both buffers fit the Modal.
@@ -444,45 +556,113 @@ unsafe extern "C" fn on_close_view(
     close(workspace, app);
 }
 
-fn located(image: &Image, file: &[u8], line: u32, col: u32) -> Result<usize, String> {
-    let sites: Vec<usize> = image
-        .location(file, line, col)
+// ASM: the host key thunk is `call reader; mov rcx, rax; add rsp; jmp leaf`, the leaf loads two Workspace fields and jumps to the rax:rdx key helper.
+fn prepare_scope(image: &Image) -> Result<usize, String> {
+    let (args, _) = abi(image);
+    let mut readers: Vec<usize> = image
+        .find(WORKSPACE_TYPE.as_bytes())
         .into_iter()
-        .flat_map(|at| image.lea_refs(at))
+        .flat_map(|name| image.lea_refs(name))
+        .filter_map(|site| image.function_start(site))
         .collect();
-    match sites.as_slice() {
-        [site] => Ok(*site),
-        _ => Err(format!(
-            "{}:{line}:{col} not unique ({} leas)",
-            String::from_utf8_lossy(file),
-            sites.len()
-        )),
-    }
+    readers.sort_unstable();
+    readers.dedup();
+    choose(readers, Survivors::One, |reader| {
+        let lookup = *direct_calls(image, reader, 0x10, false)?
+            .first()
+            .ok_or("no entity lookup")?;
+        let loads = |at: u64| {
+            move |ins: &Instruction| {
+                ins.mnemonic() == Mnemonic::Mov
+                    && ins.memory_base() == args[0]
+                    && ins.memory_index() == Register::None
+                    && ins.memory_displacement64() == at
+                    && ins.memory_size() == MemorySize::UInt64
+            }
+        };
+        let head: Vec<_> = code(image, lookup, 0x20)?
+            .into_iter()
+            .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
+            .collect();
+        if !head.iter().any(loads(0)) || !head.iter().any(loads(8)) {
+            return Err(format!("{lookup:#x} does not read an app and an entity id"));
+        }
+        choose(callers(image, reader), Survivors::One, |site| {
+            host_key_thunk(image, site, args)
+        })
+        .named("host key thunk")
+    })
+    .named("workspace host key fn")
 }
 
-// The DM panel's View Full Profile computes the account window's host key with the
-// call right before a wrapper around an app API slot.
-fn prepare_scope(image: &Image, api: usize) -> Result<usize, String> {
-    // The string has several leas; this one leads to the wrapper.
-    let scopes: Vec<usize> = image
-        .find(b"dm-profile-view-full")
+const MAX_INSTRUCTION: usize = 15;
+
+fn host_key_thunk(image: &Image, site: usize, args: [Register; 4]) -> Result<usize, String> {
+    let start = image.function_start(site).ok_or("thunk outside a function")?;
+    if site - start > MAX_INSTRUCTION {
+        return Err(format!("{site:#x} is not a read then jump thunk"));
+    }
+    let thunk = code(image, start, site + 0x20 - start)?;
+    let call = thunk
+        .iter()
+        .position(|ins| ins.ip() as usize == site)
+        .ok_or("thunk call not decoded")?;
+    let leaf = match &thunk[call..] {
+        [_, mov, _, jmp, ..]
+            if call <= 1
+                && mov.mnemonic() == Mnemonic::Mov
+                && mov.op0_register() == args[0]
+                && mov.op1_register() == Register::RAX
+                && jmp.mnemonic() == Mnemonic::Jmp =>
+        {
+            branch_target(image, jmp)
+        }
+        _ => None,
+    }
+    .ok_or_else(|| format!("{site:#x} is not a read then jump thunk"))?;
+    let helper = match code(image, leaf, 0x20)?.as_slice() {
+        [load, field, mov, jmp, ..]
+            if load.mnemonic() == Mnemonic::Mov
+                && load.op0_register() == Register::RAX
+                && load.memory_base() == args[0]
+                && field.mnemonic() == Mnemonic::Lea
+                && field.op0_register() == args[1]
+                && field.memory_base() == args[0]
+                && mov.op0_register() == args[0]
+                && mov.op1_register() == Register::RAX
+                && jmp.mnemonic() == Mnemonic::Jmp =>
+        {
+            branch_target(image, jmp)
+        }
+        _ => None,
+    }
+    .ok_or_else(|| format!("{leaf:#x} is not a Workspace field leaf"))?;
+    let pair = code(image, helper, 0x20)?
         .into_iter()
-        .flat_map(|string| image.lea_refs(string))
-        .filter_map(|site| {
-            let calls = direct_calls(image, site, 0x100, false).ok()?;
-            let at = calls.iter().position(|&call| {
-                direct_calls(image, call, 0x80, false).is_ok_and(|calls| calls.first() == Some(&api))
-            })?;
-            calls.get(at.checked_sub(1)?).copied()
+        .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
+        .any(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.op0_register() == Register::RDX
+                && ins.op1_register() == Register::RAX
+        });
+    if !pair {
+        return Err(format!("{helper:#x} does not return a pair"));
+    }
+    let used = callers(image, start).into_iter().any(|caller| {
+        code(image, caller, 0x20).is_ok_and(|after| {
+            after.iter().skip(1).take(4).any(|ins| {
+                ins.op_count() > 1 && ins.op1_kind() == OpKind::Register && ins.op1_register() == Register::RDX
+            })
         })
-        .collect();
-    let [scope] = scopes[..] else {
-        return Err(format!("profile host key fn not unique ({} matches)", scopes.len()));
-    };
-    Ok(scope)
+    });
+    if !used {
+        return Err(format!("no caller of {start:#x} reads the second word of the key"));
+    }
+    Ok(start)
 }
 
 fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
+    let (_, args32) = abi(image);
     // Avatar::new(&str) is called right before this lea, then the image calls.
     let site = anchor(image, b"a11y-preview-status")?;
     let (start, end) = image.function_bounds(site).ok_or("avatar preview function missing")?;
@@ -533,8 +713,46 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
         ));
     };
     let into_any = *into_any;
-    if size >= 0x178 {
-        return Err("Avatar layout changed".to_owned());
+    let avatar_len = code(image, *source, 0x100)?
+        .windows(3)
+        .find(|copy| {
+            copy[0].mnemonic() == Mnemonic::Mov
+                && copy[0].op0_register() == args32[2]
+                && copy[0].op1_kind() == OpKind::Immediate32
+                && copy[1..].iter().any(|ins| ins.mnemonic() == Mnemonic::Call)
+        })
+        .map(|copy| copy[0].immediate32() as usize)
+        .ok_or("Avatar size missing from its source setter")?;
+    if size >= avatar_len || avatar_len > size_of::<AvatarBuffer>() {
+        return Err(format!(
+            "Avatar is 0x{avatar_len:x} bytes with its size index at 0x{size:x}, expected at most 0x{:x}",
+            size_of::<AvatarBuffer>()
+        ));
+    }
+    let url = crate::api::users::avatar_url_builder(image)?;
+    let options = callers(image, url).into_iter().any(|site| {
+        let Some(start) = image.function_start(site) else {
+            return false;
+        };
+        code(image, start, site - start).is_ok_and(|before| {
+            let near = &before[before.len().saturating_sub(16)..];
+            near.iter().any(|scale| {
+                scale.mnemonic() == Mnemonic::Mov
+                    && scale.memory_size() == MemorySize::UInt32
+                    && scale.memory_displacement64() == 4
+                    && scale.op1_kind() == OpKind::Immediate32
+                    && scale.immediate32() == 1.0f32.to_bits()
+                    && near.iter().any(|flags| {
+                        flags.op0_kind() == OpKind::Memory
+                            && flags.memory_size() == MemorySize::UInt16
+                            && flags.memory_base() == scale.memory_base()
+                            && flags.memory_displacement64() == 8
+                    })
+            })
+        })
+    });
+    if !options {
+        return Err("avatar url options changed".to_owned());
     }
     let mut sessions: Vec<usize> = image
         .find(b"call for an ended sign-in; using its connection")
@@ -548,9 +766,7 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
     };
     Ok(Avatars {
         session,
-        url: image
-            .function_start(located(image, b"media.rs", 2512, 24)?)
-            .ok_or("avatar_url missing")?,
+        url,
         image: *from_string,
         image_flag: *flag,
         new,
@@ -563,24 +779,85 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
 // The profile card's View Full Profile calls an app API slot through a wrapper that
 // reads it right after the getter.
 fn prepare_profile(image: &Image, api: usize) -> Result<Profile, String> {
-    // The card builds the slot's context argument in the second call after this Location.
-    let calls = direct_calls(image, located(image, b"render.rs", 2208, 47)?, 0x40, false)?;
+    let sites = image.column_refs(b"nav/profile/render.rs", 47);
+    choose(sites, Survivors::One, |site| profile_at(image, api, site)).named("profile card")
+}
+
+fn profile_at(image: &Image, api: usize, site: usize) -> Result<Profile, String> {
+    let calls = direct_calls(image, site, 0x50, false)?;
     let [_, card, ..] = calls.as_slice() else {
         return Err("profile card calls missing".to_owned());
     };
     let [context] = direct_calls(image, *card, 0x80, true)?[..] else {
         return Err("profile context missing".to_owned());
     };
-    // The click handler calls the wrapper right after the context builder.
-    let wrappers: Vec<usize> = callers(image, context)
+    let (args, _) = abi(image);
+    let body = code(image, context, 0x300)?;
+    let store = |ins: &Instruction| {
+        ins.op0_kind() == OpKind::Memory && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
+    };
+    let clears = |ins: &Instruction| {
+        store(ins)
+            && match ins.mnemonic() {
+                Mnemonic::Mov => ins.op1_kind() == OpKind::Immediate8,
+                Mnemonic::And => ins.op1_kind() == OpKind::Immediate8to16 && ins.immediate8to16() == 0,
+                _ => false,
+            }
+    };
+    let flag = body
+        .windows(2)
+        .find(|pair| {
+            pair[0].mnemonic() == Mnemonic::Mov
+                && store(&pair[0])
+                && pair[0].op1_kind() == OpKind::Register
+                && pair[0].memory_size() == MemorySize::UInt8
+                && clears(&pair[1])
+                && pair[1].memory_base() == pair[0].memory_base()
+        })
+        .ok_or("profile context flag missing")?[1]
+        .memory_displacement64() as usize;
+    let tests_context = |wrapper: usize| {
+        code(image, wrapper, 0x40).is_ok_and(|head| {
+            head.iter()
+                .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
+                .any(|ins| {
+                    ins.mnemonic() == Mnemonic::Cmp
+                        && ins.memory_base() == args[1]
+                        && ins.memory_size() == MemorySize::UInt8
+                        && ins.memory_displacement64() as usize == flag + 1
+                })
+        })
+    };
+    let mut wrappers: Vec<usize> = callers(image, context)
         .into_iter()
         .filter_map(|at| direct_calls(image, at, 0x40, true).ok()?.get(1).copied())
-        .filter(|&call| direct_calls(image, call, 0x80, false).is_ok_and(|calls| calls.first() == Some(&api)))
+        .chain(
+            callers(image, api)
+                .into_iter()
+                .filter_map(|at| image.function_start(at))
+                .filter(|&wrapper| tests_context(wrapper)),
+        )
         .collect();
-    let [wrapper] = wrappers[..] else {
-        return Err(format!("profile card wrapper not unique ({} matches)", wrappers.len()));
-    };
-    let instructions = code(image, wrapper, 0x80)?;
+    wrappers.sort_unstable();
+    wrappers.dedup();
+    let (wrapper, slot) = choose(wrappers, Survivors::One, |wrapper| {
+        profile_slot(image, api, wrapper, args)
+    })
+    .named("profile card wrapper")?;
+    if slot > 0x4000 || flag >= 0x58 {
+        return Err("profile layout changed".to_owned());
+    }
+    Ok(Profile {
+        slot,
+        context,
+        flag,
+        wrapper,
+        image: (image.base, image.size),
+    })
+}
+
+fn profile_slot(image: &Image, api: usize, wrapper: usize, args: [Register; 4]) -> Result<(usize, usize), String> {
+    let instructions = code(image, wrapper, 0x100)?;
     let getter = instructions
         .iter()
         .position(|ins| direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [api]))
@@ -593,35 +870,37 @@ fn prepare_profile(image: &Image, api: usize) -> Result<Profile, String> {
         })
         .ok_or("profile slot missing")?
         .memory_displacement64() as usize;
-    // The context builder stores its has-context argument into out, then clears the flag.
-    let body = code(image, context, 0x300)?;
-    let store = |ins: &Instruction| {
-        ins.mnemonic() == Mnemonic::Mov
-            && ins.op0_kind() == OpKind::Memory
-            && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
-    };
-    let flag = body
-        .windows(2)
-        .find(|pair| {
-            store(&pair[0])
-                && pair[0].op1_kind() == OpKind::Register
-                && pair[0].memory_size() == MemorySize::UInt8
-                && store(&pair[1])
-                && pair[1].memory_base() == pair[0].memory_base()
-                && pair[1].op1_kind() == OpKind::Immediate8
+    let call = getter
+        + 1
+        + instructions[getter + 1..]
+            .iter()
+            .position(|ins| ins.mnemonic() == Mnemonic::Call)
+            .ok_or("profile slot call missing")?;
+    let (registers, stack) = if args[0] == Register::RDI { (6, 0) } else { (4, 0x20) };
+    let mut slots: Vec<u64> = instructions[getter..call]
+        .iter()
+        .filter(|ins| {
+            ins.mnemonic() != Mnemonic::Push
+                && ins.op0_kind() == OpKind::Memory
+                && ins.memory_base() == Register::RSP
+                && ins.memory_index() == Register::None
+                && (stack..stack + 0x40).contains(&ins.memory_displacement64())
         })
-        .ok_or("profile context flag missing")?[1]
-        .memory_displacement64() as usize;
-    if slot > 0x4000 || flag >= 0x58 {
-        return Err("profile layout changed".to_owned());
+        .map(|ins| ins.memory_displacement64())
+        .collect();
+    slots.sort_unstable();
+    slots.dedup();
+    let pushed = instructions[getter..call]
+        .iter()
+        .filter(|ins| ins.mnemonic() == Mnemonic::Push)
+        .count();
+    if registers + slots.len() + pushed != 9 {
+        return Err(format!(
+            "profile slot takes {} arguments, expected 9",
+            registers + slots.len() + pushed
+        ));
     }
-    Ok(Profile {
-        slot,
-        context,
-        flag,
-        wrapper,
-        image: (image.base, image.size),
-    })
+    Ok((wrapper, slot))
 }
 
 // Discord sets a tooltip on the devtools "Already subscribed" button with
@@ -653,12 +932,8 @@ fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
     }
 }
 
-fn prepare_inputs(image: &Image, read: usize) -> Result<Inputs, String> {
+fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String> {
     let (_, args32) = abi(image);
-    // Entity::read looks the entity up before it checks the type.
-    let lookup = *direct_calls(image, read, 0x20, false)?
-        .first()
-        .ok_or("entity lookup missing")?;
     // The platform picker creates its FieldState right before this string, then sets
     // its value and drops its Context's weak handle.
     let picker = anchor(image, b"8080")?;
@@ -950,10 +1225,25 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
             (jump.mnemonic() == Mnemonic::Jmp).then_some((pair[0].1, add(offset)?))
         })
         .ok_or("settings workspace handle missing")?;
+    let entity = entity_lookup(image, read, args).map(|lookup| EntityRead {
+        read,
+        workspace,
+        lookup,
+    });
     let updates: Vec<usize> = calls
         .iter()
         .filter(|&&(at, _)| {
-            section[at.saturating_sub(3)..at].windows(2).any(|pair| {
+            let moves = section[..at]
+                .iter()
+                .rev()
+                .take_while(|ins| {
+                    ins.mnemonic() == Mnemonic::Mov
+                        && ins.op0_kind() == OpKind::Register
+                        && ins.op1_kind() == OpKind::Register
+                        && ins.op0_register() != args[3]
+                })
+                .count();
+            section[..at - moves].windows(2).last().is_some_and(|pair| {
                 pair[0].mnemonic() == Mnemonic::Push
                     && pair[1].mnemonic() == Mnemonic::Pop
                     && pair[1].op0_register() == args[3]
@@ -968,8 +1258,24 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
 
     // Reset Voice and Video Settings builds a confirm body, then hands it to
     // the app API's confirm modal slot from its wrapper.
-    let reset = anchor(image, b"RESET_VOICE_AND_VIDEO_SETTINGS")?;
-    let (builder, api, confirm, body) = direct_calls(image, reset, 0x100, false)?
+    let body_key = b"RESET_VOICE_SETTINGS_BODY";
+    let resets: Vec<usize> = image
+        .find(b"RESET_VOICE_AND_VIDEO_SETTINGS")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .chain(
+            image
+                .find(body_key)
+                .into_iter()
+                .flat_map(|at| image.pointer_refs(at))
+                .filter(|&record| image.read(record + 8, 8) == Some(&body_key.len().to_le_bytes()[..]))
+                .flat_map(|record| image.lea_refs(record)),
+        )
+        .collect();
+    let [reset] = resets[..] else {
+        return Err(format!("reset voice settings not unique ({} matches)", resets.len()));
+    };
+    let (builder, wrapper, api, confirm, body) = direct_calls(image, reset, 0x100, false)?
         .into_iter()
         .find_map(|opener| {
             let calls = direct_calls(image, opener, 0x80, false).ok()?;
@@ -990,16 +1296,187 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
                         && ins.memory_base() == Register::RAX
                 })?
                 .memory_displacement64() as usize;
-            let body = rest.windows(2).find(|pair| {
-                pair[0].mnemonic() == Mnemonic::Push
-                    && pair[1].mnemonic() == Mnemonic::Pop
-                    && pair[1].op0_register() == Register::RCX
-            })?[0]
-                .immediate8to64() as usize;
-            Some((*builder, api, confirm, body))
+            let body = rest
+                .windows(2)
+                .find_map(|pair| match (pair[0].mnemonic(), pair[1].mnemonic()) {
+                    (Mnemonic::Push, Mnemonic::Pop) if pair[1].op0_register() == Register::RCX => {
+                        Some(pair[0].immediate8to64() as usize)
+                    }
+                    (Mnemonic::Mov, _)
+                        if pair[0].op0_register() == Register::ECX && pair[0].op1_kind() == OpKind::Immediate32 =>
+                    {
+                        Some(pair[0].immediate32() as usize)
+                    }
+                    _ => None,
+                })?;
+            Some((*builder, *wrapper, api, confirm, body))
         })
         .ok_or("confirm modal API missing")?;
-    let builder_code = code(image, builder, 0x100)?;
+    if body > 0x100 || confirm > 0x4000 {
+        return Err("confirm modal API layout changed".to_owned());
+    }
+    Ok(Modals {
+        settings,
+        entity,
+        update,
+        api,
+        confirm,
+        builder,
+        wrapper,
+        body,
+    })
+}
+
+fn entity_lookup(image: &Image, read: usize, args: [Register; 4]) -> Result<EntityLookup, String> {
+    let (_, end) = image
+        .function_bounds(read)
+        .ok_or_else(|| format!("entity read {read:#x} has no function bounds"))?;
+    let bytes = image.read(read, end - read).ok_or("modal code outside image")?;
+    let read_code = Decoder::with_ip(64, bytes, read as u64, DecoderOptions::NONE);
+    let (call, entities) = app_entities(read_code, args).map_err(|err| format!("entity read {read:#x}: {err}"))?;
+    let function = call_target(image, &call).unwrap_or_default();
+    let code = image.code().ok_or("the image has no code section")?;
+    if !(code.base..code.base + code.size).contains(&function) {
+        return Err(format!(
+            "entity read {read:#x}: the lookup call at {:#x} leaves the code",
+            call.ip()
+        ));
+    }
+    Ok(EntityLookup { function, entities })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Held {
+    Entity,
+    App,
+    AppPlus(usize),
+    IdLow,
+    IdHigh,
+    Unknown,
+}
+
+fn app_entities(
+    read: impl IntoIterator<Item = Instruction>,
+    args: [Register; 4],
+) -> Result<(Instruction, usize), &'static str> {
+    let family = |register: Register| match register {
+        wide if wide.is_gpr64() => Some(wide as usize - Register::RAX as usize),
+        low if low.is_gpr32() => Some(low as usize - Register::EAX as usize),
+        _ => None,
+    };
+    let mut held = [Held::Unknown; 16];
+    let at = |held: &[Held; 16], register: Register| family(register).map_or(Held::Unknown, |index| held[index]);
+    for (register, value) in [(args[0], Held::Entity), (args[1], Held::App)] {
+        if let Some(index) = family(register) {
+            held[index] = value;
+        }
+    }
+    for ins in read {
+        let to = ins.op0_register();
+        let value = match (ins.mnemonic(), ins.op0_kind(), ins.op1_kind()) {
+            (Mnemonic::Call, ..) => {
+                let got = args[0] == Register::RDI && ins.is_ip_rel_memory_operand();
+                if ins.op0_kind() != OpKind::NearBranch64 && !got {
+                    return Err("the first call is not a direct near call");
+                }
+                let Held::AppPlus(entities) = at(&held, args[0]) else {
+                    return Err("the first argument is not the app plus an offset");
+                };
+                if entities >= ENTITY_MAP_MAX {
+                    return Err("the entity map offset is not below the map limit");
+                }
+                if at(&held, args[1]) != Held::IdLow {
+                    return Err("the second argument is not the entity's low id word");
+                }
+                if at(&held, args[2]) != Held::IdHigh {
+                    return Err("the third argument is not the entity's high id word");
+                }
+                return Ok((ins, entities));
+            }
+            (Mnemonic::Endbr64, ..) => continue,
+            (Mnemonic::Push, OpKind::Register, _) if to.is_gpr64() => continue,
+            (Mnemonic::Sub, OpKind::Register, OpKind::Immediate8to64 | OpKind::Immediate32to64)
+                if to == Register::RSP =>
+            {
+                continue
+            }
+            (Mnemonic::Mov, OpKind::Memory, OpKind::Register)
+                if ins.memory_base() == Register::RSP
+                    && ins.memory_index() == Register::None
+                    && ins.segment_prefix() == Register::None
+                    && ins.op1_register().is_gpr64() =>
+            {
+                continue
+            }
+            (Mnemonic::Mov, OpKind::Register, OpKind::Register) => {
+                let source = ins.op1_register();
+                let from = at(&held, source);
+                if to.is_gpr64() && source.is_gpr64() {
+                    from
+                } else if !(to.is_gpr32() && source.is_gpr32()) {
+                    return Err("a register move before the call is narrower than 32 bits");
+                } else if matches!(from, Held::IdLow | Held::IdHigh) {
+                    from
+                } else {
+                    Held::Unknown
+                }
+            }
+            (Mnemonic::Mov, OpKind::Register, OpKind::Memory) => {
+                if !to.is_gpr32() {
+                    return Err("a load before the call is not a 32-bit read");
+                }
+                if ins.memory_index() != Register::None
+                    || ins.segment_prefix() != Register::None
+                    || !ins.memory_base().is_gpr64()
+                    || at(&held, ins.memory_base()) != Held::Entity
+                {
+                    return Err("a load before the call reads from somewhere other than the entity");
+                }
+                match ins.memory_displacement64() {
+                    0 => Held::IdLow,
+                    4 => Held::IdHigh,
+                    _ => return Err("a load before the call reads an entity field other than the id words"),
+                }
+            }
+            (Mnemonic::Lea, OpKind::Register, _) if to.is_gpr64() => match (ins.memory_index(), ins.memory_base()) {
+                (Register::None, Register::RSP) => Held::Unknown,
+                (Register::None, base) if base.is_gpr64() && at(&held, base) == Held::App => {
+                    Held::AppPlus(ins.memory_displacement64() as usize)
+                }
+                _ => return Err("a lea before the call reads from somewhere other than the app or the stack"),
+            },
+            _ => {
+                return Err("an instruction other than a push, a stack reservation or spill, a register move, an id load or a lea from the app or the stack sits before the call")
+            }
+        };
+        match family(to) {
+            Some(index) if Some(index) == family(Register::RSP) => {
+                return Err("the stack pointer is written other than by a push or a stack reservation")
+            }
+            Some(index) if Some(index) == family(args[3]) => {
+                return Err("an argument register past the third is written before the call")
+            }
+            Some(index) => held[index] = value,
+            None => {}
+        }
+    }
+    Err("no call before the function ends")
+}
+
+fn confirm_body(image: &Image, modals: &Modals) -> Result<Confirm, String> {
+    let labels = 4 * size_of::<SharedString>();
+    match modals.body {
+        body if body == labels + 8 => confirm_labels(image, modals, labels),
+        CONFIRM_RECORDS_BODY => confirm_records(image, modals),
+        body => Err(format!(
+            "confirm body is 0x{body:x} bytes, expected 0x{:x} for SharedString labels or 0x{CONFIRM_RECORDS_BODY:x} for intl records",
+            labels + 8
+        )),
+    }
+}
+
+fn confirm_labels(image: &Image, modals: &Modals, labels: usize) -> Result<Confirm, String> {
+    let builder_code = code(image, modals.builder, 0x100)?;
     let at = builder_code
         .iter()
         .position(|ins| {
@@ -1021,26 +1498,136 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
         .map(|ins| ins.memory_displacement64() as usize)
         .max()
         .ok_or("confirm body cancel missing")?;
-    if cancel + size_of::<SharedString>() > variant || variant >= body || body > 0x100 || confirm > 0x4000 {
+    if cancel + size_of::<SharedString>() != variant || variant != labels {
         return Err("confirm modal layout changed".to_owned());
     }
-    Ok(Modals {
-        settings,
-        read,
-        workspace,
-        update,
-        api,
-        confirm,
-        builder,
-        cancel,
-        variant,
-    })
+    Ok(Confirm::Labels { cancel, variant })
+}
+
+// ASM: the body is Option<Message> at 0, three Messages, then the variant byte. The wrapper drops a body it cannot open with a tail jump to the body drop, which drops each Message, then tail jumps to the Option drop.
+fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
+    let (args, _) = abi(image);
+    let variant = CONFIRM_RECORDS_BODY - 8;
+    let heap = |ins: &Instruction| {
+        ins.op0_kind() == OpKind::Memory
+            && ins.memory_index() == Register::None
+            && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
+    };
+    let builder: Vec<_> = code(image, modals.builder, 0x200)?
+        .into_iter()
+        .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
+        .collect();
+    let some = builder.iter().any(|ins| {
+        ins.mnemonic() == Mnemonic::Mov
+            && heap(ins)
+            && ins.memory_displacement64() == 0
+            && ins.memory_size() == MemorySize::UInt64
+            && ins.op1_kind() == OpKind::Immediate32to64
+            && ins.immediate32to64() == 1
+    });
+    let style = builder.iter().any(|ins| {
+        ins.mnemonic() == Mnemonic::Mov
+            && heap(ins)
+            && ins.memory_displacement64() as usize == variant
+            && ins.op1_kind() == OpKind::Immediate8
+            && ins.immediate8() == 2
+    });
+    if !some || !style {
+        return Err("confirm builder does not set a cancel and the variant".to_owned());
+    }
+    let mut makers: Vec<usize> = builder
+        .iter()
+        .filter(|ins| ins.mnemonic() == Mnemonic::Call && ins.op0_kind() == OpKind::NearBranch64)
+        .map(|ins| ins.near_branch_target() as usize)
+        .collect();
+    let calls = makers.len();
+    makers.dedup();
+    let [maker] = makers[..] else {
+        return Err(format!(
+            "confirm builder calls {calls} functions, expected one Message maker four times"
+        ));
+    };
+    let reads_hash = code(image, maker, 0x60)?.iter().any(|ins| {
+        ins.mnemonic() == Mnemonic::Mov
+            && ins.op1_kind() == OpKind::Memory
+            && ins.memory_size() == MemorySize::UInt64
+            && ins.memory_displacement64() as usize == size_of::<IntlRecord>() - 8
+            && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
+    });
+    if calls != 4 || !reads_hash {
+        return Err("confirm Message maker does not take an intl record".to_owned());
+    }
+    let tail = |function: usize, len: usize| -> Result<usize, String> {
+        let (start, end) = image.function_bounds(function).unwrap_or((function, function + len));
+        code(image, function, (end - function).min(len))?
+            .into_iter()
+            .filter(|ins| ins.mnemonic() == Mnemonic::Jmp && ins.op0_kind() == OpKind::NearBranch64)
+            .map(|ins| ins.near_branch_target() as usize)
+            .rfind(|target| !(start..end).contains(target))
+            .ok_or_else(|| format!("no tail jump in {function:#x}"))
+    };
+    let body_drop = tail(modals.wrapper, 0x200)?;
+    let (_, drop_end) = image
+        .function_bounds(body_drop)
+        .filter(|&(start, _)| start == body_drop)
+        .ok_or("confirm body drop has no unwind info")?;
+    let drop_code = code(image, body_drop, drop_end - body_drop)?;
+    let mut fields = Vec::new();
+    let mut message_drop = None;
+    for pair in drop_code.windows(2) {
+        let [set, call] = pair else { continue };
+        if call.mnemonic() != Mnemonic::Call || call.op0_kind() != OpKind::NearBranch64 {
+            continue;
+        }
+        let field = match set.mnemonic() {
+            Mnemonic::Add if set.op0_register() == args[0] => set.immediate32to64() as usize,
+            Mnemonic::Lea if set.op0_register() == args[0] => set.memory_displacement64() as usize,
+            _ => return Err(format!("confirm body drop at {:#x} has an unknown call", call.ip())),
+        };
+        if *message_drop.get_or_insert(call.near_branch_target()) != call.near_branch_target() {
+            return Err("confirm body drop calls two drops".to_owned());
+        }
+        fields.push(field);
+    }
+    let message_drop = message_drop.ok_or("confirm body drop calls nothing")? as usize;
+    let cancel_drop = tail(body_drop, 0x80)?;
+    let option = match code(image, cancel_drop, 0x10)?.as_slice() {
+        [test, skip, step, jmp, ..]
+            if test.mnemonic() == Mnemonic::Cmp
+                && test.memory_base() == args[0]
+                && test.memory_displacement64() == 0
+                && test.memory_size() == MemorySize::UInt8
+                && test.immediate8() == 0
+                && skip.mnemonic() == Mnemonic::Je
+                && step.mnemonic() == Mnemonic::Add
+                && step.op0_register() == args[0]
+                && jmp.mnemonic() == Mnemonic::Jmp
+                && jmp.near_branch_target() as usize == message_drop =>
+        {
+            step.immediate32to64() as usize
+        }
+        _ => return Err(format!("{cancel_drop:#x} is not the cancel Option drop")),
+    };
+    let message = fields.first().map_or(0, |first| first - option);
+    if option != 8
+        || fields != [option + message, option + 2 * message, option + 3 * message]
+        || option + 4 * message != variant
+    {
+        return Err(format!("confirm body fields {fields:x?} with the cancel at 0x{option:x} do not fit 0x{CONFIRM_RECORDS_BODY:x} bytes"));
+    }
+    Ok(Confirm::Records { cancel_drop })
 }
 
 pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), String> {
     let modals = modals(image, settings_section)?;
-    let (api, read) = (modals.api, modals.read);
-    match prepare_scope(image, api) {
+    let api = modals.api;
+    match confirm_body(image, &modals) {
+        Ok(confirm) => {
+            let _ = CONFIRM.set(confirm);
+        }
+        Err(err) => crate::log(&format!("settings: info modals unavailable: {err}")),
+    }
+    match prepare_scope(image) {
         Ok(scope) => {
             let _ = SCOPE.set(scope);
         }
@@ -1064,11 +1651,14 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
         }
         Err(err) => crate::log(&format!("settings: tooltips unavailable: {err}")),
     }
-    match prepare_inputs(image, read) {
-        Ok(inputs) => {
-            let _ = INPUTS.set(inputs);
-        }
-        Err(err) => crate::log(&format!("settings: text inputs unavailable: {err}")),
+    match &modals.entity {
+        Ok(entity) => match prepare_inputs(image, entity.lookup) {
+            Ok(inputs) => {
+                let _ = INPUTS.set(inputs);
+            }
+            Err(err) => crate::log(&format!("settings: text inputs unavailable: {err}")),
+        },
+        Err(err) => crate::log(&format!("settings: {err}, so {NEEDS_ENTITY_READ} are off")),
     }
     match prepare_views(image, api) {
         Ok(views) => {
@@ -1079,16 +1669,25 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
     MODALS.set(modals).map_err(|_| "modals already prepared".to_owned())
 }
 
+const NEEDS_ENTITY_READ: &str =
+    "the plugin info and settings modals, with the native avatars, profile opening and text inputs inside them";
+
+fn entity_read() -> Option<&'static EntityRead> {
+    MODALS.get()?.entity.as_ref().ok()
+}
+
 pub fn remember_workspace(view: *const u8, app: *mut c_void) {
-    let Some(modals) = MODALS.get() else { return };
+    let Some((settings, Ok(entity_read))) = MODALS.get().map(|modals| (modals.settings, &modals.entity)) else {
+        return;
+    };
     // SAFETY: the settings section reads this entity field and its workspace handle the same way.
     unsafe {
-        let entity = view.add(modals.settings);
+        let entity = view.add(settings);
         if entity.cast::<u32>().read_unaligned() == 0 {
             return;
         }
-        let read: extern "C" fn(*const u8, *mut c_void) -> *const u8 = transmute(modals.read);
-        let handle = read(entity, app).add(modals.workspace);
+        let read: extern "C" fn(*const u8, *mut c_void) -> *const u8 = transmute(entity_read.read);
+        let handle = read(entity, app).add(entity_read.workspace);
         WORKSPACE.store(handle.cast::<u64>().read_unaligned(), Ordering::Relaxed);
         *WEAK.lock().unwrap_or_else(|err| err.into_inner()) = handle.cast::<[u8; 0x20]>().read_unaligned();
     }
@@ -1098,19 +1697,27 @@ impl Gpui {
     // Phoenix's own avatar for a user it has cached, at a Mana size index (1 = 20px).
     // Only inside our modal's render, which provides the app.
     pub fn native_avatar(&self, user: u64, name: &'static str, size: u8) -> Option<Div> {
+        let built = self.build_native_avatar(user, name, size);
+        let outcome = built.as_ref().map_or_else(|&outcome| outcome, |_| AvatarOutcome::Built);
+        let bit = 1u8 << outcome as u8;
+        if AVATAR_OUTCOMES.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+            crate::log(&format!("settings: native avatar for {user} {}", outcome.describe()));
+        }
+        built.ok()
+    }
+
+    fn build_native_avatar(&self, user: u64, name: &'static str, size: u8) -> Result<Div, AvatarOutcome> {
         #[repr(C)]
         struct Options {
             px: u32,
             scale: f32,
             flags: u16,
         }
-        #[repr(C, align(16))]
-        struct AvatarBuffer([u8; 0x200]);
-
-        let (avatars, &scope) = (AVATARS.get()?, SCOPE.get()?);
+        let avatars = AVATARS.get().ok_or(AvatarOutcome::Unprepared)?;
+        let &scope = SCOPE.get().ok_or(AvatarOutcome::NoScope)?;
         let (app, id) = (RENDER_APP.load(Ordering::Relaxed), WORKSPACE.load(Ordering::Relaxed));
         if app == 0 || id == 0 {
-            return None;
+            return Err(AvatarOutcome::OutsideRender);
         }
         let basics = BASICS.get().unwrap();
         let mut div = self.div();
@@ -1122,7 +1729,7 @@ impl Gpui {
             let session: extern "C" fn(u64, u64, usize) -> usize = transmute(avatars.session);
             let entry = session(key[0], key[1], app);
             if entry == 0 {
-                return None;
+                return Err(AvatarOutcome::NoSession);
             }
             let mut url = [0u64; 3];
             let options = Options {
@@ -1133,7 +1740,7 @@ impl Gpui {
             let avatar_url: extern "C" fn(*mut u64, u64, u64, u64, usize, *const Options) = transmute(avatars.url);
             avatar_url(url.as_mut_ptr(), user, 0, 0, entry + 0x20, &options);
             if url[0] == u64::MAX {
-                return None;
+                return Err(AvatarOutcome::NotCached);
             }
             let image: extern "C" fn(*mut u64) -> usize = transmute(avatars.image);
             let flag: extern "C" fn(usize, u8) -> usize = transmute(avatars.image_flag);
@@ -1150,7 +1757,7 @@ impl Gpui {
             let push: extern "C" fn(*mut u8, *mut u64) = transmute(basics.push);
             push(div.0.as_mut_ptr().add(basics.children), element.as_mut_ptr());
         }
-        Some(div)
+        Ok(div)
     }
 
     // A Mana text input showing value. edited gets the text after each change the
@@ -1177,10 +1784,10 @@ impl Gpui {
         // after the FieldState is inserted. FieldState::new defers moving the value into
         // its editor, so it still shows. Nothing leases the entity during our render.
         unsafe {
-            let lookup: extern "C" fn(usize, u32, u32) -> *mut u8 = transmute(inputs.lookup);
+            let lookup: extern "C" fn(usize, u32, u32) -> *mut u8 = transmute(inputs.lookup.function);
             let state = |handle: &[u8; 0x20]| {
                 let [generation, slot] = [0, 4].map(|at| u32::from_le_bytes(handle[at..at + 4].try_into().unwrap()));
-                lookup(app + 0x28, generation, slot)
+                lookup(app + inputs.lookup.entities, generation, slot)
             };
             if let Some(field) = fields.get_mut(id) {
                 let state = state(&field.handle);
@@ -1282,6 +1889,7 @@ impl Gpui {
     // Opens Phoenix's modal with content(name) as its body.
     pub fn modal_button(&self, mut parent: Div, id: &'static str, name: &'static str, content: Content) -> Option<Div> {
         VIEWS.get()?;
+        entity_read()?;
         let controls = CONTROLS.get().unwrap();
         let builders = &controls.builders;
         let mut button = Button([0; 0x400]);
@@ -1311,7 +1919,8 @@ impl Gpui {
         name: &'static str,
         content: fn(&'static str) -> (&'static str, &'static str),
     ) -> Option<Div> {
-        MODALS.get()?;
+        CONFIRM.get()?;
+        entity_read()?;
         let controls = CONTROLS.get().unwrap();
         let builders = &controls.builders;
         let mut button = Button([0; 0x400]);
@@ -1339,15 +1948,18 @@ impl Gpui {
 mod tests {
     use super::*;
 
-    fn locates(
-        variable: &str,
-        expected_modals: [usize; 9],
-        scope: usize,
-        avatars: [usize; 7],
-        profile: [usize; 5],
-        inputs: [usize; 5],
+    struct Expected<'a> {
+        modals: [usize; 10],
+        tooltip: (usize, usize),
         views: [usize; 8],
-    ) {
+        confirm: Result<Confirm, &'a str>,
+        scope: Result<usize, &'a str>,
+        avatars: Result<[usize; 8], &'a str>,
+        profile: Result<[usize; 5], &'a str>,
+        inputs: Result<[usize; 5], &'a str>,
+    }
+
+    fn locates(variable: &str, expected: Expected) {
         let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
             return;
         };
@@ -1357,45 +1969,23 @@ mod tests {
             image.function_start(anchor(&image, b"set-devmode").unwrap()).unwrap(),
         )
         .unwrap();
+        let entity = m.entity.clone().unwrap();
         assert_eq!(
             [
                 m.settings,
-                rva(m.read),
-                m.workspace,
+                rva(entity.read),
+                rva(entity.lookup.function),
+                entity.lookup.entities,
+                entity.workspace,
                 rva(m.update),
                 rva(m.api),
                 m.confirm,
                 rva(m.builder),
-                m.cancel,
-                m.variant
+                m.body
             ],
-            expected_modals
+            expected.modals
         );
-        assert_eq!(rva(prepare_scope(&image, m.api).unwrap()), scope);
-        let a = prepare_avatars(&image).unwrap();
-        assert_eq!(
-            [a.session, a.url, a.image, a.image_flag, a.new, a.source, a.into_any].map(rva),
-            avatars
-        );
-        assert_eq!(a.size, 0x176);
-        let p = prepare_profile(&image, m.api).unwrap();
-        assert_eq!(
-            [
-                p.slot,
-                rva(p.context),
-                p.flag,
-                rva(p.wrapper),
-                rva(profile_drop(&p).unwrap())
-            ],
-            profile
-        );
-        assert_eq!(prepare_tooltip(&image).unwrap(), (0x238, 0x321));
-        let i = prepare_inputs(&image, m.read).unwrap();
-        assert_eq!(
-            [i.lookup, i.field_new, i.field_value, i.input_new, i.input_child].map(rva),
-            inputs
-        );
-        assert_eq!((i.value_at, i.field_size), (0x78, 0x98));
+        assert_eq!(prepare_tooltip(&image).unwrap(), expected.tooltip);
         let v = prepare_views(&image, m.api).unwrap();
         assert_eq!(
             [
@@ -1408,7 +1998,606 @@ mod tests {
                 v.modal_size,
                 v.on_close
             ],
-            views
+            expected.views
+        );
+        let confirm = confirm_body(&image, &m).map(|confirm| match confirm {
+            Confirm::Records { cancel_drop } => Confirm::Records {
+                cancel_drop: rva(cancel_drop),
+            },
+            labels @ Confirm::Labels { .. } => labels,
+        });
+        assert_eq!(
+            confirm.as_ref().map_err(String::as_str),
+            expected.confirm.as_ref().map_err(|e| *e)
+        );
+        let scope = prepare_scope(&image).map(rva);
+        assert_eq!(
+            scope.as_ref().map_err(String::as_str),
+            expected.scope.as_ref().map_err(|e| *e)
+        );
+        let avatars = prepare_avatars(&image).map(|a| {
+            let [session, url, from_string, flag, new, source, into_any] =
+                [a.session, a.url, a.image, a.image_flag, a.new, a.source, a.into_any].map(rva);
+            [session, url, from_string, flag, new, source, into_any, a.size]
+        });
+        let avatars = avatars.as_ref().map_err(|err| match expected.avatars {
+            Err(start) if err.starts_with(start) && err.contains(" candidates, last: ") => start,
+            _ => err.as_str(),
+        });
+        assert_eq!(avatars, expected.avatars.as_ref().map_err(|e| *e));
+        let profile = prepare_profile(&image, m.api).map(|p| {
+            [
+                p.slot,
+                rva(p.context),
+                p.flag,
+                rva(p.wrapper),
+                rva(profile_drop(&p).unwrap()),
+            ]
+        });
+        assert_eq!(
+            profile.as_ref().map_err(String::as_str),
+            expected.profile.as_ref().map_err(|e| *e)
+        );
+        let inputs = prepare_inputs(&image, entity.lookup).map(|i| {
+            assert_eq!((i.value_at, i.field_size), (0x78, 0x98));
+            [
+                i.lookup.function,
+                i.field_new,
+                i.field_value,
+                i.input_new,
+                i.input_child,
+            ]
+            .map(rva)
+        });
+        assert_eq!(
+            inputs.as_ref().map_err(String::as_str),
+            expected.inputs.as_ref().map_err(|e| *e)
+        );
+    }
+
+    #[test]
+    fn an_info_records_body_has_no_cancel_and_the_neutral_style() {
+        let mut body = [0x5a; 0x100];
+        body[..8].copy_from_slice(&1u64.to_le_bytes());
+        body[0xe8] = 2;
+        info_records(&mut body);
+        let mut expected = [0x5a; 0x100];
+        expected[..8].fill(0);
+        expected[0xe8] = 0;
+        assert_eq!(body, expected);
+    }
+
+    #[test]
+    fn hides_the_settings_button_without_an_entity_read() {
+        fn content(_: &Gpui, _: &'static str) -> Div {
+            Div([0; 0x88])
+        }
+        VIEWS.get_or_init(|| Views {
+            open: 0,
+            close: 0,
+            upgrade: 0,
+            modal_new: 0,
+            modal_child: 0,
+            modal_any: 0,
+            modal_size: 0,
+            on_close: 0,
+        });
+        modals_without_an_entity_read();
+        assert!(Gpui
+            .modal_button(Div([0; 0x88]), "settings", "Plugin", content)
+            .is_none());
+    }
+
+    #[test]
+    fn hides_the_info_button_without_an_entity_read() {
+        fn content(_: &'static str) -> (&'static str, &'static str) {
+            ("Plugin", "About.")
+        }
+        CONFIRM.get_or_init(|| Confirm::Records { cancel_drop: 0 });
+        modals_without_an_entity_read();
+        assert!(Gpui.info_button(Div([0; 0x88]), "info", "Plugin", content).is_none());
+    }
+
+    fn modals_without_an_entity_read() {
+        let modals = MODALS.get_or_init(|| Modals {
+            settings: 0,
+            entity: Err("no entity read".to_owned()),
+            update: 0,
+            api: 0,
+            confirm: 0,
+            builder: 0,
+            wrapper: 0,
+            body: 0,
+        });
+        assert_eq!(modals.entity, Err("no entity read".to_owned()));
+    }
+
+    const WINDOWS: [Register; 4] = [Register::RCX, Register::RDX, Register::R8, Register::R9];
+    const SYSV: [Register; 4] = [Register::RDI, Register::RSI, Register::RDX, Register::RCX];
+    const OTHER: &str = "an instruction other than a push, a stack reservation or spill, a register move, an id load or a lea from the app or the stack sits before the call";
+
+    fn entities(bytes: &[u8], args: [Register; 4]) -> Result<(u64, usize), &'static str> {
+        let read = Decoder::with_ip(64, bytes, 0x1000, DecoderOptions::NONE);
+        app_entities(read, args).map(|(call, entities)| (call.ip(), entities))
+    }
+
+    #[test]
+    fn reads_the_entity_map_offset_from_the_real_entity_read() {
+        // ASM: push rsi, push rdi, sub rsp 0x48, lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x56, 0x57, 0x48, 0x83, 0xec, 0x48, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89,
+            0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Ok((0x1013, 0x28)));
+    }
+
+    #[test]
+    fn reads_another_entity_map_offset() {
+        // ASM: push rsi, push rdi, sub rsp 0x48, lea rax [rdx+0x30], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x56, 0x57, 0x48, 0x83, 0xec, 0x48, 0x48, 0x8d, 0x42, 0x30, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89,
+            0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Ok((0x1013, 0x30)));
+    }
+
+    #[test]
+    fn reads_the_ids_before_the_lea() {
+        // ASM: mov eax [rcx], mov r8d [rcx+4], lea rcx [rdx+0x28], mov edx eax, call.
+        let read = [
+            0x8b, 0x01, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x8d, 0x4a, 0x28, 0x89, 0xc2, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Ok((0x100c, 0x28)));
+    }
+
+    #[test]
+    fn reads_the_sysv_entity_read() {
+        // ASM: mov eax [rdi], mov edx [rdi+4], lea rdi [rsi+0x28], mov esi eax, call.
+        let read = [
+            0x8b, 0x07, 0x8b, 0x57, 0x04, 0x48, 0x8d, 0x7e, 0x28, 0x89, 0xc6, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, SYSV), Ok((0x100b, 0x28)));
+    }
+
+    #[test]
+    fn reads_the_ids_through_temporaries() {
+        // ASM: lea r8 [rdx+0x28], mov edx [rcx], mov eax [rcx+4], mov rcx r8, mov r8d eax, call.
+        let read = [
+            0x4c, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x8b, 0x41, 0x04, 0x4c, 0x89, 0xc1, 0x41, 0x89, 0xc0, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Ok((0x100f, 0x28)));
+    }
+
+    #[test]
+    fn refuses_a_call_without_the_ids() {
+        // ASM: lea rcx [rdx+0x28], call.
+        let read = [0x48, 0x8d, 0x4a, 0x28, 0xe8, 0, 0, 0, 0];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("the second argument is not the entity's low id word")
+        );
+    }
+
+    #[test]
+    fn refuses_swapped_id_words() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx+4], mov r8d [rcx], mov rcx rax, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x51, 0x04, 0x44, 0x8b, 0x01, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("the second argument is not the entity's low id word")
+        );
+    }
+
+    #[test]
+    fn refuses_an_id_read_from_the_map() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov rcx rax, mov r8d [rcx+4], call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x48, 0x89, 0xc1, 0x44, 0x8b, 0x41, 0x04, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("a load before the call reads from somewhere other than the entity")
+        );
+    }
+
+    #[test]
+    fn refuses_an_entity_field_past_the_id() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+8], mov rcx rax, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x08, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("a load before the call reads an entity field other than the id words")
+        );
+    }
+
+    #[test]
+    fn refuses_a_64_bit_id_load() {
+        // ASM: lea rax [rdx+0x28], mov rdx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x48, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("a load before the call is not a 32-bit read")
+        );
+    }
+
+    #[test]
+    fn refuses_a_high_id_overwritten_by_the_map() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, mov r8 rax, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0x49, 0x89, 0xc0, 0xe8, 0, 0,
+            0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("the third argument is not the entity's high id word")
+        );
+    }
+
+    #[test]
+    fn refuses_a_map_left_outside_the_first_argument() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("the first argument is not the app plus an offset")
+        );
+    }
+
+    #[test]
+    fn refuses_a_map_truncated_to_32_bits() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov ecx eax, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("the first argument is not the app plus an offset")
+        );
+    }
+
+    #[test]
+    fn refuses_a_lea_from_the_entity() {
+        // ASM: lea rax [rcx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x48, 0x8d, 0x41, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("a lea before the call reads from somewhere other than the app or the stack")
+        );
+    }
+
+    #[test]
+    fn refuses_a_far_entity_map() {
+        // ASM: lea rax [rdx+0x1000], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x48, 0x8d, 0x82, 0x00, 0x10, 0x00, 0x00, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0,
+            0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("the entity map offset is not below the map limit")
+        );
+    }
+
+    #[test]
+    fn refuses_a_call_through_a_slot() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call [rip].
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xff, 0x15, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("the first call is not a direct near call")
+        );
+    }
+
+    #[test]
+    fn refuses_a_read_without_a_call() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Err("no call before the function ends"));
+    }
+
+    #[test]
+    fn refuses_a_16_bit_move() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, mov cx ax, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0x66, 0x89, 0xc1, 0xe8, 0, 0,
+            0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("a register move before the call is narrower than 32 bits")
+        );
+    }
+
+    #[test]
+    fn refuses_a_window_past_the_function_end() {
+        // ASM: ret, int3, int3, lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0xc3, 0xcc, 0xcc, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0,
+            0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+    }
+
+    #[test]
+    fn refuses_cwd_before_the_call() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, cwd, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0x66, 0x99, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+    }
+
+    #[test]
+    fn refuses_rdtsc_before_the_call() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, rdtsc, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0x0f, 0x31, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+    }
+
+    #[test]
+    fn refuses_rep_movsb_before_the_call() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, rep movsb, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xf3, 0xa4, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+    }
+
+    #[test]
+    fn refuses_xadd_before_the_call() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, xadd eax edx, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0x0f, 0xc1, 0xd0, 0xe8, 0, 0,
+            0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+    }
+
+    #[test]
+    fn refuses_mul_before_the_call() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, mul rsi, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0x48, 0xf7, 0xe6, 0xe8, 0, 0,
+            0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+    }
+
+    #[test]
+    fn refuses_an_immediate_low_id() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, mov edx 1, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xba, 0x01, 0, 0, 0, 0xe8, 0,
+            0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+    }
+
+    #[test]
+    fn refuses_a_move_into_the_stack_pointer() {
+        // ASM: mov rsp rdx, sub rsp 8, mov rax rsp, mov edx [rcx], mov r8d [rcx+4], lea rcx [rax+0x30], call.
+        let read = [
+            0x48, 0x89, 0xd4, 0x48, 0x83, 0xec, 0x08, 0x48, 0x89, 0xe0, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x8d,
+            0x48, 0x30, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("the stack pointer is written other than by a push or a stack reservation")
+        );
+    }
+
+    #[test]
+    fn refuses_a_write_to_the_fourth_windows_argument() {
+        // ASM: lea rax [rdx+0x28], mov r9 rdx, mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x49, 0x89, 0xd1, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0,
+            0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("an argument register past the third is written before the call")
+        );
+    }
+
+    #[test]
+    fn refuses_a_write_to_the_fourth_sysv_argument() {
+        // ASM: lea rax [rsi+0x28], mov rcx rsi, mov esi [rdi], mov edx [rdi+4], mov rdi rax, call.
+        let read = [
+            0x48, 0x8d, 0x46, 0x28, 0x48, 0x89, 0xf1, 0x8b, 0x37, 0x8b, 0x57, 0x04, 0x48, 0x89, 0xc7, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, SYSV),
+            Err("an argument register past the third is written before the call")
+        );
+    }
+
+    #[test]
+    fn reads_past_a_frame_setup_and_a_spill() {
+        // ASM: endbr64, push rbp, sub rsp 0x30, lea rbp [rsp+0x30], mov [rsp+8] rbx, lea rax [rdx+0x28],
+        // ASM: mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0xf3, 0x0f, 0x1e, 0xfa, 0x55, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8d, 0x6c, 0x24, 0x30, 0x48, 0x89, 0x5c, 0x24,
+            0x08, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Ok((0x1020, 0x28)));
+    }
+
+    #[test]
+    fn refuses_a_spill_off_the_stack() {
+        // ASM: mov [rcx+8] rbx, lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x48, 0x89, 0x59, 0x08, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8,
+            0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+    }
+
+    #[test]
+    fn refuses_a_spill_through_an_index() {
+        // ASM: mov [rsp+rbx+8] rbx, lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x48, 0x89, 0x5c, 0x1c, 0x08, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1,
+            0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+    }
+
+    #[test]
+    fn refuses_a_spill_through_a_segment() {
+        // ASM: mov gs:[rsp+8] rbx, lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x65, 0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89,
+            0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+    }
+
+    #[test]
+    fn refuses_a_32_bit_spill() {
+        // ASM: mov [rsp+8] ebx, lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x89, 0x5c, 0x24, 0x08, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8,
+            0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+    }
+
+    #[test]
+    fn refuses_a_sub_from_the_map() {
+        // ASM: lea rax [rdx+0x28], sub rax 8, mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x48, 0x83, 0xe8, 0x08, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8,
+            0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+    }
+
+    #[test]
+    fn refuses_an_8_bit_id_load() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov dl [rcx+4], mov rcx rax, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x8a, 0x51, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0,
+            0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("a load before the call is not a 32-bit read")
+        );
+    }
+
+    #[test]
+    fn refuses_an_id_load_through_an_index() {
+        // ASM: lea rax [rdx+0x28], mov edx [rcx+rbx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x8b, 0x14, 0x19, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("a load before the call reads from somewhere other than the entity")
+        );
+    }
+
+    #[test]
+    fn refuses_an_id_load_through_a_segment() {
+        // ASM: lea rax [rdx+0x28], mov edx gs:[rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x65, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("a load before the call reads from somewhere other than the entity")
+        );
+    }
+
+    #[test]
+    fn refuses_an_id_load_through_a_32_bit_base() {
+        // ASM: lea rax [rdx+0x28], mov edx [ecx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x48, 0x8d, 0x42, 0x28, 0x67, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("a load before the call reads from somewhere other than the entity")
+        );
+    }
+
+    #[test]
+    fn refuses_a_32_bit_lea() {
+        // ASM: lea eax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, WINDOWS), Err(OTHER));
+    }
+
+    #[test]
+    fn refuses_a_lea_through_an_index() {
+        // ASM: lea rax [rdx+rbx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x48, 0x8d, 0x44, 0x1a, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("a lea before the call reads from somewhere other than the app or the stack")
+        );
+    }
+
+    #[test]
+    fn refuses_a_lea_through_a_32_bit_base() {
+        // ASM: lea rax [edx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
+        let read = [
+            0x67, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            entities(&read, WINDOWS),
+            Err("a lea before the call reads from somewhere other than the app or the stack")
+        );
+    }
+
+    #[test]
+    fn reads_a_lookup_call_past_0x20_bytes_into_the_function() {
+        let mut memory = vec![0u8; 0x3000];
+        let mut put = |at: usize, bytes: &[u8]| memory[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0x3c, &0x80u32.to_le_bytes());
+        put(0x80, b"PE\0\0");
+        put(0x9c, &0x1000u32.to_le_bytes());
+        put(0xac, &0x1000u32.to_le_bytes());
+        put(0x120, &0x2000u32.to_le_bytes());
+        put(0x124, &12u32.to_le_bytes());
+        put(0x2000, &[0x1000u32, 0x1040, 0x2100].map(u32::to_le_bytes).concat());
+        // ASM: push rbx, push rbp, push rsi, push rdi, push r12, push r13, push r14, push r15, sub rsp 0x1000,
+        // ASM: lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call +0.
+        put(
+            0x1000,
+            &[
+                0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x81, 0xec, 0x00, 0x10,
+                0x00, 0x00, 0x48, 0x8d, 0x42, 0x28, 0x8b, 0x11, 0x44, 0x8b, 0x41, 0x04, 0x48, 0x89, 0xc1, 0xe8, 0, 0,
+                0, 0,
+            ],
+        );
+        let image = Image::loaded(memory.as_ptr() as usize, memory.len());
+        assert_eq!(
+            entity_lookup(&image, image.base + 0x1000, WINDOWS),
+            Ok(EntityLookup {
+                function: image.base + 0x1025,
+                entities: 0x28
+            })
         );
     }
 
@@ -1416,16 +2605,20 @@ mod tests {
     fn locates_modal_functions() {
         locates(
             "EQUICORD_TEST_PE",
-            [
-                0x2e0, 0x120902, 0x1d0, 0x8784dd0, 0x5c5df1d, 0x788, 0x87a1784, 0x48, 0x60,
-            ],
-            0xad2c93,
-            [
-                0x8de7b3a, 0x907af07, 0x8e9a4a2, 0x831e8d0, 0x9052e86, 0x883f020, 0x9d753a0,
-            ],
-            [0x928, 0x5c2195a, 0x51, 0x5c2ef8c, 0x48480],
-            [0x876ffb0, 0xe481db0, 0x9053fcf, 0x8c947d0, 0x8cee80b],
-            [0x778, 0x7c0, 0x8788c10, 0x9883b90, 0x5dc314d, 0x99724a0, 0x358, 0x208],
+            Expected {
+                modals: [
+                    0x360, 0xe90ab5, 0x1fb0d0, 0x28, 0x238, 0x1fa690, 0x139646, 0x8f0, 0x816d8b8, 0xf0,
+                ],
+                tooltip: (0x250, 0x319),
+                views: [0x8e0, 0x938, 0x33c000, 0x96cf830, 0x8f57767, 0x9b72db0, 0x368, 0x218],
+                confirm: Ok(Confirm::Records { cancel_drop: 0xf6a7d0 }),
+                scope: Ok(0x9146ec7),
+                avatars: Ok([
+                    0x91ede92, 0x9262575, 0x88029de, 0xaddcd0, 0x8f601e5, 0x96e5b20, 0x6eb160, 0x179,
+                ]),
+                profile: Ok([0xab0, 0x8fd6130, 0x51, 0x902f12e, 0xf68b30]),
+                inputs: Err("GPUI anchor \"ti-helper\" is missing"),
+            },
         );
     }
 
@@ -1433,18 +2626,25 @@ mod tests {
     fn locates_linux_modal_functions() {
         locates(
             "EQUICORD_TEST_ELF",
-            [
-                0x2e0, 0x95b3d17, 0x1d0, 0x153de5a0, 0x1269689b, 0x788, 0x125d3c09, 0x48, 0x60,
-            ],
-            0xa1ada02,
-            [
-                0x13534f28, 0x1354cbfc, 0x1270ae5f, 0x14353eb0, 0x132dbb37, 0x13621fa0, 0x14651cc0,
-            ],
-            [0x928, 0x1268bc47, 0x51, 0x126d77a6, 0x9dea0b2],
-            [0x1539f570, 0x133ab2e6, 0x132e52d5, 0x144489d0, 0x133b80d5],
-            [
-                0x778, 0x7c0, 0x153f9e60, 0x135a8c40, 0x126fbbc0, 0x13d83810, 0x358, 0x208,
-            ],
+            Expected {
+                modals: [
+                    0x2e0, 0x95b3d17, 0x1539f570, 0x28, 0x1d0, 0x153de5a0, 0x1269689b, 0x788, 0x125d3c09, 0x68,
+                ],
+                tooltip: (0x238, 0x321),
+                views: [
+                    0x778, 0x7c0, 0x153f9e60, 0x135a8c40, 0x126fbbc0, 0x13d83810, 0x358, 0x208,
+                ],
+                confirm: Ok(Confirm::Labels {
+                    cancel: 0x48,
+                    variant: 0x60,
+                }),
+                scope: Ok(0x126f73e3),
+                avatars: Ok([
+                    0x13534f28, 0x1354cbfc, 0x1270ae5f, 0x14353eb0, 0x132dbb37, 0x13621fa0, 0x14651cc0, 0x176,
+                ]),
+                profile: Ok([0x928, 0x1268bc47, 0x51, 0x126d77a6, 0x9dea0b2]),
+                inputs: Ok([0x1539f570, 0x133ab2e6, 0x132e52d5, 0x144489d0, 0x133b80d5]),
+            },
         );
     }
 }

@@ -15,7 +15,7 @@ pub struct Response {
 type Done = Box<dyn FnOnce(Result<Response, String>) + Send>;
 
 #[cfg(windows)]
-pub use native::{core, defaults, install, resolved, take_bytes};
+pub use native::{core, defaults, install, put_body, resolved, take_bytes, Layout, StaticBytesVtable};
 
 // request is {"method", "path", "body"?, "headers"?}.
 pub fn send(request: &str, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
@@ -55,7 +55,7 @@ mod native {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::OnceLock;
 
-    use iced_x86::{Code, Decoder, DecoderOptions};
+    use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
     use serde_json::Value;
 
     use super::{Done, Response};
@@ -63,13 +63,101 @@ mod native {
     use crate::utils::hook::Hook;
     use crate::utils::image::Image;
 
-    // Offsets from the shared client state Arc.
-    const CLIENT: usize = 0x690;
-    const NO_TOKEN: usize = 0x100;
+    const OPTIONS_WORDS: usize = 0x258 / 8;
+    pub type Options = [u64; OPTIONS_WORDS];
 
-    const OPTIONS: usize = 0x218 / 8;
+    #[derive(Debug, PartialEq)]
+    pub struct Layout {
+        pub size: usize,
+        tag: usize,
+        empty_lists: &'static [usize],
+        none: &'static [usize],
+        none_dwords: &'static [usize],
+        pub content_type: usize,
+        body: usize,
+        headers: usize,
+        pub(crate) flags: usize,
+    }
+
+    pub(crate) const OPTIONS_218: Layout = Layout {
+        size: 0x218,
+        tag: 0x10,
+        empty_lists: &[0xc8],
+        none: &[0xd8, 0x120, 0x138, 0x150, 0x188, 0x1a0],
+        none_dwords: &[0x1c0, 0x1d0, 0x1e0],
+        content_type: 0x150,
+        body: 0x168,
+        headers: 0x1a0,
+        flags: 0x208,
+    };
+
+    pub(crate) const OPTIONS_258: Layout = Layout {
+        size: 0x258,
+        tag: 0,
+        empty_lists: &[0xd0, 0xe8],
+        none: &[0xf8, 0x140, 0x158, 0x170, 0x1a8, 0x1c0],
+        none_dwords: &[0x1e0, 0x1f0, 0x200, 0x210],
+        content_type: 0x170,
+        body: 0x188,
+        headers: 0x1c0,
+        flags: 0x240,
+    };
+
+    static LAYOUTS: [&Layout; 2] = [&OPTIONS_218, &OPTIONS_258];
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct Shape {
+        pub(crate) size: usize,
+        pub(crate) content_type: Option<usize>,
+        pub(crate) flags: Option<usize>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub enum LayoutError {
+        Size(usize),
+        ContentTypeUnread,
+        FlagsUnread,
+        ContentTypeMoved { layout: usize, code: usize },
+        FlagsMoved { layout: usize, code: usize },
+    }
+
+    impl std::fmt::Display for LayoutError {
+        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            match self {
+                LayoutError::Size(size) => write!(f, "request options are {size:#x} bytes, no layout has that size"),
+                LayoutError::ContentTypeUnread => write!(f, "the body builder's content type check was not found"),
+                LayoutError::FlagsUnread => write!(f, "the request builder's token flag check was not found"),
+                LayoutError::ContentTypeMoved { layout, code } => {
+                    write!(f, "content type is at {code:#x} in Phoenix, the layout has {layout:#x}")
+                }
+                LayoutError::FlagsMoved { layout, code } => {
+                    write!(
+                        f,
+                        "request flags are at {code:#x} in Phoenix, the layout has {layout:#x}"
+                    )
+                }
+            }
+        }
+    }
+
+    const _: () = assert!(OPTIONS_218.size <= OPTIONS_WORDS * 8 && OPTIONS_258.size <= OPTIONS_WORDS * 8);
+
     const PENDING: u64 = -2i64 as u64;
     const OK: u64 = -1i64 as u64;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct StaticBytesVtable(usize);
+
+    #[cfg(test)]
+    impl StaticBytesVtable {
+        pub(super) const fn new(address: usize) -> StaticBytesVtable {
+            StaticBytesVtable(address)
+        }
+
+        pub(super) const fn address(self) -> usize {
+            self.0
+        }
+    }
 
     pub(crate) struct Native {
         pub(crate) send_bytes: usize,
@@ -77,7 +165,51 @@ mod native {
         pub(crate) box_drop: usize,
         pub(crate) error_drop: usize,
         pub(crate) body: usize,
-        pub(crate) static_bytes: usize,
+        pub(crate) static_bytes: StaticBytesVtable,
+        pub(crate) options: Shape,
+        pub(crate) token: TokenField,
+        pub(crate) spawn_args: SpawnArgs,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) enum SpawnArgs {
+        LocationFifth,
+        ZeroThenLocation,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct TokenField {
+        pub(crate) client: usize,
+        pub(crate) no_token: usize,
+    }
+
+    impl Native {
+        pub(crate) fn layout(&self) -> Result<&'static Layout, LayoutError> {
+            let Shape {
+                size,
+                content_type,
+                flags,
+            } = self.options;
+            let layout = LAYOUTS
+                .into_iter()
+                .find(|layout| layout.size == size)
+                .ok_or(LayoutError::Size(size))?;
+            let content_type = content_type.ok_or(LayoutError::ContentTypeUnread)?;
+            if content_type != layout.content_type {
+                return Err(LayoutError::ContentTypeMoved {
+                    layout: layout.content_type,
+                    code: content_type,
+                });
+            }
+            let flags = flags.ok_or(LayoutError::FlagsUnread)?;
+            if flags != layout.flags {
+                return Err(LayoutError::FlagsMoved {
+                    layout: layout.flags,
+                    code: flags,
+                });
+            }
+            Ok(layout)
+        }
     }
 
     static NATIVE: OnceLock<Result<Native, String>> = OnceLock::new();
@@ -85,6 +217,8 @@ mod native {
     static SPAWN_TRAMP: AtomicUsize = AtomicUsize::new(0);
     // Pointer to the shared client state Arc, kept alive by one strong count.
     static CORE: AtomicUsize = AtomicUsize::new(0);
+    static REFUSAL_LOGGED: OnceLock<()> = OnceLock::new();
+    static FIRST_ANSWER: OnceLock<()> = OnceLock::new();
 
     pub fn core() -> usize {
         CORE.load(Ordering::Acquire)
@@ -155,7 +289,8 @@ mod native {
     struct Request {
         method: [u64; 3],
         route: String,
-        options: [u64; OPTIONS],
+        options: Options,
+        layout: &'static Layout,
         _content_type: &'static str,
         _headers: Vec<[usize; 6]>,
         _header_text: Vec<String>,
@@ -192,6 +327,80 @@ mod native {
             .collect()
     }
 
+    fn decoded(image: &Image, start: usize, end: usize) -> Vec<Instruction> {
+        let code = image.read(start, end - start).unwrap_or_default();
+        Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
+            .into_iter()
+            .collect()
+    }
+
+    // ASM: has_token opens with the lock, then `cmp byte ptr [inner+no_token], 0xff` and `setne`.
+    fn no_token_check(image: &Image, target: usize) -> Option<usize> {
+        let (start, end) = image.function_bounds(target).filter(|&(start, _)| start == target)?;
+        decoded(image, start, end.min(start + 0x80))
+            .windows(2)
+            .find(|pair| {
+                pair[0].code() == Code::Cmp_rm8_imm8
+                    && pair[0].op0_kind() == OpKind::Memory
+                    && pair[0].immediate8() == 0xff
+                    && pair[0].memory_index() == Register::None
+                    && !pair[0].is_ip_rel_memory_operand()
+                    && pair[1].mnemonic() == Mnemonic::Setne
+            })
+            .map(|pair| pair[0].memory_displacement64() as usize)
+    }
+
+    // ASM: the fingerprint op asks has_token before it spawns: `lea reg, [core+client]`, `mov rcx, reg`, call.
+    pub(super) fn token_field(image: &Image) -> Result<TokenField, String> {
+        let mut found = Vec::new();
+        for site in image
+            .locations_at_column(b"ops/fingerprint.rs", 14)
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+        {
+            let Some((start, end)) = image.function_bounds(site) else {
+                continue;
+            };
+            let code = decoded(image, start, end);
+            for (at, ins) in code.iter().enumerate() {
+                if ins.code() != Code::Call_rel32_64 {
+                    continue;
+                }
+                let Some(no_token) = no_token_check(image, ins.near_branch_target() as usize) else {
+                    continue;
+                };
+                let window = &code[at.saturating_sub(3)..at];
+                let argument = window
+                    .iter()
+                    .rev()
+                    .find(|ins| {
+                        matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64)
+                            && ins.op0_register() == Register::RCX
+                            && ins.op1_kind() == OpKind::Register
+                    })
+                    .map_or(Register::RCX, |ins| ins.op1_register());
+                let client = window.iter().rev().find(|ins| {
+                    ins.code() == Code::Lea_r64_m
+                        && ins.op0_register() == argument
+                        && !ins.is_ip_rel_memory_operand()
+                        && ins.memory_index() == Register::None
+                });
+                if let Some(client) = client {
+                    found.push(TokenField {
+                        client: client.memory_displacement64() as usize,
+                        no_token,
+                    });
+                }
+            }
+        }
+        found.sort_unstable_by_key(|field| (field.client, field.no_token));
+        found.dedup();
+        match found[..] {
+            [field] => Ok(field),
+            _ => Err(format!("client token field not unique ({} matches)", found.len())),
+        }
+    }
+
     // typing.rs:81 passes its Location to spawn, then drops the JoinHandle.
     pub(super) fn spawn(image: &Image) -> Result<[usize; 2], String> {
         let sites = located(image, b"typing.rs", 81, 14);
@@ -207,6 +416,90 @@ mod native {
             [spawn, join_drop, ..] => Ok([spawn, join_drop]),
             _ => Err("spawn call not found".to_owned()),
         }
+    }
+
+    // ASM: right after its lea the Location goes to [rsp+0x20], or to [rsp+0x28] with a 0 stored at [rsp+0x20].
+    pub(super) fn spawn_args(image: &Image) -> Result<SpawnArgs, String> {
+        let sites = located(image, b"typing.rs", 81, 14);
+        let [site] = sites[..] else {
+            return Err(format!("spawn caller not unique ({} matches)", sites.len()));
+        };
+        let (_, end) = image.function_bounds(site).ok_or("spawn caller has no unwind info")?;
+        let code = decoded(image, site, end.min(site + 0x40));
+        let call = code
+            .iter()
+            .position(|ins| ins.code() == Code::Call_rel32_64)
+            .ok_or("spawn call not found")?;
+        let stack = |ins: &Instruction, at: u64| {
+            ins.op0_kind() == OpKind::Memory
+                && ins.memory_base() == Register::RSP
+                && ins.memory_index() == Register::None
+                && ins.memory_displacement64() == at
+        };
+        let location = match &code[..call] {
+            [lea, store, ..] if lea.code() == Code::Lea_r64_m && store.code() == Code::Mov_rm64_r64 => {
+                (store.op1_register() == lea.op0_register()).then(|| store.memory_displacement64())
+            }
+            _ => None,
+        };
+        let zero_first = code[..call]
+            .iter()
+            .any(|ins| ins.code() == Code::Mov_rm64_imm32 && stack(ins, 0x20) && ins.immediate32() == 0);
+        match location {
+            Some(0x20) => Ok(SpawnArgs::LocationFifth),
+            Some(0x28) if zero_first => Ok(SpawnArgs::ZeroThenLocation),
+            _ => Err("spawn Location argument not found".to_owned()),
+        }
+    }
+
+    fn content_type_offset(image: &Image, body: usize) -> Option<usize> {
+        let (start, end) = image.function_bounds(body).filter(|&(start, _)| start == body)?;
+        decoded(image, start, end.min(start + 0x40))
+            .iter()
+            .find(|ins| {
+                ins.code() == Code::Cmp_rm64_imm8
+                    && ins.immediate8to64() == -1
+                    && ins.memory_base() == Register::R8
+                    && ins.memory_index() == Register::None
+            })
+            .map(|ins| ins.memory_displacement64() as usize)
+    }
+
+    fn flags_offset(image: &Image, body: usize) -> Option<usize> {
+        let mfa: Vec<usize> = image
+            .find(b"x-discord-mfa-authorization")
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+            .filter_map(|site| image.function_start(site))
+            .collect();
+        let mut builders: Vec<usize> = image
+            .call_refs(body)
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .flat_map(|caller| callees(image, caller))
+            .filter(|callee| mfa.contains(callee))
+            .collect();
+        builders.sort_unstable();
+        builders.dedup();
+        let [builder] = builders[..] else {
+            return None;
+        };
+        let (start, end) = image.function_bounds(builder)?;
+        let code = decoded(image, start, end.min(start + 0x80));
+        let options = code.iter().find_map(|ins| {
+            let from_r8 = ins.op0_kind() == OpKind::Register
+                && ins.op1_kind() == OpKind::Register
+                && ins.op1_register() == Register::R8;
+            (matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64) && from_r8).then(|| ins.op0_register())
+        })?;
+        code.iter()
+            .find(|ins| {
+                ins.code() == Code::Cmp_rm8_imm8
+                    && ins.immediate8() == 0
+                    && ins.memory_base() == options
+                    && ins.memory_index() == Register::None
+            })
+            .map(|ins| ins.memory_displacement64() as usize)
     }
 
     pub(super) fn resolve(image: &Image) -> Result<Native, String> {
@@ -235,14 +528,73 @@ mod native {
             return Err(format!("static Bytes vtable not unique ({} matches)", vtables.len()));
         };
 
-        let send_bytes_poll = function(image, "send_bytes poll", located(image, b"client.rs", 2550, 22))?;
-        let slots = image.pointer_refs(send_bytes_poll);
-        let [slot] = slots[..] else {
-            return Err(format!("send_bytes vtable not unique ({} matches)", slots.len()));
+        let poll_sites = image.locations_at_column(b"http/src/client.rs", 22);
+        let poll_sites: Vec<usize> = poll_sites.into_iter().flat_map(|at| image.lea_refs(at)).collect();
+        let mut boxed = Vec::new();
+        let routes: Vec<usize> = image
+            .find(b"/users/@me/saved-messages")
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+            .collect();
+        for &route in &routes {
+            for send_bytes in callees(image, route) {
+                for boxer in callees(image, send_bytes) {
+                    let Some((start, end)) = image.function_bounds(boxer).filter(|&(start, _)| start == boxer) else {
+                        continue;
+                    };
+                    let code = image.read(start, end - start).unwrap_or_default();
+                    for ins in Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE) {
+                        if ins.code() != Code::Lea_r64_m
+                            || ins.op0_register() != Register::RDX
+                            || !ins.is_ip_rel_memory_operand()
+                        {
+                            continue;
+                        }
+                        let vtable = ins.ip_rel_memory_address() as usize;
+                        let polls_column = word(vtable + 0x18)
+                            .and_then(|poll| image.function_bounds(poll).filter(|&(from, _)| from == poll))
+                            .is_some_and(|(from, to)| poll_sites.iter().any(|site| (from..to).contains(site)));
+                        if polls_column {
+                            boxed.push((send_bytes, vtable));
+                        }
+                    }
+                }
+            }
+        }
+        boxed.sort_unstable();
+        boxed.dedup();
+        let [(send_bytes, vtable)] = boxed[..] else {
+            return Err(format!("send_bytes not unique ({} matches)", boxed.len()));
         };
-        let vtable = slot - 0x18;
-        let boxer = function(image, "send_bytes boxer", image.lea_refs(vtable))?;
-        let send_bytes = function(image, "send_bytes", image.call_refs(boxer))?;
+        let mut sizes: Vec<usize> = routes
+            .iter()
+            .filter_map(|&route| image.function_bounds(route))
+            .flat_map(|(start, end)| {
+                let code: Vec<_> = Decoder::with_ip(
+                    64,
+                    image.read(start, end - start).unwrap_or_default(),
+                    start as u64,
+                    DecoderOptions::NONE,
+                )
+                .into_iter()
+                .collect();
+                code.windows(4)
+                    .filter(|window| {
+                        window[0].code() == Code::Mov_r32_imm32
+                            && window[0].op0_register() == Register::ECX
+                            && window[1..]
+                                .iter()
+                                .any(|ins| ins.has_rep_prefix() && ins.mnemonic() == Mnemonic::Movsb)
+                    })
+                    .map(|window| window[0].immediate32() as usize)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        sizes.sort_unstable();
+        sizes.dedup();
+        let [options] = sizes[..] else {
+            return Err(format!("request options size not unique ({} sizes)", sizes.len()));
+        };
 
         // The future's drop frees the boxed send future, then the arguments.
         let box_drop = match callees(image, word(vtable).unwrap_or_default())[..] {
@@ -250,22 +602,27 @@ mod native {
             ref found => return Err(format!("Box drop not found ({} calls)", found.len())),
         };
 
-        // Dropped by send and discovery but not send_bytes. The Error drop calls the Value drop, keep the outer.
-        let send_poll = function(image, "send poll", located(image, b"client.rs", 2052, 22))?;
-        let discovery = callees(
-            image,
-            function(image, "discovery poll", located(image, b"discovery.rs", 72, 18))?,
-        );
-        let skip = callees(image, send_bytes_poll);
-        let mut shared: Vec<_> = callees(image, send_poll);
-        shared.retain(|target| discovery.contains(target) && !skip.contains(target));
-        shared.sort_unstable();
-        shared.dedup();
-        let errors: Vec<_> = shared
-            .iter()
-            .copied()
-            .filter(|target| !shared.iter().any(|&other| callees(image, other).contains(target)))
+        // ASM: only the Error drop opens with `sub rcx, 2` and then `cmp rax, 7`, two registers.
+        let send_poll = image
+            .find(b"captcha: retry answered")
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
             .collect();
+        let send_poll = function(image, "send poll", send_poll)?;
+        let mut errors: Vec<usize> = callees(image, send_poll)
+            .into_iter()
+            .filter(|&target| {
+                let Some((start, end)) = image.function_bounds(target).filter(|&(start, _)| start == target) else {
+                    return false;
+                };
+                let code = image.read(start, (end - start).min(0x40)).unwrap_or_default();
+                let mut code = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE).into_iter();
+                code.any(|ins| ins.mnemonic() == Mnemonic::Sub && ins.try_immediate(1).ok() == Some(2))
+                    && code.any(|ins| ins.mnemonic() == Mnemonic::Cmp && ins.try_immediate(1).ok() == Some(7))
+            })
+            .collect();
+        errors.sort_unstable();
+        errors.dedup();
         let [error_drop] = errors[..] else {
             return Err(format!("Error drop not unique ({} matches)", errors.len()));
         };
@@ -275,17 +632,32 @@ mod native {
             .into_iter()
             .flat_map(|at| image.lea_refs(at))
             .collect();
+        let body = function(image, "body builder", body)?;
         Ok(Native {
             send_bytes,
             join_drop: spawn(image)?[1],
             box_drop,
             error_drop,
-            body: function(image, "body builder", body)?,
-            static_bytes,
+            body,
+            static_bytes: StaticBytesVtable(static_bytes),
+            options: Shape {
+                size: options,
+                content_type: content_type_offset(image, body),
+                flags: flags_offset(image, body),
+            },
+            token: token_field(image)?,
+            spawn_args: spawn_args(image)?,
         })
     }
 
-    extern "C-unwind" fn spawn_detour(core: *const usize, flag: usize, data: usize, vtable: usize, at: usize) -> usize {
+    extern "C-unwind" fn spawn_detour(
+        core: *const usize,
+        flag: usize,
+        data: usize,
+        vtable: usize,
+        fifth: usize,
+        sixth: usize,
+    ) -> usize {
         // SAFETY: spawn reads the Arc pointer from its first argument too.
         let arc = unsafe { *core };
         if CORE.load(Ordering::Relaxed) != arc {
@@ -293,10 +665,11 @@ mod native {
             unsafe { (*(arc as *const AtomicUsize)).fetch_add(1, Ordering::Relaxed) };
             CORE.store(arc, Ordering::Release);
         }
-        // SAFETY: the trampoline is set before the entry is patched.
-        let original: extern "C-unwind" fn(*const usize, usize, usize, usize, usize) -> usize =
+        // SAFETY: the trampoline is set before the entry is patched. Newer spawns take a sixth
+        // stack argument, and where spawn takes five the extra slot is the caller's and goes unread.
+        let original: extern "C-unwind" fn(*const usize, usize, usize, usize, usize, usize) -> usize =
             unsafe { std::mem::transmute(SPAWN_TRAMP.load(Ordering::Acquire)) };
-        original(core, flag, data, vtable, at)
+        original(core, flag, data, vtable, fifth, sixth)
     }
 
     // Only the spawn hook has to be in place before Phoenix starts. The rest is
@@ -314,17 +687,63 @@ mod native {
         }
     }
 
-    pub fn defaults() -> [u64; OPTIONS] {
-        let mut options = [0u64; OPTIONS];
-        options[0x10 / 8] = 2;
-        options[0xc8 / 8] = 8;
-        for at in [0xd8, 0x120, 0x138, 0x150, 0x188, 0x1a0] {
+    fn put_bytes(options: &mut Options, at: usize, bytes: &[u8]) {
+        for (at, &byte) in (at..).zip(bytes) {
+            let shift = at % 8 * 8;
+            let word = &mut options[at / 8];
+            *word = *word & !(0xff << shift) | u64::from(byte) << shift;
+        }
+    }
+
+    fn put_words(options: &mut [u64], at: usize, words: &[u64]) {
+        options[at / 8..at / 8 + words.len()].copy_from_slice(words);
+    }
+
+    pub fn put_body(
+        options: &mut [u64],
+        layout: &Layout,
+        content_type: &'static str,
+        body: &'static [u8],
+        static_bytes: StaticBytesVtable,
+    ) {
+        let text = [0, content_type.as_ptr() as usize, content_type.len()];
+        put_words(options, layout.content_type, &text.map(|word| word as u64));
+        let bytes = [static_bytes.0, body.as_ptr() as usize, body.len(), 0];
+        put_words(options, layout.body, &bytes.map(|word| word as u64));
+    }
+
+    pub fn defaults(layout: &Layout) -> Options {
+        let mut options = [0u64; OPTIONS_WORDS];
+        options[layout.tag / 8] = 2;
+        for &at in layout.empty_lists {
+            options[at / 8] = 8;
+        }
+        for &at in layout.none {
             options[at / 8] = u64::MAX;
         }
-        let words = options.as_mut_ptr().cast::<u32>();
-        for at in [0x1c0, 0x1d0, 0x1e0] {
-            // SAFETY: each offset is inside the buffer and u32 aligned.
-            unsafe { *words.add(at / 4) = u32::MAX };
+        for &at in layout.none_dwords {
+            put_bytes(&mut options, at, &u32::MAX.to_le_bytes());
+        }
+        options
+    }
+
+    pub(crate) fn fill(
+        layout: &Layout,
+        anonymous: bool,
+        content_type: &'static str,
+        body: Option<(&'static [u8], StaticBytesVtable)>,
+        headers: &[[usize; 6]],
+    ) -> Options {
+        let mut options = defaults(layout);
+        if anonymous {
+            put_bytes(&mut options, layout.flags, &[1, 0, 0, 0, 1, 1]);
+        }
+        if let Some((body, static_bytes)) = body {
+            put_body(&mut options, layout, content_type, body, static_bytes);
+        }
+        if !headers.is_empty() {
+            let list = [headers.len(), headers.as_ptr() as usize, headers.len()];
+            put_words(&mut options, layout.headers, &list.map(|word| word as u64));
         }
         options
     }
@@ -340,7 +759,7 @@ mod native {
     }
 
     // send_bytes output: -1 Ok (Bytes +0x30, status +0x50), else an Error.
-    unsafe fn finish(native: &Native, out: &mut [u64; 16]) -> Result<Response, String> {
+    unsafe fn finish(native: &Native, layout: &Layout, out: &mut [u64; 16]) -> Result<Response, String> {
         let words = out.as_mut_ptr();
         if out[0] == OK {
             let status = *words.cast::<u8>().add(0x50).cast::<u16>();
@@ -362,7 +781,7 @@ mod native {
         let mut text = String::new();
         if tag <= 1 {
             let mut body = [0u64; 13];
-            let options = defaults();
+            let options = defaults(layout);
             let build: extern "C-unwind" fn(*mut u64, *const u64, *const u64) = std::mem::transmute(native.body);
             build(body.as_mut_ptr(), words.add(5), options.as_ptr());
             if body[0] == OK && body[1] == 1 {
@@ -396,8 +815,8 @@ mod native {
             Some(future) => future,
             None => {
                 let core = CORE.load(Ordering::Acquire);
-                let client = core + CLIENT;
-                if *((*(client as *const usize) + NO_TOKEN) as *const u8) == 0xff {
+                let client = core + native.token.client;
+                if *((*(client as *const usize) + native.token.no_token) as *const u8) == 0xff {
                     if let Some(done) = request.done.take() {
                         done(Err("not signed in".to_owned()));
                     }
@@ -425,7 +844,17 @@ mod native {
         if out[0] == PENDING {
             return 1;
         }
-        let result = finish(native, &mut out);
+        let result = finish(native, request.layout, &mut out);
+        if FIRST_ANSWER.set(()).is_ok() {
+            log(&match &result {
+                Ok(response) => format!(
+                    "rest: first answer {} with {} bytes",
+                    response.status,
+                    response.text.len()
+                ),
+                Err(err) => format!("rest: first answer failed: {err}"),
+            });
+        }
         drop_future(request);
         if let Some(done) = request.done.take() {
             done(result);
@@ -455,6 +884,15 @@ mod native {
             Ok(native) => native,
             Err(_) => return done(Err("RestAPI is not available on this Discord build".to_owned())),
         };
+        let layout = match native.layout() {
+            Ok(layout) => layout,
+            Err(err) => {
+                if REFUSAL_LOGGED.set(()).is_ok() {
+                    log(&format!("rest: {err}"));
+                }
+                return done(Err("RestAPI is not available on this Discord build".to_owned()));
+            }
+        };
         let core = CORE.load(Ordering::Acquire);
         if core == 0 {
             return done(Err("Discord is not ready yet".to_owned()));
@@ -468,27 +906,13 @@ mod native {
             _ => return done(Err("unsupported method".to_owned())),
         };
 
-        let mut options = defaults();
-        if anonymous {
-            // +0x208 no token, +0x20c no shared rate limiter, +0x20d no error observer.
-            options[0x208 / 8] = u64::from_le_bytes([1, 0, 0, 0, 1, 1, 0, 0]);
-        }
         let mut content_type = "";
+        let mut body = None;
         if !request["body"].is_null() {
             content_type = "application/json";
             // Phoenix's static Bytes vtable needs data that lives forever.
-            let body: &'static [u8] = Vec::leak(request["body"].to_string().into_bytes());
-            options[0x150 / 8..0x168 / 8].copy_from_slice(&[
-                content_type.len() as u64,
-                content_type.as_ptr() as u64,
-                content_type.len() as u64,
-            ]);
-            options[0x168 / 8..0x188 / 8].copy_from_slice(&[
-                native.static_bytes as u64,
-                body.as_ptr() as u64,
-                body.len() as u64,
-                0,
-            ]);
+            let bytes: &'static [u8] = Vec::leak(request["body"].to_string().into_bytes());
+            body = Some((bytes, native.static_bytes));
         }
         let header_text: Vec<String> = request["headers"]
             .as_object()
@@ -511,35 +935,42 @@ mod native {
                 ]
             })
             .collect();
-        if !headers.is_empty() {
-            options[0x1a0 / 8..0x1b8 / 8].copy_from_slice(&[
-                headers.len() as u64,
-                headers.as_ptr() as u64,
-                headers.len() as u64,
-            ]);
-        }
+        let options = fill(layout, anonymous, content_type, body, &headers);
 
         let request = Box::into_raw(Box::new(Request {
             method: [method, 0, 0],
             route: request["path"].as_str().unwrap_or_default().to_owned(),
             options,
+            layout,
             _content_type: content_type,
             _headers: headers,
             _header_text: header_text,
             future: None,
             done: Some(done),
         }));
-        // SAFETY: spawn takes a Box<dyn Future> as data and vtable. CORE holds a strong count.
+        // SAFETY: spawn takes a Box<dyn Future> as data and vtable, and its stack arguments are the
+        // ones Phoenix's typing.rs caller passes. CORE holds a strong count.
         unsafe {
-            let spawn: extern "C-unwind" fn(*const AtomicUsize, usize, usize, usize, *const Location) -> usize =
-                std::mem::transmute(SPAWN_TRAMP.load(Ordering::Acquire));
-            let handle = spawn(
-                &CORE,
-                0,
-                request as usize,
-                &FUTURE_VTABLE as *const FutureVtable as usize,
-                &LOCATION,
-            );
+            let (core, data, vtable) = (&CORE, request as usize, &FUTURE_VTABLE as *const FutureVtable as usize);
+            let tramp = SPAWN_TRAMP.load(Ordering::Acquire);
+            let handle = match native.spawn_args {
+                SpawnArgs::LocationFifth => {
+                    let spawn: extern "C-unwind" fn(*const AtomicUsize, usize, usize, usize, *const Location) -> usize =
+                        std::mem::transmute(tramp);
+                    spawn(core, 0, data, vtable, &LOCATION)
+                }
+                SpawnArgs::ZeroThenLocation => {
+                    let spawn: extern "C-unwind" fn(
+                        *const AtomicUsize,
+                        usize,
+                        usize,
+                        usize,
+                        usize,
+                        *const Location,
+                    ) -> usize = std::mem::transmute(tramp);
+                    spawn(core, 0, data, vtable, 0, &LOCATION)
+                }
+            };
             let join_drop: extern "C-unwind" fn(*const usize) = std::mem::transmute(native.join_drop);
             join_drop(&handle);
         }
@@ -597,12 +1028,247 @@ mod tests {
             native.box_drop,
             native.error_drop,
             native.body,
-            native.static_bytes,
+            native.static_bytes.address(),
         ];
         assert_eq!(native.join_drop, join_drop);
         assert_eq!(
             found.map(|va| va - image.base),
-            [0x6a8ae80, 0x7a63ef0, 0x790be0f, 0x1010, 0xfe18010, 0x790b82a, 0x16cbd6d0]
+            [0xad07e30, 0xc2ad620, 0x516663, 0xf67f60, 0xbc57cd9, 0x51cd13, 0x17b6d828]
+        );
+        assert_eq!(native.layout(), Ok(&super::native::OPTIONS_258));
+        assert_eq!(
+            native.options,
+            super::native::Shape {
+                size: 0x258,
+                content_type: Some(0x170),
+                flags: Some(0x240)
+            }
+        );
+        assert_eq!(
+            [native.options.content_type, native.options.flags],
+            [
+                Some(super::native::OPTIONS_258.content_type),
+                Some(super::native::OPTIONS_258.flags)
+            ]
+        );
+        assert_eq!(
+            super::native::token_field(&image),
+            Ok(super::native::TokenField {
+                client: 0x6e8,
+                no_token: 0xf0
+            })
+        );
+        assert_eq!(native.spawn_args, super::native::SpawnArgs::ZeroThenLocation);
+    }
+
+    const NO_TOKEN_FLAGS: u64 = 0x0000_0101_0000_0001;
+    const LOW_DWORD: u64 = 0xffff_ffff;
+
+    fn filled(layout: &super::native::Layout) -> ([u64; 75], [u64; 3]) {
+        static CONTENT_TYPE: &str = "application/json";
+        static BODY: &[u8] = b"{}";
+        let headers = vec![[1, 2, 3, 4, 5, 6]];
+        let options = super::native::fill(
+            layout,
+            true,
+            CONTENT_TYPE,
+            Some((BODY, super::native::StaticBytesVtable::new(0x5150))),
+            &headers,
+        );
+        let pointers = [CONTENT_TYPE.as_ptr(), BODY.as_ptr(), headers.as_ptr().cast()].map(|at| at as u64);
+        (options, pointers)
+    }
+
+    #[test]
+    fn fills_the_218_byte_options() {
+        let (options, [text, body, headers]) = filled(&super::native::OPTIONS_218);
+        let mut expected = [0u64; 75];
+        expected[0x10 / 8] = 2;
+        expected[0xc8 / 8] = 8;
+        for at in [0xd8, 0x120, 0x138, 0x188] {
+            expected[at / 8] = u64::MAX;
+        }
+        expected[0x150 / 8..0x168 / 8].copy_from_slice(&[0, text, 16]);
+        expected[0x168 / 8..0x188 / 8].copy_from_slice(&[0x5150, body, 2, 0]);
+        expected[0x1a0 / 8..0x1b8 / 8].copy_from_slice(&[1, headers, 1]);
+        for at in [0x1c0, 0x1d0, 0x1e0] {
+            expected[at / 8] = LOW_DWORD;
+        }
+        expected[0x208 / 8] = NO_TOKEN_FLAGS;
+        assert_eq!(options, expected);
+    }
+
+    #[test]
+    fn fills_the_258_byte_options() {
+        let (options, [text, body, headers]) = filled(&super::native::OPTIONS_258);
+        let mut expected = [0u64; 75];
+        expected[0] = 2;
+        expected[0xd0 / 8] = 8;
+        expected[0xe8 / 8] = 8;
+        for at in [0xf8, 0x140, 0x158, 0x1a8] {
+            expected[at / 8] = u64::MAX;
+        }
+        expected[0x170 / 8..0x188 / 8].copy_from_slice(&[0, text, 16]);
+        expected[0x188 / 8..0x1a8 / 8].copy_from_slice(&[0x5150, body, 2, 0]);
+        expected[0x1c0 / 8..0x1d8 / 8].copy_from_slice(&[1, headers, 1]);
+        for at in [0x1e0, 0x1f0, 0x200, 0x210] {
+            expected[at / 8] = LOW_DWORD;
+        }
+        expected[0x240 / 8] = NO_TOKEN_FLAGS;
+        assert_eq!(options, expected);
+    }
+
+    #[test]
+    fn leaves_content_type_and_headers_unset_without_them() {
+        let options = super::native::fill(&super::native::OPTIONS_258, false, "", None, &[]);
+        assert_eq!(
+            [0x170, 0x188, 0x1c0, 0x240].map(|at| options[at / 8]),
+            [u64::MAX, 0, u64::MAX, 0]
+        );
+        let options = super::native::fill(&super::native::OPTIONS_218, false, "", None, &[]);
+        assert_eq!(
+            [0x150, 0x168, 0x1a0, 0x208].map(|at| options[at / 8]),
+            [u64::MAX, 0, u64::MAX, 0]
+        );
+    }
+
+    #[test]
+    fn defaults_match_the_saved_messages_options() {
+        use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let (start, end) = (image.base + 0xbd2593d, image.base + 0xbd25a09);
+        let code = image.read(start, end - start).unwrap();
+        let widest = |register: Register| match register {
+            Register::AL | Register::EAX => Register::RAX,
+            other => other,
+        };
+        let mut registers: std::collections::HashMap<Register, u128> = std::collections::HashMap::new();
+        let mut pushed = 0u64;
+        let mut written = std::collections::BTreeMap::new();
+        for ins in Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE) {
+            match ins.mnemonic() {
+                Mnemonic::Xor | Mnemonic::Xorps => {
+                    registers.insert(widest(ins.op0_register()), 0u128);
+                }
+                Mnemonic::Push => pushed = ins.try_immediate(0).unwrap(),
+                Mnemonic::Pop => {
+                    registers.insert(widest(ins.op0_register()), u128::from(pushed));
+                }
+                _ if ins.op0_kind() == OpKind::Memory && ins.memory_base() == Register::RDX => {
+                    let value = match ins.op1_kind() {
+                        OpKind::Register => registers[&widest(ins.op1_register())],
+                        _ => u128::from(ins.try_immediate(1).unwrap()),
+                    };
+                    let value = match ins.mnemonic() {
+                        Mnemonic::And if value == 0 => 0,
+                        Mnemonic::Or if value == u128::from(u64::MAX) => u128::MAX,
+                        Mnemonic::Mov | Mnemonic::Movups => value,
+                        other => panic!("unexpected store {other:?} at {:#x}", ins.ip()),
+                    };
+                    let at = ins.memory_displacement64() as usize;
+                    for byte in 0..ins.memory_size().size() {
+                        written.insert(at + byte, (value >> (8 * byte)) as u8);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(written.len(), 169);
+        assert_eq!(written.get(&0x250), Some(&2));
+        let defaults = super::native::defaults(&super::native::OPTIONS_258);
+        let defaults: Vec<u8> = defaults.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let differing: Vec<usize> = written
+            .iter()
+            .filter(|&(&at, &byte)| at != 0x250 && defaults[at] != byte)
+            .map(|(&at, _)| at)
+            .collect();
+        assert_eq!(differing, Vec::<usize>::new());
+        let unwritten: Vec<usize> = (0..0x258)
+            .filter(|at| defaults[*at] != 0 && !written.contains_key(at))
+            .collect();
+        assert_eq!(unwritten, Vec::<usize>::new());
+    }
+
+    fn native(options: super::native::Shape) -> super::native::Native {
+        super::native::Native {
+            send_bytes: 0,
+            join_drop: 0,
+            box_drop: 0,
+            error_drop: 0,
+            body: 0,
+            static_bytes: super::native::StaticBytesVtable::new(0),
+            options,
+            token: super::native::TokenField {
+                client: 0x6e8,
+                no_token: 0xf0,
+            },
+            spawn_args: super::native::SpawnArgs::ZeroThenLocation,
+        }
+    }
+
+    fn shape(size: usize, content_type: Option<usize>, flags: Option<usize>) -> super::native::Shape {
+        super::native::Shape {
+            size,
+            content_type,
+            flags,
+        }
+    }
+
+    #[test]
+    fn refuses_an_options_size_without_a_layout() {
+        let refused = native(shape(0x238, Some(0x170), Some(0x240))).layout();
+        assert_eq!(refused, Err(super::native::LayoutError::Size(0x238)));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "request options are 0x238 bytes, no layout has that size"
+        );
+    }
+
+    #[test]
+    fn refuses_a_moved_flag_block() {
+        assert_eq!(
+            native(shape(0x258, Some(0x170), Some(0x248))).layout(),
+            Err(super::native::LayoutError::FlagsMoved {
+                layout: 0x240,
+                code: 0x248
+            })
+        );
+    }
+
+    #[test]
+    fn refuses_a_moved_content_type() {
+        assert_eq!(
+            native(shape(0x258, Some(0x150), Some(0x240))).layout(),
+            Err(super::native::LayoutError::ContentTypeMoved {
+                layout: 0x170,
+                code: 0x150
+            })
+        );
+    }
+
+    #[test]
+    fn refuses_offsets_it_could_not_read() {
+        assert_eq!(
+            native(shape(0x258, None, Some(0x240))).layout(),
+            Err(super::native::LayoutError::ContentTypeUnread)
+        );
+        assert_eq!(
+            native(shape(0x218, Some(0x150), None)).layout(),
+            Err(super::native::LayoutError::FlagsUnread)
+        );
+    }
+
+    #[test]
+    fn accepts_each_layout_its_code_agrees_with() {
+        assert_eq!(
+            native(shape(0x218, Some(0x150), Some(0x208))).layout(),
+            Ok(&super::native::OPTIONS_218)
+        );
+        assert_eq!(
+            native(shape(0x258, Some(0x170), Some(0x240))).layout(),
+            Ok(&super::native::OPTIONS_258)
         );
     }
 
@@ -616,7 +1282,7 @@ mod tests {
         assert!(super::native::install(&image).starts_with("rest: spawn hooked"));
         assert_eq!(
             crate::patches::typing::install(&image),
-            format!("typing: hooked at {:#x}", image.base + 0x7061400)
+            format!("typing: hooked at {:#x}", image.base + 0xac0830)
         );
         let native = super::native::resolve(&image).unwrap();
         let found = [
@@ -625,19 +1291,19 @@ mod tests {
             native.box_drop,
             native.error_drop,
             native.body,
-            native.static_bytes,
+            native.static_bytes.address(),
         ];
         assert_eq!(
             found.map(|va| va - image.base),
-            [0x790be0f, 0x7a63ef0, 0x1010, 0xfe18010, 0x790b82a, 0x16cbd6d0]
+            [0x516663, 0xc2ad620, 0xf67f60, 0xbc57cd9, 0x51cd13, 0x17b6d828]
         );
-        let site = image.base + 0x58d4c56;
+        let site = image.base + 0x3d7c16;
         assert_eq!(
             crate::bridge::patch_builtins(&image),
             [format!("NoAccountGate: patch 0 at {site:#x}")]
         );
-        assert_eq!(image.read(site, 2), Some(&[0x90, 0x90][..]));
+        assert_eq!(image.read(site, 2), Some(&[0xeb, 0x0f][..]));
         crate::patches::declared::toggle("NoAccountGate", false);
-        assert_eq!(image.read(site, 2), Some(&[0x74, 0x06][..]));
+        assert_eq!(image.read(site, 2), Some(&[0x75, 0x0f][..]));
     }
 }

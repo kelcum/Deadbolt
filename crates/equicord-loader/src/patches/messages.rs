@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::thread::LocalKey;
 
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
@@ -15,7 +15,7 @@ use crate::api::gateway::{self, Verdict};
 use crate::api::rest;
 use crate::log;
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{choose, Image, Survivors};
 
 static POLL: AtomicUsize = AtomicUsize::new(0);
 static CREATE: AtomicUsize = AtomicUsize::new(0);
@@ -27,7 +27,8 @@ static POST_CHANNEL: AtomicUsize = AtomicUsize::new(0);
 static POST_NONCE: AtomicUsize = AtomicUsize::new(0);
 static SEND_BYTES: AtomicUsize = AtomicUsize::new(0);
 static BODY: AtomicUsize = AtomicUsize::new(0);
-static STATIC_BYTES: AtomicUsize = AtomicUsize::new(0);
+static STATIC_BYTES: OnceLock<rest::StaticBytesVtable> = OnceLock::new();
+static LAYOUT: OnceLock<&'static rest::Layout> = OnceLock::new();
 static CANCELLED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 
 thread_local! {
@@ -196,9 +197,12 @@ extern "C" fn edit(
     out: *mut [usize; 2],
 ) -> bool {
     // SAFETY: send_bytes gets a Method, a borrowed route, an optional &Value and
-    // options that live in the caller's future.
+    // options of the checked layout's size that live in the caller's future.
     catch_unwind(AssertUnwindSafe(|| unsafe {
-        if body.is_null() || *method != PATCH || *options.add(0x150 / 8) != u64::MAX {
+        let (Some(layout), Some(&static_bytes)) = (LAYOUT.get(), STATIC_BYTES.get()) else {
+            return false;
+        };
+        if body.is_null() || *method != PATCH || *options.add(layout.content_type / 8) != u64::MAX {
             return false;
         }
         let route = std::str::from_utf8(std::slice::from_raw_parts(route, len)).unwrap_or_default();
@@ -215,7 +219,7 @@ extern "C" fn edit(
             return false;
         }
         let mut built = [0u64; 13];
-        let defaults = rest::defaults();
+        let defaults = rest::defaults(layout);
         let build: extern "C-unwind" fn(*mut u64, *const u64, *const u64) =
             std::mem::transmute(BODY.load(Ordering::Relaxed));
         build(built.as_mut_ptr(), body, defaults.as_ptr());
@@ -239,15 +243,8 @@ extern "C" fn edit(
                     json["content"] = next.into();
                     // Phoenix's static Bytes vtable needs data that lives forever.
                     let body: &'static [u8] = Vec::leak(json.to_string().into_bytes());
-                    options.add(0x150 / 8).cast::<[u64; 7]>().write([
-                        0,
-                        JSON_TYPE.as_ptr() as u64,
-                        JSON_TYPE.len() as u64,
-                        STATIC_BYTES.load(Ordering::Relaxed) as u64,
-                        body.as_ptr() as u64,
-                        body.len() as u64,
-                        0,
-                    ]);
+                    let options = std::slice::from_raw_parts_mut(options, layout.size / 8);
+                    rest::put_body(options, layout, JSON_TYPE, body, static_bytes);
                 }
                 false
             }
@@ -255,20 +252,6 @@ extern "C" fn edit(
         }
     }))
     .unwrap_or(false)
-}
-
-fn poll_fn(image: &Image) -> Result<(usize, usize), String> {
-    let mut found: Vec<(usize, usize)> = image
-        .location(b"messages.rs", 566, 79)
-        .into_iter()
-        .flat_map(|at| image.lea_refs(at))
-        .filter_map(|lea| image.function_bounds(lea))
-        .collect();
-    found.dedup();
-    let [bounds] = found[..] else {
-        return Err(format!("messages: send poll not unique ({} matches)", found.len()));
-    };
-    Ok(bounds)
 }
 
 fn decode(image: &Image, start: usize, end: usize) -> Decoder<'_> {
@@ -319,25 +302,30 @@ fn channel_offset(image: &Image, (start, end): (usize, usize)) -> Result<usize, 
 }
 
 fn locate(image: &Image) -> Result<(usize, usize, usize), String> {
-    let bounds = poll_fn(image)?;
-    Ok((bounds.0, create_fn(image, bounds)?, channel_offset(image, bounds)?))
+    choose(
+        image.functions_at_column(b"messages.rs", 79),
+        Survivors::One,
+        |bounds| Ok((bounds.0, create_fn(image, bounds)?, channel_offset(image, bounds)?)),
+    )
+    .named("messages: send poll")
 }
 
 // The POST poll calls the fault flag lookup as `mov rcx, [fut+client]; mov dl, index`, and the
 // lookup's name table has "send_fail_100" at that index. It later passes the client, channel id
 // and nonce in rcx, rdx and r8, loaded from the future in that order.
 fn outbox(image: &Image) -> Result<(usize, usize, u8, usize, usize), String> {
-    let mut polls: Vec<(usize, usize)> = image
-        .location(b"outbox.rs", 1301, 40)
-        .into_iter()
-        .flat_map(|at| image.lea_refs(at))
-        .filter_map(|lea| image.function_bounds(lea))
-        .collect();
-    polls.dedup();
-    let [(start, end)] = polls[..] else {
-        return Err(format!("messages: outbox poll not unique ({} matches)", polls.len()));
-    };
     let names = image.find(b"send_fail_100");
+    choose(image.functions_at_column(b"outbox.rs", 40), Survivors::One, |bounds| {
+        post_poll(image, bounds, &names)
+    })
+    .named("messages: outbox poll")
+}
+
+fn post_poll(
+    image: &Image,
+    (start, end): (usize, usize),
+    names: &[usize],
+) -> Result<(usize, usize, u8, usize, usize), String> {
     let code: Vec<_> = decode(image, start, end).into_iter().collect();
     let loads = |ins: &Instruction, register: Register| {
         ins.code() == Code::Mov_r64_rm64
@@ -410,22 +398,31 @@ pub fn install(image: &Image) -> String {
     POST_CHANNEL.store(post_channel, Ordering::Relaxed);
     POST_NONCE.store(post_nonce, Ordering::Relaxed);
     BODY.store(native.body, Ordering::Relaxed);
-    STATIC_BYTES.store(native.static_bytes, Ordering::Relaxed);
-    let hooks = [
+    let _ = STATIC_BYTES.set(native.static_bytes);
+    let mut hooks = vec![
         (create_at, create as *const () as usize, &CREATE),
         (poll_at, poll as *const () as usize, &POLL),
         (flag_at, flag as *const () as usize, &FLAG),
         (post_at, post as *const () as usize, &OUTBOX),
-        (native.send_bytes, eq_send_bytes as *const () as usize, &SEND_BYTES),
     ];
+    let edits = native.layout();
+    if let Ok(layout) = edits {
+        let _ = LAYOUT.set(layout);
+        hooks.push((native.send_bytes, eq_send_bytes as *const () as usize, &SEND_BYTES));
+    }
     // SAFETY: each target starts a function with the ABI of its detour, and this runs before Phoenix has a thread.
     if let Err((_, err)) = unsafe { Hook::install_all(&hooks) } {
         return format!("messages: {err}");
     }
-    format!(
-        "messages: hooked at {poll_at:#x}, {create_at:#x}, {post_at:#x}, {flag_at:#x} and {:#x}",
-        native.send_bytes
-    )
+    match edits {
+        Ok(_) => format!(
+            "messages: hooked at {poll_at:#x}, {create_at:#x}, {post_at:#x}, {flag_at:#x} and {:#x}",
+            native.send_bytes
+        ),
+        Err(err) => format!(
+            "messages: hooked at {poll_at:#x}, {create_at:#x}, {post_at:#x} and {flag_at:#x}, edits not seen: {err}"
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -439,7 +436,7 @@ mod tests {
         };
         assert_eq!(
             super::locate(&image).map(|(poll, create, channel)| (poll - image.base, create - image.base, channel)),
-            Ok((0x6c9c240, 0x74f89e0, 0x2a0))
+            Ok((0xaef8140, 0xb75fd80, 0x2a0))
         );
     }
 
@@ -456,7 +453,28 @@ mod tests {
                 channel,
                 nonce
             )),
-            Ok((0x73284f0, 0x6d6c7f0, 1, 0x50, 0x58))
+            Ok((0xb4d2000, 0xad9d40, 1, 0x50, 0x58))
+        );
+    }
+
+    #[test]
+    fn a_missing_fault_flag_name_is_named_in_the_outbox_error() {
+        let Some((mut memory, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let names = image.find(b"send_fail_100");
+        assert!(!names.is_empty());
+        let start = memory.as_ptr() as usize;
+        // SAFETY: the image was loaded into `memory`, which stays alive and is only written here.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(memory.as_mut_ptr().cast::<u8>(), memory.len() * 8) };
+        for at in names {
+            bytes[at - start..at - start + 13].fill(0);
+        }
+        let err = super::outbox(&image).unwrap_err();
+        assert!(err.starts_with("messages: outbox poll not found ("), "{err}");
+        assert!(
+            err.ends_with("last: messages: send_fail_100 lookup not found)"),
+            "{err}"
         );
     }
 }

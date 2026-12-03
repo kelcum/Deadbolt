@@ -40,6 +40,7 @@ enum Query {
     Code(Vec<u8>),
     Lea(u32),
     Call(u32),
+    Column(u32, Vec<u8>),
 }
 
 struct Answer {
@@ -311,6 +312,7 @@ impl Image {
                 2 => Query::Call(int(&mut rest)?),
                 3 => Query::Pointed(int(&mut rest)?, bytes(&mut rest)?),
                 4 => Query::Code(bytes(&mut rest)?),
+                5 => Query::Column(int(&mut rest)?, bytes(&mut rest)?),
                 _ => return Err(MalformedAnswers),
             };
             let count = int(&mut rest)? as usize;
@@ -378,6 +380,11 @@ impl Image {
                     saved.push(4);
                     put(&mut saved, needle);
                 }
+                Query::Column(col, file) => {
+                    saved.push(5);
+                    saved.extend(col.to_le_bytes());
+                    put(&mut saved, file);
+                }
             }
             saved.extend((answer.hits.len() as u32).to_le_bytes());
             saved.extend(answer.hits.iter().flat_map(|hit| hit.to_le_bytes()));
@@ -413,6 +420,7 @@ impl Image {
             Query::Code(needle) => within(&code, needle.len()),
             Query::Lea(_) => within(&code, 7),
             Query::Call(_) => within(&code, 5),
+            Query::Column(..) => within(&self.literals, 24),
         } {
             return false;
         }
@@ -430,6 +438,7 @@ impl Image {
             Query::Call(target) => self
                 .read(at, 5)
                 .is_some_and(|code| matches!(code[0], 0xE8 | 0xE9) && reaches(at + 5, &code[1..], *target)),
+            Query::Column(col, file) => self.is_location(at, file, *col),
         }
     }
 
@@ -450,7 +459,9 @@ impl Image {
 
     fn remember(&self, query: Query, hits: &[usize]) {
         let needle = match &query {
-            Query::Find(needle) | Query::Code(needle) | Query::Pointed(_, needle) => needle.len(),
+            Query::Find(needle) | Query::Code(needle) | Query::Pointed(_, needle) | Query::Column(_, needle) => {
+                needle.len()
+            }
             Query::Lea(_) | Query::Call(_) => 0,
         };
         if self.build.is_none()
@@ -736,22 +747,77 @@ impl Image {
     // `core::panic::Location` structs whose file path ends with `file`.
     #[allow(dead_code)]
     pub fn location(&self, file: &[u8], line: u32, col: u32) -> Vec<usize> {
-        let ends: Vec<usize> = self.find(file).into_iter().map(|at| at + file.len()).collect();
-        let code = self.code.map(|(start, end)| self.base + start..self.base + end);
+        self.find(&[line.to_le_bytes(), col.to_le_bytes()].concat())
+            .into_iter()
+            .filter_map(|at| at.checked_sub(16))
+            .filter(|&at| self.is_location(at, file, col))
+            .collect()
+    }
+
+    #[allow(dead_code)]
+    pub fn locations_at_column(&self, file: &[u8], col: u32) -> Vec<usize> {
+        let search = || {
+            let mut out = Vec::new();
+            for (base, haystack) in self.slices(&self.literals) {
+                let first = base.next_multiple_of(8) - base;
+                for offset in (first..haystack.len().saturating_sub(23)).step_by(8) {
+                    if haystack[offset + 20..offset + 24] == col.to_le_bytes()
+                        && self.is_location(base + offset, file, col)
+                    {
+                        out.push(base + offset);
+                    }
+                }
+            }
+            out
+        };
+        if self.build.is_none() {
+            return search();
+        }
+        self.answered(Query::Column(col, file.to_vec()), search)
+    }
+
+    #[allow(dead_code)]
+    pub fn column_refs(&self, file: &[u8], col: u32) -> Vec<usize> {
+        self.locations_at_column(file, col)
+            .into_iter()
+            .flat_map(|at| self.lea_refs(at))
+            .collect()
+    }
+
+    #[allow(dead_code)]
+    pub fn functions_at_column(&self, file: &[u8], col: u32) -> Vec<(usize, usize)> {
+        let mut functions: Vec<(usize, usize)> = self
+            .column_refs(file, col)
+            .into_iter()
+            .filter_map(|site| self.function_bounds(site))
+            .collect();
+        functions.sort_unstable();
+        functions.dedup();
+        functions
+    }
+
+    fn is_location(&self, at: usize, file: &[u8], col: u32) -> bool {
         let int = |addr: usize| {
             self.read(addr, 8)
                 .map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()))
         };
-        self.find(&[line.to_le_bytes(), col.to_le_bytes()].concat())
-            .into_iter()
-            .filter_map(|at| at.checked_sub(16))
-            .filter(|&at| at % 8 == 0 && !code.as_ref().is_some_and(|code| code.contains(&at)))
-            .filter(|&at| {
-                int(at)
-                    .zip(int(at + 8))
-                    .is_some_and(|(ptr, len)| len >= file.len() && ends.contains(&ptr.wrapping_add(len)))
+        at.is_multiple_of(8)
+            && !self
+                .code
+                .is_some_and(|(start, end)| (self.base + start..self.base + end).contains(&at))
+            && self.read(at + 20, 4) == Some(&col.to_le_bytes()[..])
+            && int(at).zip(int(at + 8)).is_some_and(|(ptr, len)| {
+                let separator = |byte: u8| byte == b'/' || byte == b'\\';
+                let Some(path) = self.read(ptr, len).filter(|path| path.len() >= file.len()) else {
+                    return false;
+                };
+                let (before, name) = path.split_at(path.len() - file.len());
+                before.last().is_none_or(|&byte| separator(byte))
+                    && name
+                        .iter()
+                        .zip(file)
+                        .all(|(&have, &want)| have == want || separator(have) && separator(want))
             })
-            .collect()
     }
 
     pub fn function_start(&self, addr: usize) -> Option<usize> {
@@ -842,6 +908,60 @@ impl Image {
     /// `addr..addr + bytes.len()` must be this image's code and stay valid code.
     pub unsafe fn write(&self, addr: usize, bytes: &[u8]) -> bool {
         sys::write_code(addr, bytes)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Survivors {
+    One,
+    Agree,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Chosen<T> {
+    One(T),
+    Ambiguous(usize),
+    Refused { candidates: usize, last: String },
+    NoCandidates,
+}
+
+impl<T> Chosen<T> {
+    pub fn named(self, name: &str) -> Result<T, String> {
+        match self {
+            Chosen::One(found) => Ok(found),
+            Chosen::Ambiguous(survivors) => Err(format!("{name} not unique ({survivors} matches)")),
+            Chosen::Refused { candidates, last } => {
+                Err(format!("{name} not found ({candidates} candidates, last: {last})"))
+            }
+            Chosen::NoCandidates => Err(format!("{name} not found (no candidates)")),
+        }
+    }
+}
+
+pub fn choose<C, T: PartialEq>(
+    candidates: impl IntoIterator<Item = C>,
+    survivors: Survivors,
+    mut check: impl FnMut(C) -> Result<T, String>,
+) -> Chosen<T> {
+    let (mut found, mut tried, mut last) = (Vec::new(), 0, None);
+    for candidate in candidates {
+        tried += 1;
+        match check(candidate) {
+            Ok(value) => found.push(value),
+            Err(reason) => last = Some(reason),
+        }
+    }
+    let count = found.len();
+    let Some(first) = found.pop() else {
+        return last.map_or(Chosen::NoCandidates, |last| Chosen::Refused {
+            candidates: tried,
+            last,
+        });
+    };
+    match survivors {
+        Survivors::One if found.is_empty() => Chosen::One(first),
+        Survivors::Agree if found.iter().all(|other| *other == first) => Chosen::One(first),
+        Survivors::One | Survivors::Agree => Chosen::Ambiguous(count),
     }
 }
 
@@ -987,9 +1107,28 @@ mod tests {
     use super::testing::load;
 
     #[test]
+    fn finds_locations_by_column_on_any_line() {
+        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let at_column = |file: &[u8], col: u32| {
+            image
+                .locations_at_column(file, col)
+                .into_iter()
+                .map(|at| at - image.base)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(at_column(b"ops\\messages.rs", 79), [0x170f3ce0]);
+        assert_eq!(at_column(b"messages.rs", 79), [0x170f3ce0]);
+        assert_eq!(at_column(b"ops/messages.rs", 79), [0x170f3ce0]);
+        assert!(at_column(b"ops\\messages.rs", 78).is_empty());
+        assert_eq!(image.location(b"messages.rs", 574, 79), [image.base + 0x170f3ce0]);
+    }
+
+    #[test]
     fn locates_typing_entry_through_its_location() {
         for (variable, expected) in [
-            ("EQUICORD_TEST_PE", Some([0x15ffbcb8, 0x706172b, 0x7061400])),
+            ("EQUICORD_TEST_PE", Some([0x17117788, 0xac0b3b, 0xac0830])),
             ("EQUICORD_TEST_ELF", None),
             ("EQUICORD_TEST_MACHO", Some([0x14bbcc50, 0x964286c, 0x96425a0])),
         ] {
@@ -1204,6 +1343,73 @@ mod tests {
         assert_eq!(image.restore(&outside_literals), Ok(1));
         assert!(image.find(b"PE").is_empty());
         assert_eq!(image.restore(&saved), Ok(1));
+    }
+
+    fn put_location(memory: &mut [u8], at: usize) {
+        let base = memory.as_ptr() as usize;
+        memory[0x2400..0x2408].copy_from_slice(b"src/x.rs");
+        memory[at..at + 8].copy_from_slice(&(base + 0x2400).to_le_bytes());
+        memory[at + 8..at + 16].copy_from_slice(&8usize.to_le_bytes());
+        memory[at + 16..at + 20].copy_from_slice(&3u32.to_le_bytes());
+        memory[at + 20..at + 24].copy_from_slice(&7u32.to_le_bytes());
+    }
+
+    #[test]
+    fn saved_column_answers_are_reused_only_while_the_location_is_still_there() {
+        let mut first = amd64_image(0x2100);
+        put_location(&mut first, 0x2600);
+        let image = loaded(&mut first);
+        assert_eq!(image.locations_at_column(b"x.rs", 7), [image.base + 0x2600]);
+        assert!(image.locations_at_column(b"x.rs", 8).is_empty());
+        let saved = image.snapshot().unwrap();
+
+        let mut same = amd64_image(0x2100);
+        put_location(&mut same, 0x2600);
+        let image = loaded(&mut same);
+        assert_eq!(image.restore(&saved), Ok(2));
+        assert_eq!(image.locations_at_column(b"x.rs", 7), [image.base + 0x2600]);
+        assert!(image.locations_at_column(b"x.rs", 8).is_empty());
+        assert_eq!(image.snapshot(), None);
+
+        let mut moved = amd64_image(0x2100);
+        put_location(&mut moved, 0x2640);
+        let image = loaded(&mut moved);
+        assert_eq!(image.restore(&saved), Ok(2));
+        assert_eq!(image.locations_at_column(b"x.rs", 7), [image.base + 0x2640]);
+        assert!(image.snapshot().is_some());
+    }
+
+    #[test]
+    fn the_chooser_names_each_outcome() {
+        use super::{choose, Chosen, Survivors};
+        let check = |n: u32| {
+            if n % 2 == 0 {
+                Ok(n / 2)
+            } else {
+                Err(format!("{n} is odd"))
+            }
+        };
+        assert_eq!(choose([1, 4, 5], Survivors::One, check), Chosen::One(2));
+        assert_eq!(choose([2, 4], Survivors::One, check), Chosen::Ambiguous(2));
+        assert_eq!(choose([4, 4, 3], Survivors::One, check), Chosen::Ambiguous(2));
+        assert_eq!(choose([4, 4, 3], Survivors::Agree, check), Chosen::One(2));
+        assert_eq!(choose([4, 6], Survivors::Agree, check), Chosen::Ambiguous(2));
+        assert_eq!(
+            choose([1, 3], Survivors::One, check),
+            Chosen::Refused {
+                candidates: 2,
+                last: "3 is odd".to_owned()
+            }
+        );
+        assert_eq!(choose([], Survivors::One, check), Chosen::NoCandidates);
+        assert_eq!(
+            choose([1], Survivors::One, check).named("half"),
+            Err("half not found (1 candidates, last: 1 is odd)".to_owned())
+        );
+        assert_eq!(
+            choose([2, 6], Survivors::One, check).named("half"),
+            Err("half not unique (2 matches)".to_owned())
+        );
     }
 
     #[test]
