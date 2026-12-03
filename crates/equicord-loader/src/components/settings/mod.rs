@@ -144,7 +144,6 @@ extern "C" fn eq_parent_detour(page: u32) -> u32 {
     original(page)
 }
 
-#[cfg_attr(not(windows), allow(unused_variables))]
 extern "C" fn eq_section_render(
     sret: *mut u8,
     view: *mut u8,
@@ -158,20 +157,17 @@ extern "C" fn eq_section_render(
     let page = unsafe { *view.add(PAGE_AT.load(Ordering::Relaxed)) };
     let content = match PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize) {
         Some(&(name, "DESKTOP_EQUICORD", _)) => render_when_ready(&g, name, tabs::equicord::render),
-        #[cfg(windows)]
         Some(&(name, "DESKTOP_EQUICORD_PLUGINS", _)) => {
             // SAFETY: the section's context argument starts with the app pointer.
             gpui::remember_workspace(view, unsafe { *cx });
             render_when_ready(&g, name, tabs::plugins::render)
         }
-        #[cfg(windows)]
         Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
             render_when_ready(&g, name, tabs::backup_restore::render)
         }
         Some(&(name, "DESKTOP_EQUICORD_STARTUP_TIMINGS", _)) => {
             render_when_ready(&g, name, tabs::startup_timings::render)
         }
-        #[cfg(windows)]
         Some(&(name, ..)) => g.text_block(
             &gpui::SharedString::new(name),
             &gpui::SharedString::new("Not available yet."),
@@ -270,7 +266,6 @@ pub fn install(image: &Image) -> Result<usize, String> {
         return Err("sidebar icon table outside image".to_owned());
     }
     gpui::install(image, developer_mode)?;
-    #[cfg(windows)]
     if let Err(err) = gpui::prepare_modals(image, sidebar.render) {
         crate::log(&format!("settings: plugin modals unavailable: {err}"));
     }

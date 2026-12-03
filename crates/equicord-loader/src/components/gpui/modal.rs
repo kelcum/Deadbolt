@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 
+use super::locate::abi;
 use super::{anchor, direct_calls, Button, Callback, CallbackVtable, Div, Gpui, SharedString, BASICS, CONTROLS};
 use crate::utils::image::Image;
 
@@ -186,6 +187,7 @@ extern "C" {
 }
 
 // Calls a one argument function that returns a pair in rax:rdx.
+#[cfg(windows)]
 core::arch::global_asm!(
     ".globl eq_call_pair",
     ".p2align 4",
@@ -197,6 +199,19 @@ core::arch::global_asm!(
     "    mov [rbx], rax",
     "    mov [rbx + 8], rdx",
     "    add rsp, 0x20",
+    "    pop rbx",
+    "    ret",
+);
+#[cfg(not(windows))]
+core::arch::global_asm!(
+    ".globl eq_call_pair",
+    ".p2align 4",
+    "eq_call_pair:",
+    "    push rbx",
+    "    mov rbx, rdx",
+    "    call rsi",
+    "    mov [rbx], rax",
+    "    mov [rbx + 8], rdx",
     "    pop rbx",
     "    ret",
 );
@@ -253,25 +268,37 @@ unsafe extern "C" fn on_profile_workspace(
 // first use, since it scans all code for those calls.
 fn profile_drop(profile: &Profile) -> Option<usize> {
     let image = Image::loaded(profile.image.0, profile.image.1);
+    let (args, _) = abi(&image);
     let code = image.code()?;
     let bytes = code.read(code.base, code.size)?;
-    // Other callers pass the view on instead; the drop is the call whose `lea rcx`
-    // names the same stack slot the wrapper returned into.
-    let mut drops: Vec<usize> = memchr::memchr_iter(0xE8, bytes)
-        .filter(|&at| at + 5 <= bytes.len())
+    let slots = image.pointer_refs(profile.wrapper);
+    // Other callers pass the view on instead; the drop is the call whose first argument
+    // `lea` names the same stack slot the wrapper returned into. Linux calls through the GOT.
+    let mut drops: Vec<usize> = memchr::memchr2_iter(0xE8, 0xFF, bytes)
+        .filter(|&at| at + 6 <= bytes.len())
         .map(|at| code.base + at)
-        .filter(|&at| (at + 5).wrapping_add(image.read_i32(at + 1) as usize) == profile.wrapper)
+        .filter(|&at| match image.read(at, 2) {
+            Some([0xE8, _]) => (at + 5).wrapping_add(image.read_i32(at + 1) as usize) == profile.wrapper,
+            Some([0xFF, 0x15]) => slots.contains(&(at + 6).wrapping_add(image.read_i32(at + 2) as usize)),
+            _ => false,
+        })
         .filter_map(|at| {
             let instructions = code_from(&image, image.function_start(at)?, at + 0x40)?;
             let call = instructions.iter().position(|ins| ins.ip() as usize == at)?;
             let slot = |ins: &Instruction| {
-                (ins.mnemonic() == Mnemonic::Lea && ins.op0_register() == Register::RCX)
+                (ins.mnemonic() == Mnemonic::Lea && ins.op0_register() == args[0])
                     .then(|| (ins.memory_base(), ins.memory_displacement64()))
             };
             let sret = instructions[..call].iter().rev().find_map(slot)?;
             let after = &instructions[call + 1..];
             let next = after.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
-            (next > 0 && slot(&after[next - 1]) == Some(sret)).then(|| after[next].near_branch_target() as usize)
+            if next == 0 || slot(&after[next - 1]) != Some(sret) {
+                return None;
+            }
+            direct_calls(&image, after[next].ip() as usize, after[next].len(), false)
+                .ok()?
+                .first()
+                .copied()
         })
         .collect();
     drops.dedup();
@@ -304,6 +331,22 @@ fn update_workspace(app: *mut c_void, data: *mut c_void, vtable: &'static Callba
             transmute(modals.update);
         update(app, &id, WORKSPACE_TYPE.as_ptr(), WORKSPACE_TYPE.len(), data, vtable);
     }
+}
+
+// Direct calls of target and, on Linux, calls through its GOT slot.
+fn callers(image: &Image, target: usize) -> Vec<usize> {
+    let slots = image.pointer_refs(target);
+    let mut callers = image.call_refs(target);
+    if let Some(code) = image.code().filter(|_| !slots.is_empty()) {
+        let bytes = code.read(code.base, code.size).unwrap_or_default();
+        for at in memchr::memchr_iter(0xFF, &bytes[..bytes.len().saturating_sub(6)]) {
+            let rel = i32::from_le_bytes([bytes[at + 2], bytes[at + 3], bytes[at + 4], bytes[at + 5]]) as usize;
+            if bytes[at + 1] == 0x15 && slots.contains(&(code.base + at + 6).wrapping_add(rel)) {
+                callers.push(code.base + at);
+            }
+        }
+    }
+    callers
 }
 
 fn api_slot(app: *mut c_void, slot: usize) -> Option<usize> {
@@ -443,9 +486,15 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
     // Avatar::new(&str) is called right before this lea, then the image calls.
     let site = anchor(image, b"a11y-preview-status")?;
     let (start, end) = image.function_bounds(site).ok_or("avatar preview function missing")?;
-    let (before, after): (Vec<_>, Vec<_>) = image
-        .calls_in(start, end)
-        .into_iter()
+    let (before, after): (Vec<_>, Vec<_>) = code(image, start, end - start)?
+        .iter()
+        .filter(|ins| ins.mnemonic() == Mnemonic::Call)
+        .filter_map(|ins| {
+            Some((
+                ins.ip() as usize,
+                *direct_calls(image, ins.ip() as usize, ins.len(), false).ok()?.first()?,
+            ))
+        })
         .filter(|&(_, target)| !(start..end).contains(&target))
         .partition(|&(at, _)| at < site);
     let (Some(&(_, new)), [_, (_, from_string), (_, flag), (_, source), ..]) = (before.last(), after.as_slice()) else {
@@ -487,10 +536,18 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
     if size >= 0x178 {
         return Err("Avatar layout changed".to_owned());
     }
+    let mut sessions: Vec<usize> = image
+        .find(b"call for an ended sign-in; using its connection")
+        .into_iter()
+        .flat_map(|string| image.lea_refs(string))
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    sessions.dedup();
+    let [session] = sessions[..] else {
+        return Err(format!("session_lookup not unique ({} matches)", sessions.len()));
+    };
     Ok(Avatars {
-        session: image
-            .function_start(anchor(image, b"call for an ended sign-in; using its connection")?)
-            .ok_or("session_lookup missing")?,
+        session,
         url: image
             .function_start(located(image, b"media.rs", 2512, 24)?)
             .ok_or("avatar_url missing")?,
@@ -515,8 +572,7 @@ fn prepare_profile(image: &Image, api: usize) -> Result<Profile, String> {
         return Err("profile context missing".to_owned());
     };
     // The click handler calls the wrapper right after the context builder.
-    let wrappers: Vec<usize> = image
-        .call_refs(context)
+    let wrappers: Vec<usize> = callers(image, context)
         .into_iter()
         .filter_map(|at| direct_calls(image, at, 0x40, true).ok()?.get(1).copied())
         .filter(|&call| direct_calls(image, call, 0x80, false).is_ok_and(|calls| calls.first() == Some(&api)))
@@ -532,21 +588,26 @@ fn prepare_profile(image: &Image, api: usize) -> Result<Profile, String> {
     let slot = instructions[getter..]
         .iter()
         .find(|ins| {
-            ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::RAX && ins.memory_base() == Register::RAX
+            (ins.mnemonic() == Mnemonic::Call || ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::RAX)
+                && ins.memory_base() == Register::RAX
         })
         .ok_or("profile slot missing")?
         .memory_displacement64() as usize;
-    // The context builder (out in rsi) stores its has-context argument, then clears the flag.
+    // The context builder stores its has-context argument into out, then clears the flag.
     let body = code(image, context, 0x300)?;
     let store = |ins: &Instruction| {
-        ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Memory && ins.memory_base() == Register::RSI
+        ins.mnemonic() == Mnemonic::Mov
+            && ins.op0_kind() == OpKind::Memory
+            && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
     };
     let flag = body
         .windows(2)
         .find(|pair| {
             store(&pair[0])
-                && pair[0].op1_register() == Register::R8L
+                && pair[0].op1_kind() == OpKind::Register
+                && pair[0].memory_size() == MemorySize::UInt8
                 && store(&pair[1])
+                && pair[1].memory_base() == pair[0].memory_base()
                 && pair[1].op1_kind() == OpKind::Immediate8
         })
         .ok_or("profile context flag missing")?[1]
@@ -566,6 +627,7 @@ fn prepare_profile(image: &Image, api: usize) -> Result<Profile, String> {
 // Discord sets a tooltip on the devtools "Already subscribed" button with
 // tooltip_text then tooltip; their stores give the field offsets.
 fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
+    let (args, _) = abi(image);
     let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
     let calls = direct_calls(image, site, 0x70, false)?;
     let [_, text, position, ..] = calls.as_slice() else {
@@ -573,16 +635,14 @@ fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
     };
     let text = code(image, *text, 0x40)?
         .iter()
-        .find(|ins| {
-            ins.mnemonic() == Mnemonic::Lea && ins.op0_register() == Register::RCX && ins.memory_base() == Register::RDX
-        })
+        .find(|ins| ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == args[1])
         .map(|ins| ins.memory_displacement64() as usize);
     let position = code(image, *position, 0x60)?
         .iter()
         .find(|ins| {
             ins.mnemonic() == Mnemonic::Mov
                 && ins.op0_kind() == OpKind::Memory
-                && ins.memory_base() == Register::RDX
+                && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
                 && ins.op1_kind() == OpKind::Immediate8
                 && ins.immediate8() == 0
         })
@@ -594,25 +654,39 @@ fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
 }
 
 fn prepare_inputs(image: &Image, read: usize) -> Result<Inputs, String> {
+    let (_, args32) = abi(image);
     // Entity::read looks the entity up before it checks the type.
     let lookup = *direct_calls(image, read, 0x20, false)?
         .first()
         .ok_or("entity lookup missing")?;
-    // The devtools shop creates its FieldState right after its marketing id.
-    let shop = direct_calls(image, anchor(image, b"-devtools-shop-marketing")?, 0x38, false)?;
-    let [_, field_new] = shop[..] else {
-        return Err("FieldState constructor missing".to_owned());
+    // The platform picker creates its FieldState right before this string, then sets
+    // its value and drops its Context's weak handle.
+    let picker = anchor(image, b"8080")?;
+    let (start, _) = image.function_bounds(picker).ok_or("platform picker missing")?;
+    let state_new = *direct_calls(image, start, picker - start, false)?
+        .last()
+        .ok_or("FieldState::new missing")?;
+    let [field_value, drop, ..] = direct_calls(image, picker, 0x40, false)?[..] else {
+        return Err("FieldState value setter missing".to_owned());
     };
-    // The platform picker's FieldState gets its value right after this string.
-    let field_value = *direct_calls(image, anchor(image, b"8080Choose your platform")?, 0x18, false)?
-        .first()
-        .ok_or("FieldState value setter missing")?;
+    // Each crate keeps an identical copy of cx.new(|cx| FieldState::new(window, cx)),
+    // the only callers that drop that handle right after FieldState::new.
+    let mut copies: Vec<(usize, usize)> = callers(image, state_new)
+        .into_iter()
+        .filter(|&at| direct_calls(image, at, 0x40, false).is_ok_and(|calls| calls.get(1) == Some(&drop)))
+        .filter_map(|at| image.function_bounds(at))
+        .collect();
+    copies.sort_unstable();
+    copies.dedup();
+    let field_new = match copies.as_slice() {
+        [.., (start, end)] if copies.iter().all(|copy| copy.1 - copy.0 == end - start) => *start,
+        _ => return Err(format!("FieldState constructor not found ({} matches)", copies.len())),
+    };
     let setter = code(image, field_value, 0xc0)?;
     let value_at = setter
         .iter()
         .find(|ins| {
             ins.mnemonic() == Mnemonic::Lea
-                && ins.op0_register() == Register::RCX
                 && !matches!(ins.memory_base(), Register::RBP | Register::RSP | Register::RIP)
         })
         .map(|ins| ins.memory_displacement64() as usize)
@@ -626,9 +700,10 @@ fn prepare_inputs(image: &Image, read: usize) -> Result<Inputs, String> {
         })
         .map(|ins| ins.immediate32() as usize)
         .ok_or("FieldState size missing")?;
-    // Discord's text input story: TextInput::new, label, description, helper, then the Div child.
-    let story = direct_calls(image, anchor(image, b"ti-helperEnter some text")?, 0x1a8, false)?;
-    let [.., input_new, _, _, _, input_child] = story[..] else {
+    // Discord's text input story: its three fields, the layout, TextInput::new, label,
+    // description, helper, then the Div child.
+    let story = direct_calls(image, anchor(image, b"ti-helper")?, 0x260, false)?;
+    let [_, _, _, _, _, _, _, _, input_new, _, _, _, input_child, ..] = story[..] else {
         return Err("text input story calls missing".to_owned());
     };
     let into_any = *direct_calls(image, input_child, 0x40, false)?
@@ -637,9 +712,7 @@ fn prepare_inputs(image: &Image, read: usize) -> Result<Inputs, String> {
     let input_size = code(image, into_any, 0x20)?
         .iter()
         .find(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_register() == Register::R8D
-                && ins.op1_kind() == OpKind::Immediate32
+            ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == args32[2] && ins.op1_kind() == OpKind::Immediate32
         })
         .map(|ins| ins.immediate32() as usize)
         .ok_or("TextInput size missing")?;
@@ -661,6 +734,7 @@ fn prepare_inputs(image: &Image, read: usize) -> Result<Inputs, String> {
 }
 
 fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
+    let (args, args32) = abi(image);
     // Download Apps builds its Modal: new, on_close, child, in that order.
     let footer = anchor(image, b"download-apps-footer")?;
     let calls = direct_calls(image, footer, 0x1a0, false)?;
@@ -680,19 +754,19 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
 
     // The on_close setter stores the Rc and its vtable as a pair; the vtable's
     // call jumps to code that reads the close slot from the app API table.
-    let mut lea = 0;
+    let mut lea = (Register::None, 0);
     let mut stores = Vec::new();
     for ins in code(image, *setter, 0x200)? {
-        if ins.mnemonic() == Mnemonic::Lea && ins.op0_register() == Register::RAX && ins.memory_base() == Register::RIP
-        {
-            lea = ins.memory_displacement64() as usize;
+        if ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == Register::RIP {
+            lea = (ins.op0_register(), ins.memory_displacement64() as usize);
         } else if ins.mnemonic() == Mnemonic::Mov
             && ins.op0_kind() == OpKind::Memory
-            && ins.op1_register() == Register::RAX
+            && ins.op1_kind() == OpKind::Register
             && ins.memory_base() != Register::RSP
             && ins.memory_base() != Register::RBP
         {
-            stores.push((ins.memory_displacement64() as usize, lea));
+            let vtable = if ins.op1_register() == lea.0 { lea.1 } else { 0 };
+            stores.push((ins.memory_displacement64() as usize, vtable));
         }
     }
     let (on_close, vtable) = stores
@@ -700,7 +774,7 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
         .find_map(|&(at, _)| {
             stores
                 .iter()
-                .find(|&&(next, _)| next == at + 8)
+                .find(|&&(next, vtable)| next == at + 8 && vtable != 0)
                 .map(|&(_, vtable)| (at, vtable))
         })
         .ok_or("Modal on_close field missing")?;
@@ -708,14 +782,21 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
         .read(vtable + 0x20, 8)
         .map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()))
         .ok_or("on_close vtable outside image")?;
-    let close_fn = match code(image, call, 8)?.as_slice() {
-        [mov, jump]
+    let close_fn = match code(image, call, 9)?.as_slice() {
+        [mov, jump, ..]
             if mov.mnemonic() == Mnemonic::Mov
-                && mov.op0_register() == Register::RDX
-                && mov.op1_register() == Register::R8
+                && mov.op0_register() == args[1]
+                && mov.op1_register() == args[2]
                 && jump.mnemonic() == Mnemonic::Jmp =>
         {
-            jump.near_branch_target() as usize
+            if jump.is_ip_rel_memory_operand() {
+                image
+                    .read(jump.ip_rel_memory_address() as usize, 8)
+                    .map(|slot| usize::from_le_bytes(slot.try_into().unwrap()))
+                    .ok_or("on_close shim outside image")?
+            } else {
+                jump.near_branch_target() as usize
+            }
         }
         _ => return Err("on_close shim changed".to_owned()),
     };
@@ -727,29 +808,38 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
     let close = close_code[getter..]
         .iter()
         .find(|ins| {
-            ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::RAX && ins.memory_base() == Register::RAX
+            (ins.mnemonic() == Mnemonic::Call || ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::RAX)
+                && ins.memory_base() == Register::RAX
         })
         .ok_or("close slot missing")?
         .memory_displacement64() as usize;
 
     // Every view modal wrapper loads the open slot right before the type name.
-    let site = anchor(
-        image,
-        b"discord_desktop_user_settings::nav::download_apps::DownloadAppsModaldiscord_desk",
-    )?;
-    let start = image.function_start(site).ok_or("view slot wrapper missing")?;
-    let open = code(image, start, site - start)?
-        .windows(3)
-        .rfind(|w| {
-            w[0].mnemonic() == Mnemonic::Test
-                && w[0].op0_register() == Register::RAX
-                && w[1].mnemonic() == Mnemonic::Je
-                && w[2].mnemonic() == Mnemonic::Mov
-                && w[2].op0_register() == Register::RBX
-                && w[2].memory_base() == Register::RAX
+    let mut opens: Vec<usize> = image
+        .find(b"discord_desktop_user_settings::nav::download_apps::DownloadAppsModal")
+        .into_iter()
+        .flat_map(|string| image.lea_refs(string))
+        .filter_map(|site| {
+            let start = image.function_start(site)?;
+            code(image, start, site - start)
+                .ok()?
+                .windows(3)
+                .rfind(|w| {
+                    w[0].mnemonic() == Mnemonic::Test
+                        && w[0].op0_register() == Register::RAX
+                        && w[1].mnemonic() == Mnemonic::Je
+                        && w[2].mnemonic() == Mnemonic::Mov
+                        && w[2].op0_kind() == OpKind::Register
+                        && w[2].memory_base() == Register::RAX
+                })
+                .map(|w| w[2].memory_displacement64() as usize)
         })
-        .map(|w| w[2].memory_displacement64() as usize)
-        .ok_or("view slot missing")?;
+        .collect();
+    opens.sort_unstable();
+    opens.dedup();
+    let [open] = opens[..] else {
+        return Err(format!("view slot not unique ({} matches)", opens.len()));
+    };
     // Server Settings upgrades its weak Workspace handle before anything else.
     let settings = image
         .function_start(anchor(image, b"Server Settings opened from a live app workspace")?)
@@ -757,12 +847,30 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
     let upgrade = *direct_calls(image, settings, 0x100, false)?
         .first()
         .ok_or("upgrade missing")?;
-    let modal_any = image
-        .function_start(anchor(
-            image,
-            b"mana_html::hosted::modal::Modalmana_html::hosted::display::Div",
-        )?)
-        .ok_or("Modal into AnyElement missing")?;
+    // Modal into AnyElement first copies the Modal into the element, then names its type.
+    let mut converts: Vec<usize> = image
+        .find(b"mana_html::hosted::modal::Modal")
+        .into_iter()
+        .flat_map(|string| image.lea_refs(string))
+        .filter_map(|site| {
+            let start = image.function_start(site)?;
+            let body = code(image, start, site - start).ok()?;
+            let copy = body.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
+            body[..copy]
+                .iter()
+                .any(|ins| {
+                    ins.mnemonic() == Mnemonic::Mov
+                        && ins.op0_register() == args32[2]
+                        && ins.op1_kind() == OpKind::Immediate32
+                        && ins.immediate32() as usize == modal_size
+                })
+                .then_some(start)
+        })
+        .collect();
+    converts.dedup();
+    let [modal_any] = converts[..] else {
+        return Err(format!("Modal into AnyElement not unique ({} matches)", converts.len()));
+    };
 
     let views = Views {
         open,
@@ -791,21 +899,30 @@ fn code(image: &Image, start: usize, len: usize) -> Result<Vec<Instruction>, Str
         .collect())
 }
 
-pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), String> {
+fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
+    let (args, _) = abi(image);
     // The settings section reads its user view entity, clones the view's
     // workspace handle and updates that view through update_entity.
     let section = code(image, settings_section, 0x1000)?;
     let calls: Vec<(usize, usize)> = section
         .iter()
         .enumerate()
-        .filter(|(_, ins)| ins.mnemonic() == Mnemonic::Call && ins.op0_kind() == OpKind::NearBranch64)
-        .map(|(at, ins)| (at, ins.near_branch_target() as usize))
+        .filter(|(_, ins)| ins.mnemonic() == Mnemonic::Call)
+        .filter_map(|(at, ins)| {
+            Some((
+                at,
+                *direct_calls(image, ins.ip() as usize, ins.len(), false).ok()?.first()?,
+            ))
+        })
         .collect();
-    let add = |ins: &Instruction| {
-        (ins.mnemonic() == Mnemonic::Add
-            && ins.op0_register() == Register::RDX
-            && ins.op1_kind() == OpKind::Immediate32to64)
-            .then(|| ins.immediate32to64() as usize)
+    let add = |ins: &Instruction| match ins.mnemonic() {
+        Mnemonic::Add if ins.op0_register() == args[1] && ins.op1_kind() == OpKind::Immediate32to64 => {
+            Some(ins.immediate32to64() as usize)
+        }
+        Mnemonic::Lea if ins.memory_base() == args[1] && ins.memory_index() == Register::None => {
+            Some(ins.memory_displacement64() as usize)
+        }
+        _ => None,
     };
     let settings = calls
         .iter()
@@ -815,7 +932,7 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
             body.iter()
                 .any(|ins| {
                     ins.mnemonic() == Mnemonic::Cmp
-                        && ins.memory_base() == Register::R14
+                        && ins.op0_kind() == OpKind::Memory
                         && ins.memory_displacement64() as usize == offset
                         && ins.op1_kind() == OpKind::Immediate8to32
                         && ins.immediate8to32() == 0
@@ -826,8 +943,10 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
     let (read, workspace) = calls
         .windows(2)
         .find_map(|pair| {
-            let body = code(image, pair[1].1, 12).ok()?;
-            let [offset, jump] = body.as_slice() else { return None };
+            let body = code(image, pair[1].1, 13).ok()?;
+            let [offset, jump, ..] = body.as_slice() else {
+                return None;
+            };
             (jump.mnemonic() == Mnemonic::Jmp).then_some((pair[0].1, add(offset)?))
         })
         .ok_or("settings workspace handle missing")?;
@@ -837,7 +956,7 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
             section[at.saturating_sub(3)..at].windows(2).any(|pair| {
                 pair[0].mnemonic() == Mnemonic::Push
                     && pair[1].mnemonic() == Mnemonic::Pop
-                    && pair[1].op0_register() == Register::R9
+                    && pair[1].op0_register() == args[3]
             })
         })
         .map(|&(_, target)| target)
@@ -859,7 +978,7 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
             };
             let wrapper_code = code(image, *wrapper, 0x80).ok()?;
             let at = wrapper_code.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
-            let api = direct_calls(image, wrapper_code[at].ip() as usize, 5, false)
+            let api = direct_calls(image, wrapper_code[at].ip() as usize, wrapper_code[at].len(), false)
                 .ok()?
                 .pop()?;
             let rest = &wrapper_code[at + 1..];
@@ -905,6 +1024,22 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
     if cancel + size_of::<SharedString>() > variant || variant >= body || body > 0x100 || confirm > 0x4000 {
         return Err("confirm modal layout changed".to_owned());
     }
+    Ok(Modals {
+        settings,
+        read,
+        workspace,
+        update,
+        api,
+        confirm,
+        builder,
+        cancel,
+        variant,
+    })
+}
+
+pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), String> {
+    let modals = modals(image, settings_section)?;
+    let (api, read) = (modals.api, modals.read);
     match prepare_scope(image, api) {
         Ok(scope) => {
             let _ = SCOPE.set(scope);
@@ -941,19 +1076,7 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
         }
         Err(err) => crate::log(&format!("settings: view modals unavailable: {err}")),
     }
-    MODALS
-        .set(Modals {
-            settings,
-            read,
-            workspace,
-            update,
-            api,
-            confirm,
-            builder,
-            cancel,
-            variant,
-        })
-        .map_err(|_| "modals already prepared".to_owned())
+    MODALS.set(modals).map_err(|_| "modals already prepared".to_owned())
 }
 
 pub fn remember_workspace(view: *const u8, app: *mut c_void) {
@@ -1216,18 +1339,24 @@ impl Gpui {
 mod tests {
     use super::*;
 
-    #[test]
-    fn locates_modal_functions() {
-        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+    fn locates(
+        variable: &str,
+        expected_modals: [usize; 9],
+        scope: usize,
+        avatars: [usize; 7],
+        profile: [usize; 5],
+        inputs: [usize; 5],
+        views: [usize; 8],
+    ) {
+        let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
             return;
         };
         let rva = |addr: usize| addr - image.base;
-        prepare_modals(
+        let m = modals(
             &image,
             image.function_start(anchor(&image, b"set-devmode").unwrap()).unwrap(),
         )
         .unwrap();
-        let m = MODALS.get().unwrap();
         assert_eq!(
             [
                 m.settings,
@@ -1240,25 +1369,31 @@ mod tests {
                 m.cancel,
                 m.variant
             ],
-            [0x2e0, 0x120902, 0x1d0, 0x8784dd0, 0x5c5df1d, 0x788, 0x87a1784, 0x48, 0x60]
+            expected_modals
         );
-        assert_eq!(rva(prepare_scope(&image, m.api).unwrap()), 0xad2c93);
+        assert_eq!(rva(prepare_scope(&image, m.api).unwrap()), scope);
         let a = prepare_avatars(&image).unwrap();
         assert_eq!(
             [a.session, a.url, a.image, a.image_flag, a.new, a.source, a.into_any].map(rva),
-            [0x8de7b3a, 0x907af07, 0x8e9a4a2, 0x831e8d0, 0x9052e86, 0x883f020, 0x9d753a0]
+            avatars
         );
         assert_eq!(a.size, 0x176);
         let p = prepare_profile(&image, m.api).unwrap();
         assert_eq!(
-            [p.slot, rva(p.context), p.flag, rva(p.wrapper)],
-            [0x928, 0x5c2195a, 0x51, 0x5c2ef8c]
+            [
+                p.slot,
+                rva(p.context),
+                p.flag,
+                rva(p.wrapper),
+                rva(profile_drop(&p).unwrap())
+            ],
+            profile
         );
         assert_eq!(prepare_tooltip(&image).unwrap(), (0x238, 0x321));
         let i = prepare_inputs(&image, m.read).unwrap();
         assert_eq!(
             [i.lookup, i.field_new, i.field_value, i.input_new, i.input_child].map(rva),
-            [0x876ffb0, 0xe481db0, 0x9053fcf, 0x8c947d0, 0x8cee80b]
+            inputs
         );
         assert_eq!((i.value_at, i.field_size), (0x78, 0x98));
         let v = prepare_views(&image, m.api).unwrap();
@@ -1273,7 +1408,43 @@ mod tests {
                 v.modal_size,
                 v.on_close
             ],
-            [0x778, 0x7c0, 0x8788c10, 0x9883b90, 0x5dc314d, 0x99724a0, 0x358, 0x208]
+            views
+        );
+    }
+
+    #[test]
+    fn locates_modal_functions() {
+        locates(
+            "EQUICORD_TEST_PE",
+            [
+                0x2e0, 0x120902, 0x1d0, 0x8784dd0, 0x5c5df1d, 0x788, 0x87a1784, 0x48, 0x60,
+            ],
+            0xad2c93,
+            [
+                0x8de7b3a, 0x907af07, 0x8e9a4a2, 0x831e8d0, 0x9052e86, 0x883f020, 0x9d753a0,
+            ],
+            [0x928, 0x5c2195a, 0x51, 0x5c2ef8c, 0x48480],
+            [0x876ffb0, 0xe481db0, 0x9053fcf, 0x8c947d0, 0x8cee80b],
+            [0x778, 0x7c0, 0x8788c10, 0x9883b90, 0x5dc314d, 0x99724a0, 0x358, 0x208],
+        );
+    }
+
+    #[test]
+    fn locates_linux_modal_functions() {
+        locates(
+            "EQUICORD_TEST_ELF",
+            [
+                0x2e0, 0x95b3d17, 0x1d0, 0x153de5a0, 0x1269689b, 0x788, 0x125d3c09, 0x48, 0x60,
+            ],
+            0xa1ada02,
+            [
+                0x13534f28, 0x1354cbfc, 0x1270ae5f, 0x14353eb0, 0x132dbb37, 0x13621fa0, 0x14651cc0,
+            ],
+            [0x928, 0x1268bc47, 0x51, 0x126d77a6, 0x9dea0b2],
+            [0x1539f570, 0x133ab2e6, 0x132e52d5, 0x144489d0, 0x133b80d5],
+            [
+                0x778, 0x7c0, 0x153f9e60, 0x135a8c40, 0x126fbbc0, 0x13d83810, 0x358, 0x208,
+            ],
         );
     }
 }

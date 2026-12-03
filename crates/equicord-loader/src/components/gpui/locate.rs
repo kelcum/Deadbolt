@@ -312,7 +312,7 @@ impl Layout {
     }
 }
 
-fn abi(image: &Image) -> ([Register; 4], [Register; 4]) {
+pub(super) fn abi(image: &Image) -> ([Register; 4], [Register; 4]) {
     if image.read(image.base, 4) == Some(&b"\x7fELF"[..]) {
         (
             [Register::RDI, Register::RSI, Register::RDX, Register::RCX],
@@ -428,7 +428,7 @@ pub fn install(image: &Image, developer_mode: usize) -> Result<(), String> {
         .map_err(|_| "GPUI builders already located".to_owned())
 }
 
-fn basics(image: &Image, developer_mode: usize) -> Result<Basics, String> {
+pub(super) fn basics(image: &Image, developer_mode: usize) -> Result<Basics, String> {
     let (args, _) = abi(image);
     let sign_in = anchor(image, b"tester-updates-sign-in")?;
     let buttons = direct_calls(image, sign_in, 0x1b0, false)?;
@@ -885,14 +885,17 @@ pub fn builders(
     if button_size > button {
         return Err("Tester Updates button exceeds its buffer".to_owned());
     }
-    let code = image
-        .read(basics.sign_in, 0x50)
-        .ok_or("Tester Updates button outside image")?;
-    let variant = code
-        .windows(7)
-        .position(|bytes| matches!(bytes, [0xC6, 0x80, _, _, _, _, 0]))
-        .ok_or("Tester Updates button variant missing")?;
-    let button_variant = image.read_i32(basics.sign_in + variant + 2) as usize;
+    let button_variant = decode(image, basics.sign_in, 0x50)?
+        .into_iter()
+        .find(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.memory_size() == MemorySize::UInt8
+                && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
+                && ins.op1_kind() == OpKind::Immediate8
+                && ins.immediate8() == 0
+        })
+        .ok_or("Tester Updates button variant missing")?
+        .memory_displacement64() as usize;
     if button_variant >= button_size {
         return Err("Tester Updates button variant outside its buffer".to_owned());
     }

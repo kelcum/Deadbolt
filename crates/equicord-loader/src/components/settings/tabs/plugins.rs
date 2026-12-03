@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashSet};
+#[cfg(windows)]
+use std::collections::BTreeMap;
+use std::collections::HashSet;
+#[cfg(windows)]
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -6,7 +9,9 @@ use std::sync::Mutex;
 use serde_json::Value;
 
 use crate::api::settings_model::{self, Literal, Setting};
+#[cfg(windows)]
 use crate::api::{recognition, rest};
+#[cfg(windows)]
 use crate::components::artwork;
 use crate::components::gpui::{Div, Gpui};
 use crate::patches::relaunch;
@@ -29,8 +34,10 @@ const PRIMARY: u8 = 0;
 const SECONDARY: u8 = 1;
 const DANGER: u8 = 2;
 
+#[cfg(windows)]
 const CF_UNICODETEXT: u32 = 13;
 
+#[cfg(windows)]
 #[link(name = "user32")]
 extern "system" {
     fn OpenClipboard(owner: *mut c_void) -> i32;
@@ -38,6 +45,7 @@ extern "system" {
     fn GetClipboardData(format: u32) -> *mut c_void;
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn GlobalLock(memory: *mut c_void) -> *const u16;
@@ -64,6 +72,7 @@ fn intern(text: String) -> &'static str {
 
 // The asset path once the avatar is downloaded. The first call starts the
 // download: GET /users/<id>/profile for the hash, then the CDN, or Discord's default avatar.
+#[cfg(windows)]
 fn avatar(id: u64) -> Option<&'static str> {
     static AVATARS: Mutex<BTreeMap<u64, Option<&'static str>>> = Mutex::new(BTreeMap::new());
     let mut avatars = AVATARS.lock().unwrap_or_else(|err| err.into_inner());
@@ -77,7 +86,14 @@ fn avatar(id: u64) -> Option<&'static str> {
         // Discord refuses profiles of users you share no server with; those get the default avatar.
         let user = match result {
             Ok(response) if response.status == 200 => serde_json::from_str::<Value>(&response.text).unwrap_or_default(),
-            _ => Value::Null,
+            Ok(response) => {
+                crate::log(&format!("plugins: avatar {id} lookup failed with status {}", response.status));
+                Value::Null
+            }
+            Err(err) => {
+                crate::log(&format!("plugins: avatar {id} lookup failed: {err}"));
+                Value::Null
+            }
         };
         let hash = user["user"]["avatar"].as_str().map(str::to_owned);
         std::thread::spawn(move || {
@@ -96,6 +112,11 @@ fn avatar(id: u64) -> Option<&'static str> {
                 .insert(id, Some(path));
         });
     });
+    None
+}
+
+#[cfg(not(windows))]
+fn avatar(_id: u64) -> Option<&'static str> {
     None
 }
 
@@ -201,6 +222,7 @@ fn reset(arg: &'static str) {
 fn paste(arg: &'static str) {
     let Some((key, _)) = arg.rsplit_once(' ') else { return };
     // SAFETY: the clipboard owns the block, and it is only read between lock and unlock.
+    #[cfg(windows)]
     let text = unsafe {
         if OpenClipboard(std::ptr::null_mut()) == 0 {
             return;
@@ -221,6 +243,18 @@ fn paste(arg: &'static str) {
         CloseClipboard();
         text
     };
+    #[cfg(target_os = "linux")]
+    let text = [&["wl-paste", "--no-newline"][..], &["xclip", "-o", "-selection", "clipboard"]]
+        .iter()
+        .filter_map(|command| {
+            std::process::Command::new(command[0])
+                .args(&command[1..])
+                .env_remove("LD_PRELOAD")
+                .output()
+                .ok()
+        })
+        .find(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
     change(key, |_| text.map(|text| Value::from(text.trim())));
 }
 

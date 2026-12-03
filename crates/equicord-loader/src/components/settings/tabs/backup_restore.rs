@@ -1,5 +1,10 @@
-use std::ffi::{c_void, OsString};
+#[cfg(windows)]
+use std::ffi::c_void;
+use std::ffi::OsString;
 use std::io::Read;
+#[cfg(target_os = "linux")]
+use std::os::unix::ffi::OsStringExt;
+#[cfg(windows)]
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -9,6 +14,7 @@ use crate::components::gpui::{Div, Gpui, SharedString};
 use crate::log;
 use crate::plugins;
 
+#[cfg(windows)]
 #[repr(C)]
 struct OpenFileName {
     size: u32,
@@ -36,30 +42,39 @@ struct OpenFileName {
     flags_ex: u32,
 }
 
+#[cfg(windows)]
 #[link(name = "comdlg32")]
 extern "system" {
     fn GetOpenFileNameW(dialog: *mut OpenFileName) -> i32;
     fn GetSaveFileNameW(dialog: *mut OpenFileName) -> i32;
 }
 
+#[cfg(windows)]
 #[link(name = "ole32")]
 extern "system" {
     fn CoInitializeEx(reserved: *mut c_void, model: u32) -> i32;
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn GetLocalTime(time: *mut [u16; 8]);
 }
 
+#[cfg(windows)]
 const OFN_OVERWRITEPROMPT: u32 = 0x2;
+#[cfg(windows)]
 const OFN_NOCHANGEDIR: u32 = 0x8;
+#[cfg(windows)]
 const OFN_PATHMUSTEXIST: u32 = 0x800;
+#[cfg(windows)]
 const OFN_FILEMUSTEXIST: u32 = 0x1000;
+#[cfg(windows)]
 const OFN_EXPLORER: u32 = 0x80000;
 
 static STATUS: Mutex<Option<&'static str>> = Mutex::new(None);
 
+#[cfg(windows)]
 fn pick(save: bool) -> Option<PathBuf> {
     let filter: Vec<u16> = "JSON\0*.json\0\0".encode_utf16().collect();
     let extension: Vec<u16> = "json\0".encode_utf16().collect();
@@ -102,6 +117,41 @@ fn pick(save: bool) -> Option<PathBuf> {
     };
     let len = file.iter().position(|&unit| unit == 0).unwrap_or(file.len());
     (picked != 0).then(|| PathBuf::from(OsString::from_wide(&file[..len])))
+}
+
+#[cfg(target_os = "linux")]
+fn pick(save: bool) -> Option<PathBuf> {
+    let mut dialog = std::process::Command::new("zenity");
+    dialog
+        .env_remove("LD_PRELOAD")
+        .args(["--file-selection", "--file-filter=JSON | *.json"]);
+    if save {
+        let date = std::process::Command::new("date")
+            .env_remove("LD_PRELOAD")
+            .arg("+%F")
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .unwrap_or_default();
+        dialog
+            .args(["--save", "--confirm-overwrite"])
+            .arg(format!("--filename=equicord-settings-backup-{date}.json"));
+    } else if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .map(|dir| dir.join("Equicord").join("settings"))
+        .filter(|dir| dir.is_dir())
+    {
+        dialog.arg(format!("--filename={}/", dir.display()));
+    }
+    let output = match dialog.output() {
+        Ok(output) => output,
+        Err(err) => {
+            report(format!("Could not open the file picker (zenity): {err}"));
+            return None;
+        }
+    };
+    let path = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    (output.status.success() && !path.is_empty()).then(|| PathBuf::from(OsString::from_vec(path.to_vec())))
 }
 
 fn report(status: String) {

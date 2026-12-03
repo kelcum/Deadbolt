@@ -1,5 +1,4 @@
 mod locate;
-#[cfg(windows)]
 mod modal;
 
 use core::ffi::c_void;
@@ -8,13 +7,10 @@ use std::sync::OnceLock;
 
 use crate::components::artwork;
 use crate::utils::image::Image;
-#[cfg(windows)]
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind};
-#[cfg(windows)]
 use locate::direct_calls;
 pub use locate::{anchor, asset_loader, install, readiness, sidebar, SharedString, Sidebar};
-use locate::{Builders, Style, BASICS, PREPARED};
-#[cfg(windows)]
+use locate::{Basics, Builders, Style, BASICS, PREPARED};
 pub use modal::{prepare_modals, remember_workspace};
 
 #[repr(C, align(16))]
@@ -64,7 +60,6 @@ impl CallbackVtable {
 
 static SWITCH_CALLBACK: CallbackVtable = CallbackVtable::new(on_switch as *const c_void);
 static BUTTON_CALLBACK: CallbackVtable = CallbackVtable::new(on_button as *const c_void);
-#[cfg_attr(not(windows), allow(dead_code))]
 static BUTTON_FOR_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_for as *const c_void);
 
 unsafe extern "C" fn on_switch(action: *const [usize; 3], checked: bool, _window: *mut c_void, _app: *mut c_void) {
@@ -85,7 +80,6 @@ unsafe extern "C" fn on_button(action: *const usize, _event: *const c_void, _win
     click();
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
 unsafe extern "C" fn on_button_for(
     action: *const [usize; 3],
     _event: *const c_void,
@@ -105,39 +99,42 @@ unsafe extern "C" fn on_button_for(
 
 struct Controls {
     builders: Builders,
-    #[cfg(windows)]
     switch_label: usize,
-    #[cfg(windows)]
     switch_description: usize,
-    #[cfg(windows)]
     button_scale: usize,
 }
 
 static CONTROLS: OnceLock<Controls> = OnceLock::new();
 // StyleRefinement::default and the Interactivity hover_style offset. See docs/re/hover.md.
-#[cfg(windows)]
 static HOVER: OnceLock<(usize, usize)> = OnceLock::new();
-#[cfg(windows)]
 const STYLE_REFINEMENT_SIZE: usize = 0x280;
 
-#[cfg(windows)]
-fn prepare_hover(image: &Image, div_new: usize) -> Result<(usize, usize), String> {
+fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize), String> {
+    let (_, args) = locate::abi(image);
     let calls = |function: usize| -> Vec<usize> {
         image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
-            image
-                .calls_in(start, end)
+            direct_calls(image, start, end - start, false)
+                .unwrap_or_default()
                 .into_iter()
-                .map(|(_, target)| target)
                 .filter(|target| !(start..end).contains(target))
                 .collect()
         })
     };
-    // Interactivity::default allocates the base style the same way div_new allocates it.
-    let defaults: Vec<usize> = calls(div_new)
-        .windows(3)
-        .filter_map(|window| match calls(window[2])[..] {
-            [probe, allocate, default, ..] if [probe, allocate] == window[..2] => Some(default),
-            _ => None,
+    // The text element starts from StyleRefinement::default and copies it into itself.
+    let defaults: Vec<usize> = calls(text_block)
+        .into_iter()
+        .filter_map(|element| {
+            let default = *calls(element).first()?;
+            let (start, end) = image.function_bounds(element)?;
+            Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE)
+                .into_iter()
+                .any(|ins| {
+                    ins.mnemonic() == Mnemonic::Mov
+                        && ins.op0_register() == args[2]
+                        && ins.op1_kind() == OpKind::Immediate32
+                        && ins.immediate32() as usize == STYLE_REFINEMENT_SIZE
+                })
+                .then_some(default)
         })
         .collect();
     let [default] = defaults[..] else {
@@ -190,17 +187,6 @@ fn prepare_hover(image: &Image, div_new: usize) -> Result<(usize, usize), String
     Ok((default, offset))
 }
 
-#[cfg(windows)]
-fn field(image: &Image, func: usize, opcode: &[u8]) -> Result<usize, String> {
-    let code = image.read(func, 0x150).ok_or("GPUI setter outside image")?;
-    let at = code
-        .windows(opcode.len())
-        .position(|bytes| bytes == opcode)
-        .ok_or("GPUI setter field missing")?;
-    let offset = func + at + opcode.len();
-    Ok(image.read_i32(offset) as usize)
-}
-
 pub fn prepare(image: &Image, developer_mode: usize) -> Result<(), String> {
     let result = prepare_controls(image, developer_mode);
     let _ = PREPARED.set(result.is_ok());
@@ -209,6 +195,20 @@ pub fn prepare(image: &Image, developer_mode: usize) -> Result<(), String> {
 
 fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> {
     let basics = BASICS.get().ok_or("GPUI builders not located")?;
+    let controls = controls(image, developer_mode, basics)?;
+    artwork::prepare(image, controls.builders.allocate)?;
+    match prepare_hover(image, basics.text_block) {
+        Ok(hover) => {
+            let _ = HOVER.set(hover);
+        }
+        Err(err) => crate::log(&format!("settings: hover styles unavailable: {err}")),
+    }
+    CONTROLS
+        .set(controls)
+        .map_err(|_| "GPUI controls already prepared".to_owned())
+}
+
+fn controls(image: &Image, developer_mode: usize, basics: &Basics) -> Result<Controls, String> {
     let builders = locate::builders(
         image,
         developer_mode,
@@ -217,48 +217,60 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
         size_of::<Button>(),
         size_of::<Svg>(),
     )?;
-    #[cfg(windows)]
-    let (switch_label, switch_description, button_scale) = {
-        let switches = direct_calls(image, developer_mode, 0x202, false)?;
-        let [_, _, label, _, _, description, ..] = switches.as_slice() else {
-            return Err("Developer Mode switch builders missing".to_owned());
-        };
-        let switch_label = field(image, *label, &[0x48, 0x8D, 0x82])?;
-        let switch_description = field(image, *description, &[0x0F, 0xB6, 0x87])?;
-        if switch_label.max(switch_description) + size_of::<SharedString>() > builders.switch_size {
-            return Err("Developer Mode switch layout changed".to_owned());
-        }
-        let remove = anchor(image, b"forum-reaction-remove")?;
-        let code = image.read(remove, 0x40).ok_or("forum reaction button outside image")?;
-        let scale = code
-            .windows(7)
-            .position(|bytes| matches!(bytes, [0xC6, 0x80, _, _, _, _, 1]))
-            .ok_or("forum reaction button size missing")?;
-        let button_scale = image.read_i32(remove + scale + 2) as usize;
-        if button_scale >= builders.button_size {
-            return Err("forum reaction button size outside its buffer".to_owned());
-        }
-        (switch_label, switch_description, button_scale)
+    let switches = direct_calls(image, developer_mode, 0x202, false)?;
+    let [_, _, label, _, _, description, ..] = switches.as_slice() else {
+        return Err("Developer Mode switch builders missing".to_owned());
     };
-    artwork::prepare(image, builders.allocate)?;
-    #[cfg(windows)]
-    match prepare_hover(image, basics.div_new) {
-        Ok(hover) => {
-            let _ = HOVER.set(hover);
-        }
-        Err(err) => crate::log(&format!("settings: hover styles unavailable: {err}")),
+    // On Linux the setter sits one call below a wrapper.
+    let field = |setter: usize| -> Result<usize, String> {
+        let inner = direct_calls(image, setter, 0x80, true)?;
+        [setter]
+            .into_iter()
+            .chain(inner.first().copied())
+            .find_map(|function| {
+                let code: Vec<Instruction> =
+                    Decoder::with_ip(64, image.read(function, 0x150)?, function as u64, DecoderOptions::NONE)
+                        .into_iter()
+                        .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
+                        .collect();
+                code.windows(2).find_map(|window| {
+                    let [tag, check] = window else { return None };
+                    (tag.mnemonic() == Mnemonic::Movzx
+                        && tag.memory_size() == MemorySize::UInt8
+                        && check.mnemonic() == Mnemonic::Cmp
+                        && check.op1_kind() == OpKind::Immediate8
+                        && check.immediate8() == 0xff)
+                        .then(|| tag.memory_displacement64() as usize)
+                })
+            })
+            .ok_or_else(|| "GPUI setter field missing".to_owned())
+    };
+    let switch_label = field(*label)?;
+    let switch_description = field(*description)?;
+    if switch_label.max(switch_description) + size_of::<SharedString>() > builders.switch_size {
+        return Err("Developer Mode switch layout changed".to_owned());
     }
-    CONTROLS
-        .set(Controls {
-            builders,
-            #[cfg(windows)]
-            switch_label,
-            #[cfg(windows)]
-            switch_description,
-            #[cfg(windows)]
-            button_scale,
+    let remove = anchor(image, b"forum-reaction-remove")?;
+    let code = image.read(remove, 0x40).ok_or("forum reaction button outside image")?;
+    let button_scale = Decoder::with_ip(64, code, remove as u64, DecoderOptions::NONE)
+        .into_iter()
+        .find(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.memory_size() == MemorySize::UInt8
+                && ins.op1_kind() == OpKind::Immediate8
+                && ins.immediate8() == 1
         })
-        .map_err(|_| "GPUI controls already prepared".to_owned())
+        .ok_or("forum reaction button size missing")?
+        .memory_displacement64() as usize;
+    if button_scale >= builders.button_size {
+        return Err("forum reaction button size outside its buffer".to_owned());
+    }
+    Ok(Controls {
+        builders,
+        switch_label,
+        switch_description,
+        button_scale,
+    })
 }
 
 pub struct Gpui;
@@ -297,7 +309,6 @@ impl Gpui {
     }
 
     // arg doubles as the element ID, so it must be unique on the page.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn button_for(
         &self,
         parent: Div,
@@ -329,10 +340,7 @@ impl Gpui {
             let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
             new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &text);
             button.0[builders.button_variant] = variant;
-            #[cfg(windows)]
-            {
-                button.0[controls.button_scale] = 1;
-            } // Mana's small button.
+            button.0[controls.button_scale] = 1; // Mana's small button.
             self.callback(button.0.as_mut_ptr().add(builders.button_click), action, vtable);
             let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
             child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
@@ -440,7 +448,6 @@ impl Gpui {
             style.put(style.layout.text_color, 1u32);
             style.put(style.layout.text_color + 4, [0.0f32, 0.0, 1.0, 1.0]);
             layout(&style);
-            #[cfg(windows)]
             if let (Some(color), Some(&(default, offset))) = (hover, HOVER.get()) {
                 // gpui owns the Box<StyleRefinement> and frees it with the element.
                 let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
@@ -459,8 +466,6 @@ impl Gpui {
                     .cast::<*mut u8>()
                     .write_unaligned(refinement);
             }
-            #[cfg(not(windows))]
-            let _ = hover;
             into_any(element.as_mut_ptr(), art.0.as_mut_ptr());
             push(div.0.as_mut_ptr().add(basics.children), element.as_mut_ptr());
         }
@@ -500,7 +505,6 @@ impl Gpui {
         self.raster(asset, size, 0.0)
     }
 
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn rounded_image(&self, asset: &'static str, size: f32) -> Div {
         self.raster(asset, size, size / 2.0)
     }
@@ -535,8 +539,6 @@ impl Gpui {
         out
     }
 
-    #[cfg(windows)]
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn hover_icon(&self, asset: &'static str, size: f32, color: [f32; 4], hover: [f32; 4]) -> Div {
         let group = self.style(self.div(), |style| style.px::<2>(style.layout.size, size));
         self.hover_svg_layer(group, asset, Some(hover), |style| {
@@ -632,8 +634,8 @@ impl Gpui {
             });
             let glyph = self.svg_layer(group, icon, |style| {
                 style.px::<4>(style.layout.inset, 0.0);
-                if cfg!(windows) && label.ends_with('\u{2003}') {
-                    style.px::<1>(style.layout.inset + 24, label_width + 10.0);
+                if label.ends_with('\u{2003}') {
+                    style.px::<1>(style.layout.inset + 24, label_width + icon_width - icon_size);
                 }
                 style.px::<2>(style.layout.size, icon_size);
                 if icon == "icons/HeartOutline.svg" {
@@ -661,7 +663,6 @@ impl Gpui {
         unsafe {
             let new: extern "C" fn(*mut u8, *const u8, usize, u8) -> *mut u8 = transmute(controls.builders.switch_new);
             new(ptr, id.as_ptr(), id.len(), checked as u8);
-            #[cfg(windows)]
             if !title.is_empty() {
                 ptr.add(controls.switch_label)
                     .cast::<SharedString>()
@@ -678,26 +679,7 @@ impl Gpui {
             let into_div: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(controls.builders.switch_into_div);
             into_div(out.0.as_mut_ptr(), ptr);
         }
-        if cfg!(windows) {
-            return out;
-        }
-        let text = self.style(
-            self.text_block(&SharedString::new(title), &SharedString::new(description)),
-            |style| {
-                style.width(1.0);
-                style.px::<1>(style.layout.min_size, 0.0);
-            },
-        );
-        let out = self.style(out, |style| {
-            style.px::<1>(style.layout.size, 66.0);
-            style.put(style.layout.flex_shrink, 1u64);
-        });
-        let row = self.style(self.flex(self.div()), |style| {
-            style.width(1.0);
-            style.put(style.layout.align_items, 4u8);
-            style.px::<2>(style.layout.gap, 16.0);
-        });
-        self.child(self.child(row, text), out)
+        out
     }
 
     pub fn div(&self) -> Div {
@@ -791,14 +773,35 @@ mod tests {
         assert_eq!(SWITCH.load(Ordering::Relaxed), 7);
     }
 
-    #[cfg(windows)]
     #[test]
     fn locates_hover_style() {
-        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
-            return;
-        };
-        install(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
-        let (default, offset) = prepare_hover(&image, BASICS.get().unwrap().div_new).unwrap();
-        assert_eq!((default - image.base, offset), (0x9831ff0, 0x460));
+        for (variable, expected) in [("EQUICORD_TEST_PE", 0x9831ff0), ("EQUICORD_TEST_ELF", 0x1546e000)] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let basics = locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
+            let (default, offset) = prepare_hover(&image, basics.text_block).unwrap();
+            assert_eq!((default - image.base, offset), (expected, 0x460));
+        }
+    }
+
+    #[test]
+    fn locates_controls() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let developer_mode = anchor(&image, b"set-devmode").unwrap();
+            let basics = locate::basics(&image, developer_mode).unwrap();
+            let controls = controls(&image, developer_mode, &basics).unwrap();
+            assert_eq!(
+                [
+                    controls.switch_label,
+                    controls.switch_description,
+                    controls.button_scale
+                ],
+                [0x98, 0xb0, 0x31d],
+            );
+        }
     }
 }
