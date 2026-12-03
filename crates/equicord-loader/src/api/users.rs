@@ -43,13 +43,22 @@ const USERNAME: usize = 0x30;
 const GLOBAL_NAME: usize = 0x48;
 const AVATAR: usize = 0x58;
 
+// The store read is the first call after the instruction that loads the
+// location, the lookup is the call after it. Both are positions in `addresses`.
+fn store_calls(addresses: &[usize], site: usize) -> Option<(usize, usize)> {
+    let read = addresses.partition_point(|&call| call < site);
+    (read + 1 < addresses.len()).then_some((read, read + 1))
+}
+
 fn locate(image: &Image) -> Result<Store, String> {
-    let site = image
+    let sites: Vec<usize> = image
         .location(b"media.rs", 2512, 24)
         .into_iter()
         .flat_map(|location| image.lea_refs(location))
-        .next()
-        .ok_or("avatar url builder missing")?;
+        .collect();
+    let [site] = sites[..] else {
+        return Err(format!("avatar url builder found {} times", sites.len()));
+    };
     let (start, end) = image.function_bounds(site).ok_or("avatar url builder missing")?;
     let code: Vec<Instruction> = Decoder::with_ip(
         64,
@@ -67,9 +76,9 @@ fn locate(image: &Image) -> Result<Store, String> {
         .filter(|(_, ins)| ins.mnemonic() == Mnemonic::Call && ins.op0_kind() == OpKind::NearBranch64)
         .map(|(at, _)| at)
         .collect();
-    let [read, lookup, ..] = calls[..] else {
-        return Err("store calls missing".to_owned());
-    };
+    let addresses: Vec<usize> = calls.iter().map(|&at| code[at].ip() as usize).collect();
+    let (first, second) = store_calls(&addresses, site).ok_or("store calls missing")?;
+    let (read, lookup) = (calls[first], calls[second]);
     // The read guard is a stack slot: `lea reg, [rbp+d]` then `mov rcx, reg`, and the
     // release is the later call taking `lea rcx, [rbp+d]`.
     let guard = code[..read]
@@ -156,5 +165,37 @@ pub fn get(id: u64) -> Option<Value> {
         let release: extern "C" fn(*mut usize) = std::mem::transmute(store.release);
         release(guard.as_mut_ptr());
         user
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_store_calls_are_the_two_after_the_location_is_loaded() {
+        let calls = [0x1010, 0x1040, 0x1080, 0x10c0];
+        assert_eq!(super::store_calls(&calls, 0x1000), Some((0, 1)));
+        assert_eq!(super::store_calls(&calls, 0x1020), Some((1, 2)));
+        assert_eq!(super::store_calls(&calls, 0x1041), Some((2, 3)));
+        assert_eq!(super::store_calls(&calls, 0x1090), None);
+        assert_eq!(super::store_calls(&calls, 0x2000), None);
+    }
+
+    #[test]
+    fn locates_the_store_calls_of_the_avatar_url_builder() {
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let store = super::locate(&image).unwrap();
+        let rva = |address: usize| address - image.base;
+        assert_eq!(
+            (
+                rva(store.read),
+                rva(store.lookup),
+                rva(store.release),
+                store.users,
+                store.current
+            ),
+            (0x6e09090, 0x7ac7000, 0x4023, 0x3cc0, 0x8e98)
+        );
     }
 }
