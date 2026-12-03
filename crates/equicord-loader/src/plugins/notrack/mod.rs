@@ -5,7 +5,7 @@
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::api::settings_model::{self, Literal, Setting, ANALYTICS};
+use crate::api::settings_model::{self, Choices, Literal, Setting, ANALYTICS};
 use crate::plugins::{Dev, Plugin};
 use crate::utils::hook::{self, Hook};
 
@@ -49,7 +49,7 @@ pub static PLUGIN: Plugin = define_plugin! {
         label: ANALYTICS.label,
         description: "",
         default: Literal::Bool(ANALYTICS.default),
-        choices: &[],
+        choices: Choices::Free,
         restart_needed: false,
         hidden: false,
     }],

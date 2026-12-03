@@ -128,6 +128,7 @@
             choices: def.type === OptionType.SLIDER
                 ? (def.markers ?? []).map(value => ({ label: String(value), value }))
                 : def.options?.map(({ label, value }) => ({ label, value })) ?? [],
+            marks: def.type === OptionType.SLIDER,
             restartNeeded: !!def.restartNeeded,
             hidden: !!def.hidden,
         }));

@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::{Source, Task};
 use crate::api::gateway::{self, Verdict};
-use crate::api::settings_model::{Choice, Literal, Setting};
+use crate::api::settings_model::{Choice, Choices, Literal, Setting};
 use crate::api::{rest, settings_model};
 use crate::patches::declared;
 use crate::plugins::{self, Plugin};
@@ -73,7 +73,7 @@ fn settings(name: &str, defined: &Value) -> &'static [Setting] {
             log(&format!("{name}: setting {} has no usable default", def["key"]));
             continue;
         };
-        let choices: Vec<Choice> = def["choices"]
+        let list: Vec<Choice> = def["choices"]
             .as_array()
             .into_iter()
             .flatten()
@@ -84,17 +84,37 @@ fn settings(name: &str, defined: &Value) -> &'static [Setting] {
                 })
             })
             .collect();
+        let choices = match (list.is_empty(), def["marks"] == true) {
+            (true, _) => Choices::Free,
+            (false, true) => Choices::Marks(Vec::leak(list)),
+            (false, false) => Choices::Options(Vec::leak(list)),
+        };
         out.push(Setting {
             key: leak(&format!("plugins.{name}.{key}")),
             label: leak(def["label"].as_str().unwrap_or(key)),
             description: leak(def["description"].as_str().unwrap_or("")),
             default,
-            choices: Vec::leak(choices),
+            choices,
             restart_needed: def["restartNeeded"] == true,
             hidden: def["hidden"] == true,
         });
     }
     Vec::leak(out)
+}
+
+// Whether a plugin may read or store this value under this key. A key the
+// plugin has not declared, or not yet, takes any scalar.
+fn fits(owner: &str, key: &str, value: &Value) -> bool {
+    let declared = plugins::all()
+        .into_iter()
+        .find(|plugin| plugin.name == owner)
+        .and_then(|plugin| plugin.settings.iter().find(|setting| setting.key == key));
+    match (declared, value) {
+        (Some(setting), _) => setting.accepts(value),
+        (None, Value::Bool(_) | Value::Number(_)) => true,
+        (None, Value::String(text)) => text.len() <= settings_model::TEXT_LIMIT,
+        (None, Value::Null | Value::Array(_) | Value::Object(_)) => false,
+    }
 }
 
 fn storage_path(name: &str) -> PathBuf {
@@ -141,7 +161,10 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     host.set(
         "getSetting",
         Function::new(ctx.clone(), move |key: String| {
-            settings_model::value(&format!("plugins.{owner}.{key}")).map(|value| value.to_string())
+            let key = format!("plugins.{owner}.{key}");
+            settings_model::value(&key)
+                .filter(|value| fits(&owner, &key, value))
+                .map(|value| value.to_string())
         })?,
     )?;
     let owner = name.to_owned();
@@ -151,7 +174,11 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             let Ok(value) = serde_json::from_str(&json) else {
                 return false;
             };
-            settings_model::put(&format!("plugins.{owner}.{key}"), value);
+            let key = format!("plugins.{owner}.{key}");
+            if !fits(&owner, &key, &value) {
+                return false;
+            }
+            settings_model::put(&key, value);
             true
         })?,
     )?;

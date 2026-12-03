@@ -278,7 +278,7 @@ fn settings_have_types_defaults_and_change_handlers() {
         .unwrap();
     assert_eq!(plugin.settings[0].label, "Some Flag");
     assert_eq!(plugin.settings[0].key, "plugins.TestSettings.someFlag");
-    assert_eq!(plugin.settings[2].choices.len(), 2);
+    assert_eq!(plugin.settings[2].choices.list().len(), 2);
     assert!(plugin.settings[3].hidden);
     assert_eq!(
         rig.storage("TestSettings")["store"],
@@ -290,6 +290,45 @@ fn settings_have_types_defaults_and_change_handlers() {
     rig.engine
         .handle(Task::Setting("plugins.TestSettings.someFlag".to_owned()));
     assert_eq!(rig.storage("TestSettings")["changed"], false);
+}
+
+#[test]
+fn a_plugin_reads_and_writes_only_values_its_setting_accepts() {
+    let mut rig = Rig::new();
+    settings_model::put("plugins.TestValid.flag", json!(0));
+    settings_model::put("plugins.TestValid.mode", json!("gone"));
+    settings_model::put("plugins.TestValid.odd", json!(0.3));
+    rig.load(
+        "TestValid",
+        r#"
+        const { OptionType: T } = equicord;
+        const settings = equicord.definePluginSettings({
+            flag: { type: T.BOOLEAN, default: true },
+            mode: { type: T.SELECT, options: [{ label: "A", value: "a", default: true }, { label: "B", value: "b" }] },
+            level: { type: T.SLIDER, markers: [0, 50, 100], default: 50 },
+            size: { type: T.SELECT, options: [{ label: "Small", value: 16, default: true }, { label: "Large", value: 32 }] },
+            odd: { type: T.SLIDER, markers: [0, 1], default: 0.8 },
+        });
+        equicord.definePlugin({ settings, start() {
+            const read = { ...settings.store };
+            let refused = 0;
+            try { settings.store.mode = "c" } catch { refused++ }
+            try { settings.store.size = 20 } catch { refused++ }
+            settings.store.size = 32;
+            settings.store.flag = false;
+            settings.store.level = 30;
+            equicord.storage.set("out", { read, refused, after: { ...settings.store } });
+        } });
+        "#,
+    );
+    assert_eq!(
+        rig.storage("TestValid")["out"],
+        json!({
+            "read": { "flag": true, "mode": "a", "level": 50, "size": 16, "odd": 0.3 },
+            "refused": 2,
+            "after": { "flag": false, "mode": "a", "level": 30, "size": 32, "odd": 0.3 },
+        })
+    );
 }
 
 #[test]

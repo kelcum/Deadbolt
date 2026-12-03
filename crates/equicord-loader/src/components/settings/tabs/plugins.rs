@@ -154,7 +154,7 @@ fn change(key: &str, value: impl FnOnce(&Setting) -> Option<Value>) {
     else {
         return;
     };
-    if let Some(value) = value(setting) {
+    if let Some(value) = value(setting).filter(|value| setting.accepts(value)) {
         settings_model::put(key, value);
         if setting.restart_needed {
             RESTART.store(true, Ordering::Relaxed);
@@ -168,7 +168,7 @@ fn choose(arg: &'static str) {
         return;
     };
     change(key, |setting| {
-        Some(setting.choices.get(index.parse::<usize>().ok()?)?.value.value())
+        Some(setting.choices.list().get(index.parse::<usize>().ok()?)?.value.value())
     });
 }
 
@@ -396,7 +396,7 @@ fn management(g: &Gpui, enabled: usize) -> Div {
 
 fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
     let value = setting.value();
-    if setting.choices.is_empty() && matches!(setting.default, Literal::Bool(_)) {
+    if setting.choices.list().is_empty() && matches!(setting.default, Literal::Bool(_)) {
         let checked = value.as_bool().unwrap_or_default();
         return g.switch_row(
             setting.key,
@@ -413,12 +413,12 @@ fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
         content = g.child(content, g.text(setting.description, 14.0, 0.0, MUTED));
     }
     let mut controls = row(g, 8.0, START);
-    for (index, choice) in setting.choices.iter().enumerate() {
+    for (index, choice) in setting.choices.list().iter().enumerate() {
         let variant = if choice.value.is(&value) { PRIMARY } else { SECONDARY };
         let arg = intern(format!("{} {index}", setting.key));
         controls = g.child(controls, g.button_for(g.div(), arg, choice.label, variant, choose));
     }
-    if setting.choices.is_empty() {
+    if setting.choices.list().is_empty() {
         let (text, number) = match &value {
             Value::String(text) if text.is_empty() => ("None".to_owned(), false),
             Value::String(text) => (text.clone(), false),
