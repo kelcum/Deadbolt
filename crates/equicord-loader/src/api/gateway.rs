@@ -21,8 +21,26 @@ enum Handler {
     After(After),
 }
 
+// Who registered an entry. One owner's "*" entry is skipped for an event its
+// own named entry of the same kind already takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Owner(u64);
+
+impl Owner {
+    pub fn new() -> Owner {
+        Owner(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl Default for Owner {
+    fn default() -> Owner {
+        Owner::new()
+    }
+}
+
 struct Entry {
     id: u64,
+    owner: Owner,
     event: String,
     handler: Handler,
 }
@@ -30,11 +48,12 @@ struct Entry {
 static ENTRIES: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-fn add(event: &str, handler: Handler) -> u64 {
+fn add(owner: Owner, event: &str, handler: Handler) -> u64 {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut entries) = ENTRIES.write() {
         entries.push(Entry {
             id,
+            owner,
             event: event.to_owned(),
             handler,
         });
@@ -42,12 +61,12 @@ fn add(event: &str, handler: Handler) -> u64 {
     id
 }
 
-pub fn before(event: &str, handler: impl Fn(&str, &str) -> Verdict + Send + Sync + 'static) -> u64 {
-    add(event, Handler::Before(Arc::new(handler)))
+pub fn before(owner: Owner, event: &str, handler: impl Fn(&str, &str) -> Verdict + Send + Sync + 'static) -> u64 {
+    add(owner, event, Handler::Before(Arc::new(handler)))
 }
 
-pub fn after(event: &str, handler: impl Fn(&str, &str) + Send + Sync + 'static) -> u64 {
-    add(event, Handler::After(Arc::new(handler)))
+pub fn after(owner: Owner, event: &str, handler: impl Fn(&str, &str) + Send + Sync + 'static) -> u64 {
+    add(owner, event, Handler::After(Arc::new(handler)))
 }
 
 pub fn remove(id: u64) {
@@ -60,9 +79,21 @@ fn handlers(event: &str) -> Vec<Handler> {
     ENTRIES
         .read()
         .map(|entries| {
+            let named = |entry: &&Entry| entry.event == event;
+            let wildcard = |entry: &&Entry| {
+                entry.event == "*"
+                    && !event.starts_with("equicord:")
+                    && !entries.iter().filter(named).any(|other| {
+                        other.owner == entry.owner
+                            && matches!(
+                                (&other.handler, &entry.handler),
+                                (Handler::Before(_), Handler::Before(_)) | (Handler::After(_), Handler::After(_))
+                            )
+                    })
+            };
             entries
                 .iter()
-                .filter(|entry| entry.event == event || (entry.event == "*" && !event.starts_with("equicord:")))
+                .filter(|entry| named(entry) || wildcard(entry))
                 .map(|entry| entry.handler.clone())
                 .collect()
         })
@@ -185,7 +216,7 @@ mod tests {
             std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
         );
         assert!(inbound(FRAME).is_none());
-        let id = after("OTHER_EVENT", |_, _| {});
+        let id = after(Owner::new(), "OTHER_EVENT", |_, _| {});
         assert!(inbound(FRAME).is_none());
         assert!(inbound(br#"{"t":null,"s":null,"op":11,"d":null}"#).is_none());
         assert!(inbound(b"\x83not json").is_none());
@@ -201,11 +232,12 @@ mod tests {
         );
         let seen = Arc::new(Mutex::new(String::new()));
         let out = seen.clone();
+        let owner = Owner::new();
         let ids = [
-            before("TEST_EVENT", |_, _| Verdict::Replace(r#"{"n":2}"#.to_owned())),
-            before("TEST_EVENT", |_, data| Verdict::Replace(data.replace('2', "3"))),
-            before("TEST_EVENT", |_, _| Verdict::Replace("{broken".to_owned())),
-            after("*", move |_, data| *out.lock().unwrap() = data.to_owned()),
+            before(owner, "TEST_EVENT", |_, _| Verdict::Replace(r#"{"n":2}"#.to_owned())),
+            before(owner, "TEST_EVENT", |_, data| Verdict::Replace(data.replace('2', "3"))),
+            before(owner, "TEST_EVENT", |_, _| Verdict::Replace("{broken".to_owned())),
+            after(owner, "*", move |_, data| *out.lock().unwrap() = data.to_owned()),
         ];
         let dispatch = inbound(FRAME).unwrap();
         let frame: Value = serde_json::from_slice(dispatch.frame.as_ref().unwrap()).unwrap();
@@ -222,12 +254,62 @@ mod tests {
             "EQUICORD_HOME",
             std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
         );
-        let id = before("TEST_EVENT", |_, _| Verdict::Drop);
+        let id = before(Owner::new(), "TEST_EVENT", |_, _| Verdict::Drop);
         let dispatch = inbound(FRAME).unwrap();
         let frame: Value = serde_json::from_slice(dispatch.frame.as_ref().unwrap()).unwrap();
         assert_eq!(frame["s"], 7);
         assert_eq!(frame["t"], "EQUICORD_DROPPED");
         remove(id);
         assert!(inbound(FRAME).is_none());
+    }
+
+    #[test]
+    fn an_owner_with_a_named_and_a_wildcard_entry_is_asked_once() {
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var(
+            "EQUICORD_HOME",
+            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
+        );
+        let (mine, other) = (Owner::new(), Owner::new());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let note = |name: &'static str| {
+            let calls = calls.clone();
+            move |_: &str, _: &str| calls.lock().unwrap().push(name)
+        };
+        let pass = |name: &'static str| {
+            let note = note(name);
+            move |event: &str, data: &str| {
+                note(event, data);
+                Verdict::Pass
+            }
+        };
+        let ids = [
+            before(mine, "TEST_EVENT", pass("mine before named")),
+            before(mine, "KIND_EVENT", pass("mine before kind")),
+            before(mine, "*", pass("mine before wildcard")),
+            after(mine, "*", note("mine after wildcard")),
+            before(other, "*", pass("other before wildcard")),
+            after(mine, "TEST_EVENT", note("mine after named")),
+        ];
+        inbound(FRAME).unwrap().finish();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["mine before named", "other before wildcard", "mine after named"]
+        );
+        calls.lock().unwrap().clear();
+        inbound(br#"{"t":"UNNAMED_EVENT","s":8,"op":0,"d":{}}"#)
+            .unwrap()
+            .finish();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["mine before wildcard", "other before wildcard", "mine after wildcard"]
+        );
+        calls.lock().unwrap().clear();
+        inbound(br#"{"t":"KIND_EVENT","s":9,"op":0,"d":{}}"#).unwrap().finish();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["mine before kind", "other before wildcard", "mine after wildcard"]
+        );
+        ids.into_iter().for_each(remove);
     }
 }

@@ -27,6 +27,7 @@ const MAX_STRIKES: u32 = 3;
 
 #[derive(Default)]
 struct Shared {
+    owner: gateway::Owner,
     deadline: Cell<Option<Instant>>,
     interrupted: Cell<bool>,
     next_timer: Cell<u32>,
@@ -167,9 +168,9 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             let mut subscriptions = state.subscriptions.borrow_mut();
             let entry = subscriptions.entry((kind.clone(), event.clone())).or_insert_with(|| {
                 let id = if kind == "before" {
-                    gateway::before(&event, super::ask)
+                    gateway::before(state.owner, &event, super::ask)
                 } else {
-                    gateway::after(&event, |event, data| {
+                    gateway::after(state.owner, &event, |event, data| {
                         super::send(Task::After {
                             event: event.to_owned(),
                             data: data.to_owned(),

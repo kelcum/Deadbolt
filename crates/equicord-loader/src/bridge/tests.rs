@@ -359,6 +359,36 @@ fn a_frame_goes_through_the_bus_into_js_and_back() {
 }
 
 #[test]
+fn a_named_and_a_wildcard_handler_each_run_once_per_frame() {
+    let rig = Rig::new();
+    let (sender, tasks) = channel();
+    *TASKS.lock().unwrap() = Some(sender);
+    let engine = std::thread::spawn(move || {
+        let mut engine = Engine::new().unwrap();
+        engine.load(parse("// @name TestOnce\n// @enabled true\nequicord.definePlugin({ gatewayBefore: { TEST_ONCE: d => ({ n: d.n + 1 }), '*': d => ({ n: d.n * 10 }) } })", true).unwrap());
+        engine.run(&tasks);
+    });
+    let frame = br#"{"t":"TEST_ONCE","s":1,"op":0,"d":{"n":1}}"#;
+    let mut out = None;
+    for _ in 0..100 {
+        out = crate::api::gateway::inbound(frame).and_then(|dispatch| dispatch.frame);
+        if out.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let out: Value = serde_json::from_slice(&out.unwrap()).unwrap();
+    assert_eq!(out["d"], json!({ "n": 20 }));
+    send(Task::Reload {
+        name: "TestOnce".to_owned(),
+        source: None,
+    });
+    *TASKS.lock().unwrap() = None;
+    engine.join().unwrap();
+    drop(rig);
+}
+
+#[test]
 fn bundled_plugins_load_and_start() {
     let mut rig = Rig::new();
     for (label, code) in BUILTIN {
