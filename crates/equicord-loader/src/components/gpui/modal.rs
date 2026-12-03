@@ -876,7 +876,8 @@ fn profile_slot(image: &Image, api: usize, wrapper: usize, args: [Register; 4]) 
             .iter()
             .position(|ins| ins.mnemonic() == Mnemonic::Call)
             .ok_or("profile slot call missing")?;
-    let (registers, stack) = if args[0] == Register::RDI { (6, 0) } else { (4, 0x20) };
+    let sysv = args[0] == Register::RDI;
+    let (registers, stack) = if sysv { (6, 0) } else { (4, 0x20) };
     let mut slots: Vec<u64> = instructions[getter..call]
         .iter()
         .filter(|ins| {
@@ -890,10 +891,17 @@ fn profile_slot(image: &Image, api: usize, wrapper: usize, args: [Register; 4]) 
         .collect();
     slots.sort_unstable();
     slots.dedup();
-    let pushed = instructions[getter..call]
-        .iter()
-        .filter(|ins| ins.mnemonic() == Mnemonic::Push)
-        .count();
+    let pushed = if sysv {
+        instructions[getter..call]
+            .iter()
+            .fold(0usize, |depth, ins| match ins.mnemonic() {
+                Mnemonic::Push => depth + 1,
+                Mnemonic::Pop => depth.saturating_sub(1),
+                _ => depth,
+            })
+    } else {
+        0
+    };
     if registers + slots.len() + pushed != 9 {
         return Err(format!(
             "profile slot takes {} arguments, expected 9",
@@ -1334,7 +1342,17 @@ fn entity_lookup(image: &Image, read: usize, args: [Register; 4]) -> Result<Enti
     let bytes = image.read(read, end - read).ok_or("modal code outside image")?;
     let read_code = Decoder::with_ip(64, bytes, read as u64, DecoderOptions::NONE);
     let (call, entities) = app_entities(read_code, args).map_err(|err| format!("entity read {read:#x}: {err}"))?;
-    let function = call_target(image, &call).unwrap_or_default();
+    let function = lookup_function(image, read, &call)?;
+    Ok(EntityLookup { function, entities })
+}
+
+fn lookup_function(image: &Image, read: usize, call: &Instruction) -> Result<usize, String> {
+    let function = call_target(image, call).ok_or_else(|| {
+        format!(
+            "entity read {read:#x}: the lookup call at {:#x} goes through an unresolved slot",
+            call.ip()
+        )
+    })?;
     let code = image.code().ok_or("the image has no code section")?;
     if !(code.base..code.base + code.size).contains(&function) {
         return Err(format!(
@@ -1342,7 +1360,7 @@ fn entity_lookup(image: &Image, read: usize, args: [Register; 4]) -> Result<Enti
             call.ip()
         ));
     }
-    Ok(EntityLookup { function, entities })
+    Ok(function)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2020,11 +2038,10 @@ mod tests {
                 [a.session, a.url, a.image, a.image_flag, a.new, a.source, a.into_any].map(rva);
             [session, url, from_string, flag, new, source, into_any, a.size]
         });
-        let avatars = avatars.as_ref().map_err(|err| match expected.avatars {
-            Err(start) if err.starts_with(start) && err.contains(" candidates, last: ") => start,
-            _ => err.as_str(),
-        });
-        assert_eq!(avatars, expected.avatars.as_ref().map_err(|e| *e));
+        assert_eq!(
+            avatars.as_ref().map_err(String::as_str),
+            expected.avatars.as_ref().map_err(|e| *e)
+        );
         let profile = prepare_profile(&image, m.api).map(|p| {
             [
                 p.slot,
@@ -2121,6 +2138,52 @@ mod tests {
         app_entities(read, args).map(|(call, entities)| (call.ip(), entities))
     }
 
+    fn profile_wrapper(wrapper: &[u8], args: [Register; 4]) -> Result<usize, String> {
+        let mut memory = vec![0xcc; 0x200];
+        memory[..wrapper.len()].copy_from_slice(wrapper);
+        let image = Image::new(memory.as_ptr() as usize, memory.len());
+        profile_slot(&image, image.base + 0x180, image.base, args).map(|(_, slot)| slot)
+    }
+
+    #[test]
+    fn a_windows_wrapper_loads_a_register_with_push_and_pop() {
+        // ASM: call api, mov [rsp+0x20] rcx, mov [rsp+0x28] rdx, mov [rsp+0x30] r8, mov [rsp+0x38] r9, mov [rsp+0x40] rsi, push 3, pop r9, mov rax [rax+0x58], call rax.
+        let wrapper = [
+            0xe8, 0x7b, 0x01, 0, 0, 0x48, 0x89, 0x4c, 0x24, 0x20, 0x48, 0x89, 0x54, 0x24, 0x28, 0x4c, 0x89, 0x44, 0x24,
+            0x30, 0x4c, 0x89, 0x4c, 0x24, 0x38, 0x48, 0x89, 0x74, 0x24, 0x40, 0x6a, 0x03, 0x41, 0x59, 0x48, 0x8b, 0x40,
+            0x58, 0xff, 0xd0,
+        ];
+        assert_eq!(profile_wrapper(&wrapper, WINDOWS), Ok(0x58));
+    }
+
+    #[test]
+    fn a_windows_wrapper_passes_nothing_by_push() {
+        // ASM: call api, mov [rsp+0x20] rcx, mov [rsp+0x28] rdx, mov [rsp+0x30] r8, mov [rsp+0x38] r9, mov [rsp+0x40] rsi, push rbx, mov rax [rax+0x58], call rax.
+        let wrapper = [
+            0xe8, 0x7b, 0x01, 0, 0, 0x48, 0x89, 0x4c, 0x24, 0x20, 0x48, 0x89, 0x54, 0x24, 0x28, 0x4c, 0x89, 0x44, 0x24,
+            0x30, 0x4c, 0x89, 0x4c, 0x24, 0x38, 0x48, 0x89, 0x74, 0x24, 0x40, 0x53, 0x48, 0x8b, 0x40, 0x58, 0xff, 0xd0,
+        ];
+        assert_eq!(profile_wrapper(&wrapper, WINDOWS), Ok(0x58));
+    }
+
+    #[test]
+    fn a_sysv_wrapper_passes_the_last_arguments_by_push() {
+        // ASM: call api, push rbx, push r12, push 5, mov rax [rax+0x58], call rax.
+        let wrapper = [
+            0xe8, 0x7b, 0x01, 0, 0, 0x53, 0x41, 0x54, 0x6a, 0x05, 0x48, 0x8b, 0x40, 0x58, 0xff, 0xd0,
+        ];
+        assert_eq!(profile_wrapper(&wrapper, SYSV), Ok(0x58));
+    }
+
+    #[test]
+    fn a_sysv_push_popped_into_a_register_is_not_an_argument() {
+        // ASM: call api, push rbx, push r12, push 5, push 1, pop rdx, mov rax [rax+0x58], call rax.
+        let wrapper = [
+            0xe8, 0x7b, 0x01, 0, 0, 0x53, 0x41, 0x54, 0x6a, 0x05, 0x6a, 0x01, 0x5a, 0x48, 0x8b, 0x40, 0x58, 0xff, 0xd0,
+        ];
+        assert_eq!(profile_wrapper(&wrapper, SYSV), Ok(0x58));
+    }
+
     #[test]
     fn reads_the_entity_map_offset_from_the_real_entity_read() {
         // ASM: push rsi, push rdi, sub rsp 0x48, lea rax [rdx+0x28], mov edx [rcx], mov r8d [rcx+4], mov rcx rax, call.
@@ -2157,6 +2220,35 @@ mod tests {
             0x8b, 0x07, 0x8b, 0x57, 0x04, 0x48, 0x8d, 0x7e, 0x28, 0x89, 0xc6, 0xe8, 0, 0, 0, 0,
         ];
         assert_eq!(entities(&read, SYSV), Ok((0x100b, 0x28)));
+    }
+
+    #[test]
+    fn reads_the_sysv_entity_read_through_a_got_slot() {
+        // ASM: mov eax [rdi], mov edx [rdi+4], lea rdi [rsi+0x28], mov esi eax, call [rip+0].
+        let read = [
+            0x8b, 0x07, 0x8b, 0x57, 0x04, 0x48, 0x8d, 0x7e, 0x28, 0x89, 0xc6, 0xff, 0x15, 0, 0, 0, 0,
+        ];
+        assert_eq!(entities(&read, SYSV), Ok((0x100b, 0x28)));
+    }
+
+    #[test]
+    fn names_a_sysv_lookup_through_a_slot_holding_zero() {
+        // ASM: mov eax [rdi], mov edx [rdi+4], lea rdi [rsi+0x28], mov esi eax, call [rip+0x1f].
+        let mut memory = [0u8; 0x40];
+        memory[..0x11].copy_from_slice(&[
+            0x8b, 0x07, 0x8b, 0x57, 0x04, 0x48, 0x8d, 0x7e, 0x28, 0x89, 0xc6, 0xff, 0x15, 0x1f, 0, 0, 0,
+        ]);
+        let image = Image::new(memory.as_ptr() as usize, memory.len());
+        let read = Decoder::with_ip(64, &memory, image.base as u64, DecoderOptions::NONE);
+        let (call, _) = app_entities(read, SYSV).unwrap();
+        assert_eq!(
+            lookup_function(&image, image.base, &call),
+            Err(format!(
+                "entity read {:#x}: the lookup call at {:#x} goes through an unresolved slot",
+                image.base,
+                image.base + 0xb
+            ))
+        );
     }
 
     #[test]

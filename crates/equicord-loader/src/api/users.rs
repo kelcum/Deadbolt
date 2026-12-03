@@ -2,14 +2,17 @@
 // read-lock the store through the client handle, look the id up in the users map,
 // fall back to the signed in user, release the lock. See docs/re/avatars.md.
 
+#[cfg(windows)]
 use std::sync::OnceLock;
 
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+#[cfg(windows)]
 use serde_json::{json, Value};
 
 use crate::components::gpui::{abi, call_target};
 use crate::utils::image::{choose, Image, Survivors};
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(PartialEq)]
 struct Store {
     read: usize,
@@ -19,8 +22,10 @@ struct Store {
     current: usize,
 }
 
+#[cfg(windows)]
 static STORE: OnceLock<Option<Store>> = OnceLock::new();
 
+#[cfg(windows)]
 #[repr(C)]
 struct Location {
     file: *const u8,
@@ -30,8 +35,10 @@ struct Location {
 }
 
 // SAFETY: points at a static string.
+#[cfg(windows)]
 unsafe impl Sync for Location {}
 
+#[cfg(windows)]
 static LOCATION: Location = Location {
     file: "equicord".as_ptr(),
     len: 8,
@@ -40,9 +47,13 @@ static LOCATION: Location = Location {
 };
 
 // User record fields, from the avatar URL builder and the display name helper.
+#[cfg(windows)]
 const ID: usize = 0x40;
+#[cfg(windows)]
 const USERNAME: usize = 0x30;
+#[cfg(windows)]
 const GLOBAL_NAME: usize = 0x48;
+#[cfg(windows)]
 const AVATAR: usize = 0x58;
 
 // The store read is the first call after the instruction that loads the
@@ -86,16 +97,14 @@ fn store_at(image: &Image, site: usize) -> Result<Store, String> {
     {
         return Err("location is not passed to the store read".to_owned());
     }
-    let target = |ins: &Instruction| call_target(image, ins).unwrap_or_default();
-    let calls: Vec<usize> = code
+    let calls: Vec<(usize, usize)> = code
         .iter()
         .enumerate()
-        .filter(|(_, ins)| target(ins) != 0)
-        .map(|(at, _)| at)
+        .filter_map(|(at, ins)| Some((at, call_target(image, ins)?)))
         .collect();
-    let addresses: Vec<usize> = calls.iter().map(|&at| code[at].ip() as usize).collect();
+    let addresses: Vec<usize> = calls.iter().map(|&(at, _)| code[at].ip() as usize).collect();
     let (first, second) = store_calls(&addresses, site).ok_or("store calls missing")?;
-    let (read, lookup) = (calls[first], calls[second]);
+    let ((read, read_target), (lookup, lookup_target)) = (calls[first], calls[second]);
     // ASM: `lea reg, [frame+d]`, `mov arg0, reg`, read, then `mov store, [reg]`, and the release takes `lea arg0, [frame+d]`. The frame is rbp on Windows and rsp on Linux.
     let (slot, frame, guard) = code[..read]
         .iter()
@@ -103,15 +112,16 @@ fn store_at(image: &Image, site: usize) -> Result<Store, String> {
         .find(|ins| ins.mnemonic() == Mnemonic::Lea && matches!(ins.memory_base(), Register::RBP | Register::RSP))
         .map(|ins| (ins.op0_register(), ins.memory_base(), ins.memory_displacement64()))
         .ok_or("store guard missing")?;
-    let release = calls
+    let (_, release) = calls
         .iter()
-        .find(|&&at| {
+        .find(|&&(at, _)| {
             at > lookup
                 && code[at - 1].mnemonic() == Mnemonic::Lea
                 && code[at - 1].op0_register() == args[0]
                 && code[at - 1].memory_base() == frame
                 && code[at - 1].memory_displacement64() == guard
         })
+        .copied()
         .ok_or("store release missing")?;
     let store = code[read + 1..lookup]
         .iter()
@@ -144,14 +154,15 @@ fn store_at(image: &Image, site: usize) -> Result<Store, String> {
         .map(|ins| ins.memory_displacement64() as usize)
         .ok_or("signed in user missing")?;
     Ok(Store {
-        read: target(&code[read]),
-        release: target(&code[*release]),
-        lookup: target(&code[lookup]),
+        read: read_target,
+        release,
+        lookup: lookup_target,
         users,
         current,
     })
 }
 
+#[cfg(windows)]
 unsafe fn text(field: *const u8) -> Option<String> {
     let inner = field.cast::<usize>().read_unaligned();
     let len = field.add(8).cast::<usize>().read_unaligned();
@@ -160,6 +171,7 @@ unsafe fn text(field: *const u8) -> Option<String> {
 }
 
 // None before Phoenix has a client, or when the user is not cached.
+#[cfg(windows)]
 pub fn get(id: u64) -> Option<Value> {
     let store = STORE
         .get_or_init(|| {

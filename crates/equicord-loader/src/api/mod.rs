@@ -5,5 +5,5 @@ pub mod recognition;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod rest;
 pub mod settings_model;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod users;
