@@ -119,42 +119,45 @@ impl eframe::App for App {
             });
         });
 
-        egui::SidePanel::left("strings").resizable(true).default_width(460.0).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("filter");
-                ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(220.0));
-                ui.label("min");
-                let mut changed = ui.add(egui::DragValue::new(&mut self.min_len)).changed();
-                changed |= ui.checkbox(&mut self.utf16, "utf16").changed();
-                changed |= ui.checkbox(&mut self.data_only, "data only").changed();
-                if changed && self.image.is_some() {
-                    let img = self.image.take().unwrap();
-                    self.strings = img.strings(self.min_len, self.utf16, self.data_only);
-                    self.image = Some(img);
-                    self.last_filter = ("\0".into(), 0, false);
-                }
-            });
-            self.refilter();
-            ui.label(format!("{} shown (cap 5000)", self.filtered.len()));
-            ui.separator();
-            let rows: Vec<usize> = self.filtered.clone();
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                for &i in &rows {
-                    let va_opt = self.strings[i].va;
-                    let va = va_opt.map(|v| format!("{v:08x}")).unwrap_or_else(|| "--------".into());
-                    let k = if self.strings[i].kind == Kind::Utf16 { "w" } else { "a" };
-                    let t: String = self.strings[i].text.chars().take(80).collect();
-                    let label = format!("{va} {k} {t}");
-                    if ui.selectable_label(self.selected == Some(i), label).clicked() {
-                        self.selected = Some(i);
-                        self.xrefs = match (self.image.as_ref(), va_opt) {
-                            (Some(img), Some(va)) => img.lea_refs(va),
-                            _ => Vec::new(),
-                        };
+        egui::SidePanel::left("strings")
+            .resizable(true)
+            .default_width(460.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("filter");
+                    ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(220.0));
+                    ui.label("min");
+                    let mut changed = ui.add(egui::DragValue::new(&mut self.min_len)).changed();
+                    changed |= ui.checkbox(&mut self.utf16, "utf16").changed();
+                    changed |= ui.checkbox(&mut self.data_only, "data only").changed();
+                    if changed && self.image.is_some() {
+                        let img = self.image.take().unwrap();
+                        self.strings = img.strings(self.min_len, self.utf16, self.data_only);
+                        self.image = Some(img);
+                        self.last_filter = ("\0".into(), 0, false);
                     }
-                }
+                });
+                self.refilter();
+                ui.label(format!("{} shown (cap 5000)", self.filtered.len()));
+                ui.separator();
+                let rows: Vec<usize> = self.filtered.clone();
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    for &i in &rows {
+                        let va_opt = self.strings[i].va;
+                        let va = va_opt.map(|v| format!("{v:08x}")).unwrap_or_else(|| "--------".into());
+                        let k = if self.strings[i].kind == Kind::Utf16 { "w" } else { "a" };
+                        let t: String = self.strings[i].text.chars().take(80).collect();
+                        let label = format!("{va} {k} {t}");
+                        if ui.selectable_label(self.selected == Some(i), label).clicked() {
+                            self.selected = Some(i);
+                            self.xrefs = match (self.image.as_ref(), va_opt) {
+                                (Some(img), Some(va)) => img.lea_refs(va),
+                                _ => Vec::new(),
+                            };
+                        }
+                    }
+                });
             });
-        });
 
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -197,12 +200,21 @@ impl eframe::App for App {
                         };
                     }
                 });
-                ui.add(egui::TextEdit::multiline(&mut self.sig_out).code_editor().desired_rows(5).desired_width(f32::INFINITY));
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.sig_out)
+                        .code_editor()
+                        .desired_rows(5)
+                        .desired_width(f32::INFINITY),
+                );
                 ui.separator();
 
                 ui.heading("find signature");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.find_pat).desired_width(360.0).hint_text("48 8B ?? ?? C3"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.find_pat)
+                            .desired_width(360.0)
+                            .hint_text("48 8B ?? ?? C3"),
+                    );
                     if ui.button("find").clicked() {
                         self.find_out = match self.image.as_ref() {
                             Some(img) => match img.find_sig(&self.find_pat) {
@@ -216,7 +228,12 @@ impl eframe::App for App {
                         };
                     }
                 });
-                ui.add(egui::TextEdit::multiline(&mut self.find_out).code_editor().desired_rows(4).desired_width(f32::INFINITY));
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.find_out)
+                        .code_editor()
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                );
                 ui.separator();
 
                 ui.heading("disassemble");
@@ -233,7 +250,12 @@ impl eframe::App for App {
                         };
                     }
                 });
-                ui.add(egui::TextEdit::multiline(&mut self.dis_out).code_editor().desired_rows(12).desired_width(f32::INFINITY));
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.dis_out)
+                        .code_editor()
+                        .desired_rows(12)
+                        .desired_width(f32::INFINITY),
+                );
             });
         });
     }

@@ -17,7 +17,9 @@ pub fn run(image_path: Option<String>) {
         if line.trim().is_empty() {
             continue;
         }
-        let Ok(req) = serde_json::from_str::<Value>(&line) else { continue };
+        let Ok(req) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
         let id = req.get("id").cloned();
         let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
         let reply = match method {
@@ -63,12 +65,16 @@ fn tool_list() -> Value {
 }
 
 fn call(image: &mut Option<Image>, params: Option<&Value>) -> Value {
-    let Some(params) = params else { return err("missing params") };
+    let Some(params) = params else {
+        return err("missing params");
+    };
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
 
     if name == "load" {
-        let Some(path) = args.get("path").and_then(|p| p.as_str()) else { return err("missing path") };
+        let Some(path) = args.get("path").and_then(|p| p.as_str()) else {
+            return err("missing path");
+        };
         return match Image::load(path) {
             Ok(i) => {
                 let secs: Vec<String> = i
@@ -84,7 +90,9 @@ fn call(image: &mut Option<Image>, params: Option<&Value>) -> Value {
         };
     }
 
-    let Some(img) = image.as_ref() else { return err("no image loaded; call load first or pass --image") };
+    let Some(img) = image.as_ref() else {
+        return err("no image loaded; call load first or pass --image");
+    };
 
     match name {
         "search_strings" => {
@@ -107,7 +115,9 @@ fn call(image: &mut Option<Image>, params: Option<&Value>) -> Value {
             text(&format!("{} hit(s)\n{}", lines.len(), lines.join("\n")))
         }
         "find" => {
-            let Some(pat) = args.get("pattern").and_then(|v| v.as_str()) else { return err("missing pattern") };
+            let Some(pat) = args.get("pattern").and_then(|v| v.as_str()) else {
+                return err("missing pattern");
+            };
             match img.find_sig(pat) {
                 Ok(hits) => {
                     let shown: Vec<String> = hits.iter().take(50).map(|v| format!("{v:#x}")).collect();
@@ -117,7 +127,9 @@ fn call(image: &mut Option<Image>, params: Option<&Value>) -> Value {
             }
         }
         "make_sig" => {
-            let Some(va) = args.get("va").and_then(parse_u64) else { return err("bad va") };
+            let Some(va) = args.get("va").and_then(parse_u64) else {
+                return err("bad va");
+            };
             let len = args.get("len").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             if len == 0 {
                 return err("len must be > 0");
@@ -128,14 +140,18 @@ fn call(image: &mut Option<Image>, params: Option<&Value>) -> Value {
             }
         }
         "xrefs" => {
-            let Some(va) = args.get("va").and_then(parse_u64) else { return err("bad va") };
+            let Some(va) = args.get("va").and_then(parse_u64) else {
+                return err("bad va");
+            };
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(100) as usize;
             let hits = img.lea_refs(va);
             let shown: Vec<String> = hits.iter().take(limit).map(|v| format!("{v:#x}")).collect();
             text(&format!("{} ref(s)\n{}", hits.len(), shown.join("\n")))
         }
         "disasm" => {
-            let Some(va) = args.get("va").and_then(parse_u64) else { return err("bad va") };
+            let Some(va) = args.get("va").and_then(parse_u64) else {
+                return err("bad va");
+            };
             let count = args.get("count").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
             match img.disasm(va, count) {
                 Ok(s) => text(&s),

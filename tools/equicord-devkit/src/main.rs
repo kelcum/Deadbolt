@@ -1,7 +1,7 @@
 mod core;
-mod mcp;
 #[cfg(feature = "gui")]
 mod gui;
+mod mcp;
 
 fn main() {
     let mut args = std::env::args().skip(1);

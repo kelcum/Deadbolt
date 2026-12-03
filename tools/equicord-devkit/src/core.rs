@@ -49,7 +49,12 @@ impl Image {
                 rsize: rsize as usize,
             });
         }
-        Ok(Image { path: path.to_string(), data, image_base, sections })
+        Ok(Image {
+            path: path.to_string(),
+            data,
+            image_base,
+            sections,
+        })
     }
 
     pub fn text(&self) -> Option<&Section> {
@@ -99,7 +104,12 @@ impl Image {
                         i += 2;
                     }
                     if s.len() >= min_len && !in_code(start) {
-                        out.push(StringHit { off: start, va: self.off_to_va(start), kind: Kind::Utf16, text: s });
+                        out.push(StringHit {
+                            off: start,
+                            va: self.off_to_va(start),
+                            kind: Kind::Utf16,
+                            text: s,
+                        });
                     }
                 } else {
                     i += 1;
@@ -236,7 +246,11 @@ impl Signature {
             .map(|(b, &k)| format!("0x{:02X}", if k { *b } else { 0 }))
             .collect();
         let msk: Vec<&str> = self.mask.iter().map(|&k| if k { "true" } else { "false" }).collect();
-        format!("const SIG: &[u8] = &[{}];\nconst MASK: &[bool] = &[{}];", pat.join(", "), msk.join(", "))
+        format!(
+            "const SIG: &[u8] = &[{}];\nconst MASK: &[bool] = &[{}];",
+            pat.join(", "),
+            msk.join(", ")
+        )
     }
 }
 
