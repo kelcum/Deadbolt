@@ -719,9 +719,8 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
     // and arg,0x1c; cmp arg,4; setne al; neg al; or al,1; ret: the parent page lookup.
     let mut parents = Vec::new();
     for tail in image
-        .code()
+        .find_code(&[0x0F, 0x95, 0xC0, 0xF6, 0xD8, 0x0C, 0x01, 0xC3])
         .ok_or("executable code range missing")?
-        .find(&[0x0F, 0x95, 0xC0, 0xF6, 0xD8, 0x0C, 0x01, 0xC3])
     {
         parents.extend((6..=10).map(|len| tail - len).filter(|&start| {
             let code: Vec<_> = decode(image, start, tail - start).map(|code| code.into_iter().collect()).unwrap_or_default();

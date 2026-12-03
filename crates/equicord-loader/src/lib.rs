@@ -10,19 +10,71 @@ mod plugins;
 mod proxy;
 mod utils;
 
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::utils::image::Image;
 
+const SAVED_ANSWERS_MAX: u64 = 4 << 20;
+const SAVE_ANSWERS_AFTER: [std::time::Duration; 3] = [
+    std::time::Duration::ZERO,
+    std::time::Duration::from_secs(60),
+    std::time::Duration::from_secs(600),
+];
+
+fn restore_answers(host: &Image) -> Option<(PathBuf, String)> {
+    let path = home().join("cache").join(format!("locate-{}.bin", host.build()?));
+    let saved = std::fs::File::open(&path).and_then(|file| {
+        let mut saved = Vec::new();
+        file.take(SAVED_ANSWERS_MAX + 1).read_to_end(&mut saved)?;
+        Ok((saved.len() as u64 <= SAVED_ANSWERS_MAX).then_some(saved))
+    });
+    let status = match saved {
+        Ok(Some(saved)) => match host.restore(&saved) {
+            Ok(count) => format!("locate cache: {count} answers restored"),
+            Err(_) => "locate cache: saved answers are malformed, ignored".to_owned(),
+        },
+        Ok(None) => "locate cache: saved answers are too large, ignored".to_owned(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            "locate cache: nothing saved for this build yet".to_owned()
+        }
+        Err(err) => format!("locate cache: could not read {}: {err}", path.display()),
+    };
+    Some((path, status))
+}
+
+fn save_answers(host: &Image, path: &Path) -> Option<String> {
+    let saved = host.snapshot()?;
+    let dir = path.parent()?;
+    let staged = path.with_extension(format!("{}.new", std::process::id()));
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&staged, &saved))
+        .and_then(|()| std::fs::rename(&staged, path));
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(&staged);
+        host.unsaved();
+        return Some(format!("locate cache: could not save {}: {err}", path.display()));
+    }
+    for other in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = other.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("locate-") && name.ends_with(".bin") && other.path() != path {
+            let _ = std::fs::remove_file(other.path());
+        }
+    }
+    Some(format!("locate cache: saved {} bytes for the next launch", saved.len()))
+}
+
 fn on_attach() {
     let host = Image::host();
+    let answers = host.as_ref().and_then(restore_answers);
     #[cfg(any(windows, target_os = "linux"))]
     plugins::register_native();
     let mut status = vec![host
         .as_ref()
         .map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open)];
+    status.extend(answers.iter().map(|(_, restored)| restored.clone()));
     #[cfg(any(windows, target_os = "linux"))]
     status.extend(host.as_ref().map(bridge::patch_builtins).unwrap_or_default());
     #[cfg(windows)]
@@ -92,9 +144,17 @@ fn on_attach() {
             patches::ctrl_q::install();
         }
         #[cfg(any(windows, target_os = "linux"))]
-        if let (Some(host), Some(Ok(developer_mode))) = (host, settings) {
-            if let Err(err) = components::gpui::prepare(&host, developer_mode) {
+        if let (Some(host), Some(Ok(developer_mode))) = (&host, settings) {
+            if let Err(err) = components::gpui::prepare(host, developer_mode) {
                 log(&format!("settings: GPUI controls unavailable: {err}"));
+            }
+        }
+        if let (Some(host), Some((path, _))) = (&host, &answers) {
+            for wait in SAVE_ANSWERS_AFTER {
+                std::thread::sleep(wait);
+                if let Some(saved) = save_answers(host, path) {
+                    log(&saved);
+                }
             }
         }
     });

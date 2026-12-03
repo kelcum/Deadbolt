@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use iced_x86::{Code, Decoder, DecoderOptions};
@@ -13,6 +14,7 @@ pub struct Image {
     code: Option<(usize, usize)>,
     unwind: Option<(usize, usize)>,
     pub arm64: bool,
+    build: Option<Build>,
     index: Arc<Index>,
 }
 
@@ -21,7 +23,53 @@ struct Index {
     calls: OnceLock<Vec<u64>>,
     loads: OnceLock<Vec<u64>>,
     functions: OnceLock<Vec<u32>>,
+    answers: Mutex<Answers>,
 }
+
+#[derive(Clone, Copy)]
+struct Build {
+    stamp: u32,
+    size: u32,
+    checksum: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Query {
+    Find(Vec<u8>),
+    Pointed(u32, Vec<u8>),
+    Code(Vec<u8>),
+    Lea(u32),
+    Call(u32),
+}
+
+struct Answer {
+    hits: Vec<u32>,
+    used: bool,
+    saved: bool,
+}
+
+#[derive(Default)]
+struct Answers {
+    known: BTreeMap<Query, Answer>,
+    changed: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct MalformedAnswers;
+
+const ANSWERS_MAGIC: &[u8; 5] = b"EQLA\x01";
+const ANSWERS_MAX: usize = 4096;
+const ANSWER_NEEDLE_MAX: usize = 4096;
+const SEARCH_RULES: u32 = {
+    let source = include_bytes!("image.rs");
+    let (mut hash, mut at) = (0x811c_9dc5u32, 0);
+    while at < source.len() {
+        hash = (hash ^ source[at] as u32).wrapping_mul(0x0100_0193);
+        at += 1;
+    }
+    hash
+};
+const ANSWER_HITS_MAX: usize = 1 << 16;
 
 static INDEXES: Mutex<Vec<(usize, usize, Weak<Index>)>> = Mutex::new(Vec::new());
 
@@ -35,6 +83,7 @@ impl Image {
             code: None,
             unwind: None,
             arm64: false,
+            build: None,
             index: Arc::default(),
         }
     }
@@ -56,12 +105,25 @@ impl Image {
         let mut code = None;
         let mut unwind = None;
         let mut arm64 = false;
+        let mut build = None;
         if let Some(pe) = int(0x3c, 4).filter(|&pe| whole.read(base + pe, 4) == Some(&b"PE\0\0"[..])) {
             code = int(pe + 0x2c, 4)
                 .zip(int(pe + 0x1c, 4))
                 .map(|(start, len)| (start, start + len))
                 .filter(|&(_, end)| end <= size);
             unwind = int(pe + 0xa0, 4).zip(int(pe + 0xa4, 4));
+            const MACHINE_AMD64: usize = 0x8664;
+            if int(pe + 4, 2) == Some(MACHINE_AMD64) {
+                build =
+                    int(pe + 8, 4)
+                        .zip(int(pe + 0x50, 4))
+                        .zip(int(pe + 0x58, 4))
+                        .map(|((stamp, size), checksum)| Build {
+                            stamp: stamp as u32,
+                            size: size as u32,
+                            checksum: checksum as u32,
+                        });
+            }
             const MEM_EXECUTE: usize = 0x2000_0000;
             const NEVER_LITERALS: [&[u8; 8]; 4] = [b".pdata\0\0", b".xdata\0\0", b".reloc\0\0", b".rsrc\0\0\0"];
             let table = pe + 0x18 + int(pe + 0x14, 2).unwrap_or(0);
@@ -190,6 +252,7 @@ impl Image {
             code,
             unwind,
             arm64,
+            build,
             index,
         }
     }
@@ -214,8 +277,239 @@ impl Image {
             .map(|(start, bytes)| &bytes[addr - start..end - start])
     }
 
+    pub fn build(&self) -> Option<String> {
+        self.build.map(|build| {
+            format!(
+                "{SEARCH_RULES:08x}-{:08x}-{:08x}-{:08x}",
+                build.stamp, build.size, build.checksum
+            )
+        })
+    }
+
+    pub fn restore(&self, saved: &[u8]) -> Result<usize, MalformedAnswers> {
+        fn take<'a>(rest: &mut &'a [u8], len: usize) -> Result<&'a [u8], MalformedAnswers> {
+            let (taken, after) = rest.split_at_checked(len).ok_or(MalformedAnswers)?;
+            *rest = after;
+            Ok(taken)
+        }
+        fn int(rest: &mut &[u8]) -> Result<u32, MalformedAnswers> {
+            take(rest, 4).map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        }
+        fn bytes(rest: &mut &[u8]) -> Result<Vec<u8>, MalformedAnswers> {
+            let len = int(rest)? as usize;
+            if len > ANSWER_NEEDLE_MAX {
+                return Err(MalformedAnswers);
+            }
+            take(rest, len).map(<[u8]>::to_vec)
+        }
+        let mut rest = saved.strip_prefix(ANSWERS_MAGIC).ok_or(MalformedAnswers)?;
+        let mut known = BTreeMap::new();
+        while !rest.is_empty() {
+            let query = match take(&mut rest, 1)?[0] {
+                0 => Query::Find(bytes(&mut rest)?),
+                1 => Query::Lea(int(&mut rest)?),
+                2 => Query::Call(int(&mut rest)?),
+                3 => Query::Pointed(int(&mut rest)?, bytes(&mut rest)?),
+                4 => Query::Code(bytes(&mut rest)?),
+                _ => return Err(MalformedAnswers),
+            };
+            let count = int(&mut rest)? as usize;
+            if count > ANSWER_HITS_MAX || known.len() == ANSWERS_MAX {
+                return Err(MalformedAnswers);
+            }
+            let hits: Vec<u32> = take(&mut rest, count * 4)?
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&hit| u32::from_le_bytes(hit))
+                .collect();
+            if !hits.is_sorted_by(|a, b| a < b)
+                || known
+                    .insert(
+                        query,
+                        Answer {
+                            hits,
+                            used: false,
+                            saved: true,
+                        },
+                    )
+                    .is_some()
+            {
+                return Err(MalformedAnswers);
+            }
+        }
+        let restored = known.len();
+        let mut answers = self.index.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        answers.known = known;
+        answers.changed = false;
+        Ok(restored)
+    }
+
+    pub fn snapshot(&self) -> Option<Vec<u8>> {
+        let mut answers = self.index.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        if !std::mem::take(&mut answers.changed) {
+            return None;
+        }
+        let mut saved = ANSWERS_MAGIC.to_vec();
+        let put = |saved: &mut Vec<u8>, bytes: &[u8]| {
+            saved.extend((bytes.len() as u32).to_le_bytes());
+            saved.extend(bytes);
+        };
+        for (query, answer) in answers.known.iter().filter(|(_, answer)| answer.used) {
+            match query {
+                Query::Find(needle) => {
+                    saved.push(0);
+                    put(&mut saved, needle);
+                }
+                Query::Lea(target) => {
+                    saved.push(1);
+                    saved.extend(target.to_le_bytes());
+                }
+                Query::Call(target) => {
+                    saved.push(2);
+                    saved.extend(target.to_le_bytes());
+                }
+                Query::Pointed(target, rest) => {
+                    saved.push(3);
+                    saved.extend(target.to_le_bytes());
+                    put(&mut saved, rest);
+                }
+                Query::Code(needle) => {
+                    saved.push(4);
+                    put(&mut saved, needle);
+                }
+            }
+            saved.extend((answer.hits.len() as u32).to_le_bytes());
+            saved.extend(answer.hits.iter().flat_map(|hit| hit.to_le_bytes()));
+        }
+        for answer in answers.known.values_mut() {
+            answer.saved = answer.used;
+        }
+        Some(saved)
+    }
+
+    pub fn unsaved(&self) {
+        self.index
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .changed = true;
+    }
+
+    fn holds(&self, query: &Query, at: usize) -> bool {
+        let reaches = |next: usize, rel: &[u8], target: u32| {
+            let rel = i32::from_le_bytes([rel[0], rel[1], rel[2], rel[3]]);
+            next.wrapping_add(rel as usize) == self.base + target as usize
+        };
+        let within = |ranges: &[(usize, usize)], len: usize| {
+            ranges
+                .iter()
+                .any(|&(start, end)| self.base + start <= at && at + len <= self.base + end)
+        };
+        let code = self.code.map_or([(0, 0)], |code| [code]);
+        if !match query {
+            Query::Find(needle) => within(&self.literals, needle.len()),
+            Query::Pointed(_, rest) => within(&self.literals, 8 + rest.len()),
+            Query::Code(needle) => within(&code, needle.len()),
+            Query::Lea(_) => within(&code, 7),
+            Query::Call(_) => within(&code, 5),
+        } {
+            return false;
+        }
+        match query {
+            Query::Find(needle) | Query::Code(needle) => self.read(at, needle.len()) == Some(&needle[..]),
+            Query::Pointed(target, rest) => self.read(at, 8 + rest.len()).is_some_and(|bytes| {
+                bytes[..8] == (self.base + *target as usize).to_le_bytes() && bytes[8..] == rest[..]
+            }),
+            Query::Lea(target) => self.read(at, 7).is_some_and(|code| {
+                matches!(code[0], 0x48 | 0x4C)
+                    && code[1] == 0x8D
+                    && code[2] & 0xC7 == 0x05
+                    && reaches(at + 7, &code[3..], *target)
+            }),
+            Query::Call(target) => self
+                .read(at, 5)
+                .is_some_and(|code| matches!(code[0], 0xE8 | 0xE9) && reaches(at + 5, &code[1..], *target)),
+        }
+    }
+
+    fn recall(&self, query: &Query) -> Option<Vec<usize>> {
+        self.build?;
+        let saved = {
+            let mut answers = self.index.answers.lock().unwrap_or_else(PoisonError::into_inner);
+            let answer = answers.known.get_mut(query)?;
+            let left_out = !answer.used && !answer.saved;
+            answer.used = true;
+            let hits = answer.hits.clone();
+            answers.changed |= left_out;
+            hits
+        };
+        let hits: Vec<usize> = saved.iter().map(|&hit| self.base + hit as usize).collect();
+        hits.iter().all(|&at| self.holds(query, at)).then_some(hits)
+    }
+
+    fn remember(&self, query: Query, hits: &[usize]) {
+        let needle = match &query {
+            Query::Find(needle) | Query::Code(needle) | Query::Pointed(_, needle) => needle.len(),
+            Query::Lea(_) | Query::Call(_) => 0,
+        };
+        if self.build.is_none()
+            || hits.len() > ANSWER_HITS_MAX
+            || needle > ANSWER_NEEDLE_MAX
+            || !hits.is_sorted_by(|a, b| a < b)
+        {
+            return;
+        }
+        let mut answers = self.index.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        if answers.known.len() < ANSWERS_MAX || answers.known.contains_key(&query) {
+            let hits = hits.iter().map(|&at| (at - self.base) as u32).collect();
+            answers.known.insert(
+                query,
+                Answer {
+                    hits,
+                    used: true,
+                    saved: false,
+                },
+            );
+            answers.changed = true;
+        }
+    }
+
+    fn answered(&self, query: Query, search: impl FnOnce() -> Vec<usize>) -> Vec<usize> {
+        self.recall(&query).unwrap_or_else(|| {
+            let hits = search();
+            self.remember(query, &hits);
+            hits
+        })
+    }
+
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn find(&self, needle: &[u8]) -> Vec<usize> {
+        if self.build.is_none() || needle.is_empty() {
+            return self.search(needle);
+        }
+        let pointer = needle
+            .first_chunk::<8>()
+            .and_then(|pointer| usize::from_le_bytes(*pointer).checked_sub(self.base))
+            .filter(|&target| target < self.size);
+        let query = match pointer {
+            Some(target) => Query::Pointed(target as u32, needle[8..].to_vec()),
+            None => Query::Find(needle.to_vec()),
+        };
+        self.answered(query, || self.search(needle))
+    }
+
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn find_code(&self, needle: &[u8]) -> Option<Vec<usize>> {
+        let code = self.code()?;
+        Some(if self.build.is_none() || needle.is_empty() {
+            code.search(needle)
+        } else {
+            self.answered(Query::Code(needle.to_vec()), || code.search(needle))
+        })
+    }
+
+    fn search(&self, needle: &[u8]) -> Vec<usize> {
         let mut out = Vec::new();
         if needle.is_empty() {
             return out;
@@ -365,6 +659,14 @@ impl Image {
         let Some(rva) = target.checked_sub(self.base).filter(|&rva| rva < self.size) else {
             return out;
         };
+        let query = if calls {
+            Query::Call(rva as u32)
+        } else {
+            Query::Lea(rva as u32)
+        };
+        if let Some(hits) = self.recall(&query) {
+            return hits;
+        }
         let table = if calls { &self.index.calls } else { &self.index.loads }.get_or_init(|| {
             let mut table = Vec::new();
             self.scan(calls, |site, to| {
@@ -383,6 +685,7 @@ impl Image {
                 .take_while(|&&entry| entry >> 32 == rva as u64)
                 .map(|&entry| self.base + (entry as u32) as usize),
         );
+        self.remember(query, &out);
         out
     }
 
@@ -742,6 +1045,165 @@ mod tests {
         let image = super::Image::loaded(memory.as_ptr() as usize, memory.len());
         assert_eq!(image.find(b"anchor"), [image.base + 0x2100]);
         assert_eq!(image.code().unwrap().find(b"anchor"), [image.base + 0x1100]);
+    }
+
+    fn amd64_image(anchor_at: usize) -> Vec<u8> {
+        let mut memory = vec![0u8; 0x3000];
+        let mut put = |at: usize, bytes: &[u8]| memory[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0x3c, &0x80u32.to_le_bytes());
+        put(0x80, b"PE\0\0");
+        put(0x84, &0x8664u16.to_le_bytes());
+        put(0x86, &2u16.to_le_bytes());
+        put(0x88, &0x6000_0001u32.to_le_bytes());
+        put(0x94, &0xf0u16.to_le_bytes());
+        put(0x9c, &0x1000u32.to_le_bytes());
+        put(0xac, &0x1000u32.to_le_bytes());
+        put(0xd0, &0x3000u32.to_le_bytes());
+        for (i, (name, start, flags)) in [
+            (b".text\0\0\0", 0x1000u32, 0x6000_0020u32),
+            (b".rdata\0\0", 0x2000, 0x4000_0040),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let header = 0x188 + i * 40;
+            put(header, name);
+            put(header + 8, &0x1000u32.to_le_bytes());
+            put(header + 12, &start.to_le_bytes());
+            put(header + 36, &flags.to_le_bytes());
+        }
+        put(anchor_at, b"anchor");
+        let lea_to_anchor = (anchor_at as i32 - 0x1047).to_le_bytes();
+        put(0x1040, &[0x48, 0x8D, 0x05]);
+        put(0x1043, &lea_to_anchor);
+        memory
+    }
+
+    fn loaded(memory: &mut [u8]) -> super::Image {
+        let base = memory.as_ptr() as usize;
+        memory[0x2208..0x2210].copy_from_slice(&(base + 0x2100).to_le_bytes());
+        super::Image::loaded(base, memory.len())
+    }
+
+    const LEA: [u8; 3] = [0x48, 0x8D, 0x05];
+
+    #[test]
+    fn saved_answers_are_reused_only_while_the_bytes_still_agree() {
+        let mut first = amd64_image(0x2100);
+        let image = loaded(&mut first);
+        assert!(image.build().unwrap().ends_with("-60000001-00003000-00000000"));
+        assert_eq!(image.find(b"anchor"), [image.base + 0x2100]);
+        assert_eq!(image.lea_refs(image.base + 0x2100), [image.base + 0x1040]);
+        assert_eq!(image.pointer_refs(image.base + 0x2100), [image.base + 0x2208]);
+        assert_eq!(image.find_code(&LEA), Some(vec![image.base + 0x1040]));
+        let saved = image.snapshot().unwrap();
+        assert_eq!(image.snapshot(), None);
+
+        let mut same = amd64_image(0x2100);
+        same[0x2500..0x2506].copy_from_slice(b"anchor");
+        same[0x1080..0x1083].copy_from_slice(&LEA);
+        let image = loaded(&mut same);
+        assert_eq!(image.restore(&saved), Ok(4));
+        assert_eq!(image.find(b"anchor"), [image.base + 0x2100]);
+        assert_eq!(image.lea_refs(image.base + 0x2100), [image.base + 0x1040]);
+        assert_eq!(image.pointer_refs(image.base + 0x2100), [image.base + 0x2208]);
+        assert_eq!(image.find_code(&LEA), Some(vec![image.base + 0x1040]));
+        assert_eq!(image.snapshot(), None);
+
+        let mut moved = amd64_image(0x2300);
+        let image = loaded(&mut moved);
+        assert_eq!(image.restore(&saved), Ok(4));
+        assert_eq!(image.find(b"anchor"), [image.base + 0x2300]);
+        assert!(image.lea_refs(image.base + 0x2100).is_empty());
+        assert_eq!(image.lea_refs(image.base + 0x2300), [image.base + 0x1040]);
+        assert!(image.snapshot().is_some());
+    }
+
+    #[test]
+    fn answers_nobody_asked_for_again_are_not_saved_again() {
+        let mut first = amd64_image(0x2100);
+        let image = loaded(&mut first);
+        image.find(b"anchor");
+        image.lea_refs(image.base + 0x2100);
+        let saved = image.snapshot().unwrap();
+
+        let mut second = amd64_image(0x2100);
+        let image = loaded(&mut second);
+        assert_eq!(image.restore(&saved), Ok(2));
+        image.find(b"anchor");
+        assert!(image.find(b"missing").is_empty());
+        let saved = image.snapshot().unwrap();
+
+        let mut third = amd64_image(0x2100);
+        let image = loaded(&mut third);
+        assert_eq!(image.restore(&saved), Ok(2));
+        assert_eq!(image.find(b"anchor"), [image.base + 0x2100]);
+        assert!(image.find(b"missing").is_empty());
+        assert_eq!(image.snapshot(), None);
+    }
+
+    #[test]
+    fn an_answer_the_last_save_left_out_is_saved_once_it_is_used() {
+        let mut first = amd64_image(0x2100);
+        let image = loaded(&mut first);
+        image.find(b"anchor");
+        image.lea_refs(image.base + 0x2100);
+        let saved = image.snapshot().unwrap();
+
+        let mut second = amd64_image(0x2100);
+        let image = loaded(&mut second);
+        assert_eq!(image.restore(&saved), Ok(2));
+        image.find(b"anchor");
+        image.find(b"missing");
+        let without_the_reference = image.snapshot().unwrap();
+        assert_eq!(image.snapshot(), None);
+        assert_eq!(image.lea_refs(image.base + 0x2100), [image.base + 0x1040]);
+        let with_the_reference = image.snapshot().unwrap();
+        assert_eq!(image.snapshot(), None);
+        image.unsaved();
+        assert_eq!(image.snapshot(), Some(with_the_reference.clone()));
+
+        let mut third = amd64_image(0x2100);
+        let image = loaded(&mut third);
+        assert_eq!(image.restore(&without_the_reference), Ok(2));
+        assert_eq!(image.restore(&with_the_reference), Ok(3));
+    }
+
+    #[test]
+    fn malformed_saved_answers_are_refused_whole() {
+        let mut memory = amd64_image(0x2100);
+        let image = loaded(&mut memory);
+        image.find(b"anchor");
+        let saved = image.snapshot().unwrap();
+        let mut fresh = amd64_image(0x2100);
+        let image = loaded(&mut fresh);
+        let wrong_magic = [&b"EQLA\x02"[..], &saved[5..]].concat();
+        let unknown_kind = [&saved[..5], &[9u8][..]].concat();
+        let huge_count = [&saved[..5], &[1u8, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff][..]].concat();
+        let repeated_hit = [
+            &saved[..5],
+            &[1u8, 0, 0x21, 0, 0, 2, 0, 0, 0, 0x40, 0x10, 0, 0, 0x40, 0x10, 0, 0][..],
+        ]
+        .concat();
+        let outside_literals = [
+            &saved[..5],
+            &[0u8, 2, 0, 0, 0, b'P', b'E', 1, 0, 0, 0, 0x80, 0, 0, 0][..],
+        ]
+        .concat();
+        for bad in [
+            &saved[..saved.len() - 1],
+            &wrong_magic[..],
+            &unknown_kind[..],
+            &huge_count[..],
+            &b""[..],
+        ] {
+            assert_eq!(image.restore(bad), Err(super::MalformedAnswers));
+        }
+        assert_eq!(image.restore(&repeated_hit), Err(super::MalformedAnswers));
+        assert_eq!(image.find(b"anchor"), [image.base + 0x2100]);
+        assert_eq!(image.restore(&outside_literals), Ok(1));
+        assert!(image.find(b"PE").is_empty());
+        assert_eq!(image.restore(&saved), Ok(1));
     }
 
     #[test]
