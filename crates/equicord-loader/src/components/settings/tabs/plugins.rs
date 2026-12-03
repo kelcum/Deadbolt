@@ -1,8 +1,6 @@
 #[cfg(windows)]
 use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashSet};
-#[cfg(windows)]
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -33,25 +31,6 @@ const SPACE_EVENLY: u8 = 7;
 const PRIMARY: u8 = 0;
 const SECONDARY: u8 = 1;
 const DANGER: u8 = 2;
-
-#[cfg(windows)]
-const CF_UNICODETEXT: u32 = 13;
-
-#[cfg(windows)]
-#[link(name = "user32")]
-extern "system" {
-    fn OpenClipboard(owner: *mut c_void) -> i32;
-    fn CloseClipboard() -> i32;
-    fn GetClipboardData(format: u32) -> *mut c_void;
-}
-
-#[cfg(windows)]
-#[link(name = "kernel32")]
-extern "system" {
-    fn GlobalLock(memory: *mut c_void) -> *const u16;
-    fn GlobalUnlock(memory: *mut c_void) -> i32;
-    fn GlobalSize(memory: *mut c_void) -> usize;
-}
 
 static RESTART: AtomicBool = AtomicBool::new(false);
 
@@ -222,40 +201,7 @@ fn reset(arg: &'static str) {
 
 fn paste(arg: &'static str) {
     let Some((key, _)) = arg.rsplit_once(' ') else { return };
-    // SAFETY: the clipboard owns the block, and it is only read between lock and unlock.
-    #[cfg(windows)]
-    let text = unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
-            return;
-        }
-        let memory = GetClipboardData(CF_UNICODETEXT);
-        let units = if memory.is_null() {
-            std::ptr::null()
-        } else {
-            GlobalLock(memory)
-        };
-        let text = (!units.is_null()).then(|| {
-            let units = std::slice::from_raw_parts(units, GlobalSize(memory) / 2);
-            let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
-            let text = String::from_utf16_lossy(&units[..end]);
-            GlobalUnlock(memory);
-            text
-        });
-        CloseClipboard();
-        text
-    };
-    #[cfg(target_os = "linux")]
-    let text = [&["wl-paste", "--no-newline"][..], &["xclip", "-o", "-selection", "clipboard"]]
-        .iter()
-        .filter_map(|command| {
-            std::process::Command::new(command[0])
-                .args(&command[1..])
-                .env_remove("LD_PRELOAD")
-                .output()
-                .ok()
-        })
-        .find(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+    let text = Gpui.clipboard_text();
     change(key, |_| text.map(|text| Value::from(text.trim())));
 }
 
@@ -479,7 +425,9 @@ fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
             controls = g.child(controls, button("+", "1", step));
         } else {
             controls = g.child(controls, g.text(intern(text), 14.0, 0.0, TEXT));
-            controls = g.child(controls, button("Paste", "paste", paste));
+            if g.can_paste() {
+                controls = g.child(controls, button("Paste", "paste", paste));
+            }
         }
         controls = g.child(controls, button("Reset", "reset", reset));
     }

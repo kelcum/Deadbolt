@@ -3,6 +3,7 @@ mod modal;
 
 use core::ffi::c_void;
 use core::mem::transmute;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use crate::components::artwork;
@@ -84,8 +85,9 @@ unsafe extern "C" fn on_button_for(
     action: *const [usize; 3],
     _event: *const c_void,
     _window: *mut c_void,
-    _app: *mut c_void,
+    app: *mut c_void,
 ) {
+    CLICK_APP.store(app as usize, Ordering::Relaxed);
     // SAFETY: our GPUI closure captures a click handler and the &'static str it is called with.
     unsafe {
         let [click, arg, len] = *action;
@@ -95,6 +97,7 @@ unsafe extern "C" fn on_button_for(
             len,
         )));
     }
+    CLICK_APP.store(0, Ordering::Relaxed);
 }
 
 struct Controls {
@@ -108,6 +111,39 @@ static CONTROLS: OnceLock<Controls> = OnceLock::new();
 // StyleRefinement::default and the Interactivity hover_style offset. See docs/re/hover.md.
 static HOVER: OnceLock<(usize, usize)> = OnceLock::new();
 const STYLE_REFINEMENT_SIZE: usize = 0x280;
+// App's clipboard read and ClipboardItem::text.
+static CLIPBOARD: OnceLock<(usize, usize)> = OnceLock::new();
+static CLICK_APP: AtomicUsize = AtomicUsize::new(0);
+
+// Phoenix's text input pastes from a future whose spawner first reads the clipboard
+// through App, then hands the item to a paste fn that starts with ClipboardItem::text.
+fn prepare_clipboard(image: &Image) -> Result<(usize, usize), String> {
+    let calls = |function: usize| -> Vec<usize> {
+        image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
+            direct_calls(image, start, end - start, false).unwrap_or_default()
+        })
+    };
+    let mut found: Vec<(usize, usize)> = image
+        .find(b"failed to read the clipboard for paste: ")
+        .into_iter()
+        // The format template starts with the piece's length byte.
+        .flat_map(|at| image.lea_refs(at - 1))
+        .filter_map(|site| image.function_start(site))
+        .flat_map(|poll| image.pointer_refs(poll))
+        // The future's vtable: drop, size and align, then poll.
+        .flat_map(|slot| image.lea_refs(slot - 0x18))
+        .filter_map(|site| {
+            let spawner = calls(image.function_start(site)?);
+            Some((*spawner.first()?, *calls(*spawner.get(1)?).first()?))
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    match found[..] {
+        [clipboard] => Ok(clipboard),
+        _ => Err(format!("clipboard read not unique ({} matches)", found.len())),
+    }
+}
 
 fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize), String> {
     let (_, args) = locate::abi(image);
@@ -202,6 +238,12 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
             let _ = HOVER.set(hover);
         }
         Err(err) => crate::log(&format!("settings: hover styles unavailable: {err}")),
+    }
+    match prepare_clipboard(image) {
+        Ok(clipboard) => {
+            let _ = CLIPBOARD.set(clipboard);
+        }
+        Err(err) => crate::log(&format!("settings: clipboard unavailable: {err}")),
     }
     CONTROLS
         .set(controls)
@@ -319,6 +361,35 @@ impl Gpui {
     ) -> Div {
         let action = [click as usize, arg.as_ptr() as usize, arg.len()];
         self.any_button(parent, arg, label, variant, action, &BUTTON_FOR_CALLBACK)
+    }
+
+    pub fn can_paste(&self) -> bool {
+        CLIPBOARD.get().is_some()
+    }
+
+    // Only inside a button_for click, which provides the app.
+    pub fn clipboard_text(&self) -> Option<String> {
+        let &(read, text) = CLIPBOARD.get()?;
+        let app = CLICK_APP.load(Ordering::Relaxed);
+        if app == 0 {
+            return None;
+        }
+        let (mut item, mut string) = ([0usize; 3], [0usize; 3]);
+        // SAFETY: the calls Phoenix's text input pastes with. Both write an Option whose
+        // None is a first word of usize::MAX. The item and text stay allocated, since only
+        // Phoenix's allocator can free them.
+        unsafe {
+            let read: extern "C" fn(*mut [usize; 3], usize) = transmute(read);
+            read(&mut item, app);
+            if item[0] == usize::MAX {
+                return None;
+            }
+            let text: extern "C" fn(*mut [usize; 3], *const [usize; 3]) = transmute(text);
+            text(&mut string, &item);
+            (string[0] != usize::MAX).then(|| {
+                String::from_utf8_lossy(std::slice::from_raw_parts(string[1] as *const u8, string[2])).into_owned()
+            })
+        }
     }
 
     fn any_button(
@@ -782,6 +853,20 @@ mod tests {
             let basics = locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
             let (default, offset) = prepare_hover(&image, basics.text_block).unwrap();
             assert_eq!((default - image.base, offset), (expected, 0x460));
+        }
+    }
+
+    #[test]
+    fn locates_clipboard() {
+        for (variable, expected) in [
+            ("EQUICORD_TEST_PE", (0x8784d90, 0x9816210)),
+            ("EQUICORD_TEST_ELF", (0x153de570, 0x153c1170)),
+        ] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let (read, text) = prepare_clipboard(&image).unwrap();
+            assert_eq!((read - image.base, text - image.base), expected);
         }
     }
 
