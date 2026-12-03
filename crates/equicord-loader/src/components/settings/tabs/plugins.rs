@@ -379,15 +379,32 @@ fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
     let value = setting.value();
     if setting.choices.list().is_empty() && matches!(setting.default, Literal::Bool(_)) {
         let checked = value.as_bool().unwrap_or_default();
-        return g.switch_row(
+        let locked = setting.requires.is_some_and(|key| {
+            !plugins::all()
+                .iter()
+                .flat_map(|plugin| plugin.settings)
+                .any(|other| other.key == key && other.value() == true)
+        });
+        let switch = g.switch_row(
             setting.key,
             setting.label,
             setting.description,
             checked,
-            |key, checked| {
-                change(key, |_| Some(Value::Bool(checked)));
+            if locked {
+                |_, _| {}
+            } else {
+                |key, checked| {
+                    change(key, |_| Some(Value::Bool(checked)));
+                }
             },
         );
+        if !locked {
+            return switch;
+        }
+        return g.style(switch, |style| {
+            style.put(style.layout.opacity, 1u32);
+            style.put(style.layout.opacity + 4, 0.6f32);
+        });
     }
     let mut content = g.child(g.stack(8.0), g.text(setting.label, 16.0, 600.0, TEXT));
     if !setting.description.is_empty() {

@@ -58,6 +58,7 @@ pub static PLUGIN: Plugin = define_plugin! {
             choices: Choices::Free,
             restart_needed: false,
             hidden: false,
+            requires: None,
         },
         Setting {
             key: BADGES,
@@ -67,6 +68,7 @@ pub static PLUGIN: Plugin = define_plugin! {
             choices: Choices::Free,
             restart_needed: false,
             hidden: false,
+            requires: Some(ANALYTICS.key),
         },
     ],
 };

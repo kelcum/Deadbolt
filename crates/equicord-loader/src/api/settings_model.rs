@@ -87,6 +87,7 @@ pub struct Setting {
     pub choices: Choices,
     pub restart_needed: bool,
     pub hidden: bool,
+    pub requires: Option<&'static str>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -528,6 +529,7 @@ pub(crate) mod tests {
             ]),
             restart_needed: false,
             hidden: false,
+            requires: None,
         };
         assert_eq!(setting.value(), "a");
         put(setting.key, Value::from(1));

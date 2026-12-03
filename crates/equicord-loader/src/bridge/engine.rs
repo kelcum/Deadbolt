@@ -97,6 +97,7 @@ fn settings(name: &str, defined: &Value) -> &'static [Setting] {
             choices,
             restart_needed: def["restartNeeded"] == true,
             hidden: def["hidden"] == true,
+            requires: None,
         });
     }
     Vec::leak(out)
