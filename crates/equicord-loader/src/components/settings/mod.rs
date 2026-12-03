@@ -309,11 +309,10 @@ pub fn install(image: &Image) -> Result<usize, String> {
             &PARENT_TRAMP,
         ),
     ];
-    for (name, target, detour, slot) in hooks {
-        // SAFETY: each located target starts a relocatable function with the detour's ABI.
-        let hook = unsafe { Hook::install(target, detour) }.map_err(|err| format!("{name} hook failed: {err}"))?;
-        slot.store(hook.trampoline(), Ordering::Relaxed);
-    }
+    // SAFETY: each located target starts a relocatable function with the detour's ABI, and this runs before
+    // Phoenix has a thread.
+    unsafe { Hook::install_all(&hooks.map(|(_, target, detour, slot)| (target, detour, slot))) }
+        .map_err(|(position, err)| format!("{} {err}", hooks[position].0))?;
 
     install_section(image, &sidebar)?;
     Ok(developer_mode)

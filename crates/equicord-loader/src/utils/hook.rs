@@ -267,6 +267,32 @@ impl Hook {
         })
     }
 
+    /// # Safety
+    ///
+    /// Every target and detour must meet `install`, and no other thread may run a target
+    /// before this returns. An error names the position of the hook that failed.
+    pub unsafe fn install_all(
+        hooks: &[(usize, usize, &std::sync::atomic::AtomicUsize)],
+    ) -> Result<(), (usize, String)> {
+        let mut installed: Vec<Hook> = Vec::new();
+        for (position, &(target, detour, slot)) in hooks.iter().enumerate() {
+            match Hook::install(target, detour) {
+                Ok(hook) => {
+                    slot.store(hook.trampoline(), std::sync::atomic::Ordering::Release);
+                    installed.push(hook);
+                }
+                Err(err) => {
+                    installed.iter().rev().for_each(|hook| hook.remove());
+                    return Err((
+                        position,
+                        format!("hook at {target:#x} failed, the earlier ones were removed: {err}"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn trampoline(&self) -> usize {
         self.trampoline
     }
@@ -325,6 +351,33 @@ pub fn self_test() -> String {
 #[cfg(test)]
 mod tests {
     use super::aarch64::{abs_jmp, branch_into, relocate};
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn a_failed_hook_takes_the_earlier_ones_of_its_group_with_it() {
+        use std::sync::atomic::AtomicUsize;
+        extern "sysv64" fn detour() -> u32 {
+            7
+        }
+        const HOOKABLE: [u8; 16] = [
+            0xB8, 0x34, 0x12, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xC3, 0x90,
+        ];
+        const TOO_SHORT: [u8; 6] = [0x6A, 0x01, 0x58, 0xC3, 0x31, 0xC0];
+        static SLOTS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        // SAFETY: the code is ours, in memory allocated executable, and nothing else runs it.
+        unsafe {
+            let (first, second) = (crate::utils::sys::alloc_exec(64), crate::utils::sys::alloc_exec(64));
+            assert!(crate::utils::sys::write_code(first, &HOOKABLE));
+            assert!(crate::utils::sys::write_code(second, &TOO_SHORT));
+            let detour = detour as *const () as usize;
+            let (position, err) =
+                super::Hook::install_all(&[(first, detour, &SLOTS[0]), (second, detour, &SLOTS[1])]).unwrap_err();
+            assert_eq!(position, 1);
+            assert!(err.starts_with(&format!("hook at {second:#x} failed")), "{err}");
+            assert_eq!(std::slice::from_raw_parts(first as *const u8, 16), &HOOKABLE);
+            assert_eq!(std::slice::from_raw_parts(second as *const u8, 6), &TOO_SHORT);
+        }
+    }
 
     #[cfg(target_arch = "x86_64")]
     #[test]

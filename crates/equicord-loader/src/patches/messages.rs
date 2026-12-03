@@ -418,12 +418,9 @@ pub fn install(image: &Image) -> String {
         (post_at, post as *const () as usize, &OUTBOX),
         (native.send_bytes, eq_send_bytes as *const () as usize, &SEND_BYTES),
     ];
-    for (at, detour, slot) in hooks {
-        // SAFETY: each target starts a function with the ABI of its detour.
-        match unsafe { Hook::install(at, detour) } {
-            Ok(hook) => slot.store(hook.trampoline(), Ordering::Release),
-            Err(err) => return format!("messages: hook failed: {err}"),
-        }
+    // SAFETY: each target starts a function with the ABI of its detour, and this runs before Phoenix has a thread.
+    if let Err((_, err)) = unsafe { Hook::install_all(&hooks) } {
+        return format!("messages: {err}");
     }
     format!(
         "messages: hooked at {poll_at:#x}, {create_at:#x}, {post_at:#x}, {flag_at:#x} and {:#x}",
