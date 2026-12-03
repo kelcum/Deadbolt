@@ -153,23 +153,41 @@ fn locate(image: &Image, patch: &Value) -> Result<Site, String> {
     })
 }
 
-fn write(patched: &mut Patched, applied: bool) {
+fn write(patched: &mut Patched, applied: bool) -> Result<(), String> {
     if patched.applied == applied {
-        return;
+        return Ok(());
     }
-    for site in &patched.sites {
-        let bytes = if applied { &site.replace } else { &site.original };
+    fn bytes(site: &Site, applied: bool) -> &[u8] {
+        if applied {
+            &site.replace
+        } else {
+            &site.original
+        }
+    }
+    for (written, site) in patched.sites.iter().enumerate() {
         // SAFETY: the site was matched in the host's code and the bytes are as long as the original.
-        unsafe { crate::utils::sys::write_code(site.addr, bytes) };
+        if unsafe { crate::utils::sys::write_code(site.addr, bytes(site, applied)) } {
+            continue;
+        }
+        let mut restored = true;
+        for earlier in patched.sites[..written].iter().rev() {
+            // SAFETY: the same site, given back the bytes it held before this call.
+            restored &= unsafe { crate::utils::sys::write_code(earlier.addr, bytes(earlier, !applied)) };
+        }
+        let rollback = if restored { "" } else { ", rollback incomplete" };
+        return Err(format!("write at {:#x} failed{rollback}", site.addr));
     }
     patched.applied = applied;
+    Ok(())
 }
 
 // No file I/O, so built-ins can patch from the entry point under the loader lock.
 pub fn load(image: &Image, plugin: &str, patches: &[Value], enabled: bool) -> Option<String> {
     let mut all = PATCHED.lock().ok()?;
     if let Some(index) = all.iter().position(|patched| patched.plugin == plugin) {
-        write(&mut all[index], false);
+        if let Err(err) = write(&mut all[index], false) {
+            return Some(format!("{plugin}: old patches still applied, {err}"));
+        }
         all.remove(index);
     }
     if patches.is_empty() {
@@ -195,22 +213,66 @@ pub fn load(image: &Image, plugin: &str, patches: &[Value], enabled: bool) -> Op
         sites,
         applied: false,
     };
-    write(&mut patched, enabled);
+    let written = write(&mut patched, enabled);
     all.push(patched);
-    (!status.is_empty()).then(|| format!("{plugin}: {}", status.join("; ")))
+    match written {
+        Ok(()) => (!status.is_empty()).then(|| format!("{plugin}: {}", status.join("; "))),
+        Err(err) => Some(format!("{plugin}: patches not applied, {err}")),
+    }
 }
 
 pub fn toggle(plugin: &str, enabled: bool) {
-    if let Ok(mut all) = PATCHED.lock() {
-        if let Some(patched) = all.iter_mut().find(|patched| patched.plugin == plugin) {
-            write(patched, enabled);
-        }
+    let Ok(mut all) = PATCHED.lock() else { return };
+    let Some(patched) = all.iter_mut().find(|patched| patched.plugin == plugin) else {
+        return;
+    };
+    let written = write(patched, enabled);
+    drop(all);
+    if let Err(err) = written {
+        crate::log(&format!("{plugin}: patches left as they were, {err}"));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn a_failed_write_puts_the_earlier_sites_back_and_stays_unapplied() {
+        const UNMAPPED: usize = 8;
+        let code = crate::utils::sys::alloc_exec(64);
+        // SAFETY: memory we allocated, 64 bytes long.
+        assert!(unsafe { crate::utils::sys::write_code(code, &[0x74, 0x06, 0x75, 0x02]) });
+        let site = |addr: usize, original: &[u8], replace: &[u8]| super::Site {
+            addr,
+            original: original.to_vec(),
+            replace: replace.to_vec(),
+        };
+        let mut patched = super::Patched {
+            plugin: "Example".to_owned(),
+            sites: vec![
+                site(code, &[0x74, 0x06], &[0x90, 0x90]),
+                site(code + 2, &[0x75], &[0xEB]),
+                site(UNMAPPED, &[0x75], &[0xEB]),
+            ],
+            applied: false,
+        };
+        assert_eq!(super::write(&mut patched, true), Err("write at 0x8 failed".to_owned()));
+        assert!(!patched.applied);
+        // SAFETY: the four bytes written above.
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(code as *const u8, 4) },
+            [0x74, 0x06, 0x75, 0x02]
+        );
+
+        patched.sites.pop();
+        assert_eq!(super::write(&mut patched, true), Ok(()));
+        // SAFETY: the same four bytes.
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(code as *const u8, 4) },
+            [0x90, 0x90, 0xEB, 0x02]
+        );
+    }
 
     // The branch before the gate screen's load; a new branch in between would be
     // picked silently, so the sites are pinned here.
