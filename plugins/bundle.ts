@@ -1,6 +1,6 @@
 import { build } from "esbuild";
 import { existsSync } from "fs";
-import { mkdir, readdir, rm, writeFile } from "fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "fs/promises";
 import { join } from "path";
 import { runInNewContext } from "vm";
 
@@ -25,10 +25,8 @@ function metadata(dir: string, code: string): Equicord.Manifest {
     return found;
 }
 
-await rm(out, { recursive: true, force: true });
-await mkdir(out, { recursive: true });
-
-await Promise.all(names.map(async dir => {
+// Nothing in dist/plugins is touched until every plugin has bundled.
+const bundles = await Promise.all(names.map(async dir => {
     const result = await build({
         entryPoints: [join(root, dir, "index.ts")],
         bundle: true,
@@ -49,7 +47,15 @@ await Promise.all(names.map(async dir => {
         ...plugin.required ? [["required", true]] : [],
         ...(plugin.patches ?? []).map(patch => ["patch", JSON.stringify(patch)]),
     ];
-    await writeFile(join(out, `${dir}.js`), header.map(([field, value]) => `// @${field} ${value}\n`).join("") + code);
+    return [`${dir}.js`, header.map(([field, value]) => `// @${field} ${value}\n`).join("") + code];
+}));
+
+await mkdir(out, { recursive: true });
+const wanted = new Set(bundles.map(([file]) => file));
+await Promise.all((await readdir(out)).filter(file => file.endsWith(".js") && !wanted.has(file)).map(file => rm(join(out, file))));
+await Promise.all(bundles.map(async ([file, text]) => {
+    const path = join(out, file);
+    if (await readFile(path, "utf8").catch(() => undefined) !== text) await writeFile(path, text);
 }));
 
 console.log(`Bundled ${names.length} plugins`);
