@@ -285,6 +285,14 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     Ok(host)
 }
 
+impl Drop for Engine {
+    fn drop(&mut self) {
+        for (id, _) in self.shared.subscriptions.borrow().values() {
+            gateway::remove(*id);
+        }
+    }
+}
+
 impl Engine {
     pub fn new() -> Result<Engine, String> {
         let runtime = Runtime::new().map_err(|err| err.to_string())?;

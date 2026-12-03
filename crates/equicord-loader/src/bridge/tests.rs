@@ -323,6 +323,16 @@ fn after_handlers_see_every_event_they_asked_for() {
 }
 
 #[test]
+fn a_dropped_engine_takes_its_gateway_handlers_with_it() {
+    const FRAME: &[u8] = br#"{"t":"TEST_LEFTOVER","s":1,"op":0,"d":{}}"#;
+    let mut rig = Rig::new();
+    rig.load("TestLeftover", r#"equicord.definePlugin({ gateway: { "*"() {} } })"#);
+    assert!(crate::api::gateway::inbound(FRAME).is_some());
+    drop(std::mem::replace(&mut rig.engine, Engine::new().unwrap()));
+    assert!(crate::api::gateway::inbound(FRAME).is_none());
+}
+
+#[test]
 fn a_frame_goes_through_the_bus_into_js_and_back() {
     let rig = Rig::new();
     let (sender, tasks) = channel();
