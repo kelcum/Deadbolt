@@ -9,6 +9,7 @@ pub struct Response {
     pub status: u16,
     pub headers: BTreeMap<String, String>,
     pub text: String,
+    pub bytes: Vec<u8>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -30,21 +31,13 @@ pub fn send(request: &str, done: impl FnOnce(Result<Response, String>) + Send + 
     done(Err("RestAPI is not available on this platform yet".to_owned()));
 }
 
-// Our own calls to other hosts. Phoenix sends them without the Discord token.
+// Our own calls to other hosts, straight to Phoenix's HTTP transport. Only our headers go out.
 pub fn external(request: &Value, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
     if !request["path"].as_str().unwrap_or_default().starts_with("https://") {
         return done(Err("url must start with https://".to_owned()));
     }
-    // Any header list replaces Phoenix's default headers (super properties, locale),
-    // and a Cookie header keeps its cookie jar out.
-    let mut request = request.clone();
-    for (name, value) in [("User-Agent", "Equicord"), ("Cookie", "")] {
-        if request["headers"][name].is_null() {
-            request["headers"][name] = Value::from(value);
-        }
-    }
     #[cfg(windows)]
-    native::send(&request, true, Box::new(done));
+    native::external(request, Box::new(done));
     #[cfg(not(windows))]
     done(Err("RestAPI is not available on this platform yet".to_owned()));
 }
@@ -248,11 +241,11 @@ mod native {
 
     // Box<dyn Future<Output = ()> + Send>. Size 0 so Phoenix never frees our memory.
     #[repr(C)]
-    struct FutureVtable {
-        drop: unsafe extern "C-unwind" fn(*mut Request),
+    struct FutureVtable<T = Request> {
+        drop: unsafe extern "C-unwind" fn(*mut T),
         size: usize,
         align: usize,
-        poll: unsafe extern "C-unwind" fn(*mut Request, *mut c_void) -> u8,
+        poll: unsafe extern "C-unwind" fn(*mut T, *mut c_void) -> u8,
     }
 
     static FUTURE_VTABLE: FutureVtable = FutureVtable {
@@ -261,6 +254,43 @@ mod native {
         align: 8,
         poll: poll_request,
     };
+
+    static FETCH_VTABLE: FutureVtable<Fetch> = FutureVtable {
+        drop: drop_fetch,
+        size: 0,
+        align: 8,
+        poll: poll_fetch,
+    };
+
+    // HttpRequest, 0x140 bytes: HeaderMap +0, body kind +0x60 with Bytes +0x68, URL String +0x98, Method +0xd0.
+    const HTTP_REQUEST: usize = 0x140 / 8;
+
+    pub(crate) struct External {
+        pub(crate) execute: usize,
+        pub(crate) request: usize,
+        pub(crate) insert: usize,
+        pub(crate) to_owned: usize,
+        pub(crate) response_drop: usize,
+    }
+
+    static EXTERNAL: OnceLock<Result<External, String>> = OnceLock::new();
+    // Our clone and drop, with to_vec, to_mut and is_unique from Phoenix's static vtable, which ignore the data word.
+    static BODY_VTABLE: OnceLock<[usize; 5]> = OnceLock::new();
+
+    struct Body {
+        refs: AtomicUsize,
+        _bytes: Vec<u8>,
+    }
+
+    struct Fetch {
+        client: usize,
+        method: u64,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: Option<Vec<u8>>,
+        future: Option<[usize; 2]>,
+        done: Option<Done>,
+    }
 
     extern "C" {
         fn eq_call_fat(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, target: usize, out: *mut [usize; 2]);
@@ -650,6 +680,111 @@ mod native {
         })
     }
 
+    // external_streaming.rs calls a foreign host the way external does: a default HttpRequest, then
+    // Client::execute right before box_drop frees its future, then the response drop.
+    pub(super) fn resolve_external(image: &Image, box_drop: usize) -> Result<External, String> {
+        let first_call = |site: usize| {
+            let (start, end) = image.function_bounds(site)?;
+            let mut calls = image.calls_in(site, end).into_iter().map(|(_, target)| target);
+            calls.find(|target| !(start..end).contains(target))
+        };
+
+        let builder = image
+            .find(b"X-Installation-ID")
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+            .collect();
+        let builder = function(image, "header builder", builder)?;
+        let header_map = *callees(image, builder).first().ok_or("HeaderMap::new not found")?;
+        let mut inserts: Vec<usize> = [&b"X-Installation-ID"[..], b"X-Fingerprint"]
+            .into_iter()
+            .flat_map(|name| image.find(name))
+            .flat_map(|at| image.lea_refs(at))
+            .filter_map(first_call)
+            .collect();
+        inserts.sort_unstable();
+        inserts.dedup();
+        let [insert] = inserts[..] else {
+            return Err(format!("header insert not unique ({} matches)", inserts.len()));
+        };
+
+        // The transport turns this message into its error with a helper that only calls str::to_owned.
+        let sites: Vec<usize> = image
+            .find(b"a host file body needs the host's transport")
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+            .collect();
+        let [site] = sites[..] else {
+            return Err(format!("transport error site not unique ({} matches)", sites.len()));
+        };
+        let message = first_call(site).ok_or("transport error helper not found")?;
+        let to_owned = match callees(image, message)[..] {
+            [to_owned] => to_owned,
+            ref found => return Err(format!("str::to_owned not found ({} calls)", found.len())),
+        };
+
+        let streaming = function(
+            image,
+            "external streaming poll",
+            image.column_refs(b"external_streaming.rs", 22),
+        )?;
+        let calls = callees(image, streaming);
+        let execute = match calls.iter().position(|&target| target == box_drop) {
+            Some(at) if at > 0 => calls[at - 1],
+            _ => return Err("Client::execute not found".to_owned()),
+        };
+        // ASM: the request is moved into execute with `mov ecx, size` and `rep movsb`.
+        let (start, end) = image
+            .function_bounds(streaming)
+            .ok_or("external streaming poll has no unwind info")?;
+        let code = decoded(image, start, end);
+        let call = code
+            .iter()
+            .position(|ins| ins.code() == Code::Call_rel32_64 && ins.near_branch_target() as usize == execute)
+            .ok_or("Client::execute call not found")?;
+        let size = code[call.saturating_sub(6)..call]
+            .iter()
+            .find(|ins| ins.code() == Code::Mov_r32_imm32 && ins.op0_register() == Register::ECX)
+            .map(|ins| ins.immediate32() as usize);
+        if size != Some(HTTP_REQUEST * 8) {
+            return Err(format!(
+                "HttpRequest is {size:x?} bytes, expected {:#x}",
+                HTTP_REQUEST * 8
+            ));
+        }
+        let mut requests: Vec<usize> = calls
+            .iter()
+            .copied()
+            .filter(|&target| callees(image, target).contains(&header_map))
+            .collect();
+        requests.sort_unstable();
+        requests.dedup();
+        let [request] = requests[..] else {
+            return Err(format!("default HttpRequest not unique ({} matches)", requests.len()));
+        };
+        // The response drop frees the HeaderMap and the body Vec, both also dropped directly there.
+        let mut drops: Vec<usize> = calls
+            .iter()
+            .copied()
+            .filter(|&target| match callees(image, target)[..] {
+                [map, vec] => calls.contains(&map) && calls.contains(&vec),
+                _ => false,
+            })
+            .collect();
+        drops.sort_unstable();
+        drops.dedup();
+        let [response_drop] = drops[..] else {
+            return Err(format!("response drop not unique ({} matches)", drops.len()));
+        };
+        Ok(External {
+            execute,
+            request,
+            insert,
+            to_owned,
+            response_drop,
+        })
+    }
+
     extern "C-unwind" fn spawn_detour(
         core: *const usize,
         flag: usize,
@@ -768,6 +903,7 @@ mod native {
                 status,
                 headers: Default::default(),
                 text,
+                bytes: Vec::new(),
             });
         }
         let tag = out[0];
@@ -795,13 +931,14 @@ mod native {
                 status,
                 headers: Default::default(),
                 text,
+                bytes: Vec::new(),
             }),
             None => Err(format!("request failed (error {tag})")),
         }
     }
 
-    unsafe fn drop_future(request: &mut Request) {
-        if let Some(future) = request.future.take() {
+    unsafe fn drop_future(future: &mut Option<[usize; 2]>) {
+        if let Some(future) = future.take() {
             let native = NATIVE.get().and_then(|native| native.as_ref().ok()).unwrap();
             let drop: extern "C-unwind" fn(*const [usize; 2]) = std::mem::transmute(native.box_drop);
             drop(&future);
@@ -855,7 +992,7 @@ mod native {
                 Err(err) => format!("rest: first answer failed: {err}"),
             });
         }
-        drop_future(request);
+        drop_future(&mut request.future);
         if let Some(done) = request.done.take() {
             done(result);
         }
@@ -864,25 +1001,177 @@ mod native {
 
     unsafe extern "C-unwind" fn drop_request(data: *mut Request) {
         let mut request = Box::from_raw(data);
-        drop_future(&mut request);
+        drop_future(&mut request.future);
         if let Some(done) = request.done.take() {
             done(Err("the request was cancelled".to_owned()));
         }
     }
 
-    pub fn send(request: &Value, anonymous: bool, done: Done) {
-        let native = match NATIVE.get_or_init(|| {
-            let native = IMAGE
-                .get()
-                .ok_or_else(|| "host image not found".to_owned())
-                .and_then(|&(base, size)| resolve(&Image::loaded(base, size)));
-            if let Err(err) = &native {
-                log(&format!("rest: {err}"));
+    unsafe extern "C" fn clone_body(
+        out: *mut [usize; 4],
+        data: *const *const Body,
+        ptr: usize,
+        len: usize,
+    ) -> *mut [usize; 4] {
+        (**data).refs.fetch_add(1, Ordering::Relaxed);
+        *out = [BODY_VTABLE.get().unwrap().as_ptr() as usize, ptr, len, *data as usize];
+        out
+    }
+
+    unsafe extern "C" fn drop_body(data: *mut *mut Body, _: usize, _: usize) {
+        if (**data).refs.fetch_sub(1, Ordering::Release) == 1 {
+            std::sync::atomic::fence(Ordering::Acquire);
+            drop(Box::from_raw(*data));
+        }
+    }
+
+    unsafe extern "C-unwind" fn poll_fetch(data: *mut Fetch, cx: *mut c_void) -> u8 {
+        let fetch = &mut *data;
+        let (Some(Ok(native)), Some(Ok(external))) = (NATIVE.get(), EXTERNAL.get()) else {
+            return 0;
+        };
+        let future = match fetch.future {
+            Some(future) => future,
+            None => {
+                let mut request = [0u64; HTTP_REQUEST];
+                let new: extern "C-unwind" fn(*mut u64) -> *mut u64 = std::mem::transmute(external.request);
+                new(request.as_mut_ptr());
+                let insert: extern "C-unwind" fn(*mut u64, *const u8, usize, *const u8, usize) =
+                    std::mem::transmute(external.insert);
+                for (name, value) in &fetch.headers {
+                    insert(
+                        request.as_mut_ptr(),
+                        name.as_ptr(),
+                        name.len(),
+                        value.as_ptr(),
+                        value.len(),
+                    );
+                }
+                // Phoenix frees the URL, so it has to come from Phoenix's allocator.
+                let to_owned: extern "C-unwind" fn(*mut u64, *const u8, usize) -> *mut u64 =
+                    std::mem::transmute(external.to_owned);
+                to_owned(request.as_mut_ptr().add(0x98 / 8), fetch.url.as_ptr(), fetch.url.len());
+                put_words(&mut request, 0xd0, &[fetch.method, 0, 0]);
+                if let Some(bytes) = fetch.body.take() {
+                    let vtable = BODY_VTABLE.get_or_init(|| {
+                        let phoenix = native.static_bytes.0 as *const usize;
+                        [
+                            clone_body as *const () as usize,
+                            *phoenix.add(1),
+                            *phoenix.add(2),
+                            *phoenix.add(3),
+                            drop_body as *const () as usize,
+                        ]
+                    });
+                    let (ptr, len) = (bytes.as_ptr() as u64, bytes.len() as u64);
+                    let body = Box::into_raw(Box::new(Body {
+                        refs: AtomicUsize::new(1),
+                        _bytes: bytes,
+                    }));
+                    put_words(&mut request, 0x60, &[1, vtable.as_ptr() as u64, ptr, len, body as u64]);
+                }
+                let mut future = [0usize; 2];
+                let request = request.as_mut_ptr() as usize;
+                eq_call_fat(fetch.client, request, 0, 0, 0, 0, external.execute, &mut future);
+                fetch.future = Some(future);
+                future
             }
-            native
-        }) {
-            Ok(native) => native,
-            Err(_) => return done(Err("RestAPI is not available on this Discord build".to_owned())),
+        };
+        let mut out = [0u64; 16];
+        let poll: extern "C-unwind" fn(*mut u64, usize, *mut c_void) =
+            std::mem::transmute(*((future[1] + 0x18) as *const usize));
+        poll(out.as_mut_ptr(), future[0], cx);
+        if out[0] == PENDING {
+            return 1;
+        }
+        drop_future(&mut fetch.future);
+        // Transport output: -1 an error at +8, leaked since its drop is not located. Else
+        // HeaderMap +0, body Vec cap +0x60, ptr +0x68, len +0x70, status +0x78.
+        let result = if out[0] == u64::MAX {
+            Err("the request failed".to_owned())
+        } else {
+            let bytes = std::slice::from_raw_parts(out[13] as *const u8, out[14] as usize).to_vec();
+            let status = out[15] as u16;
+            let drop: extern "C-unwind" fn(*mut u64) = std::mem::transmute(external.response_drop);
+            drop(out.as_mut_ptr());
+            Ok(Response {
+                status,
+                headers: Default::default(),
+                text: String::from_utf8_lossy(&bytes).into_owned(),
+                bytes,
+            })
+        };
+        if let Some(done) = fetch.done.take() {
+            done(result);
+        }
+        0
+    }
+
+    unsafe extern "C-unwind" fn drop_fetch(data: *mut Fetch) {
+        let mut fetch = Box::from_raw(data);
+        drop_future(&mut fetch.future);
+        if let Some(done) = fetch.done.take() {
+            done(Err("the request was cancelled".to_owned()));
+        }
+    }
+
+    fn loaded() -> Option<&'static Native> {
+        NATIVE
+            .get_or_init(|| {
+                let native = IMAGE
+                    .get()
+                    .ok_or_else(|| "host image not found".to_owned())
+                    .and_then(|&(base, size)| resolve(&Image::loaded(base, size)));
+                if let Err(err) = &native {
+                    log(&format!("rest: {err}"));
+                }
+                native
+            })
+            .as_ref()
+            .ok()
+    }
+
+    fn method(request: &Value) -> Option<u64> {
+        match request["method"].as_str()? {
+            "GET" => Some(1),
+            "POST" => Some(2),
+            "PUT" => Some(3),
+            "DELETE" => Some(4),
+            "PATCH" => Some(8),
+            _ => None,
+        }
+    }
+
+    // SAFETY: spawn takes a Box<dyn Future> as data and vtable, and its stack arguments are the
+    // ones Phoenix's typing.rs caller passes. CORE holds a strong count.
+    unsafe fn spawn_future(native: &Native, data: usize, vtable: usize) {
+        let core = &CORE;
+        let tramp = SPAWN_TRAMP.load(Ordering::Acquire);
+        let handle = match native.spawn_args {
+            SpawnArgs::LocationFifth => {
+                let spawn: extern "C-unwind" fn(*const AtomicUsize, usize, usize, usize, *const Location) -> usize =
+                    std::mem::transmute(tramp);
+                spawn(core, 0, data, vtable, &LOCATION)
+            }
+            SpawnArgs::ZeroThenLocation => {
+                let spawn: extern "C-unwind" fn(
+                    *const AtomicUsize,
+                    usize,
+                    usize,
+                    usize,
+                    usize,
+                    *const Location,
+                ) -> usize = std::mem::transmute(tramp);
+                spawn(core, 0, data, vtable, 0, &LOCATION)
+            }
+        };
+        let join_drop: extern "C-unwind" fn(*const usize) = std::mem::transmute(native.join_drop);
+        join_drop(&handle);
+    }
+
+    pub fn send(request: &Value, anonymous: bool, done: Done) {
+        let Some(native) = loaded() else {
+            return done(Err("RestAPI is not available on this Discord build".to_owned()));
         };
         let layout = match native.layout() {
             Ok(layout) => layout,
@@ -897,13 +1186,8 @@ mod native {
         if core == 0 {
             return done(Err("Discord is not ready yet".to_owned()));
         }
-        let method = match request["method"].as_str() {
-            Some("GET") => 1,
-            Some("POST") => 2,
-            Some("PUT") => 3,
-            Some("DELETE") => 4,
-            Some("PATCH") => 8,
-            _ => return done(Err("unsupported method".to_owned())),
+        let Some(method) = method(request) else {
+            return done(Err("unsupported method".to_owned()));
         };
 
         let mut content_type = "";
@@ -948,32 +1232,63 @@ mod native {
             future: None,
             done: Some(done),
         }));
-        // SAFETY: spawn takes a Box<dyn Future> as data and vtable, and its stack arguments are the
-        // ones Phoenix's typing.rs caller passes. CORE holds a strong count.
-        unsafe {
-            let (core, data, vtable) = (&CORE, request as usize, &FUTURE_VTABLE as *const FutureVtable as usize);
-            let tramp = SPAWN_TRAMP.load(Ordering::Acquire);
-            let handle = match native.spawn_args {
-                SpawnArgs::LocationFifth => {
-                    let spawn: extern "C-unwind" fn(*const AtomicUsize, usize, usize, usize, *const Location) -> usize =
-                        std::mem::transmute(tramp);
-                    spawn(core, 0, data, vtable, &LOCATION)
-                }
-                SpawnArgs::ZeroThenLocation => {
-                    let spawn: extern "C-unwind" fn(
-                        *const AtomicUsize,
-                        usize,
-                        usize,
-                        usize,
-                        usize,
-                        *const Location,
-                    ) -> usize = std::mem::transmute(tramp);
-                    spawn(core, 0, data, vtable, 0, &LOCATION)
-                }
-            };
-            let join_drop: extern "C-unwind" fn(*const usize) = std::mem::transmute(native.join_drop);
-            join_drop(&handle);
+        unsafe { spawn_future(native, request as usize, &FUTURE_VTABLE as *const FutureVtable as usize) };
+    }
+
+    pub fn external(request: &Value, done: Done) {
+        let Some(native) = loaded() else {
+            return done(Err("RestAPI is not available on this Discord build".to_owned()));
+        };
+        let external = EXTERNAL.get_or_init(|| {
+            let external = IMAGE
+                .get()
+                .ok_or_else(|| "host image not found".to_owned())
+                .and_then(|&(base, size)| resolve_external(&Image::loaded(base, size), native.box_drop));
+            if let Err(err) = &external {
+                log(&format!("rest: {err}"));
+            }
+            external
+        });
+        if external.is_err() {
+            return done(Err("RestAPI is not available on this Discord build".to_owned()));
         }
+        let core = CORE.load(Ordering::Acquire);
+        if core == 0 {
+            return done(Err("Discord is not ready yet".to_owned()));
+        }
+        let Some(method) = method(request) else {
+            return done(Err("unsupported method".to_owned()));
+        };
+        let body = (!request["body"].is_null()).then(|| request["body"].to_string().into_bytes());
+        let mut headers: Vec<(String, String)> = request["headers"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .collect();
+        // GitHub's API refuses requests without a User-Agent.
+        let content_type = body.as_ref().map(|_| ("Content-Type", "application/json"));
+        for (name, value) in [("User-Agent", "Equicord")].into_iter().chain(content_type) {
+            if !headers.iter().any(|(key, _)| key.eq_ignore_ascii_case(name)) {
+                headers.push((name.to_owned(), value.to_owned()));
+            }
+        }
+        let fetch = Box::into_raw(Box::new(Fetch {
+            client: core + native.token.client,
+            method,
+            url: request["path"].as_str().unwrap_or_default().to_owned(),
+            headers,
+            body,
+            future: None,
+            done: Some(done),
+        }));
+        unsafe {
+            spawn_future(
+                native,
+                fetch as usize,
+                &FETCH_VTABLE as *const FutureVtable<Fetch> as usize,
+            )
+        };
     }
 }
 
@@ -1059,6 +1374,26 @@ mod tests {
             })
         );
         assert_eq!(native.spawn_args, super::native::SpawnArgs::ZeroThenLocation);
+    }
+
+    #[test]
+    fn locates_external_functions() {
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let native = super::native::resolve(&image).unwrap();
+        let external = super::native::resolve_external(&image, native.box_drop).unwrap();
+        let found = [
+            external.execute,
+            external.request,
+            external.insert,
+            external.to_owned,
+            external.response_drop,
+        ];
+        assert_eq!(
+            found.map(|va| va - image.base),
+            [0xb9593f, 0xbe2dd12, 0xcd4c68, 0xf0bd97, 0xbc58ad9]
+        );
     }
 
     const NO_TOKEN_FLAGS: u64 = 0x0000_0101_0000_0001;
@@ -1273,11 +1608,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Maps the local Phoenix Discord.exe."]
+    #[ignore = "Maps EQUICORD_TEST_PE at its preferred base."]
     fn locators_resolve_on_the_installed_build() {
-        let path =
-            std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("DiscordPhoenix/app/Discord.exe");
-        let image = map(&path);
+        let Some(path) = std::env::var_os("EQUICORD_TEST_PE") else {
+            println!("EQUICORD_TEST_PE is not set, skipping");
+            return;
+        };
+        let image = map(path.as_ref());
         assert!(crate::patches::gateway::install(&image).starts_with("gateway: hooked"));
         assert!(super::native::install(&image).starts_with("rest: spawn hooked"));
         assert_eq!(
