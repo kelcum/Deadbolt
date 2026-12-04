@@ -2,7 +2,7 @@
  * Deadbolt, a Discord client mod
  * Copyright (c) 2026 dxcoy
  * SPDX-License-Identifier: GPL-3.0-or-later
- */
+*/
 
 import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
