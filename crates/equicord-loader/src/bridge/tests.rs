@@ -58,6 +58,26 @@ impl Rig {
         });
     }
 
+    fn builtin(&mut self, name: &str) {
+        let (_, code) = BUILTIN
+            .iter()
+            .find(|(_, code)| code.starts_with(&format!("// @name {name}\n")))
+            .unwrap();
+        settings_model::set(&format!("plugins.{name}.enabled"), true);
+        self.engine.load(parse(code, false).unwrap());
+    }
+
+    fn send(&mut self, content: &str) -> String {
+        let message = json!({ "channelId": "1", "content": content, "nonce": "2" }).to_string();
+        let Some(Verdict::Replace(json)) = self.before("equicord:send", &message) else {
+            panic!("send was not answered");
+        };
+        serde_json::from_str::<Value>(&json).unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
     fn storage(&self, name: &str) -> Value {
         let path = self.home.join("plugins-data").join(format!("{name}.json"));
         std::fs::read_to_string(path)
@@ -627,4 +647,157 @@ fn message_handlers_rewrite_and_cancel() {
         rig.before("equicord:edit", &edit("stop")),
         Some(Verdict::Drop)
     ));
+}
+
+#[test]
+fn signature_is_appended_while_enabled() {
+    let mut rig = Rig::new();
+    rig.builtin("Signature");
+    assert_eq!(rig.send("hi"), "hi\n> a chronic discord user");
+    settings_model::put("plugins.Signature.textHeader", json!(""));
+    assert_eq!(rig.send("hi"), "hi\na chronic discord user");
+    settings_model::set("plugins.Signature.isEnabled", false);
+    assert_eq!(rig.send("hi"), "hi");
+    plugins::unregister("Signature");
+}
+
+#[test]
+fn talk_in_reverse_reverses_messages() {
+    let mut rig = Rig::new();
+    rig.builtin("TalkInReverse");
+    assert_eq!(rig.send("hello there"), "ereht olleh");
+    plugins::unregister("TalkInReverse");
+}
+
+#[test]
+fn write_upper_case_skips_blocked_words() {
+    let mut rig = Rig::new();
+    rig.builtin("WriteUpperCase");
+    assert_eq!(
+        rig.send("hi. ok sure! yes?  https://x.com"),
+        "Hi. ok sure! Yes?  https://x.com"
+    );
+    plugins::unregister("WriteUpperCase");
+}
+
+#[test]
+fn unindent_trims_code_blocks_on_send_and_edit() {
+    let mut rig = Rig::new();
+    rig.builtin("Unindent");
+    assert_eq!(
+        rig.send("see ```js\n    a();\n      b();\n```"),
+        "see ```js\na();\n  b();\n```"
+    );
+    assert_eq!(rig.send("`  x`"), "`  x`");
+    let edit = json!({ "channelId": "1", "messageId": "2", "content": "```\n\tx\n```" }).to_string();
+    assert!(matches!(
+        rig.before("equicord:edit", &edit),
+        Some(Verdict::Replace(json)) if serde_json::from_str::<Value>(&json).unwrap() == json!({ "channelId": "1", "messageId": "2", "content": "```\nx\n```" })
+    ));
+    plugins::unregister("Unindent");
+}
+
+#[test]
+fn ingtoninator_suffixes_the_only_legal_word() {
+    let mut rig = Rig::new();
+    rig.builtin("Ingtoninator");
+    assert_eq!(rig.send("hello world"), "hello worldington");
+    assert_eq!(rig.send("SING a"), "SINGTON a");
+    assert_eq!(rig.send("i https://example.com/path"), "i https://example.com/path");
+    settings_model::set("plugins.Ingtoninator.isEnabled", false);
+    assert_eq!(rig.send("world"), "world");
+    plugins::unregister("Ingtoninator");
+}
+
+#[test]
+fn polish_wording_follows_its_settings() {
+    let mut rig = Rig::new();
+    rig.builtin("PolishWording");
+    assert_eq!(rig.send("Dont do that, `dont`"), "Don't do that, `dont`");
+    settings_model::set("plugins.PolishWording.fixCapitalization", true);
+    settings_model::set("plugins.PolishWording.fixPunctuation", true);
+    settings_model::set("plugins.PolishWording.expandContractions", true);
+    assert_eq!(
+        rig.send("i think im fine? yes\nsee https://x.com"),
+        "I think I am fine? Yes.\nSee https://x.com"
+    );
+    settings_model::set("plugins.PolishWording.quickDisable", true);
+    assert_eq!(rig.send("dont"), "dont");
+    plugins::unregister("PolishWording");
+}
+
+#[test]
+fn silenced_users_lose_their_mentions() {
+    let mut rig = Rig::new();
+    rig.builtin("SilenceUsers");
+    let message = |author: &str| {
+        json!({ "author": { "id": author }, "content": "@everyone", "mention_everyone": true, "mention_roles": ["3"], "mentions": [{ "id": "4" }] }).to_string()
+    };
+    assert!(matches!(
+        rig.before("MESSAGE_CREATE", &message("1")),
+        Some(Verdict::Pass)
+    ));
+    settings_model::put("plugins.SilenceUsers.mutedUserIds", json!("2, 1"));
+    let Some(Verdict::Replace(json)) = rig.before("MESSAGE_CREATE", &message("1")) else {
+        panic!("message was not rewritten");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&json).unwrap(),
+        json!({ "author": { "id": "1" }, "content": "@everyone", "mention_everyone": false, "mention_roles": [], "mentions": [] })
+    );
+    assert!(matches!(
+        rig.before("MESSAGE_UPDATE", &message("1")),
+        Some(Verdict::Replace(_))
+    ));
+    assert!(matches!(
+        rig.before("MESSAGE_CREATE", &message("3")),
+        Some(Verdict::Pass)
+    ));
+    plugins::unregister("SilenceUsers");
+}
+
+#[test]
+fn ignored_calls_do_not_ring() {
+    let mut rig = Rig::new();
+    rig.builtin("IgnoreCalls");
+    rig.pump();
+    rig.after("READY", r#"{"user":{"id":"5"}}"#);
+    settings_model::put("plugins.IgnoreCalls.permanentlyIgnoredUsers", json!("10, 11"));
+    let call = |channel: &str| json!({ "channel_id": channel, "message_id": "1", "ringing": ["5", "6"] }).to_string();
+    for event in ["CALL_CREATE", "CALL_UPDATE"] {
+        assert!(matches!(
+            rig.before(event, &call("11")),
+            Some(Verdict::Replace(json)) if serde_json::from_str::<Value>(&json).unwrap() == json!({ "channel_id": "11", "message_id": "1", "ringing": ["6"] })
+        ));
+    }
+    assert!(matches!(rig.before("CALL_CREATE", &call("12")), Some(Verdict::Pass)));
+    plugins::unregister("IgnoreCalls");
+}
+
+#[test]
+fn message_notifier_toasts_chosen_users() {
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().ok_or("expected a string")?.to_owned());
+        Ok(Value::Null)
+    });
+    settings_model::put("plugins.MessageNotifier.users", json!("1, 2"));
+    rig.builtin("MessageNotifier");
+    let message = |kind: u8, author: Value| json!({ "type": kind, "author": author }).to_string();
+    rig.after(
+        "MESSAGE_CREATE",
+        &message(0, json!({ "id": "1", "username": "one", "global_name": "One" })),
+    );
+    rig.after(
+        "MESSAGE_CREATE",
+        &message(0, json!({ "id": "2", "username": "two", "global_name": null })),
+    );
+    rig.after("MESSAGE_CREATE", &message(19, json!({ "id": "1", "username": "one" })));
+    rig.after("MESSAGE_CREATE", &message(0, json!({ "id": "3", "username": "three" })));
+    assert_eq!(*TOASTS.lock().unwrap(), ["One sent a message", "two sent a message"]);
+    plugins::unregister("MessageNotifier");
 }

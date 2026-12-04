@@ -7,8 +7,11 @@ use core::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use serde_json::Value;
+
 use crate::components::gpui::SharedString;
 use crate::log;
+use crate::plugins::natives;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
@@ -120,7 +123,14 @@ pub fn install(image: &Image) -> String {
     // SAFETY: the target starts App::push_effect(&mut App, Effect), and the detour
     // matches its ABI.
     match unsafe { Hook::install(push_effect, detour as *const () as usize, &TRAMPOLINE) } {
-        Ok(_) => format!("notifications: hooked at {push_effect:#x}"),
+        Ok(_) => {
+            natives::register("showToast", |args| {
+                let text = args[0].as_str().ok_or("expected a string")?;
+                show(Box::leak(text.to_owned().into_boxed_str()));
+                Ok(Value::Null)
+            });
+            format!("notifications: hooked at {push_effect:#x}")
+        }
         Err(err) => format!("notifications: hook failed: {err}"),
     }
 }
