@@ -18,20 +18,12 @@ const EQUICLOUD: &str = "https://github.com/Equicord/Equicloud";
 const POLICY: &str = "https://equicord.org/cloud/policy";
 
 // Label, URL, icon asset and where the icon comes from.
-const BACKENDS: [(&str, &str, &str, &str); 2] = [
-    (
-        "Equicord Cloud",
-        DEFAULT_URL,
-        "equicord/cloud/equicord.png",
-        "https://equicord.org/assets/favicon.png",
-    ),
-    (
-        "Vencord Cloud",
-        "https://api.vencord.dev/",
-        "equicord/cloud/vencord.png",
-        "https://equicord.org/assets/icons/vencord/icon-light.png",
-    ),
-];
+const BACKENDS: [(&str, &str, &str, &str); 1] = [(
+    "Equicord Cloud",
+    DEFAULT_URL,
+    "equicord/cloud/equicord.png",
+    "https://equicord.org/assets/favicon.png",
+)];
 
 const DIRECTIONS: [Choice; 4] = [
     Choice {
@@ -676,7 +668,7 @@ pub fn render(g: &Gpui) -> Div {
     page = section(
         page,
         "Cloud Backend",
-        "Choose which cloud backend to use for storing your settings. You can switch between Equicord's and Vencord's cloud services, or use a self-hosted instance.",
+        "Choose which cloud backend to use for storing your settings. You can use Equicord's cloud service or a self-hosted instance.",
     );
     let backends: Vec<Choice> = BACKENDS
         .iter()
@@ -689,7 +681,7 @@ pub fn render(g: &Gpui) -> Div {
         .chain([Choice {
             label: "Custom",
             value: "custom",
-            icon: None,
+            icon: Some("icons/Wrench.svg"),
         }])
         .collect();
     let preset = BACKENDS.iter().any(|&(_, value, _, _)| value == url);

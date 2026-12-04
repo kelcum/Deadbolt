@@ -144,7 +144,11 @@ impl Gpui {
                 style.px::<2>(style.layout.gap, 8.0);
             });
             if let Some(icon) = choice.and_then(|choice| choice.icon) {
-                label = self.child(label, self.rounded_image(icon, 20.0));
+                let icon = match icon.starts_with("icons/") {
+                    true => self.hover_icon(icon, 20.0, MUTED, MUTED),
+                    false => self.rounded_image(icon, 20.0),
+                };
+                label = self.child(label, icon);
             }
             let text = choice.map_or("None", |choice| choice.label);
             label = self.child(label, self.text(text, 14.0, 0.0, TEXT));
