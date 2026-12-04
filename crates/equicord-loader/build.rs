@@ -37,4 +37,8 @@ fn main() {
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .unwrap_or_default();
     println!("cargo:rustc-env=EQUICORD_GIT_HASH={hash}");
+    println!(
+        "cargo:rustc-env=EQUICORD_SOURCE_DIR={}",
+        Path::new(&root).ancestors().nth(2).unwrap().display()
+    );
 }

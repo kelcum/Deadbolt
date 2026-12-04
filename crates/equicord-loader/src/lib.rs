@@ -135,6 +135,7 @@ fn on_attach() {
                 Some(Ok(_)) => {
                     log("settings: Equicord section installed");
                     api::recognition::start();
+                    components::settings::tabs::updater::start();
                 }
                 Some(Err(err)) => log(&format!("settings: {err}")),
                 None => {}

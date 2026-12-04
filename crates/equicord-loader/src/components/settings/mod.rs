@@ -163,6 +163,7 @@ extern "C" fn eq_section_render(
             gpui::remember_workspace(view, app);
             render_when_ready(&g, name, tabs::plugins::render)
         }
+        Some(&(name, "DESKTOP_EQUICORD_UPDATER", _)) => render_when_ready(&g, name, tabs::updater::render),
         Some(&(name, "DESKTOP_EQUICORD_CHANGELOG", _)) => render_when_ready(&g, name, tabs::changelog::render),
         Some(&(name, "DESKTOP_EQUICORD_CLOUD", _)) => render_when_ready(&g, name, tabs::cloud::render),
         Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
