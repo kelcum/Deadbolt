@@ -35,7 +35,7 @@ const DANGER: u8 = 2;
 static RESTART: AtomicBool = AtomicBool::new(false);
 
 // Native text borrows its string for as long as Phoenix keeps the element.
-fn intern(text: String) -> &'static str {
+pub(super) fn intern(text: String) -> &'static str {
     static TEXTS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
     let mut texts = TEXTS.lock().unwrap_or_else(|err| err.into_inner());
     let texts = texts.get_or_insert_default();
@@ -240,7 +240,7 @@ fn row(g: &Gpui, gap: f32, justify: u8) -> Div {
 }
 
 // Two equal columns with a 16px gutter, like Equicord's grid.
-fn halves(g: &Gpui, left: Div, right: Div) -> Div {
+pub(super) fn halves(g: &Gpui, left: Div, right: Div) -> Div {
     let cell = |content: Div, edge: usize| {
         let cell = g.style(g.div(), |style| {
             style.width(0.5);
@@ -275,7 +275,7 @@ fn tile(g: &Gpui, sections: &[(&'static str, &'static str)]) -> Div {
     g.child(g.card(0.0, 12.0, SURFACE, true), content)
 }
 
-fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
+pub(super) fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
     // The Mana switch draws about 9px left of its box.
     // The Mana button only catches the click; the bare icon is drawn over it.
     let settings = plugin.settings.iter().any(|setting| !setting.hidden);

@@ -181,7 +181,10 @@ extern "C" fn eq_section_render(
             render_when_ready(&g, name, tabs::plugins::render)
         }
         Some(&(name, "DESKTOP_EQUICORD_UPDATER", _)) => render_when_ready(&g, name, tabs::updater::render),
-        Some(&(name, "DESKTOP_EQUICORD_CHANGELOG", _)) => render_when_ready(&g, name, tabs::changelog::render),
+        Some(&(name, "DESKTOP_EQUICORD_CHANGELOG", _)) => {
+            gpui::remember_workspace(view, app);
+            render_when_ready(&g, name, tabs::changelog::render)
+        }
         Some(&(name, "DESKTOP_EQUICORD_CLOUD", _)) => {
             gpui::remember_workspace(view, app);
             // The window argument is only checked in the Windows build.

@@ -1,95 +1,624 @@
-use std::sync::{Mutex, OnceLock};
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::api::rest;
-use crate::components::gpui::{Div, Gpui, SharedString};
-use crate::log;
+use super::plugins::intern;
+use crate::api::{notifications, rest};
+use crate::components::gpui::{Ask, Div, Gpui, SharedString};
+use crate::{home, log, plugins};
 
 const REPO: &str = "Equicord/Equicord-2";
+const REPO_URL: &str = "https://github.com/Equicord/Equicord-2";
 const HASH: &str = env!("EQUICORD_GIT_HASH");
+const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
+const LINK: [f32; 4] = [0.6, 0.85, 0.62, 1.0];
+const RED: [f32; 4] = [0.0, 0.8, 0.65, 1.0];
 
-enum State {
-    Idle,
-    Loading,
-    Loaded(Vec<(&'static str, &'static str)>),
-    Failed(&'static str),
+// GPUI AlignItems / JustifyContent discriminants.
+const CENTER: u8 = 4;
+const SPACE_BETWEEN: u8 = 6;
+
+// Mana button variants and size.
+const PRIMARY: u8 = 0;
+const SECONDARY: u8 = 1;
+const DANGER: u8 = 2;
+const DANGER_SECONDARY: u8 = 3;
+const POSITIVE: u8 = 4;
+const SMALL: u8 = 1;
+
+const CLEAR: Ask = Ask {
+    title: "Clear All Logs",
+    message: "Are you sure you would like to clear all logs? This can't be undone.",
+    confirm: "Clear All",
+    action: clear_all,
+};
+
+#[derive(Clone, Copy)]
+struct Commit {
+    short: &'static str,
+    url: &'static str,
+    by: &'static str,
+    message: &'static str,
 }
 
-static STATE: Mutex<State> = Mutex::new(State::Idle);
+struct Log {
+    id: &'static str,
+    timestamp: u64,
+    title: &'static str,
+    commits: Vec<Commit>,
+    plugins: Vec<&'static str>,
+}
 
-fn fetch() {
-    let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
-    if matches!(*state, State::Loading) {
-        return;
+struct Changes {
+    started: bool,
+    loading: bool,
+    checked: bool,
+    error: Option<&'static str>,
+    commits: Vec<Commit>,
+    plugins: Vec<&'static str>,
+    history: Vec<Log>,
+    logs: bool,
+    expanded: BTreeSet<&'static str>,
+}
+
+static CHANGES: Mutex<Changes> = Mutex::new(Changes {
+    started: false,
+    loading: false,
+    checked: false,
+    error: None,
+    commits: Vec::new(),
+    plugins: Vec::new(),
+    history: Vec::new(),
+    logs: false,
+    expanded: BTreeSet::new(),
+});
+static ARMED: AtomicBool = AtomicBool::new(false);
+
+fn lock() -> MutexGuard<'static, Changes> {
+    CHANGES.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn short(hash: &str) -> &str {
+    hash.get(..7).unwrap_or(hash)
+}
+
+// The last seen build, the last repository check, the plugins known at the last
+// version and the update logs. Kept out of settings.json so exports leave them out.
+fn state() -> Value {
+    std::fs::read(home().join("settings").join("changelog.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
+}
+
+fn save(update: impl FnOnce(&mut Value)) {
+    let mut state = state();
+    update(&mut state);
+    if let Err(err) = std::fs::write(home().join("settings").join("changelog.json"), state.to_string()) {
+        log(&format!("changelog: changelog.json could not be saved: {err}"));
     }
-    if HASH.is_empty() {
-        *state = State::Failed("This build has no commit hash.");
-        return;
-    }
-    *state = State::Loading;
-    drop(state);
-    let request = serde_json::json!({
+}
+
+fn entries(list: &Value) -> Vec<Commit> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            let hash = entry["hash"].as_str().unwrap_or_default();
+            Commit {
+                short: intern(short(hash).to_owned()),
+                url: intern(format!("https://github.com/{REPO}/commit/{hash}")),
+                by: intern(format!("by {}", entry["author"].as_str().unwrap_or("Unknown"))),
+                message: intern(entry["message"].as_str().unwrap_or_default().to_owned()),
+            }
+        })
+        .collect()
+}
+
+fn history(state: &Value) -> Vec<Log> {
+    state["history"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|log| {
+            let from = short(log["fromHash"].as_str().unwrap_or("unknown"));
+            let to = short(log["toHash"].as_str().unwrap_or("unknown"));
+            let title = match (log["type"] == "update", from == to) {
+                (true, _) => format!("Update: {from} → {to}"),
+                (false, true) => format!("Repository check: {from} (up to date)"),
+                (false, false) => format!("Repository check: {from} → {to}"),
+            };
+            Log {
+                id: intern(log["id"].as_str().unwrap_or_default().to_owned()),
+                timestamp: log["timestamp"].as_u64().unwrap_or_default(),
+                title: intern(title),
+                commits: entries(&log["commits"]),
+                plugins: log["newPlugins"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|name| Some(intern(name.as_str()?.to_owned())))
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+fn names() -> Value {
+    plugins::all().iter().map(|plugin| plugin.name).collect()
+}
+
+fn new_plugins(state: &Value) -> Vec<&'static str> {
+    let known = state["knownPlugins"].as_array();
+    let mut found: Vec<&'static str> = plugins::all()
+        .into_iter()
+        .filter(|plugin| !plugin.required && !known.into_iter().flatten().any(|name| *name == plugin.name))
+        .map(|plugin| plugin.name)
+        .collect();
+    found.sort_unstable();
+    found
+}
+
+// Commits from..to, newest first, as {hash, author, message}.
+fn compare(from: &str, to: &str, done: impl FnOnce(Result<Value, String>) + Send + 'static) {
+    let request = json!({
         "method": "GET",
-        "path": format!("https://api.github.com/repos/{REPO}/compare/{HASH}...main"),
-        "headers": { "Accept": "application/vnd.github+json" },
+        "path": format!("https://api.github.com/repos/{REPO}/compare/{from}...{to}"),
+        "headers": { "Accept": "application/vnd.github+json", "Cache-Control": "no-cache" },
     });
     rest::external(&request, |result| {
-        // Native text borrows its string for as long as Phoenix keeps the element.
-        let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
-        let next = match result {
+        done(match result {
             Ok(response) if response.status == 200 => {
                 let json: Value = serde_json::from_str(&response.text).unwrap_or_default();
-                let commits = json["commits"].as_array().into_iter().flatten().rev().map(|commit| {
-                    let message = commit["commit"]["message"].as_str().unwrap_or_default();
-                    let sha = commit["sha"].as_str().unwrap_or_default();
-                    let author = commit["commit"]["author"]["name"]
-                        .as_str()
-                        .or(commit["author"]["login"].as_str())
-                        .unwrap_or("Unknown");
-                    (
-                        leak(message.lines().next().unwrap_or_default().to_owned()),
-                        leak(format!("{} by {author}", &sha[..sha.len().min(7)])),
-                    )
-                });
-                State::Loaded(commits.collect())
+                Ok(json["commits"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .rev()
+                    .map(|commit| {
+                        json!({
+                            "hash": commit["sha"],
+                            "author": commit["commit"]["author"]["name"]
+                                .as_str()
+                                .or(commit["author"]["login"].as_str())
+                                .unwrap_or("Unknown"),
+                            "message": commit["commit"]["message"]
+                                .as_str()
+                                .and_then(|message| message.lines().next())
+                                .filter(|line| !line.is_empty())
+                                .unwrap_or("No message"),
+                        })
+                    })
+                    .collect())
             }
-            Ok(response) if response.status == 404 => State::Failed("This build's commit is not on GitHub."),
-            Ok(response) => State::Failed(leak(format!("GitHub returned status {}.", response.status))),
+            Ok(response) if response.status == 404 => Err("This build's commit is not on GitHub.".to_owned()),
+            Ok(response) => Err(format!("GitHub returned status {}.", response.status)),
+            Err(err) => Err(format!("Could not reach GitHub: {err}")),
+        })
+    });
+}
+
+// A repository fetch logs once per repository state; an update moves the last seen build.
+fn log_session(commits: &Value, plugins: &[&str], fetch: bool) {
+    let latest = commits[0]["hash"].as_str().unwrap_or(HASH).to_owned();
+    save(|state| {
+        if fetch && state["lastRepoCheck"] == latest.as_str() {
+            return;
+        }
+        let timestamp = now();
+        let (from, to, kind) = match fetch {
+            true => (HASH, latest.as_str(), "repository_fetch"),
+            false => (state["lastSeen"].as_str().unwrap_or("unknown"), HASH, "update"),
+        };
+        let session = json!({
+            "id": format!("{timestamp:x}"),
+            "timestamp": timestamp,
+            "fromHash": from,
+            "toHash": to,
+            "commits": commits,
+            "newPlugins": plugins,
+            "type": kind,
+        });
+        let mut history = match state["history"].take() {
+            Value::Array(history) => history,
+            _ => Vec::new(),
+        };
+        history.insert(0, session);
+        history.truncate(50);
+        state["history"] = Value::Array(history);
+        match fetch {
+            true => state["lastRepoCheck"] = Value::from(latest.as_str()),
+            false => state["lastSeen"] = Value::from(HASH),
+        }
+        state["knownPlugins"] = names();
+    });
+    lock().history = history(&state());
+}
+
+// Logs the commits between the last seen build and this one, if they differ.
+fn log_update(done: impl FnOnce(bool) + Send + 'static) {
+    let last = state()["lastSeen"].as_str().unwrap_or_default().to_owned();
+    if last.is_empty() || last == "unknown" || last == HASH {
+        return done(false);
+    }
+    compare(&last, HASH, |result| {
+        let commits = result.unwrap_or_default();
+        if commits.as_array().is_none_or(Vec::is_empty) {
+            return done(false);
+        }
+        let plugins = new_plugins(&state());
+        log_session(&commits, &plugins, false);
+        let mut changes = lock();
+        changes.commits = entries(&commits);
+        changes.plugins = plugins;
+        drop(changes);
+        done(true);
+    });
+}
+
+fn check() {
+    if HASH.is_empty() {
+        let mut changes = lock();
+        changes.loading = false;
+        changes.error = Some("This build has no commit hash.");
+        return;
+    }
+    compare(HASH, "main", |result| {
+        let commits = match result {
+            Ok(commits) => commits,
             Err(err) => {
                 log(&format!("changelog: {err}"));
-                State::Failed(leak(format!("Could not reach GitHub: {err}")))
+                let mut changes = lock();
+                changes.loading = false;
+                changes.error = Some(intern(err));
+                drop(changes);
+                return notifications::show("Could not fetch commits from repository");
             }
         };
-        *STATE.lock().unwrap_or_else(|err| err.into_inner()) = next;
+        let count = commits.as_array().map_or(0, Vec::len);
+        let checked = state()["lastRepoCheck"] == commits[0]["hash"].as_str().unwrap_or(HASH);
+        let mut changes = lock();
+        changes.commits = entries(&commits);
+        changes.checked = true;
+        drop(changes);
+        if !checked && count > 0 {
+            let plugins = new_plugins(&state());
+            log_session(&commits, &plugins, true);
+            let mut changes = lock();
+            changes.plugins = plugins;
+            changes.loading = false;
+            drop(changes);
+            let plural = if count == 1 { "" } else { "s" };
+            return notifications::show(intern(format!("Found {count} commit{plural} from repository")));
+        }
+        log_update(move |logged| {
+            lock().loading = false;
+            notifications::show(match (checked, logged) {
+                (true, true) => return,
+                (true, false) => "Already up to date with repository",
+                (false, true) => "Logged commits from your latest update",
+                (false, false) => "Repository is up to date with your local copy",
+            });
+        });
     });
+}
+
+fn fetch() {
+    let mut changes = lock();
+    if changes.loading {
+        return;
+    }
+    changes.loading = true;
+    changes.error = None;
+    drop(changes);
+    check();
+}
+
+fn start() {
+    if state()["lastSeen"].is_null() {
+        save(|state| {
+            state["lastSeen"] = Value::from(HASH);
+            state["knownPlugins"] = names();
+        });
+    }
+    let state = state();
+    let mut changes = lock();
+    changes.started = true;
+    changes.loading = true;
+    changes.plugins = new_plugins(&state);
+    changes.history = history(&state);
+    drop(changes);
+    log_update(|logged| match logged {
+        true => lock().loading = false,
+        false => check(),
+    });
+}
+
+fn toggle_logs() {
+    let mut changes = lock();
+    changes.logs = !changes.logs;
+}
+
+fn clear_all() {
+    ARMED.store(false, Ordering::Relaxed);
+    save(|state| {
+        if let Some(state) = state.as_object_mut() {
+            state.remove("history");
+            state.remove("lastSeen");
+        }
+    });
+    let mut changes = lock();
+    changes.history.clear();
+    changes.logs = false;
+    drop(changes);
+    notifications::show("All logs have been cleared");
+}
+
+fn clear_armed() {
+    if ARMED.swap(true, Ordering::Relaxed) {
+        clear_all();
+    }
+}
+
+fn clear_log(arg: &'static str) {
+    let Some(id) = arg.strip_suffix(" clear") else { return };
+    save(|state| {
+        if let Some(history) = state["history"].as_array_mut() {
+            history.retain(|log| log["id"] != id);
+        }
+    });
+    let mut changes = lock();
+    changes.history = history(&state());
+    changes.expanded.remove(id);
+    drop(changes);
+    notifications::show("Log has been cleared");
+}
+
+fn expand(id: &'static str) {
+    let mut changes = lock();
+    if !changes.expanded.remove(id) {
+        changes.expanded.insert(id);
+    }
+}
+
+fn link(url: &'static str) {
+    super::equicord::open(OsStr::new(url));
 }
 
 pub fn render(g: &Gpui) -> Div {
-    if matches!(*STATE.lock().unwrap_or_else(|err| err.into_inner()), State::Idle) {
-        fetch();
+    if !lock().started {
+        start();
     }
-    static BUILD: OnceLock<String> = OnceLock::new();
-    let build = BUILD.get_or_init(|| format!("{REPO} at {}", &HASH[..HASH.len().min(7)]));
-    let page = g.child(
-        g.stack(16.0),
-        g.text_block(&SharedString::new("Changelog"), &SharedString::new(build)),
-    );
-    let page = g.child(page, g.action_row(false, None, &[("Fetch Changes", "", 0.0, fetch)]));
-    let state = STATE.lock().unwrap_or_else(|err| err.into_inner());
-    let page = match &*state {
-        State::Idle | State::Loading => g.child(page, g.text("Loading...", 14.0, 0.0, MUTED)),
-        State::Failed(message) => g.child(page, g.text(message, 14.0, 0.0, MUTED)),
-        State::Loaded(commits) if commits.is_empty() => g.child(page, g.text("You're up to date.", 14.0, 0.0, MUTED)),
-        State::Loaded(commits) => {
-            let list = commits.iter().fold(g.stack(12.0), |list, &(message, detail)| {
-                let commit = g.child(g.stack(2.0), g.text(message, 14.0, 600.0, TEXT));
-                g.child(list, g.child(commit, g.text(detail, 12.0, 0.0, MUTED)))
-            });
-            g.child(page, list)
-        }
+    let changes = lock();
+    let heading = |title, text| g.text_block(&SharedString::new(title), &SharedString::new(text));
+    let row = |justify: u8| {
+        g.style(g.flex(g.div()), |style| {
+            style.px::<2>(style.layout.gap, 8.0);
+            style.put(style.layout.align_items, CENTER);
+            style.put(style.layout.justify_content, justify);
+        })
     };
+    let commit = |commit: &Commit, linked: bool| {
+        let header = g.rich_text(
+            &[(commit.short, linked.then_some(commit.url)), (commit.by, None)],
+            12.0,
+            LINK,
+            link,
+        );
+        let card = g.child(g.card(4.0, 12.0, SURFACE, true), header);
+        g.child(card, g.text(commit.message, 14.0, 0.0, TEXT))
+    };
+
+    let mut page = g.child(
+        g.stack(16.0),
+        heading(
+            "Fetch Changes",
+            "Check the repository for new commits, plugin updates, and code changes. This will compare your current version with the latest available and show you what's new.",
+        ),
+    );
+    let label = match (changes.loading, changes.checked) {
+        (true, _) => "Loading...",
+        (false, true) => "Repository Up to Date",
+        (false, false) => "Fetch from Repository",
+    };
+    let variant = if changes.checked { POSITIVE } else { PRIMARY };
+    let mut controls = g.button_with(row(0), label, variant, SMALL, false, None, changes.loading, fetch);
+    if !changes.history.is_empty() {
+        let (label, variant) = match changes.logs {
+            true => ("Hide Logs", PRIMARY),
+            false => ("Show Logs", SECONDARY),
+        };
+        controls = g.button_with(controls, label, variant, SMALL, false, None, false, toggle_logs);
+        let clear = g
+            .confirm_button(g.div(), "Clear All Logs", DANGER, SMALL, None, false, &CLEAR)
+            .unwrap_or_else(|| {
+                let label = match ARMED.load(Ordering::Relaxed) {
+                    true => "Clear All",
+                    false => "Clear All Logs",
+                };
+                g.button_with(g.div(), label, DANGER, SMALL, false, None, false, clear_armed)
+            });
+        controls = g.child(controls, clear);
+    }
+    page = g.child(page, controls);
+    if let Some(error) = changes.error {
+        let content = g.rich_text(
+            &[
+                (error, None),
+                ("Make sure you have an internet connection and try again.", None),
+            ],
+            14.0,
+            RED,
+            link,
+        );
+        page = g.child(page, g.notice("icons/Warning.svg", RED, content));
+    }
+
+    static BUILD: OnceLock<[&'static str; 2]> = OnceLock::new();
+    let [hash, url] = *BUILD.get_or_init(|| {
+        [
+            format!("({})", short(HASH)),
+            format!("https://github.com/{REPO}/commit/{HASH}"),
+        ]
+        .map(|text| &*Box::leak(text.into_boxed_str()))
+    });
+    page = g.child(page, g.divider());
+    page = g.child(
+        page,
+        heading(
+            "Repository",
+            "This is the GitHub repository where Equicord fetches updates from.",
+        ),
+    );
+    page = g.child(
+        page,
+        g.rich_text(&[(REPO, Some(REPO_URL)), (hash, Some(url))], 14.0, LINK, link),
+    );
+
+    if !changes.commits.is_empty() || !changes.plugins.is_empty() {
+        page = g.child(page, g.divider());
+        page = g.child(
+            page,
+            heading(
+                "Recent Changes",
+                "These are the new commits and plugin updates since your last version. You can see what features were added, bugs were fixed, and which plugins received updates.",
+            ),
+        );
+        let mut found: Vec<_> = plugins::all()
+            .into_iter()
+            .filter(|plugin| changes.plugins.contains(&plugin.name))
+            .collect();
+        found.sort_unstable_by_key(|plugin| plugin.name);
+        if !found.is_empty() {
+            let title = intern(format!("New Plugins ({})", found.len()));
+            let mut section = g.child(g.card(8.0, 16.0, SURFACE, true), g.text(title, 16.0, 700.0, TEXT));
+            section = g.child(
+                section,
+                g.text(
+                    "The following plugins have been added in recent updates:",
+                    14.0,
+                    0.0,
+                    MUTED,
+                ),
+            );
+            for pair in found.chunks(2) {
+                let right = pair
+                    .get(1)
+                    .map_or_else(|| g.div(), |plugin| super::plugins::card(g, plugin));
+                section = g.child(
+                    section,
+                    super::plugins::halves(g, super::plugins::card(g, pair[0]), right),
+                );
+            }
+            page = g.child(page, section);
+        }
+        if !changes.commits.is_empty() {
+            let count = changes.commits.len();
+            let unit = if count == 1 { "commit" } else { "commits" };
+            let title = intern(format!("Code Changes ({count} {unit})"));
+            let list = changes.commits.iter().fold(
+                g.child(g.stack(8.0), g.text(title, 16.0, 700.0, TEXT)),
+                |list, entry| g.child(list, commit(entry, true)),
+            );
+            page = g.child(page, list);
+        }
+    } else if !changes.loading && changes.error.is_none() {
+        page = g.child(page, g.divider());
+        page = g.child(
+            page,
+            heading(
+                "Recent Changes",
+                "No commits available ahead of your current version. Click \"Fetch from Repository\" to check for new changes.",
+            ),
+        );
+    }
+
+    if changes.logs && !changes.history.is_empty() {
+        let count = changes.history.len();
+        let unit = if count == 1 { "log" } else { "logs" };
+        page = g.child(page, g.divider());
+        page = g.child(
+            page,
+            heading(
+                intern(format!("Update Logs ({count} {unit})")),
+                "A history of your previous update sessions with their commit history and plugin changes. Click on a log to expand it and see the details.",
+            ),
+        );
+        let now = now();
+        let all = plugins::all();
+        for log in &changes.history {
+            let expanded = changes.expanded.contains(log.id);
+            let minutes = now.saturating_sub(log.timestamp) / 60_000;
+            let (amount, unit) = match minutes {
+                0..60 => (minutes, "minute"),
+                60..1440 => (minutes / 60, "hour"),
+                _ => (minutes / 1440, "day"),
+            };
+            let mut meta = format!("{amount} {unit}{} ago", if amount == 1 { "" } else { "s" });
+            match log.commits.len() {
+                0 => meta.push_str(" • No new commits"),
+                count => meta.push_str(&format!(" • {count} commits available")),
+            }
+            if !log.plugins.is_empty() {
+                meta.push_str(&format!(" • {} new plugins", log.plugins.len()));
+            }
+            let info = g.child(
+                g.child(
+                    g.stack(2.0),
+                    g.rich_text(&[(log.title, Some(log.id))], 14.0, TEXT, expand),
+                ),
+                g.text(intern(meta), 12.0, 0.0, MUTED),
+            );
+            let chevron = match expanded {
+                true => "icons/ChevronSmallUp.svg",
+                false => "icons/ChevronSmallDown.svg",
+            };
+            let actions = g.child(row(0), g.hover_icon(chevron, 18.0, MUTED, MUTED));
+            let actions = g.button_for(
+                actions,
+                intern(format!("{} clear", log.id)),
+                "Clear Log",
+                DANGER_SECONDARY,
+                clear_log,
+            );
+            let mut card = g.child(
+                g.card(8.0, 12.0, SURFACE, true),
+                g.child(g.child(row(SPACE_BETWEEN), info), actions),
+            );
+            if expanded {
+                for &name in &log.plugins {
+                    let plugin = all.iter().find(|plugin| plugin.name == name);
+                    let author = plugin
+                        .and_then(|plugin| plugin.authors.first())
+                        .map_or("Unknown", |dev| dev.name);
+                    let description = plugin.map_or("No description available", |plugin| plugin.description);
+                    let entry = g.rich_text(&[(name, None), (author, None)], 14.0, LINK, link);
+                    let entry = g.child(
+                        g.child(g.card(4.0, 12.0, SURFACE, true), entry),
+                        g.text(description, 14.0, 0.0, MUTED),
+                    );
+                    card = g.child(card, entry);
+                }
+                for entry in &log.commits {
+                    card = g.child(card, commit(entry, false));
+                }
+            }
+            page = g.child(page, card);
+        }
+    }
     g.center(page)
 }

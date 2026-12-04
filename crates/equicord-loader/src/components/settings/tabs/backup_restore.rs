@@ -9,6 +9,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use crate::api::notifications;
 use crate::api::settings_model::{self, Literal, TOGGLES};
 use crate::components::gpui::{Div, Gpui, SharedString};
 use crate::log;
@@ -72,19 +73,26 @@ const OFN_FILEMUSTEXIST: u32 = 0x1000;
 #[cfg(windows)]
 const OFN_EXPLORER: u32 = 0x80000;
 
+const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
+const YELLOW: [f32; 4] = [0.11, 0.9, 0.55, 1.0];
+
+// Mana button variants.
+const PRIMARY: u8 = 0;
+const SECONDARY: u8 = 1;
+
 static STATUS: Mutex<Option<&'static str>> = Mutex::new(None);
 
 #[cfg(windows)]
-fn pick(save: bool) -> Option<PathBuf> {
+fn pick(save: Option<&str>) -> Option<PathBuf> {
     let filter: Vec<u16> = "JSON\0*.json\0\0".encode_utf16().collect();
     let extension: Vec<u16> = "json\0".encode_utf16().collect();
     let mut file = [0u16; 1024];
-    if save {
+    if let Some(kind) = save {
         let mut time = [0u16; 8];
         // SAFETY: SYSTEMTIME is eight u16 fields.
         unsafe { GetLocalTime(&mut time) };
         let name = format!(
-            "equicord-settings-backup-{:04}-{:02}-{:02}.json",
+            "equicord-{kind}-backup-{:04}-{:02}-{:02}.json",
             time[0], time[1], time[3]
         );
         for (slot, unit) in file.iter_mut().zip(name.encode_utf16()) {
@@ -94,7 +102,7 @@ fn pick(save: bool) -> Option<PathBuf> {
     // Desktop Equicord keeps its settings.json here.
     let initial: Option<Vec<u16>> = std::env::var_os("APPDATA")
         .map(|dir| PathBuf::from(dir).join("Equicord").join("settings"))
-        .filter(|dir| !save && dir.is_dir())
+        .filter(|dir| save.is_none() && dir.is_dir())
         .map(|dir| dir.as_os_str().encode_wide().chain([0]).collect());
     // SAFETY: all-zero is a valid OPENFILENAMEW (null pointers, no flags).
     let mut dialog: OpenFileName = unsafe { std::mem::zeroed() };
@@ -104,12 +112,18 @@ fn pick(save: bool) -> Option<PathBuf> {
     dialog.max_file = file.len() as u32;
     dialog.initial_dir = initial.as_ref().map_or(std::ptr::null(), |dir| dir.as_ptr());
     dialog.default_ext = extension.as_ptr();
-    dialog.flags =
-        OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | if save { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST };
+    dialog.flags = OFN_EXPLORER
+        | OFN_NOCHANGEDIR
+        | OFN_PATHMUSTEXIST
+        | if save.is_some() {
+            OFN_OVERWRITEPROMPT
+        } else {
+            OFN_FILEMUSTEXIST
+        };
     // SAFETY: every buffer the dialog points at outlives the modal call.
     let picked = unsafe {
         CoInitializeEx(std::ptr::null_mut(), 0x2);
-        if save {
+        if save.is_some() {
             GetSaveFileNameW(&mut dialog)
         } else {
             GetOpenFileNameW(&mut dialog)
@@ -120,12 +134,12 @@ fn pick(save: bool) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn pick(save: bool) -> Option<PathBuf> {
+fn pick(save: Option<&str>) -> Option<PathBuf> {
     let mut dialog = std::process::Command::new("zenity");
     dialog
         .env_remove("LD_PRELOAD")
         .args(["--file-selection", "--file-filter=JSON | *.json"]);
-    if save {
+    if let Some(kind) = save {
         let date = std::process::Command::new("date")
             .env_remove("LD_PRELOAD")
             .arg("+%F")
@@ -134,7 +148,7 @@ fn pick(save: bool) -> Option<PathBuf> {
             .unwrap_or_default();
         dialog
             .args(["--save", "--confirm-overwrite"])
-            .arg(format!("--filename=equicord-settings-backup-{date}.json"));
+            .arg(format!("--filename=equicord-{kind}-backup-{date}.json"));
     } else if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
@@ -154,21 +168,24 @@ fn pick(save: bool) -> Option<PathBuf> {
     (output.status.success() && !path.is_empty()).then(|| PathBuf::from(OsString::from_vec(path.to_vec())))
 }
 
-fn report(status: String) {
+fn report(status: String) -> &'static str {
     log(&format!("settings: {status}"));
+    // Native text is borrowed for as long as Phoenix keeps the element.
+    let status: &'static str = Box::leak(status.into_boxed_str());
     if let Ok(mut slot) = STATUS.lock() {
-        // Native text is borrowed for as long as Phoenix keeps the element.
-        *slot = Some(Box::leak(status.into_boxed_str()));
+        *slot = Some(status);
     }
+    status
 }
 
 // Parsed JSON takes many times the file's size in memory.
 const IMPORT_LIMIT: u64 = 8 << 20;
 
 // The dialogs pump messages, so they run off the GPUI thread.
-fn import_settings() {
-    std::thread::spawn(|| {
-        let Some(path) = pick(false) else { return };
+// Plugins covers the plugin settings, All adds the top-level toggles.
+fn import_settings(label: &'static str) {
+    std::thread::spawn(move || {
+        let Some(path) = pick(None) else { return };
         let mut bytes = Vec::new();
         let json = std::fs::File::open(&path)
             .and_then(|file| file.take(IMPORT_LIMIT + 1).read_to_end(&mut bytes))
@@ -177,53 +194,116 @@ fn import_settings() {
                 true => Err("that file is too large to be a settings backup".to_owned()),
                 false => serde_json::from_slice(&bytes).map_err(|err| err.to_string()),
             });
-        let keys = TOGGLES
+        let toggles = TOGGLES
             .iter()
-            .map(|t| (t.key.to_owned(), Literal::Bool(t.default)))
-            .chain(plugins::setting_keys());
+            .filter(|_| label == "Import All Settings")
+            .map(|t| (t.key.to_owned(), Literal::Bool(t.default)));
+        let keys = toggles.chain(plugins::setting_keys());
         let imported = json.and_then(|json| settings_model::import(&json, keys).map_err(|err| err.to_string()));
-        report(match imported {
-            Ok(0) => "That file has no Equicord settings.".to_owned(),
-            Ok(count) => format!("Imported {count} settings."),
-            Err(err) => format!("Import failed: {err}."),
-        });
+        match imported {
+            Ok(0) => notifications::show(report(
+                "Failed to import settings: That file has no Equicord settings.".to_owned(),
+            )),
+            Ok(count) => {
+                report(format!("Imported {count} settings."));
+                notifications::show("Settings successfully imported. Restart to apply changes!");
+            }
+            Err(err) => notifications::show(report(format!("Failed to import settings: {err}"))),
+        }
     });
 }
 
-fn export_settings() {
-    std::thread::spawn(|| {
-        let Some(path) = pick(true) else { return };
-        let keys = TOGGLES
+fn export_settings(label: &'static str) {
+    std::thread::spawn(move || {
+        let all = label == "Export All Settings";
+        let Some(path) = pick(Some(if all { "all" } else { "plugins" })) else {
+            return;
+        };
+        let toggles = TOGGLES
             .iter()
-            .map(|t| (t.key.to_owned(), Literal::Bool(t.default)))
-            .chain(plugins::setting_keys());
+            .filter(|_| all)
+            .map(|t| (t.key.to_owned(), Literal::Bool(t.default)));
+        let keys = toggles.chain(plugins::setting_keys());
         let text = serde_json::to_string_pretty(&settings_model::export(keys)).unwrap_or_default();
-        report(match std::fs::write(&path, text) {
-            Ok(()) => format!("Exported to {}.", path.display()),
-            Err(err) => format!("Export failed: {err}"),
-        });
+        match std::fs::write(&path, text) {
+            Ok(()) => {
+                report(format!("Exported to {}.", path.display()));
+            }
+            Err(err) => {
+                report(format!("Export failed: {err}"));
+                notifications::show("Failed to export settings, check console");
+            }
+        }
     });
 }
 
 pub fn render(g: &Gpui) -> Div {
     let status = STATUS.lock().ok().and_then(|status| *status);
-    let page = g.child(
+    let heading = |title, text| g.text_block(&SharedString::new(title), &SharedString::new(text));
+    let row = || {
+        g.style(g.flex(g.div()), |style| {
+            style.px::<2>(style.layout.gap, 8.0);
+            style.put(style.layout.flex_wrap, 1u8);
+        })
+    };
+    let mut page = g.child(
         g.stack(16.0),
-        g.text_block(
-            &SharedString::new("Backup & Restore"),
-            &SharedString::new(status.unwrap_or("Import and export your Equicord settings as a JSON file.")),
+        heading(
+            "Backup & Restore",
+            "Import and export your Equicord settings as a JSON file. This allows you to easily transfer your settings to another device, or recover them after reinstalling Equicord or Discord.",
         ),
     );
-    let page = g.child(
-        page,
-        g.action_row(
-            false,
+    let warning = g.rich_text(
+        &[(
+            "Importing a settings file will overwrite your current settings. Make sure to export a backup first if you want to keep your current configuration.",
             None,
-            &[
-                ("Import Settings", "", 0.0, import_settings),
-                ("Export Settings", "", 0.0, export_settings),
-            ],
+        )],
+        14.0,
+        YELLOW,
+        |_| {},
+    );
+    page = g.child(page, g.notice("icons/Warning.svg", YELLOW, warning));
+    page = g.child(page, heading("What's included in a backup", "• Plugin Settings"));
+    page = g.child(page, g.divider());
+    page = g.child(
+        page,
+        heading(
+            "Import Settings",
+            "Select a previously exported settings file to restore your configuration. This will replace all your current settings with the ones from the backup.",
         ),
     );
+    let import = g.button_for(
+        row(),
+        "Import All Settings",
+        "Import All Settings",
+        SECONDARY,
+        import_settings,
+    );
+    page = g.child(
+        page,
+        g.button_for(import, "Import Plugins", "Import Plugins", PRIMARY, import_settings),
+    );
+    page = g.child(page, g.divider());
+    page = g.child(
+        page,
+        heading(
+            "Export Settings",
+            "Download your current settings as a backup file. You can export everything at once, or choose to export only specific parts of your configuration.",
+        ),
+    );
+    let export = g.button_for(
+        row(),
+        "Export All Settings",
+        "Export All Settings",
+        SECONDARY,
+        export_settings,
+    );
+    page = g.child(
+        page,
+        g.button_for(export, "Export Plugins", "Export Plugins", PRIMARY, export_settings),
+    );
+    if let Some(status) = status {
+        page = g.child(page, g.text(status, 14.0, 0.0, MUTED));
+    }
     g.center(page)
 }
