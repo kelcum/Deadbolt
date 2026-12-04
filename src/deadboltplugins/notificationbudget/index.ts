@@ -3,6 +3,7 @@
  * Copyright (c) 2026 dxcoy
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
+
 import { ApplicationCommandInputType, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
