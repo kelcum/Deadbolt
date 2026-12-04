@@ -1175,9 +1175,9 @@ mod tests {
     fn locates_linux_builders() {
         let Some((_memory, image, basics, builders, sidebar, loader)) = located(
             "EQUICORD_TEST_ELF",
-            [0x248, 0x328, 0x558],
-            [0x40, 0x230, 0x248, 0x298, 0x328, 0x323],
-            0x61f,
+            [0x258, 0x400, 0x600],
+            [0x40, 0x240, 0x258, 0x2b0, 0x320, 0x31c],
+            0x5bc,
         ) else {
             return;
         };
@@ -1193,7 +1193,7 @@ mod tests {
                 basics.div_child_button
             ]
             .map(rva),
-            [0x15446f60, 0x19372700, 0x1547e1f0, 0x1547e510, 0x154669d0, 0x15331d60, 0x133b9368],
+            [0xb1319e0, 0x1aabdef0, 0xb4015b0, 0xb401630, 0xb132bd0, 0xb140830, 0x1525c55a],
         );
         assert_eq!(
             [
@@ -1206,7 +1206,7 @@ mod tests {
                 builders.button_new
             ]
             .map(rva),
-            [0x15331dd0, 0x15285e60, 0x1532de10, 0x95b523b, 0x132e1ec7, 0x946dd6b, 0x13481af2],
+            [0xb6c6f70, 0xb133670, 0xb132f30, 0xab203c0, 0x155da3de, 0xc1f94d9, 0x15c34101],
         );
         assert_eq!(
             [
@@ -1217,7 +1217,7 @@ mod tests {
                 builders.raster.add
             ]
             .map(rva),
-            [0x154470e0, 0x14016ea0, 0x14658a10, 0x14180890, 0x150d96b0],
+            [0xb4ed0f0, 0xb4ed160, 0xb4f0d30, 0x164d48e0, 0x16dc4b60],
         );
         let s = &sidebar;
         assert_eq!(
@@ -1233,16 +1233,16 @@ mod tests {
                 loader
             ]
             .map(rva),
-            [0x957f6f0, 0x957de69, 0x1267546b, 0x144901c0, 0x12675449, 0x12675b25, 0x193724f0, 0x2933948, 0x12afb4f2],
+            [0xc08346b, 0xc063f8f, 0xc0753af, 0xaf85ad0, 0xc0703ce, 0xc081bc3, 0x1aabdce0, 0x2815520, 0xbe54f98],
         );
         assert_eq!(
             [&s.table_starts, &s.table_ends, &s.bounds, &s.icon_sites]
                 .map(|sites| sites.iter().map(|&site| rva(site)).collect::<Vec<_>>()),
             [
-                vec![0x955f2da, 0x9583a93, 0x9583b2a, 0x95e1bc4],
-                vec![0x955f2ea],
-                vec![0x9583a89, 0x95e1bd3, 0x95e1c13],
-                vec![0x95798ef]
+                vec![0xc2cf1a5, 0xc327f70, 0xc327fff, 0xc35aa5b],
+                vec![0xc2cf1b5],
+                vec![0xc327f66, 0xc35aa6a, 0xc35aaaa],
+                vec![0xc075a6d]
             ],
         );
     }

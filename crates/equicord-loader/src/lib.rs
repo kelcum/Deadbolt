@@ -218,7 +218,10 @@ mod tests {
 static CTOR: extern "C" fn() = {
     extern "C" fn ctor() {
         #[cfg(target_os = "linux")]
-        if !std::env::current_exe().is_ok_and(|path| path.file_name().is_some_and(|name| name == "discord-phoenix")) {
+        if !std::env::current_exe().is_ok_and(|path| {
+            path.file_name()
+                .is_some_and(|name| name == "discord-phoenix" || name == "DiscordDevelopment")
+        }) {
             return;
         }
         on_attach();

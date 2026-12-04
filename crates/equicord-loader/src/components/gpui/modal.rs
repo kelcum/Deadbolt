@@ -792,7 +792,7 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
     };
     let into_any = *into_any;
     let avatar_len = code(image, *source, 0x100)?
-        .windows(3)
+        .windows(4)
         .find(|copy| {
             copy[0].mnemonic() == Mnemonic::Mov
                 && copy[0].op0_register() == args32[2]
@@ -1680,8 +1680,17 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
     }
     let mut makers: Vec<usize> = builder
         .iter()
-        .filter(|ins| ins.mnemonic() == Mnemonic::Call && ins.op0_kind() == OpKind::NearBranch64)
-        .map(|ins| ins.near_branch_target() as usize)
+        .enumerate()
+        .filter(|(_, ins)| ins.mnemonic() == Mnemonic::Call)
+        .filter_map(|(at, ins)| match ins.op0_kind() {
+            OpKind::Register => builder[..at]
+                .iter()
+                .rfind(|load| load.mnemonic() == Mnemonic::Mov && load.op0_register() == ins.op0_register())
+                .filter(|load| load.is_ip_rel_memory_operand())
+                .and_then(|load| image.read(load.ip_rel_memory_address() as usize, 8))
+                .map(|slot| usize::from_le_bytes(slot.try_into().unwrap())),
+            _ => call_target(image, ins),
+        })
         .collect();
     let calls = makers.len();
     makers.dedup();
@@ -1700,6 +1709,7 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
     if calls != 4 || !reads_hash {
         return Err("confirm Message maker does not take an intl record".to_owned());
     }
+    // On Linux the maker is called through its GOT slot, or a register loaded from it.
     let tail = |function: usize, len: usize| -> Result<usize, String> {
         let (start, end) = image.function_bounds(function).unwrap_or((function, function + len));
         code(image, function, (end - function).min(len))?
@@ -1714,7 +1724,12 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
         .function_bounds(body_drop)
         .filter(|&(start, _)| start == body_drop)
         .ok_or("confirm body drop has no unwind info")?;
-    let drop_code = code(image, body_drop, drop_end - body_drop)?;
+    let cancel_drop = tail(body_drop, 0x80)?;
+    // Linux keeps the landing pads after the tail jump.
+    let drop_code: Vec<_> = code(image, body_drop, drop_end - body_drop)?
+        .into_iter()
+        .take_while(|ins| ins.mnemonic() != Mnemonic::Jmp || ins.near_branch_target() as usize != cancel_drop)
+        .collect();
     let mut fields = Vec::new();
     let mut message_drop = None;
     for pair in drop_code.windows(2) {
@@ -1733,7 +1748,6 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
         fields.push(field);
     }
     let message_drop = message_drop.ok_or("confirm body drop calls nothing")? as usize;
-    let cancel_drop = tail(body_drop, 0x80)?;
     let option = match code(image, cancel_drop, 0x10)?.as_slice() {
         [test, skip, step, jmp, ..]
             if test.mnemonic() == Mnemonic::Cmp
@@ -2893,22 +2907,19 @@ mod tests {
             "EQUICORD_TEST_ELF",
             Expected {
                 modals: [
-                    0x2e0, 0x95b3d17, 0x1539f570, 0x28, 0x1d0, 0x153de5a0, 0x1269689b, 0x788, 0x125d3c09, 0x68,
+                    0x360, 0xc063ec1, 0xaf77e20, 0x28, 0x238, 0xaf77260, 0xadf37af, 0x8f0, 0x10dbdf5a, 0xf0,
                 ],
-                tooltip: (0x238, 0x321),
+                tooltip: (0x250, 0x319),
                 views: [
-                    0x778, 0x7c0, 0x153f9e60, 0x135a8c40, 0x126fbbc0, 0x13d83810, 0x358, 0x208,
+                    0x8e0, 0x938, 0xb120070, 0x15c7ea80, 0x155bbb1c, 0x1621e910, 0x368, 0x218,
                 ],
-                confirm: Ok(Confirm::Labels {
-                    cancel: 0x48,
-                    variant: 0x60,
-                }),
-                scope: Ok(0x126f73e3),
+                confirm: Ok(Confirm::Records { cancel_drop: 0xc1c40a1 }),
+                scope: Ok(0x157207b2),
                 avatars: Ok([
-                    0x13534f28, 0x1354cbfc, 0x1270ae5f, 0x14353eb0, 0x132dbb37, 0x13621fa0, 0x14651cc0, 0x176,
+                    0x15bd162c, 0x15bddf5c, 0xbbaa78e, 0xbbaa8d0, 0x155c7a3f, 0x15cd5750, 0xb6c38f0, 0x179,
                 ]),
-                profile: Ok([0x928, 0x1268bc47, 0x51, 0x126d77a6, 0x9dea0b2]),
-                inputs: Ok([0x1539f570, 0x133ab2e6, 0x132e52d5, 0x144489d0, 0x133b80d5, 0x78, 0x98]),
+                profile: Ok([0xab0, 0x1568cb5f, 0x51, 0x156f2886, 0xcc1232f]),
+                inputs: Ok([0xaf77e20, 0x108b0432, 0x1513ef4c, 0x15f9e2a0, 0xd13b3ec, 0x98, 0xe8]),
             },
         );
     }

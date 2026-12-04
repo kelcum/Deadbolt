@@ -30,11 +30,17 @@ log_file="$test_dir/main/equicord.log"
 test "$(grep -c 'loaded into ' "$log_file")" -eq 1
 grep -Fq "loaded into $test_dir/discord-phoenix " "$log_file"
 grep -Eq 'Equicord [^ ]+ on linux x86_64' "$log_file"
-grep -Fq 'access gate: caller pattern not unique (0 matches)' "$log_file"
+grep -Fq 'access gate: blocked string not unique (0 refs)' "$log_file"
 grep -Fq 'hook: self-test ok' "$log_file"
-grep -Fq 'build expiry: locator not unique (0 matches)' "$log_file"
-grep -Fq 'settings: Linux page unavailable: This Phoenix build is not supported' "$log_file"
+grep -Fq 'build expiry: anchor not found (no candidates)' "$log_file"
+grep -Fq 'settings: GPUI anchor "set-devmode" is missing' "$log_file"
 grep -Eq '\(pid [0-9]+, unix_ms [0-9]+\)' "$log_file"
+
+printf '%s\n' 'Checking the DiscordDevelopment executable.'
+cp /bin/sh "$test_dir/DiscordDevelopment"
+EQUICORD_HOME="$test_dir/development" ./target/release/equicord-inject \
+    "$test_dir/DiscordDevelopment" -c 'sleep 1; :'
+grep -Fq "loaded into $test_dir/DiscordDevelopment " "$test_dir/development/equicord.log"
 
 
 settings_file="$test_dir/main/settings/native.cfg"

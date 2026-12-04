@@ -130,12 +130,12 @@ fn load() -> io::Result<Trace> {
     };
     #[cfg(target_os = "linux")]
     let path = {
-        let state = std::env::var_os("XDG_STATE_HOME")
+        let config = std::env::var_os("XDG_CONFIG_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "The Phoenix log directory is unavailable."))?;
-        state.join("discord-phoenix/logs/discord-desktop.log")
+        config.join("discord-phoenix/logs/discord-desktop.log")
     };
     let trace = read_trace(File::open(path)?, std::process::id())?;
     crate::log(&format!(

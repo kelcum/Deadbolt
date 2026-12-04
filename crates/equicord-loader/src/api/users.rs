@@ -258,7 +258,7 @@ mod tests {
         };
         let (builder, store) = super::locate(&image).unwrap();
         let rva = |address: usize| address - image.base;
-        assert_eq!(rva(builder), 0x1354cbfc);
+        assert_eq!(rva(builder), 0x15bddf5c);
         assert_eq!(
             (
                 rva(store.read),
@@ -267,7 +267,7 @@ mod tests {
                 store.users,
                 store.current
             ),
-            (0x169a39b0, 0x1879d5d0, 0x134ad288, 0x3cc0, 0x8e98)
+            (0xac5ca50, 0x1a339170, 0xac80749, 0x43e0, 0x8d68)
         );
     }
 }

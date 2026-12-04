@@ -148,14 +148,14 @@ pub fn start() {
     };
     #[cfg(target_os = "linux")]
     let root = {
-        let Some(data) = std::env::var_os("XDG_DATA_HOME")
+        let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         else {
             return;
         };
-        data.join("discord-phoenix")
+        config.join("discord-phoenix")
     };
     let Some(memory) = Db::open(c":memory:", 2 | 4) else {
         return;

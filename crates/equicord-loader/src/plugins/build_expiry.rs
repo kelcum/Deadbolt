@@ -122,7 +122,17 @@ fn locate(image: &Image, arg: Register) -> Result<(usize, Vec<u8>), String> {
                     .iter()
                     .rev()
                     .find(|ins| !checks(ins))
-                    .filter(|ins| zeroes(ins))?;
+                    .filter(|ins| zeroes(ins))
+                    .or_else(|| {
+                        code.iter().enumerate().find_map(|(i, ins)| {
+                            (zeroes(ins)
+                                && code[i + 1..]
+                                    .iter()
+                                    .take_while(|ins| checks(ins))
+                                    .any(|ins| ins.near_branch_target() == store.ip()))
+                            .then_some(ins)
+                        })
+                    })?;
                 let mut bytes = image.read(xor.ip() as usize, xor.len())?.to_vec();
                 bytes.extend(image.read(store.ip() as usize, (ret.next_ip() - store.ip()) as usize)?);
                 Some(bytes)
@@ -146,7 +156,7 @@ mod tests {
     fn locates_the_expiry_state() {
         for (variable, arg, expected) in [
             ("EQUICORD_TEST_PE", Register::RCX, 0x3babe0),
-            ("EQUICORD_TEST_ELF", Register::RDI, 0x1924ad40),
+            ("EQUICORD_TEST_ELF", Register::RDI, 0xb1a8790),
         ] {
             let Some((_memory, image)) = load(variable) else {
                 continue;

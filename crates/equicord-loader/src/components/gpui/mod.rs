@@ -174,10 +174,8 @@ fn prepare_clipboard(image: &Image) -> Result<(usize, usize, [usize; 2], [usize;
                 Mnemonic::Call if drop.is_none() => {
                     drop = Some(*direct_calls(image, ip, ins.len(), false).ok()?.first()?)
                 }
-                Mnemonic::Jmp if ins.op0_kind() == OpKind::NearBranch64 => {
-                    return Some([drop?, ins.near_branch_target() as usize])
-                }
-                Mnemonic::Call | Mnemonic::Jmp | Mnemonic::Ret | Mnemonic::Ud2 => return None,
+                Mnemonic::Jmp => return Some([drop?, locate::branch_target(image, &ins)?]),
+                Mnemonic::Call | Mnemonic::Ret | Mnemonic::Ud2 => return None,
                 _ if ins.op0_kind() == OpKind::NearBranch64 => return None,
                 _ => {}
             }
@@ -379,7 +377,13 @@ fn prepare_button_fields(image: &Image, button_size: usize) -> Result<(usize, us
                 && pair[1].mnemonic() == Mnemonic::Je
         })
         .ok_or("subscribed flag test missing")?;
-    let flag = code[test].op0_register();
+    let flag = code[test].op0_register().full_register();
+    // Linux stores the register the flag was copied from.
+    let copied = code[..test]
+        .iter()
+        .rfind(|ins| ins.op0_kind() == OpKind::Register && ins.op0_register().full_register() == flag)
+        .filter(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Register)
+        .map(|ins| ins.op1_register().full_register());
     let disabled = code[..test]
         .iter()
         .rfind(|ins| {
@@ -387,7 +391,7 @@ fn prepare_button_fields(image: &Image, button_size: usize) -> Result<(usize, us
                 && ins.op0_kind() == OpKind::Memory
                 && ins.memory_size() == MemorySize::UInt8
                 && ins.op1_kind() == OpKind::Register
-                && ins.op1_register() == flag
+                && (ins.op1_register().full_register() == flag || Some(ins.op1_register().full_register()) == copied)
                 && !stack(ins)
         })
         .ok_or("button disabled field missing")?
@@ -1195,7 +1199,7 @@ mod tests {
 
     #[test]
     fn locates_hover_style() {
-        for (variable, expected) in [("EQUICORD_TEST_PE", 0xcf20e10), ("EQUICORD_TEST_ELF", 0x1546e000)] {
+        for (variable, expected) in [("EQUICORD_TEST_PE", 0xcf20e10), ("EQUICORD_TEST_ELF", 0xb114810)] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
@@ -1214,12 +1218,7 @@ mod tests {
             ),
             (
                 "EQUICORD_TEST_ELF",
-                (
-                    0x153de570,
-                    0x153c1170,
-                    [0x154787c0, 0x13cba330],
-                    [0x1932da3e, 0x1932d9aa],
-                ),
+                (0x171286b0, 0x171182d0, [0x17169cd0, 0xabf6370], [0xab237f1, 0xab237f2]),
             ),
         ] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
@@ -1242,7 +1241,7 @@ mod tests {
     fn locates_controls() {
         for (variable, expected) in [
             ("EQUICORD_TEST_PE", [0x98, 0xb0, 0x315, 0x30b]),
-            ("EQUICORD_TEST_ELF", [0x98, 0xb0, 0x31d, 0x313]),
+            ("EQUICORD_TEST_ELF", [0x98, 0xb0, 0x315, 0x30b]),
         ] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
@@ -1262,33 +1261,34 @@ mod tests {
         }
     }
 
-    // The ELF in the test folder is an older build; only the Windows build is pinned.
     #[test]
     fn locates_button_and_switch_fields() {
-        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
-            return;
-        };
-        let developer_mode = anchor(&image, b"set-devmode").unwrap();
-        let basics = locate::basics(&image, developer_mode).unwrap();
-        let controls = controls(&image, developer_mode, &basics).unwrap();
-        let builders = &controls.builders;
-        assert_eq!(prepare_button_fields(&image, builders.button_size), Ok((0x302, 0x305)));
-        assert_eq!(
-            prepare_switch_disabled(&image, builders.switch_new, builders.switch_size),
-            Ok(0x251)
-        );
-        let names = locate::icon_names(&image, "icons/Settings.svg").unwrap();
-        let ids: Vec<u16> = [
-            "icons/Settings.svg",
-            "icons/Refresh.svg",
-            "icons/CloudUpload.svg",
-            "icons/CloudDownload.svg",
-            "icons/Trash.svg",
-            "icons/Skull.svg",
-        ]
-        .iter()
-        .map(|&path| names.iter().find(|(name, _)| name == path).unwrap().1)
-        .collect();
-        assert_eq!(ids, [547, 524, 143, 142, 640, 565]);
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let developer_mode = anchor(&image, b"set-devmode").unwrap();
+            let basics = locate::basics(&image, developer_mode).unwrap();
+            let controls = controls(&image, developer_mode, &basics).unwrap();
+            let builders = &controls.builders;
+            assert_eq!(prepare_button_fields(&image, builders.button_size), Ok((0x302, 0x305)));
+            assert_eq!(
+                prepare_switch_disabled(&image, builders.switch_new, builders.switch_size),
+                Ok(0x251)
+            );
+            let names = locate::icon_names(&image, "icons/Settings.svg").unwrap();
+            let ids: Vec<u16> = [
+                "icons/Settings.svg",
+                "icons/Refresh.svg",
+                "icons/CloudUpload.svg",
+                "icons/CloudDownload.svg",
+                "icons/Trash.svg",
+                "icons/Skull.svg",
+            ]
+            .iter()
+            .map(|&path| names.iter().find(|(name, _)| name == path).unwrap().1)
+            .collect();
+            assert_eq!(ids, [547, 524, 143, 142, 640, 565]);
+        }
     }
 }

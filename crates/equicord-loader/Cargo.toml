@@ -13,7 +13,7 @@ dev = []
 
 [dependencies]
 memchr = "2"
-iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "encoder", "block_encoder"] }
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "encoder", "block_encoder", "instr_info"] }
 
 rquickjs = { version = "0.15", default-features = false, features = ["std"] }
 serde_json = { version = "1", features = ["raw_value"] }

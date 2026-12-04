@@ -187,8 +187,6 @@ extern "C" fn eq_section_render(
         }
         Some(&(name, "DESKTOP_EQUICORD_CLOUD", _)) => {
             gpui::remember_workspace(view, app);
-            // The window argument is only checked in the Windows build.
-            let window = if cfg!(windows) { window } else { core::ptr::null_mut() };
             gpui::with_window(app, window, || render_when_ready(&g, name, tabs::cloud::render))
         }
         Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
