@@ -801,3 +801,256 @@ fn message_notifier_toasts_chosen_users() {
     assert_eq!(*TOASTS.lock().unwrap(), ["One sent a message", "two sent a message"]);
     plugins::unregister("MessageNotifier");
 }
+
+#[test]
+fn fetch_takes_only_https_and_settles_like_the_web() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestFetch",
+        r#"equicord.definePlugin({
+            async start() {
+                const failed = [];
+                for (const url of ["http://example.com", "/users/@me", "https://"]) {
+                    try { await fetch(url) } catch (e) { failed.push(e.constructor.name) }
+                }
+                try { await fetch("https://example.com", { method: "POST", body: {} }) } catch (e) { failed.push(e.message) }
+                equicord.storage.set("failed", failed);
+                const response = await fetch(new URL("https://example.com/rules?x=1"));
+                equicord.storage.set("got", [response.url, response.status, response.ok, response.headers.get("Content-Type"), await response.json()]);
+                const missing = await fetch("https://example.com/missing");
+                equicord.storage.set("missing", [missing.ok, await missing.text()]);
+            },
+        })"#,
+    );
+    assert_eq!(
+        rig.storage("TestFetch")["failed"],
+        json!(["TypeError", "TypeError", "TypeError", "body must be a string"])
+    );
+    rig.engine.handle(Task::Settled {
+        plugin: "TestFetch".to_owned(),
+        id: 1,
+        json: json!({ "status": 200, "headers": { "content-type": "application/json" }, "text": r#"{"a":1}"# })
+            .to_string(),
+    });
+    assert_eq!(
+        rig.storage("TestFetch")["got"],
+        json!(["https://example.com/rules?x=1", 200, true, "application/json", { "a": 1 }])
+    );
+    rig.engine.handle(Task::Settled {
+        plugin: "TestFetch".to_owned(),
+        id: 2,
+        json: json!({ "status": 404, "headers": {}, "text": "gone" }).to_string(),
+    });
+    assert_eq!(rig.storage("TestFetch")["missing"], json!([false, "gone"]));
+}
+
+#[test]
+fn fetch_without_phoenix_fails_with_a_reason() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestFetchOffline",
+        r#"equicord.definePlugin({
+            async start() {
+                try { await fetch("https://example.com") } catch (e) { equicord.storage.set("error", e.message) }
+            },
+        })"#,
+    );
+    rig.pump();
+    assert!(rig.storage("TestFetchOffline")["error"].is_string());
+}
+
+fn expect(name: &str, cases: &[(&str, Value)]) {
+    let mut rig = Rig::new();
+    let runs: Vec<String> = cases.iter().map(|(case, _)| format!("() => {case}")).collect();
+    rig.load(
+        name,
+        &format!(
+            r#"equicord.definePlugin({{ start() {{
+                const out = [];
+                for (const run of [{}]) {{
+                    try {{ out.push(run()) }} catch (e) {{ out.push(e.name) }}
+                }}
+                equicord.storage.set("out", out);
+            }} }})"#,
+            runs.join(",\n")
+        ),
+    );
+    let out = rig.storage(name)["out"].as_array().cloned().unwrap_or_default();
+    assert_eq!(out.len(), cases.len(), "the cases did not all run");
+    for ((case, expected), got) in cases.iter().zip(&out) {
+        assert_eq!(got, expected, "{case}");
+    }
+}
+
+#[test]
+fn urls_parse_resolve_and_serialize() {
+    expect(
+        "TestUrl",
+        &[
+            (
+                r#"new URL("HTTPS://User:Pw@Example.COM:443/a/./b/../c?q=1#h").href"#,
+                json!("https://User:Pw@example.com/a/c?q=1#h"),
+            ),
+            (r#"new URL("https://example.com").pathname"#, json!("/")),
+            (
+                r#"new URL("http://example.com:8080/x").host"#,
+                json!("example.com:8080"),
+            ),
+            (
+                r#"new URL("https://example.com/a b?c d#e f").href"#,
+                json!("https://example.com/a%20b?c%20d#e%20f"),
+            ),
+            (r#"new URL("https://example.com/\u00fc").pathname"#, json!("/%C3%BC")),
+            (
+                r#"new URL("../d?x", "https://example.com/a/b/c").href"#,
+                json!("https://example.com/a/d?x"),
+            ),
+            (
+                r#"new URL("//cdn.example.com/x", "https://example.com/a").href"#,
+                json!("https://cdn.example.com/x"),
+            ),
+            (
+                r#"new URL("?y=2", "https://example.com/a?x=1#z").href"#,
+                json!("https://example.com/a?y=2"),
+            ),
+            (
+                r##"new URL("#top", "https://example.com/a?x=1").href"##,
+                json!("https://example.com/a?x=1#top"),
+            ),
+            (
+                r#"new URL("https:\\\\example.com\\a\\b").href"#,
+                json!("https://example.com/a/b"),
+            ),
+            (
+                r#"new URL("mailto:someone@example.com").pathname"#,
+                json!("someone@example.com"),
+            ),
+            (r#"new URL("file:///C:/x/y.txt").href"#, json!("file:///C:/x/y.txt")),
+            (r#"new URL("discord://-/channels/1").host"#, json!("-")),
+            (
+                r#"new URL("https://example.com/a").origin"#,
+                json!("https://example.com"),
+            ),
+            (r#"new URL("https://[::1]:8000/").hostname"#, json!("[::1]")),
+            (r#"new URL("not a url")"#, json!("TypeError")),
+            (r#"new URL("https://")"#, json!("TypeError")),
+            (r#"new URL("https://exa mple.com")"#, json!("TypeError")),
+            (r#"new URL("https://example.com:99999")"#, json!("TypeError")),
+            (r#"new URL("x", "nope")"#, json!("TypeError")),
+            (
+                r#"[URL.canParse("https://a.b"), URL.canParse("a"), URL.parse("a")]"#,
+                json!([true, false, null]),
+            ),
+            (
+                r#"JSON.stringify({ u: new URL("https://a.b/c") })"#,
+                json!(r#"{"u":"https://a.b/c"}"#),
+            ),
+            (
+                r#"(() => { const u = new URL("https://a.b/?utm_source=x&id=1&utm_medium=y"); for (const k of [...u.searchParams.keys()]) if (k.startsWith("utm_")) u.searchParams.delete(k); return u.href })()"#,
+                json!("https://a.b/?id=1"),
+            ),
+            (
+                r#"(() => { const u = new URL("https://a.b/?a=1"); const p = u.searchParams; u.search = "b=2"; p.append("c", "x y"); return [u.href, p === u.searchParams] })()"#,
+                json!(["https://a.b/?b=2&c=x+y", true]),
+            ),
+            (
+                r#"(() => { const u = new URL("https://a.b/p?x#h"); u.hostname = "C.D"; u.port = "443"; u.pathname = "q r"; u.hash = ""; u.protocol = "http"; return u.href })()"#,
+                json!("http://c.d/q%20r?x"),
+            ),
+            (
+                r#"(() => { new URL("https://a.b").href = "nope" })()"#,
+                json!("TypeError"),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn search_params_follow_the_form_encoding() {
+    expect(
+        "TestParams",
+        &[
+            (
+                r#"new URLSearchParams("?a=1&b=x+y&d&a=2").getAll("a")"#,
+                json!(["1", "2"]),
+            ),
+            (
+                r#"[...new URLSearchParams("b=x+y&c=%E2%9C%93&d&e=%ZZ")]"#,
+                json!([["b", "x y"], ["c", "\u{2713}"], ["d", ""], ["e", "%ZZ"]]),
+            ),
+            (
+                r#"new URLSearchParams({ q: "a b&c=d", e: "!'()~*" }).toString()"#,
+                json!("q=a+b%26c%3Dd&e=%21%27%28%29%7E*"),
+            ),
+            (
+                r#"new URLSearchParams([["x", "1"], ["y", "2"]]).toString()"#,
+                json!("x=1&y=2"),
+            ),
+            (
+                r#"(() => { const p = new URLSearchParams("a=1&b=2&a=3"); p.set("a", "4"); p.delete("b", "9"); return [p.toString(), p.has("b"), p.has("a", "1"), p.size, p.get("z")] })()"#,
+                json!(["a=4&b=2", true, false, 2, null]),
+            ),
+            (
+                r#"(() => { const p = new URLSearchParams("b=1&a=2&a=1"); p.sort(); const seen = []; p.forEach((v, k) => seen.push(k + v)); return seen })()"#,
+                json!(["a2", "a1", "b1"]),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn text_codecs_and_base64_round_trip() {
+    expect(
+        "TestCodecs",
+        &[
+            (
+                r#"[...new TextEncoder().encode("a\u00e9\u2713\u{1f600}")]"#,
+                json!([97, 0xc3, 0xa9, 0xe2, 0x9c, 0x93, 0xf0, 0x9f, 0x98, 0x80]),
+            ),
+            (
+                r#"new TextDecoder().decode(new TextEncoder().encode("a\u00e9\u2713\u{1f600}"))"#,
+                json!("a\u{e9}\u{2713}\u{1f600}"),
+            ),
+            (
+                r#"new TextDecoder().decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x68, 0xff, 0x69, 0xe2, 0x9c]))"#,
+                json!("h\u{fffd}i\u{fffd}"),
+            ),
+            (
+                r#"new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array([0xc0, 0x80]))"#,
+                json!("TypeError"),
+            ),
+            (
+                r#"new TextDecoder().decode(new Uint8Array([0x61, 0x62]).buffer)"#,
+                json!("ab"),
+            ),
+            (r#"new TextDecoder("latin1")"#, json!("RangeError")),
+            (
+                r#"[btoa(""), btoa("f"), btoa("fo"), btoa("foo"), btoa("\xff\xfe")]"#,
+                json!(["", "Zg==", "Zm8=", "Zm9v", "//4="]),
+            ),
+            (
+                r#"[atob("Zg=="), atob("Zm8"), atob(" Zm9v\n"), atob("//4=")]"#,
+                json!(["f", "fo", "foo", "\u{ff}\u{fe}"]),
+            ),
+            (r#"btoa("\u2713")"#, json!("InvalidCharacterError")),
+            (r#"atob("Z")"#, json!("InvalidCharacterError")),
+        ],
+    );
+}
+
+#[test]
+fn send_handlers_can_add_flags() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestFlags",
+        r#"equicord.definePlugin({ onBeforeMessageSend(_, message) { message.flags |= 4096 } })"#,
+    );
+    let message = json!({ "channelId": "1", "content": "hi", "nonce": "2", "flags": 0 }).to_string();
+    let Some(Verdict::Replace(json)) = rig.before("equicord:send", &message) else {
+        panic!("send was not answered");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&json).unwrap(),
+        json!({ "channelId": "1", "content": "hi", "nonce": "2", "flags": 4096 })
+    );
+}

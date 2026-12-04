@@ -110,6 +110,8 @@ declare namespace Equicord {
     interface OutgoingMessage {
         content: string;
         nonce: string;
+        /** Added to the flags Discord gets, such as 4096 for a silent message or 4 to hide embeds. */
+        flags: number;
     }
 
     interface EditedMessage {
@@ -138,6 +140,24 @@ declare namespace Equicord {
     }
 
     type Request = <T = any>(options: RequestOptions | string) => Promise<Response<T>>;
+
+    interface FetchInit {
+        method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+        headers?: Record<string, string>;
+        body?: string;
+    }
+
+    interface FetchResponse {
+        readonly url: string;
+        readonly status: number;
+        readonly ok: boolean;
+        readonly headers: {
+            get(name: string): string | null;
+            has(name: string): boolean;
+        };
+        text(): Promise<string>;
+        json<T = any>(): Promise<T>;
+    }
 
     /** Rust functions registered with plugins::natives. Missing when the patch behind one failed. */
     interface Natives {
@@ -206,3 +226,58 @@ declare function setTimeout(fn: (...args: any[]) => void, delay?: number, ...arg
 declare function setInterval(fn: (...args: any[]) => void, delay?: number, ...args: any[]): number;
 declare function clearTimeout(id?: number): void;
 declare function clearInterval(id?: number): void;
+
+/** Only https:// URLs, sent without Discord's token. Resolves for any status like the web fetch. Windows only for now. */
+declare function fetch(url: string | URL, init?: Equicord.FetchInit): Promise<Equicord.FetchResponse>;
+
+declare class URL {
+    constructor(url: string | URL, base?: string | URL);
+    static canParse(url: string | URL, base?: string | URL): boolean;
+    static parse(url: string | URL, base?: string | URL): URL | null;
+    href: string;
+    readonly origin: string;
+    protocol: string;
+    username: string;
+    password: string;
+    host: string;
+    hostname: string;
+    port: string;
+    pathname: string;
+    search: string;
+    hash: string;
+    readonly searchParams: URLSearchParams;
+    toString(): string;
+    toJSON(): string;
+}
+
+declare class URLSearchParams {
+    constructor(init?: string | URLSearchParams | Record<string, string> | Iterable<readonly [string, string]>);
+    readonly size: number;
+    append(name: string, value: string): void;
+    delete(name: string, value?: string): void;
+    get(name: string): string | null;
+    getAll(name: string): string[];
+    has(name: string, value?: string): boolean;
+    set(name: string, value: string): void;
+    sort(): void;
+    forEach(fn: (value: string, name: string, params: URLSearchParams) => void, self?: unknown): void;
+    entries(): IterableIterator<[string, string]>;
+    keys(): IterableIterator<string>;
+    values(): IterableIterator<string>;
+    [Symbol.iterator](): IterableIterator<[string, string]>;
+    toString(): string;
+}
+
+declare class TextEncoder {
+    readonly encoding: "utf-8";
+    encode(text?: string): Uint8Array;
+}
+
+declare class TextDecoder {
+    constructor(label?: string, options?: { fatal?: boolean; ignoreBOM?: boolean; });
+    readonly encoding: "utf-8";
+    decode(input?: ArrayBuffer | ArrayBufferView): string;
+}
+
+declare function atob(data: string): string;
+declare function btoa(data: string): string;

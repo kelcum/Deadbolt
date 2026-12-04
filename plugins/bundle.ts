@@ -18,7 +18,10 @@ function metadata(dir: string, code: string): Equicord.Manifest {
         definePlugin: (plugin: Equicord.Manifest) => found = plugin,
         definePluginSettings: (def: object) => ({ def, store: {} }),
     }, { get: (target, key) => key in target ? target[key as keyof typeof target] : new Proxy(noop, { get: () => noop }) });
-    runInNewContext(code, { equicord: stub, console: stub.log, setTimeout: noop, setInterval: noop, clearTimeout: noop, clearInterval: noop });
+    runInNewContext(code, {
+        equicord: stub, console: stub.log, setTimeout: noop, setInterval: noop, clearTimeout: noop, clearInterval: noop, fetch: noop,
+        URL, URLSearchParams, TextEncoder, TextDecoder, atob, btoa,
+    });
     if (!found) throw new Error(`${dir} never calls definePlugin`);
     if (!/^[A-Za-z0-9]+$/.test(found.name ?? "")) throw new Error(`${dir}: name must be letters and digits`);
     if (typeof found.description !== "string" || !Array.isArray(found.authors)) throw new Error(`${dir}: description and authors are required`);

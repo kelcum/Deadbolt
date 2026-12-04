@@ -142,6 +142,20 @@ fn add_timer(shared: &Shared, name: &str, id: u32, wait: f64) {
         .insert((Instant::now() + wait, id), name.to_owned());
 }
 
+fn settle(plugin: String, id: u32) -> impl FnOnce(Result<rest::Response, String>) + Send + 'static {
+    move |result| {
+        let json = match result {
+            Ok(response) => json!({ "status": response.status, "headers": response.headers, "text": response.text }),
+            Err(error) => json!({ "error": error }),
+        };
+        super::send(Task::Settled {
+            plugin,
+            id,
+            json: json.to_string(),
+        });
+    }
+}
+
 fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Result<Object<'js>> {
     let host = Object::new(ctx.clone())?;
     let owner = name.to_owned();
@@ -269,20 +283,18 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     host.set(
         "request",
         Function::new(ctx.clone(), move |id: u32, json: String| {
-            let owner = owner.clone();
-            rest::send(&json, move |result| {
-                let json = match result {
-                    Ok(response) => {
-                        json!({ "status": response.status, "headers": response.headers, "text": response.text })
-                    }
-                    Err(error) => json!({ "error": error }),
-                };
-                super::send(Task::Settled {
-                    plugin: owner,
-                    id,
-                    json: json.to_string(),
-                });
-            });
+            rest::send(&json, settle(owner.clone(), id));
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "fetch",
+        Function::new(ctx.clone(), move |id: u32, json: String| {
+            let request: Value = serde_json::from_str(&json).unwrap_or_default();
+            match request["body"].as_str() {
+                Some(body) => rest::external_raw(&request, body.as_bytes().to_vec(), settle(owner.clone(), id)),
+                None => rest::external(&request, settle(owner.clone(), id)),
+            }
         })?,
     )?;
     host.set(

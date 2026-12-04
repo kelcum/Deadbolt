@@ -30,6 +30,7 @@ static BODY: AtomicUsize = AtomicUsize::new(0);
 static STATIC_BYTES: OnceLock<rest::StaticBytesVtable> = OnceLock::new();
 static LAYOUT: OnceLock<&'static rest::Layout> = OnceLock::new();
 static CANCELLED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+static FLAGGED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 
 thread_local! {
     static FUTURE: Cell<usize> = const { Cell::new(0) };
@@ -70,11 +71,19 @@ extern "C-unwind" fn create(out: usize, text: *const u8, len: usize, nonce: u64)
         };
         (channel, std::str::from_utf8(bytes).unwrap_or_default())
     };
-    let data = json!({ "channelId": channel.to_string(), "content": content, "nonce": nonce.to_string() });
+    let data = json!({ "channelId": channel.to_string(), "content": content, "nonce": nonce.to_string(), "flags": 0 });
     let verdict = catch_unwind(AssertUnwindSafe(|| gateway::local("equicord:send", data.to_string())));
     match verdict {
         Ok(Some(Verdict::Replace(json))) => {
             let message: Value = serde_json::from_str(&json).unwrap_or_default();
+            // The poll sets the CreateMessage flags after this returns, so they are added to the POST body instead.
+            let flags = message["flags"].as_u64().unwrap_or(0);
+            if let (true, Ok(mut flagged)) = (flags != 0, FLAGGED.lock()) {
+                if flagged.len() == 64 {
+                    flagged.remove(0);
+                }
+                flagged.push((nonce, flags));
+            }
             match message["content"].as_str() {
                 Some(content) => original(out, content.as_ptr(), content.len(), nonce),
                 None => original(out, text, len, nonce),
@@ -184,6 +193,7 @@ static REFUSED: FutureVtable = FutureVtable {
     poll: refuse,
 };
 
+const POST_METHOD: u8 = 2;
 const PATCH: u8 = 8;
 const JSON_TYPE: &str = "application/json";
 
@@ -202,18 +212,25 @@ extern "C" fn edit(
         let (Some(layout), Some(&static_bytes)) = (LAYOUT.get(), STATIC_BYTES.get()) else {
             return false;
         };
-        if body.is_null() || *method != PATCH || *options.add(layout.content_type / 8) != u64::MAX {
+        let sending = *method == POST_METHOD;
+        if body.is_null() || !sending && *method != PATCH || *options.add(layout.content_type / 8) != u64::MAX {
+            return false;
+        }
+        if sending && FLAGGED.lock().map_or(true, |flagged| flagged.is_empty()) {
             return false;
         }
         let route = std::str::from_utf8(std::slice::from_raw_parts(route, len)).unwrap_or_default();
-        let Some((channel, message)) = route
-            .strip_prefix("/channels/")
-            .and_then(|ids| ids.split_once("/messages/"))
-        else {
+        let Some((channel, message)) = route.strip_prefix("/channels/").and_then(|ids| match sending {
+            true => Some((ids.strip_suffix("/messages")?, None)),
+            false => ids
+                .split_once("/messages/")
+                .map(|(channel, message)| (channel, Some(message))),
+        }) else {
             return false;
         };
-        if [channel, message]
-            .iter()
+        if [Some(channel), message]
+            .into_iter()
+            .flatten()
             .any(|id| id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()))
         {
             return false;
@@ -227,6 +244,20 @@ extern "C" fn edit(
             return false;
         }
         let mut json: Value = serde_json::from_str(&rest::take_bytes(built.as_mut_ptr().add(2))).unwrap_or_default();
+        let Some(message) = message else {
+            let nonce = json["nonce"].as_str().and_then(|nonce| nonce.parse::<u64>().ok());
+            let flags = FLAGGED.lock().ok().and_then(|mut flagged| {
+                let at = flagged.iter().position(|&(other, _)| Some(other) == nonce)?;
+                Some(flagged.remove(at).1)
+            });
+            if let Some(flags) = flags {
+                json["flags"] = (json["flags"].as_u64().unwrap_or(0) | flags).into();
+                let body: &'static [u8] = Vec::leak(json.to_string().into_bytes());
+                let options = std::slice::from_raw_parts_mut(options, layout.size / 8);
+                rest::put_body(options, layout, JSON_TYPE, body, static_bytes);
+            }
+            return false;
+        };
         let Some(content) = json["content"].as_str().map(str::to_owned) else {
             return false;
         };
