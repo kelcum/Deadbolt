@@ -1,6 +1,6 @@
 #[cfg(windows)]
 use std::ffi::c_void;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,12 +10,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use crate::api::{rest, settings_model};
+use crate::api::{notifications, rest, settings_model};
 use crate::components::gpui::{Div, Gpui, SharedString};
 use crate::log;
 use crate::patches::relaunch;
 
 const REPO: &str = "Equicord/Equicord-2";
+const REPO_URL: &str = "https://github.com/Equicord/Equicord-2";
 const HASH: &str = env!("EQUICORD_GIT_HASH");
 const SOURCE: &str = env!("EQUICORD_SOURCE_DIR");
 #[cfg(windows)]
@@ -28,6 +29,7 @@ const MAGIC: &[u8] = b"MZ";
 const MAGIC: &[u8] = b"\x7fELF";
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
+const LINK: [f32; 4] = [0.6, 0.85, 0.62, 1.0];
 
 type Commits = Vec<(&'static str, &'static str)>;
 
@@ -74,7 +76,14 @@ fn leak(text: String) -> &'static str {
 }
 
 fn set(state: State) {
+    let notify = match state {
+        State::Updated | State::Failed(_) => AUTO.swap(false, Ordering::Relaxed) && matches!(state, State::Updated),
+        _ => false,
+    };
     *STATE.lock().unwrap_or_else(|err| err.into_inner()) = state;
+    if notify && settings_model::get("autoUpdateNotification") {
+        notifications::show("Equicord has been updated!");
+    }
 }
 
 #[cfg(windows)]
@@ -199,8 +208,13 @@ fn outdated(commits: Commits, download: Option<(String, usize)>) -> State {
 fn finish(state: State) {
     let outdated = matches!(state, State::Outdated(..));
     set(state);
-    if AUTO.swap(false, Ordering::Relaxed) && outdated {
+    if !outdated || !AUTO.load(Ordering::Relaxed) {
+        AUTO.store(false, Ordering::Relaxed);
+    } else if settings_model::get("autoUpdate") && !cfg!(feature = "dev") {
         update();
+    } else {
+        AUTO.store(false, Ordering::Relaxed);
+        notifications::show("A new version of Equicord is available!");
     }
 }
 
@@ -422,13 +436,13 @@ pub fn start() {
             }
         }
     }
-    if !settings_model::get("autoUpdate") {
+    if cfg!(feature = "dev") && !settings_model::get("autoUpdate") {
         return;
     }
+    AUTO.store(true, Ordering::Relaxed);
     if cfg!(feature = "dev") {
         return check();
     }
-    AUTO.store(true, Ordering::Relaxed);
     // Phoenix's HTTP client is not ready this early.
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(60));
@@ -444,7 +458,7 @@ pub fn render(g: &Gpui) -> Div {
         g.stack(16.0),
         g.text_block(
             &SharedString::new("Update Preferences"),
-            &SharedString::new("Control how Equicord keeps itself up to date."),
+            &SharedString::new("Control how Equicord keeps itself up to date. You can choose to update automatically in the background or be notified when new updates are available."),
         ),
     );
     let page = g.child(
@@ -461,11 +475,29 @@ pub fn render(g: &Gpui) -> Div {
             settings_model::set,
         ),
     );
-    static REPOSITORY: OnceLock<String> = OnceLock::new();
-    let repository = REPOSITORY.get_or_init(|| {
-        let source = if cfg!(feature = "dev") { SOURCE } else { REPO };
-        format!("{source} ({})", &HASH[..HASH.len().min(7)])
+    let page = g.child(
+        page,
+        g.switch_with(
+            "autoUpdateNotification",
+            "Get notified when an automatic update completes",
+            "Receive a notification when Equicord finishes downloading an update in the background, so you know when to restart Discord.",
+            settings_model::get("autoUpdateNotification"),
+            !settings_model::get("autoUpdate"),
+            settings_model::set,
+        ),
+    );
+    static COMMIT: OnceLock<[&'static str; 2]> = OnceLock::new();
+    let [hash, commit] = *COMMIT.get_or_init(|| {
+        [
+            format!("({})", &HASH[..HASH.len().min(7)]),
+            format!("https://github.com/{REPO}/commit/{HASH}"),
+        ]
+        .map(|text| &*Box::leak(text.into_boxed_str()))
     });
+    let source = match cfg!(feature = "dev") {
+        true => (SOURCE, None),
+        false => (REPO, Some(REPO_URL)),
+    };
     let page = g.child(page, g.divider());
     let page = g.child(
         page,
@@ -478,7 +510,12 @@ pub fn render(g: &Gpui) -> Div {
             }),
         ),
     );
-    let page = g.child(page, g.text(repository, 14.0, 0.0, MUTED));
+    let page = g.child(
+        page,
+        g.rich_text(&[source, (hash, Some(commit))], 14.0, LINK, |url| {
+            super::equicord::open(OsStr::new(url))
+        }),
+    );
     let page = g.child(page, g.divider());
     let state = STATE.lock().unwrap_or_else(|err| err.into_inner());
     let status = match &*state {

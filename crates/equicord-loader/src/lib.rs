@@ -99,6 +99,11 @@ fn on_attach() {
     );
     #[cfg(windows)]
     status.push(host.as_ref().map_or_else(
+        || "notifications: host image not found".to_owned(),
+        api::notifications::install,
+    ));
+    #[cfg(windows)]
+    status.push(host.as_ref().map_or_else(
         || "messages: host image not found".to_owned(),
         patches::messages::install,
     ));

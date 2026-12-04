@@ -124,7 +124,7 @@ pub const CTRL_Q: Toggle = Toggle {
     default: false,
 };
 
-pub static TOGGLES: [Toggle; 5] = [
+pub static TOGGLES: [Toggle; 6] = [
     Toggle {
         key: "useQuickCss",
         label: "Enable Custom CSS",
@@ -134,6 +134,11 @@ pub static TOGGLES: [Toggle; 5] = [
     Toggle {
         key: "autoUpdate",
         label: "Automatically update Equicord",
+        default: true,
+    },
+    Toggle {
+        key: "autoUpdateNotification",
+        label: "Get notified when an automatic update completes",
         default: true,
     },
     Toggle {

@@ -1,0 +1,142 @@
+// Mana toasts need &mut App, so show() queues the text for the next App::push_effect.
+#![cfg_attr(not(windows), allow(dead_code))]
+
+use core::ffi::c_void;
+use core::mem::transmute;
+use core::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use crate::components::gpui::SharedString;
+use crate::log;
+use crate::utils::hook::Hook;
+use crate::utils::image::Image;
+
+static TOAST: AtomicUsize = AtomicUsize::new(0);
+static DEFER: AtomicUsize = AtomicUsize::new(0);
+static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+static PENDING: AtomicBool = AtomicBool::new(false);
+static QUEUE: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+// Box<dyn FnOnce(&mut App)> of a zero-sized closure.
+#[repr(C)]
+struct Vtable {
+    drop: usize,
+    size: usize,
+    align: usize,
+    call_once: *const c_void,
+}
+
+// SAFETY: the vtable contains only immutable function pointers and layout data.
+unsafe impl Sync for Vtable {}
+
+static SHOW: Vtable = Vtable {
+    drop: 0,
+    size: 0,
+    align: 1,
+    call_once: show_queued as *const c_void,
+};
+
+type PushEffect = extern "C-unwind" fn(*mut c_void, *mut c_void);
+
+extern "C-unwind" fn detour(app: *mut c_void, effect: *mut c_void) {
+    if PENDING.load(Ordering::Relaxed) && PENDING.swap(false, Ordering::Acquire) {
+        // SAFETY: App::defer takes the app and a boxed FnOnce(&mut App), which runs
+        // when effects flush, after any leased window is back.
+        unsafe {
+            let defer: extern "C-unwind" fn(*mut c_void, *mut u8, *const Vtable) =
+                transmute(DEFER.load(Ordering::Relaxed));
+            defer(app, NonNull::dangling().as_ptr(), &SHOW);
+        }
+    }
+    // SAFETY: set before the entry is patched.
+    let original: PushEffect = unsafe { transmute(TRAMPOLINE.load(Ordering::Acquire)) };
+    original(app, effect);
+}
+
+extern "C-unwind" fn show_queued(_closure: *mut u8, app: *mut c_void) {
+    let texts = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|err| err.into_inner()));
+    // SAFETY: the helper takes a target (tag 0 is every window), the app, a
+    // SharedString it moves and the toast kind.
+    let toast: extern "C-unwind" fn(*const [usize; 3], *mut c_void, *const SharedString, u8) =
+        unsafe { transmute(TOAST.load(Ordering::Relaxed)) };
+    for text in texts {
+        toast(&[0; 3], app, &SharedString::new(text), 0);
+    }
+}
+
+pub fn show(text: &'static str) {
+    if TRAMPOLINE.load(Ordering::Acquire) == 0 {
+        return log(&format!("notification: {text}"));
+    }
+    QUEUE.lock().unwrap_or_else(|err| err.into_inner()).push(text);
+    PENDING.store(true, Ordering::Release);
+}
+
+// Boot warning -> toast helper -> push -> boxed closure -> App::defer -> App::push_effect.
+fn locate(image: &Image) -> Result<[usize; 3], String> {
+    let calls = |at: usize| -> Vec<usize> {
+        let (start, end) = image.function_bounds(at).unwrap_or((at, at));
+        image
+            .calls_in(at, end)
+            .into_iter()
+            .map(|(_, target)| target)
+            .filter(|target| !(start..end).contains(target))
+            .collect()
+    };
+    let sites: Vec<usize> = image
+        .find(b"DESKTOP_SECRETS_SESSION_ONLY_WARNING")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .collect();
+    let [site] = sites[..] else {
+        return Err(format!("boot warning not unique ({} matches)", sites.len()));
+    };
+    let [_, toast, ..] = calls(site)[..] else {
+        return Err("toast helper not found".to_owned());
+    };
+    let [_, push] = calls(toast)[..] else {
+        return Err("toast push not found".to_owned());
+    };
+    let [_, boxed] = calls(push)[..] else {
+        return Err("toast defer not found".to_owned());
+    };
+    let [_, defer] = calls(boxed)[..] else {
+        return Err("App::defer not found".to_owned());
+    };
+    let [push_effect, ..] = calls(defer)[..] else {
+        return Err("App::push_effect not found".to_owned());
+    };
+    Ok([toast, defer, push_effect])
+}
+
+pub fn install(image: &Image) -> String {
+    let [toast, defer, push_effect] = match locate(image) {
+        Ok(found) => found,
+        Err(err) => return format!("notifications: {err}"),
+    };
+    TOAST.store(toast, Ordering::Relaxed);
+    DEFER.store(defer, Ordering::Relaxed);
+    // SAFETY: the target starts App::push_effect(&mut App, Effect), and the detour
+    // matches its ABI.
+    match unsafe { Hook::install(push_effect, detour as *const () as usize, &TRAMPOLINE) } {
+        Ok(_) => format!("notifications: hooked at {push_effect:#x}"),
+        Err(err) => format!("notifications: hook failed: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::utils::image::testing::load;
+
+    #[test]
+    fn locates_the_toast_path() {
+        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        assert_eq!(
+            super::locate(&image).map(|found| found.map(|at| at - image.base)),
+            Ok([0x8d4f82, 0xa21dac0, 0xe6000])
+        );
+    }
+}
