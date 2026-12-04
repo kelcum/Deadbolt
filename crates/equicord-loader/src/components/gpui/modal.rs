@@ -165,7 +165,7 @@ struct Field {
 }
 static FIELDS: Mutex<BTreeMap<&'static str, Field>> = Mutex::new(BTreeMap::new());
 #[repr(C, align(16))]
-struct InputBuffer([u8; 0x200]);
+struct InputBuffer([u8; 0x300]);
 #[repr(C, align(16))]
 struct AvatarBuffer([u8; 0x200]);
 // The app and window while our modal renders, for content that reads Phoenix state.
@@ -1061,11 +1061,58 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
         })
         .map(|ins| ins.immediate32() as usize)
         .ok_or("FieldState size missing")?;
-    // Discord's text input story: its three fields, the layout, TextInput::new, label,
-    // description, helper, then the Div child.
-    let story = direct_calls(image, anchor(image, b"ti-helper")?, 0x260, false)?;
-    let [_, _, _, _, _, _, _, _, input_new, _, _, _, input_child, ..] = story[..] else {
-        return Err("text input story calls missing".to_owned());
+    let (input_new, input_child) = match anchor(image, b"ti-helper") {
+        // Discord's text input story: its three fields, the layout, TextInput::new, label,
+        // description, helper, then the Div child.
+        Ok(story) => {
+            let story = direct_calls(image, story, 0x260, false)?;
+            let [_, _, _, _, _, _, _, _, input_new, _, _, _, input_child, ..] = story[..] else {
+                return Err("text input story calls missing".to_owned());
+            };
+            (input_new, input_child)
+        }
+        // Without the stories: the login email field's last call before its label is
+        // TextInput::new, and a two-call Div child wraps the into_any naming the type.
+        Err(_) => {
+            let label = anchor(image, b"FORM_LABEL_EMAIL_OR_PHONE_NUMBER")?;
+            let start = image.function_start(label).ok_or("login form outside a function")?;
+            let input_new = *direct_calls(image, start, label - start, false)?
+                .last()
+                .ok_or("TextInput::new missing")?;
+            let into_any: Vec<usize> = image
+                .find(b"mana_html::hosted::text_input::TextInput")
+                .into_iter()
+                .flat_map(|name| image.lea_refs(name))
+                .filter_map(|site| image.function_start(site))
+                .filter(|&start| {
+                    code(image, start, 0x20).is_ok_and(|code| {
+                        code.iter().any(|ins| {
+                            ins.mnemonic() == Mnemonic::Mov
+                                && ins.op0_register() == args32[2]
+                                && ins.op1_kind() == OpKind::Immediate32
+                        })
+                    })
+                })
+                .collect();
+            let [into_any] = into_any[..] else {
+                return Err(format!("TextInput into_any not unique ({} matches)", into_any.len()));
+            };
+            let input_child = callers(image, into_any)
+                .into_iter()
+                .filter_map(|at| image.function_bounds(at).map(|(start, end)| (at, start, end)))
+                .find(|&(at, start, end)| {
+                    at - start < 0x40
+                        && direct_calls(image, start, end - start, true)
+                            .is_ok_and(|calls| calls.len() == 2 && calls[0] == into_any)
+                        && code(image, start, end - start).is_ok_and(|code| {
+                            code.iter()
+                                .any(|ins| ins.op1_kind() == OpKind::Immediate32 && ins.immediate32() == 0x88)
+                        })
+                })
+                .ok_or("TextInput Div child missing")?
+                .1;
+            (input_new, input_child)
+        }
     };
     let into_any = *direct_calls(image, input_child, 0x40, false)?
         .first()
@@ -1930,7 +1977,7 @@ impl Gpui {
                 if state.is_null() {
                     return None;
                 }
-                let mut moved = InputBuffer([0; 0x200]);
+                let mut moved = InputBuffer([0; 0x300]);
                 let set: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(inputs.field_value);
                 set(moved.0.as_mut_ptr(), state, value.as_ptr(), value.len());
                 std::ptr::copy_nonoverlapping(moved.0.as_ptr(), state, inputs.field_size);
@@ -1943,7 +1990,7 @@ impl Gpui {
                     },
                 );
             }
-            let mut input = InputBuffer([0; 0x200]);
+            let mut input = InputBuffer([0; 0x300]);
             let new: extern "C" fn(*mut u8, *const [u8; 0x20]) = transmute(inputs.input_new);
             new(input.0.as_mut_ptr(), &fields[id].handle);
             let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(inputs.input_child);
@@ -2020,11 +2067,13 @@ impl Gpui {
 
     // A button that asks with Phoenix's confirm modal before running ask.action.
     // Needs remember_workspace on this page.
+    #[allow(clippy::too_many_arguments)]
     pub fn confirm_button(
         &self,
         parent: Div,
         label: &'static str,
         variant: u8,
+        size: u8,
         icon: Option<&'static str>,
         disabled: bool,
         ask: &'static Ask,
@@ -2032,7 +2081,18 @@ impl Gpui {
         CONFIRM.get()?;
         entity_read()?;
         let action = [ask as *const Ask as usize, 0, 0];
-        Some(self.any_button_with(parent, label, label, variant, icon, disabled, action, &ASK_CALLBACK))
+        Some(self.any_button_with(
+            parent,
+            label,
+            label,
+            variant,
+            size,
+            false,
+            icon,
+            disabled,
+            action,
+            &ASK_CALLBACK,
+        ))
     }
 
     pub fn info_button(
@@ -2079,7 +2139,7 @@ mod tests {
         scope: Result<usize, &'a str>,
         avatars: Result<[usize; 8], &'a str>,
         profile: Result<[usize; 5], &'a str>,
-        inputs: Result<[usize; 5], &'a str>,
+        inputs: Result<[usize; 7], &'a str>,
     }
 
     fn locates(variable: &str, expected: Expected) {
@@ -2161,15 +2221,23 @@ mod tests {
             expected.profile.as_ref().map_err(|e| *e)
         );
         let inputs = prepare_inputs(&image, entity.lookup).map(|i| {
-            assert_eq!((i.value_at, i.field_size), (0x78, 0x98));
-            [
+            let [lookup, field_new, field_value, input_new, input_child] = [
                 i.lookup.function,
                 i.field_new,
                 i.field_value,
                 i.input_new,
                 i.input_child,
             ]
-            .map(rva)
+            .map(rva);
+            [
+                lookup,
+                field_new,
+                field_value,
+                input_new,
+                input_child,
+                i.value_at,
+                i.field_size,
+            ]
         });
         assert_eq!(
             inputs.as_ref().map_err(String::as_str),
@@ -2814,7 +2882,7 @@ mod tests {
                     0x91ede92, 0x9262575, 0x88029de, 0xaddcd0, 0x8f601e5, 0x96e5b20, 0x6eb160, 0x179,
                 ]),
                 profile: Ok([0xab0, 0x8fd6130, 0x51, 0x902f12e, 0xf68b30]),
-                inputs: Err("GPUI anchor \"ti-helper\" is missing"),
+                inputs: Ok([0x1fb0d0, 0x7c4a56d, 0x88162dd, 0x9520f40, 0x2a950ca, 0x98, 0xe8]),
             },
         );
     }
@@ -2840,7 +2908,7 @@ mod tests {
                     0x13534f28, 0x1354cbfc, 0x1270ae5f, 0x14353eb0, 0x132dbb37, 0x13621fa0, 0x14651cc0, 0x176,
                 ]),
                 profile: Ok([0x928, 0x1268bc47, 0x51, 0x126d77a6, 0x9dea0b2]),
-                inputs: Ok([0x1539f570, 0x133ab2e6, 0x132e52d5, 0x144489d0, 0x133b80d5]),
+                inputs: Ok([0x1539f570, 0x133ab2e6, 0x132e52d5, 0x144489d0, 0x133b80d5, 0x78, 0x98]),
             },
         );
     }

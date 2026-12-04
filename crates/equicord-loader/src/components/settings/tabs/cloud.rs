@@ -63,10 +63,11 @@ const ERASE: Ask = Ask {
     action: erase,
 };
 
-// Mana button variants.
+// Mana button variants and size.
 const PRIMARY: u8 = 0;
 const DANGER: u8 = 2;
 const DANGER_SECONDARY: u8 = 3;
+const MEDIUM: u8 = 2;
 
 const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
 const BLUE: [f32; 4] = [0.6, 0.85, 0.62, 1.0];
@@ -77,6 +78,7 @@ static STATUS: Mutex<Option<&'static str>> = Mutex::new(None);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static ARMED: AtomicBool = AtomicBool::new(false);
 static INVALID: AtomicBool = AtomicBool::new(false);
+static CUSTOM: AtomicBool = AtomicBool::new(false);
 static USER: Mutex<Option<String>> = Mutex::new(None);
 
 fn report(status: String) {
@@ -376,6 +378,10 @@ fn change_url(url: &str) {
 }
 
 fn choose_backend(url: &'static str) {
+    CUSTOM.store(url == "custom", Ordering::Relaxed);
+    if url == "custom" {
+        return;
+    }
     INVALID.store(false, Ordering::Relaxed);
     change_url(url);
     if begin() {
@@ -420,16 +426,6 @@ fn push() {
 fn push_v2(base: String, auth: String) {
     let body = json!({ "client_manifest": [], "uploads": [] });
     sync_v2(base.clone(), auth.clone(), body, push_v1, move |response| {
-        fn merge(into: &mut Value, from: Value) {
-            match (into, from) {
-                (Value::Object(into), Value::Object(from)) => {
-                    for (key, value) in from {
-                        merge(into.entry(key).or_insert(Value::Null), value);
-                    }
-                }
-                (slot, value) => *slot = value,
-            }
-        }
         let mut settings = downloaded(&response).unwrap_or_else(|| json!({}));
         merge(&mut settings, settings_model::export(keys())["settings"].take());
         let body = json!({
@@ -443,9 +439,52 @@ fn push_v2(base: String, auth: String) {
     });
 }
 
-// PUT /v1/settings takes a raw DEFLATE body, and rest::external only sends JSON bodies.
-fn push_v1(_: String, _: String) {
-    report("Uploading to a v1 backend isn't supported yet.".to_owned());
+fn merge(into: &mut Value, from: Value) {
+    match (into, from) {
+        (Value::Object(into), Value::Object(from)) => {
+            for (key, value) in from {
+                merge(into.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (slot, value) => *slot = value,
+    }
+}
+
+// Desktop Equicord refuses a v1 blob without quickCss, so the cloud's is kept.
+fn push_v1(base: String, auth: String) {
+    let request = json!({
+        "method": "GET",
+        "path": format!("{base}/v1/settings"),
+        "headers": { "Authorization": auth, "Accept": "application/octet-stream" },
+    });
+    rest::external(&request, move |result| {
+        let blob = match result {
+            Ok(response) if response.status == 404 => Some(json!({})),
+            Ok(response) if (200..300).contains(&response.status) => inflated(&response.bytes),
+            result => return answer(result, |_| {}),
+        };
+        let Some(mut blob) = blob else {
+            return report("The cloud sent settings that could not be read.".to_owned());
+        };
+        merge(&mut blob["settings"], settings_model::export(keys())["settings"].take());
+        if !blob["quickCss"].is_string() {
+            blob["quickCss"] = Value::from("");
+        }
+        let body = miniz_oxide::deflate::compress_to_vec(blob.to_string().as_bytes(), 6);
+        let request = json!({
+            "method": "PUT",
+            "path": format!("{base}/v1/settings"),
+            "headers": { "Authorization": auth, "Content-Type": "application/octet-stream" },
+        });
+        rest::external_raw(&request, body, |result| {
+            answer(result, |response| {
+                if let Some(written) = json(&response)["written"].as_u64() {
+                    save(|state| state["written"] = Value::from(written));
+                }
+                report("Synchronized settings to the cloud.".to_owned());
+            })
+        });
+    });
 }
 
 fn pull() {
@@ -647,8 +686,18 @@ pub fn render(g: &Gpui) -> Div {
             value,
             icon: backend_icon(index),
         })
+        .chain([Choice {
+            label: "Custom",
+            value: "custom",
+            icon: None,
+        }])
         .collect();
-    page = g.child(page, g.select("cloud-backend", &backends, &url, false, choose_backend));
+    let preset = BACKENDS.iter().any(|&(_, value, _, _)| value == url);
+    let pick = match preset && !CUSTOM.load(Ordering::Relaxed) {
+        true => url.as_str(),
+        false => "custom",
+    };
+    page = g.child(page, g.select("cloud-backend", &backends, pick, false, choose_backend));
     let mut row = g.style(g.flex(g.div()), |style| {
         style.px::<2>(style.layout.gap, 8.0);
         style.put(style.layout.align_items, 4u8);
@@ -678,6 +727,8 @@ pub fn render(g: &Gpui) -> Div {
         row,
         "Reauthorize",
         PRIMARY,
+        MEDIUM,
+        false,
         Some("icons/Refresh.svg"),
         !authenticated,
         reauthorize,
@@ -723,7 +774,8 @@ pub fn render(g: &Gpui) -> Div {
             style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
             style.put(style.layout.justify_content, 4u8);
         });
-        buttons = g.child(buttons, g.button_with(cell, label, PRIMARY, Some(icon), !sync, click));
+        let button = g.button_with(cell, label, PRIMARY, MEDIUM, true, Some(icon), !sync, click);
+        buttons = g.child(buttons, button);
     }
     page = g.child(page, buttons);
     if !authenticated {
@@ -746,6 +798,8 @@ pub fn render(g: &Gpui) -> Div {
         row,
         "Delete Cloud Settings",
         DANGER,
+        MEDIUM,
+        false,
         Some("icons/Trash.svg"),
         !sync,
         delete_settings,
@@ -756,6 +810,7 @@ pub fn render(g: &Gpui) -> Div {
             g.div(),
             "Delete Cloud Account",
             DANGER_SECONDARY,
+            MEDIUM,
             skull,
             !authenticated,
             &ERASE,
@@ -765,7 +820,16 @@ pub fn render(g: &Gpui) -> Div {
                 true => "Confirm Delete Cloud Account",
                 false => "Delete Cloud Account",
             };
-            g.button_with(g.div(), label, DANGER_SECONDARY, skull, !authenticated, delete_account)
+            g.button_with(
+                g.div(),
+                label,
+                DANGER_SECONDARY,
+                MEDIUM,
+                false,
+                skull,
+                !authenticated,
+                delete_account,
+            )
         });
     g.center(g.child(page, g.child(row, account)))
 }

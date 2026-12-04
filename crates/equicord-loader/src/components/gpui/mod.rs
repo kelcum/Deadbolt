@@ -107,6 +107,7 @@ struct Controls {
     switch_label: usize,
     switch_description: usize,
     button_scale: usize,
+    button_wide: Option<usize>,
 }
 
 static CONTROLS: OnceLock<Controls> = OnceLock::new();
@@ -521,11 +522,40 @@ fn controls(image: &Image, developer_mode: usize, basics: &Basics) -> Result<Con
     if button_scale >= builders.button_size {
         return Err("forum reaction button size outside its buffer".to_owned());
     }
+    // The register page's submit button is a full width Mana button.
+    let mut wide: Vec<usize> = image
+        .find(b"register-submit")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|site| {
+            Decoder::with_ip(64, image.read(site, 0x40)?, site as u64, DecoderOptions::NONE)
+                .into_iter()
+                .skip_while(|ins| locate::call_target(image, ins) != Some(builders.button_new))
+                .find(|ins| {
+                    ins.mnemonic() == Mnemonic::Mov
+                        && ins.memory_size() == MemorySize::UInt8
+                        && ins.op1_kind() == OpKind::Immediate8
+                        && ins.immediate8() == 1
+                })
+                .map(|ins| ins.memory_displacement64() as usize)
+        })
+        .filter(|&at| at < builders.button_size && at != button_scale)
+        .collect();
+    wide.sort_unstable();
+    wide.dedup();
+    let button_wide = match wide[..] {
+        [at] => Some(at),
+        _ => {
+            crate::log(&format!("settings: full width buttons off ({} matches)", wide.len()));
+            None
+        }
+    };
     Ok(Controls {
         builders,
         switch_label,
         switch_description,
         button_scale,
+        button_wide,
     })
 }
 
@@ -616,18 +646,32 @@ impl Gpui {
     }
 
     // A Mana button with a leading icon (an IconName path such as "icons/Trash.svg").
-    // A disabled button never calls click.
+    // A disabled button never calls click. size is Mana's Xs 0, Sm 1 or Md 2, wide fills the parent.
+    #[allow(clippy::too_many_arguments)]
     pub fn button_with(
         &self,
         parent: Div,
         label: &'static str,
         variant: u8,
+        size: u8,
+        wide: bool,
         icon: Option<&'static str>,
         disabled: bool,
         click: fn(),
     ) -> Div {
         let action = [click as usize, 0, 0];
-        self.any_button_with(parent, label, label, variant, icon, disabled, action, &BUTTON_CALLBACK)
+        self.any_button_with(
+            parent,
+            label,
+            label,
+            variant,
+            size,
+            wide,
+            icon,
+            disabled,
+            action,
+            &BUTTON_CALLBACK,
+        )
     }
 
     fn any_button(
@@ -639,7 +683,7 @@ impl Gpui {
         action: [usize; 3],
         vtable: &'static CallbackVtable,
     ) -> Div {
-        self.any_button_with(parent, id, label, variant, None, false, action, vtable)
+        self.any_button_with(parent, id, label, variant, 1, false, None, false, action, vtable)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -649,6 +693,8 @@ impl Gpui {
         id: &'static str,
         label: &'static str,
         variant: u8,
+        size: u8,
+        wide: bool,
         icon: Option<&'static str>,
         disabled: bool,
         action: [usize; 3],
@@ -660,13 +706,16 @@ impl Gpui {
         let mut out = Div([0; 0x88]);
         let text = SharedString::new(label);
         let icon = icon.and_then(|path| ICONS.get()?.iter().find(|(name, _)| name == path).map(|&(_, id)| id));
-        // SAFETY: prepared builders consume native button and div buffers. The icon and
-        // disabled offsets were checked against the button size.
+        // SAFETY: prepared builders consume native button and div buffers. The icon,
+        // disabled and full width offsets were checked against the button size.
         unsafe {
             let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
             new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &text);
             button.0[builders.button_variant] = variant;
-            button.0[controls.button_scale] = 1; // Mana's small button.
+            button.0[controls.button_scale] = size;
+            if let (true, Some(at)) = (wide, controls.button_wide) {
+                button.0[at] = 1;
+            }
             if let (Some(icon), Some(&(at, _))) = (icon, BUTTON_FIELDS.get()) {
                 button.0[at..at + 2].copy_from_slice(&icon.to_le_bytes());
             }
@@ -1192,8 +1241,8 @@ mod tests {
     #[test]
     fn locates_controls() {
         for (variable, expected) in [
-            ("EQUICORD_TEST_PE", [0x98, 0xb0, 0x315]),
-            ("EQUICORD_TEST_ELF", [0x98, 0xb0, 0x31d]),
+            ("EQUICORD_TEST_PE", [0x98, 0xb0, 0x315, 0x30b]),
+            ("EQUICORD_TEST_ELF", [0x98, 0xb0, 0x31d, 0x313]),
         ] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
@@ -1205,7 +1254,8 @@ mod tests {
                 [
                     controls.switch_label,
                     controls.switch_description,
-                    controls.button_scale
+                    controls.button_scale,
+                    controls.button_wide.unwrap_or_default()
                 ],
                 expected,
             );
