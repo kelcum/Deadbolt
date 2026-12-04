@@ -1,4 +1,3 @@
-
 /*
  * Deadbolt, a Discord client mod
  * Copyright (c) 2026 dxcoy
