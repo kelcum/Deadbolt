@@ -1054,3 +1054,216 @@ fn send_handlers_can_add_flags() {
         json!({ "channelId": "1", "content": "hi", "nonce": "2", "flags": 4096 })
     );
 }
+
+#[test]
+fn send_timestamps_turn_times_into_markdown() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestTimes",
+        r#"
+        const at = (h, m) => {
+            const date = new Date();
+            date.setHours(h, m, 0, 0);
+            if (Date.now() > date.getTime()) date.setDate(date.getDate() + 1);
+            return `<t:${Math.round(date.getTime() / 1000)}:t>`;
+        };
+        equicord.definePlugin({ start() { equicord.storage.set("out", [at(12, 0), at(3, 51), at(17, 59), at(24, 0), at(0, 0), at(12, 13)].join(" ")) } });
+        "#,
+    );
+    let expected = rig.storage("TestTimes")["out"].as_str().unwrap().to_owned();
+    rig.builtin("SendTimestamps");
+    assert_eq!(rig.send("`12:00` `3:51` `17:59` `24:00` `12:00 AM` `0:13PM`"), expected);
+    assert_eq!(rig.send("12:00 `9:60` `1:2`"), "12:00 `9:60` `1:2`");
+    settings_model::set("plugins.SendTimestamps.replaceMessageContents", false);
+    assert_eq!(rig.send("`12:00`"), "`12:00`");
+    settings_model::set("plugins.SendTimestamps.replaceMessageContents", true);
+    plugins::unregister("SendTimestamps");
+}
+
+#[test]
+fn silent_message_toggle_flags_the_next_send() {
+    fn flags(rig: &mut Rig) -> Value {
+        let message = json!({ "channelId": "1", "content": "hi", "nonce": "2", "flags": 0 }).to_string();
+        let Some(Verdict::Replace(json)) = rig.before("equicord:send", &message) else {
+            panic!("send was not answered");
+        };
+        serde_json::from_str::<Value>(&json).unwrap()["flags"].clone()
+    }
+    let silent = || settings_model::value("plugins.SilentMessageToggle.silent");
+    let mut rig = Rig::new();
+    settings_model::put("plugins.SilentMessageToggle.silent", json!(true));
+    rig.builtin("SilentMessageToggle");
+    assert_eq!(silent(), Some(json!(false)));
+    assert_eq!(flags(&mut rig), 0);
+    settings_model::put("plugins.SilentMessageToggle.silent", json!(true));
+    assert_eq!(flags(&mut rig), 4096);
+    assert_eq!(silent(), Some(json!(false)));
+    assert_eq!(flags(&mut rig), 0);
+    settings_model::set("plugins.SilentMessageToggle.autoDisable", false);
+    settings_model::put("plugins.SilentMessageToggle.silent", json!(true));
+    assert_eq!(flags(&mut rig), 4096);
+    assert_eq!(flags(&mut rig), 4096);
+    settings_model::put("plugins.SilentMessageToggle.persistState", json!("restarts"));
+    rig.builtin("SilentMessageToggle");
+    assert_eq!(silent(), Some(json!(true)));
+    settings_model::put("plugins.SilentMessageToggle.persistState", json!("none"));
+    rig.engine
+        .handle(Task::Setting("plugins.SilentMessageToggle.persistState".to_owned()));
+    assert_eq!(silent(), Some(json!(false)));
+    settings_model::set("plugins.SilentMessageToggle.autoDisable", true);
+    plugins::unregister("SilentMessageToggle");
+}
+
+#[test]
+fn clear_urls_cleans_with_cached_rules_then_fetched_ones() {
+    let mut rig = Rig::new();
+    let cached = json!({ "providers": {
+        "example": {
+            "urlPattern": r"^https?://(?:[a-z0-9-]+\.)*?example\.com",
+            "rules": [r"utm_\w+", "ref"],
+            "rawRules": ["/ref=[^/?]*"],
+            "exceptions": [r"^https?://example\.com/keep"],
+        },
+        "broken": { "urlPattern": "(?<!x", "rules": ["a"] },
+    } });
+    std::fs::create_dir_all(rig.home.join("plugins-data")).unwrap();
+    std::fs::write(
+        rig.home.join("plugins-data/ClearURLs.json"),
+        json!({ "rules": cached.to_string() }).to_string(),
+    )
+    .unwrap();
+    rig.builtin("ClearURLs");
+    assert_eq!(
+        rig.send("see https://www.example.com/item/ref=abc?utm_source=x&id=1&ref=y."),
+        "see https://www.example.com/item?id=1."
+    );
+    assert_eq!(
+        rig.send("<https://example.com/x?utm_medium=y>"),
+        "<https://example.com/x>"
+    );
+    for kept in [
+        "https://example.com/keep?utm_source=x",
+        "https://other.com/?utm_source=x",
+        "https://www.example.com/ref=a",
+        "no links",
+    ] {
+        assert_eq!(rig.send(kept), kept);
+    }
+    let edit =
+        json!({ "channelId": "1", "messageId": "2", "content": "https://example.com/?utm_source=x&a=1" }).to_string();
+    assert!(matches!(
+        rig.before("equicord:edit", &edit),
+        Some(Verdict::Replace(json)) if serde_json::from_str::<Value>(&json).unwrap()["content"] == "https://example.com/?a=1"
+    ));
+
+    let fetched =
+        json!({ "providers": { "other": { "urlPattern": r"other\.com", "rules": ["utm_source"] } } }).to_string();
+    rig.engine.handle(Task::Settled {
+        plugin: "ClearURLs".to_owned(),
+        id: 1,
+        json: json!({ "status": 200, "headers": {}, "text": fetched }).to_string(),
+    });
+    assert_eq!(rig.storage("ClearURLs")["rules"], fetched);
+    assert_eq!(
+        rig.send("https://other.com/?utm_source=x&a=1"),
+        "https://other.com/?a=1"
+    );
+    assert_eq!(
+        rig.send("https://example.com/?utm_source=x"),
+        "https://example.com/?utm_source=x"
+    );
+    plugins::unregister("ClearURLs");
+}
+
+#[test]
+fn relationship_notifier_toasts_removals_offline_and_live() {
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().ok_or("expected a string")?.to_owned());
+        Ok(Value::Null)
+    });
+    std::fs::create_dir_all(rig.home.join("plugins-data")).unwrap();
+    std::fs::write(
+        rig.home.join("plugins-data/RelationshipNotifier.json"),
+        json!({ "5": {
+            "guilds": { "10": "Old Server", "11": "Kept Server" },
+            "groups": { "20": "Old Group" },
+            "friends": { "30": "gone", "31": "kept" },
+            "requests": { "40": "revoked", "41": "accepted" },
+        } })
+        .to_string(),
+    )
+    .unwrap();
+    rig.builtin("RelationshipNotifier");
+    rig.after("READY", r#"{"user":{"id":"5"}}"#);
+    let bodies = [
+        json!({ "id": "5", "username": "me" }),
+        json!([{ "id": "11", "name": "Kept Server" }, { "id": "12", "name": "New Server" }]),
+        json!([
+            { "id": "21", "type": 3, "name": null, "recipients": [{ "username": "a" }, { "username": "b" }] },
+            { "id": "22", "type": 1, "recipients": [{ "username": "c" }] },
+        ]),
+        json!([
+            { "id": "31", "type": 1, "user": { "username": "kept" } },
+            { "id": "41", "type": 1, "user": { "username": "accepted" } },
+            { "id": "42", "type": 3, "user": { "username": "asking" } },
+        ]),
+    ];
+    for (id, body) in (1..).zip(bodies) {
+        rig.engine.handle(Task::Settled {
+            plugin: "RelationshipNotifier".to_owned(),
+            id,
+            json: json!({ "status": 200, "headers": {}, "text": body.to_string() }).to_string(),
+        });
+    }
+    assert_eq!(
+        std::mem::take(&mut *TOASTS.lock().unwrap()),
+        [
+            "You are no longer in the group Old Group.",
+            "You are no longer in the server Old Server.",
+            "You are no longer friends with gone.",
+            "Friend request from revoked has been revoked.",
+        ]
+    );
+    assert_eq!(
+        rig.storage("RelationshipNotifier")["5"],
+        json!({
+            "guilds": { "11": "Kept Server", "12": "New Server" },
+            "groups": { "21": "a, b" },
+            "friends": { "31": "kept", "41": "accepted" },
+            "requests": { "42": "asking" },
+        })
+    );
+
+    rig.after("GUILD_DELETE", r#"{"id":"12","unavailable":true}"#);
+    rig.after("GUILD_DELETE", r#"{"id":"11"}"#);
+    rig.after("GUILD_CREATE", r#"{"id":"13","properties":{"name":"Joined"}}"#);
+    rig.after("GUILD_DELETE", r#"{"id":"13"}"#);
+    rig.after("RELATIONSHIP_REMOVE", r#"{"id":"31","type":1}"#);
+    rig.after("RELATIONSHIP_REMOVE", r#"{"id":"42","type":3}"#);
+    rig.after("CHANNEL_RECIPIENT_REMOVE", r#"{"channel_id":"21","user":{"id":"6"}}"#);
+    rig.after("CHANNEL_RECIPIENT_REMOVE", r#"{"channel_id":"21","user":{"id":"5"}}"#);
+    rig.after("CHANNEL_DELETE", r#"{"id":"21","type":3}"#);
+    settings_model::set("plugins.RelationshipNotifier.friends", false);
+    rig.after("RELATIONSHIP_REMOVE", r#"{"id":"41","type":1}"#);
+    settings_model::set("plugins.RelationshipNotifier.friends", true);
+    assert_eq!(
+        std::mem::take(&mut *TOASTS.lock().unwrap()),
+        [
+            "You were removed from the server Kept Server.",
+            "You were removed from the server Joined.",
+            "kept removed you as a friend.",
+            "A friend request from asking has been removed.",
+            "You were removed from the group a, b.",
+        ]
+    );
+    assert_eq!(
+        rig.storage("RelationshipNotifier")["5"],
+        json!({ "guilds": { "12": "New Server" }, "groups": {}, "friends": {}, "requests": {} })
+    );
+    plugins::unregister("RelationshipNotifier");
+}
