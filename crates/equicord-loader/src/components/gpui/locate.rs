@@ -567,6 +567,8 @@ pub struct Sidebar {
     pub label_ctor: usize,
     pub normalize: usize,
     pub parent: usize,
+    pub page_name: usize,
+    pub write_str: usize,
     pub table: usize,
     pub table_starts: Vec<usize>,
     pub table_ends: Vec<usize>,
@@ -777,6 +779,51 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         ));
     };
 
+    // The gear menu ids each row `settings-{page:?}`, and that Debug impl indexes its name tables unchecked.
+    let mut page_names = Vec::new();
+    for site in image
+        .find(b"settings-logout")
+        .into_iter()
+        .flat_map(|logout| image.lea_refs(logout))
+    {
+        let (start, end) = image
+            .function_bounds(site)
+            .ok_or("settings gear menu outside a function")?;
+        for ins in decode(image, start, end - start)? {
+            if ins.mnemonic() != Mnemonic::Lea || !ins.is_ip_rel_memory_operand() {
+                continue;
+            }
+            let function = ins.ip_rel_memory_address() as usize;
+            let code: Vec<_> = decode(image, function, 0x40)
+                .map(|code| code.into_iter().take(12).collect())
+                .unwrap_or_default();
+            let Some(tail) = code
+                .iter()
+                .position(|ins| matches!(ins.mnemonic(), Mnemonic::Jmp | Mnemonic::Ret))
+            else {
+                continue;
+            };
+            let reads_page = code[..tail].iter().any(|ins| {
+                ins.mnemonic() == Mnemonic::Movzx
+                    && ins.memory_size() == MemorySize::UInt8
+                    && ins.memory_base() == args[0]
+                    && ins.memory_index() == Register::None
+            });
+            let tables = code[..tail]
+                .iter()
+                .filter(|ins| ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand())
+                .count();
+            if let (true, 2, Some(write_str)) = (reads_page, tables, branch_target(image, &code[tail])) {
+                page_names.push((function, write_str));
+            }
+        }
+    }
+    page_names.sort_unstable();
+    page_names.dedup();
+    let [(page_name, write_str)] = page_names[..] else {
+        return Err(format!("settings page name not unique ({} matches)", page_names.len()));
+    };
+
     // The row builder, or a getter it calls, reads a u16 icon id indexed by page.
     let mut icon_tables = Vec::new();
     for (start, len) in std::iter::once((row_loop, 0x2000)).chain(callees.iter().map(|&function| (function, 0x20))) {
@@ -827,6 +874,8 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         label_ctor,
         normalize,
         parent,
+        page_name,
+        write_str,
         table,
         table_starts,
         table_ends,

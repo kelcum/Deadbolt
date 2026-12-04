@@ -24,6 +24,8 @@ static LABEL_CTOR: AtomicUsize = AtomicUsize::new(0);
 static NAV_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static NORMALIZE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static PARENT_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static PAGE_NAME_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static WRITE_STR: AtomicUsize = AtomicUsize::new(0);
 
 const EQ_ID: &str = "DESKTOP_EQUICORD_SECTION";
 const EQ_NAME: &str = "Equicord Settings";
@@ -142,6 +144,21 @@ extern "C" fn eq_parent_detour(page: u32) -> u32 {
     // SAFETY: the trampoline runs the original parent lookup with the same ABI.
     let original: extern "C" fn(u32) -> u32 = unsafe { transmute(PARENT_TRAMP.load(Ordering::Relaxed)) };
     original(page)
+}
+
+// The page's Debug impl, which the gear menu formats into each row's element id.
+extern "C" fn eq_page_name_detour(page: *const u8, formatter: usize) -> bool {
+    // SAFETY: Phoenix passes a live page and Formatter, and the trampoline and
+    // write_str use the host's ABI.
+    unsafe {
+        if let Some(&(_, id, _)) = PAGE_LABELS.get((*page).wrapping_sub(FIRST_PAGE) as usize) {
+            let write_str: extern "C" fn(usize, *const u8, usize) -> bool =
+                transmute(WRITE_STR.load(Ordering::Relaxed));
+            return write_str(formatter, id.as_ptr(), id.len());
+        }
+        let original: extern "C" fn(*const u8, usize) -> bool = transmute(PAGE_NAME_TRAMP.load(Ordering::Relaxed));
+        original(page, formatter)
+    }
 }
 
 extern "C" fn eq_section_render(
@@ -280,8 +297,9 @@ pub fn install(image: &Image) -> Result<usize, String> {
     }
     PAGE_AT.store(sidebar.page_at, Ordering::Relaxed);
     LABEL_CTOR.store(sidebar.label_ctor, Ordering::Relaxed);
+    WRITE_STR.store(sidebar.write_str, Ordering::Relaxed);
 
-    let hooks: [(&str, usize, usize, &AtomicUsize); 5] = [
+    let hooks: [(&str, usize, usize, &AtomicUsize); 6] = [
         (
             "section render",
             sidebar.render,
@@ -311,6 +329,12 @@ pub fn install(image: &Image) -> Result<usize, String> {
             sidebar.parent,
             eq_parent_detour as *const () as usize,
             &PARENT_TRAMP,
+        ),
+        (
+            "page name",
+            sidebar.page_name,
+            eq_page_name_detour as *const () as usize,
+            &PAGE_NAME_TRAMP,
         ),
     ];
     // SAFETY: each located target starts a relocatable function with the detour's ABI, and this runs before
@@ -383,5 +407,32 @@ mod tests {
         let result = unsafe { eq_section_detour(0x1234, view.as_mut_ptr(), 3, 5, 7, 11) };
         assert_eq!(result, expected);
         assert_eq!(view[0x61f], 17);
+    }
+
+    static NAMED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+    extern "C" fn native_write_str(formatter: usize, text: *const u8, len: usize) -> bool {
+        let text = unsafe { std::slice::from_raw_parts(text, len) };
+        *NAMED.lock().unwrap() = format!("{formatter:#x} {}", String::from_utf8_lossy(text));
+        false
+    }
+
+    extern "C" fn native_page_name(page: *const u8, formatter: usize) -> bool {
+        *NAMED.lock().unwrap() = format!("{formatter:#x} native {}", unsafe { *page });
+        true
+    }
+
+    #[test]
+    fn custom_pages_have_names() {
+        WRITE_STR.store(native_write_str as *const () as usize, Ordering::Relaxed);
+        PAGE_NAME_TRAMP.store(native_page_name as *const () as usize, Ordering::Relaxed);
+        for page in 0..=END_PAGE {
+            let failed = eq_page_name_detour(&page, 0x1234);
+            let expected = match PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize) {
+                Some(&(_, id, _)) => (format!("0x1234 {id}"), false),
+                None => (format!("0x1234 native {page}"), true),
+            };
+            assert_eq!((NAMED.lock().unwrap().clone(), failed), expected);
+        }
     }
 }
