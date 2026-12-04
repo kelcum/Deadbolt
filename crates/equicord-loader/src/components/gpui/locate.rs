@@ -806,6 +806,39 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
     };
     let icon_sites = image.lea_refs(icon_table);
 
+    let first = icons.first().ok_or("no native icons requested")?;
+    let names = icon_names(image, first)?;
+    let icons = icons
+        .iter()
+        .map(|&path| {
+            names
+                .iter()
+                .find(|(name, _)| name == path)
+                .map(|&(_, id)| id)
+                .ok_or_else(|| format!("native icon {path} not found"))
+        })
+        .collect::<Result<_, _>>()?;
+
+    Ok(Sidebar {
+        render,
+        nav,
+        page_at,
+        label,
+        label_ctor,
+        normalize,
+        parent,
+        table,
+        table_starts,
+        table_ends,
+        bounds,
+        icon_table,
+        icon_sites,
+        icons,
+    })
+}
+
+// Every IconName path with its id, from the catalog holding first.
+pub fn icon_names(image: &Image, first: &str) -> Result<Vec<(String, u16)>, String> {
     // IconName records are 0x50 bytes; the packed asset catalog uses a different index.
     let path = |record: usize| {
         let descriptor = usize::from_le_bytes(image.read(record + 0x10, 8)?.try_into().ok()?);
@@ -816,7 +849,7 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         )?;
         (path.starts_with(b"icons/") && path.ends_with(b".svg")).then_some(path)
     };
-    let first = icons.first().ok_or("no native icons requested")?.as_bytes();
+    let first = first.as_bytes();
     let mut catalogs: Vec<usize> = image
         .find(first)
         .into_iter()
@@ -838,37 +871,10 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
     let [catalog] = catalogs[..] else {
         return Err(format!("native icon table not unique ({} matches)", catalogs.len()));
     };
-    let mut ids = vec![None; icons.len()];
-    for (id, path) in (0..usize::from(u16::MAX)).map_while(|id| Some((id, path(catalog + id * 0x50)?))) {
-        if let Some(index) = icons.iter().position(|&expected| path == expected.as_bytes()) {
-            ids[index] = Some(id as u16);
-        }
-        if ids.iter().all(Option::is_some) {
-            break;
-        }
-    }
-    let icons = ids
-        .into_iter()
-        .zip(icons)
-        .map(|(id, path)| id.ok_or_else(|| format!("native icon {path} not found")))
-        .collect::<Result<_, _>>()?;
-
-    Ok(Sidebar {
-        render,
-        nav,
-        page_at,
-        label,
-        label_ctor,
-        normalize,
-        parent,
-        table,
-        table_starts,
-        table_ends,
-        bounds,
-        icon_table,
-        icon_sites,
-        icons,
-    })
+    let name = |id: usize| Some(String::from_utf8_lossy(path(catalog + id * 0x50)?).into_owned());
+    Ok((0..usize::from(u16::MAX))
+        .map_while(|id| Some((name(id)?, id as u16)))
+        .collect())
 }
 
 pub fn asset_loader(image: &Image) -> Result<usize, String> {

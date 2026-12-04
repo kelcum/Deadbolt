@@ -149,7 +149,7 @@ extern "C" fn eq_section_render(
     view: *mut u8,
     _a: usize,
     _b: usize,
-    _c: usize,
+    window: *mut core::ffi::c_void,
     cx: *const *mut core::ffi::c_void,
 ) -> *mut u8 {
     let g = gpui::Gpui::new(IMAGE_BASE.load(Ordering::Relaxed));
@@ -165,7 +165,12 @@ extern "C" fn eq_section_render(
         }
         Some(&(name, "DESKTOP_EQUICORD_UPDATER", _)) => render_when_ready(&g, name, tabs::updater::render),
         Some(&(name, "DESKTOP_EQUICORD_CHANGELOG", _)) => render_when_ready(&g, name, tabs::changelog::render),
-        Some(&(name, "DESKTOP_EQUICORD_CLOUD", _)) => render_when_ready(&g, name, tabs::cloud::render),
+        Some(&(name, "DESKTOP_EQUICORD_CLOUD", _)) => {
+            gpui::remember_workspace(view, app);
+            // The window argument is only checked in the Windows build.
+            let window = if cfg!(windows) { window } else { core::ptr::null_mut() };
+            gpui::with_window(app, window, || render_when_ready(&g, name, tabs::cloud::render))
+        }
         Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
             render_when_ready(&g, name, tabs::backup_restore::render)
         }

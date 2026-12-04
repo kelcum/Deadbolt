@@ -17,3 +17,4 @@ iced-x86 = { version = "1.21", default-features = false, features = ["std", "dec
 
 rquickjs = { version = "0.15", default-features = false, features = ["std"] }
 serde_json = { version = "1", features = ["raw_value"] }
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }

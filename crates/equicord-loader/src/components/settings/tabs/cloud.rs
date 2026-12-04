@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -5,7 +6,7 @@ use serde_json::{json, Value};
 
 use crate::api::rest::{self, Response};
 use crate::api::settings_model::{self, Literal, TOGGLES};
-use crate::components::gpui::{Div, Gpui, SharedString};
+use crate::components::gpui::{Ask, Choice, Div, Gpui, SharedString};
 use crate::{home, log, plugins};
 
 const AUTHENTICATED: &str = "cloud.authenticated";
@@ -13,14 +14,70 @@ const SYNC: &str = "cloud.settingsSync";
 const URL: &str = "cloud.url";
 const DEFAULT_URL: &str = "https://cloud.equicord.org/";
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const EQUICLOUD: &str = "https://github.com/Equicord/Equicloud";
+const POLICY: &str = "https://equicord.org/cloud/policy";
+
+// Label, URL, icon asset and where the icon comes from.
+const BACKENDS: [(&str, &str, &str, &str); 2] = [
+    (
+        "Equicord Cloud",
+        DEFAULT_URL,
+        "equicord/cloud/equicord.png",
+        "https://equicord.org/assets/favicon.png",
+    ),
+    (
+        "Vencord Cloud",
+        "https://api.vencord.dev/",
+        "equicord/cloud/vencord.png",
+        "https://equicord.org/assets/icons/vencord/icon-light.png",
+    ),
+];
+
+const DIRECTIONS: [Choice; 4] = [
+    Choice {
+        label: "Two-way sync (changes go both directions)",
+        value: "both",
+        icon: None,
+    },
+    Choice {
+        label: "This device is the source (upload only)",
+        value: "push",
+        icon: None,
+    },
+    Choice {
+        label: "The cloud is the source (download only)",
+        value: "pull",
+        icon: None,
+    },
+    Choice {
+        label: "Do not sync automatically (manual sync via buttons below only)",
+        value: "manual",
+        icon: None,
+    },
+];
+
+const ERASE: Ask = Ask {
+    title: "Delete Cloud Account",
+    message: "Are you sure you want to permanently delete your cloud account and all associated data? This action cannot be undone.",
+    confirm: "Delete Account",
+    action: erase,
+};
 
 // Mana button variants.
-const SECONDARY: u8 = 1;
+const PRIMARY: u8 = 0;
 const DANGER: u8 = 2;
+const DANGER_SECONDARY: u8 = 3;
+
+const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
+const BLUE: [f32; 4] = [0.6, 0.85, 0.62, 1.0];
+const YELLOW: [f32; 4] = [0.11, 0.9, 0.55, 1.0];
+const RED: [f32; 4] = [0.0, 0.8, 0.65, 1.0];
 
 static STATUS: Mutex<Option<&'static str>> = Mutex::new(None);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static ARMED: AtomicBool = AtomicBool::new(false);
+static INVALID: AtomicBool = AtomicBool::new(false);
+static USER: Mutex<Option<String>> = Mutex::new(None);
 
 fn report(status: String) {
     log(&format!("cloud: {status}"));
@@ -36,17 +93,29 @@ fn begin() -> bool {
     !BUSY.swap(true, Ordering::AcqRel)
 }
 
-fn base() -> String {
-    let url = settings_model::value(URL);
-    url.as_ref()
+fn url() -> String {
+    settings_model::value(URL)
+        .as_ref()
         .and_then(Value::as_str)
         .unwrap_or(DEFAULT_URL)
-        .trim_end_matches('/')
         .to_owned()
 }
 
-// Secrets per "<backend>:<user id>" and the last server manifest. Kept out of
-// settings.json so they never land in an export.
+// The scheme and host Equicord keys secrets and API versions by, like URL.origin.
+fn origin(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    (!host.is_empty() && !host.contains(char::is_whitespace)).then(|| &url[..url.len() - rest.len() + host.len()])
+}
+
+fn base() -> String {
+    let url = url();
+    origin(&url).or(origin(DEFAULT_URL)).unwrap_or_default().to_owned()
+}
+
+// Secrets per "<backend>:<user id>", the last server manifest, API versions per backend,
+// the last v1 write and this device's sync direction. Kept out of settings.json so they
+// never land in an export or a sync.
 fn state() -> Value {
     std::fs::read(home().join("settings").join("cloud.json"))
         .ok()
@@ -68,6 +137,14 @@ fn forget(id: &str) {
             secrets.remove(&format!("{}:{id}", base()));
         }
     });
+}
+
+fn direction() -> String {
+    state()["direction"].as_str().unwrap_or("both").to_owned()
+}
+
+fn v1(base: &str) -> bool {
+    state()["versions"][base] == "v1"
 }
 
 fn encode(bytes: &[u8]) -> String {
@@ -131,6 +208,12 @@ fn downloaded(response: &Value) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
+// A v1 settings blob: raw DEFLATE around an Equicord export.
+fn inflated(bytes: &[u8]) -> Option<Value> {
+    let text = miniz_oxide::inflate::decompress_to_vec(bytes).ok()?;
+    serde_json::from_slice(&text).ok()
+}
+
 fn failure(response: &Value) -> Option<String> {
     let first = response["errors"].as_array()?.first()?;
     Some(format!(
@@ -143,7 +226,10 @@ fn failure(response: &Value) -> Option<String> {
 fn me(next: impl FnOnce(String) + Send + 'static) {
     rest::send(r#"{"method":"GET","path":"/users/@me"}"#, move |result| match result {
         Ok(response) if response.status == 200 => match json(&response)["id"].as_str() {
-            Some(id) => next(id.to_owned()),
+            Some(id) => {
+                *USER.lock().unwrap_or_else(|err| err.into_inner()) = Some(id.to_owned());
+                next(id.to_owned())
+            }
             None => report("Discord returned no user.".to_owned()),
         },
         Ok(response) => report(format!("Discord returned status {}.", response.status)),
@@ -164,19 +250,47 @@ fn authorized(next: impl FnOnce(String, String, String) + Send + 'static) {
     });
 }
 
+fn answer(result: Result<Response, String>, done: impl FnOnce(Response)) {
+    match result {
+        Ok(response) if response.status == 401 => {
+            settings_model::set(AUTHENTICATED, false);
+            report("Cloud sync was disabled because this account isn't connected.".to_owned());
+        }
+        Ok(response) if (200..300).contains(&response.status) => done(response),
+        Ok(response) => report(format!("The cloud returned status {}.", response.status)),
+        Err(err) => report(format!("Could not reach the cloud: {err}")),
+    }
+}
+
 fn call(method: &str, url: String, auth: String, body: Option<Value>, done: impl FnOnce(Value) + Send + 'static) {
     let mut request = json!({ "method": method, "path": url, "headers": { "Authorization": auth } });
     if let Some(body) = body {
         request["body"] = body;
     }
+    rest::external(&request, move |result| answer(result, |response| done(json(&response))));
+}
+
+// POST /v2/sync. A backend without it, like Vencord's, is marked v1 and fallback runs instead.
+fn sync_v2(
+    base: String,
+    auth: String,
+    body: Value,
+    fallback: fn(String, String),
+    done: impl FnOnce(Value) + Send + 'static,
+) {
+    let request = json!({
+        "method": "POST",
+        "path": format!("{base}/v2/sync"),
+        "headers": { "Authorization": auth },
+        "body": body,
+    });
     rest::external(&request, move |result| match result {
-        Ok(response) if response.status == 401 => {
-            settings_model::set(AUTHENTICATED, false);
-            report("Cloud sync was disabled because this account isn't connected.".to_owned());
+        Ok(response) if response.status == 404 => {
+            log(&format!("cloud: {base} has no v2 API, using v1"));
+            save(|state| state["versions"][&base] = Value::from("v1"));
+            fallback(base, auth);
         }
-        Ok(response) if (200..300).contains(&response.status) => done(json(&response)),
-        Ok(response) => report(format!("The cloud returned status {}.", response.status)),
-        Err(err) => report(format!("Could not reach the cloud: {err}")),
+        result => answer(result, |response| done(json(&response))),
     });
 }
 
@@ -195,6 +309,7 @@ fn authorize() {
                 .map(|response| json(&response));
             let config = config.unwrap_or_default();
             let (Some(client), Some(redirect)) = (config["clientId"].as_str(), config["redirectUri"].as_str()) else {
+                settings_model::set(AUTHENTICATED, false);
                 return report("Setup failed, couldn't get the OAuth configuration.".to_owned());
             };
             let path = format!(
@@ -249,61 +364,135 @@ fn reauthorize() {
     }
 }
 
+// Like Equicord's changeUrl: the new backend's secret is dropped and integration turns off.
+fn change_url(url: &str) {
+    settings_model::put(URL, Value::from(url));
+    settings_model::set(AUTHENTICATED, false);
+    let user = USER.lock().unwrap_or_else(|err| err.into_inner()).clone();
+    match user {
+        Some(id) => forget(&id),
+        None => me(|id| forget(&id)),
+    }
+}
+
+fn choose_backend(url: &'static str) {
+    INVALID.store(false, Ordering::Relaxed);
+    change_url(url);
+    if begin() {
+        authorize();
+    }
+}
+
+fn edit_url(_: &'static str, text: &str) {
+    let valid = origin(text.trim()).is_some();
+    INVALID.store(!valid, Ordering::Relaxed);
+    if valid {
+        change_url(text.trim());
+    }
+}
+
+fn paste_url(_: &'static str) {
+    if let Some(text) = Gpui.clipboard_text() {
+        edit_url(URL, &text);
+    }
+}
+
+fn choose_direction(direction: &'static str) {
+    save(|state| state["direction"] = Value::from(direction));
+}
+
+fn link(arg: &'static str) {
+    let url = if arg == "privacy policy" { POLICY } else { EQUICLOUD };
+    super::equicord::open(OsStr::new(url));
+}
+
 // Writes this device's settings over the cloud's copy, so settings only
 // desktop Equicord has stay as they are.
 fn push() {
-    if !begin() {
-        return;
+    if begin() {
+        authorized(|base, _, auth| match v1(&base) {
+            true => push_v1(base, auth),
+            false => push_v2(base, auth),
+        });
     }
-    authorized(|base, _, auth| {
-        let body = json!({ "client_manifest": [], "uploads": [] });
-        call(
-            "POST",
-            format!("{base}/v2/sync"),
-            auth.clone(),
-            Some(body),
-            move |response| {
-                fn merge(into: &mut Value, from: Value) {
-                    match (into, from) {
-                        (Value::Object(into), Value::Object(from)) => {
-                            for (key, value) in from {
-                                merge(into.entry(key).or_insert(Value::Null), value);
-                            }
-                        }
-                        (slot, value) => *slot = value,
+}
+
+fn push_v2(base: String, auth: String) {
+    let body = json!({ "client_manifest": [], "uploads": [] });
+    sync_v2(base.clone(), auth.clone(), body, push_v1, move |response| {
+        fn merge(into: &mut Value, from: Value) {
+            match (into, from) {
+                (Value::Object(into), Value::Object(from)) => {
+                    for (key, value) in from {
+                        merge(into.entry(key).or_insert(Value::Null), value);
                     }
                 }
-                let mut settings = downloaded(&response).unwrap_or_else(|| json!({}));
-                merge(&mut settings, settings_model::export(keys())["settings"].take());
-                let body = json!({
-                    "client_manifest": response["server_manifest"],
-                    "uploads": [{ "key": "settings", "value": encode(settings.to_string().as_bytes()) }],
-                });
-                call("POST", format!("{base}/v2/sync"), auth, Some(body), |response| {
-                    save(|state| state["manifest"] = response["server_manifest"].clone());
-                    report(failure(&response).unwrap_or_else(|| "Synchronized settings to the cloud.".to_owned()));
-                });
-            },
-        );
+                (slot, value) => *slot = value,
+            }
+        }
+        let mut settings = downloaded(&response).unwrap_or_else(|| json!({}));
+        merge(&mut settings, settings_model::export(keys())["settings"].take());
+        let body = json!({
+            "client_manifest": response["server_manifest"],
+            "uploads": [{ "key": "settings", "value": encode(settings.to_string().as_bytes()) }],
+        });
+        call("POST", format!("{base}/v2/sync"), auth, Some(body), |response| {
+            save(|state| state["manifest"] = response["server_manifest"].clone());
+            report(failure(&response).unwrap_or_else(|| "Synchronized settings to the cloud.".to_owned()));
+        });
     });
 }
 
+// PUT /v1/settings takes a raw DEFLATE body, and rest::external only sends JSON bodies.
+fn push_v1(_: String, _: String) {
+    report("Uploading to a v1 backend isn't supported yet.".to_owned());
+}
+
 fn pull() {
-    if !begin() {
-        return;
-    }
-    authorized(|base, _, auth| {
-        let body = json!({ "client_manifest": [], "uploads": [] });
-        call("POST", format!("{base}/v2/sync"), auth, Some(body), |response| {
-            save(|state| state["manifest"] = response["server_manifest"].clone());
-            let imported = downloaded(&response).map(|settings| settings_model::import(&settings, keys()));
-            report(match (failure(&response), imported) {
-                (Some(failure), _) => failure,
-                (None, Some(Ok(count))) => format!("Imported {count} settings from the cloud."),
-                (None, Some(Err(err))) => format!("Import failed: {err}."),
-                (None, None) => "There are no settings in the cloud.".to_owned(),
-            });
+    if begin() {
+        authorized(|base, _, auth| match v1(&base) {
+            true => pull_v1(base, auth),
+            false => pull_v2(base, auth),
         });
+    }
+}
+
+fn pull_v2(base: String, auth: String) {
+    let body = json!({ "client_manifest": [], "uploads": [] });
+    sync_v2(base, auth, body, pull_v1, |response| {
+        save(|state| state["manifest"] = response["server_manifest"].clone());
+        let imported = downloaded(&response).map(|settings| settings_model::import(&settings, keys()));
+        report(match (failure(&response), imported) {
+            (Some(failure), _) => failure,
+            (None, Some(Ok(count))) => format!("Imported {count} settings from the cloud."),
+            (None, Some(Err(err))) => format!("Import failed: {err}."),
+            (None, None) => "There are no settings in the cloud.".to_owned(),
+        });
+    });
+}
+
+fn pull_v1(base: String, auth: String) {
+    let written = state()["written"].as_u64().unwrap_or(0).to_string();
+    let request = json!({
+        "method": "GET",
+        "path": format!("{base}/v1/settings"),
+        "headers": { "Authorization": auth, "Accept": "application/octet-stream", "If-None-Match": written },
+    });
+    rest::external(&request, |result| match result {
+        Ok(response) if response.status == 404 => report("There are no settings in the cloud.".to_owned()),
+        Ok(response) if response.status == 304 => report("Your settings are up to date.".to_owned()),
+        result => answer(result, |response| {
+            let Some(settings) = inflated(&response.bytes) else {
+                return report("The cloud sent settings that could not be read.".to_owned());
+            };
+            if let Some(written) = response.headers.get("etag").and_then(|etag| etag.parse::<u64>().ok()) {
+                save(|state| state["written"] = Value::from(written));
+            }
+            report(match settings_model::import(&settings, keys()) {
+                Ok(count) => format!("Imported {count} settings from the cloud."),
+                Err(err) => format!("Import failed: {err}."),
+            });
+        }),
     });
 }
 
@@ -312,6 +501,12 @@ fn delete_settings() {
         return;
     }
     authorized(|base, _, auth| {
+        if v1(&base) {
+            return call("DELETE", format!("{base}/v1/settings"), auth, None, |_| {
+                save(|state| state["written"] = Value::from(0));
+                report("Settings deleted from the cloud.".to_owned());
+            });
+        }
         call(
             "GET",
             format!("{base}/v2/manifest"),
@@ -349,7 +544,13 @@ fn delete_settings() {
 }
 
 fn delete_account() {
-    if !ARMED.swap(true, Ordering::Relaxed) || !begin() {
+    if ARMED.swap(true, Ordering::Relaxed) {
+        erase();
+    }
+}
+
+fn erase() {
+    if !begin() {
         return;
     }
     authorized(|base, id, auth| {
@@ -362,60 +563,211 @@ fn delete_account() {
     });
 }
 
+#[cfg(windows)]
+fn backend_icon(index: usize) -> Option<&'static str> {
+    // A bit per downloaded icon, and one for the download having started.
+    static ICONS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    if ICONS.fetch_or(1 << BACKENDS.len(), Ordering::AcqRel) == 0 {
+        std::thread::spawn(|| {
+            for (index, &(_, _, path, source)) in BACKENDS.iter().enumerate() {
+                match crate::api::recognition::download(source) {
+                    Some(bytes) => {
+                        crate::components::artwork::add(path, Vec::leak(bytes));
+                        ICONS.fetch_or(1 << index, Ordering::AcqRel);
+                    }
+                    None => log(&format!("cloud: {source} could not be downloaded")),
+                }
+            }
+        });
+    }
+    (ICONS.load(Ordering::Acquire) & 1 << index != 0).then_some(BACKENDS[index].2)
+}
+
+#[cfg(not(windows))]
+fn backend_icon(_: usize) -> Option<&'static str> {
+    None
+}
+
 pub fn render(g: &Gpui) -> Div {
     let status = STATUS.lock().ok().and_then(|status| *status);
     let authenticated = settings_model::get_or(AUTHENTICATED, false);
-    let sync = settings_model::get_or(SYNC, false);
-    let page = g.child(
+    let sync_on = settings_model::get_or(SYNC, false);
+    let sync = authenticated && sync_on;
+    let url = url();
+    let heading = |title, text| g.text_block(&SharedString::new(title), &SharedString::new(text));
+    let section = |page: Div, title, text| g.child(g.child(page, g.divider()), heading(title, text));
+
+    let mut page = g.child(
         g.stack(16.0),
-        g.text_block(
-            &SharedString::new("Cloud Integration"),
-            &SharedString::new(status.unwrap_or("Sync your settings across devices with Equicord Cloud.")),
+        heading(
+            "Cloud Integration",
+            "Equicord's cloud integration allows you to sync your settings across multiple devices and Discord installations. Your data is securely stored and can be easily restored at any time.",
         ),
     );
-    let page = g.child(
+    let about = g.rich_text(
+        &[
+            ("We use our own", None),
+            ("Equicloud backend", Some("Equicloud backend")),
+            ("with enhanced features. View our", None),
+            ("privacy policy", Some("privacy policy")),
+            (
+                "to see what we store and how we use your data. Equicloud is BSD 3.0 licensed, so you can self-host if preferred.",
+                None,
+            ),
+        ],
+        14.0,
+        BLUE,
+        link,
+    );
+    page = g.child(page, g.notice("icons/CircleInformation.svg", BLUE, about));
+    if let Some(status) = status {
+        page = g.child(page, g.text(status, 14.0, 0.0, MUTED));
+    }
+    page = g.child(
         page,
         g.switch_row(
             AUTHENTICATED,
             "Enable Cloud Integration",
-            "Authorizes Equicord Cloud on your Discord account.",
+            "Connect to the cloud backend for settings synchronization. This will request authorization if you haven't set up cloud integration yet.",
             authenticated,
             enable,
         ),
     );
-    if !authenticated {
-        return g.center(page);
+
+    page = section(
+        page,
+        "Cloud Backend",
+        "Choose which cloud backend to use for storing your settings. You can switch between Equicord's and Vencord's cloud services, or use a self-hosted instance.",
+    );
+    let backends: Vec<Choice> = BACKENDS
+        .iter()
+        .enumerate()
+        .map(|(index, &(label, value, _, _))| Choice {
+            label,
+            value,
+            icon: backend_icon(index),
+        })
+        .collect();
+    page = g.child(page, g.select("cloud-backend", &backends, &url, false, choose_backend));
+    let mut row = g.style(g.flex(g.div()), |style| {
+        style.px::<2>(style.layout.gap, 8.0);
+        style.put(style.layout.align_items, 4u8);
+    });
+    let input = g.style(g.div(), |style| {
+        style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
+    });
+    row = match g.text_input(input, URL, &url, edit_url) {
+        Some(input) => g.child(row, input),
+        None => {
+            static SHOWN: Mutex<Option<(String, &'static str)>> = Mutex::new(None);
+            let mut shown = SHOWN.lock().unwrap_or_else(|err| err.into_inner());
+            if shown.as_ref().is_none_or(|(text, _)| *text != url) {
+                *shown = Some((url.clone(), String::leak(url.clone())));
+            }
+            let text = g.style(g.text(shown.as_ref().unwrap().1, 14.0, 0.0, MUTED), |style| {
+                style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
+            });
+            let row = g.child(row, text);
+            match g.can_paste() {
+                true => g.button_for(row, "cloud-url-paste", "Paste", 1, paste_url),
+                false => row,
+            }
+        }
+    };
+    row = g.button_with(
+        row,
+        "Reauthorize",
+        PRIMARY,
+        Some("icons/Refresh.svg"),
+        !authenticated,
+        reauthorize,
+    );
+    page = g.child(page, row);
+    if INVALID.load(Ordering::Relaxed) {
+        page = g.child(page, g.text("Invalid URL", 14.0, 0.0, RED));
     }
-    let page = g.child(
+
+    page = section(
         page,
-        g.action_row(false, None, &[("Reauthorize", "", 0.0, reauthorize)]),
+        "Settings Sync",
+        "Synchronize your Equicord settings to the cloud. This makes it easy to keep your configuration consistent across multiple devices without manual import/export.",
     );
-    let page = g.child(page, g.divider());
-    let page = g.child(
+    page = g.child(
         page,
-        g.switch_row(SYNC, "Enable Settings Sync", "", sync, settings_model::set),
-    );
-    let page = match sync {
-        true => g.child(
-            page,
-            g.action_row(
-                false,
-                None,
-                &[("Sync to Cloud", "", 0.0, push), ("Sync from Cloud", "", 0.0, pull)],
-            ),
+        g.switch_with(
+            SYNC,
+            "Enable Settings Sync",
+            "When enabled, your settings can be synced to and from the cloud. Use the actions below to manually sync.",
+            sync_on,
+            !authenticated,
+            settings_model::set,
         ),
-        false => page,
-    };
-    let page = g.child(page, g.divider());
-    let mut row = g.style(g.flex(g.div()), |style| style.px::<2>(style.layout.gap, 8.0));
-    if sync {
-        row = g.button(row, "Delete Cloud Settings", SECONDARY, delete_settings);
+    );
+
+    page = section(
+        page,
+        "Sync Rules for This Device",
+        "This setting controls how settings move between this device and the cloud. You can let changes flow both ways, or choose one place to be the main source of truth.",
+    );
+    page = g.child(
+        page,
+        g.select("cloud-direction", &DIRECTIONS, &direction(), !sync, choose_direction),
+    );
+    let mut buttons = g.style(g.flex(g.div()), |style| style.px::<2>(style.layout.gap, 8.0));
+    for (label, icon, click) in [
+        ("Sync to Cloud", "icons/CloudUpload.svg", push as fn()),
+        ("Sync from Cloud", "icons/CloudDownload.svg", pull),
+    ] {
+        let cell = g.style(g.flex(g.div()), |style| {
+            style.px::<1>(style.layout.flex_basis, 0.0);
+            style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
+            style.put(style.layout.justify_content, 4u8);
+        });
+        buttons = g.child(buttons, g.button_with(cell, label, PRIMARY, Some(icon), !sync, click));
     }
-    let erase = match ARMED.load(Ordering::Relaxed) {
-        true => "Confirm Delete Cloud Account",
-        false => "Delete Cloud Account",
-    };
-    g.center(g.child(page, g.button(row, erase, DANGER, delete_account)))
+    page = g.child(page, buttons);
+    if !authenticated {
+        let warning = g.rich_text(
+            &[("Enable cloud integration above to use settings sync features.", None)],
+            14.0,
+            YELLOW,
+            link,
+        );
+        page = g.child(page, g.notice("icons/Warning.svg", YELLOW, warning));
+    }
+
+    page = section(
+        page,
+        "Danger Zone",
+        "Permanently delete all your data from the cloud. This action cannot be undone and will remove all synced settings and any other data stored on the cloud backend.",
+    );
+    let row = g.style(g.flex(g.div()), |style| style.px::<2>(style.layout.gap, 8.0));
+    let row = g.button_with(
+        row,
+        "Delete Cloud Settings",
+        DANGER,
+        Some("icons/Trash.svg"),
+        !sync,
+        delete_settings,
+    );
+    let skull = Some("icons/Skull.svg");
+    let account = g
+        .confirm_button(
+            g.div(),
+            "Delete Cloud Account",
+            DANGER_SECONDARY,
+            skull,
+            !authenticated,
+            &ERASE,
+        )
+        .unwrap_or_else(|| {
+            let label = match ARMED.load(Ordering::Relaxed) {
+                true => "Confirm Delete Cloud Account",
+                false => "Delete Cloud Account",
+            };
+            g.button_with(g.div(), label, DANGER_SECONDARY, skull, !authenticated, delete_account)
+        });
+    g.center(g.child(page, g.child(row, account)))
 }
 
 #[cfg(test)]
@@ -433,5 +785,36 @@ mod tests {
             let response = json!({ "downloads": [{ "key": "settings", "value": value }] });
             assert_eq!(super::downloaded(&response), Some(Value::from(text)));
         }
+    }
+
+    #[test]
+    fn origins_match_url_origin() {
+        assert_eq!(
+            super::origin("https://cloud.equicord.org/"),
+            Some("https://cloud.equicord.org")
+        );
+        assert_eq!(super::origin("https://host:8080/path?x#y"), Some("https://host:8080"));
+        assert_eq!(
+            super::origin("https://api.vencord.dev"),
+            Some("https://api.vencord.dev")
+        );
+        for invalid in [
+            "",
+            "cloud.equicord.org",
+            "http://cloud.equicord.org/",
+            "https://",
+            "https:///x",
+            "https://a b/",
+        ] {
+            assert_eq!(super::origin(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn v1_blobs_inflate() {
+        let settings = json!({ "settings": { "plugins": { "NoTrack": { "enabled": true } } } });
+        let blob = miniz_oxide::deflate::compress_to_vec(settings.to_string().as_bytes(), 6);
+        assert_eq!(super::inflated(&blob), Some(settings));
+        assert_eq!(super::inflated(b"not deflate"), None);
     }
 }

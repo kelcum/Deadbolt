@@ -1,5 +1,6 @@
 mod locate;
 mod modal;
+mod widgets;
 
 use core::ffi::c_void;
 use core::mem::transmute;
@@ -8,11 +9,12 @@ use std::sync::OnceLock;
 
 use crate::components::artwork;
 use crate::utils::image::Image;
-use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind};
+use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use locate::direct_calls;
 pub use locate::{abi, anchor, asset_loader, call_target, install, readiness, sidebar, SharedString, Sidebar};
 use locate::{Basics, Builders, RasterArg, Style, BASICS, PREPARED};
-pub use modal::{prepare_modals, remember_workspace};
+pub use modal::{prepare_modals, remember_workspace, with_window, Ask};
+pub use widgets::Choice;
 
 #[repr(C, align(16))]
 pub struct Div([u8; 0x88]);
@@ -113,6 +115,11 @@ static HOVER: OnceLock<(usize, usize)> = OnceLock::new();
 const STYLE_REFINEMENT_SIZE: usize = 0x280;
 // App's clipboard read, ClipboardItem::text and the drops of the item and the text.
 static CLIPBOARD: OnceLock<(usize, usize, [usize; 2], [usize; 2])> = OnceLock::new();
+// Mana Button icon (Option<IconName> u16) and disabled offsets, Switch disabled offset,
+// and every IconName path with its id.
+static BUTTON_FIELDS: OnceLock<(usize, usize)> = OnceLock::new();
+static SWITCH_DISABLED: OnceLock<usize> = OnceLock::new();
+static ICONS: OnceLock<Vec<(String, u16)>> = OnceLock::new();
 static CLICK_APP: AtomicUsize = AtomicUsize::new(0);
 static IMAGE_APP: AtomicUsize = AtomicUsize::new(0);
 static IMAGE_SKIP_LOGGED: OnceLock<()> = OnceLock::new();
@@ -335,6 +342,83 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize), Str
     Ok((default, offset))
 }
 
+fn prepare_button_fields(image: &Image, button_size: usize) -> Result<(usize, usize), String> {
+    let stack = |ins: &Instruction| matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP);
+    // The sessions page's log out button: the translated label, then icon_button(id, IconName, label).
+    let site = anchor(image, b"AUTH_SESSIONS_SESSION_LOG_OUT")?;
+    let [_, icon_button, ..] = direct_calls(image, site, 0x50, false)?[..] else {
+        return Err("icon button builder missing".to_owned());
+    };
+    let icon = image.read(icon_button, 0x90).ok_or("icon button outside image")?;
+    let icon = Decoder::with_ip(64, icon, icon_button as u64, DecoderOptions::NONE)
+        .into_iter()
+        .find(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.op0_kind() == OpKind::Memory
+                && ins.memory_size() == MemorySize::UInt16
+                && ins.op1_kind() == OpKind::Register
+                && !stack(ins)
+        })
+        .ok_or("icon button icon field missing")?
+        .memory_displacement64() as usize;
+    // The payment flow's subscribe button is disabled by the flag that also gives it its tooltip.
+    let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
+    let start = image.function_start(site).ok_or("payment flow outside a function")?;
+    let code = image.read(start, site - start).ok_or("payment flow outside image")?;
+    let code: Vec<Instruction> = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
+        .into_iter()
+        .collect();
+    let test = code
+        .windows(2)
+        .rposition(|pair| {
+            pair[0].mnemonic() == Mnemonic::Test
+                && pair[0].op0_kind() == OpKind::Register
+                && pair[0].op1_kind() == OpKind::Register
+                && pair[0].op0_register() == pair[0].op1_register()
+                && pair[1].mnemonic() == Mnemonic::Je
+        })
+        .ok_or("subscribed flag test missing")?;
+    let flag = code[test].op0_register();
+    let disabled = code[..test]
+        .iter()
+        .rfind(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.op0_kind() == OpKind::Memory
+                && ins.memory_size() == MemorySize::UInt8
+                && ins.op1_kind() == OpKind::Register
+                && ins.op1_register() == flag
+                && !stack(ins)
+        })
+        .ok_or("button disabled field missing")?
+        .memory_displacement64() as usize;
+    if icon + 2 > button_size || disabled >= button_size {
+        return Err("button icon or disabled field outside the button".to_owned());
+    }
+    Ok((icon, disabled))
+}
+
+// Switch::new clears the two flags after the checked byte with one word store; disabled is the first.
+fn prepare_switch_disabled(image: &Image, switch_new: usize, switch_size: usize) -> Result<usize, String> {
+    let code = image.read(switch_new, 0x110).ok_or("switch builder outside image")?;
+    let disabled = Decoder::with_ip(64, code, switch_new as u64, DecoderOptions::NONE)
+        .into_iter()
+        .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
+        .find(|ins| {
+            ins.mnemonic() == Mnemonic::And
+                && ins.op0_kind() == OpKind::Memory
+                && ins.memory_size() == MemorySize::UInt16
+                && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
+                && ins.op1_kind() == OpKind::Immediate8to16
+                && ins.immediate8to16() == 0
+        })
+        .ok_or("switch disabled field missing")?
+        .memory_displacement64() as usize;
+    if disabled + 2 > switch_size {
+        return Err("switch disabled field outside the switch".to_owned());
+    }
+    Ok(disabled)
+}
+
 pub fn prepare(image: &Image, developer_mode: usize) -> Result<(), String> {
     let result = prepare_controls(image, developer_mode);
     let _ = PREPARED.set(result.is_ok());
@@ -356,6 +440,24 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
             let _ = CLIPBOARD.set(clipboard);
         }
         Err(err) => crate::log(&format!("settings: clipboard unavailable: {err}")),
+    }
+    match prepare_button_fields(image, controls.builders.button_size) {
+        Ok(fields) => {
+            let _ = BUTTON_FIELDS.set(fields);
+        }
+        Err(err) => crate::log(&format!("settings: button icons and disabled buttons off: {err}")),
+    }
+    match prepare_switch_disabled(image, controls.builders.switch_new, controls.builders.switch_size) {
+        Ok(disabled) => {
+            let _ = SWITCH_DISABLED.set(disabled);
+        }
+        Err(err) => crate::log(&format!("settings: disabled switches unavailable: {err}")),
+    }
+    match locate::icon_names(image, "icons/Settings.svg") {
+        Ok(icons) => {
+            let _ = ICONS.set(icons);
+        }
+        Err(err) => crate::log(&format!("settings: native icon names unavailable: {err}")),
     }
     CONTROLS
         .set(controls)
@@ -513,12 +615,42 @@ impl Gpui {
         }
     }
 
+    // A Mana button with a leading icon (an IconName path such as "icons/Trash.svg").
+    // A disabled button never calls click.
+    pub fn button_with(
+        &self,
+        parent: Div,
+        label: &'static str,
+        variant: u8,
+        icon: Option<&'static str>,
+        disabled: bool,
+        click: fn(),
+    ) -> Div {
+        let action = [click as usize, 0, 0];
+        self.any_button_with(parent, label, label, variant, icon, disabled, action, &BUTTON_CALLBACK)
+    }
+
     fn any_button(
+        &self,
+        parent: Div,
+        id: &'static str,
+        label: &'static str,
+        variant: u8,
+        action: [usize; 3],
+        vtable: &'static CallbackVtable,
+    ) -> Div {
+        self.any_button_with(parent, id, label, variant, None, false, action, vtable)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn any_button_with(
         &self,
         mut parent: Div,
         id: &'static str,
         label: &'static str,
         variant: u8,
+        icon: Option<&'static str>,
+        disabled: bool,
         action: [usize; 3],
         vtable: &'static CallbackVtable,
     ) -> Div {
@@ -527,14 +659,32 @@ impl Gpui {
         let mut button = Button([0; 0x400]);
         let mut out = Div([0; 0x88]);
         let text = SharedString::new(label);
-        // SAFETY: prepared builders consume native button and div buffers.
+        let icon = icon.and_then(|path| ICONS.get()?.iter().find(|(name, _)| name == path).map(|&(_, id)| id));
+        // SAFETY: prepared builders consume native button and div buffers. The icon and
+        // disabled offsets were checked against the button size.
         unsafe {
             let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
             new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &text);
             button.0[builders.button_variant] = variant;
             button.0[controls.button_scale] = 1; // Mana's small button.
-            self.callback(button.0.as_mut_ptr().add(builders.button_click), action, vtable);
+            if let (Some(icon), Some(&(at, _))) = (icon, BUTTON_FIELDS.get()) {
+                button.0[at..at + 2].copy_from_slice(&icon.to_le_bytes());
+            }
+            if let (true, Some(&(_, at))) = (disabled, BUTTON_FIELDS.get()) {
+                button.0[at] = 1;
+            }
+            if !disabled {
+                self.callback(button.0.as_mut_ptr().add(builders.button_click), action, vtable);
+            }
             let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
+            if disabled && BUTTON_FIELDS.get().is_none() {
+                let mut dimmed = self.style(self.div(), |style| {
+                    style.put(style.layout.opacity, 1u32);
+                    style.put(style.layout.opacity + 4, 0.5f32);
+                });
+                child(out.0.as_mut_ptr(), dimmed.0.as_mut_ptr(), button.0.as_mut_ptr());
+                return self.child(parent, out);
+            }
             child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
         }
         out
@@ -853,6 +1003,20 @@ impl Gpui {
         checked: bool,
         change: fn(&'static str, bool),
     ) -> Div {
+        self.switch_with(id, title, description, checked, false, change)
+    }
+
+    // A disabled switch never calls change. Without the native flag it is dimmed instead.
+    pub fn switch_with(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        description: &'static str,
+        checked: bool,
+        disabled: bool,
+        change: fn(&'static str, bool),
+    ) -> Div {
+        let change: fn(&'static str, bool) = if disabled { |_, _| {} } else { change };
         let controls = CONTROLS.get().unwrap();
         let mut switch = Switch([0; 0x258]);
         let mut out = Div([0; 0x88]);
@@ -869,6 +1033,9 @@ impl Gpui {
                     .cast::<SharedString>()
                     .write_unaligned(SharedString::new(description));
             }
+            if let (true, Some(&at)) = (disabled, SWITCH_DISABLED.get()) {
+                *ptr.add(at) = 1;
+            }
             self.callback(
                 ptr.add(controls.builders.switch_change),
                 [change as usize, id.as_ptr() as usize, id.len()],
@@ -877,7 +1044,13 @@ impl Gpui {
             let into_div: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(controls.builders.switch_into_div);
             into_div(out.0.as_mut_ptr(), ptr);
         }
-        out
+        if !disabled || SWITCH_DISABLED.get().is_some() {
+            return out;
+        }
+        self.style(out, |style| {
+            style.put(style.layout.opacity, 1u32);
+            style.put(style.layout.opacity + 4, 0.5f32);
+        })
     }
 
     pub fn div(&self) -> Div {
@@ -1037,5 +1210,35 @@ mod tests {
                 expected,
             );
         }
+    }
+
+    // The ELF in the test folder is an older build; only the Windows build is pinned.
+    #[test]
+    fn locates_button_and_switch_fields() {
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let developer_mode = anchor(&image, b"set-devmode").unwrap();
+        let basics = locate::basics(&image, developer_mode).unwrap();
+        let controls = controls(&image, developer_mode, &basics).unwrap();
+        let builders = &controls.builders;
+        assert_eq!(prepare_button_fields(&image, builders.button_size), Ok((0x302, 0x305)));
+        assert_eq!(
+            prepare_switch_disabled(&image, builders.switch_new, builders.switch_size),
+            Ok(0x251)
+        );
+        let names = locate::icon_names(&image, "icons/Settings.svg").unwrap();
+        let ids: Vec<u16> = [
+            "icons/Settings.svg",
+            "icons/Refresh.svg",
+            "icons/CloudUpload.svg",
+            "icons/CloudDownload.svg",
+            "icons/Trash.svg",
+            "icons/Skull.svg",
+        ]
+        .iter()
+        .map(|&path| names.iter().find(|(name, _)| name == path).unwrap().1)
+        .collect();
+        assert_eq!(ids, [547, 524, 143, 142, 640, 565]);
     }
 }

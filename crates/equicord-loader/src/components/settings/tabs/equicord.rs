@@ -28,7 +28,7 @@ extern "system" {
 }
 
 #[cfg(windows)]
-fn open(target: &OsStr) {
+pub(super) fn open(target: &OsStr) {
     let target: Vec<u16> = target.encode_wide().chain([0]).collect();
     // ShellExecute can pump window messages. Keep it outside the GPUI callback.
     std::thread::spawn(move || {
@@ -42,7 +42,7 @@ fn open(target: &OsStr) {
 }
 
 #[cfg(target_os = "linux")]
-fn open(target: &OsStr) {
+pub(super) fn open(target: &OsStr) {
     let mut command = std::process::Command::new("xdg-open");
     command.arg(target).env_remove("LD_PRELOAD");
     std::thread::spawn(move || {

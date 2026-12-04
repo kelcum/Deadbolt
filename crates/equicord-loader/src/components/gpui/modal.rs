@@ -278,6 +278,84 @@ unsafe extern "C" fn on_workspace(
     }
 }
 
+pub struct Ask {
+    pub title: &'static str,
+    pub message: &'static str,
+    pub confirm: &'static str,
+    pub action: fn(),
+}
+
+static ASK_CALLBACK: CallbackVtable = CallbackVtable::new(on_ask as *const c_void);
+static ASK_OPEN_CALLBACK: CallbackVtable = CallbackVtable::new(on_ask_workspace as *const c_void);
+static ASKED_CALLBACK: CallbackVtable = CallbackVtable::new(on_asked as *const c_void);
+
+unsafe extern "C" fn on_ask(action: *const usize, _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
+    // SAFETY: our GPUI closure captures a &'static Ask.
+    update_workspace(app, unsafe { *action } as *mut c_void, &ASK_OPEN_CALLBACK);
+}
+
+// The confirm modal's body keeps the builder's Cancel and red confirm button.
+unsafe extern "C" fn on_ask_workspace(
+    ask: *const Ask,
+    workspace: *mut c_void,
+    _vtable: *const c_void,
+    app: *mut c_void,
+) {
+    let (Some(modals), Some(layout)) = (MODALS.get(), CONFIRM.get()) else {
+        return;
+    };
+    let mut body = [0u8; 0x100];
+    let mut confirmed = [0usize; 2];
+    // SAFETY: the confirm body builder and the app API slot take these buffers and the leased workspace.
+    unsafe {
+        let ask = &*ask;
+        match layout {
+            Confirm::Labels { .. } => {
+                let builder: extern "C" fn(*mut u8, *const SharedString, *const SharedString, *const SharedString) =
+                    transmute(modals.builder);
+                builder(
+                    body.as_mut_ptr(),
+                    &SharedString::new(ask.title),
+                    &SharedString::new(ask.message),
+                    &SharedString::new(ask.confirm),
+                );
+            }
+            Confirm::Records { .. } => {
+                let records = [
+                    IntlRecord::new("EQUICORD_CONFIRM_TITLE", ask.title),
+                    IntlRecord::new("EQUICORD_CONFIRM_BODY", ask.message),
+                    IntlRecord::new("EQUICORD_CONFIRM_ACTION", ask.confirm),
+                ];
+                let builder: extern "C" fn(*mut u8, *const IntlRecord, *const IntlRecord, *const IntlRecord) =
+                    transmute(modals.builder);
+                builder(body.as_mut_ptr(), &records[0], &records[1], &records[2]);
+            }
+        }
+        let api: extern "C" fn(*mut c_void) -> *const u8 = transmute(modals.api);
+        let table = api(app);
+        if table.is_null() {
+            return;
+        }
+        let open: extern "C" fn(*mut c_void, *const u8, *mut Callback, *const CallbackVtable, *mut c_void) =
+            transmute(table.add(modals.confirm).cast::<usize>().read());
+        let action = [ask.action as usize, 0, 0];
+        Gpui.callback(confirmed.as_mut_ptr().cast(), action, &ASKED_CALLBACK);
+        open(
+            workspace,
+            body.as_ptr(),
+            confirmed[0] as *mut Callback,
+            &ASKED_CALLBACK,
+            app,
+        );
+    }
+}
+
+unsafe extern "C" fn on_asked(action: *const usize, _window: *mut c_void, _app: *mut c_void) {
+    // SAFETY: our confirm callback captures one function pointer of this type.
+    let action: fn() = unsafe { transmute(*action) };
+    action();
+}
+
 fn info_records(body: &mut [u8; 0x100]) {
     body[..8].fill(0);
     body[CONFIRM_RECORDS_BODY - 8] = 0;
@@ -1694,6 +1772,16 @@ fn entity_read() -> Option<&'static EntityRead> {
     MODALS.get()?.entity.as_ref().ok()
 }
 
+// For a settings page that uses text inputs, like our modal does.
+pub fn with_window<R>(app: *mut c_void, window: *mut c_void, render: impl FnOnce() -> R) -> R {
+    RENDER_APP.store(app as usize, Ordering::Relaxed);
+    RENDER_WINDOW.store(window as usize, Ordering::Relaxed);
+    let rendered = render();
+    RENDER_APP.store(0, Ordering::Relaxed);
+    RENDER_WINDOW.store(0, Ordering::Relaxed);
+    rendered
+}
+
 pub fn remember_workspace(view: *const u8, app: *mut c_void) {
     let Some((settings, Ok(entity_read))) = MODALS.get().map(|modals| (modals.settings, &modals.entity)) else {
         return;
@@ -1928,6 +2016,23 @@ impl Gpui {
             child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
         }
         Some(out)
+    }
+
+    // A button that asks with Phoenix's confirm modal before running ask.action.
+    // Needs remember_workspace on this page.
+    pub fn confirm_button(
+        &self,
+        parent: Div,
+        label: &'static str,
+        variant: u8,
+        icon: Option<&'static str>,
+        disabled: bool,
+        ask: &'static Ask,
+    ) -> Option<Div> {
+        CONFIRM.get()?;
+        entity_read()?;
+        let action = [ask as *const Ask as usize, 0, 0];
+        Some(self.any_button_with(parent, label, label, variant, icon, disabled, action, &ASK_CALLBACK))
     }
 
     pub fn info_button(
