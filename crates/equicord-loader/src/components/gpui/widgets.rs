@@ -3,7 +3,7 @@ use core::mem::transmute;
 use std::collections::BTreeSet;
 use std::sync::{Mutex, OnceLock};
 
-use super::{CallbackVtable, Div, Gpui, BUTTON_FOR_CALLBACK};
+use super::{CallbackVtable, Div, Gpui, BASICS, BUTTON_FOR_CALLBACK, HOVER, OVERLAY};
 
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
@@ -178,7 +178,7 @@ impl Gpui {
             true => field,
             false => self.pressable(field, id, [0, id.as_ptr() as usize, id.len()], &SELECT_CALLBACK),
         };
-        let select = self.child(self.stack(4.0), field);
+        let mut select = self.child(self.stack(4.0), field);
         if !open {
             return select;
         }
@@ -196,6 +196,46 @@ impl Gpui {
             let action = [choose as usize, choice.value.as_ptr() as usize, choice.value.len()];
             list = self.child(list, self.pressable(option, choice.value, action, &SELECT_CALLBACK));
         }
-        self.child(select, list)
+        let (Some(&(_, _, behaviour)), Some(&(deferred, interactivity))) = (HOVER.get(), OVERLAY.get()) else {
+            return self.child(select, list);
+        };
+        let occlude = |mut div: Div| {
+            // SAFETY: the Div boxes its Interactivity at this offset, and 1 is HitboxBehavior::BlockMouse.
+            unsafe {
+                let interactivity = div.0.as_mut_ptr().add(interactivity).cast::<*mut u8>().read_unaligned();
+                interactivity.add(behaviour).write(1);
+            }
+            div
+        };
+        // A window sized layer behind the list takes clicks outside it and closes the select.
+        let backdrop = self.style(self.div(), |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<4>(style.layout.inset, -10000.0);
+        });
+        let close = [(|_| {}) as fn(&'static str) as usize, id.as_ptr() as usize, id.len()];
+        let backdrop = occlude(self.pressable(backdrop, "select-backdrop", close, &SELECT_CALLBACK));
+        let layer = self.style(self.stack(0.0), |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<1>(style.layout.inset, 44.0);
+            style.px::<1>(style.layout.inset + 8, 0.0);
+            style.px::<1>(style.layout.inset + 24, 0.0);
+        });
+        let layer = self.child(self.child(layer, backdrop), occlude(list));
+        let mut child = [0u64; 5];
+        let mut element = [0u64; 4];
+        self.into_any(layer, child.as_mut_ptr().cast());
+        child[4] = 1;
+        // SAFETY: Deferred is the child AnyElement and a priority, and its into_any moves it into
+        // an AnyElement that the Div's children own.
+        unsafe {
+            let into_any: extern "C" fn(*mut u64, *mut u64) = transmute(deferred);
+            let push: extern "C" fn(*mut u8, *mut u64) = transmute(BASICS.get().unwrap().push);
+            into_any(element.as_mut_ptr(), child.as_mut_ptr());
+            push(
+                select.0.as_mut_ptr().add(BASICS.get().unwrap().children),
+                element.as_mut_ptr(),
+            );
+        }
+        select
     }
 }

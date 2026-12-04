@@ -111,8 +111,11 @@ struct Controls {
 }
 
 static CONTROLS: OnceLock<Controls> = OnceLock::new();
-// StyleRefinement::default and the Interactivity hover_style offset. See docs/re/hover.md.
-static HOVER: OnceLock<(usize, usize)> = OnceLock::new();
+// StyleRefinement::default and the Interactivity hover_style and hitbox behaviour offsets.
+// See docs/re/hover.md.
+static HOVER: OnceLock<(usize, usize, usize)> = OnceLock::new();
+// Deferred's into_any and the Div's Interactivity box offset. See docs/re/select.md.
+static OVERLAY: OnceLock<(usize, usize)> = OnceLock::new();
 const STYLE_REFINEMENT_SIZE: usize = 0x280;
 // App's clipboard read, ClipboardItem::text and the drops of the item and the text.
 static CLIPBOARD: OnceLock<(usize, usize, [usize; 2], [usize; 2])> = OnceLock::new();
@@ -263,7 +266,7 @@ fn prepare_clipboard(image: &Image) -> Result<(usize, usize, [usize; 2], [usize;
     }
 }
 
-fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize), String> {
+fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize, usize), String> {
     let (_, args) = locate::abi(image);
     let calls = |function: usize| -> Vec<usize> {
         image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
@@ -309,7 +312,7 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize), Str
         reached.sort_unstable();
         reached.dedup();
     }
-    let offsets: Vec<usize> = reached
+    let offsets: Vec<(usize, usize)> = reached
         .into_iter()
         .filter_map(|function| {
             let code: Vec<Instruction> =
@@ -317,6 +320,13 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize), Str
                     .into_iter()
                     .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
                     .collect();
+            // It first checks hitbox_behavior != Normal.
+            let behaviour = code.first().filter(|ins| {
+                ins.mnemonic() == Mnemonic::Cmp
+                    && ins.memory_size() == MemorySize::UInt8
+                    && ins.op1_kind() == OpKind::Immediate8
+                    && ins.immediate8() == 0
+            })?;
             code.windows(3).find_map(|window| {
                 let [hover, jne, group] = window else { return None };
                 (hover.mnemonic() == Mnemonic::Cmp
@@ -328,17 +338,53 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize), Str
                     && group.memory_size() == MemorySize::UInt8
                     && group.op1_kind() == OpKind::Immediate8
                     && group.immediate8() == 0xff)
-                    .then(|| hover.memory_displacement64() as usize)
+                    .then(|| {
+                        (
+                            hover.memory_displacement64() as usize,
+                            behaviour.memory_displacement64() as usize,
+                        )
+                    })
             })
         })
         .collect();
-    let [offset] = offsets[..] else {
+    let [(offset, behaviour)] = offsets[..] else {
         return Err(format!("should_insert_hitbox not unique ({} matches)", offsets.len()));
     };
     if offset + 8 > size_of::<Svg>() {
         return Err("hover style outside the svg".to_owned());
     }
-    Ok((default, offset))
+    Ok((default, offset, behaviour))
+}
+
+fn prepare_overlay(image: &Image, style_mut: usize) -> Result<(usize, usize), String> {
+    // Phoenix calls deferred() out of line once and boxes the result right after.
+    let sites: Vec<usize> = image
+        .location(b"elements/deferred.rs", 9, 27)
+        .into_iter()
+        .flat_map(|location| image.lea_refs(location))
+        .filter_map(|site| image.function_start(site))
+        .flat_map(|deferred| modal::callers(image, deferred))
+        .collect();
+    let [site] = sites[..] else {
+        return Err(format!("deferred() caller not unique ({} matches)", sites.len()));
+    };
+    let code = image.read(site, 0x40).ok_or("deferred() caller outside image")?;
+    let into_any = Decoder::with_ip(64, code, site as u64, DecoderOptions::NONE)
+        .into_iter()
+        .skip(1)
+        .find_map(|ins| locate::call_target(image, &ins))
+        .ok_or("Deferred into_any missing")?;
+    let code = image.read(style_mut, 0x40).ok_or("Div style accessor outside image")?;
+    let loads: Vec<usize> = Decoder::with_ip(64, code, style_mut as u64, DecoderOptions::NONE)
+        .into_iter()
+        .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
+        .filter(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Memory)
+        .map(|ins| ins.memory_displacement64() as usize)
+        .collect();
+    match loads[..] {
+        [.., interactivity, _] if interactivity + 8 <= size_of::<Div>() => Ok((into_any, interactivity)),
+        _ => Err("Div style accessor changed".to_owned()),
+    }
 }
 
 fn prepare_button_fields(image: &Image, button_size: usize) -> Result<(usize, usize), String> {
@@ -439,6 +485,12 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
             let _ = HOVER.set(hover);
         }
         Err(err) => crate::log(&format!("settings: hover styles unavailable: {err}")),
+    }
+    match prepare_overlay(image, basics.style_mut) {
+        Ok(overlay) => {
+            let _ = OVERLAY.set(overlay);
+        }
+        Err(err) => crate::log(&format!("settings: dropdown overlays off: {err}")),
     }
     match prepare_clipboard(image) {
         Ok(clipboard) => {
@@ -843,7 +895,7 @@ impl Gpui {
             style.put(style.layout.text_color, 1u32);
             style.put(style.layout.text_color + 4, [0.0f32, 0.0, 1.0, 1.0]);
             layout(&style);
-            if let (Some(color), Some(&(default, offset))) = (hover, HOVER.get()) {
+            if let (Some(color), Some(&(default, offset, _))) = (hover, HOVER.get()) {
                 // gpui owns the Box<StyleRefinement> and frees it with the element.
                 let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
                 let default: extern "C" fn(*mut u8) = transmute(default);
@@ -1204,8 +1256,20 @@ mod tests {
                 continue;
             };
             let basics = locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
-            let (default, offset) = prepare_hover(&image, basics.text_block).unwrap();
-            assert_eq!((default - image.base, offset), (expected, 0x460));
+            let (default, offset, behaviour) = prepare_hover(&image, basics.text_block).unwrap();
+            assert_eq!((default - image.base, offset, behaviour), (expected, 0x460, 0x4df));
+        }
+    }
+
+    #[test]
+    fn locates_overlay() {
+        for (variable, expected) in [("EQUICORD_TEST_PE", 0x9dda2d0), ("EQUICORD_TEST_ELF", 0x1675ce90)] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let basics = locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
+            let (into_any, interactivity) = prepare_overlay(&image, basics.style_mut).unwrap();
+            assert_eq!((into_any - image.base, interactivity), (expected, 8));
         }
     }
 
