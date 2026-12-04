@@ -185,6 +185,15 @@ fn app_dir() -> Result<std::path::PathBuf, SetupError> {
 }
 
 #[cfg(windows)]
+fn phoenix_exe(app: &std::path::Path) -> std::path::PathBuf {
+    ["Discord.exe", "DiscordDevelopment.exe"]
+        .iter()
+        .map(|name| app.join(name))
+        .find(|exe| exe.is_file())
+        .unwrap_or_else(|| app.join("Discord.exe"))
+}
+
+#[cfg(windows)]
 #[derive(Debug, PartialEq)]
 struct LoadFlags {
     offset: u64,
@@ -281,7 +290,7 @@ fn install(app: &std::path::Path, loader: &std::path::Path) -> Result<Vec<String
     if !loader.is_file() {
         return Err(SetupError::LoaderMissing(loader.to_owned()));
     }
-    let exe = app.join("Discord.exe");
+    let exe = phoenix_exe(app);
     if !exe.is_file() {
         return Err(SetupError::DiscordMissing(exe));
     }
@@ -314,7 +323,7 @@ fn install(app: &std::path::Path, loader: &std::path::Path) -> Result<Vec<String
 
 #[cfg(windows)]
 fn uninstall(app: &std::path::Path) -> Result<Vec<String>, SetupError> {
-    let exe = app.join("Discord.exe");
+    let exe = phoenix_exe(app);
     let bak = app.join("equicord-loadcfg.bak");
     if !exe.is_file() {
         return Err(SetupError::DiscordMissing(exe));
@@ -432,10 +441,7 @@ fn launch_and_inject() {
     }
 
     let local = env::var_os("LOCALAPPDATA").unwrap_or_else(|| fail("LOCALAPPDATA is not set"));
-    let exe = PathBuf::from(local)
-        .join("DiscordPhoenix")
-        .join("app")
-        .join("Discord.exe");
+    let exe = phoenix_exe(&PathBuf::from(local).join("DiscordPhoenix").join("app"));
     if !exe.exists() {
         fail(&format!("Discord Phoenix is not installed at {}", exe.display()));
     }
@@ -695,6 +701,19 @@ mod tests {
         );
         assert!(matches!(uninstall(&app), Err(SetupError::DiscordMissing(_))));
         assert!(!app.join("version.dll").exists());
+        std::fs::remove_dir_all(&app).unwrap();
+    }
+
+    #[test]
+    fn install_patches_a_development_build() {
+        let shipped = shipped();
+        let (app, loader) = app_with("development", &shipped);
+        std::fs::rename(app.join("Discord.exe"), app.join("DiscordDevelopment.exe")).unwrap();
+
+        install(&app, &loader).unwrap();
+        assert_ne!(std::fs::read(app.join("DiscordDevelopment.exe")).unwrap(), shipped);
+        uninstall(&app).unwrap();
+        assert_eq!(std::fs::read(app.join("DiscordDevelopment.exe")).unwrap(), shipped);
         std::fs::remove_dir_all(&app).unwrap();
     }
 }

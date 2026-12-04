@@ -84,10 +84,8 @@ fn is_discord_exe(handle: *mut c_void) -> bool {
     if n == 0 || n as usize >= buf.len() {
         return false;
     }
-    OsString::from_wide(&buf[..n as usize])
-        .to_string_lossy()
-        .to_lowercase()
-        .ends_with("discord.exe")
+    let path = OsString::from_wide(&buf[..n as usize]).to_string_lossy().to_lowercase();
+    path.ends_with("discord.exe") || path.ends_with("discorddevelopment.exe")
 }
 
 extern "system" fn create_section_detour(
