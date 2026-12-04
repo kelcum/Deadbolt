@@ -33,11 +33,21 @@ pub fn send(request: &str, done: impl FnOnce(Result<Response, String>) + Send + 
 
 // Our own calls to other hosts, straight to Phoenix's HTTP transport. Only our headers go out.
 pub fn external(request: &Value, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
+    let body = (!request["body"].is_null()).then(|| (request["body"].to_string().into_bytes(), "application/json"));
+    fetch(request, body, Box::new(done));
+}
+
+pub fn external_raw(request: &Value, body: Vec<u8>, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
+    fetch(request, Some((body, "application/octet-stream")), Box::new(done));
+}
+
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn fetch(request: &Value, body: Option<(Vec<u8>, &'static str)>, done: Done) {
     if !request["path"].as_str().unwrap_or_default().starts_with("https://") {
         return done(Err("url must start with https://".to_owned()));
     }
     #[cfg(windows)]
-    native::external(request, Box::new(done));
+    native::external(request, body, done);
     #[cfg(not(windows))]
     done(Err("RestAPI is not available on this platform yet".to_owned()));
 }
@@ -271,6 +281,9 @@ mod native {
         pub(crate) insert: usize,
         pub(crate) to_owned: usize,
         pub(crate) response_drop: usize,
+        pub(crate) header_iter: usize,
+        pub(crate) header_next: usize,
+        pub(crate) header_name: usize,
     }
 
     static EXTERNAL: OnceLock<Result<External, String>> = OnceLock::new();
@@ -776,12 +789,44 @@ mod native {
         let [response_drop] = drops[..] else {
             return Err(format!("response drop not unique ({} matches)", drops.len()));
         };
+
+        // hyper's h1 encode calls write_headers (HeaderMap::iter, Iter::next, HeaderName::as_str,
+        // Vec::extend) and its title case twin, which starts with the same three. Encode calls as_str too.
+        let encode = function(image, "hyper encode", located(image, b"h1/role.rs", 1473, 13))?;
+        let encode_calls = callees(image, encode);
+        let lists: Vec<Vec<usize>> = encode_calls
+            .iter()
+            .map(|&target| {
+                callees(image, target).into_iter().fold(Vec::new(), |mut calls, call| {
+                    if !calls.contains(&call) {
+                        calls.push(call);
+                    }
+                    calls
+                })
+            })
+            .collect();
+        let mut writers: Vec<&Vec<usize>> = lists
+            .iter()
+            .filter(|calls| {
+                calls.len() == 4
+                    && encode_calls.contains(&calls[2])
+                    && lists.iter().any(|twin| twin.len() > 4 && twin[..3] == calls[..3])
+            })
+            .collect();
+        writers.sort_unstable();
+        writers.dedup();
+        let [writer] = writers[..] else {
+            return Err(format!("write_headers not unique ({} matches)", writers.len()));
+        };
         Ok(External {
             execute,
             request,
             insert,
             to_owned,
             response_drop,
+            header_iter: writer[0],
+            header_next: writer[1],
+            header_name: writer[2],
         })
     }
 
@@ -1092,11 +1137,38 @@ mod native {
         } else {
             let bytes = std::slice::from_raw_parts(out[13] as *const u8, out[14] as usize).to_vec();
             let status = out[15] as u16;
+            // Iter::next yields every value of a name, HeaderValue is Bytes {vtable, ptr, len, data}.
+            let mut headers = std::collections::BTreeMap::new();
+            let mut iter = [0usize; 4];
+            let start: extern "C-unwind" fn(*mut [usize; 4], *const u64) = std::mem::transmute(external.header_iter);
+            start(&mut iter, out.as_ptr());
+            let iter = iter.as_mut_ptr() as usize;
+            loop {
+                let mut pair = [0usize; 2];
+                eq_call_fat(iter, 0, 0, 0, 0, 0, external.header_next, &mut pair);
+                let [name, value] = pair;
+                if name == 0 {
+                    break;
+                }
+                let mut text = [0usize; 2];
+                eq_call_fat(name, 0, 0, 0, 0, 0, external.header_name, &mut text);
+                let name = std::slice::from_raw_parts(text[0] as *const u8, text[1]);
+                let value =
+                    std::slice::from_raw_parts(*((value + 8) as *const *const u8), *((value + 16) as *const usize));
+                let value = String::from_utf8_lossy(value).into_owned();
+                headers
+                    .entry(String::from_utf8_lossy(name).to_ascii_lowercase())
+                    .and_modify(|joined: &mut String| {
+                        joined.push_str(", ");
+                        joined.push_str(&value);
+                    })
+                    .or_insert(value);
+            }
             let drop: extern "C-unwind" fn(*mut u64) = std::mem::transmute(external.response_drop);
             drop(out.as_mut_ptr());
             Ok(Response {
                 status,
-                headers: Default::default(),
+                headers,
                 text: String::from_utf8_lossy(&bytes).into_owned(),
                 bytes,
             })
@@ -1235,7 +1307,7 @@ mod native {
         unsafe { spawn_future(native, request as usize, &FUTURE_VTABLE as *const FutureVtable as usize) };
     }
 
-    pub fn external(request: &Value, done: Done) {
+    pub fn external(request: &Value, body: Option<(Vec<u8>, &'static str)>, done: Done) {
         let Some(native) = loaded() else {
             return done(Err("RestAPI is not available on this Discord build".to_owned()));
         };
@@ -1259,7 +1331,6 @@ mod native {
         let Some(method) = method(request) else {
             return done(Err("unsupported method".to_owned()));
         };
-        let body = (!request["body"].is_null()).then(|| request["body"].to_string().into_bytes());
         let mut headers: Vec<(String, String)> = request["headers"]
             .as_object()
             .into_iter()
@@ -1267,7 +1338,7 @@ mod native {
             .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
             .collect();
         // GitHub's API refuses requests without a User-Agent.
-        let content_type = body.as_ref().map(|_| ("Content-Type", "application/json"));
+        let content_type = body.as_ref().map(|&(_, kind)| ("Content-Type", kind));
         for (name, value) in [("User-Agent", "Equicord")].into_iter().chain(content_type) {
             if !headers.iter().any(|(key, _)| key.eq_ignore_ascii_case(name)) {
                 headers.push((name.to_owned(), value.to_owned()));
@@ -1278,7 +1349,7 @@ mod native {
             method,
             url: request["path"].as_str().unwrap_or_default().to_owned(),
             headers,
-            body,
+            body: body.map(|(bytes, _)| bytes),
             future: None,
             done: Some(done),
         }));
@@ -1389,10 +1460,13 @@ mod tests {
             external.insert,
             external.to_owned,
             external.response_drop,
+            external.header_iter,
+            external.header_next,
+            external.header_name,
         ];
         assert_eq!(
             found.map(|va| va - image.base),
-            [0xb9593f, 0xbe2dd12, 0xcd4c68, 0xf0bd97, 0xbc58ad9]
+            [0xb9593f, 0xbe2dd12, 0xcd4c68, 0xf0bd97, 0xbc58ad9, 0x4260e8, 0xc2417fb, 0xe63041]
         );
     }
 
