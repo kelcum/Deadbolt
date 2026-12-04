@@ -157,6 +157,7 @@ struct Inputs {
     input_child: usize,
 }
 static INPUTS: OnceLock<Inputs> = OnceLock::new();
+static PLACEHOLDER: OnceLock<usize> = OnceLock::new();
 // The strong FieldState handle is never dropped, so the entity keeps its text and focus.
 struct Field {
     handle: [u8; 0x20],
@@ -1141,6 +1142,27 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
     })
 }
 
+// Phoenix passes this string to the setter as a field's placeholder.
+fn prepare_placeholder(image: &Image, inputs: &Inputs) -> Result<usize, String> {
+    let site = anchor(image, b"The build's app id")?;
+    let setter = *direct_calls(image, site, 0x40, false)?
+        .first()
+        .ok_or("FieldState placeholder setter missing")?;
+    let moves_state = code(image, setter, 0x180)?
+        .iter()
+        .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
+        .any(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.op0_register() == Register::ECX
+                && ins.op1_kind() == OpKind::Immediate32
+                && ins.immediate32() as usize == inputs.field_size
+        });
+    match setter != inputs.field_value && moves_state {
+        true => Ok(setter),
+        false => Err("FieldState placeholder setter not found".to_owned()),
+    }
+}
+
 fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
     let (args, args32) = abi(image);
     // Download Apps builds its Modal: new, on_close, child, in that order.
@@ -1678,6 +1700,7 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
     if !some || !style {
         return Err("confirm builder does not set a cancel and the variant".to_owned());
     }
+    // On Linux the maker is called through its GOT slot, or a register loaded from it.
     let mut makers: Vec<usize> = builder
         .iter()
         .enumerate()
@@ -1709,7 +1732,6 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
     if calls != 4 || !reads_hash {
         return Err("confirm Message maker does not take an intl record".to_owned());
     }
-    // On Linux the maker is called through its GOT slot, or a register loaded from it.
     let tail = |function: usize, len: usize| -> Result<usize, String> {
         let (start, end) = image.function_bounds(function).unwrap_or((function, function + len));
         code(image, function, (end - function).min(len))?
@@ -1811,6 +1833,12 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
     match &modals.entity {
         Ok(entity) => match prepare_inputs(image, entity.lookup) {
             Ok(inputs) => {
+                match prepare_placeholder(image, &inputs) {
+                    Ok(placeholder) => {
+                        let _ = PLACEHOLDER.set(placeholder);
+                    }
+                    Err(err) => crate::log(&format!("settings: input placeholders unavailable: {err}")),
+                }
                 let _ = INPUTS.set(inputs);
             }
             Err(err) => crate::log(&format!("settings: text inputs unavailable: {err}")),
@@ -1927,13 +1955,15 @@ impl Gpui {
         Ok(div)
     }
 
-    // A Mana text input showing value. edited gets the text after each change the
-    // user makes. Only inside our modal's render, which provides the app and window.
+    // A Mana text input showing value, or placeholder while empty. edited gets the text
+    // after each change the user makes. Only inside our modal's render, which provides
+    // the app and window.
     pub fn text_input(
         &self,
         mut parent: Div,
         id: &'static str,
         value: &str,
+        placeholder: &str,
         edited: fn(&'static str, &str),
     ) -> Option<Div> {
         let inputs = INPUTS.get()?;
@@ -1995,6 +2025,11 @@ impl Gpui {
                 let set: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(inputs.field_value);
                 set(moved.0.as_mut_ptr(), state, value.as_ptr(), value.len());
                 std::ptr::copy_nonoverlapping(moved.0.as_ptr(), state, inputs.field_size);
+                if let Some(&setter) = PLACEHOLDER.get().filter(|_| !placeholder.is_empty()) {
+                    let set: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(setter);
+                    set(moved.0.as_mut_ptr(), state, placeholder.as_ptr(), placeholder.len());
+                    std::ptr::copy_nonoverlapping(moved.0.as_ptr(), state, inputs.field_size);
+                }
                 fields.insert(
                     id,
                     Field {
@@ -2922,5 +2957,22 @@ mod tests {
                 inputs: Ok([0xaf77e20, 0x108b0432, 0x1513ef4c, 0x15f9e2a0, 0xd13b3ec, 0x98, 0xe8]),
             },
         );
+    }
+
+    #[test]
+    fn locates_the_placeholder_setter() {
+        for (variable, expected) in [("EQUICORD_TEST_PE", 0x8815f26), ("EQUICORD_TEST_ELF", 0x1513ec92)] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let m = modals(
+                &image,
+                image.function_start(anchor(&image, b"set-devmode").unwrap()).unwrap(),
+            )
+            .unwrap();
+            let inputs = prepare_inputs(&image, m.entity.unwrap().lookup).unwrap();
+            let setter = prepare_placeholder(&image, &inputs).map(|setter| setter - image.base);
+            assert_eq!(setter, Ok(expected), "{variable}");
+        }
     }
 }

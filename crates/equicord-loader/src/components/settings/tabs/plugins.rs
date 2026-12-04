@@ -11,7 +11,7 @@ use crate::api::settings_model::{self, Literal, Setting};
 use crate::api::{recognition, rest};
 #[cfg(windows)]
 use crate::components::artwork;
-use crate::components::gpui::{Div, Gpui};
+use crate::components::gpui::{Choice, Div, Gpui};
 use crate::patches::relaunch;
 use crate::plugins::{self, Plugin};
 
@@ -32,7 +32,39 @@ const PRIMARY: u8 = 0;
 const SECONDARY: u8 = 1;
 const DANGER: u8 = 2;
 
+const SHOW_ALL: &str = "show-all";
+const SHOW_ENABLED: &str = "show-enabled";
+const SHOW_DISABLED: &str = "show-disabled";
+const SHOW_USERPLUGINS: &str = "show-userplugins";
+const ANY_TAG: &str = "filter-by-tags";
+
+const STATUSES: [Choice; 4] = [
+    Choice {
+        label: "Show All",
+        value: SHOW_ALL,
+        icon: None,
+    },
+    Choice {
+        label: "Show Enabled",
+        value: SHOW_ENABLED,
+        icon: None,
+    },
+    Choice {
+        label: "Show Disabled",
+        value: SHOW_DISABLED,
+        icon: None,
+    },
+    Choice {
+        label: "Show UserPlugins",
+        value: SHOW_USERPLUGINS,
+        icon: None,
+    },
+];
+
 static RESTART: AtomicBool = AtomicBool::new(false);
+static SEARCH: Mutex<String> = Mutex::new(String::new());
+static STATUS: Mutex<&'static str> = Mutex::new(SHOW_ALL);
+static TAG: Mutex<&'static str> = Mutex::new(ANY_TAG);
 
 // Native text borrows its string for as long as Phoenix keeps the element.
 pub(super) fn intern(text: String) -> &'static str {
@@ -322,11 +354,38 @@ pub(super) fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
     })
 }
 
+fn shown(plugin: &Plugin, enabled: bool, search: &str, status: &str, tag: &str) -> bool {
+    let state = match status {
+        SHOW_ENABLED => enabled,
+        SHOW_DISABLED => !enabled,
+        SHOW_USERPLUGINS => plugin.userplugin,
+        _ => true,
+    };
+    if !state || (tag != ANY_TAG && !plugin.tags.contains(&tag)) {
+        return false;
+    }
+    let search = search.to_lowercase();
+    let acronym: String = plugin.name.chars().filter(char::is_ascii_uppercase).collect();
+    search.is_empty()
+        || plugin
+            .name
+            .to_lowercase()
+            .contains(&search.split_whitespace().collect::<String>())
+        || acronym.to_lowercase().contains(&search)
+        || plugin.description.to_lowercase().contains(&search)
+}
+
 fn grid(g: &Gpui, mut page: Div, required: bool) -> Div {
+    let search = SEARCH.lock().unwrap_or_else(|err| err.into_inner()).clone();
+    let status = *STATUS.lock().unwrap_or_else(|err| err.into_inner());
+    let tag = *TAG.lock().unwrap_or_else(|err| err.into_inner());
     let plugins: Vec<_> = plugins::all()
         .into_iter()
-        .filter(|plugin| plugin.required == required)
+        .filter(|plugin| plugin.required == required && shown(plugin, plugin.enabled(), &search, status, tag))
         .collect();
+    if plugins.is_empty() {
+        return g.child(page, g.text("No plugins meet the search criteria.", 14.0, 0.0, MUTED));
+    }
     for pair in plugins.chunks(2) {
         let right = pair.get(1).map_or_else(|| g.div(), |plugin| card(g, plugin));
         page = g.child(page, halves(g, card(g, pair[0]), right));
@@ -434,7 +493,7 @@ fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
         let input = g.style(g.div(), |style| {
             style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
         });
-        if let Some(input) = g.text_input(input, setting.key, value.as_str().unwrap_or(&text), edit) {
+        if let Some(input) = g.text_input(input, setting.key, value.as_str().unwrap_or(&text), "", edit) {
             controls = g.child(controls, input);
         } else if number {
             controls = g.child(controls, button("-", "-1", step));
@@ -549,10 +608,85 @@ pub fn render(g: &Gpui) -> Div {
         tile(g, &[("Total Userplugins", count(user))]),
     );
     let page = g.child(page, stats);
+    let mut filters = g.child(g.stack(8.0), g.text("Filters", 16.0, 700.0, TEXT));
+    let search = SEARCH.lock().unwrap_or_else(|err| err.into_inner()).clone();
+    if let Some(input) = g.text_input(
+        g.div(),
+        "plugin-search",
+        &search,
+        "Search for a plugin...",
+        |_, text| {
+            *SEARCH.lock().unwrap_or_else(|err| err.into_inner()) = text.to_owned();
+        },
+    ) {
+        filters = g.child(filters, input);
+    }
+    let statuses = &STATUSES[..if user > 0 { 4 } else { 3 }];
+    let tags: BTreeSet<&'static str> = plugins.iter().flat_map(|plugin| plugin.tags).copied().collect();
+    let tags: Vec<Choice> = [ANY_TAG]
+        .into_iter()
+        .chain(tags)
+        .map(|tag| Choice {
+            label: if tag == ANY_TAG { "Filter by Tags" } else { tag },
+            value: tag,
+            icon: None,
+        })
+        .collect();
+    let status = *STATUS.lock().unwrap_or_else(|err| err.into_inner());
+    let tag = *TAG.lock().unwrap_or_else(|err| err.into_inner());
+    let controls = halves(
+        g,
+        g.select("plugin-status", statuses, status, false, |status| {
+            *STATUS.lock().unwrap_or_else(|err| err.into_inner()) = status;
+        }),
+        g.select("plugin-tags", &tags, tag, false, |tag| {
+            *TAG.lock().unwrap_or_else(|err| err.into_inner()) = tag;
+        }),
+    );
+    let page = g.child(page, g.child(filters, controls));
     let page = grid(g, g.child(page, g.text("Plugins", 16.0, 700.0, TEXT)), false);
     let page = g.child(
         g.child(page, g.divider()),
         g.text("Required Plugins", 16.0, 700.0, TEXT),
     );
     g.center(grid(g, page, true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLUGIN: Plugin = Plugin {
+        name: "BetterFolders",
+        description: "Shows server folders in a sidebar",
+        tags: &["Servers", "Organisation"],
+        ..Plugin::DEFAULT
+    };
+
+    #[test]
+    fn search_matches_name_acronym_and_description() {
+        for search in ["", "better", "Better Folders", "bf", "SIDEBAR", "server folders"] {
+            assert!(shown(&PLUGIN, true, search, SHOW_ALL, ANY_TAG), "{search}");
+        }
+        for search in ["bfx", "folders better", "Servers"] {
+            assert!(!shown(&PLUGIN, true, search, SHOW_ALL, ANY_TAG), "{search}");
+        }
+    }
+
+    #[test]
+    fn status_and_tag_filter() {
+        let user = Plugin {
+            userplugin: true,
+            ..PLUGIN
+        };
+        assert!(shown(&PLUGIN, true, "", SHOW_ENABLED, ANY_TAG));
+        assert!(!shown(&PLUGIN, false, "", SHOW_ENABLED, ANY_TAG));
+        assert!(shown(&PLUGIN, false, "", SHOW_DISABLED, ANY_TAG));
+        assert!(!shown(&PLUGIN, true, "", SHOW_DISABLED, ANY_TAG));
+        assert!(!shown(&PLUGIN, true, "", SHOW_USERPLUGINS, ANY_TAG));
+        assert!(shown(&user, false, "", SHOW_USERPLUGINS, ANY_TAG));
+        assert!(shown(&PLUGIN, true, "", SHOW_ALL, "Servers"));
+        assert!(!shown(&PLUGIN, true, "", SHOW_ALL, "Chat"));
+        assert!(!shown(&PLUGIN, true, "zzz", SHOW_ALL, "Servers"));
+    }
 }

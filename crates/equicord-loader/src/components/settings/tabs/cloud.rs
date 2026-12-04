@@ -697,7 +697,7 @@ pub fn render(g: &Gpui) -> Div {
     let input = g.style(g.div(), |style| {
         style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
     });
-    row = match g.text_input(input, URL, &url, edit_url) {
+    row = match g.text_input(input, URL, &url, "", edit_url) {
         Some(input) => g.child(row, input),
         None => {
             static SHOWN: Mutex<Option<(String, &'static str)>> = Mutex::new(None);
