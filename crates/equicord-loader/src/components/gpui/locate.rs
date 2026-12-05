@@ -1,7 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
+use iced_x86::{
+    Code, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, MemorySize, Mnemonic, OpAccess,
+    OpKind, Register,
+};
 
 use crate::utils::image::{choose, Image, Survivors};
 
@@ -560,6 +563,17 @@ pub(super) fn basics(image: &Image, developer_mode: usize) -> Result<Basics, Str
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Bound {
+    pub at: usize,
+    pub limit: u32,
+}
+
+pub struct TableRead {
+    pub start: usize,
+    pub ends: Vec<usize>,
+}
+
 pub struct Sidebar {
     pub render: usize,
     pub nav: usize,
@@ -573,9 +587,11 @@ pub struct Sidebar {
     pub table: usize,
     pub table_end: usize,
     pub entry: usize,
-    pub table_starts: Vec<usize>,
-    pub table_ends: Vec<usize>,
-    pub bounds: Vec<usize>,
+    pub table_reads: Vec<TableRead>,
+    pub native_starts: Vec<usize>,
+    pub bounds: Vec<Bound>,
+    pub last_section: u8,
+    pub last_section_tests: Vec<usize>,
     pub icon_table: usize,
     pub icon_sites: Vec<usize>,
     pub icons: Vec<u16>,
@@ -606,9 +622,175 @@ fn page_read(image: &Image, function: usize, arg: Register) -> Option<usize> {
     })
 }
 
+const SECTIONS: usize = 6;
+const ENTRY: usize = 0x40;
+
+#[derive(Debug, PartialEq)]
+enum LogOut {
+    Index(usize),
+    Offset(usize),
+}
+
+#[derive(Debug, PartialEq)]
+enum TableUse {
+    Rows,
+    End,
+    LogOut(LogOut),
+    Unmoved(LogOut),
+    Unknown,
+}
+
+fn last_section_index(ins: &Instruction) -> Option<usize> {
+    (ins.code() == Code::Cmp_rm64_imm8
+        && ins.op0_kind() == OpKind::Register
+        && ins.immediate8to64() == SECTIONS as i64 - 1)
+        .then(|| ins.next_ip() as usize - 1)
+}
+
+fn steps(ins: &Instruction, register: Register, stride: u64) -> bool {
+    ins.op0_kind() == OpKind::Register
+        && ins.op0_register() == register
+        && match ins.mnemonic() {
+            Mnemonic::Inc => stride == 1,
+            Mnemonic::Add => {
+                matches!(ins.op1_kind(), OpKind::Immediate8to64 | OpKind::Immediate32to64) && ins.immediate(1) == stride
+            }
+            _ => false,
+        }
+}
+
+fn jumped_over(region: &[Instruction], head: u64, step: u64) -> bool {
+    let end = region.last().map_or(head, Instruction::next_ip);
+    region.iter().any(|ins| match ins.flow_control() {
+        FlowControl::IndirectBranch => true,
+        FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch => {
+            let (at, to) = (ins.ip(), ins.near_branch_target());
+            if to == head {
+                at < step
+            } else if to < head || to >= end {
+                false
+            } else {
+                (at < step && to > step) || (at > step && to <= step)
+            }
+        }
+        _ => false,
+    })
+}
+
+fn counts(
+    info: &mut InstructionInfoFactory,
+    region: &[Instruction],
+    head: u64,
+    register: Register,
+    stride: u64,
+) -> bool {
+    let mut writes = region.iter().filter(|&ins| {
+        info.info(ins).used_registers().iter().any(|used| {
+            used.register().full_register() == register
+                && matches!(
+                    used.access(),
+                    OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+                )
+        })
+    });
+    match (writes.next(), writes.next()) {
+        (Some(step), None) => steps(step, register, stride) && !jumped_over(region, head, step.ip()),
+        _ => false,
+    }
+}
+
+fn pushes_log_out(ins: &Instruction) -> bool {
+    ins.code() == Code::Mov_rm8_imm8 && ins.immediate8() == 0xff && ins.memory_index() != Register::None
+}
+
+fn log_out_test(code: &[Instruction], site: usize, bounds: &[usize]) -> Option<LogOut> {
+    code.iter().enumerate().find_map(|(at, head)| {
+        if (head.ip() as usize) < site
+            || head.code() != Code::Cmp_rm64_imm32
+            || head.op0_kind() != OpKind::Register
+            || !bounds.contains(&(head.next_ip() as usize - 4))
+        {
+            return None;
+        }
+        let entries = head.op0_register();
+        let back = at
+            + 1
+            + code[at + 1..].iter().position(|ins| {
+                ins.mnemonic() == Mnemonic::Jmp
+                    && ins.op0_kind() == OpKind::NearBranch64
+                    && ins.near_branch_target() == head.ip()
+            })?;
+        let last = at
+            + 1
+            + code[at + 1..].iter().rposition(|ins| {
+                matches!(
+                    ins.flow_control(),
+                    FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch
+                ) && ins.near_branch_target() == head.ip()
+            })?;
+        let body = &code[at + 1..=back];
+        let region = &code[at + 1..=last];
+        let mut info = InstructionInfoFactory::new();
+        if !counts(&mut info, region, head.ip(), entries, ENTRY as u64) {
+            return None;
+        }
+        body.windows(2).enumerate().find_map(|(index, pair)| {
+            let [test, branch] = pair else { return None };
+            let skip = branch.near_branch_target() as usize;
+            let selected = branch.mnemonic() == Mnemonic::Jne
+                && skip > branch.ip() as usize
+                && body[index + 2..]
+                    .iter()
+                    .take_while(|ins| (ins.ip() as usize) < skip)
+                    .any(pushes_log_out);
+            if !selected || test.op0_kind() != OpKind::Register {
+                return None;
+            }
+            let register = test.op0_register();
+            let offset = (SECTIONS - 1) * ENTRY..SECTIONS * ENTRY;
+            match last_section_index(test) {
+                Some(at) => counts(&mut info, region, head.ip(), register, 1).then_some(LogOut::Index(at)),
+                None => (test.code() == Code::Cmp_rm64_imm32
+                    && register == entries
+                    && offset.contains(&(test.immediate32to64() as usize)))
+                .then(|| LogOut::Offset(test.next_ip() as usize - 4)),
+            }
+        })
+    })
+}
+
+fn table_use(code: &[Instruction], site: usize, rows: bool, ends: bool, bounds: &[usize]) -> TableUse {
+    match (rows || ends, log_out_test(code, site, bounds)) {
+        (true, Some(test)) => TableUse::Unmoved(test),
+        (false, Some(test)) => TableUse::LogOut(test),
+        (true, None) if rows => TableUse::Rows,
+        (true, None) => TableUse::End,
+        (false, None) => TableUse::Unknown,
+    }
+}
+
+fn native_starts(native: Vec<(usize, usize)>, moved: &HashSet<usize>) -> Result<Vec<usize>, String> {
+    if let Some(&(site, function)) = native.iter().find(|(_, function)| moved.contains(function)) {
+        return Err(format!(
+            "settings section table read at {site:#x} is unknown and shares the function at {function:#x} with a moved read"
+        ));
+    }
+    Ok(native.into_iter().map(|(site, _)| site).collect())
+}
+
+fn row_last_section_tests(code: &[Instruction]) -> Vec<usize> {
+    code.iter()
+        .enumerate()
+        .filter_map(|(at, ins)| {
+            let divider = code[at + 1..].iter().take(3).any(|next| {
+                next.code() == Code::Mov_rm32_imm32 && next.op0_kind() == OpKind::Memory && next.immediate32() == 7
+            });
+            last_section_index(ins).filter(|_| divider)
+        })
+        .collect()
+}
+
 pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<Sidebar, String> {
-    const SECTIONS: usize = 6;
-    const ENTRY: usize = 0x40;
     let (args, _) = abi(image);
     let bytes = if args[0] == Register::RDI {
         [Register::DIL, Register::SIL]
@@ -694,36 +876,88 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
     }
     let table_end = table + sections * ENTRY;
 
-    // Each loader of the table may bound a loop by the table size, or point at its end.
-    let table_starts = image.lea_refs(table);
-    let (mut table_ends, mut bounds) = (Vec::new(), Vec::new());
-    for &site in &table_starts {
-        let function = image
-            .function_start(site)
+    let (rows, rows_end) = image
+        .function_bounds(row_loop)
+        .ok_or("settings row builder outside a function")?;
+    let (mut table_reads, mut native) = (Vec::new(), Vec::new());
+    let mut bounds = Vec::new();
+    let mut last_section_tests = Vec::new();
+    let mut moved = HashSet::from([rows]);
+    for site in image.lea_refs(table) {
+        let (function, end) = image
+            .function_bounds(site)
             .ok_or("settings table loader outside a function")?;
-        for ins in decode(image, function, site + 0x60 - function)? {
-            let ip = ins.ip() as usize;
-            if ip + 0x20 >= site
-                && ip < site + 0x60
-                && ins.mnemonic() == Mnemonic::Cmp
-                && ins.op1_kind() == OpKind::Immediate32to64
-                && ((sections - 1) * ENTRY..=(sections + 1) * ENTRY).contains(&(ins.immediate32to64() as usize))
-                && ins.immediate32to64() % 8 == 0
-            {
-                bounds.push(ins.next_ip() as usize - 4);
+        let code: Vec<_> = decode(image, function, end - function)?.into_iter().collect();
+        let site_bounds: Vec<Bound> = code
+            .iter()
+            .filter(|ins| {
+                let ip = ins.ip() as usize;
+                ip + 0x20 >= site
+                    && ip < site + 0x60
+                    && ins.mnemonic() == Mnemonic::Cmp
+                    && ins.op1_kind() == OpKind::Immediate32to64
+                    && ((sections - 1) * ENTRY..=(sections + 1) * ENTRY).contains(&(ins.immediate32to64() as usize))
+                    && ins.immediate32to64() % 8 == 0
+            })
+            .map(|ins| Bound {
+                at: ins.next_ip() as usize - 4,
+                limit: ins.immediate32(),
+            })
+            .collect();
+        let bound_sites: Vec<usize> = site_bounds.iter().map(|bound| bound.at).collect();
+        let site_ends: Vec<usize> = code
+            .iter()
+            .filter(|ins| {
+                (site..site + 0x20).contains(&(ins.ip() as usize))
+                    && ins.mnemonic() == Mnemonic::Lea
+                    && ins.is_ip_rel_memory_operand()
+                    && ins.ip_rel_memory_address() as usize == table_end
+            })
+            .map(|ins| ins.ip() as usize)
+            .collect();
+        match table_use(&code, site, function == rows, !site_ends.is_empty(), &bound_sites) {
+            TableUse::Rows | TableUse::End => {}
+            TableUse::LogOut(LogOut::Index(test)) => last_section_tests.push(test),
+            TableUse::LogOut(LogOut::Offset(test)) if bound_sites.contains(&test) => {}
+            TableUse::LogOut(LogOut::Offset(test)) => {
+                return Err(format!(
+                    "settings gear menu Log Out test at {test:#x} is not a loop bound"
+                ));
             }
-            if (site..site + 0x20).contains(&ip)
-                && ins.mnemonic() == Mnemonic::Lea
-                && ins.is_ip_rel_memory_operand()
-                && ins.ip_rel_memory_address() as usize == table_end
-            {
-                table_ends.push(ip);
+            TableUse::Unmoved(LogOut::Index(test) | LogOut::Offset(test)) => {
+                return Err(format!(
+                    "settings section table read at {site:#x} has a Log Out test at {test:#x} the loader does not move"
+                ));
+            }
+            TableUse::Unknown => {
+                native.push((site, function));
+                continue;
             }
         }
+        moved.insert(function);
+        table_reads.push(TableRead {
+            start: site,
+            ends: site_ends,
+        });
+        bounds.extend(site_bounds);
     }
+    let native_starts = native_starts(native, &moved)?;
+    let rows_code: Vec<_> = decode(image, rows, rows_end - rows)?.into_iter().collect();
+    let row_tests = row_last_section_tests(&rows_code);
+    let [row_test] = row_tests[..] else {
+        return Err(format!(
+            "settings row builder has {} last section tests, not one",
+            row_tests.len()
+        ));
+    };
+    last_section_tests.push(row_test);
+    last_section_tests.sort_unstable();
     bounds.sort_unstable();
     bounds.dedup();
-    if !bounds.iter().any(|&bound| bound < row_loop && bound + 0x20 > row_loop) {
+    if !bounds
+        .iter()
+        .any(|bound| bound.at < row_loop && bound.at + 0x20 > row_loop)
+    {
         return Err("settings row loop bound missing".to_owned());
     }
 
@@ -902,9 +1136,11 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         table,
         table_end,
         entry: ENTRY,
-        table_starts,
-        table_ends,
+        table_reads,
+        native_starts,
         bounds,
+        last_section: SECTIONS as u8 - 1,
+        last_section_tests,
         icon_table,
         icon_sites,
         icons,
@@ -1044,6 +1280,262 @@ mod tests {
 
     const SIDEBAR_ICONS: [&str; 3] = ["icons/Settings.svg", "icons/Clock.svg", "icons/QrCode.svg"];
 
+    fn decoded(ip: u64, bytes: &[u8]) -> Vec<Instruction> {
+        Decoder::with_ip(64, bytes, ip, DecoderOptions::NONE)
+            .into_iter()
+            .collect()
+    }
+
+    // ASM: the Windows gear menu loop from its table lea to the back edge, `cmp r12, 0x180` at +0x11,
+    // `cmp rdi, 5` at +0x4e, `add r12, 0x40` and `inc rdi` before the jmp.
+    const WINDOWS_GEAR_MENU: [u8; 313] = [
+        0x4c, 0x8d, 0x2d, 0xbf, 0x9b, 0x86, 0x13, 0x48, 0x8d, 0x5d, 0x58, 0x4c, 0x8d, 0x75, 0x18, 0x31, 0xff, 0x49,
+        0x81, 0xfc, 0x80, 0x01, 0x00, 0x00, 0x0f, 0x84, 0x1b, 0x01, 0x00, 0x00, 0x4b, 0x8b, 0x44, 0x2c, 0x30, 0x4b,
+        0x8b, 0x4c, 0x2c, 0x38, 0x48, 0x01, 0xc1, 0x48, 0x89, 0x45, 0x18, 0x48, 0x89, 0x4d, 0x20, 0x48, 0x8d, 0x85,
+        0x98, 0x00, 0x00, 0x00, 0x48, 0x89, 0x45, 0x28, 0x48, 0x89, 0xd9, 0x4c, 0x89, 0xf2, 0xe8, 0xfe, 0x6a, 0x00,
+        0x00, 0x90, 0x48, 0x8b, 0x75, 0x68, 0x48, 0x83, 0xff, 0x05, 0x75, 0x25, 0x48, 0x3b, 0x75, 0x58, 0x75, 0x10,
+        0xc6, 0x85, 0xaf, 0x00, 0x00, 0x00, 0x01, 0x48, 0x89, 0xd9, 0xe8, 0xc5, 0x05, 0xf8, 0xff, 0x90, 0x48, 0x8b,
+        0x45, 0x60, 0xc6, 0x04, 0x30, 0xff, 0x48, 0xff, 0xc6, 0x48, 0x89, 0x75, 0x68, 0x48, 0x85, 0xf6, 0x74, 0x0d,
+        0x4b, 0x8d, 0x0c, 0x2c, 0xf6, 0x01, 0x01, 0x74, 0x12, 0x31, 0xc0, 0xeb, 0x22, 0x48, 0x89, 0xd9, 0xe8, 0xfb,
+        0x79, 0x06, 0x00, 0x90, 0xe9, 0x94, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x41, 0x08, 0x0f, 0x10, 0x41, 0x20, 0x0f,
+        0x29, 0x45, 0xc0, 0x0f, 0x10, 0x41, 0x10, 0x0f, 0x29, 0x45, 0xb0, 0x48, 0x8b, 0x4d, 0x68, 0x48, 0x8d, 0x55,
+        0x40, 0x48, 0x89, 0x4a, 0x10, 0x0f, 0x10, 0x45, 0x58, 0x0f, 0x11, 0x02, 0x48, 0x89, 0x45, 0x18, 0x0f, 0x28,
+        0x45, 0xb0, 0x0f, 0x28, 0x4d, 0xc0, 0x41, 0x0f, 0x11, 0x4f, 0x10, 0x41, 0x0f, 0x11, 0x07, 0x48, 0x8b, 0xb5,
+        0x90, 0x00, 0x00, 0x00, 0x48, 0x3b, 0xb5, 0x80, 0x00, 0x00, 0x00, 0x75, 0x0d, 0x48, 0x8d, 0x8d, 0x80, 0x00,
+        0x00, 0x00, 0xe8, 0x3d, 0x06, 0xf8, 0xff, 0x90, 0x48, 0x8b, 0x85, 0x88, 0x00, 0x00, 0x00, 0x48, 0x89, 0xf1,
+        0x48, 0xc1, 0xe1, 0x06, 0x0f, 0x10, 0x45, 0x18, 0x0f, 0x10, 0x4d, 0x28, 0x0f, 0x10, 0x55, 0x38, 0x0f, 0x10,
+        0x5d, 0x48, 0x0f, 0x11, 0x5c, 0x08, 0x30, 0x0f, 0x11, 0x54, 0x08, 0x20, 0x0f, 0x11, 0x4c, 0x08, 0x10, 0x0f,
+        0x11, 0x04, 0x08, 0x48, 0xff, 0xc6, 0x48, 0x89, 0xb5, 0x90, 0x00, 0x00, 0x00, 0x49, 0x83, 0xc4, 0x40, 0x48,
+        0xff, 0xc7, 0xe9, 0xd8, 0xfe, 0xff, 0xff,
+    ];
+
+    // ASM: the Linux gear menu loop from its table lea to the back edge, `cmp r14, 0x1b8` at +0xc,
+    // `cmp r14, 0x178` at +0x4c, `add r14, 0x40` before the jmp.
+    const LINUX_GEAR_MENU: [u8; 324] = [
+        0x4c, 0x8d, 0x3d, 0x7e, 0x32, 0x76, 0x0e, 0x4c, 0x8d, 0x6c, 0x24, 0x38, 0x49, 0x81, 0xfe, 0xb8, 0x01, 0x00,
+        0x00, 0x0f, 0x84, 0x2b, 0x01, 0x00, 0x00, 0x4b, 0x8b, 0x44, 0x3e, 0xf8, 0x4b, 0x8b, 0x0c, 0x3e, 0x48, 0x01,
+        0xc1, 0x48, 0x89, 0x44, 0x24, 0x58, 0x48, 0x89, 0x4c, 0x24, 0x60, 0x48, 0x8d, 0x44, 0x24, 0x08, 0x48, 0x89,
+        0x44, 0x24, 0x68, 0x4c, 0x89, 0xef, 0x48, 0x8d, 0x74, 0x24, 0x58, 0xff, 0x15, 0xde, 0x25, 0x12, 0x0f, 0x48,
+        0x8b, 0x6c, 0x24, 0x48, 0x49, 0x81, 0xfe, 0x78, 0x01, 0x00, 0x00, 0x75, 0x21, 0x48, 0x3b, 0x6c, 0x24, 0x38,
+        0x75, 0x09, 0x4c, 0x89, 0xef, 0xff, 0x15, 0x18, 0x0a, 0x12, 0x0f, 0x48, 0x8b, 0x44, 0x24, 0x40, 0xc6, 0x04,
+        0x28, 0xff, 0x48, 0xff, 0xc5, 0x48, 0x89, 0x6c, 0x24, 0x48, 0x48, 0x85, 0xed, 0x74, 0x0c, 0x43, 0xf6, 0x44,
+        0x3e, 0xc8, 0x01, 0x74, 0x12, 0x31, 0xc0, 0xeb, 0x2f, 0x4c, 0x89, 0xef, 0xff, 0x15, 0x45, 0x23, 0x11, 0x0f,
+        0xe9, 0xa6, 0x00, 0x00, 0x00, 0x4b, 0x8b, 0x44, 0x3e, 0xd0, 0x43, 0x0f, 0x10, 0x44, 0x3e, 0xe8, 0x0f, 0x29,
+        0x84, 0x24, 0xe0, 0x00, 0x00, 0x00, 0x43, 0x0f, 0x10, 0x44, 0x3e, 0xd8, 0x0f, 0x29, 0x84, 0x24, 0xd0, 0x00,
+        0x00, 0x00, 0x48, 0x8b, 0x4c, 0x24, 0x48, 0x49, 0x89, 0x4c, 0x24, 0x10, 0x0f, 0x10, 0x44, 0x24, 0x38, 0x41,
+        0x0f, 0x11, 0x04, 0x24, 0x48, 0x89, 0x44, 0x24, 0x58, 0x0f, 0x28, 0x84, 0x24, 0xd0, 0x00, 0x00, 0x00, 0x0f,
+        0x28, 0x8c, 0x24, 0xe0, 0x00, 0x00, 0x00, 0x0f, 0x11, 0x4b, 0x10, 0x0f, 0x11, 0x03, 0x48, 0x8b, 0x6c, 0x24,
+        0x20, 0x48, 0x3b, 0x6c, 0x24, 0x10, 0x75, 0x0b, 0x48, 0x8d, 0x7c, 0x24, 0x10, 0xff, 0x15, 0x98, 0x09, 0x12,
+        0x0f, 0x48, 0x8b, 0x44, 0x24, 0x18, 0x48, 0x89, 0xe9, 0x48, 0xc1, 0xe1, 0x06, 0x0f, 0x10, 0x44, 0x24, 0x58,
+        0x0f, 0x10, 0x4c, 0x24, 0x68, 0x0f, 0x10, 0x54, 0x24, 0x78, 0x0f, 0x10, 0x9c, 0x24, 0x88, 0x00, 0x00, 0x00,
+        0x0f, 0x11, 0x5c, 0x08, 0x30, 0x0f, 0x11, 0x54, 0x08, 0x20, 0x0f, 0x11, 0x4c, 0x08, 0x10, 0x0f, 0x11, 0x04,
+        0x08, 0x48, 0xff, 0xc5, 0x48, 0x89, 0x6c, 0x24, 0x20, 0x49, 0x83, 0xc6, 0x40, 0xe9, 0xc8, 0xfe, 0xff, 0xff,
+    ];
+
+    // ASM: lea r13, [table]; xor edi, edi; cmp r12, 0x180; je out; cmp rdi, 5; jne skip;
+    // mov byte ptr [rax+rsi], 0xff; skip: add r12, 0x40; inc rdi; jmp to the cmp r12; out: ret.
+    const LOOP: [u8; 45] = [
+        0x4c, 0x8d, 0x2d, 0x00, 0x10, 0x00, 0x00, 0x31, 0xff, 0x49, 0x81, 0xfc, 0x80, 0x01, 0x00, 0x00, 0x0f, 0x84,
+        0x16, 0x00, 0x00, 0x00, 0x48, 0x83, 0xff, 0x05, 0x75, 0x04, 0xc6, 0x04, 0x30, 0xff, 0x49, 0x83, 0xc4, 0x40,
+        0x48, 0xff, 0xc7, 0xe9, 0xdd, 0xff, 0xff, 0xff, 0xc3,
+    ];
+
+    fn loop_use(bytes: &[u8]) -> TableUse {
+        table_use(&decoded(0x1000, bytes), 0x1000, false, false, &[0x100c])
+    }
+
+    #[test]
+    fn the_windows_gear_menu_tests_the_last_section_by_index() {
+        let code = decoded(0x1000, &WINDOWS_GEAR_MENU);
+        assert_eq!(
+            table_use(&code, 0x1000, false, false, &[0x1014]),
+            TableUse::LogOut(LogOut::Index(0x1051))
+        );
+    }
+
+    #[test]
+    fn the_linux_gear_menu_tests_the_last_section_by_offset() {
+        let code = decoded(0x1000, &LINUX_GEAR_MENU);
+        assert_eq!(
+            table_use(&code, 0x1000, false, false, &[0x100f, 0x104f]),
+            TableUse::LogOut(LogOut::Offset(0x104f))
+        );
+    }
+
+    #[test]
+    fn a_linux_offset_test_below_the_last_section_is_unknown() {
+        let mut bytes = LINUX_GEAR_MENU;
+        bytes[0x4f] = 0x38;
+        assert_eq!(
+            table_use(&decoded(0x1000, &bytes), 0x1000, false, false, &[0x100f]),
+            TableUse::Unknown
+        );
+    }
+
+    #[test]
+    fn a_linux_offset_test_of_a_register_other_than_the_table_counter_is_unknown() {
+        let mut bytes = LINUX_GEAR_MENU;
+        bytes[0x4e] = 0xfd;
+        assert_eq!(
+            table_use(&decoded(0x1000, &bytes), 0x1000, false, false, &[0x100f, 0x104f]),
+            TableUse::Unknown
+        );
+    }
+
+    #[test]
+    fn an_unknown_read_in_a_function_with_a_moved_read_is_refused() {
+        let moved = HashSet::from([0x200, 0x300]);
+        assert_eq!(
+            native_starts(vec![(0x110, 0x100), (0x210, 0x200)], &moved),
+            Err(
+                "settings section table read at 0x210 is unknown and shares the function at 0x200 with a moved read"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            native_starts(vec![(0x110, 0x100), (0x410, 0x400)], &moved),
+            Ok(vec![0x110, 0x410])
+        );
+    }
+
+    #[test]
+    fn the_smallest_gear_menu_loop_tests_the_last_section_by_index() {
+        assert_eq!(loop_use(&LOOP), TableUse::LogOut(LogOut::Index(0x1019)));
+    }
+
+    #[test]
+    fn a_compare_of_a_register_the_loop_does_not_count_is_unknown() {
+        let mut bytes = LOOP;
+        bytes[24] = 0xf8;
+        assert_eq!(loop_use(&bytes), TableUse::Unknown);
+    }
+
+    #[test]
+    fn a_counter_the_loop_also_writes_elsewhere_is_unknown() {
+        let mut bytes = LOOP.to_vec();
+        bytes[18] = 0x19;
+        bytes.splice(39..44, [0x48, 0xff, 0xc7, 0xe9, 0xda, 0xff, 0xff, 0xff]);
+        assert_eq!(loop_use(&bytes), TableUse::Unknown);
+    }
+
+    // ASM: lea r13, [table]; xor edi, edi; cmp r12, 0x180; je out; test byte ptr [r12+r13], 1; je over;
+    // inc rdi; over: cmp rdi, 5; jne skip; mov byte ptr [rax+rsi], 0xff; skip: add r12, 0x40; jmp to the
+    // cmp r12; out: ret.
+    const SKIPPED_STEP: [u8; 52] = [
+        0x4c, 0x8d, 0x2d, 0x00, 0x10, 0x00, 0x00, 0x31, 0xff, 0x49, 0x81, 0xfc, 0x80, 0x01, 0x00, 0x00, 0x0f, 0x84,
+        0x1d, 0x00, 0x00, 0x00, 0x43, 0xf6, 0x04, 0x2c, 0x01, 0x74, 0x03, 0x48, 0xff, 0xc7, 0x48, 0x83, 0xff, 0x05,
+        0x75, 0x04, 0xc6, 0x04, 0x30, 0xff, 0x49, 0x83, 0xc4, 0x40, 0xe9, 0xd6, 0xff, 0xff, 0xff, 0xc3,
+    ];
+
+    #[test]
+    fn a_counter_step_a_branch_in_the_loop_skips_is_unknown() {
+        assert_eq!(loop_use(&SKIPPED_STEP), TableUse::Unknown);
+    }
+
+    // ASM: lea r13, [table]; xor edi, edi; cmp r12, 0x180; je out; cmp rdi, 5; jne skip;
+    // mov byte ptr [rax+rsi], 0xff; skip: add r12, 0x40; inc rdi; test al, al; jne cold; jmp to the cmp r12;
+    // cold: inc rdi; jmp to the cmp r12; out: ret.
+    const COLD_STEP: [u8; 57] = [
+        0x4c, 0x8d, 0x2d, 0x00, 0x10, 0x00, 0x00, 0x31, 0xff, 0x49, 0x81, 0xfc, 0x80, 0x01, 0x00, 0x00, 0x0f, 0x84,
+        0x22, 0x00, 0x00, 0x00, 0x48, 0x83, 0xff, 0x05, 0x75, 0x04, 0xc6, 0x04, 0x30, 0xff, 0x49, 0x83, 0xc4, 0x40,
+        0x48, 0xff, 0xc7, 0x84, 0xc0, 0x75, 0x05, 0xe9, 0xd9, 0xff, 0xff, 0xff, 0x48, 0xff, 0xc7, 0xe9, 0xd1, 0xff,
+        0xff, 0xff, 0xc3,
+    ];
+
+    #[test]
+    fn a_counter_also_stepped_past_the_first_back_jump_is_unknown() {
+        assert_eq!(loop_use(&COLD_STEP), TableUse::Unknown);
+    }
+
+    #[test]
+    fn a_branch_other_than_jne_is_unknown() {
+        let mut bytes = LOOP;
+        bytes[26] = 0x72;
+        assert_eq!(loop_use(&bytes), TableUse::Unknown);
+    }
+
+    #[test]
+    fn a_log_out_push_the_branch_does_not_skip_is_unknown() {
+        let mut bytes = LOOP;
+        bytes[27] = 0;
+        assert_eq!(loop_use(&bytes), TableUse::Unknown);
+    }
+
+    #[test]
+    fn a_compare_of_another_section_is_unknown() {
+        let mut bytes = LOOP;
+        bytes[25] = 4;
+        assert_eq!(loop_use(&bytes), TableUse::Unknown);
+    }
+
+    #[test]
+    fn a_table_counter_with_another_stride_is_unknown() {
+        let mut bytes = LOOP;
+        bytes[35] = 0x38;
+        assert_eq!(loop_use(&bytes), TableUse::Unknown);
+    }
+
+    #[test]
+    fn a_loop_without_a_located_bound_is_unknown() {
+        assert_eq!(
+            table_use(&decoded(0x1000, &LOOP), 0x1000, false, false, &[]),
+            TableUse::Unknown
+        );
+    }
+
+    #[test]
+    fn a_table_read_without_the_log_out_push_is_unknown() {
+        let mut bytes = WINDOWS_GEAR_MENU;
+        bytes[113] = 0xfe;
+        assert_eq!(
+            table_use(&decoded(0x1000, &bytes), 0x1000, false, false, &[0x1014]),
+            TableUse::Unknown
+        );
+    }
+
+    #[test]
+    fn a_log_out_test_in_the_row_builder_or_an_end_loop_is_not_moved() {
+        let code = decoded(0x1000, &LOOP);
+        assert_eq!(
+            table_use(&code, 0x1000, true, false, &[0x100c]),
+            TableUse::Unmoved(LogOut::Index(0x1019))
+        );
+        assert_eq!(
+            table_use(&code, 0x1000, false, true, &[0x100c]),
+            TableUse::Unmoved(LogOut::Index(0x1019))
+        );
+        let mut bytes = LOOP;
+        bytes[28] = 0x90;
+        bytes[29..32].copy_from_slice(&[0x90; 3]);
+        assert_eq!(
+            table_use(&decoded(0x1000, &bytes), 0x1000, true, false, &[0x100c]),
+            TableUse::Rows
+        );
+        assert_eq!(
+            table_use(&decoded(0x1000, &bytes), 0x1000, false, true, &[0x100c]),
+            TableUse::End
+        );
+    }
+
+    #[test]
+    fn finds_the_row_builders_last_section_test_before_its_divider() {
+        // ASM: test dil, 1; jne; cmp rbx, 5; je; lea rdx, [rbp+0xb90]; mov dword ptr [rdx], 7.
+        let windows = [
+            0x40, 0xf6, 0xc7, 0x01, 0x75, 0x2e, 0x48, 0x83, 0xfb, 0x05, 0x74, 0x6a, 0x48, 0x8d, 0x95, 0x90, 0x0b, 0x00,
+            0x00, 0xc7, 0x02, 0x07, 0x00, 0x00, 0x00,
+        ];
+        assert_eq!(row_last_section_tests(&decoded(0x1000, &windows)), [0x1009]);
+        // ASM: test bl, 1; jne; cmp r14, 5; je; lea rsi, [rsp+0xb70]; mov dword ptr [rsi], 7.
+        let linux = [
+            0xf6, 0xc3, 0x01, 0x75, 0x21, 0x49, 0x83, 0xfe, 0x05, 0x74, 0x44, 0x48, 0x8d, 0xb4, 0x24, 0x70, 0x0b, 0x00,
+            0x00, 0xc7, 0x06, 0x07, 0x00, 0x00, 0x00,
+        ];
+        assert_eq!(row_last_section_tests(&decoded(0x1000, &linux)), [0x1008]);
+        let mut other = windows;
+        other[21] = 8;
+        assert_eq!(row_last_section_tests(&decoded(0x1000, &other)), Vec::<usize>::new());
+    }
+
     fn located(variable: &str) -> Option<(Vec<u64>, Image, Builders)> {
         let (memory, image) = load(variable)?;
         let developer_mode = anchor(&image, b"set-devmode").unwrap();
@@ -1144,9 +1636,14 @@ mod tests {
         ] {
             pins.pin(name, Id(usize::from(id)));
         }
-        pins.addresses("table_starts", s.table_starts.iter().copied());
-        pins.addresses("table_ends", s.table_ends.iter().copied());
-        pins.addresses("bounds", s.bounds.iter().copied());
+        pins.addresses("table_starts", s.table_reads.iter().map(|read| read.start));
+        pins.addresses("native_starts", s.native_starts.iter().copied());
+        pins.addresses(
+            "table_ends",
+            s.table_reads.iter().flat_map(|read| read.ends.iter().copied()),
+        );
+        pins.addresses("bounds", s.bounds.iter().map(|bound| bound.at));
+        pins.addresses("last_section_tests", s.last_section_tests.iter().copied());
         pins.addresses("icon_sites", s.icon_sites.iter().copied());
         drop(pins);
         Some((memory, image, builders))

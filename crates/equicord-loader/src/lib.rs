@@ -137,8 +137,8 @@ fn on_attach() {
         #[cfg(any(windows, target_os = "linux"))]
         {
             match &settings {
-                Some(Ok(_)) => {
-                    log("settings: Equicord section installed");
+                Some(Ok(installed)) => {
+                    log(&installed.status);
                     api::recognition::start();
                     components::settings::tabs::updater::start();
                 }
@@ -154,8 +154,8 @@ fn on_attach() {
             patches::ctrl_q::install();
         }
         #[cfg(any(windows, target_os = "linux"))]
-        if let (Some(host), Some(Ok(developer_mode))) = (&host, settings) {
-            if let Err(err) = components::gpui::prepare(host, developer_mode) {
+        if let (Some(host), Some(Ok(installed))) = (&host, settings) {
+            if let Err(err) = components::gpui::prepare(host, installed.developer_mode) {
                 log(&format!("settings: GPUI controls unavailable: {err}"));
             }
         }

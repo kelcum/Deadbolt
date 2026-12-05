@@ -166,7 +166,7 @@ struct Field {
 }
 static FIELDS: Mutex<BTreeMap<&'static str, Field>> = Mutex::new(BTreeMap::new());
 #[repr(C, align(16))]
-struct InputBuffer([u8; 0x300]);
+struct InputBuffer([u8; 0x400]);
 #[repr(C, align(16))]
 struct AvatarBuffer([u8; 0x200]);
 // The app and window while our modal renders, for content that reads Phoenix state.
@@ -1120,16 +1120,7 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
             (input_new, input_child)
         }
     };
-    let into_any = *direct_calls(image, input_child, 0x40, false)?
-        .first()
-        .ok_or("TextInput into AnyElement missing")?;
-    let input_size = code(image, into_any, 0x20)?
-        .iter()
-        .find(|ins| {
-            ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == args32[2] && ins.op1_kind() == OpKind::Immediate32
-        })
-        .map(|ins| ins.immediate32() as usize)
-        .ok_or("TextInput size missing")?;
+    let input_size = text_input_size(image, input_child)?;
     if value_at + size_of::<SharedString>() > field_size
         || field_size > size_of::<InputBuffer>()
         || input_size > size_of::<InputBuffer>()
@@ -1145,6 +1136,20 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
         input_new,
         input_child,
     })
+}
+
+fn text_input_size(image: &Image, input_child: usize) -> Result<usize, String> {
+    let (_, args32) = abi(image);
+    let into_any = *direct_calls(image, input_child, 0x40, false)?
+        .first()
+        .ok_or("TextInput into AnyElement missing")?;
+    code(image, into_any, 0x20)?
+        .iter()
+        .find(|ins| {
+            ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == args32[2] && ins.op1_kind() == OpKind::Immediate32
+        })
+        .map(|ins| ins.immediate32() as usize)
+        .ok_or_else(|| "TextInput size missing".to_owned())
 }
 
 // Phoenix passes this string to the setter as a field's placeholder.
@@ -2005,7 +2010,9 @@ impl Gpui {
         let mut out = Div([0; 0x88]);
         // SAFETY: the calls Discord's text input story makes, with the value set right
         // after the FieldState is inserted. FieldState::new defers moving the value into
-        // its editor, so it still shows. Nothing leases the entity during our render.
+        // its editor, so it still shows. Nothing leases the entity during our render. The
+        // FieldState and TextInput writes fit InputBuffer because prepare_inputs refuses a
+        // field_size or TextInput size above its 0x400 bytes.
         unsafe {
             let lookup: extern "C" fn(usize, u32, u32) -> *mut u8 = transmute(inputs.lookup.function);
             let state = |handle: &[u8; 0x20]| {
@@ -2047,7 +2054,7 @@ impl Gpui {
                 if state.is_null() {
                     return None;
                 }
-                let mut moved = InputBuffer([0; 0x300]);
+                let mut moved = InputBuffer([0; 0x400]);
                 let set: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(inputs.field_value);
                 set(moved.0.as_mut_ptr(), state, value.as_ptr(), value.len());
                 std::ptr::copy_nonoverlapping(moved.0.as_ptr(), state, inputs.field_size);
@@ -2065,7 +2072,7 @@ impl Gpui {
                     },
                 );
             }
-            let mut input = InputBuffer([0; 0x300]);
+            let mut input = InputBuffer([0; 0x400]);
             let new: extern "C" fn(*mut u8, *const [u8; 0x20]) = transmute(inputs.input_new);
             new(input.0.as_mut_ptr(), &fields[id].handle);
             let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(inputs.input_child);
@@ -2280,6 +2287,10 @@ mod tests {
         pins.address("inputs.input_child", i.input_child);
         pins.pin("inputs.value_offset", Offset(i.value_at));
         pins.pin("inputs.field_size", Size(i.field_size));
+        pins.pin(
+            "inputs.input_size",
+            Size(text_input_size(&image, i.input_child).unwrap()),
+        );
     }
 
     #[test]

@@ -70,7 +70,7 @@ mod native {
     use crate::utils::hook::Hook;
     use crate::utils::image::Image;
 
-    const OPTIONS_WORDS: usize = 0x290 / 8;
+    const OPTIONS_WORDS: usize = 0x298 / 8;
     const SPAWN_ARGUMENTS: usize = 6;
     pub type Options = [u64; OPTIONS_WORDS];
 
@@ -127,7 +127,20 @@ mod native {
         flags: 0x280,
     };
 
-    static LAYOUTS: [&Layout; 3] = [&OPTIONS_218, &OPTIONS_258, &OPTIONS_290];
+    pub(crate) const OPTIONS_298: Layout = Layout {
+        size: 0x298,
+        tag: 0,
+        empty_lists: &[0xf0, 0x108],
+        none: &[0xc8, 0x118, 0x160, 0x178, 0x190, 0x1c8, 0x1f8, 0x210],
+        none_dwords: &[0x230, 0x240, 0x250],
+        parts_content_type: Some(0x1c8),
+        content_type: 0x190,
+        body: 0x1a8,
+        headers: 0x210,
+        flags: 0x288,
+    };
+
+    static LAYOUTS: [&Layout; 4] = [&OPTIONS_218, &OPTIONS_258, &OPTIONS_290, &OPTIONS_298];
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub(crate) struct Shape {
@@ -179,6 +192,7 @@ mod native {
         OPTIONS_218.size <= OPTIONS_WORDS * 8
             && OPTIONS_258.size <= OPTIONS_WORDS * 8
             && OPTIONS_290.size <= OPTIONS_WORDS * 8
+            && OPTIONS_298.size <= OPTIONS_WORDS * 8
     );
 
     const PENDING: u64 = -2i64 as u64;
@@ -1577,7 +1591,7 @@ mod tests {
     const NO_TOKEN_FLAGS: u64 = 0x0000_0101_0000_0001;
     const LOW_DWORD: u64 = 0xffff_ffff;
 
-    fn filled(layout: &super::native::Layout) -> ([u64; 82], [u64; 3]) {
+    fn filled(layout: &super::native::Layout) -> ([u64; 83], [u64; 3]) {
         static CONTENT_TYPE: &str = "application/json";
         static BODY: &[u8] = b"{}";
         let headers = vec![[1, 2, 3, 4, 5, 6]];
@@ -1595,7 +1609,7 @@ mod tests {
     #[test]
     fn fills_the_218_byte_options() {
         let (options, [text, body, headers]) = filled(&super::native::OPTIONS_218);
-        let mut expected = [0u64; 82];
+        let mut expected = [0u64; 83];
         expected[0x10 / 8] = 2;
         expected[0xc8 / 8] = 8;
         for at in [0xd8, 0x120, 0x138, 0x188] {
@@ -1614,7 +1628,7 @@ mod tests {
     #[test]
     fn fills_the_258_byte_options() {
         let (options, [text, body, headers]) = filled(&super::native::OPTIONS_258);
-        let mut expected = [0u64; 82];
+        let mut expected = [0u64; 83];
         expected[0] = 2;
         expected[0xd0 / 8] = 8;
         expected[0xe8 / 8] = 8;
@@ -1634,7 +1648,7 @@ mod tests {
     #[test]
     fn fills_the_290_byte_options() {
         let (options, [text, body, headers]) = filled(&super::native::OPTIONS_290);
-        let mut expected = [0u64; 82];
+        let mut expected = [0u64; 83];
         expected[0] = 2;
         expected[0xf0 / 8] = 8;
         expected[0x108 / 8] = 8;
@@ -1648,6 +1662,26 @@ mod tests {
             expected[at / 8] = LOW_DWORD;
         }
         expected[0x280 / 8] = NO_TOKEN_FLAGS;
+        assert_eq!(options, expected);
+    }
+
+    #[test]
+    fn fills_the_298_byte_options() {
+        let (options, [text, body, headers]) = filled(&super::native::OPTIONS_298);
+        let mut expected = [0u64; 83];
+        expected[0] = 2;
+        expected[0xf0 / 8] = 8;
+        expected[0x108 / 8] = 8;
+        for at in [0xc8, 0x118, 0x160, 0x178, 0x1c8, 0x1f8] {
+            expected[at / 8] = u64::MAX;
+        }
+        expected[0x190 / 8..0x1a8 / 8].copy_from_slice(&[0, text, 16]);
+        expected[0x1a8 / 8..0x1c8 / 8].copy_from_slice(&[0x5150, body, 2, 0]);
+        expected[0x210 / 8..0x228 / 8].copy_from_slice(&[1, headers, 1]);
+        for at in [0x230, 0x240, 0x250] {
+            expected[at / 8] = LOW_DWORD;
+        }
+        expected[0x288 / 8] = NO_TOKEN_FLAGS;
         assert_eq!(options, expected);
     }
 
@@ -1667,6 +1701,11 @@ mod tests {
         assert_eq!(
             [0x190, 0x1a8, 0x1c8, 0x210, 0x280].map(|at| options[at / 8]),
             [u64::MAX, 0, u64::MAX, u64::MAX, 0]
+        );
+        let options = super::native::fill(&super::native::OPTIONS_298, false, "", None, &[]);
+        assert_eq!(
+            [0x190, 0x1a8, 0x1c8, 0x210, 0x280, 0x288].map(|at| options[at / 8]),
+            [u64::MAX, 0, u64::MAX, u64::MAX, 0, 0]
         );
     }
 
@@ -1720,16 +1759,22 @@ mod tests {
             }
         }
         pins.pin("store.written_bytes", Count(written.len()));
-        assert_eq!(written.get(&0x28d), Some(&2));
-        let defaults = super::native::defaults(&super::native::OPTIONS_290);
+        let layout = super::native::resolve(&image).unwrap().layout().unwrap();
+        let idempotent_retries = match layout.size {
+            0x290 => 0x28d,
+            0x298 => 0x295,
+            size => panic!("no idempotent retry limit offset known for {size:#x} byte options"),
+        };
+        assert_eq!(written.get(&idempotent_retries), Some(&2));
+        let defaults = super::native::defaults(layout);
         let defaults: Vec<u8> = defaults.iter().flat_map(|word| word.to_le_bytes()).collect();
         let differing: Vec<usize> = written
             .iter()
-            .filter(|&(&at, &byte)| at != 0x28d && defaults[at] != byte)
+            .filter(|&(&at, &byte)| at != idempotent_retries && defaults[at] != byte)
             .map(|(&at, _)| at)
             .collect();
         assert_eq!(differing, Vec::<usize>::new());
-        let unwritten: Vec<usize> = (0..0x290)
+        let unwritten: Vec<usize> = (0..layout.size)
             .filter(|at| defaults[*at] != 0 && !written.contains_key(at))
             .collect();
         assert_eq!(unwritten, Vec::<usize>::new());
@@ -1859,6 +1904,14 @@ mod tests {
         assert_eq!(
             native(parts_shape(Some(0x1c8), 0x190)).layout(),
             Ok(&super::native::OPTIONS_290)
+        );
+        assert_eq!(
+            native(super::native::Shape {
+                parts_content_type: Some(0x1c8),
+                ..shape(0x298, Some(0x190), Some(0x288))
+            })
+            .layout(),
+            Ok(&super::native::OPTIONS_298)
         );
     }
 
