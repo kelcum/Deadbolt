@@ -138,15 +138,14 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use crate::utils::image::testing::load;
+    use crate::utils::pins::Pins;
 
     #[test]
     fn locates_the_toast_path() {
         let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
             return;
         };
-        assert_eq!(
-            super::locate(&image).map(|found| found.map(|at| at - image.base)),
-            Ok([0x865b925, 0xc603ea0, 0x9e4e430])
-        );
+        let found = super::locate(&image).unwrap();
+        Pins::open(&image, "notifications").addresses("toast_path", found);
     }
 }

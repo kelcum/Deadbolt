@@ -102,22 +102,16 @@ fn access(image: &Image) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use crate::utils::image::testing::load;
+    use crate::utils::pins::Pins;
 
     #[test]
     fn locates_the_access_fn() {
-        for (variable, expected) in [
-            ("EQUICORD_TEST_PE", 0x689d843),
-            ("EQUICORD_TEST_ELF", 0x1058f1c8),
-            ("EQUICORD_TEST_MACHO", 0x4a8dbf0),
-        ] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
-            assert_eq!(
-                super::access(&image).map(|at| at - image.base),
-                Ok(expected),
-                "{variable}"
-            );
+            let access = super::access(&image).unwrap_or_else(|refusal| panic!("{variable}: {refusal}"));
+            Pins::open(&image, "gate").address("access", access);
         }
     }
 }

@@ -7,6 +7,7 @@ use core::mem::transmute;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::components::gpui;
+use crate::utils::arguments;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
@@ -15,6 +16,7 @@ use crate::utils::sys;
 // id-hash: a map key, exact hash algorithm unknown; a distinct value works live.
 const EQ_ID_HASH: u64 = 0x45717569636f7264;
 const EQ_SECTION_HASH: u64 = 0x53514569636f7264;
+const SECTION_ARGUMENTS: usize = 6;
 
 static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 static PAGE_AT: AtomicUsize = AtomicUsize::new(0);
@@ -212,17 +214,47 @@ fn render_when_ready(g: &gpui::Gpui, title: &'static str, render: fn(&gpui::Gpui
     }
 }
 
-fn install_section(image: &Image, s: &gpui::Sidebar) -> Result<(), String> {
-    const ENTRY: usize = 0x40;
-    const SECTIONS: usize = 6;
+fn table_patches(
+    image: &Image,
+    s: &gpui::Sidebar,
+    reloc: usize,
+    icon_table: usize,
+) -> Result<Vec<(usize, i32, i32)>, String> {
+    let relocated_end = reloc + s.entry + (s.table_end - s.table);
+    let mut patches: Vec<_> = s
+        .icon_sites
+        .iter()
+        .map(|&site| (site, Some(s.icon_table), icon_table))
+        .chain(s.table_starts.iter().map(|&site| (site, Some(s.table), reloc)))
+        .chain(s.table_ends.iter().map(|&site| (site, None, relocated_end)))
+        .map(|(site, previous, next)| {
+            let rip = (site + 7) as i64;
+            let disp = i32::try_from(next as i64 - rip)
+                .map_err(|_| format!("relocated table out of rel32 range of {site:#x}"))?;
+            let original = previous.map_or_else(|| image.read_i32(site + 3), |previous| (previous as i64 - rip) as i32);
+            Ok::<_, String>((site + 3, disp, original))
+        })
+        .collect::<Result<_, _>>()?;
+    // Restore the native table if any write fails. The prepended row would
+    // otherwise displace the last native section with the original loop bound.
+    patches.extend(
+        s.bounds
+            .iter()
+            .map(|&bound| (bound, image.read_i32(bound) + s.entry as i32, image.read_i32(bound))),
+    );
+    Ok(patches)
+}
 
-    let section_size = (SECTIONS + 1) * ENTRY;
+fn install_section(image: &Image, s: &gpui::Sidebar) -> Result<(), String> {
+    let native = s.table_end - s.table;
+    let section_size = s.entry + native;
     let reloc = sys::alloc_exec_near(s.render, section_size + usize::from(END_PAGE) * 2);
     if reloc == 0 {
         return Err("section table alloc failed".to_owned());
     }
 
     let icon_table = reloc + section_size;
+    let patches = table_patches(image, s, reloc, icon_table)?;
     let entry = [
         0,
         EQ_ID.as_ptr() as usize,
@@ -237,37 +269,12 @@ fn install_section(image: &Image, s: &gpui::Sidebar) -> Result<(), String> {
     // absolute pointers already relocated by the host loader.
     unsafe {
         std::ptr::copy_nonoverlapping(entry.as_ptr(), reloc as *mut usize, entry.len());
-        std::ptr::copy_nonoverlapping(s.table as *const u8, (reloc + ENTRY) as *mut u8, SECTIONS * ENTRY);
+        std::ptr::copy_nonoverlapping(s.table as *const u8, (reloc + s.entry) as *mut u8, native);
         let icons = icon_table as *mut u16;
         std::ptr::copy_nonoverlapping(s.icon_table as *const u16, icons, usize::from(FIRST_PAGE));
         std::ptr::copy_nonoverlapping(s.icons.as_ptr(), icons.add(usize::from(FIRST_PAGE)), s.icons.len());
     }
 
-    let mut patches: Vec<_> = s
-        .icon_sites
-        .iter()
-        .map(|&site| (site, s.icon_table, icon_table))
-        .chain(s.table_starts.iter().map(|&site| (site, s.table, reloc)))
-        .chain(
-            s.table_ends
-                .iter()
-                .map(|&site| (site, s.table + SECTIONS * ENTRY, reloc + section_size)),
-        )
-        .map(|(site, previous, next)| {
-            let rip = (site + 7) as i64;
-            let disp = i32::try_from(next as i64 - rip)
-                .map_err(|_| format!("relocated table out of rel32 range of {site:#x}"))?;
-            Ok::<_, String>((site + 3, disp, (previous as i64 - rip) as i32))
-        })
-        .collect::<Result<_, _>>()?;
-
-    // Restore the native table if any write fails. The prepended row would
-    // otherwise displace the last native section with the original loop bound.
-    patches.extend(
-        s.bounds
-            .iter()
-            .map(|&bound| (bound, image.read_i32(bound) + ENTRY as i32, image.read_i32(bound))),
-    );
     for (i, &(addr, value, _)) in patches.iter().enumerate() {
         // SAFETY: each address points to a located lea displacement or cmp immediate.
         if !unsafe { sys::write_code(addr, &value.to_le_bytes()) } {
@@ -296,6 +303,8 @@ pub fn install(image: &Image) -> Result<usize, String> {
     if let Err(err) = gpui::prepare_modals(image, sidebar.render) {
         crate::log(&format!("settings: plugin modals unavailable: {err}"));
     }
+    arguments::forwards(image, sidebar.render, SECTION_ARGUMENTS)
+        .map_err(|refusal| refusal.describe("section render"))?;
     PAGE_AT.store(sidebar.page_at, Ordering::Relaxed);
     LABEL_CTOR.store(sidebar.label_ctor, Ordering::Relaxed);
     WRITE_STR.store(sidebar.write_str, Ordering::Relaxed);
@@ -360,6 +369,56 @@ mod tests {
             let developer_mode = gpui::anchor(&image, b"set-devmode").unwrap();
             let sidebar = gpui::sidebar(&image, developer_mode, &PAGE_LABELS.map(|(_, _, icon)| icon));
             assert!(sidebar.is_ok(), "{variable}: {:?}", sidebar.err());
+        }
+    }
+
+    #[test]
+    fn the_table_ends_install_section_moves_sit_after_the_located_sections() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let developer_mode = gpui::anchor(&image, b"set-devmode").unwrap();
+            let sidebar = gpui::sidebar(&image, developer_mode, &PAGE_LABELS.map(|(_, _, icon)| icon)).unwrap();
+            assert_eq!(sidebar.entry, 0x40, "{variable}");
+            assert_eq!(sidebar.table_end, sidebar.table + 0x180, "{variable}");
+            assert!(!sidebar.table_ends.is_empty(), "{variable}");
+            let reloc = sidebar.table + 0x10_0000;
+            let patches = super::table_patches(&image, &sidebar, reloc, reloc + 0x1c0).unwrap();
+            for &site in &sidebar.table_ends {
+                let &(_, moved, original) = patches.iter().find(|&&(at, _, _)| at == site + 3).unwrap();
+                let rip = site as i64 + 7;
+                assert_eq!(
+                    (rip + i64::from(original)) as usize,
+                    sidebar.table + 0x180,
+                    "{variable} at {site:#x}"
+                );
+                assert_eq!(
+                    (rip + i64::from(moved)) as usize,
+                    reloc + 0x1c0,
+                    "{variable} at {site:#x}"
+                );
+            }
+            for &bound in &sidebar.bounds {
+                let &(_, moved, original) = patches.iter().find(|&&(at, _, _)| at == bound).unwrap();
+                assert_eq!(moved, original + 0x40, "{variable} at {bound:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_section_render_reads_the_six_arguments_its_detour_forwards() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let developer_mode = gpui::anchor(&image, b"set-devmode").unwrap();
+            let sidebar = gpui::sidebar(&image, developer_mode, &PAGE_LABELS.map(|(_, _, icon)| icon)).unwrap();
+            assert_eq!(
+                arguments::forwards(&image, sidebar.render, SECTION_ARGUMENTS),
+                Ok(()),
+                "{variable}"
+            );
         }
     }
 

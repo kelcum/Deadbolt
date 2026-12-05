@@ -571,6 +571,8 @@ pub struct Sidebar {
     pub page_name: usize,
     pub write_str: usize,
     pub table: usize,
+    pub table_end: usize,
+    pub entry: usize,
     pub table_starts: Vec<usize>,
     pub table_ends: Vec<usize>,
     pub bounds: Vec<usize>,
@@ -671,6 +673,26 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
     let [(table, row_loop)] = loops[..] else {
         return Err(format!("settings section table not unique ({} matches)", loops.len()));
     };
+    let is_section = |entry: usize| {
+        let word = |i: usize| {
+            image
+                .read(entry + i * 8, 8)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(usize::from_le_bytes)
+        };
+        let text = |i: usize| {
+            word(i)
+                .zip(word(i + 1).filter(|len| (1..0x100).contains(len)))
+                .and_then(|(ptr, len)| image.read(ptr, len))
+                .is_some_and(|text| text.iter().all(|byte| (0x20..0x7f).contains(byte)))
+        };
+        word(0).is_some_and(|flag| flag <= 1) && text(1) && text(3)
+    };
+    let sections = (0..=SECTIONS).take_while(|&i| is_section(table + i * ENTRY)).count();
+    if sections != SECTIONS {
+        return Err(format!("settings has {sections} native sections, not {SECTIONS}"));
+    }
+    let table_end = table + sections * ENTRY;
 
     // Each loader of the table may bound a loop by the table size, or point at its end.
     let table_starts = image.lea_refs(table);
@@ -685,7 +707,7 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
                 && ip < site + 0x60
                 && ins.mnemonic() == Mnemonic::Cmp
                 && ins.op1_kind() == OpKind::Immediate32to64
-                && ((SECTIONS - 1) * ENTRY..=(SECTIONS + 1) * ENTRY).contains(&(ins.immediate32to64() as usize))
+                && ((sections - 1) * ENTRY..=(sections + 1) * ENTRY).contains(&(ins.immediate32to64() as usize))
                 && ins.immediate32to64() % 8 == 0
             {
                 bounds.push(ins.next_ip() as usize - 4);
@@ -693,7 +715,7 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
             if (site..site + 0x20).contains(&ip)
                 && ins.mnemonic() == Mnemonic::Lea
                 && ins.is_ip_rel_memory_operand()
-                && ins.ip_rel_memory_address() as usize == table + SECTIONS * ENTRY
+                && ins.ip_rel_memory_address() as usize == table_end
             {
                 table_ends.push(ip);
             }
@@ -878,6 +900,8 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         page_name,
         write_str,
         table,
+        table_end,
+        entry: ENTRY,
         table_starts,
         table_ends,
         bounds,
@@ -1016,235 +1040,128 @@ pub fn builders(
 mod tests {
     use super::*;
     use crate::utils::image::testing::load;
+    use crate::utils::pins::{Id, Offset, Pins, Size};
 
-    fn located(
-        variable: &str,
-        buffers: [usize; 3],
-        widgets: [usize; 6],
-        page_at: usize,
-    ) -> Option<(Vec<u64>, Image, Basics, Builders, Sidebar, usize)> {
+    const SIDEBAR_ICONS: [&str; 3] = ["icons/Settings.svg", "icons/Clock.svg", "icons/QrCode.svg"];
+
+    fn located(variable: &str) -> Option<(Vec<u64>, Image, Builders)> {
         let (memory, image) = load(variable)?;
         let developer_mode = anchor(&image, b"set-devmode").unwrap();
         let basics = basics(&image, developer_mode).unwrap();
-        let [switch, button, svg] = buffers;
-        let builders = builders(&image, developer_mode, &basics, switch, button, svg).unwrap();
+        let builders = builders(&image, developer_mode, &basics, 0x258, 0x400, 0x600).unwrap();
+        let sidebar = sidebar(&image, developer_mode, &SIDEBAR_ICONS).unwrap();
+
+        let mut pins = Pins::open(&image, "gpui.builders");
+        for (name, at) in [
+            ("div_new", basics.div_new),
+            ("location", basics.location),
+            ("div_flex", basics.div_flex),
+            ("flex_col", basics.flex_col),
+            ("style_mut", basics.style_mut),
+            ("text_block", basics.text_block),
+            ("div_child", basics.div_child),
+            ("into_any", basics.into_any),
+            ("div_child_button", basics.div_child_button),
+            ("div_child_text", basics.div_child_text),
+            ("push", basics.push),
+            ("allocate", builders.allocate),
+            ("switch_new", builders.switch_new),
+            ("switch_into_div", builders.switch_into_div),
+            ("button_new", builders.button_new),
+            ("svg.new", builders.svg.new),
+            ("svg.path", builders.svg.path),
+            ("svg.into_any", builders.svg.into_any),
+            ("raster.construct", builders.raster.construct),
+            ("raster.add", builders.raster.add),
+        ] {
+            pins.address(name, at);
+        }
+        for (name, offset) in [
+            ("widgets.children_offset", basics.children),
+            ("widgets.switch_change_offset", builders.switch_change),
+            ("widgets.button_click_offset", builders.button_click),
+            ("widgets.button_variant_offset", builders.button_variant),
+        ] {
+            pins.pin(name, Offset(offset));
+        }
         let l = &builders.layout;
-        assert_eq!(
-            [
-                l.size,
-                l.max_size,
-                l.padding,
-                l.gap,
-                l.align_items,
-                l.justify_content,
-                l.corner_radii,
-                l.border_widths
-            ],
-            [0x1e8, 0x208, 0x198, 0x1b8, 0x279, 0x27c, 0x130, 0x110],
-        );
-        assert_eq!(
-            [
-                l.border_color,
-                l.background,
-                l.position,
-                l.inset,
-                l.text_color,
-                l.font_size,
-                l.font_weight,
-                l.line_height
-            ],
-            [0x250, 0x150, 0x275, 0x1c8, 0x88, 0x38, 0x30, 0x58],
-        );
-        assert_eq!(
-            [
-                l.min_size,
-                l.overflow,
-                l.opacity,
-                l.flex_wrap,
-                l.flex_basis,
-                l.flex_grow,
-                l.flex_shrink
-            ],
-            [0x1f8, 0x270, 0x100, 0x276, 0x238, 0xf0, 0xf8],
-        );
-        assert_eq!(
-            [
-                basics.children,
-                builders.switch_change,
-                builders.switch_size,
-                builders.button_click,
-                builders.button_size,
-                builders.button_variant
-            ],
-            widgets,
-        );
-        assert_eq!([builders.svg.style_box, builders.raster.style_box], [0x410, 0x410]);
-        let sidebar = sidebar(
-            &image,
-            developer_mode,
-            &["icons/Settings.svg", "icons/Clock.svg", "icons/QrCode.svg"],
-        )
-        .unwrap();
-        assert_eq!((sidebar.page_at, &sidebar.icons[..]), (page_at, &[547, 136, 510][..]));
-        let loader = asset_loader(&image).unwrap();
-        Some((memory, image, basics, builders, sidebar, loader))
+        for (name, offset) in [
+            ("layout.size_offset", l.size),
+            ("layout.max_size_offset", l.max_size),
+            ("layout.padding_offset", l.padding),
+            ("layout.gap_offset", l.gap),
+            ("layout.align_items_offset", l.align_items),
+            ("layout.justify_content_offset", l.justify_content),
+            ("layout.corner_radii_offset", l.corner_radii),
+            ("layout.border_widths_offset", l.border_widths),
+            ("layout.border_color_offset", l.border_color),
+            ("layout.background_offset", l.background),
+            ("layout.position_offset", l.position),
+            ("layout.inset_offset", l.inset),
+            ("layout.text_color_offset", l.text_color),
+            ("layout.font_size_offset", l.font_size),
+            ("layout.font_weight_offset", l.font_weight),
+            ("layout.line_height_offset", l.line_height),
+            ("layout.min_size_offset", l.min_size),
+            ("layout.overflow_offset", l.overflow),
+            ("layout.opacity_offset", l.opacity),
+            ("layout.flex_wrap_offset", l.flex_wrap),
+            ("layout.flex_basis_offset", l.flex_basis),
+            ("layout.flex_grow_offset", l.flex_grow),
+            ("layout.flex_shrink_offset", l.flex_shrink),
+            ("svg.style_box_offset", builders.svg.style_box),
+            ("raster.style_box_offset", builders.raster.style_box),
+        ] {
+            pins.pin(name, Offset(offset));
+        }
+        pins.pin("widgets.switch_size", Size(builders.switch_size));
+        pins.pin("widgets.button_size", Size(builders.button_size));
+        drop(pins);
+
+        let s = &sidebar;
+        let mut pins = Pins::open(&image, "settings.sidebar");
+        for (name, at) in [
+            ("render", s.render),
+            ("nav", s.nav),
+            ("label", s.label),
+            ("label_ctor", s.label_ctor),
+            ("normalize", s.normalize),
+            ("parent", s.parent),
+            ("table", s.table),
+            ("icon_table", s.icon_table),
+            ("asset_loader", asset_loader(&image).unwrap()),
+        ] {
+            pins.address(name, at);
+        }
+        pins.pin("page_offset", Offset(s.page_at));
+        let [settings, clock, qr_code] = s.icons[..] else {
+            panic!("{variable}: {} sidebar icons", s.icons.len());
+        };
+        for (name, id) in [
+            ("icons.settings", settings),
+            ("icons.clock", clock),
+            ("icons.qr_code", qr_code),
+        ] {
+            pins.pin(name, Id(usize::from(id)));
+        }
+        pins.addresses("table_starts", s.table_starts.iter().copied());
+        pins.addresses("table_ends", s.table_ends.iter().copied());
+        pins.addresses("bounds", s.bounds.iter().copied());
+        pins.addresses("icon_sites", s.icon_sites.iter().copied());
+        drop(pins);
+        Some((memory, image, builders))
     }
 
     #[test]
     fn locates_windows_builders() {
-        let Some((_memory, image, basics, builders, sidebar, loader)) = located(
-            "EQUICORD_TEST_PE",
-            [0x258, 0x400, 0x600],
-            [0x40, 0x240, 0x258, 0x2c0, 0x330, 0x32c],
-            0x5bc,
-        ) else {
+        let Some((_memory, _image, builders)) = located("EQUICORD_TEST_PE") else {
             return;
         };
-        let rva = |addr: usize| addr - image.base;
-        let thunk = decode(&image, image.base + 0xc6349e0, 5).unwrap().decode();
-        assert_eq!(
-            (thunk.mnemonic(), thunk.near_branch_target() as usize),
-            (Mnemonic::Jmp, basics.into_any)
-        );
-        assert_eq!(
-            [
-                basics.div_new,
-                basics.location,
-                basics.div_flex,
-                basics.flex_col,
-                basics.style_mut,
-                basics.text_block,
-                basics.div_child
-            ]
-            .map(rva),
-            [0xc60be70, 0x13982100, 0xc634480, 0xc634820, 0xc620750, 0xb837c, 0xc5842d0],
-        );
-        assert_eq!(
-            [
-                basics.div_child_button,
-                basics.div_child_text,
-                basics.push,
-                builders.allocate,
-                builders.switch_new,
-                builders.switch_into_div,
-                builders.button_new
-            ]
-            .map(rva),
-            [0x7d875f0, 0xc584360, 0xc57fe80, 0x1d112d, 0xd9c8992, 0xc2b27, 0x885677f],
-        );
-        assert_eq!(
-            [
-                builders.svg.new,
-                builders.svg.path,
-                builders.svg.into_any,
-                builders.raster.construct,
-                builders.raster.add
-            ]
-            .map(rva),
-            [0xc60c070, 0x99708f0, 0x9cff250, 0x975b6a0, 0x9d13d60],
-        );
         assert_eq!(builders.raster.fourth, RasterArg::App);
-        let s = &sidebar;
-        assert_eq!(
-            [
-                s.render,
-                s.nav,
-                s.label,
-                s.label_ctor,
-                s.normalize,
-                s.parent,
-                s.table,
-                s.icon_table,
-                loader
-            ]
-            .map(rva),
-            [0x190091, 0x18d4c9, 0x86791f3, 0x9890690, 0x86791cb, 0x8679a15, 0x13981dc0, 0x139a0298, 0x7e36792],
-        );
-        assert_eq!(
-            [&s.table_starts, &s.table_ends, &s.bounds, &s.icon_sites]
-                .map(|sites| sites.iter().map(|&site| rva(site)).collect::<Vec<_>>()),
-            [
-                vec![0x18f7b0, 0x1c721a, 0x1c72e6],
-                vec![0x18f7bf],
-                vec![0x18f7df, 0x1c7209],
-                vec![0x1c781f]
-            ],
-        );
     }
 
     #[test]
     fn locates_linux_builders() {
-        let Some((_memory, image, basics, builders, sidebar, loader)) = located(
-            "EQUICORD_TEST_ELF",
-            [0x258, 0x400, 0x600],
-            [0x40, 0x240, 0x258, 0x2b0, 0x320, 0x31c],
-            0x5bc,
-        ) else {
-            return;
-        };
-        let rva = |addr: usize| addr - image.base;
-        assert_eq!(
-            [
-                basics.div_new,
-                basics.location,
-                basics.div_flex,
-                basics.flex_col,
-                basics.style_mut,
-                basics.div_child,
-                basics.div_child_button
-            ]
-            .map(rva),
-            [0xb1319e0, 0x1aabdef0, 0xb4015b0, 0xb401630, 0xb132bd0, 0xb140830, 0x1525c55a],
-        );
-        assert_eq!(
-            [
-                basics.div_child_text,
-                basics.into_any,
-                basics.push,
-                builders.allocate,
-                builders.switch_new,
-                builders.switch_into_div,
-                builders.button_new
-            ]
-            .map(rva),
-            [0xb6c6f70, 0xb133670, 0xb132f30, 0xab203c0, 0x155da3de, 0xc1f94d9, 0x15c34101],
-        );
-        assert_eq!(
-            [
-                builders.svg.new,
-                builders.svg.path,
-                builders.svg.into_any,
-                builders.raster.construct,
-                builders.raster.add
-            ]
-            .map(rva),
-            [0xb4ed0f0, 0xb4ed160, 0xb4f0d30, 0x164d48e0, 0x16dc4b60],
-        );
-        let s = &sidebar;
-        assert_eq!(
-            [
-                s.render,
-                s.nav,
-                s.label,
-                s.label_ctor,
-                s.normalize,
-                s.parent,
-                s.table,
-                s.icon_table,
-                loader
-            ]
-            .map(rva),
-            [0xc08346b, 0xc063f8f, 0xc0753af, 0xaf85ad0, 0xc0703ce, 0xc081bc3, 0x1aabdce0, 0x2815520, 0xbe54f98],
-        );
-        assert_eq!(
-            [&s.table_starts, &s.table_ends, &s.bounds, &s.icon_sites]
-                .map(|sites| sites.iter().map(|&site| rva(site)).collect::<Vec<_>>()),
-            [
-                vec![0xc2cf1a5, 0xc327f70, 0xc327fff, 0xc35aa5b],
-                vec![0xc2cf1b5],
-                vec![0xc327f66, 0xc35aa6a, 0xc35aaaa],
-                vec![0xc075a6d]
-            ],
-        );
+        located("EQUICORD_TEST_ELF");
     }
 }

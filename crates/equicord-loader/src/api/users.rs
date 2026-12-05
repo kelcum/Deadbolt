@@ -217,6 +217,8 @@ pub fn get(id: u64) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    use crate::utils::pins::{Offset, Pins};
+
     #[test]
     fn the_store_calls_are_the_two_after_the_location_is_loaded() {
         let calls = [0x1010, 0x1040, 0x1080, 0x10c0];
@@ -229,45 +231,35 @@ mod tests {
 
     #[test]
     fn locates_the_store_calls_of_the_avatar_url_builder() {
-        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
-            return;
-        };
-        let (builder, store) = super::locate(&image).unwrap();
-        let rva = |address: usize| address - image.base;
-        assert_eq!(rva(builder), 0x877eb73);
-        assert_eq!(
-            (
-                rva(store.read),
-                rva(store.lookup),
-                rva(store.release),
-                store.users,
-                store.current
-            ),
-            (0xaadfff0, 0xbb605c0, 0x3350, 0x3420, 0x89d0)
-        );
-        assert_eq!(
-            super::store_at(&image, image.base + 0x877e044).err().as_deref(),
-            Some("users map missing")
-        );
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let (builder, store) = super::locate(&image).unwrap();
+            assert_ne!(store.users, store.current, "{variable}");
+            let mut pins = Pins::open(&image, "users.avatar_url");
+            pins.address("builder", builder);
+            pins.address("store.read", store.read);
+            pins.address("store.lookup", store.lookup);
+            pins.address("store.release", store.release);
+            pins.pin("store.users_offset", Offset(store.users));
+            pins.pin("store.current_offset", Offset(store.current));
+        }
     }
 
     #[test]
-    fn locates_the_linux_store_calls_of_the_avatar_url_builder() {
-        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_ELF") else {
+    fn refuses_a_store_without_a_users_map() {
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
             return;
         };
-        let (builder, store) = super::locate(&image).unwrap();
-        let rva = |address: usize| address - image.base;
-        assert_eq!(rva(builder), 0x15bddf5c);
+        let site = Pins::open(&image, "users.without_map").address_by_hand(
+            "store",
+            "It is a load of the discord-desktop-shared/src/media.rs line 24 location in a function that reads \
+             the user store without a users map, one the avatar URL locator passes over.",
+        );
         assert_eq!(
-            (
-                rva(store.read),
-                rva(store.lookup),
-                rva(store.release),
-                store.users,
-                store.current
-            ),
-            (0xac5ca50, 0x1a339170, 0xac80749, 0x43e0, 0x8d68)
+            super::store_at(&image, site).err().as_deref(),
+            Some("users map missing")
         );
     }
 }

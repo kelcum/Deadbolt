@@ -6,10 +6,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::api::gateway;
 use crate::log;
+use crate::utils::arguments;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
 type Handle = extern "C-unwind" fn(*mut u8, *mut u8, *const [usize; 2], u64, u8, *mut u8) -> *mut u8;
+const ARGUMENTS: usize = 6;
 
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static ETF_SEEN: AtomicBool = AtomicBool::new(false);
@@ -69,15 +71,12 @@ fn frame(image: &Image) -> Result<usize, String> {
         return Err(format!("gateway: inflate fn not unique ({} matches)", inflate.len()));
     };
     // Of the inflate fn's callees only the frame handler inlines serde_json's serializer.
-    let locations = image.location(b"ser.rs", 678, 42);
+    let serializers = image.column_refs(b"ser.rs", 42);
     let mut found: Vec<usize> = image
         .calls_in(start, end)
         .into_iter()
         .filter_map(|(_, target)| image.function_bounds(target).filter(|&(from, _)| from == target))
-        .filter(|&(from, to)| {
-            let body = Image::new(from, to - from);
-            locations.iter().any(|&at| !body.lea_refs(at).is_empty())
-        })
+        .filter(|&(from, to)| serializers.iter().any(|site| (from..to).contains(site)))
         .map(|(from, _)| from)
         .collect();
     found.sort_unstable();
@@ -85,6 +84,7 @@ fn frame(image: &Image) -> Result<usize, String> {
     let [target] = found[..] else {
         return Err(format!("gateway: frame handler not unique ({} matches)", found.len()));
     };
+    arguments::forwards(image, target, ARGUMENTS).map_err(|refusal| refusal.describe("gateway: frame handler"))?;
     Ok(target)
 }
 
@@ -103,18 +103,16 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use crate::utils::image::testing::load;
+    use crate::utils::pins::Pins;
 
     #[test]
     fn locates_the_frame_handler() {
-        for (variable, expected) in [("EQUICORD_TEST_PE", 0xeedd290), ("EQUICORD_TEST_ELF", 0x191fa250)] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
-            assert_eq!(
-                super::frame(&image).map(|at| at - image.base),
-                Ok(expected),
-                "{variable}"
-            );
+            let frame = super::frame(&image).unwrap_or_else(|refusal| panic!("{variable}: {refusal}"));
+            Pins::open(&image, "gateway").address("frame_handler", frame);
         }
     }
 }

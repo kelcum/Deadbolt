@@ -12,12 +12,13 @@ The locator tests load real Phoenix binaries from disk and skip when the env var
 
 - `EQUICORD_TEST_PE`: the Windows `Discord.exe` from `%LOCALAPPDATA%\DiscordPhoenix\app\`
 - `EQUICORD_TEST_ELF`: `discord-phoenix` extracted from the Linux AppImage (7-Zip can open it)
+- `EQUICORD_TEST_MACHO`: the executable inside the macOS app bundle's `Contents/MacOS`
 
 ```sh
-EQUICORD_TEST_PE=<PE> EQUICORD_TEST_ELF=<ELF> cargo test -q -p equicord-loader -- --test-threads=1
+EQUICORD_TEST_PE=<PE> EQUICORD_TEST_ELF=<ELF> EQUICORD_TEST_MACHO=<Mach-O> cargo test -q -p equicord-loader -- --test-threads=1
 ```
 
-The expected addresses are for one specific build. After a Discord update, point the vars at the new binaries and update the expected values. A broken locator fails by name.
+What the locators find on one build is kept in `crates/equicord-loader/tests/pins/<platform>-<build>.txt`. After a Discord update, point the vars at the new binaries and run the same command with `EQUICORD_UPDATE_PINS=1`. It writes the new build's file and prints every pin it adds, changes or drops, so review the diff before you commit it. Lines that end in `# by hand` are inputs no test can locate. A test that needs one fails by name and says how to find it. A broken locator fails by name.
 
 `tools/equicord-images` fetches the newest Windows, Linux and macOS images and runs these tests against all three in one go, see its README.
 

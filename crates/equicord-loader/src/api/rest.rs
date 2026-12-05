@@ -54,6 +54,7 @@ fn fetch(request: &Value, body: Option<(Vec<u8>, &'static str)>, done: Done) {
 
 #[cfg(windows)]
 mod native {
+    use std::collections::BTreeMap;
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::OnceLock;
@@ -65,10 +66,12 @@ mod native {
 
     use super::{Done, Response};
     use crate::log;
+    use crate::utils::arguments;
     use crate::utils::hook::Hook;
     use crate::utils::image::Image;
 
     const OPTIONS_WORDS: usize = 0x290 / 8;
+    const SPAWN_ARGUMENTS: usize = 6;
     pub type Options = [u64; OPTIONS_WORDS];
 
     #[derive(Debug, PartialEq)]
@@ -402,14 +405,6 @@ mod native {
         calls.filter(|target| !(start..end).contains(target)).collect()
     }
 
-    fn located(image: &Image, file: &[u8], line: u32, col: u32) -> Vec<usize> {
-        image
-            .location(file, line, col)
-            .into_iter()
-            .flat_map(|at| image.lea_refs(at))
-            .collect()
-    }
-
     fn decoded(image: &Image, start: usize, end: usize) -> Vec<Instruction> {
         let code = image.read(start, end - start).unwrap_or_default();
         Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
@@ -638,22 +633,40 @@ mod native {
                 .map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()))
         };
 
-        // Bytes::split_off makes empty Bytes with the static vtable, the only lea there pointing at code.
-        let split = function(image, "Bytes::split_off", located(image, b"bytes.rs", 533, 9))?;
-        let (start, end) = image
-            .function_bounds(split)
-            .ok_or("Bytes::split_off has no unwind info")?;
-        let split = image.read(start, end - start).unwrap_or_default();
-        let mut vtables: Vec<_> = Decoder::with_ip(64, split, start as u64, DecoderOptions::NONE)
+        // Bytes::new() makes empty Bytes with the static vtable, the only lea pointing at code behind several panics.
+        let mut vtable_lines: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+        for location in image.locations_at_column(b"bytes.rs", 9) {
+            let line = image
+                .read(location + 16, 4)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(u32::from_le_bytes)
+                .ok_or("bytes.rs location outside image")?;
+            for (start, end) in image
+                .lea_refs(location)
+                .into_iter()
+                .filter_map(|site| image.function_bounds(site))
+            {
+                let body = image.read(start, end - start).unwrap_or_default();
+                let vtables = Decoder::with_ip(64, body, start as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .filter(|ins| ins.code() == Code::Lea_r64_m && ins.is_ip_rel_memory_operand())
+                    .map(|ins| ins.ip_rel_memory_address() as usize)
+                    .filter(|&at| word(at).is_some_and(|slot| (code.base..code.base + code.size).contains(&slot)));
+                for vtable in vtables {
+                    vtable_lines.entry(vtable).or_default().push(line);
+                }
+            }
+        }
+        let shared: Vec<usize> = vtable_lines
             .into_iter()
-            .filter(|ins| ins.code() == Code::Lea_r64_m && ins.is_ip_rel_memory_operand())
-            .map(|ins| ins.ip_rel_memory_address() as usize)
-            .filter(|&at| word(at).is_some_and(|slot| (code.base..code.base + code.size).contains(&slot)))
+            .filter_map(|(vtable, mut lines)| {
+                lines.sort_unstable();
+                lines.dedup();
+                (lines.len() > 1).then_some(vtable)
+            })
             .collect();
-        vtables.sort_unstable();
-        vtables.dedup();
-        let [static_bytes] = vtables[..] else {
-            return Err(format!("static Bytes vtable not unique ({} matches)", vtables.len()));
+        let [static_bytes] = shared[..] else {
+            return Err(format!("static Bytes vtable not unique ({} matches)", shared.len()));
         };
 
         let poll_sites = image.locations_at_column(b"http/src/client.rs", 22);
@@ -888,7 +901,7 @@ mod native {
 
         // hyper's h1 encode calls write_headers (HeaderMap::iter, Iter::next, HeaderName::as_str,
         // Vec::extend) and its title case twin, which starts with the same three. Encode calls as_str too.
-        let encode = function(image, "hyper encode", located(image, b"h1/role.rs", 1473, 13))?;
+        let encode = function(image, "hyper encode", image.column_refs(b"h1/role.rs", 13))?;
         let encode_calls = callees(image, encode);
         let lists: Vec<Vec<usize>> = encode_calls
             .iter()
@@ -956,6 +969,10 @@ mod native {
             Ok([spawn, _]) => spawn,
             Err(err) => return format!("rest: {err}"),
         };
+        match arguments::forwards(image, spawn, SPAWN_ARGUMENTS) {
+            Ok(_) | Err(arguments::Refusal::Fewer { .. }) => {}
+            Err(refusal) => return format!("rest: {}", refusal.describe("spawn")),
+        }
         // SAFETY: the signature starts at spawn's entry and the detour matches its ABI.
         match unsafe { Hook::install(spawn, spawn_detour as *const () as usize, &SPAWN_TRAMP) } {
             Ok(_) => format!("rest: spawn hooked at {spawn:#x}"),
@@ -1464,6 +1481,7 @@ mod tests {
     use std::ffi::c_void;
 
     use crate::utils::image::Image;
+    use crate::utils::pins::{Count, Offset, Pins, Size};
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -1497,43 +1515,44 @@ mod tests {
     }
 
     #[test]
+    fn spawn_reads_no_argument_past_the_six_its_detour_forwards() {
+        use crate::utils::arguments::{forwards, Refusal};
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let [spawn, _] = super::native::spawn(&image).unwrap();
+        let checked = forwards(&image, spawn, 6);
+        assert!(matches!(checked, Ok(()) | Err(Refusal::Fewer { .. })), "{checked:?}");
+    }
+
+    #[test]
     fn locates_rest_functions() {
         let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
             return;
         };
         let [spawn, join_drop] = super::native::spawn(&image).unwrap();
         let native = super::native::resolve(&image).unwrap();
-        let found = [
-            spawn,
-            join_drop,
-            native.send_bytes,
-            native.box_drop,
-            native.error_drop,
-            native.body,
-            native.static_bytes.address(),
-        ];
         assert_eq!(native.join_drop, join_drop);
-        assert_eq!(
-            found.map(|va| va - image.base),
-            [0xa56cfb0, 0xb9cb666, 0xb620262, 0x2e9d0, 0xb45764a, 0xb61fe01, 0x188759c8]
+        assert!(native.layout().is_ok(), "{:?}", native.options);
+        let mut pins = Pins::open(&image, "rest.native");
+        pins.address("spawn", spawn);
+        pins.address("join_drop", join_drop);
+        pins.address("send_bytes", native.send_bytes);
+        pins.address("box_drop", native.box_drop);
+        pins.address("error_drop", native.error_drop);
+        pins.address("body", native.body);
+        pins.address("static_bytes", native.static_bytes.address());
+        let shape = &native.options;
+        pins.pin("options.size", Size(shape.size));
+        pins.pin(
+            "options.parts_content_type_offset",
+            shape.parts_content_type.map(Offset),
         );
-        assert_eq!(native.layout(), Ok(&super::native::OPTIONS_290));
-        assert_eq!(
-            native.options,
-            super::native::Shape {
-                size: 0x290,
-                parts_content_type: Some(0x1c8),
-                content_type: Some(0x190),
-                flags: Some(0x280)
-            }
-        );
-        assert_eq!(
-            super::native::token_field(&image),
-            Ok(super::native::TokenField {
-                client: 0x6e8,
-                no_token: 0xf0
-            })
-        );
+        pins.pin("options.content_type_offset", shape.content_type.map(Offset));
+        pins.pin("options.flags_offset", shape.flags.map(Offset));
+        let token = super::native::token_field(&image).unwrap();
+        pins.pin("token.client_offset", Offset(token.client));
+        pins.pin("token.no_token_offset", Offset(token.no_token));
         assert_eq!(native.spawn_args, super::native::SpawnArgs::ZeroThenLocation);
     }
 
@@ -1544,20 +1563,15 @@ mod tests {
         };
         let native = super::native::resolve(&image).unwrap();
         let external = super::native::resolve_external(&image, native.box_drop).unwrap();
-        let found = [
-            external.execute,
-            external.request,
-            external.insert,
-            external.to_owned,
-            external.response_drop,
-            external.header_iter,
-            external.header_next,
-            external.header_name,
-        ];
-        assert_eq!(
-            found.map(|va| va - image.base),
-            [0xb620324, 0xb640e71, 0xb628376, 0x9d49, 0xb458539, 0xb9952a2, 0xb995cdb, 0x1169bd85]
-        );
+        let mut pins = Pins::open(&image, "rest.external");
+        pins.address("execute", external.execute);
+        pins.address("request", external.request);
+        pins.address("insert", external.insert);
+        pins.address("to_owned", external.to_owned);
+        pins.address("response_drop", external.response_drop);
+        pins.address("header_iter", external.header_iter);
+        pins.address("header_next", external.header_next);
+        pins.address("header_name", external.header_name);
     }
 
     const NO_TOKEN_FLAGS: u64 = 0x0000_0101_0000_0001;
@@ -1662,7 +1676,13 @@ mod tests {
         let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
             return;
         };
-        let (start, end) = (image.base + 0xb52801d, image.base + 0xb5280f7);
+        let mut pins = Pins::open(&image, "rest.defaults");
+        let start = pins.address_by_hand(
+            "store.start",
+            "It is the first of the stores through rdx that fill the default request options in the saved \
+             messages send.",
+        );
+        let end = pins.address_by_hand("store.end", "It is the address just past the last of those stores.");
         let code = image.read(start, end - start).unwrap();
         let widest = |register: Register| match register {
             Register::AL | Register::EAX => Register::RAX,
@@ -1699,7 +1719,7 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(written.len(), 178);
+        pins.pin("store.written_bytes", Count(written.len()));
         assert_eq!(written.get(&0x28d), Some(&2));
         let defaults = super::native::defaults(&super::native::OPTIONS_290);
         let defaults: Vec<u8> = defaults.iter().flat_map(|word| word.to_le_bytes()).collect();
@@ -1850,32 +1870,34 @@ mod tests {
             return;
         };
         let image = map(path.as_ref());
+        let (_memory, loaded) = crate::utils::image::testing::load("EQUICORD_TEST_PE").unwrap();
         assert!(crate::patches::gateway::install(&image).starts_with("gateway: hooked"));
         assert!(super::native::install(&image).starts_with("rest: spawn hooked"));
-        assert_eq!(
-            crate::patches::typing::install(&image),
-            format!("typing: hooked at {:#x}", image.base + 0xabdbc80)
-        );
-        let native = super::native::resolve(&image).unwrap();
-        let found = [
-            native.send_bytes,
-            native.join_drop,
-            native.box_drop,
-            native.error_drop,
-            native.body,
-            native.static_bytes.address(),
-        ];
-        assert_eq!(
-            found.map(|va| va - image.base),
-            [0xb620262, 0xb9cb666, 0x2e9d0, 0xb45764a, 0xb61fe01, 0x188759c8]
-        );
-        let site = image.base + 0x66fbedc;
-        assert_eq!(
-            crate::bridge::patch_builtins(&image),
-            [format!("NoAccountGate: patch 0 at {site:#x}")]
-        );
+        assert!(crate::patches::typing::install(&image).starts_with("typing: hooked at "));
+        let rvas = |image: &Image| {
+            let native = super::native::resolve(image).unwrap();
+            [
+                native.send_bytes,
+                native.join_drop,
+                native.box_drop,
+                native.error_drop,
+                native.body,
+                native.static_bytes.address(),
+            ]
+            .map(|va| va - image.base)
+        };
+        assert_eq!(rvas(&image), rvas(&loaded));
+        let applied = crate::bridge::patch_builtins(&image);
+        let [line] = &applied[..] else {
+            panic!("{applied:?}");
+        };
+        let site = line
+            .strip_prefix("NoAccountGate: patch 0 at 0x")
+            .and_then(|at| usize::from_str_radix(at, 16).ok())
+            .unwrap_or_else(|| panic!("{line}"));
+        let original = loaded.read(loaded.base + site - image.base, 2).unwrap();
         assert_eq!(image.read(site, 2), Some(&[0x90, 0x90][..]));
         crate::patches::declared::toggle("NoAccountGate", false);
-        assert_eq!(image.read(site, 2), Some(&[0x74, 0x06][..]));
+        assert_eq!(image.read(site, 2), Some(original));
     }
 }

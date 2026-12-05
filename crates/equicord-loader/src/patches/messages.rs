@@ -485,17 +485,21 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(test)]
 mod tests {
+    use iced_x86::{Code, Register};
+
     use crate::utils::image::testing::load;
+    use crate::utils::pins::{Index, Offset, Pins};
 
     #[test]
     fn locates_the_send_hooks() {
         let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
             return;
         };
-        assert_eq!(
-            super::locate(&image).map(|(poll, create, channel)| (poll - image.base, create - image.base, channel)),
-            Ok((0xa7e2b30, 0xaf3ddf0, 0x2a0))
-        );
+        let (poll, create, channel) = super::locate(&image).unwrap();
+        let mut pins = Pins::open(&image, "messages.send");
+        pins.address("poll", poll);
+        pins.address("create_message", create);
+        pins.pin("channel_offset", Offset(channel));
     }
 
     #[test]
@@ -503,16 +507,14 @@ mod tests {
         let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
             return;
         };
-        assert_eq!(
-            super::outbox(&image).map(|(post, flag, index, channel, nonce)| (
-                post - image.base,
-                flag - image.base,
-                index,
-                channel,
-                nonce
-            )),
-            Ok((0xb1ede10, 0xa8b2bb0, 1, 0x50, 0x58))
-        );
+        let (post, flag, index, channel, nonce) = super::outbox(&image).unwrap();
+        assert_ne!(channel, nonce);
+        let mut pins = Pins::open(&image, "messages.outbox");
+        pins.address("post", post);
+        pins.address("flag_lookup", flag);
+        pins.pin("index", Index(usize::from(index)));
+        pins.pin("channel_offset", Offset(channel));
+        pins.pin("nonce_offset", Offset(nonce));
     }
 
     #[test]
@@ -539,18 +541,32 @@ mod tests {
         let Some((mut memory, image)) = load("EQUICORD_TEST_PE") else {
             return;
         };
-        let index = image.base + 0xb1ee3f9;
-        assert_eq!(image.read(index - 1, 2), Some(&[0xb2, 1][..]));
+        let (post, flag, index, _, _) = super::outbox(&image).unwrap();
+        let (from, to) = image.function_bounds(post).unwrap();
+        let code: Vec<_> = super::decode(&image, from, to).into_iter().collect();
+        let sites: Vec<usize> = code
+            .windows(2)
+            .filter(|ins| {
+                ins[0].code() == Code::Mov_r8_imm8
+                    && ins[0].op0_register() == Register::DL
+                    && ins[0].immediate8() == index
+                    && ins[1].near_branch_target() as usize == flag
+            })
+            .map(|ins| ins[0].ip() as usize + 1)
+            .collect();
+        let [immediate] = sites[..] else {
+            panic!("{} lookup calls with index {index}", sites.len());
+        };
+        assert_eq!(image.read(immediate - 1, 2), Some(&[0xb2, index][..]));
         let start = memory.as_ptr() as usize;
         // SAFETY: the image was loaded into `memory`, which stays alive and is only written here.
         let bytes = unsafe { std::slice::from_raw_parts_mut(memory.as_mut_ptr().cast::<u8>(), memory.len() * 8) };
-        bytes[index - start] = 2;
-        assert_eq!(
-            super::outbox(&image),
-            Err(
-                "messages: outbox poll not found (11 candidates, last: messages: send_fail_100 lookup not found)"
-                    .to_owned()
-            )
+        bytes[immediate - start] = index.wrapping_add(1);
+        let refused = super::outbox(&image).unwrap_err();
+        assert!(refused.starts_with("messages: outbox poll not found ("), "{refused}");
+        assert!(
+            refused.ends_with(" candidates, last: messages: send_fail_100 lookup not found)"),
+            "{refused}"
         );
     }
 }

@@ -151,21 +151,20 @@ fn locate(image: &Image, arg: Register) -> Result<(usize, Vec<u8>), String> {
 mod tests {
     use super::*;
     use crate::utils::image::testing::load;
+    use crate::utils::pins::Pins;
 
     #[test]
     fn locates_the_expiry_state() {
-        for (variable, arg, expected) in [
-            ("EQUICORD_TEST_PE", Register::RCX, 0xc3e0820),
-            ("EQUICORD_TEST_ELF", Register::RDI, 0xb1a8790),
+        for (variable, arg) in [
+            ("EQUICORD_TEST_PE", Register::RCX),
+            ("EQUICORD_TEST_ELF", Register::RDI),
         ] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
-            assert_eq!(
-                locate(&image, arg).map(|(at, never)| (at - image.base, never.len())),
-                Ok((expected, 8)),
-                "{variable}"
-            );
+            let (at, never) = locate(&image, arg).unwrap_or_else(|refusal| panic!("{variable}: {refusal}"));
+            assert_eq!(never.len(), 8, "{variable}");
+            Pins::open(&image, "build_expiry").address("state", at);
         }
     }
 }

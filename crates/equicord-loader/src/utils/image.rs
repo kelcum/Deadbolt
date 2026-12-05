@@ -746,15 +746,6 @@ impl Image {
 
     // `core::panic::Location` structs whose file path ends with `file`.
     #[allow(dead_code)]
-    pub fn location(&self, file: &[u8], line: u32, col: u32) -> Vec<usize> {
-        self.find(&[line.to_le_bytes(), col.to_le_bytes()].concat())
-            .into_iter()
-            .filter_map(|at| at.checked_sub(16))
-            .filter(|&at| self.is_location(at, file, col))
-            .collect()
-    }
-
-    #[allow(dead_code)]
     pub fn locations_at_column(&self, file: &[u8], col: u32) -> Vec<usize> {
         let search = || {
             let mut out = Vec::new();
@@ -1105,6 +1096,7 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::testing::load;
+    use crate::utils::pins::Pins;
 
     #[test]
     fn finds_locations_by_column_on_any_line() {
@@ -1118,20 +1110,17 @@ mod tests {
                 .map(|at| at - image.base)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(at_column(b"ops\\messages.rs", 79), [0x176d97d0]);
-        assert_eq!(at_column(b"messages.rs", 79), [0x176d97d0]);
-        assert_eq!(at_column(b"ops/messages.rs", 79), [0x176d97d0]);
+        let found = at_column(b"ops\\messages.rs", 79);
+        assert_eq!(found.len(), 1);
+        assert_eq!(at_column(b"messages.rs", 79), found);
+        assert_eq!(at_column(b"ops/messages.rs", 79), found);
         assert!(at_column(b"ops\\messages.rs", 78).is_empty());
-        assert_eq!(image.location(b"messages.rs", 612, 79), [image.base + 0x176d97d0]);
+        Pins::open(&image, "image.messages_location").address("column_79", image.base + found[0]);
     }
 
     #[test]
     fn locates_typing_entry_through_its_location() {
-        for (variable, expected) in [
-            ("EQUICORD_TEST_PE", Some([0x176fc2a0, 0xabdc080, 0xabdbc80])),
-            ("EQUICORD_TEST_ELF", None),
-            ("EQUICORD_TEST_MACHO", Some([0x14bbcc50, 0x964286c, 0x96425a0])),
-        ] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
@@ -1140,11 +1129,11 @@ mod tests {
             let refs = image.lea_refs(locations[0]);
             assert_eq!(refs.len(), 1);
             let (start, end) = image.function_bounds(refs[0]).unwrap();
-            let found = [locations[0], refs[0], start].map(|addr| addr - image.base);
-            println!("{variable}: location, lea, function {found:x?}");
-            if let Some(expected) = expected {
-                assert_eq!(found, expected);
-            }
+            let mut pins = Pins::open(&image, "image.typing_location");
+            pins.address("location", locations[0]);
+            pins.address("lea", refs[0]);
+            pins.address("function", start);
+            drop(pins);
             let file = usize::from_le_bytes(image.read(locations[0], 8).unwrap().try_into().unwrap());
             assert!(image.pointer_refs(file).contains(&locations[0]));
             let &(site, target) = image
