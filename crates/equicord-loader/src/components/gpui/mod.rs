@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use crate::components::artwork;
-use crate::utils::image::Image;
+use crate::utils::image::{choose, Image, Survivors};
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use locate::direct_calls;
 pub use locate::{abi, anchor, asset_loader, call_target, install, readiness, sidebar, SharedString, Sidebar};
@@ -313,10 +313,9 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize, usiz
     };
     // should_insert_hitbox is three calls under Interactivity::prepaint.
     let mut reached: Vec<usize> = image
-        .location(b"div.rs", 2507, 59)
+        .functions_at_column(b"div.rs", 59)
         .into_iter()
-        .flat_map(|location| image.lea_refs(location))
-        .filter_map(|site| image.function_start(site))
+        .map(|(start, _)| start)
         .collect();
     for _ in 0..3 {
         reached = reached.into_iter().flat_map(calls).collect();
@@ -413,18 +412,63 @@ fn prepare_overlay(image: &Image, style_mut: usize) -> Result<(usize, usize), St
     }
 }
 
+fn entity_id_halves(code: &[Instruction], args: [Register; 4], args32: [Register; 4]) -> Result<(), String> {
+    let at = code.first().map_or(0, |ins| ins.ip());
+    let (mut halves, mut held) = ([false; 2], [true; 3]);
+    for ins in code.iter().take_while(|ins| ins.mnemonic() != Mnemonic::Call) {
+        let writes_only = matches!(
+            ins.mnemonic(),
+            Mnemonic::Mov | Mnemonic::Lea | Mnemonic::Movzx | Mnemonic::Movsx | Mnemonic::Movsxd | Mnemonic::Pop
+        );
+        let registers = (0..ins.op_count())
+            .filter(|&operand| ins.op_kind(operand) == OpKind::Register && (operand > 0 || !writes_only))
+            .map(|operand| ins.op_register(operand));
+        let addresses = [ins.memory_base(), ins.memory_index()]
+            .into_iter()
+            .filter(|_| (0..ins.op_count()).any(|operand| ins.op_kind(operand) == OpKind::Memory));
+        for register in registers.chain(addresses) {
+            let Some(i) = (1..=3).find(|&i| held[i - 1] && register.full_register() == args[i]) else {
+                continue;
+            };
+            match i {
+                3 => return Err(format!("{at:#x} reads a fourth argument")),
+                _ if register == args32[i] => halves[i - 1] = true,
+                _ => return Err(format!("{at:#x} reads a whole id argument")),
+            }
+        }
+        if ins.op0_kind() == OpKind::Register {
+            if let Some(i) = (1..=3).find(|&i| ins.op0_register().full_register() == args[i]) {
+                held[i - 1] = false;
+            }
+        }
+    }
+    if halves != [true; 2] {
+        return Err(format!("{at:#x} does not read both id halves before its first call"));
+    }
+    Ok(())
+}
+
 fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usize; 2], usize), String> {
-    let (args, _) = locate::abi(image);
-    let functions = |file: &[u8], line: u32, col: u32| -> Vec<usize> {
-        let mut functions: Vec<usize> = image
-            .location(file, line, col)
+    let (args, args32) = locate::abi(image);
+    let functions = |what: &str, file: &[u8], col: u32| -> Result<Vec<usize>, String> {
+        let file_name = String::from_utf8_lossy(file);
+        let locations = image.locations_at_column(file, col);
+        if locations.is_empty() {
+            return Err(format!("{what}: no {file_name} column {col} location"));
+        }
+        let mut functions: Vec<usize> = locations
             .into_iter()
             .flat_map(|location| image.lea_refs(location))
             .filter_map(|site| image.function_start(site))
             .collect();
         functions.sort_unstable();
         functions.dedup();
-        functions
+        if functions.is_empty() {
+            return Err(format!(
+                "{what}: no function references a {file_name} column {col} location"
+            ));
+        }
+        Ok(functions)
     };
     let body = |function: usize| -> Vec<Instruction> {
         image
@@ -438,11 +482,14 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
             .unwrap_or_default()
     };
     // WindowInvalidator::invalidate_view's borrow, inlined into App::notify.
-    let [notify] = functions(b"src/window.rs", 244, 36)[..] else {
-        return Err("App::notify not unique".to_owned());
-    };
+    let notify = choose(
+        functions("App::notify", b"src/window.rs", 36)?,
+        Survivors::One,
+        |function| entity_id_halves(&body(function), args, args32).map(|()| function),
+    )
+    .named("App::notify")?;
     // Window::current_view reads the rendered view stack's len, then its ptr.
-    let mut views: Vec<[usize; 2]> = functions(b"src/window.rs", 6083, 52)
+    let mut views: Vec<[usize; 2]> = functions("Window::current_view", b"src/window.rs", 52)?
         .into_iter()
         .filter_map(|function| {
             let loads: Vec<usize> = body(function)
@@ -462,13 +509,15 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
             }
         })
         .collect();
+    views.sort_unstable();
     views.dedup();
     let [views] = views[..] else {
         return Err(format!("Window::current_view not unique ({} matches)", views.len()));
     };
     // Interactivity::paint drains mouse_down_listeners first: lea of the Vec, then its len.
-    let [paint] = functions(b"elements/div.rs", 3324, 35)[..] else {
-        return Err("Interactivity::paint not unique".to_owned());
+    let paints = functions("Interactivity::paint", b"elements/div.rs", 35)?;
+    let [paint] = paints[..] else {
+        return Err(format!("Interactivity::paint not unique ({} functions)", paints.len()));
     };
     let mouse_down = body(paint)
         .windows(2)
@@ -1389,7 +1438,7 @@ mod tests {
 
     #[test]
     fn locates_hover_style() {
-        for (variable, expected) in [("EQUICORD_TEST_PE", 0xcf20e10), ("EQUICORD_TEST_ELF", 0xb114810)] {
+        for (variable, expected) in [("EQUICORD_TEST_PE", 0xc627d80), ("EQUICORD_TEST_ELF", 0xb114810)] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
@@ -1403,9 +1452,42 @@ mod tests {
     }
 
     #[test]
+    fn notify_reads_only_the_two_id_halves_before_its_first_call() {
+        const CALL: [u8; 5] = [0xE8, 0, 0, 0, 0];
+        let args = [Register::RCX, Register::RDX, Register::R8, Register::R9];
+        let args32 = [Register::ECX, Register::EDX, Register::R8D, Register::R9D];
+        let check = |head: &[u8]| {
+            let code: Vec<Instruction> =
+                Decoder::with_ip(64, &[head, &CALL[..]].concat(), 0x1000, DecoderOptions::NONE)
+                    .into_iter()
+                    .collect();
+            entity_id_halves(&code, args, args32)
+        };
+        let copies = [0x45, 0x89, 0xC6, 0x41, 0x89, 0xD7, 0x48, 0x89, 0xCF];
+        assert_eq!(check(&copies), Ok(()));
+        let reused = [
+            0x45, 0x89, 0xC1, 0x41, 0x89, 0xD0, 0x48, 0x8D, 0x91, 0x78, 0x05, 0, 0, 0x44, 0x89, 0x8D, 0x84, 0, 0, 0,
+        ];
+        assert_eq!(check(&reused), Ok(()));
+        assert_eq!(
+            check(&[0x48, 0x89, 0xD6]),
+            Err("0x1000 reads a whole id argument".to_owned())
+        );
+        assert_eq!(check(&[0x84, 0xD2]), Err("0x1000 reads a whole id argument".to_owned()));
+        assert_eq!(
+            check(&[]),
+            Err("0x1000 does not read both id halves before its first call".to_owned())
+        );
+        assert_eq!(
+            check(&[&copies[..], &[0x4C, 0x89, 0xC8]].concat()),
+            Err("0x1000 reads a fourth argument".to_owned())
+        );
+    }
+
+    #[test]
     fn locates_dismiss() {
         for (variable, expected) in [
-            ("EQUICORD_TEST_PE", (0x3cc4e0, [0x29d8, 0x29e0])),
+            ("EQUICORD_TEST_PE", (0x9e56430, [0x2c68, 0x2c70])),
             ("EQUICORD_TEST_ELF", (0xb1afaa0, [0x29d8, 0x29e0])),
         ] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
@@ -1422,7 +1504,7 @@ mod tests {
 
     #[test]
     fn locates_overlay() {
-        for (variable, expected) in [("EQUICORD_TEST_PE", 0x9dda2d0), ("EQUICORD_TEST_ELF", 0x1675ce90)] {
+        for (variable, expected) in [("EQUICORD_TEST_PE", 0x995e870), ("EQUICORD_TEST_ELF", 0x1675ce90)] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
@@ -1437,7 +1519,7 @@ mod tests {
         for (variable, expected) in [
             (
                 "EQUICORD_TEST_PE",
-                (0xa206630, 0xceea010, [0xa241500, 0x8acfee0], [0x14df0, 0x8acfe20]),
+                (0x9e54fb0, 0xc5d4850, [0x9ef5790, 0xe11230], [0x2a120, 0x1b06e40]),
             ),
             (
                 "EQUICORD_TEST_ELF",
@@ -1463,7 +1545,7 @@ mod tests {
     #[test]
     fn locates_controls() {
         for (variable, expected) in [
-            ("EQUICORD_TEST_PE", [0x98, 0xb0, 0x315, 0x30b]),
+            ("EQUICORD_TEST_PE", [0x98, 0xb0, 0x325, 0x31b]),
             ("EQUICORD_TEST_ELF", [0x98, 0xb0, 0x315, 0x30b]),
         ] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
@@ -1486,7 +1568,10 @@ mod tests {
 
     #[test]
     fn locates_button_and_switch_fields() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        for (variable, fields, trash) in [
+            ("EQUICORD_TEST_PE", (0x312, 0x315), 641),
+            ("EQUICORD_TEST_ELF", (0x302, 0x305), 640),
+        ] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
@@ -1494,7 +1579,7 @@ mod tests {
             let basics = locate::basics(&image, developer_mode).unwrap();
             let controls = controls(&image, developer_mode, &basics).unwrap();
             let builders = &controls.builders;
-            assert_eq!(prepare_button_fields(&image, builders.button_size), Ok((0x302, 0x305)));
+            assert_eq!(prepare_button_fields(&image, builders.button_size), Ok(fields));
             assert_eq!(
                 prepare_switch_disabled(&image, builders.switch_new, builders.switch_size),
                 Ok(0x251)
@@ -1512,7 +1597,7 @@ mod tests {
             .iter()
             .map(|&path| names.iter().find(|(name, _)| name == path).unwrap().1)
             .collect();
-            assert_eq!(ids, [547, 524, 143, 142, 640, 565, 110]);
+            assert_eq!(ids, [547, 524, 143, 142, trash, 565, 110]);
         }
     }
 }

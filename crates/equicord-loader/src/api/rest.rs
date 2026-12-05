@@ -58,7 +58,9 @@ mod native {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::OnceLock;
 
-    use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+    use iced_x86::{
+        Code, Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
+    };
     use serde_json::Value;
 
     use super::{Done, Response};
@@ -66,7 +68,7 @@ mod native {
     use crate::utils::hook::Hook;
     use crate::utils::image::Image;
 
-    const OPTIONS_WORDS: usize = 0x258 / 8;
+    const OPTIONS_WORDS: usize = 0x290 / 8;
     pub type Options = [u64; OPTIONS_WORDS];
 
     #[derive(Debug, PartialEq)]
@@ -76,6 +78,7 @@ mod native {
         empty_lists: &'static [usize],
         none: &'static [usize],
         none_dwords: &'static [usize],
+        pub parts_content_type: Option<usize>,
         pub content_type: usize,
         body: usize,
         headers: usize,
@@ -88,6 +91,7 @@ mod native {
         empty_lists: &[0xc8],
         none: &[0xd8, 0x120, 0x138, 0x150, 0x188, 0x1a0],
         none_dwords: &[0x1c0, 0x1d0, 0x1e0],
+        parts_content_type: None,
         content_type: 0x150,
         body: 0x168,
         headers: 0x1a0,
@@ -100,17 +104,32 @@ mod native {
         empty_lists: &[0xd0, 0xe8],
         none: &[0xf8, 0x140, 0x158, 0x170, 0x1a8, 0x1c0],
         none_dwords: &[0x1e0, 0x1f0, 0x200, 0x210],
+        parts_content_type: None,
         content_type: 0x170,
         body: 0x188,
         headers: 0x1c0,
         flags: 0x240,
     };
 
-    static LAYOUTS: [&Layout; 2] = [&OPTIONS_218, &OPTIONS_258];
+    pub(crate) const OPTIONS_290: Layout = Layout {
+        size: 0x290,
+        tag: 0,
+        empty_lists: &[0xf0, 0x108],
+        none: &[0xc8, 0x118, 0x160, 0x178, 0x190, 0x1c8, 0x1f8, 0x210],
+        none_dwords: &[0x230, 0x240, 0x250],
+        parts_content_type: Some(0x1c8),
+        content_type: 0x190,
+        body: 0x1a8,
+        headers: 0x210,
+        flags: 0x280,
+    };
+
+    static LAYOUTS: [&Layout; 3] = [&OPTIONS_218, &OPTIONS_258, &OPTIONS_290];
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub(crate) struct Shape {
         pub(crate) size: usize,
+        pub(crate) parts_content_type: Option<usize>,
         pub(crate) content_type: Option<usize>,
         pub(crate) flags: Option<usize>,
     }
@@ -121,6 +140,7 @@ mod native {
         ContentTypeUnread,
         FlagsUnread,
         ContentTypeMoved { layout: usize, code: usize },
+        PartsContentTypeMoved { layout: Option<usize>, code: Option<usize> },
         FlagsMoved { layout: usize, code: usize },
     }
 
@@ -133,6 +153,15 @@ mod native {
                 LayoutError::ContentTypeMoved { layout, code } => {
                     write!(f, "content type is at {code:#x} in Phoenix, the layout has {layout:#x}")
                 }
+                LayoutError::PartsContentTypeMoved { layout, code } => {
+                    let at = |offset: &Option<usize>| offset.map_or_else(|| "none".to_owned(), |at| format!("{at:#x}"));
+                    write!(
+                        f,
+                        "the body parts content type is at {} in Phoenix, the layout has {}",
+                        at(code),
+                        at(layout)
+                    )
+                }
                 LayoutError::FlagsMoved { layout, code } => {
                     write!(
                         f,
@@ -143,7 +172,11 @@ mod native {
         }
     }
 
-    const _: () = assert!(OPTIONS_218.size <= OPTIONS_WORDS * 8 && OPTIONS_258.size <= OPTIONS_WORDS * 8);
+    const _: () = assert!(
+        OPTIONS_218.size <= OPTIONS_WORDS * 8
+            && OPTIONS_258.size <= OPTIONS_WORDS * 8
+            && OPTIONS_290.size <= OPTIONS_WORDS * 8
+    );
 
     const PENDING: u64 = -2i64 as u64;
     const OK: u64 = -1i64 as u64;
@@ -190,6 +223,7 @@ mod native {
         pub(crate) fn layout(&self) -> Result<&'static Layout, LayoutError> {
             let Shape {
                 size,
+                parts_content_type,
                 content_type,
                 flags,
             } = self.options;
@@ -202,6 +236,12 @@ mod native {
                 return Err(LayoutError::ContentTypeMoved {
                     layout: layout.content_type,
                     code: content_type,
+                });
+            }
+            if parts_content_type != layout.parts_content_type {
+                return Err(LayoutError::PartsContentTypeMoved {
+                    layout: layout.parts_content_type,
+                    code: parts_content_type,
                 });
             }
             let flags = flags.ok_or(LayoutError::FlagsUnread)?;
@@ -444,9 +484,9 @@ mod native {
         }
     }
 
-    // typing.rs:81 passes its Location to spawn, then drops the JoinHandle.
+    // ops/typing.rs column 14 passes its Location to spawn, then drops the JoinHandle.
     pub(super) fn spawn(image: &Image) -> Result<[usize; 2], String> {
-        let sites = located(image, b"typing.rs", 81, 14);
+        let sites = image.column_refs(b"ops/typing.rs", 14);
         let [site] = sites[..] else {
             return Err(format!("spawn caller not unique ({} matches)", sites.len()));
         };
@@ -463,7 +503,7 @@ mod native {
 
     // ASM: right after its lea the Location goes to [rsp+0x20], or to [rsp+0x28] with a 0 stored at [rsp+0x20].
     pub(super) fn spawn_args(image: &Image) -> Result<SpawnArgs, String> {
-        let sites = located(image, b"typing.rs", 81, 14);
+        let sites = image.column_refs(b"ops/typing.rs", 14);
         let [site] = sites[..] else {
             return Err(format!("spawn caller not unique ({} matches)", sites.len()));
         };
@@ -495,17 +535,62 @@ mod native {
         }
     }
 
-    fn content_type_offset(image: &Image, body: usize) -> Option<usize> {
-        let (start, end) = image.function_bounds(body).filter(|&(start, _)| start == body)?;
-        decoded(image, start, end.min(start + 0x40))
-            .iter()
-            .find(|ins| {
-                ins.code() == Code::Cmp_rm64_imm8
-                    && ins.immediate8to64() == -1
-                    && ins.memory_base() == Register::R8
-                    && ins.memory_index() == Register::None
-            })
-            .map(|ins| ins.memory_displacement64() as usize)
+    // ASM: the body builder tests each content type in turn with `cmp qword ptr [options+offset], -1`,
+    // options in r8 or in a register copied from it.
+    fn content_type_offsets(image: &Image, body: usize) -> Vec<usize> {
+        let Some((start, end)) = image.function_bounds(body).filter(|&(start, _)| start == body) else {
+            return Vec::new();
+        };
+        let mut options = vec![Register::R8];
+        let mut info = InstructionInfoFactory::new();
+        let mut found = Vec::new();
+        for ins in decoded(image, start, end.min(start + 0x80)) {
+            if ins.code() == Code::Cmp_rm64_imm8
+                && ins.immediate8to64() == -1
+                && ins.memory_index() == Register::None
+                && options.contains(&ins.memory_base())
+            {
+                found.push(ins.memory_displacement64() as usize);
+            }
+            let copy = matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64)
+                && ins.op0_kind() == OpKind::Register
+                && ins.op1_kind() == OpKind::Register
+                && options.contains(&ins.op1_register());
+            if ins.mnemonic() == Mnemonic::Call {
+                options.retain(|register| {
+                    !matches!(
+                        register,
+                        Register::RAX
+                            | Register::RCX
+                            | Register::RDX
+                            | Register::R8
+                            | Register::R9
+                            | Register::R10
+                            | Register::R11
+                    )
+                });
+            }
+            for used in info.info(&ins).used_registers() {
+                if matches!(
+                    used.access(),
+                    OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+                ) {
+                    options.retain(|&register| register != used.register().full_register());
+                }
+            }
+            if copy {
+                options.push(ins.op0_register());
+            }
+        }
+        found
+    }
+
+    fn content_types(image: &Image, body: usize) -> (Option<usize>, Option<usize>) {
+        match content_type_offsets(image, body)[..] {
+            [content_type] => (None, Some(content_type)),
+            [parts, content_type] => (Some(parts), Some(content_type)),
+            _ => (None, None),
+        }
     }
 
     fn flags_offset(image: &Image, body: usize) -> Option<usize> {
@@ -676,6 +761,7 @@ mod native {
             .flat_map(|at| image.lea_refs(at))
             .collect();
         let body = function(image, "body builder", body)?;
+        let (parts_content_type, content_type) = content_types(image, body);
         Ok(Native {
             send_bytes,
             join_drop: spawn(image)?[1],
@@ -685,7 +771,8 @@ mod native {
             static_bytes: StaticBytesVtable(static_bytes),
             options: Shape {
                 size: options,
-                content_type: content_type_offset(image, body),
+                parts_content_type,
+                content_type,
                 flags: flags_offset(image, body),
             },
             token: token_field(image)?,
@@ -722,15 +809,24 @@ mod native {
         };
 
         // The transport turns this message into its error with a helper that only calls str::to_owned.
-        let sites: Vec<usize> = image
+        let mut messages: Vec<usize> = image
             .find(b"a host file body needs the host's transport")
             .into_iter()
             .flat_map(|at| image.lea_refs(at))
+            .filter_map(first_call)
             .collect();
-        let [site] = sites[..] else {
-            return Err(format!("transport error site not unique ({} matches)", sites.len()));
+        messages.sort_unstable();
+        messages.dedup();
+        let message = match messages[..] {
+            [message] => message,
+            [] => return Err("transport error helper not found".to_owned()),
+            _ => {
+                return Err(format!(
+                    "transport error helper not unique ({} matches)",
+                    messages.len()
+                ))
+            }
         };
-        let message = first_call(site).ok_or("transport error helper not found")?;
         let to_owned = match callees(image, message)[..] {
             [to_owned] => to_owned,
             ref found => return Err(format!("str::to_owned not found ({} calls)", found.len())),
@@ -1419,23 +1515,17 @@ mod tests {
         assert_eq!(native.join_drop, join_drop);
         assert_eq!(
             found.map(|va| va - image.base),
-            [0xad07e30, 0xc2ad620, 0x516663, 0xf67f60, 0xbc57cd9, 0x51cd13, 0x17b6d828]
+            [0xa56cfb0, 0xb9cb666, 0xb620262, 0x2e9d0, 0xb45764a, 0xb61fe01, 0x188759c8]
         );
-        assert_eq!(native.layout(), Ok(&super::native::OPTIONS_258));
+        assert_eq!(native.layout(), Ok(&super::native::OPTIONS_290));
         assert_eq!(
             native.options,
             super::native::Shape {
-                size: 0x258,
-                content_type: Some(0x170),
-                flags: Some(0x240)
+                size: 0x290,
+                parts_content_type: Some(0x1c8),
+                content_type: Some(0x190),
+                flags: Some(0x280)
             }
-        );
-        assert_eq!(
-            [native.options.content_type, native.options.flags],
-            [
-                Some(super::native::OPTIONS_258.content_type),
-                Some(super::native::OPTIONS_258.flags)
-            ]
         );
         assert_eq!(
             super::native::token_field(&image),
@@ -1466,14 +1556,14 @@ mod tests {
         ];
         assert_eq!(
             found.map(|va| va - image.base),
-            [0xb9593f, 0xbe2dd12, 0xcd4c68, 0xf0bd97, 0xbc58ad9, 0x4260e8, 0xc2417fb, 0xe63041]
+            [0xb620324, 0xb640e71, 0xb628376, 0x9d49, 0xb458539, 0xb9952a2, 0xb995cdb, 0x1169bd85]
         );
     }
 
     const NO_TOKEN_FLAGS: u64 = 0x0000_0101_0000_0001;
     const LOW_DWORD: u64 = 0xffff_ffff;
 
-    fn filled(layout: &super::native::Layout) -> ([u64; 75], [u64; 3]) {
+    fn filled(layout: &super::native::Layout) -> ([u64; 82], [u64; 3]) {
         static CONTENT_TYPE: &str = "application/json";
         static BODY: &[u8] = b"{}";
         let headers = vec![[1, 2, 3, 4, 5, 6]];
@@ -1491,7 +1581,7 @@ mod tests {
     #[test]
     fn fills_the_218_byte_options() {
         let (options, [text, body, headers]) = filled(&super::native::OPTIONS_218);
-        let mut expected = [0u64; 75];
+        let mut expected = [0u64; 82];
         expected[0x10 / 8] = 2;
         expected[0xc8 / 8] = 8;
         for at in [0xd8, 0x120, 0x138, 0x188] {
@@ -1510,7 +1600,7 @@ mod tests {
     #[test]
     fn fills_the_258_byte_options() {
         let (options, [text, body, headers]) = filled(&super::native::OPTIONS_258);
-        let mut expected = [0u64; 75];
+        let mut expected = [0u64; 82];
         expected[0] = 2;
         expected[0xd0 / 8] = 8;
         expected[0xe8 / 8] = 8;
@@ -1528,6 +1618,26 @@ mod tests {
     }
 
     #[test]
+    fn fills_the_290_byte_options() {
+        let (options, [text, body, headers]) = filled(&super::native::OPTIONS_290);
+        let mut expected = [0u64; 82];
+        expected[0] = 2;
+        expected[0xf0 / 8] = 8;
+        expected[0x108 / 8] = 8;
+        for at in [0xc8, 0x118, 0x160, 0x178, 0x1c8, 0x1f8] {
+            expected[at / 8] = u64::MAX;
+        }
+        expected[0x190 / 8..0x1a8 / 8].copy_from_slice(&[0, text, 16]);
+        expected[0x1a8 / 8..0x1c8 / 8].copy_from_slice(&[0x5150, body, 2, 0]);
+        expected[0x210 / 8..0x228 / 8].copy_from_slice(&[1, headers, 1]);
+        for at in [0x230, 0x240, 0x250] {
+            expected[at / 8] = LOW_DWORD;
+        }
+        expected[0x280 / 8] = NO_TOKEN_FLAGS;
+        assert_eq!(options, expected);
+    }
+
+    #[test]
     fn leaves_content_type_and_headers_unset_without_them() {
         let options = super::native::fill(&super::native::OPTIONS_258, false, "", None, &[]);
         assert_eq!(
@@ -1539,6 +1649,11 @@ mod tests {
             [0x150, 0x168, 0x1a0, 0x208].map(|at| options[at / 8]),
             [u64::MAX, 0, u64::MAX, 0]
         );
+        let options = super::native::fill(&super::native::OPTIONS_290, false, "", None, &[]);
+        assert_eq!(
+            [0x190, 0x1a8, 0x1c8, 0x210, 0x280].map(|at| options[at / 8]),
+            [u64::MAX, 0, u64::MAX, u64::MAX, 0]
+        );
     }
 
     #[test]
@@ -1547,7 +1662,7 @@ mod tests {
         let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
             return;
         };
-        let (start, end) = (image.base + 0xbd2593d, image.base + 0xbd25a09);
+        let (start, end) = (image.base + 0xb52801d, image.base + 0xb5280f7);
         let code = image.read(start, end - start).unwrap();
         let widest = |register: Register| match register {
             Register::AL | Register::EAX => Register::RAX,
@@ -1584,17 +1699,17 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(written.len(), 169);
-        assert_eq!(written.get(&0x250), Some(&2));
-        let defaults = super::native::defaults(&super::native::OPTIONS_258);
+        assert_eq!(written.len(), 178);
+        assert_eq!(written.get(&0x28d), Some(&2));
+        let defaults = super::native::defaults(&super::native::OPTIONS_290);
         let defaults: Vec<u8> = defaults.iter().flat_map(|word| word.to_le_bytes()).collect();
         let differing: Vec<usize> = written
             .iter()
-            .filter(|&(&at, &byte)| at != 0x250 && defaults[at] != byte)
+            .filter(|&(&at, &byte)| at != 0x28d && defaults[at] != byte)
             .map(|(&at, _)| at)
             .collect();
         assert_eq!(differing, Vec::<usize>::new());
-        let unwritten: Vec<usize> = (0..0x258)
+        let unwritten: Vec<usize> = (0..0x290)
             .filter(|at| defaults[*at] != 0 && !written.contains_key(at))
             .collect();
         assert_eq!(unwritten, Vec::<usize>::new());
@@ -1620,8 +1735,16 @@ mod tests {
     fn shape(size: usize, content_type: Option<usize>, flags: Option<usize>) -> super::native::Shape {
         super::native::Shape {
             size,
+            parts_content_type: None,
             content_type,
             flags,
+        }
+    }
+
+    fn parts_shape(parts_content_type: Option<usize>, content_type: usize) -> super::native::Shape {
+        super::native::Shape {
+            parts_content_type,
+            ..shape(0x290, Some(content_type), Some(0x280))
         }
     }
 
@@ -1658,6 +1781,40 @@ mod tests {
     }
 
     #[test]
+    fn refuses_a_parts_content_type_the_layout_does_not_have() {
+        assert_eq!(
+            native(parts_shape(None, 0x190)).layout(),
+            Err(super::native::LayoutError::PartsContentTypeMoved {
+                layout: Some(0x1c8),
+                code: None
+            })
+        );
+        assert_eq!(
+            native(parts_shape(Some(0x1d0), 0x190)).layout(),
+            Err(super::native::LayoutError::PartsContentTypeMoved {
+                layout: Some(0x1c8),
+                code: Some(0x1d0)
+            })
+        );
+        let refused = native(super::native::Shape {
+            parts_content_type: Some(0x150),
+            ..shape(0x258, Some(0x170), Some(0x240))
+        })
+        .layout();
+        assert_eq!(
+            refused,
+            Err(super::native::LayoutError::PartsContentTypeMoved {
+                layout: None,
+                code: Some(0x150)
+            })
+        );
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "the body parts content type is at 0x150 in Phoenix, the layout has none"
+        );
+    }
+
+    #[test]
     fn refuses_offsets_it_could_not_read() {
         assert_eq!(
             native(shape(0x258, None, Some(0x240))).layout(),
@@ -1679,6 +1836,10 @@ mod tests {
             native(shape(0x258, Some(0x170), Some(0x240))).layout(),
             Ok(&super::native::OPTIONS_258)
         );
+        assert_eq!(
+            native(parts_shape(Some(0x1c8), 0x190)).layout(),
+            Ok(&super::native::OPTIONS_290)
+        );
     }
 
     #[test]
@@ -1693,7 +1854,7 @@ mod tests {
         assert!(super::native::install(&image).starts_with("rest: spawn hooked"));
         assert_eq!(
             crate::patches::typing::install(&image),
-            format!("typing: hooked at {:#x}", image.base + 0xac0830)
+            format!("typing: hooked at {:#x}", image.base + 0xabdbc80)
         );
         let native = super::native::resolve(&image).unwrap();
         let found = [
@@ -1706,15 +1867,15 @@ mod tests {
         ];
         assert_eq!(
             found.map(|va| va - image.base),
-            [0x516663, 0xc2ad620, 0xf67f60, 0xbc57cd9, 0x51cd13, 0x17b6d828]
+            [0xb620262, 0xb9cb666, 0x2e9d0, 0xb45764a, 0xb61fe01, 0x188759c8]
         );
-        let site = image.base + 0x3d7c16;
+        let site = image.base + 0x66fbedc;
         assert_eq!(
             crate::bridge::patch_builtins(&image),
             [format!("NoAccountGate: patch 0 at {site:#x}")]
         );
-        assert_eq!(image.read(site, 2), Some(&[0xeb, 0x0f][..]));
+        assert_eq!(image.read(site, 2), Some(&[0x90, 0x90][..]));
         crate::patches::declared::toggle("NoAccountGate", false);
-        assert_eq!(image.read(site, 2), Some(&[0x75, 0x0f][..]));
+        assert_eq!(image.read(site, 2), Some(&[0x74, 0x06][..]));
     }
 }

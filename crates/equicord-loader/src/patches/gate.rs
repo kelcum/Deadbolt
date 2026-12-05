@@ -106,7 +106,7 @@ mod tests {
     #[test]
     fn locates_the_access_fn() {
         for (variable, expected) in [
-            ("EQUICORD_TEST_PE", 0x737cd8d),
+            ("EQUICORD_TEST_PE", 0x689d843),
             ("EQUICORD_TEST_ELF", 0x1058f1c8),
             ("EQUICORD_TEST_MACHO", 0x4a8dbf0),
         ] {

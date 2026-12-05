@@ -459,15 +459,16 @@ pub fn install(image: &Image, developer_mode: usize) -> Result<(), String> {
 
 pub(super) fn basics(image: &Image, developer_mode: usize) -> Result<Basics, String> {
     let (args, _) = abi(image);
-    let sign_in = anchor(image, b"tester-updates-sign-in")?;
-    let buttons = direct_calls(image, sign_in, 0x1b0, false)?;
-    let [_, _, _, _, _, row, ..] = buttons.as_slice() else {
-        return Err("Tester Updates button builders missing".to_owned());
+    let sign_in = anchor(image, b"phoenix-updates-sign-in")?;
+    let test = anchor(image, b"phoenix-external-test")?;
+    let buttons = direct_calls(image, test, 0x1b0, false)?;
+    let [_, _, _, _, _, _, _, row, ..] = buttons.as_slice() else {
+        return Err("External token row builders missing".to_owned());
     };
     let calls = direct_calls(image, *row, 0x300, true)?;
     let [div_new, _, pad_axes, div_flex, _, _, _, _, text_block, .., div_child_button, div_child] = calls.as_slice()
     else {
-        return Err("Tester Updates row builders missing".to_owned());
+        return Err("Settings row builders missing".to_owned());
     };
     let style_mut = *direct_calls(image, *pad_axes, 0x60, true)?
         .first()
@@ -836,7 +837,7 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
             let [lea, load] = pair else { return None };
             (lea.mnemonic() == Mnemonic::Lea
                 && lea.is_ip_rel_memory_operand()
-                && load.mnemonic() == Mnemonic::Movzx
+                && matches!(load.mnemonic(), Mnemonic::Movzx | Mnemonic::Mov)
                 && load.memory_size() == MemorySize::UInt16
                 && load.memory_base() == lea.op0_register()
                 && load.memory_index_scale() == 2)
@@ -974,12 +975,12 @@ pub fn builders(
         .ok_or("GPUI callback allocator missing")?;
 
     let buttons = direct_calls(image, basics.sign_in, 0x1b0, false)?;
-    let [button_new, _, _, _, on_click, ..] = buttons.as_slice() else {
-        return Err("Tester Updates button builders missing".to_owned());
+    let [button_new, on_click, ..] = buttons.as_slice() else {
+        return Err("Updates sign-in button builders missing".to_owned());
     };
     let (button_click, button_size) = callback_layout(image, *on_click)?;
     if button_size > button {
-        return Err("Tester Updates button exceeds its buffer".to_owned());
+        return Err("Updates sign-in button exceeds its buffer".to_owned());
     }
     let button_variant = decode(image, basics.sign_in, 0x50)?
         .into_iter()
@@ -990,10 +991,10 @@ pub fn builders(
                 && ins.op1_kind() == OpKind::Immediate8
                 && ins.immediate8() == 0
         })
-        .ok_or("Tester Updates button variant missing")?
+        .ok_or("Updates sign-in button variant missing")?
         .memory_displacement64() as usize;
     if button_variant >= button_size {
-        return Err("Tester Updates button variant outside its buffer".to_owned());
+        return Err("Updates sign-in button variant outside its buffer".to_owned());
     }
     Ok(Builders {
         allocate,
@@ -1094,13 +1095,13 @@ mod tests {
         let Some((_memory, image, basics, builders, sidebar, loader)) = located(
             "EQUICORD_TEST_PE",
             [0x258, 0x400, 0x600],
-            [0x40, 0x240, 0x258, 0x2b0, 0x320, 0x31c],
+            [0x40, 0x240, 0x258, 0x2c0, 0x330, 0x32c],
             0x5bc,
         ) else {
             return;
         };
         let rva = |addr: usize| addr - image.base;
-        let thunk = decode(&image, image.base + 0x351210, 5).unwrap().decode();
+        let thunk = decode(&image, image.base + 0xc6349e0, 5).unwrap().decode();
         assert_eq!(
             (thunk.mnemonic(), thunk.near_branch_target() as usize),
             (Mnemonic::Jmp, basics.into_any)
@@ -1116,7 +1117,7 @@ mod tests {
                 basics.div_child
             ]
             .map(rva),
-            [0x350730, 0x12b03678, 0x4d8070, 0x4d8100, 0x350e90, 0xfab70f, 0x35a180],
+            [0xc60be70, 0x13982100, 0xc634480, 0xc634820, 0xc620750, 0xb837c, 0xc5842d0],
         );
         assert_eq!(
             [
@@ -1129,7 +1130,7 @@ mod tests {
                 builders.button_new
             ]
             .map(rva),
-            [0x8c236a6, 0x6eeac0, 0xa1d78b0, 0x10b6a34, 0x8f689ce, 0xfc122d, 0x92a9e7a],
+            [0x7d875f0, 0xc584360, 0xc57fe80, 0x1d112d, 0xd9c8992, 0xc2b27, 0x885677f],
         );
         assert_eq!(
             [
@@ -1140,7 +1141,7 @@ mod tests {
                 builders.raster.add
             ]
             .map(rva),
-            [0x59ca20, 0x59cad0, 0x59d6c0, 0x9e746b0, 0xa113d70],
+            [0xc60c070, 0x99708f0, 0x9cff250, 0x975b6a0, 0x9d13d60],
         );
         assert_eq!(builders.raster.fourth, RasterArg::App);
         let s = &sidebar;
@@ -1157,16 +1158,16 @@ mod tests {
                 loader
             ]
             .map(rva),
-            [0xeb0184, 0xe90c0e, 0xea1083, 0x202e10, 0xe9be58, 0xeaebef, 0x12b03338, 0x12b17690, 0xd49ab4],
+            [0x190091, 0x18d4c9, 0x86791f3, 0x9890690, 0x86791cb, 0x8679a15, 0x13981dc0, 0x139a0298, 0x7e36792],
         );
         assert_eq!(
             [&s.table_starts, &s.table_ends, &s.bounds, &s.icon_sites]
                 .map(|sites| sites.iter().map(|&site| rva(site)).collect::<Vec<_>>()),
             [
-                vec![0x105d8b3, 0x10ad2cd, 0x10ad39a],
-                vec![0x105d8c2],
-                vec![0x10ad2bc],
-                vec![0x10ad8ce]
+                vec![0x18f7b0, 0x1c721a, 0x1c72e6],
+                vec![0x18f7bf],
+                vec![0x18f7df, 0x1c7209],
+                vec![0x1c781f]
             ],
         );
     }

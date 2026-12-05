@@ -1118,24 +1118,24 @@ mod tests {
                 .map(|at| at - image.base)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(at_column(b"ops\\messages.rs", 79), [0x170f3ce0]);
-        assert_eq!(at_column(b"messages.rs", 79), [0x170f3ce0]);
-        assert_eq!(at_column(b"ops/messages.rs", 79), [0x170f3ce0]);
+        assert_eq!(at_column(b"ops\\messages.rs", 79), [0x176d97d0]);
+        assert_eq!(at_column(b"messages.rs", 79), [0x176d97d0]);
+        assert_eq!(at_column(b"ops/messages.rs", 79), [0x176d97d0]);
         assert!(at_column(b"ops\\messages.rs", 78).is_empty());
-        assert_eq!(image.location(b"messages.rs", 574, 79), [image.base + 0x170f3ce0]);
+        assert_eq!(image.location(b"messages.rs", 612, 79), [image.base + 0x176d97d0]);
     }
 
     #[test]
     fn locates_typing_entry_through_its_location() {
         for (variable, expected) in [
-            ("EQUICORD_TEST_PE", Some([0x17117788, 0xac0b3b, 0xac0830])),
+            ("EQUICORD_TEST_PE", Some([0x176fc2a0, 0xabdc080, 0xabdbc80])),
             ("EQUICORD_TEST_ELF", None),
             ("EQUICORD_TEST_MACHO", Some([0x14bbcc50, 0x964286c, 0x96425a0])),
         ] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
-            let locations = image.location(b"typing.rs", 81, 14);
+            let locations = image.locations_at_column(b"ops/typing.rs", 14);
             assert_eq!(locations.len(), 1);
             let refs = image.lea_refs(locations[0]);
             assert_eq!(refs.len(), 1);
@@ -1421,7 +1421,7 @@ mod tests {
                 continue;
             };
             println!("{variable}: load {:?}", started.elapsed());
-            let location = image.location(b"typing.rs", 81, 14)[0];
+            let location = image.locations_at_column(b"ops/typing.rs", 14)[0];
             for _ in 0..2 {
                 let started = std::time::Instant::now();
                 let function = image.function_start(image.lea_refs(location)[0]).unwrap();

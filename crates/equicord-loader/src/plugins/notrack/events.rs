@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn locates_the_event_gate() {
         for (variable, expected) in [
-            ("EQUICORD_TEST_PE", [0xad259, 0xaddbe]),
+            ("EQUICORD_TEST_PE", [0xd9307c5, 0xd9299e7]),
             ("EQUICORD_TEST_ELF", [0xac53bbe, 0xac557d8]),
         ] {
             let Some((_memory, image)) = load(variable) else {

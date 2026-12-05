@@ -155,7 +155,7 @@ mod tests {
     #[test]
     fn locates_the_expiry_state() {
         for (variable, arg, expected) in [
-            ("EQUICORD_TEST_PE", Register::RCX, 0x3babe0),
+            ("EQUICORD_TEST_PE", Register::RCX, 0xc3e0820),
             ("EQUICORD_TEST_ELF", Register::RDI, 0xb1a8790),
         ] {
             let Some((_memory, image)) = load(variable) else {

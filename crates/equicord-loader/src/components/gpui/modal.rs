@@ -474,7 +474,10 @@ fn profile_drop(profile: &Profile) -> Option<usize> {
             let sret = instructions[..call].iter().rev().find_map(slot)?;
             let after = &instructions[call + 1..];
             let next = after.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
-            if next == 0 || slot(&after[next - 1]) != Some(sret) {
+            if next == 0
+                || slot(&after[next - 1]) != Some(sret)
+                || after[..next].iter().any(Instruction::is_jcc_short_or_near)
+            {
                 return None;
             }
             direct_calls(&image, after[next].ip() as usize, after[next].len(), false)
@@ -756,7 +759,7 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
         })
         .filter(|&(_, target)| !(start..end).contains(&target))
         .partition(|&(at, _)| at < site);
-    let (Some(&(_, new)), [_, (_, from_string), (_, flag), (_, source), ..]) = (before.last(), after.as_slice()) else {
+    let (Some(&(_, new)), [_, (_, from_string), setters @ ..]) = (before.last(), after.as_slice()) else {
         return Err("avatar preview calls missing".to_owned());
     };
     // Avatar::new sets the ring (none) and the size index (3, 32px) with one word
@@ -792,15 +795,18 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
         ));
     };
     let into_any = *into_any;
-    let avatar_len = code(image, *source, 0x100)?
-        .windows(4)
-        .find(|copy| {
-            copy[0].mnemonic() == Mnemonic::Mov
+    let copied_len = |setter: usize| {
+        code(image, setter, 0x100).ok()?.windows(4).find_map(|copy| {
+            (copy[0].mnemonic() == Mnemonic::Mov
                 && copy[0].op0_register() == args32[2]
                 && copy[0].op1_kind() == OpKind::Immediate32
-                && copy[1..].iter().any(|ins| ins.mnemonic() == Mnemonic::Call)
+                && copy[1..].iter().any(|ins| ins.mnemonic() == Mnemonic::Call))
+            .then(|| copy[0].immediate32() as usize)
         })
-        .map(|copy| copy[0].immediate32() as usize)
+    };
+    let (flag, source, avatar_len) = setters
+        .windows(2)
+        .find_map(|pair| Some((pair[0].1, pair[1].1, copied_len(pair[1].1)?)))
         .ok_or("Avatar size missing from its source setter")?;
     if size >= avatar_len || avatar_len > size_of::<AvatarBuffer>() {
         return Err(format!(
@@ -847,9 +853,9 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
         session,
         url,
         image: *from_string,
-        image_flag: *flag,
+        image_flag: flag,
         new,
-        source: *source,
+        source,
         into_any,
         size,
     })
@@ -1080,8 +1086,7 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
             let input_new = *direct_calls(image, start, label - start, false)?
                 .last()
                 .ok_or("TextInput::new missing")?;
-            let into_any: Vec<usize> = image
-                .find(b"mana_html::hosted::text_input::TextInput")
+            let into_any: Vec<usize> = hosted_type(image, "text_input::TextInput")?
                 .into_iter()
                 .flat_map(|name| image.lea_refs(name))
                 .filter_map(|site| image.function_start(site))
@@ -1278,8 +1283,7 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
         .first()
         .ok_or("upgrade missing")?;
     // Modal into AnyElement first copies the Modal into the element, then names its type.
-    let mut converts: Vec<usize> = image
-        .find(b"mana_html::hosted::modal::Modal")
+    let mut converts: Vec<usize> = hosted_type(image, "modal::Modal")?
         .into_iter()
         .flat_map(|string| image.lea_refs(string))
         .filter_map(|site| {
@@ -1320,6 +1324,26 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
         return Err("view modal layout changed".to_owned());
     }
     Ok(views)
+}
+
+fn hosted_type(image: &Image, path: &str) -> Result<Vec<usize>, String> {
+    const CRATE_NAME: usize = 64;
+    let found = image.find(format!("::hosted::{path}").as_bytes());
+    if found.is_empty() {
+        return Err(format!("hosted type {path} not found"));
+    }
+    Ok(found
+        .into_iter()
+        .flat_map(|at| {
+            let before = image.read(at - CRATE_NAME, CRATE_NAME).unwrap_or_default();
+            let name = before
+                .iter()
+                .rev()
+                .take_while(|&&byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                .count();
+            at - name..at
+        })
+        .collect())
 }
 
 fn code(image: &Image, start: usize, len: usize) -> Result<Vec<Instruction>, String> {
@@ -1394,7 +1418,9 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
                 .take_while(|ins| {
                     ins.mnemonic() == Mnemonic::Mov
                         && ins.op0_kind() == OpKind::Register
-                        && ins.op1_kind() == OpKind::Register
+                        && (ins.op1_kind() == OpKind::Register
+                            || (ins.op1_kind() == OpKind::Memory
+                                && matches!(ins.memory_base(), Register::RSP | Register::RBP)))
                         && ins.op0_register() != args[3]
                 })
                 .count();
@@ -2921,17 +2947,17 @@ mod tests {
             "EQUICORD_TEST_PE",
             Expected {
                 modals: [
-                    0x360, 0xe90ab5, 0x1fb0d0, 0x28, 0x238, 0x1fa690, 0x139646, 0x8f0, 0x816d8b8, 0xf0,
+                    0x360, 0x1d095d, 0x9e23430, 0x28, 0x250, 0x9e54fe0, 0x85e1581, 0x8e8, 0x73a2979, 0xf0,
                 ],
-                tooltip: (0x250, 0x319),
-                views: [0x8e0, 0x938, 0x33c000, 0x96cf830, 0x8f57767, 0x9b72db0, 0x368, 0x218],
-                confirm: Ok(Confirm::Records { cancel_drop: 0xf6a7d0 }),
-                scope: Ok(0x9146ec7),
+                tooltip: (0x260, 0x329),
+                views: [0x8d8, 0x930, 0x9e5bb60, 0x8f635d0, 0x8560c6d, 0x9680c00, 0x3b0, 0x240],
+                confirm: Ok(Confirm::Records { cancel_drop: 0x9b40e }),
+                scope: Ok(0x86286e0),
                 avatars: Ok([
-                    0x91ede92, 0x9262575, 0x88029de, 0xaddcd0, 0x8f601e5, 0x96e5b20, 0x6eb160, 0x179,
+                    0x8771838, 0x877eb73, 0x79b59a6, 0x9b0da00, 0xd80a037, 0x88c85e0, 0x995a860, 0x17a,
                 ]),
-                profile: Ok([0xab0, 0x8fd6130, 0x51, 0x902f12e, 0xf68b30]),
-                inputs: Ok([0x1fb0d0, 0x7c4a56d, 0x88162dd, 0x9520f40, 0x2a950ca, 0x98, 0xe8]),
+                profile: Ok([0xaa8, 0x868489d, 0x51, 0x86aba98, 0x2ee20]),
+                inputs: Ok([0x9e23430, 0xdab42a1, 0xd810a6b, 0x92d5cd0, 0xd851045, 0x98, 0xe8]),
             },
         );
     }
@@ -2960,8 +2986,59 @@ mod tests {
     }
 
     #[test]
+    fn names_a_hosted_type_under_any_crate() {
+        let mut memory = vec![0u8; 0x300];
+        memory[0x200..0x222].copy_from_slice(b"Inputleyline::hosted::modal::Modal");
+        let image = Image::new(memory.as_ptr() as usize, memory.len());
+        let starts: Vec<usize> = (0x200..0x20c).map(|at| image.base + at).collect();
+        assert_eq!(hosted_type(&image, "modal::Modal"), Ok(starts));
+    }
+
+    #[test]
+    fn a_missing_hosted_type_has_its_own_reason() {
+        let mut memory = vec![0u8; 0x300];
+        memory[0x200..0x21f].copy_from_slice(b"leyline::hosted::text::TextView");
+        let image = Image::new(memory.as_ptr() as usize, memory.len());
+        assert_eq!(
+            hosted_type(&image, "modal::Modal"),
+            Err("hosted type modal::Modal not found".to_owned())
+        );
+    }
+
+    #[test]
+    fn names_the_referenced_hosted_types_of_the_real_image() {
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        for (path, crate_starts, referenced) in [
+            (
+                "modal::Modal",
+                &[0x1717b6d5, 0x1718c318, 0x171ca698][..],
+                &[0x1718c318, 0x171ca698][..],
+            ),
+            (
+                "text_input::TextInput",
+                &[0x1717ad11, 0x1718b3e0, 0x171c98e0][..],
+                &[0x1718b3e0, 0x171c98e0][..],
+            ),
+        ] {
+            let found: Vec<usize> = hosted_type(&image, path)
+                .unwrap()
+                .into_iter()
+                .map(|at| at - image.base)
+                .collect();
+            assert!(crate_starts.iter().all(|at| found.contains(at)), "{path}");
+            let refs: Vec<usize> = found
+                .into_iter()
+                .filter(|&at| !image.lea_refs(image.base + at).is_empty())
+                .collect();
+            assert_eq!(refs, referenced, "{path}");
+        }
+    }
+
+    #[test]
     fn locates_the_placeholder_setter() {
-        for (variable, expected) in [("EQUICORD_TEST_PE", 0x8815f26), ("EQUICORD_TEST_ELF", 0x1513ec92)] {
+        for (variable, expected) in [("EQUICORD_TEST_PE", 0xd81050a), ("EQUICORD_TEST_ELF", 0x1513ec92)] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
