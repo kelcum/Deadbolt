@@ -19,6 +19,8 @@ EQUICORD_TEST_PE=<PE> EQUICORD_TEST_ELF=<ELF> cargo test -q -p equicord-loader -
 
 The expected addresses are for one specific build. After a Discord update, point the vars at the new binaries and update the expected values. A broken locator fails by name.
 
+`tools/equicord-images` fetches the newest Windows, Linux and macOS images and runs these tests against all three in one go, see its README.
+
 ## Never kill normal Discord
 
 Normal Discord and Phoenix both run as `Discord.exe`. `taskkill //IM Discord.exe` closes normal Discord too. Kill only by path:
