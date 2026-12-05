@@ -331,7 +331,9 @@ pub(super) fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
         Some(button) => overlay(g, button, icon),
         None => icon,
     };
-    let controls = g.child(row(g, 4.0, START), icon);
+    // The switch keeps empty room on its left, so the icon moves toward it instead.
+    let icon = g.style(icon, |style| style.px::<1>(style.layout.inset + 24, 7.0));
+    let controls = g.child(row(g, 0.0, START), icon);
     let change: fn(&'static str, bool) = if plugin.required { |_, _| {} } else { set };
     let controls = g.child(controls, g.switch_row(plugin.name, "", "", plugin.enabled(), change));
     let header = g.style(row(g, 8.0, SPACE_BETWEEN), |style| {
