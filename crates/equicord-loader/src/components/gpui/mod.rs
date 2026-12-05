@@ -111,9 +111,9 @@ struct Controls {
 }
 
 static CONTROLS: OnceLock<Controls> = OnceLock::new();
-// StyleRefinement::default and the Interactivity hover_style and hitbox behaviour offsets.
-// See docs/re/hover.md.
-static HOVER: OnceLock<(usize, usize, usize)> = OnceLock::new();
+// StyleRefinement::default and the Interactivity hover_style, hitbox behaviour and
+// scroll_offset offsets. See docs/re/hover.md and docs/re/select.md.
+static HOVER: OnceLock<(usize, usize, usize, Option<usize>)> = OnceLock::new();
 // Deferred's into_any and the Div's Interactivity box offset. See docs/re/select.md.
 static OVERLAY: OnceLock<(usize, usize)> = OnceLock::new();
 // Interactivity mouse_down_listeners and element_id offsets, the Window rendered view stack
@@ -277,7 +277,7 @@ fn prepare_clipboard(image: &Image) -> Result<(usize, usize, [usize; 2], [usize;
     }
 }
 
-fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize, usize), String> {
+fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize, usize, Option<usize>), String> {
     let (_, args) = locate::abi(image);
     let calls = |function: usize| -> Vec<usize> {
         image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
@@ -323,7 +323,7 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize, usiz
         reached.sort_unstable();
         reached.dedup();
     }
-    let offsets: Vec<(usize, usize)> = reached
+    let offsets: Vec<(usize, usize, Option<usize>)> = reached
         .into_iter()
         .filter_map(|function| {
             let code: Vec<Instruction> =
@@ -338,6 +338,20 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize, usiz
                     && ins.op1_kind() == OpKind::Immediate8
                     && ins.immediate8() == 0
             })?;
+            // scroll_offset.is_some() comes right before tracked_focus_handle.is_some().
+            let scroll = code.windows(3).find_map(|window| {
+                let [scroll, jne, focus] = window else { return None };
+                (scroll.mnemonic() == Mnemonic::Cmp
+                    && scroll.memory_size() == MemorySize::UInt64
+                    && scroll.op1_kind() == OpKind::Immediate8to64
+                    && scroll.immediate8to64() == 0
+                    && jne.mnemonic() == Mnemonic::Jne
+                    && focus.mnemonic() == Mnemonic::Cmp
+                    && focus.memory_size() == MemorySize::UInt8
+                    && focus.op1_kind() == OpKind::Immediate8
+                    && focus.immediate8() == 2)
+                    .then(|| scroll.memory_displacement64() as usize)
+            });
             code.windows(3).find_map(|window| {
                 let [hover, jne, group] = window else { return None };
                 (hover.mnemonic() == Mnemonic::Cmp
@@ -353,18 +367,19 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize, usiz
                         (
                             hover.memory_displacement64() as usize,
                             behaviour.memory_displacement64() as usize,
+                            scroll,
                         )
                     })
             })
         })
         .collect();
-    let [(offset, behaviour)] = offsets[..] else {
+    let [(offset, behaviour, scroll)] = offsets[..] else {
         return Err(format!("should_insert_hitbox not unique ({} matches)", offsets.len()));
     };
     if offset + 8 > size_of::<Svg>() {
         return Err("hover style outside the svg".to_owned());
     }
-    Ok((default, offset, behaviour))
+    Ok((default, offset, behaviour, scroll))
 }
 
 fn prepare_overlay(image: &Image, style_mut: usize) -> Result<(usize, usize), String> {
@@ -1018,7 +1033,7 @@ impl Gpui {
             style.put(style.layout.text_color, 1u32);
             style.put(style.layout.text_color + 4, [0.0f32, 0.0, 1.0, 1.0]);
             layout(&style);
-            if let (Some(color), Some(&(default, offset, _))) = (hover, HOVER.get()) {
+            if let (Some(color), Some(&(default, offset, _, _))) = (hover, HOVER.get()) {
                 // gpui owns the Box<StyleRefinement> and frees it with the element.
                 let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
                 let default: extern "C" fn(*mut u8) = transmute(default);
@@ -1379,8 +1394,11 @@ mod tests {
                 continue;
             };
             let basics = locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
-            let (default, offset, behaviour) = prepare_hover(&image, basics.text_block).unwrap();
-            assert_eq!((default - image.base, offset, behaviour), (expected, 0x460, 0x4df));
+            let (default, offset, behaviour, scroll) = prepare_hover(&image, basics.text_block).unwrap();
+            assert_eq!(
+                (default - image.base, offset, behaviour, scroll),
+                (expected, 0x460, 0x4df, Some(0x438))
+            );
         }
     }
 
@@ -1489,11 +1507,12 @@ mod tests {
                 "icons/CloudDownload.svg",
                 "icons/Trash.svg",
                 "icons/Skull.svg",
+                "icons/CheckmarkLargeBold.svg",
             ]
             .iter()
             .map(|&path| names.iter().find(|(name, _)| name == path).unwrap().1)
             .collect();
-            assert_eq!(ids, [547, 524, 143, 142, 640, 565]);
+            assert_eq!(ids, [547, 524, 143, 142, 640, 565, 110]);
         }
     }
 }

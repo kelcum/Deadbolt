@@ -1,16 +1,26 @@
 use core::ffi::c_void;
 use core::mem::transmute;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use super::{CallbackVtable, Div, Gpui, BASICS, BUTTON_FOR_CALLBACK, CONTROLS, DISMISS, HOVER, OVERLAY, RENDER_WINDOW};
+use super::{
+    CallbackVtable, Div, Gpui, Style, BASICS, BUTTON_FOR_CALLBACK, CONTROLS, DISMISS, HOVER, OVERLAY, RENDER_WINDOW,
+    STYLE_REFINEMENT_SIZE,
+};
 
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
 const FIELD: [f32; 4] = [0.65, 0.08, 0.52, 0.08];
 const BORDER: [f32; 4] = [0.65, 0.05, 0.65, 0.18];
 const MENU: [f32; 4] = [0.66, 0.06, 0.17, 1.0];
+const PLACEHOLDER: [f32; 4] = [0.0, 0.0, 0.6, 1.0];
+const BRAND: [f32; 4] = [0.653, 0.86, 0.65, 1.0];
+const HIGHLIGHT: [f32; 4] = [0.65, 0.05, 0.65, 0.1];
+const THUMB: [f32; 4] = [0.0, 0.0, 1.0, 0.25];
+const CHECK: &str = "icons/CheckmarkLargeBold.svg";
+const OPTION: f32 = 32.0;
+const LIST: f32 = 180.0;
 const CENTER: u8 = 4;
 const SPACE_BETWEEN: u8 = 6;
 const GROW: u64 = (0x3f80_0000 << 32) | 1;
@@ -19,6 +29,11 @@ const GROW: u64 = (0x3f80_0000 << 32) | 1;
 static OPEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 static SELECT_CALLBACK: CallbackVtable = CallbackVtable::new(on_select as *const c_void);
 static DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_dismiss as *const c_void);
+static TOGGLE_CALLBACK: CallbackVtable = CallbackVtable::new(on_toggle as *const c_void);
+// The Rc<RefCell<Point<Pixels>>> scroll offset of open lists. It keeps one strong count of
+// its own so gpui never frees it.
+static SCROLL: AtomicUsize = AtomicUsize::new(0);
+static JOINED: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 // The EntityId of the view that rendered the last open select.
 static VIEW: AtomicU64 = AtomicU64::new(0);
 
@@ -72,6 +87,12 @@ unsafe extern "C" fn on_select(
     if choose == 0 {
         if !open.remove(arg) {
             open.insert(arg);
+            let scroll = SCROLL.load(Ordering::Relaxed) as *mut u8;
+            if !scroll.is_null() {
+                // SAFETY: the Point follows the RcBox counts and the RefCell flag, and only the
+                // main thread touches it.
+                unsafe { scroll.add(0x18).cast::<[f32; 2]>().write([0.0; 2]) };
+            }
         }
         drop(open);
         redraw(app);
@@ -82,6 +103,24 @@ unsafe extern "C" fn on_select(
     // SAFETY: option buttons capture a fn(&'static str).
     let choose: fn(&'static str) = unsafe { transmute(choose) };
     choose(arg);
+    redraw(app);
+}
+
+unsafe extern "C" fn on_toggle(
+    action: *const [usize; 3],
+    _event: *const c_void,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
+    // SAFETY: option buttons capture a fn(&'static str) and its &'static str.
+    let (toggle, arg): (fn(&'static str), &'static str) = unsafe {
+        let [toggle, arg, len] = *action;
+        (
+            transmute::<usize, fn(&'static str)>(toggle),
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(arg as *const u8, len)),
+        )
+    };
+    toggle(arg);
     redraw(app);
 }
 
@@ -169,15 +208,39 @@ impl Gpui {
         disabled: bool,
         choose: fn(&'static str),
     ) -> Div {
+        self.dropdown(id, choices, &[value], None, disabled, choose)
+    }
+
+    // A dropdown with a checkbox per option. toggle flips one value and the list stays open.
+    pub fn select_many(
+        &self,
+        id: &'static str,
+        choices: &[Choice],
+        values: &[&str],
+        placeholder: &'static str,
+        toggle: fn(&'static str),
+    ) -> Div {
+        self.dropdown(id, choices, values, Some(placeholder), false, toggle)
+    }
+
+    fn dropdown(
+        &self,
+        id: &'static str,
+        choices: &[Choice],
+        values: &[&str],
+        placeholder: Option<&'static str>,
+        disabled: bool,
+        choose: fn(&'static str),
+    ) -> Div {
         let open = !disabled && OPEN.lock().unwrap_or_else(|err| err.into_inner()).contains(id);
-        let row = |choice: Option<&Choice>, chevron: Option<&'static str>| {
-            let mut row = self.style(self.flex(self.div()), |style| {
+        let row = |choice: Option<&Choice>, text: Div, height: f32| {
+            let row = self.style(self.flex(self.div()), |style| {
                 style.put(style.layout.align_items, CENTER);
                 style.put(style.layout.justify_content, SPACE_BETWEEN);
-                style.px::<1>(style.layout.size + 8, 40.0);
+                style.px::<1>(style.layout.size + 8, height);
                 style.px::<1>(style.layout.padding + 8, 12.0);
                 style.px::<1>(style.layout.padding + 24, 12.0);
-                style.px::<4>(style.layout.corner_radii, 8.0);
+                style.px::<4>(style.layout.corner_radii, 4.0);
             });
             let mut label = self.style(self.flex(self.div()), |style| {
                 style.put(style.layout.align_items, CENTER);
@@ -190,24 +253,38 @@ impl Gpui {
                 };
                 label = self.child(label, icon);
             }
-            let text = choice.map_or("None", |choice| choice.label);
-            label = self.child(label, self.text(text, 14.0, 0.0, TEXT));
-            row = self.child(row, label);
-            if let Some(chevron) = chevron {
-                row = self.child(row, self.hover_icon(chevron, 18.0, MUTED, MUTED));
-            }
-            row
+            self.child(row, self.child(label, text))
         };
-        let current = choices.iter().find(|choice| choice.value == value);
+        let current: Vec<&Choice> = choices.iter().filter(|choice| values.contains(&choice.value)).collect();
+        let text = match (placeholder, &current[..]) {
+            (Some(placeholder), []) => self.text(placeholder, 14.0, 0.0, PLACEHOLDER),
+            (Some(_), picked) => {
+                let joined = picked.iter().map(|choice| choice.label).collect::<Vec<_>>().join(", ");
+                let mut texts = JOINED.lock().unwrap_or_else(|err| err.into_inner());
+                let joined = match texts.get(joined.as_str()) {
+                    Some(&text) => text,
+                    None => {
+                        let text: &'static str = String::leak(joined);
+                        texts.insert(text);
+                        text
+                    }
+                };
+                self.text(joined, 14.0, 0.0, TEXT)
+            }
+            (None, picked) => self.text(picked.first().map_or("None", |choice| choice.label), 14.0, 0.0, TEXT),
+        };
         let chevron = if open {
             "icons/ChevronSmallUp.svg"
         } else {
             "icons/ChevronSmallDown.svg"
         };
-        let field = self.style(row(current, Some(chevron)), |style| {
+        let shown = current.first().copied().filter(|_| placeholder.is_none());
+        let field = self.child(row(shown, text, 40.0), self.hover_icon(chevron, 18.0, MUTED, MUTED));
+        let field = self.style(field, |style| {
+            style.px::<4>(style.layout.corner_radii, 8.0);
             style.px::<4>(style.layout.border_widths, 1.0);
             style.put(style.layout.border_color, 1u32);
-            style.put(style.layout.border_color + 4, BORDER);
+            style.put(style.layout.border_color + 4, if open { BRAND } else { BORDER });
             style.background(FIELD);
             if disabled {
                 style.put(style.layout.opacity, 1u32);
@@ -222,23 +299,70 @@ impl Gpui {
         if !open {
             return select;
         }
-        let mut list = self.style(self.stack(2.0), |style| {
+        let mut list = self.style(self.stack(0.0), |style| {
             style.px::<4>(style.layout.padding, 4.0);
             style.px::<4>(style.layout.corner_radii, 8.0);
             style.border();
             style.background(MENU);
         });
         for choice in choices {
-            let mut option = self.style(row(Some(choice), None), |style| {
+            let picked = values.contains(&choice.value);
+            let text = self.text(choice.label, 14.0, 0.0, TEXT);
+            let mut option = self.style(row(Some(choice), text, OPTION), |style| {
                 style.put(style.layout.flex_shrink, 1u64);
             });
-            if choice.value == value {
-                option = self.style(option, |style| style.background(BORDER));
+            if placeholder.is_some() {
+                let mut checkbox = self.style(self.flex(self.div()), |style| {
+                    style.put(style.layout.align_items, CENTER);
+                    style.put(style.layout.justify_content, CENTER);
+                    style.put(style.layout.flex_shrink, 1u64);
+                    style.px::<2>(style.layout.size, 18.0);
+                    style.px::<4>(style.layout.corner_radii, 4.0);
+                    style.px::<4>(style.layout.border_widths, 1.0);
+                    style.put(style.layout.border_color, 1u32);
+                    style.put(style.layout.border_color + 4, if picked { BRAND } else { PLACEHOLDER });
+                    if picked {
+                        style.background(BRAND);
+                    }
+                });
+                if picked {
+                    checkbox = self.child(checkbox, self.hover_icon(CHECK, 14.0, TEXT, TEXT));
+                }
+                option = self.child(option, checkbox);
+            } else if picked {
+                option = self.child(option, self.hover_icon(CHECK, 16.0, TEXT, TEXT));
             }
+            if let (Some(&(default, offset, _, _)), Some(&(_, interactivity))) = (HOVER.get(), OVERLAY.get()) {
+                // SAFETY: the Div boxes its Interactivity, and gpui owns the Box<StyleRefinement> and
+                // frees it with the element.
+                unsafe {
+                    let controls = &CONTROLS.get().unwrap().builders;
+                    let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
+                    let default: extern "C" fn(*mut u8) = transmute(default);
+                    let refinement = allocate(8, STYLE_REFINEMENT_SIZE);
+                    default(refinement);
+                    Style {
+                        ptr: refinement,
+                        layout: &controls.layout,
+                    }
+                    .background(HIGHLIGHT);
+                    let boxed = option
+                        .0
+                        .as_mut_ptr()
+                        .add(interactivity)
+                        .cast::<*mut u8>()
+                        .read_unaligned();
+                    boxed.add(offset).cast::<*mut u8>().write_unaligned(refinement);
+                }
+            }
+            let vtable = match placeholder {
+                Some(_) => &TOGGLE_CALLBACK,
+                None => &SELECT_CALLBACK,
+            };
             let action = [choose as usize, choice.value.as_ptr() as usize, choice.value.len()];
-            list = self.child(list, self.pressable(option, choice.value, action, &SELECT_CALLBACK));
+            list = self.child(list, self.pressable(option, choice.value, action, vtable));
         }
-        let (Some(&(_, _, behaviour)), Some(&(deferred, interactivity))) = (HOVER.get(), OVERLAY.get()) else {
+        let (Some(&(_, _, behaviour, scroll)), Some(&(deferred, interactivity))) = (HOVER.get(), OVERLAY.get()) else {
             return self.child(select, list);
         };
         let occlude = |mut div: Div| {
@@ -256,14 +380,10 @@ impl Gpui {
             style.px::<1>(style.layout.inset + 24, 0.0);
         });
         let mut list = occlude(list);
-        if let Some(&(mouse_down, element_id, [views, depth], _)) = DISMISS.get() {
-            list = self.style(list, |style| {
-                style.px::<1>(style.layout.max_size + 8, 300.0);
-                style.put(style.layout.overflow, [2u8, 3u8]);
-            });
-            // SAFETY: the render window's view stack is a Vec of u64 EntityIds. A fresh Div has no
-            // element_id (an Integer is tag 1 and a u64) and an empty listener Vec (cap, ptr, len), and
-            // gpui frees the boxed listener and its buffer with the allocator they came from.
+        if let Some(&(mouse_down, _, [views, depth], _)) = DISMISS.get() {
+            // SAFETY: the render window's view stack is a Vec of u64 EntityIds. A fresh Div has an
+            // empty listener Vec (cap, ptr, len), and gpui frees the boxed listener and its buffer
+            // with the allocator they came from.
             unsafe {
                 let window = RENDER_WINDOW.load(Ordering::Relaxed) as *const u8;
                 if !window.is_null() {
@@ -289,14 +409,56 @@ impl Gpui {
                     .add(mouse_down)
                     .cast::<[usize; 3]>()
                     .write_unaligned([1, boxed as usize, 1]);
-                interactivity.add(element_id).write(1);
-                interactivity
-                    .add(element_id + 8)
-                    .cast::<u64>()
-                    .write_unaligned(id.as_ptr() as u64);
             }
         }
-        let layer = self.child(layer, list);
+        let mut thumb = None;
+        if let Some(field) = scroll {
+            list = self.style(list, |style| {
+                style.px::<1>(style.layout.max_size + 8, LIST);
+                style.put(style.layout.overflow, [2u8, 3u8]);
+            });
+            // SAFETY: an Rc<RefCell<Point<Pixels>>> is the RcBox counts, the RefCell flag and the
+            // Point. A Div without an element_id keeps the scroll_offset we give it, and drops the
+            // strong count we add for it.
+            let offset = unsafe {
+                let mut rc = SCROLL.load(Ordering::Relaxed) as *mut usize;
+                if rc.is_null() {
+                    let allocate: extern "C" fn(usize, usize) -> *mut usize =
+                        transmute(CONTROLS.get().unwrap().builders.allocate);
+                    rc = allocate(align_of::<usize>(), size_of::<[usize; 4]>());
+                    rc.cast::<[usize; 4]>().write([1, 1, 0, 0]);
+                    SCROLL.store(rc as usize, Ordering::Relaxed);
+                }
+                rc.write(rc.read() + 1);
+                let interactivity = list
+                    .0
+                    .as_mut_ptr()
+                    .add(interactivity)
+                    .cast::<*mut u8>()
+                    .read_unaligned();
+                interactivity.add(field).cast::<*mut usize>().write_unaligned(rc);
+                rc.cast::<u8>().add(0x1c).cast::<f32>().read()
+            };
+            let content = 8.0 + OPTION * choices.len() as f32;
+            if content > LIST {
+                let track = LIST - 8.0;
+                let height = (track * LIST / content).max(20.0);
+                let top = 4.0 + (-offset).clamp(0.0, content - LIST) / (content - LIST) * (track - height);
+                thumb = Some(self.style(self.div(), |style| {
+                    style.put(style.layout.position, 1u8);
+                    style.px::<1>(style.layout.inset, top);
+                    style.px::<1>(style.layout.inset + 8, 3.0);
+                    style.px::<1>(style.layout.size, 4.0);
+                    style.px::<1>(style.layout.size + 8, height);
+                    style.px::<4>(style.layout.corner_radii, 2.0);
+                    style.background(THUMB);
+                }));
+            }
+        }
+        let mut layer = self.child(layer, list);
+        if let Some(thumb) = thumb {
+            layer = self.child(layer, thumb);
+        }
         let mut child = [0u64; 5];
         let mut element = [0u64; 4];
         self.into_any(layer, child.as_mut_ptr().cast());

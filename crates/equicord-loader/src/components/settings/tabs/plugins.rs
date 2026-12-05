@@ -36,7 +36,6 @@ const SHOW_ALL: &str = "show-all";
 const SHOW_ENABLED: &str = "show-enabled";
 const SHOW_DISABLED: &str = "show-disabled";
 const SHOW_USERPLUGINS: &str = "show-userplugins";
-const ANY_TAG: &str = "filter-by-tags";
 
 const STATUSES: [Choice; 4] = [
     Choice {
@@ -64,7 +63,7 @@ const STATUSES: [Choice; 4] = [
 static RESTART: AtomicBool = AtomicBool::new(false);
 static SEARCH: Mutex<String> = Mutex::new(String::new());
 static STATUS: Mutex<&'static str> = Mutex::new(SHOW_ALL);
-static TAG: Mutex<&'static str> = Mutex::new(ANY_TAG);
+static TAGS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
 // Native text borrows its string for as long as Phoenix keeps the element.
 pub(super) fn intern(text: String) -> &'static str {
@@ -354,14 +353,14 @@ pub(super) fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
     })
 }
 
-fn shown(plugin: &Plugin, enabled: bool, search: &str, status: &str, tag: &str) -> bool {
+fn shown(plugin: &Plugin, enabled: bool, search: &str, status: &str, tags: &[&str]) -> bool {
     let state = match status {
         SHOW_ENABLED => enabled,
         SHOW_DISABLED => !enabled,
         SHOW_USERPLUGINS => plugin.userplugin,
         _ => true,
     };
-    if !state || (tag != ANY_TAG && !plugin.tags.contains(&tag)) {
+    if !state || tags.iter().any(|tag| !plugin.tags.contains(tag)) {
         return false;
     }
     let search = search.to_lowercase();
@@ -378,10 +377,10 @@ fn shown(plugin: &Plugin, enabled: bool, search: &str, status: &str, tag: &str) 
 fn grid(g: &Gpui, mut page: Div, required: bool) -> Div {
     let search = SEARCH.lock().unwrap_or_else(|err| err.into_inner()).clone();
     let status = *STATUS.lock().unwrap_or_else(|err| err.into_inner());
-    let tag = *TAG.lock().unwrap_or_else(|err| err.into_inner());
+    let tags = TAGS.lock().unwrap_or_else(|err| err.into_inner()).clone();
     let plugins: Vec<_> = plugins::all()
         .into_iter()
-        .filter(|plugin| plugin.required == required && shown(plugin, plugin.enabled(), &search, status, tag))
+        .filter(|plugin| plugin.required == required && shown(plugin, plugin.enabled(), &search, status, &tags))
         .collect();
     if plugins.is_empty() {
         return g.child(page, g.text("No plugins meet the search criteria.", 14.0, 0.0, MUTED));
@@ -623,24 +622,29 @@ pub fn render(g: &Gpui) -> Div {
     }
     let statuses = &STATUSES[..if user > 0 { 4 } else { 3 }];
     let tags: BTreeSet<&'static str> = plugins.iter().flat_map(|plugin| plugin.tags).copied().collect();
-    let tags: Vec<Choice> = [ANY_TAG]
+    let tags: Vec<Choice> = tags
         .into_iter()
-        .chain(tags)
         .map(|tag| Choice {
-            label: if tag == ANY_TAG { "Filter by Tags" } else { tag },
+            label: tag,
             value: tag,
             icon: None,
         })
         .collect();
     let status = *STATUS.lock().unwrap_or_else(|err| err.into_inner());
-    let tag = *TAG.lock().unwrap_or_else(|err| err.into_inner());
+    let picked = TAGS.lock().unwrap_or_else(|err| err.into_inner()).clone();
     let controls = halves(
         g,
         g.select("plugin-status", statuses, status, false, |status| {
             *STATUS.lock().unwrap_or_else(|err| err.into_inner()) = status;
         }),
-        g.select("plugin-tags", &tags, tag, false, |tag| {
-            *TAG.lock().unwrap_or_else(|err| err.into_inner()) = tag;
+        g.select_many("plugin-tags", &tags, &picked, "Filter by Tags", |tag| {
+            let mut tags = TAGS.lock().unwrap_or_else(|err| err.into_inner());
+            match tags.iter().position(|&picked| picked == tag) {
+                Some(index) => {
+                    tags.remove(index);
+                }
+                None => tags.push(tag),
+            }
         }),
     );
     let page = g.child(page, g.child(filters, controls));
@@ -666,10 +670,10 @@ mod tests {
     #[test]
     fn search_matches_name_acronym_and_description() {
         for search in ["", "better", "Better Folders", "bf", "SIDEBAR", "server folders"] {
-            assert!(shown(&PLUGIN, true, search, SHOW_ALL, ANY_TAG), "{search}");
+            assert!(shown(&PLUGIN, true, search, SHOW_ALL, &[]), "{search}");
         }
         for search in ["bfx", "folders better", "Servers"] {
-            assert!(!shown(&PLUGIN, true, search, SHOW_ALL, ANY_TAG), "{search}");
+            assert!(!shown(&PLUGIN, true, search, SHOW_ALL, &[]), "{search}");
         }
     }
 
@@ -679,14 +683,16 @@ mod tests {
             userplugin: true,
             ..PLUGIN
         };
-        assert!(shown(&PLUGIN, true, "", SHOW_ENABLED, ANY_TAG));
-        assert!(!shown(&PLUGIN, false, "", SHOW_ENABLED, ANY_TAG));
-        assert!(shown(&PLUGIN, false, "", SHOW_DISABLED, ANY_TAG));
-        assert!(!shown(&PLUGIN, true, "", SHOW_DISABLED, ANY_TAG));
-        assert!(!shown(&PLUGIN, true, "", SHOW_USERPLUGINS, ANY_TAG));
-        assert!(shown(&user, false, "", SHOW_USERPLUGINS, ANY_TAG));
-        assert!(shown(&PLUGIN, true, "", SHOW_ALL, "Servers"));
-        assert!(!shown(&PLUGIN, true, "", SHOW_ALL, "Chat"));
-        assert!(!shown(&PLUGIN, true, "zzz", SHOW_ALL, "Servers"));
+        assert!(shown(&PLUGIN, true, "", SHOW_ENABLED, &[]));
+        assert!(!shown(&PLUGIN, false, "", SHOW_ENABLED, &[]));
+        assert!(shown(&PLUGIN, false, "", SHOW_DISABLED, &[]));
+        assert!(!shown(&PLUGIN, true, "", SHOW_DISABLED, &[]));
+        assert!(!shown(&PLUGIN, true, "", SHOW_USERPLUGINS, &[]));
+        assert!(shown(&user, false, "", SHOW_USERPLUGINS, &[]));
+        assert!(shown(&PLUGIN, true, "", SHOW_ALL, &["Servers"]));
+        assert!(shown(&PLUGIN, true, "", SHOW_ALL, &["Servers", "Organisation"]));
+        assert!(!shown(&PLUGIN, true, "", SHOW_ALL, &["Chat"]));
+        assert!(!shown(&PLUGIN, true, "", SHOW_ALL, &["Servers", "Chat"]));
+        assert!(!shown(&PLUGIN, true, "zzz", SHOW_ALL, &["Servers"]));
     }
 }
