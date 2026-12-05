@@ -6,6 +6,30 @@ Equicord but for Discord's Phoenix Client
 
 You can join our [Discord server](https://equicord.org/discord) for commits, changes, chatting, or even support.
 
+## Building
+
+You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) and [pnpm](https://pnpm.io).
+
+```sh
+cd plugins
+pnpm install
+pnpm run bundle
+cd ..
+cargo build --release
+```
+
+The plugins have to be bundled before the Rust build, which embeds them. The output in `target/release` is `equicord-inject` and the loader: `equicord.dll` on Windows, `libequicord.so` on Linux, `libequicord.dylib` on macOS.
+
+## Running
+
+Keep the loader next to `equicord-inject`.
+
+- Windows: `equicord-inject --install` installs Equicord into Discord Phoenix, `--uninstall` removes it. Close Phoenix first. Running it with no arguments starts Phoenix with Equicord loaded once.
+- Linux: `equicord-inject /path/to/discord-phoenix`, or start Phoenix with `LD_PRELOAD=/path/to/libequicord.so`.
+- macOS: `equicord-inject`, or `equicord-inject "/path/to/Discord Phoenix.app"`. It copies Phoenix to `~/Applications/Equicord Phoenix.app`, signs the copy and starts it with Equicord loaded.
+
+The log is in `~/.local/share/equicord/equicord.log` on Linux and macOS.
+
 ## Disclaimer
 
 Discord is a trademark of Discord Inc. and is mentioned solely for descriptive purposes. Mention of Discord does not imply any affiliation with or endorsement by Discord Inc.
