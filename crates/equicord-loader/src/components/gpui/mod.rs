@@ -13,7 +13,7 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKin
 use locate::direct_calls;
 pub use locate::{abi, anchor, asset_loader, call_target, install, readiness, sidebar, SharedString, Sidebar};
 use locate::{Basics, Builders, RasterArg, Style, BASICS, PREPARED};
-pub use modal::{prepare_modals, remember_workspace, with_window, Ask};
+pub use modal::{prepare_modals, remember_workspace, Ask};
 pub use widgets::Choice;
 
 #[repr(C, align(16))]
@@ -116,6 +116,10 @@ static CONTROLS: OnceLock<Controls> = OnceLock::new();
 static HOVER: OnceLock<(usize, usize, usize)> = OnceLock::new();
 // Deferred's into_any and the Div's Interactivity box offset. See docs/re/select.md.
 static OVERLAY: OnceLock<(usize, usize)> = OnceLock::new();
+// Interactivity mouse_down_listeners and element_id offsets, the Window rendered view stack
+// (ptr, len) offsets and App::notify. See docs/re/select.md.
+static DISMISS: OnceLock<(usize, usize, [usize; 2], usize)> = OnceLock::new();
+static RENDER_WINDOW: AtomicUsize = AtomicUsize::new(0);
 const STYLE_REFINEMENT_SIZE: usize = 0x280;
 // App's clipboard read, ClipboardItem::text and the drops of the item and the text.
 static CLIPBOARD: OnceLock<(usize, usize, [usize; 2], [usize; 2])> = OnceLock::new();
@@ -127,6 +131,13 @@ static ICONS: OnceLock<Vec<(String, u16)>> = OnceLock::new();
 static CLICK_APP: AtomicUsize = AtomicUsize::new(0);
 static IMAGE_APP: AtomicUsize = AtomicUsize::new(0);
 static IMAGE_SKIP_LOGGED: OnceLock<()> = OnceLock::new();
+
+pub fn with_window<R>(app: *mut c_void, window: *mut c_void, render: impl FnOnce() -> R) -> R {
+    RENDER_WINDOW.store(window as usize, Ordering::Relaxed);
+    let rendered = modal::with_window(app, window, render);
+    RENDER_WINDOW.store(0, Ordering::Relaxed);
+    rendered
+}
 
 pub fn render_with_app<R>(app: *mut c_void, render: impl FnOnce() -> R) -> R {
     IMAGE_APP.store(app as usize, Ordering::Relaxed);
@@ -387,6 +398,112 @@ fn prepare_overlay(image: &Image, style_mut: usize) -> Result<(usize, usize), St
     }
 }
 
+fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usize; 2], usize), String> {
+    let (args, _) = locate::abi(image);
+    let functions = |file: &[u8], line: u32, col: u32| -> Vec<usize> {
+        let mut functions: Vec<usize> = image
+            .location(file, line, col)
+            .into_iter()
+            .flat_map(|location| image.lea_refs(location))
+            .filter_map(|site| image.function_start(site))
+            .collect();
+        functions.sort_unstable();
+        functions.dedup();
+        functions
+    };
+    let body = |function: usize| -> Vec<Instruction> {
+        image
+            .function_bounds(function)
+            .and_then(|(start, end)| image.read(start, end - start))
+            .map(|code| {
+                Decoder::with_ip(64, code, function as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // WindowInvalidator::invalidate_view's borrow, inlined into App::notify.
+    let [notify] = functions(b"src/window.rs", 244, 36)[..] else {
+        return Err("App::notify not unique".to_owned());
+    };
+    // Window::current_view reads the rendered view stack's len, then its ptr.
+    let mut views: Vec<[usize; 2]> = functions(b"src/window.rs", 6083, 52)
+        .into_iter()
+        .filter_map(|function| {
+            let loads: Vec<usize> = body(function)
+                .into_iter()
+                .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
+                .filter(|ins| {
+                    ins.mnemonic() == Mnemonic::Mov
+                        && ins.op1_kind() == OpKind::Memory
+                        && ins.memory_base() == args[0]
+                        && ins.memory_index() == Register::None
+                })
+                .map(|ins| ins.memory_displacement64() as usize)
+                .collect();
+            match loads[..] {
+                [len, ptr] if ptr + 8 == len => Some([ptr, len]),
+                _ => None,
+            }
+        })
+        .collect();
+    views.dedup();
+    let [views] = views[..] else {
+        return Err(format!("Window::current_view not unique ({} matches)", views.len()));
+    };
+    // Interactivity::paint drains mouse_down_listeners first: lea of the Vec, then its len.
+    let [paint] = functions(b"elements/div.rs", 3324, 35)[..] else {
+        return Err("Interactivity::paint not unique".to_owned());
+    };
+    let mouse_down = body(paint)
+        .windows(2)
+        .find_map(|window| {
+            let [vec, len] = window else { return None };
+            (vec.mnemonic() == Mnemonic::Lea
+                && !matches!(vec.memory_base(), Register::RSP | Register::RBP | Register::RIP)
+                && len.mnemonic() == Mnemonic::Mov
+                && len.op1_kind() == OpKind::Memory
+                && len.memory_base() == vec.memory_base()
+                && len.memory_displacement64() == vec.memory_displacement64() + 0x10)
+                .then(|| vec.memory_displacement64() as usize)
+        })
+        .ok_or("mouse_down_listeners missing")?;
+    // Drawable<Div>::request_layout first checks the Div's element_id for None.
+    let code = image.code().ok_or("code section missing")?;
+    let element_id = body(into_any)
+        .into_iter()
+        .filter(|ins| ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand())
+        .filter_map(|ins| {
+            let vtable = ins.ip_rel_memory_address() as usize;
+            let word = |at: usize| {
+                image
+                    .read(at, 8)
+                    .map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()))
+            };
+            let mut layout = word(vtable + 0x20).filter(|_| word(vtable + 0x10) == Some(8))?;
+            if !(code.base..code.base + code.size).contains(&layout) {
+                return None;
+            }
+            let thunk = Decoder::with_ip(64, image.read(layout, 0x10)?, layout as u64, DecoderOptions::NONE).decode();
+            if thunk.mnemonic() == Mnemonic::Jmp && thunk.op0_kind() == OpKind::NearBranch64 {
+                layout = thunk.near_branch_target() as usize;
+            }
+            Decoder::with_ip(64, image.read(layout, 0x100)?, layout as u64, DecoderOptions::NONE)
+                .into_iter()
+                .find(|ins| {
+                    ins.mnemonic() == Mnemonic::Cmp
+                        && ins.memory_size() == MemorySize::UInt8
+                        && ins.op1_kind() == OpKind::Immediate8
+                        && ins.immediate8() == 0xff
+                        && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
+                })
+                .map(|ins| ins.memory_displacement64() as usize)
+        })
+        .next()
+        .ok_or("Div element_id missing")?;
+    Ok((mouse_down, element_id, views, notify))
+}
+
 fn prepare_button_fields(image: &Image, button_size: usize) -> Result<(usize, usize), String> {
     let stack = |ins: &Instruction| matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP);
     // The sessions page's log out button: the translated label, then icon_button(id, IconName, label).
@@ -491,6 +608,12 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
             let _ = OVERLAY.set(overlay);
         }
         Err(err) => crate::log(&format!("settings: dropdown overlays off: {err}")),
+    }
+    match prepare_dismiss(image, basics.into_any) {
+        Ok(dismiss) => {
+            let _ = DISMISS.set(dismiss);
+        }
+        Err(err) => crate::log(&format!("settings: dropdown outside clicks and scrolling off: {err}")),
     }
     match prepare_clipboard(image) {
         Ok(clipboard) => {
@@ -1258,6 +1381,24 @@ mod tests {
             let basics = locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
             let (default, offset, behaviour) = prepare_hover(&image, basics.text_block).unwrap();
             assert_eq!((default - image.base, offset, behaviour), (expected, 0x460, 0x4df));
+        }
+    }
+
+    #[test]
+    fn locates_dismiss() {
+        for (variable, expected) in [
+            ("EQUICORD_TEST_PE", (0x3cc4e0, [0x29d8, 0x29e0])),
+            ("EQUICORD_TEST_ELF", (0xb1afaa0, [0x29d8, 0x29e0])),
+        ] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let basics = locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
+            let (mouse_down, element_id, views, notify) = prepare_dismiss(&image, basics.into_any).unwrap();
+            assert_eq!(
+                (mouse_down, element_id, (notify - image.base, views)),
+                (0x198, 0x390, expected)
+            );
         }
     }
 

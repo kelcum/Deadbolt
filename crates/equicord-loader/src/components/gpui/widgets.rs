@@ -1,9 +1,10 @@
 use core::ffi::c_void;
 use core::mem::transmute;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use super::{CallbackVtable, Div, Gpui, BASICS, BUTTON_FOR_CALLBACK, HOVER, OVERLAY};
+use super::{CallbackVtable, Div, Gpui, BASICS, BUTTON_FOR_CALLBACK, CONTROLS, DISMISS, HOVER, OVERLAY, RENDER_WINDOW};
 
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
@@ -17,12 +18,47 @@ const GROW: u64 = (0x3f80_0000 << 32) | 1;
 // Selects whose option list is open, by id.
 static OPEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 static SELECT_CALLBACK: CallbackVtable = CallbackVtable::new(on_select as *const c_void);
+static DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_dismiss as *const c_void);
+// The EntityId of the view that rendered the last open select.
+static VIEW: AtomicU64 = AtomicU64::new(0);
+
+fn redraw(app: *mut c_void) {
+    let (Some(&(_, _, _, notify)), view) = (DISMISS.get(), VIEW.load(Ordering::Relaxed)) else {
+        return;
+    };
+    if view == 0 {
+        return;
+    }
+    // SAFETY: App::notify takes the app and the EntityId's two u32 halves.
+    unsafe {
+        let notify: extern "C" fn(*mut c_void, u32, u32) = transmute(notify);
+        notify(app, view as u32, (view >> 32) as u32);
+    }
+}
+
+unsafe extern "C" fn on_dismiss(
+    _listener: *const [usize; 3],
+    event: *const [f32; 2],
+    _phase: u8,
+    hitbox: *const u8,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
+    // SAFETY: MouseDownEvent starts with its position, and the Hitbox has its bounds after its id.
+    let ([x, y], [left, top, width, height]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    // The list hangs 44px below the top of its field, and both count as inside.
+    if (left..=left + width).contains(&x) && (top - 44.0..=top + height).contains(&y) {
+        return;
+    }
+    OPEN.lock().unwrap_or_else(|err| err.into_inner()).clear();
+    redraw(app);
+}
 
 unsafe extern "C" fn on_select(
     action: *const [usize; 3],
     _event: *const c_void,
     _window: *mut c_void,
-    _app: *mut c_void,
+    app: *mut c_void,
 ) {
     // SAFETY: our GPUI closure captures a choose handler (0 for the select itself) and its &'static str.
     let (choose, arg) = unsafe {
@@ -37,6 +73,8 @@ unsafe extern "C" fn on_select(
         if !open.remove(arg) {
             open.insert(arg);
         }
+        drop(open);
+        redraw(app);
         return;
     }
     open.clear();
@@ -44,6 +82,7 @@ unsafe extern "C" fn on_select(
     // SAFETY: option buttons capture a fn(&'static str).
     let choose: fn(&'static str) = unsafe { transmute(choose) };
     choose(arg);
+    redraw(app);
 }
 
 pub struct Choice {
@@ -190,7 +229,9 @@ impl Gpui {
             style.background(MENU);
         });
         for choice in choices {
-            let mut option = row(Some(choice), None);
+            let mut option = self.style(row(Some(choice), None), |style| {
+                style.put(style.layout.flex_shrink, 1u64);
+            });
             if choice.value == value {
                 option = self.style(option, |style| style.background(BORDER));
             }
@@ -214,7 +255,48 @@ impl Gpui {
             style.px::<1>(style.layout.inset + 8, 0.0);
             style.px::<1>(style.layout.inset + 24, 0.0);
         });
-        let layer = self.child(layer, occlude(list));
+        let mut list = occlude(list);
+        if let Some(&(mouse_down, element_id, [views, depth], _)) = DISMISS.get() {
+            list = self.style(list, |style| {
+                style.px::<1>(style.layout.max_size + 8, 300.0);
+                style.put(style.layout.overflow, [2u8, 3u8]);
+            });
+            // SAFETY: the render window's view stack is a Vec of u64 EntityIds. A fresh Div has no
+            // element_id (an Integer is tag 1 and a u64) and an empty listener Vec (cap, ptr, len), and
+            // gpui frees the boxed listener and its buffer with the allocator they came from.
+            unsafe {
+                let window = RENDER_WINDOW.load(Ordering::Relaxed) as *const u8;
+                if !window.is_null() {
+                    let depth = window.add(depth).cast::<usize>().read_unaligned();
+                    if depth > 0 {
+                        let views = window.add(views).cast::<*const u64>().read_unaligned();
+                        VIEW.store(views.add(depth - 1).read_unaligned(), Ordering::Relaxed);
+                    }
+                }
+                let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
+                    transmute(CONTROLS.get().unwrap().builders.allocate);
+                let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+                listener.write([0; 3]);
+                let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+                boxed.write([listener as usize, &DISMISS_CALLBACK as *const CallbackVtable as usize]);
+                let interactivity = list
+                    .0
+                    .as_mut_ptr()
+                    .add(interactivity)
+                    .cast::<*mut u8>()
+                    .read_unaligned();
+                interactivity
+                    .add(mouse_down)
+                    .cast::<[usize; 3]>()
+                    .write_unaligned([1, boxed as usize, 1]);
+                interactivity.add(element_id).write(1);
+                interactivity
+                    .add(element_id + 8)
+                    .cast::<u64>()
+                    .write_unaligned(id.as_ptr() as u64);
+            }
+        }
+        let layer = self.child(layer, list);
         let mut child = [0u64; 5];
         let mut element = [0u64; 4];
         self.into_any(layer, child.as_mut_ptr().cast());
