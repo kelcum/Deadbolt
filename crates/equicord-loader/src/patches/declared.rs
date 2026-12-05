@@ -373,10 +373,13 @@ mod tests {
         let mut loads: Vec<usize> = functions(image, text)
             .into_iter()
             .flat_map(|function| image.lea_refs(function))
-            .filter(|&load| load > site.addr && image.function_start(load) == Some(start))
+            .filter(|&load| image.function_start(load) == Some(start))
             .collect();
         loads.sort_unstable();
         loads.dedup();
+        if let Some(earlier) = loads.iter().find(|&&load| load < site.addr) {
+            return Err(format!("a load at {earlier:#x} sits before the site"));
+        }
         let [load] = loads[..] else {
             return Err(format!("{} loads follow the site in its function", loads.len()));
         };
@@ -405,6 +408,15 @@ mod tests {
             .find(|ins| ins.ip() as usize == load)
             .map(|ins| ins.next_ip() as usize)
             .ok_or("the load does not decode from the function start")?;
+        if let Some(indirect) = whole
+            .iter()
+            .find(|ins| ins.flow_control() == FlowControl::IndirectBranch)
+        {
+            return Err(format!(
+                "the function jumps through a register or memory at {:#x}",
+                indirect.ip()
+            ));
+        }
         if let Some(other) = whole.iter().find(|ins| {
             ins.ip() as usize != site.addr
                 && ins.op0_kind() == OpKind::NearBranch64

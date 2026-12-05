@@ -67,10 +67,13 @@ pub enum Refusal {
     PushInPrologue(usize),
     FrameDiffersAtBranch(usize),
     MixedFramePointer(usize),
+    IndirectJumpFramePointer(usize),
     UnsettledFramePointer(usize),
+    UnfollowedFramePointerWrite(usize),
     FrameUnderflow(usize),
     StackReadAfterRestore(usize),
     BranchAfterRestore(usize),
+    FramePointerAfterRestore(usize),
     IndexedStackRead(usize),
     Fewer { found: usize, forwarded: usize },
     More { found: usize, forwarded: usize },
@@ -107,15 +110,24 @@ impl Refusal {
             Refusal::MixedFramePointer(at) => {
                 format!("{what} reads through rbp at {at:#x}, where its paths disagree on what rbp points at.")
             }
+            Refusal::IndirectJumpFramePointer(at) => {
+                format!("{what} reads through rbp at {at:#x}, where an indirect jump may land with another rbp.")
+            }
             Refusal::UnsettledFramePointer(at) => {
                 format!("{what} branches back to {at:#x} with an rbp the argument check could not settle.")
             }
+            Refusal::UnfollowedFramePointerWrite(at) => format!(
+                "{what} changes rbp at {at:#x}, while rbp points into its frame, in a way the argument check does not follow."
+            ),
             Refusal::FrameUnderflow(at) => format!("{what} releases more stack at {at:#x} than it reserved."),
             Refusal::StackReadAfterRestore(at) => {
                 format!("{what} reads the stack at {at:#x} after restoring the stack pointer from rbp.")
             }
             Refusal::BranchAfterRestore(at) => {
                 format!("{what} branches, or is branched to, at {at:#x} after restoring the stack pointer from rbp.")
+            }
+            Refusal::FramePointerAfterRestore(at) => {
+                format!("{what} sets rbp from the stack pointer at {at:#x} after restoring the stack pointer from rbp.")
             }
             Refusal::IndexedStackRead(at) => {
                 format!("{what} reads the stack through an index register at {at:#x}.")
@@ -181,14 +193,33 @@ fn branches_conditionally(ins: &Instruction) -> bool {
     ins.is_jcc_short_or_near() || ins.is_jcx_short() || ins.is_loop() || ins.is_loopcc()
 }
 
-fn writes_rbp(info: &mut InstructionInfoFactory, ins: &Instruction) -> bool {
-    info.info(ins).used_registers().iter().any(|used| {
-        used.register().full_register() == Register::RBP
-            && matches!(
-                used.access(),
-                OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
-            )
-    })
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RbpWrite {
+    Untouched,
+    Replaced,
+    Unfollowed,
+}
+
+fn rbp_write(info: &mut InstructionInfoFactory, ins: &Instruction) -> RbpWrite {
+    if ins.mnemonic() == Mnemonic::Leave {
+        return RbpWrite::Replaced;
+    }
+    let (mut read, mut written) = (false, false);
+    for used in info.info(ins).used_registers() {
+        if used.register().full_register() != Register::RBP {
+            continue;
+        }
+        match used.access() {
+            OpAccess::Write => written = true,
+            OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite => return RbpWrite::Unfollowed,
+            _ => read = true,
+        }
+    }
+    match (written, read) {
+        (false, _) => RbpWrite::Untouched,
+        (true, false) => RbpWrite::Replaced,
+        (true, true) => RbpWrite::Unfollowed,
+    }
 }
 
 struct Reserved {
@@ -345,6 +376,7 @@ enum Phase {
 enum Stop {
     Refused(Refusal),
     Mixed(u64),
+    Indirect(FramePointer),
 }
 
 impl From<Refusal> for Stop {
@@ -359,6 +391,7 @@ struct Reader<'a> {
     targets: &'a HashSet<u64>,
     starts: &'a HashSet<u64>,
     mixed: &'a HashSet<u64>,
+    indirect: Option<FramePointer>,
     probe: &'a dyn Fn(usize) -> bool,
     info: InstructionInfoFactory,
     phase: Phase,
@@ -377,6 +410,19 @@ impl Reader<'_> {
         };
         self.phase = Phase::Body { entry };
         entry
+    }
+
+    fn landing(&self, base: FramePointer) -> FramePointer {
+        self.indirect.map_or(base, |indirect| indirect.merge(base))
+    }
+
+    fn jump_indirect(&self) -> Result<(), Stop> {
+        let landing = self.landing(self.frame.base);
+        if self.indirect == Some(landing) {
+            Ok(())
+        } else {
+            Err(Stop::Indirect(landing))
+        }
     }
 
     fn branch(&self, entry: Frame, at: usize) -> Result<(), Refusal> {
@@ -426,7 +472,7 @@ impl Reader<'_> {
             let base = match (falling, self.arriving.get(&ip).copied()) {
                 (Some(falling), Some(recorded)) => falling.merge(recorded),
                 (Some(base), None) | (None, Some(base)) => base,
-                (None, None) => entry.base,
+                (None, None) => self.indirect.unwrap_or(entry.base),
             };
             let base = if self.mixed.contains(&ip) {
                 FramePointer::Mixed
@@ -436,7 +482,7 @@ impl Reader<'_> {
             self.arriving.insert(ip, base);
             base
         } else if !self.reachable {
-            entry.base
+            self.indirect.unwrap_or(entry.base)
         } else {
             return Ok(());
         };
@@ -481,14 +527,18 @@ impl Reader<'_> {
             Effect::Pop => self.frame.depth -= 8,
             Effect::Reserve(size) => after = size,
             Effect::Release(size) => self.frame.depth -= size,
+            Effect::FramePointerAt(_) | Effect::FramePointerCopy if matches!(self.phase, Phase::Restored { .. }) => {
+                return Err(Refusal::FramePointerAfterRestore(at).into())
+            }
             Effect::FramePointerAt(displacement) => self.frame.base = FramePointer::At(self.frame.depth - displacement),
             Effect::FramePointerCopy => self.frame.base = FramePointer::At(self.frame.depth),
             Effect::RestoreFromFramePointer => self.phase = Phase::Restored { entry },
             Effect::OtherStackChange => return Err(Refusal::UnknownStackChange(at).into()),
             Effect::Jump(target) => {
                 self.branch(entry, at)?;
-                if let Some(target) = target {
-                    self.reach(target, at)?;
+                match target {
+                    Some(target) => self.reach(target, at)?,
+                    None => self.jump_indirect()?,
                 }
                 self.reachable = false;
             }
@@ -511,10 +561,13 @@ impl Reader<'_> {
                 return Err(Refusal::StackReadAfterRestore(at))
             }
             Register::RSP => self.frame.depth,
-            Register::RBP => match base_before {
-                FramePointer::At(base) => base,
-                FramePointer::Absent => return Ok(()),
-                FramePointer::Mixed => return Err(Refusal::MixedFramePointer(at)),
+            Register::RBP => match (base_before, self.landing(base_before)) {
+                (_, FramePointer::At(base)) => base,
+                (_, FramePointer::Absent) => return Ok(()),
+                (FramePointer::Mixed, FramePointer::Mixed) => return Err(Refusal::MixedFramePointer(at)),
+                (FramePointer::Absent | FramePointer::At(_), FramePointer::Mixed) => {
+                    return Err(Refusal::IndirectJumpFramePointer(at))
+                }
             },
             _ => return Ok(()),
         };
@@ -554,8 +607,11 @@ impl Reader<'_> {
             Phase::Body { entry } | Phase::Restored { entry } => self.arrive(at, entry)?,
         }
         let base_before = self.frame.base;
-        if writes_rbp(&mut self.info, ins) {
-            self.frame.base = FramePointer::Absent;
+        match rbp_write(&mut self.info, ins) {
+            RbpWrite::Untouched => {}
+            RbpWrite::Replaced => self.frame.base = FramePointer::Absent,
+            RbpWrite::Unfollowed if self.landing(base_before) == FramePointer::Absent => {}
+            RbpWrite::Unfollowed => return Err(Refusal::UnfollowedFramePointerWrite(at).into()),
         }
         let after = match self.phase {
             Phase::Prologue => self.prologue_step(effect(ins), at, base_before)?,
@@ -581,6 +637,7 @@ pub fn read(code: &[u8], start: usize, abi: Abi, probe: impl Fn(usize) -> bool) 
         .collect();
     let starts = instructions.iter().map(Instruction::ip).collect();
     let mut mixed = HashSet::new();
+    let mut indirect = None;
     loop {
         let mut reader = Reader {
             abi,
@@ -588,6 +645,7 @@ pub fn read(code: &[u8], start: usize, abi: Abi, probe: impl Fn(usize) -> bool) 
             targets: &targets,
             starts: &starts,
             mixed: &mixed,
+            indirect,
             probe: &probe,
             info: InstructionInfoFactory::new(),
             phase: Phase::Prologue,
@@ -617,6 +675,7 @@ pub fn read(code: &[u8], start: usize, abi: Abi, probe: impl Fn(usize) -> bool) 
                     return Err(Refusal::UnsettledFramePointer(target as usize));
                 }
             }
+            Stop::Indirect(landing) => indirect = Some(landing),
         }
     }
 }
@@ -941,11 +1000,66 @@ mod tests {
     }
 
     #[test]
+    fn code_after_an_indirect_jump_takes_the_frame_pointer_at_the_jump() {
+        let code = [
+            0x55, 0x31, 0xC0, 0x48, 0x89, 0xE5, 0xFF, 0xE0, 0x48, 0x8B, 0x45, 0x10, 0x5D, 0xC3,
+        ];
+        assert_eq!(read(&code, 0x1000, Abi::SysV, no_probe), Ok(7));
+    }
+
+    #[test]
+    fn refuses_a_read_through_rbp_where_an_indirect_jump_may_land_with_another_rbp() {
+        let popped = [
+            0x55, 0x31, 0xC0, 0x48, 0x89, 0xE5, 0xFF, 0xE0, 0x5D, 0x48, 0x8B, 0x45, 0x10, 0xC3,
+        ];
+        assert_eq!(
+            read(&popped, 0x1000, Abi::SysV, no_probe),
+            Err(Refusal::IndirectJumpFramePointer(0x1009))
+        );
+        let earlier = [
+            0x55, 0x31, 0xC0, 0x48, 0x8B, 0x45, 0x10, 0x48, 0x89, 0xE5, 0xFF, 0xE0, 0x5D, 0xC3,
+        ];
+        assert_eq!(
+            read(&earlier, 0x1000, Abi::SysV, no_probe),
+            Err(Refusal::IndirectJumpFramePointer(0x1003))
+        );
+    }
+
+    #[test]
     fn rbp_loaded_from_another_register_is_no_frame_pointer() {
         let code = [
             0x55, 0x48, 0x89, 0xE5, 0x48, 0x89, 0xFD, 0x48, 0x8B, 0x45, 0x10, 0x5D, 0xC3,
         ];
         assert_eq!(read(&code, 0x1000, Abi::SysV, no_probe), Ok(6));
+    }
+
+    #[test]
+    fn refuses_a_conditional_or_self_relative_write_to_the_frame_pointer() {
+        let conditional = [
+            0x55, 0x48, 0x89, 0xE5, 0x31, 0xC0, 0x85, 0xFF, 0x48, 0x0F, 0x44, 0xEE, 0x75, 0x02, 0x5D, 0xC3, 0x48, 0x8B,
+            0x45, 0x10, 0x5D, 0xC3,
+        ];
+        assert_eq!(
+            read(&conditional, 0x1000, Abi::SysV, no_probe),
+            Err(Refusal::UnfollowedFramePointerWrite(0x1008))
+        );
+        for write in [&[0x48, 0x8D, 0x6D, 0x08][..], &[0x48, 0x83, 0xC5, 0x08]] {
+            let code = [
+                &[0x55, 0x48, 0x89, 0xE5, 0x31, 0xC0][..],
+                write,
+                &[0x48, 0x8B, 0x45, 0x10, 0x5D, 0xC3],
+            ]
+            .concat();
+            assert_eq!(
+                read(&code, 0x1000, Abi::SysV, no_probe),
+                Err(Refusal::UnfollowedFramePointerWrite(0x1006)),
+                "{write:02X?}"
+            );
+        }
+        let unframed = [
+            0x48, 0x89, 0xF8, 0x85, 0xFF, 0x48, 0x0F, 0x44, 0xEE, 0x48, 0x8D, 0x6D, 0x08, 0xC3,
+        ];
+        assert_eq!(read(&unframed, 0x1000, Abi::SysV, no_probe), Ok(6));
     }
 
     #[test]
@@ -1143,6 +1257,18 @@ mod tests {
                 "{step:02X?}"
             );
         }
+    }
+
+    #[test]
+    fn refuses_rbp_set_from_the_stack_pointer_after_it_comes_back_from_rbp() {
+        let code = [
+            0x55, 0x56, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8D, 0x6C, 0x24, 0x20, 0x48, 0x89, 0xEC, 0x48, 0x89, 0xE5, 0x48,
+            0x8B, 0x45, 0x30, 0x5E, 0x5D, 0xC3,
+        ];
+        assert_eq!(
+            read(&code, 0x1000, Abi::SysV, no_probe),
+            Err(Refusal::FramePointerAfterRestore(0x100E))
+        );
     }
 
     #[test]
