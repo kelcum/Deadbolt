@@ -9,6 +9,7 @@ const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
 const FIELD: [f32; 4] = [0.65, 0.08, 0.52, 0.08];
 const BORDER: [f32; 4] = [0.65, 0.05, 0.65, 0.18];
+const MENU: [f32; 4] = [0.66, 0.06, 0.17, 1.0];
 const CENTER: u8 = 4;
 const SPACE_BETWEEN: u8 = 6;
 const GROW: u64 = (0x3f80_0000 << 32) | 1;
@@ -186,7 +187,7 @@ impl Gpui {
             style.px::<4>(style.layout.padding, 4.0);
             style.px::<4>(style.layout.corner_radii, 8.0);
             style.border();
-            style.background(FIELD);
+            style.background(MENU);
         });
         for choice in choices {
             let mut option = row(Some(choice), None);
@@ -207,20 +208,13 @@ impl Gpui {
             }
             div
         };
-        // A window sized layer behind the list takes clicks outside it and closes the select.
-        let backdrop = self.style(self.div(), |style| {
-            style.put(style.layout.position, 1u8);
-            style.px::<4>(style.layout.inset, -10000.0);
-        });
-        let close = [(|_| {}) as fn(&'static str) as usize, id.as_ptr() as usize, id.len()];
-        let backdrop = occlude(self.pressable(backdrop, "select-backdrop", close, &SELECT_CALLBACK));
         let layer = self.style(self.stack(0.0), |style| {
             style.put(style.layout.position, 1u8);
             style.px::<1>(style.layout.inset, 44.0);
             style.px::<1>(style.layout.inset + 8, 0.0);
             style.px::<1>(style.layout.inset + 24, 0.0);
         });
-        let layer = self.child(self.child(layer, backdrop), occlude(list));
+        let layer = self.child(layer, occlude(list));
         let mut child = [0u64; 5];
         let mut element = [0u64; 4];
         self.into_any(layer, child.as_mut_ptr().cast());
