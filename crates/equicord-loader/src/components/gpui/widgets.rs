@@ -224,7 +224,8 @@ impl Gpui {
         let mut child = [0u64; 5];
         let mut element = [0u64; 4];
         self.into_any(layer, child.as_mut_ptr().cast());
-        child[4] = 1;
+        // Deferred draws paint sorted by priority, and Mana layers defer with usize::MAX.
+        child[4] = usize::MAX as u64;
         // SAFETY: Deferred is the child AnyElement and a priority, and its into_any moves it into
         // an AnyElement that the Div's children own.
         unsafe {
