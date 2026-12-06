@@ -133,7 +133,7 @@ function reset() {
 
 export default definePlugin({
     name: "LyricsPresence",
-    description: "Puts the lyrics of the current song in your status while you listen on Spotify or a music app that shows Rich Presence, or the song title if it has no synced lyrics. Your status changes about every 4 seconds and everyone can see the lyrics, explicit ones included. Song names are sent to lrclib.net to find them.",
+    description: "Puts the lyrics of the current song in your status while you listen on Spotify or a music app that shows Rich Presence, or the song title if it has no synced lyrics. Your status changes about every 4 seconds and everyone can see the lyrics, explicit ones included. Song names are sent to lrclib.net and lyrica.thororen.com to find them.",
     authors: [Devs.K3],
 
     patches: [

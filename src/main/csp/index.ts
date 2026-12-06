@@ -96,6 +96,7 @@ export const CspPolicies: PolicyMap = {
     "*.tidal.com": ImageAndMediaSrc,
     "embed.tidal.com": ["frame-src"],
     "lyrica.thororen.com": ConnectSrc,
+    "lrclib.net": ConnectSrc,
     "translate.googleapis.com": ConnectSrc,
     "dc.songspotlight.nexpid.xyz": ConnectSrc,
     "api.stats.fm": ConnectSrc,

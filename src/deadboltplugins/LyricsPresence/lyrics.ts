@@ -25,8 +25,18 @@ interface LrcLibTrack {
     syncedLyrics: string | null;
 }
 
-const API_BASE = "https://lrclib.net/api";
+interface LyricaResponse {
+    status: "success" | "error";
+    data?: {
+        duration?: number | null;
+        timed_lyrics?: { text: string; start_time: number; }[];
+    };
+}
+
+const LRCLIB_API = "https://lrclib.net/api";
+const LYRICA_API = "https://lyrica.thororen.com/lyrics/";
 const REQUEST_TIMEOUT_MS = 10_000;
+const LYRICA_TIMEOUT_MS = 15_000;
 const TIMESTAMP = /\[(\d+):(\d+(?:\.\d+)?)\]/g;
 const INSTRUMENTAL_LINE = "♪";
 const MAX_DURATION_DRIFT_SECONDS = 5;
@@ -76,13 +86,13 @@ export function lyricFields({ title, artist, album }: Song, lines: LyricLine[], 
     };
 }
 
-async function getJson<T>(path: string, params: Record<string, string>, signal: AbortSignal): Promise<T | null> {
-    const response = await fetch(`${API_BASE}/${path}?${new URLSearchParams(params)}`, {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
+async function getJson<T>(url: string, params: Record<string, string>, signal: AbortSignal, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T | null> {
+    const response = await fetch(`${url}?${new URLSearchParams(params)}`, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
     });
 
     if (response.status === 404) return null;
-    if (!response.ok) throw new Error(`LRCLIB responded with ${response.status}`);
+    if (!response.ok) throw new Error(`${new URL(url).hostname} responded with ${response.status}`);
 
     return response.json();
 }
@@ -98,24 +108,63 @@ function isMatch(result: LrcLibTrack, artist: string, durationSeconds?: number) 
     return found.includes(wanted) || wanted.includes(found);
 }
 
-export async function fetchLyrics({ title, artist, album, durationSeconds }: LyricsQuery, signal: AbortSignal): Promise<LyricLine[]> {
-    if (album && durationSeconds != null) {
-        const exact = await getJson<LrcLibTrack>("get", {
-            track_name: title,
-            artist_name: artist,
-            album_name: album,
-            duration: String(Math.round(durationSeconds))
-        }, signal);
-        if (exact?.syncedLyrics) return parseLrc(exact.syncedLyrics);
-    }
+const isNearDuration = (found: number | null | undefined, wanted?: number) =>
+    wanted == null || found == null || Math.abs(found - wanted) <= MAX_DURATION_DRIFT_SECONDS;
 
+async function fetchLrcLibExact({ title, artist, album, durationSeconds }: LyricsQuery, signal: AbortSignal) {
+    if (!album || durationSeconds == null) return [];
+
+    const exact = await getJson<LrcLibTrack>(`${LRCLIB_API}/get`, {
+        track_name: title,
+        artist_name: artist,
+        album_name: album,
+        duration: String(Math.round(durationSeconds))
+    }, signal);
+
+    return exact?.syncedLyrics ? parseLrc(exact.syncedLyrics) : [];
+}
+
+async function fetchLyrica({ title, artist, durationSeconds }: LyricsQuery, signal: AbortSignal): Promise<LyricLine[]> {
+    const response = await getJson<LyricaResponse>(LYRICA_API, {
+        artist: primaryArtist(artist),
+        song: stripExtras(title),
+        timestamps: "true",
+        fast: "true"
+    }, signal, LYRICA_TIMEOUT_MS);
+
+    const data = response?.status === "success" ? response.data : undefined;
+    if (!data?.timed_lyrics?.length || !isNearDuration(data.duration, durationSeconds)) return [];
+
+    return data.timed_lyrics
+        .map(line => ({ time: Math.round(line.start_time), text: line.text.trim() || INSTRUMENTAL_LINE }))
+        .sort((a, b) => a.time - b.time);
+}
+
+async function fetchLrcLibSearch({ title, artist, durationSeconds }: LyricsQuery, signal: AbortSignal) {
     for (const artistName of new Set([artist, primaryArtist(artist)])) {
         for (const trackName of new Set([title, stripExtras(title)])) {
-            const results = await getJson<LrcLibTrack[]>("search", { track_name: trackName, artist_name: artistName }, signal);
+            const results = await getJson<LrcLibTrack[]>(`${LRCLIB_API}/search`, { track_name: trackName, artist_name: artistName }, signal);
             const match = results?.find(result => isMatch(result, artistName, durationSeconds));
             if (match?.syncedLyrics) return parseLrc(match.syncedLyrics);
         }
     }
 
+    return [];
+}
+
+export async function fetchLyrics(query: LyricsQuery, signal: AbortSignal): Promise<LyricLine[]> {
+    let failure: unknown = null;
+
+    for (const source of [fetchLrcLibExact, fetchLyrica, fetchLrcLibSearch]) {
+        try {
+            const lines = await source(query, signal);
+            if (lines.length) return lines;
+        } catch (e) {
+            if (signal.aborted) throw e;
+            failure = e;
+        }
+    }
+
+    if (failure) throw failure;
     return [];
 }
