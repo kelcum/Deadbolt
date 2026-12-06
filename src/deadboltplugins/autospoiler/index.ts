@@ -68,7 +68,7 @@ export default definePlugin({
             description: "Turn automatic spoilers on or off for the chat you're in.",
             inputType: ApplicationCommandInputType.BUILT_IN,
             async execute(_, ctx) {
-                const id = ctx.channel.id;
+                const { id } = ctx.channel;
                 const wasOn = enabled.includes(id);
                 enabled = wasOn ? enabled.filter(x => x !== id) : [...enabled, id];
                 await DataStore.set(STORE_KEY, enabled);

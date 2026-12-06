@@ -1,8 +1,8 @@
 /*
- * Deadbolt, a Discord client mod
- * Copyright (c) 2026 dxcoy
+ * Vencord, a Discord client mod
+ * Copyright (c) 2026 Vendicated and contributors
  * SPDX-License-Identifier: GPL-3.0-or-later
-*/
+ */
 
 import { ApplicationCommandInputType, sendBotMessage } from "@api/Commands";
 import * as DataStore from "@api/DataStore";
@@ -183,7 +183,7 @@ export default definePlugin({
             async execute(_, ctx) {
                 if (!ctx.guild) return sendBotMessage(ctx.channel.id, { content: "Run this inside a server." });
 
-                const id = ctx.guild.id;
+                const { id } = ctx.guild;
                 const wasExempt = exempt.includes(id);
                 exempt = wasExempt ? exempt.filter(x => x !== id) : [...exempt, id];
                 await DataStore.set(EXEMPT_KEY, exempt);

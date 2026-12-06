@@ -10,7 +10,7 @@ import { definePluginSettings } from "@api/Settings";
 import definePlugin, { OptionType } from "@utils/types";
 import { saveFile } from "@utils/web";
 import { Channel, Message, RenderModalProps } from "@vencord/discord-types";
-import { ChannelStore, GuildRoleStore, GuildStore, Menu, Modal, openModal, RestAPI, SelectedChannelStore, showToast, TextInput, useState, UserStore } from "@webpack/common";
+import { ChannelStore, GuildRoleStore, GuildStore, Menu, Modal, openModal, RestAPI, SelectedChannelStore, showToast, TextInput, UserStore,useState } from "@webpack/common";
 
 interface RawUser {
     id: string;
@@ -698,7 +698,7 @@ function renderReactions(message: RawMessage) {
 function renderReply(message: RawMessage, resolver: Resolver) {
     if (!message.message_reference) return "";
     const original = message.referenced_message;
-    if (!original) return `<div class="reply"><span>↪ Original message isn't part of this export</span></div>`;
+    if (!original) return "<div class=\"reply\"><span>↪ Original message isn't part of this export</span></div>";
 
     const preview = original.content
         ? esc(original.content.replace(/\s+/g, " ").slice(0, 140))
@@ -731,15 +731,15 @@ function renderMessage(message: RawMessage, previous: RawMessage | null, resolve
         .join("");
     const extras = `${attachments}${embeds}${stickers}${settings.store.showReactions ? renderReactions(message) : ""}`;
 
-    const showAvatars = settings.store.showAvatars;
+    const { showAvatars } = settings.store;
 
     if (grouped) {
         const gutter = showAvatars ? `<div class="gutter" title="${full}">${esc(clock(sent))}</div>` : "";
         return `<div class="msg compact" id="m-${esc(message.id)}">${gutter}<div class="body" title="${full}">${content}${extras}</div></div>`;
     }
 
-    const bot = message.author.bot ? `<span class="bot-tag">Bot</span>` : "";
-    const pin = message.pinned ? `<span class="pin">📌 pinned</span>` : "";
+    const bot = message.author.bot ? "<span class=\"bot-tag\">Bot</span>" : "";
+    const pin = message.pinned ? "<span class=\"pin\">📌 pinned</span>" : "";
     return `<div class="msg" id="m-${esc(message.id)}">${showAvatars ? `<img class="avatar" loading="lazy" src="${esc(avatarUrl(message.author))}" alt="">` : ""}<div class="body">${renderReply(message, resolver)}<div class="meta"><span class="name">${esc(displayName(message.author))}</span>${bot}<time title="${full}">${esc(sent.toLocaleDateString("en-US"))} ${esc(clock(sent))}</time>${pin}</div>${content}${extras}</div></div>`;
 }
 
