@@ -202,7 +202,7 @@ pub fn render(g: &Gpui) -> Div {
                 &[(
                     "\u{2003}\u{2002}View Equicord contributors",
                     artwork::GITHUB,
-                    167.0,
+                    151.0,
                     contributors,
                 )],
             ),
