@@ -22,7 +22,7 @@ You can join our [Discord server](https://equicord.org/discord) for commits, cha
 
 ### Dependencies
 
-[Git](https://git-scm.com/download), [Rust](https://rustup.rs), [Node.JS](https://nodejs.org) 22.18 or newer and [pnpm](https://pnpm.io) are required. [just](https://just.systems) is optional.
+[Git](https://git-scm.com/download), [Rust](https://rustup.rs), [just](https://just.systems), [Node.JS](https://nodejs.org) 22.18 or newer and [pnpm](https://pnpm.io) are required.
 
 Clone Equicord:
 
@@ -31,32 +31,32 @@ git clone https://github.com/Equicord/Equicord-2
 cd Equicord-2
 ```
 
-Install dependencies and build Equicord:
+Install dependencies:
 
 ```shell
-pnpm --dir plugins install --frozen-lockfile
-pnpm --dir plugins run bundle
-cargo build --release
+just setup
 ```
 
-The plugins have to be bundled first, the Rust build embeds them. Or run `just build`.
+Build Equicord:
+
+```shell
+just build
+```
 
 ### Running
-
-Keep the loader next to `equicord-inject` in `target/release`.
 
 Windows
 
 ```shell
-equicord-inject --install
+just inject
 ```
 
-Close Discord Phoenix first. `--uninstall` removes it, and no arguments starts Phoenix with Equicord loaded once.
+Close Discord Phoenix first. `just uninject` removes it, and `just launch` starts Phoenix with Equicord loaded once.
 
 Linux
 
 ```shell
-equicord-inject /path/to/discord-phoenix
+just launch /path/to/discord-phoenix
 ```
 
 Or start Phoenix with `LD_PRELOAD=/path/to/libequicord.so`.
@@ -64,7 +64,7 @@ Or start Phoenix with `LD_PRELOAD=/path/to/libequicord.so`.
 MacOS
 
 ```shell
-equicord-inject "/path/to/Discord Phoenix.app"
+just launch "/path/to/Discord Phoenix.app"
 ```
 
 It copies Phoenix to `~/Applications/Equicord Phoenix.app`, signs the copy and starts it with Equicord loaded.
