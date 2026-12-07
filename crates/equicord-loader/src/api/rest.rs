@@ -1117,6 +1117,15 @@ mod native {
         }
     }
 
+    // Runs a reply handler on Phoenix's executor. A panic in it ends there and
+    // never unwinds into Phoenix.
+    pub(super) fn settle(done: Option<Done>, result: Result<Response, String>) {
+        let Some(done) = done else { return };
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| done(result))).is_err() {
+            log("rest: a reply handler panicked, its reply is dropped");
+        }
+    }
+
     unsafe extern "C-unwind" fn poll_request(data: *mut Request, cx: *mut c_void) -> u8 {
         let request = &mut *data;
         let Some(Ok(native)) = NATIVE.get() else { return 0 };
@@ -1126,9 +1135,7 @@ mod native {
                 let core = CORE.load(Ordering::Acquire);
                 let client = core + native.token.client;
                 if *((*(client as *const usize) + native.token.no_token) as *const u8) == 0xff {
-                    if let Some(done) = request.done.take() {
-                        done(Err("not signed in".to_owned()));
-                    }
+                    settle(request.done.take(), Err("not signed in".to_owned()));
                     return 0;
                 }
                 let mut future = [0usize; 2];
@@ -1165,18 +1172,14 @@ mod native {
             });
         }
         drop_future(&mut request.future);
-        if let Some(done) = request.done.take() {
-            done(result);
-        }
+        settle(request.done.take(), result);
         0
     }
 
     unsafe extern "C-unwind" fn drop_request(data: *mut Request) {
         let mut request = Box::from_raw(data);
         drop_future(&mut request.future);
-        if let Some(done) = request.done.take() {
-            done(Err("the request was cancelled".to_owned()));
-        }
+        settle(request.done.take(), Err("the request was cancelled".to_owned()));
     }
 
     unsafe extern "C" fn clone_body(
@@ -1305,18 +1308,14 @@ mod native {
                 None => Err(format!("the response is larger than {} MiB", BODY_LIMIT >> 20)),
             }
         };
-        if let Some(done) = fetch.done.take() {
-            done(result);
-        }
+        settle(fetch.done.take(), result);
         0
     }
 
     unsafe extern "C-unwind" fn drop_fetch(data: *mut Fetch) {
         let mut fetch = Box::from_raw(data);
         drop_future(&mut fetch.future);
-        if let Some(done) = fetch.done.take() {
-            done(Err("the request was cancelled".to_owned()));
-        }
+        settle(fetch.done.take(), Err("the request was cancelled".to_owned()));
     }
 
     fn loaded() -> Option<&'static Native> {
@@ -1531,6 +1530,21 @@ mod tests {
             copy(read(at + 0xc, 4) as usize, read(at + 0x14, 4) as usize, len);
         }
         Image::loaded(base, size)
+    }
+
+    #[test]
+    fn a_reply_handler_that_panics_does_not_unwind_into_its_caller() {
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = ran.clone();
+        super::native::settle(
+            Some(Box::new(move |_| {
+                seen.store(true, std::sync::atomic::Ordering::Release);
+                panic!("made-up handler failure");
+            })),
+            Err("the request failed".to_owned()),
+        );
+        assert!(ran.load(std::sync::atomic::Ordering::Acquire));
+        super::native::settle(None, Err("the request failed".to_owned()));
     }
 
     #[test]
