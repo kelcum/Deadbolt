@@ -1,13 +1,15 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(target_arch = "x86_64")]
-use iced_x86::{BlockEncoder, BlockEncoderOptions, Decoder, DecoderOptions, InstructionBlock, Mnemonic};
+use iced_x86::{BlockEncoder, BlockEncoderOptions, Decoder, DecoderOptions, InstructionBlock, Mnemonic, OpKind};
 
 use crate::utils::sys;
 
 #[cfg(target_arch = "x86_64")]
 const JMP_LEN: usize = 14;
 const TRAMPOLINE_CAP: usize = 128;
+#[cfg(target_arch = "x86_64")]
+const SCAN_LEN: usize = 1024;
 
 // jmp qword [rip+0]; <abs addr>
 #[cfg(target_arch = "x86_64")]
@@ -149,6 +151,7 @@ impl Hook {
     /// `target` must begin a function with enough relocatable instructions
     /// for the entry jump, and `detour` must share its ABI. `slot` is where the
     /// detour reads the trampoline, and it is set before the entry is patched.
+    /// No other thread may be running `target`, and the kibibyte after it must be readable.
     #[cfg(target_arch = "x86_64")]
     pub unsafe fn install(target: usize, detour: usize, slot: &AtomicUsize) -> Result<Hook, String> {
         let trampoline = sys::alloc_exec_near(target, TRAMPOLINE_CAP);
@@ -180,6 +183,18 @@ impl Hook {
                     "function at {target:#x} is shorter than the {patch_len} byte entry jump"
                 ));
             }
+        }
+
+        let body = std::slice::from_raw_parts((target + taken) as *const u8, SCAN_LEN);
+        let into_patch = Decoder::with_ip(64, body, (target + taken) as u64, DecoderOptions::NONE)
+            .into_iter()
+            .take_while(|insn| !insn.is_invalid() && insn.mnemonic() != Mnemonic::Int3)
+            .find(|insn| {
+                insn.op0_kind() == OpKind::NearBranch64
+                    && (target + 1..target + taken).contains(&(insn.near_branch_target() as usize))
+            });
+        if let Some(branch) = into_patch {
+            return Err(format!("branch at {:#x} targets the patched entry", branch.ip()));
         }
 
         let block = InstructionBlock::new(&instrs, trampoline as u64);
@@ -273,11 +288,13 @@ impl Hook {
             match Hook::install(target, detour, slot) {
                 Ok(hook) => installed.push(hook),
                 Err(err) => {
-                    installed.iter().rev().for_each(|hook| hook.remove());
-                    return Err((
-                        position,
-                        format!("hook at {target:#x} failed, the earlier ones were removed: {err}"),
-                    ));
+                    let kept = installed.iter().rev().filter(|hook| !hook.remove()).count();
+                    let earlier = if kept == 0 {
+                        "the earlier ones were removed".to_owned()
+                    } else {
+                        format!("{kept} of the earlier ones could not be removed")
+                    };
+                    return Err((position, format!("hook at {target:#x} failed, {earlier}: {err}")));
                 }
             }
         }
@@ -291,8 +308,9 @@ impl Hook {
     /// # Safety
     ///
     /// No thread may be executing inside the overwritten prologue.
-    pub unsafe fn remove(&self) {
-        sys::write_code(self.target, &self.stolen);
+    #[must_use]
+    pub unsafe fn remove(&self) -> bool {
+        sys::write_code(self.target, &self.stolen)
     }
 }
 
@@ -331,7 +349,9 @@ pub fn self_test() -> String {
         let (detoured, passthrough) = std::thread::spawn(move || (hooked(), original()))
             .join()
             .unwrap_or_default();
-        hook.remove();
+        if !hook.remove() {
+            return "hook: self-test could not restore its stub".to_owned();
+        }
         if detoured == 0x5678 && passthrough == 0x1234 {
             "hook: self-test ok".to_owned()
         } else {
@@ -345,6 +365,38 @@ mod tests {
     use super::aarch64::{abs_jmp, branch_into, relocate};
     #[cfg(target_arch = "x86_64")]
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn refuses_an_entry_its_own_loop_jumps_back_into() {
+        extern "sysv64" fn detour() -> u32 {
+            7
+        }
+        const LOOPS_TO_FOUR: [u8; 15] = [
+            0x48, 0x83, 0xEC, 0x28, 0x48, 0x83, 0xFA, 0x1E, 0x75, 0xFA, 0x48, 0x83, 0xC4, 0x28, 0xC3,
+        ];
+        const LOOPS_TO_EIGHT: [u8; 15] = [
+            0x48, 0x83, 0xEC, 0x28, 0x48, 0x83, 0xFA, 0x1E, 0x75, 0xFE, 0x48, 0x83, 0xC4, 0x28, 0xC3,
+        ];
+        static SLOTS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        // SAFETY: the code is ours, in memory allocated executable, and nothing else runs it.
+        unsafe {
+            let (inside, after) = (crate::utils::sys::alloc_exec(64), crate::utils::sys::alloc_exec(64));
+            assert!(crate::utils::sys::write_code(inside, &LOOPS_TO_FOUR));
+            assert!(crate::utils::sys::write_code(after, &LOOPS_TO_EIGHT));
+            let detour = detour as *const () as usize;
+            let refused = super::Hook::install(inside, detour, &SLOTS[0]).err().unwrap();
+            assert_eq!(
+                refused,
+                format!("branch at {:#x} targets the patched entry", inside + 8)
+            );
+            assert_eq!(std::slice::from_raw_parts(inside as *const u8, 15), &LOOPS_TO_FOUR);
+            assert_eq!(SLOTS[0].load(Ordering::Relaxed), 0);
+            let hook = super::Hook::install(after, detour, &SLOTS[1]).unwrap();
+            assert_ne!(std::slice::from_raw_parts(after as *const u8, 15), &LOOPS_TO_EIGHT);
+            assert!(hook.remove());
+        }
+    }
 
     #[cfg(target_arch = "x86_64")]
     #[test]
@@ -394,7 +446,7 @@ mod tests {
             let hooked: extern "sysv64" fn(u32) -> u32 = std::mem::transmute(code);
             let original: extern "sysv64" fn(u32) -> u32 = std::mem::transmute(hook.trampoline());
             assert_eq!((hooked(8), original(8), original(4)), (108, 8, 1));
-            hook.remove();
+            assert!(hook.remove());
 
             let short = crate::utils::sys::alloc_exec(64);
             assert!(crate::utils::sys::write_code(
