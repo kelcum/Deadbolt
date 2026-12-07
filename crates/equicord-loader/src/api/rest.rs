@@ -1262,7 +1262,9 @@ mod native {
         let result = if out[0] == u64::MAX {
             Err("the request failed".to_owned())
         } else {
-            let bytes = std::slice::from_raw_parts(out[13] as *const u8, out[14] as usize).to_vec();
+            const BODY_LIMIT: usize = 32 << 20;
+            let body = (out[14] as usize <= BODY_LIMIT)
+                .then(|| std::slice::from_raw_parts(out[13] as *const u8, out[14] as usize).to_vec());
             let status = out[15] as u16;
             // Iter::next yields every value of a name, HeaderValue is Bytes {vtable, ptr, len, data}.
             let mut headers = std::collections::BTreeMap::new();
@@ -1293,12 +1295,15 @@ mod native {
             }
             let drop: extern "C-unwind" fn(*mut u64) = std::mem::transmute(external.response_drop);
             drop(out.as_mut_ptr());
-            Ok(Response {
-                status,
-                headers,
-                text: String::from_utf8_lossy(&bytes).into_owned(),
-                bytes,
-            })
+            match body {
+                Some(bytes) => Ok(Response {
+                    status,
+                    headers,
+                    text: String::from_utf8_lossy(&bytes).into_owned(),
+                    bytes,
+                }),
+                None => Err(format!("the response is larger than {} MiB", BODY_LIMIT >> 20)),
+            }
         };
         if let Some(done) = fetch.done.take() {
             done(result);
