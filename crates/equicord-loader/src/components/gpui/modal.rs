@@ -1946,7 +1946,6 @@ impl Gpui {
             return Err(AvatarOutcome::OutsideRender);
         }
         let basics = BASICS.get().unwrap();
-        let mut div = self.div();
         // SAFETY: the same calls Phoenix's user avatar helper makes, on our buffers. The
         // URL String comes from Phoenix and image_from_string consumes it.
         unsafe {
@@ -1980,10 +1979,11 @@ impl Gpui {
             let mut element = [0u64; 4];
             let into_any: extern "C" fn(*mut u64, *mut u8) = transmute(avatars.into_any);
             into_any(element.as_mut_ptr(), built.0.as_mut_ptr());
+            let mut div = self.div();
             let push: extern "C" fn(*mut u8, *mut u64) = transmute(basics.push);
             push(div.0.as_mut_ptr().add(basics.children), element.as_mut_ptr());
+            Ok(div)
         }
-        Ok(div)
     }
 
     // A Mana text input showing value, or placeholder while empty. edited gets the text
