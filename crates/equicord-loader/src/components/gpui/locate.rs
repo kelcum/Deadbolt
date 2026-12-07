@@ -100,8 +100,8 @@ pub struct Builders {
     pub button_size: usize,
     pub button_variant: usize,
     pub layout: Layout,
-    pub svg: SvgBuilders,
-    pub raster: Raster,
+    pub svg: Result<SvgBuilders, String>,
+    pub raster: Result<Raster, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1310,8 +1310,8 @@ pub fn builders(
         button_size,
         button_variant,
         layout: Layout::resolve(image)?,
-        svg: SvgBuilders::resolve(image, svg)?,
-        raster: Raster::resolve(image, svg)?,
+        svg: SvgBuilders::resolve(image, svg),
+        raster: Raster::resolve(image, svg),
     })
 }
 
@@ -1585,6 +1585,7 @@ mod tests {
         let basics = basics(&image, developer_mode).unwrap();
         let builders = builders(&image, developer_mode, &basics, 0x258, 0x400, 0x600).unwrap();
         let sidebar = sidebar(&image, developer_mode, &SIDEBAR_ICONS).unwrap();
+        let (svg, raster) = (builders.svg.as_ref().unwrap(), builders.raster.as_ref().unwrap());
 
         let mut pins = Pins::open(&image, "gpui.builders");
         for (name, at) in [
@@ -1603,11 +1604,11 @@ mod tests {
             ("switch_new", builders.switch_new),
             ("switch_into_div", builders.switch_into_div),
             ("button_new", builders.button_new),
-            ("svg.new", builders.svg.new),
-            ("svg.path", builders.svg.path),
-            ("svg.into_any", builders.svg.into_any),
-            ("raster.construct", builders.raster.construct),
-            ("raster.add", builders.raster.add),
+            ("svg.new", svg.new),
+            ("svg.path", svg.path),
+            ("svg.into_any", svg.into_any),
+            ("raster.construct", raster.construct),
+            ("raster.add", raster.add),
         ] {
             pins.address(name, at);
         }
@@ -1644,8 +1645,8 @@ mod tests {
             ("layout.flex_basis_offset", l.flex_basis),
             ("layout.flex_grow_offset", l.flex_grow),
             ("layout.flex_shrink_offset", l.flex_shrink),
-            ("svg.style_box_offset", builders.svg.style_box),
-            ("raster.style_box_offset", builders.raster.style_box),
+            ("svg.style_box_offset", svg.style_box),
+            ("raster.style_box_offset", raster.style_box),
         ] {
             pins.pin(name, Offset(offset));
         }
@@ -1698,7 +1699,7 @@ mod tests {
         let Some((_memory, _image, builders)) = located("EQUICORD_TEST_PE") else {
             return;
         };
-        assert_eq!(builders.raster.fourth, RasterArg::App);
+        assert_eq!(builders.raster.map(|raster| raster.fourth), Ok(RasterArg::App));
     }
 
     #[test]
@@ -1706,6 +1707,6 @@ mod tests {
         let Some((_memory, _image, builders)) = located("EQUICORD_TEST_ELF") else {
             return;
         };
-        assert_eq!(builders.raster.fourth, RasterArg::App);
+        assert_eq!(builders.raster.map(|raster| raster.fourth), Ok(RasterArg::App));
     }
 }

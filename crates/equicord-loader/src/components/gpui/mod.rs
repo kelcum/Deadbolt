@@ -698,6 +698,12 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
         }
         Err(err) => crate::log(&format!("settings: native icon names unavailable: {err}")),
     }
+    if let Err(err) = &controls.builders.svg {
+        crate::log(&format!("settings: vector artwork off: {err}"));
+    }
+    if let Err(err) = &controls.builders.raster {
+        crate::log(&format!("settings: images off: {err}"));
+    }
     CONTROLS
         .set(controls)
         .map_err(|_| "GPUI controls already prepared".to_owned())
@@ -1056,7 +1062,9 @@ impl Gpui {
     ) -> Div {
         let controls = &CONTROLS.get().unwrap().builders;
         let basics = BASICS.get().unwrap();
-        let svg = &controls.svg;
+        let Ok(svg) = &controls.svg else {
+            return div;
+        };
         let mut initial = Svg([0; 0x600]);
         let mut art = Svg([0; 0x600]);
         let mut element = [0u64; 4];
@@ -1141,7 +1149,9 @@ impl Gpui {
     fn raster(&self, asset: &'static str, size: f32, radius: f32) -> Div {
         let mut layer = self.style(self.div(), |style| style.px::<2>(style.layout.size, size));
         let controls = &CONTROLS.get().unwrap().builders;
-        let raster = &controls.raster;
+        let Ok(raster) = &controls.raster else {
+            return layer;
+        };
         let fourth = match raster.fourth {
             RasterArg::Location => BASICS.get().unwrap().location,
             RasterArg::App => IMAGE_APP.load(Ordering::Relaxed),
