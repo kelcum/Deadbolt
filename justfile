@@ -1,0 +1,91 @@
+# Task runner: https://just.systems
+# `just` lists the recipes.
+
+set windows-shell := ["cmd.exe", "/c"]
+
+# List the recipes
+default:
+    @just --list --unsorted
+
+# Install the plugin toolchain (run once, and after plugins/pnpm-lock.yaml changes)
+setup:
+    pnpm --dir plugins install --frozen-lockfile
+
+# Bundle the plugins into dist/plugins (the loader build embeds them)
+bundle:
+    pnpm --dir plugins run bundle
+
+# Type-check the plugins
+check-plugins:
+    pnpm --dir plugins run check
+
+# Bundle the plugins, then build the injector and the loader in release mode
+build: bundle
+    cargo build --release
+
+# Bundle the plugins, then build the injector and the loader in debug mode
+build-dev: bundle
+    cargo build
+
+# Build, then start Discord Phoenix once with the loader (Linux: pass the Discord binary. macOS: pass nothing, or the .app)
+[unix]
+[positional-arguments]
+launch *args: build
+    cargo run --release -p equicord-inject -- "$@"
+
+# Build, then start Discord Phoenix once with the loader
+[windows]
+launch: build
+    cargo run --release -p equicord-inject
+
+# Same as launch, with a debug build
+[unix]
+[positional-arguments]
+dev *args: build-dev
+    cargo run -p equicord-inject -- "$@"
+
+# Same as launch, with a debug build
+[windows]
+dev: build-dev
+    cargo run -p equicord-inject
+
+# Build, then install the loader into Discord Phoenix (Windows)
+[windows]
+inject: build
+    cargo run --release -p equicord-inject -- --install
+
+# Remove the installed loader (Windows)
+[windows]
+uninject:
+    cargo run --release -p equicord-inject -- --uninstall
+
+# Run equicord-devkit, a separate workspace. Pass the Discord binary
+[unix]
+[positional-arguments]
+devkit binary:
+    cargo run --release --manifest-path tools/equicord-devkit/Cargo.toml -- "$1"
+
+# Run equicord-devkit, a separate workspace. Pass the Discord binary
+[windows]
+devkit binary:
+    cargo run --release --manifest-path tools/equicord-devkit/Cargo.toml -- "{{ binary }}"
+
+# Run clippy
+lint: bundle
+    cargo clippy --workspace --all-targets -- -D warnings
+
+# Run clippy and apply its fixes
+lint-fix: bundle
+    cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged
+
+# Format the code
+fmt:
+    cargo fmt --all
+
+# Check the formatting
+fmt-check:
+    cargo fmt --all --check
+
+# Format check, plugin type-check, clippy and cargo test
+test: fmt-check check-plugins lint
+    cargo test --workspace

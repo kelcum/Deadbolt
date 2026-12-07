@@ -30,6 +30,25 @@ Keep the loader next to `equicord-inject`.
 
 The log is in `~/.local/share/equicord/equicord.log` on Linux and macOS.
 
+## Development
+
+Needs [Rust](https://rustup.rs) (stable), [just](https://just.systems), and [Node](https://nodejs.org) 22.18 or newer with [pnpm](https://pnpm.io) for the plugins. Run `just` to list the recipes.
+
+| Command | What it does |
+|---|---|
+| `just setup` | Install the plugin toolchain (once, and after `plugins/pnpm-lock.yaml` changes) |
+| `just bundle` | Bundle the plugins into `dist/plugins` |
+| `just build` | Bundle the plugins, then build the injector and the loader in release mode |
+| `just launch` | Build, then start Discord Phoenix once with the loader (Linux: pass the Discord binary. macOS: pass nothing, or the `.app`) |
+| `just dev` | Same as `launch`, with a debug build |
+| `just inject` | Build, then install the loader into Discord Phoenix (Windows) |
+| `just uninject` | Remove the installed loader (Windows) |
+| `just lint` / `just lint-fix` | Run clippy |
+| `just fmt` / `just fmt-check` | Run rustfmt |
+| `just check-plugins` | Type-check the plugins |
+| `just test` | Format check, plugin type-check, clippy and `cargo test` |
+| `just devkit <Discord binary>` | Run `tools/equicord-devkit` |
+
 ## Disclaimer
 
 Discord is a trademark of Discord Inc. and is mentioned solely for descriptive purposes. Mention of Discord does not imply any affiliation with or endorsement by Discord Inc.
