@@ -99,3 +99,8 @@ body:
           options:
               - label: I searched the open and closed issues and this one is not there.
                 required: true
+              - label: This is not a support request.
+                required: true
+              - label: I want to fix this myself.
+              - label: I understand that an issue that breaks these is closed and can get me blocked.
+                required: true

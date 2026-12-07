@@ -6,12 +6,13 @@ Phoenix is a native client. There are no webpack modules, no React components an
 
 ## Rules
 
-Equicord's [plugin rules](https://github.com/Equicord/Equicord/blob/main/CONTRIBUTING.md#plugin-rules) apply here as far as they make sense for a native client. The ones that are never up for discussion:
+The [plugin rules](../CONTRIBUTING.md#plugin-rules) apply here too. The ones that are never up for discussion:
 
 - No selfbots and no API abuse: no auto-replies, no message pruning, nothing that acts on Discord without the user doing it.
 - No separate client that uses the account outside of Discord, and nothing that reads the token.
 - Nothing that changes how Phoenix identifies itself to Discord's servers.
 - No untrusted third-party services.
+- Never log message content, tokens or auth headers.
 
 Before you write one, open a plugin request and say you want to build it.
 

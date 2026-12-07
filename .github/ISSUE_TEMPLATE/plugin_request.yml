@@ -45,3 +45,5 @@ body:
               - label: I searched the open and closed issues and this one is not there.
                 required: true
               - label: I want to write it myself.
+              - label: I understand that an issue that breaks these is closed and can get me blocked.
+                required: true

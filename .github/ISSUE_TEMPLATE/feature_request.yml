@@ -43,4 +43,10 @@ body:
           options:
               - label: I searched the open and closed issues and this one is not there.
                 required: true
+              - label: This is not a plugin request. Those use the plugin request form.
+                required: true
+              - label: It would help most users, not one specific case.
+                required: true
               - label: I want to work on this myself.
+              - label: I understand that an issue that breaks these is closed and can get me blocked.
+                required: true
