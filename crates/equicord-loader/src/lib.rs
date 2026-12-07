@@ -17,6 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::utils::image::Image;
 
 const SAVED_ANSWERS_MAX: u64 = 4 << 20;
+const STALE_ANSWERS: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
 const SAVE_ANSWERS_AFTER: [std::time::Duration; 3] = [
     std::time::Duration::ZERO,
     std::time::Duration::from_secs(60),
@@ -59,7 +60,13 @@ fn save_answers(host: &Image, path: &Path) -> Option<String> {
     for other in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = other.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with("locate-") && name.ends_with(".bin") && other.path() != path {
+        let stale = other
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > STALE_ANSWERS);
+        if stale && name.starts_with("locate-") && name.ends_with(".bin") && other.path() != path {
             let _ = std::fs::remove_file(other.path());
         }
     }
