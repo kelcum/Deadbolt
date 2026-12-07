@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+    - name: Help and questions
+      url: https://equicord.org/discord
+      about: Ask in the Equicord Discord server. Issues are for bugs and requests.
+    - name: Security vulnerability
+      url: https://github.com/Equicord/Equicord-2/security/advisories/new
+      about: Report it privately, not in an issue. SECURITY.md says what to include.
+    - name: Equicord for the normal Discord app
+      url: https://github.com/Equicord/Equicord/issues
+      about: This repository is the mod for Discord Phoenix, the native client. Bugs in the other one go there.
