@@ -708,6 +708,40 @@ fn silent_typing_follows_its_setting_and_the_plugin_switch() {
 }
 
 #[test]
+fn a_reply_to_a_request_from_before_a_reload_settles_nothing() {
+    let mut rig = Rig::new();
+    let code = r#"// @name TestStale
+// @enabled true
+equicord.definePlugin({ start() {
+    equicord.RestAPI.get("/users/@me").catch(error => equicord.storage.set("settled", error.message));
+} })"#;
+    rig.engine.load(parse(code, true).unwrap());
+    rig.engine.handle(Task::Reload {
+        name: "TestStale".to_owned(),
+        source: Some(parse(code, true).unwrap()),
+    });
+    let Ok(Task::Settled { id: stale, json, .. }) = rig.tasks.try_recv() else {
+        panic!("the first request did not settle");
+    };
+    let Ok(Task::Settled { id: fresh, .. }) = rig.tasks.try_recv() else {
+        panic!("the second request did not settle");
+    };
+    assert_ne!(stale, fresh);
+    rig.engine.handle(Task::Settled {
+        plugin: "TestStale".to_owned(),
+        id: stale,
+        json: json.clone(),
+    });
+    assert_eq!(rig.storage("TestStale")["settled"], Value::Null);
+    rig.engine.handle(Task::Settled {
+        plugin: "TestStale".to_owned(),
+        id: fresh,
+        json,
+    });
+    assert!(rig.storage("TestStale")["settled"].is_string());
+}
+
+#[test]
 fn reload_replaces_a_plugin_and_unload_removes_it() {
     let mut rig = Rig::new();
     rig.load(

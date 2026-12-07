@@ -5,7 +5,6 @@
     const timers = new Map();
     const requests = new Map();
     let plugin = null;
-    let nextRequest = 1;
 
     const format = value => {
         if (typeof value === "string") return value;
@@ -55,7 +54,7 @@
             .filter(([, value]) => value != null)
             .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
         if (pairs.length) path += (path.includes("?") ? "&" : "?") + pairs.join("&");
-        const id = nextRequest++;
+        const id = host.requestId();
         requests.set(id, { resolve, reject });
         host.request(id, JSON.stringify({ method, path, body, headers }));
     });
@@ -65,7 +64,7 @@
         if (!/^https:\/\/[^/?#\\]/.test(url)) throw new TypeError("fetch only reaches https:// URLs");
         const { method = "GET", headers = {}, body } = init;
         if (body != null && typeof body !== "string") throw new TypeError("body must be a string");
-        const id = nextRequest++;
+        const id = host.requestId();
         requests.set(id, { resolve, reject, url });
         host.fetch(id, JSON.stringify({ method: String(method).toUpperCase(), path: url, headers, body: body ?? null }));
     });

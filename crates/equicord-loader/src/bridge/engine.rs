@@ -37,6 +37,7 @@ struct Shared {
     deadline: Cell<Option<Instant>>,
     interrupted: Cell<bool>,
     next_timer: Cell<u32>,
+    next_request: Cell<u32>,
     timers: RefCell<BTreeMap<(Instant, u32), String>>,
     subscriptions: RefCell<Subscriptions>,
     settings: RefCell<HashMap<String, Value>>,
@@ -279,6 +280,15 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             if let Err(err) = written {
                 log(&format!("{owner}: storage could not be saved: {err}"));
             }
+        })?,
+    )?;
+    let state = shared.clone();
+    host.set(
+        "requestId",
+        Function::new(ctx.clone(), move || {
+            let id = state.next_request.get() + 1;
+            state.next_request.set(id);
+            id
         })?,
     )?;
     let owner = name.to_owned();
