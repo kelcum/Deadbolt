@@ -183,7 +183,40 @@ pub(super) const IMPORT_LIMIT: u64 = 8 << 20;
 
 // The dialogs pump messages, so they run off the GPUI thread.
 // Plugins covers the plugin settings, All adds the top-level toggles.
-fn import_settings(label: &'static str) {
+#[derive(Clone, Copy)]
+enum Scope {
+    All,
+    Plugins,
+}
+
+fn keys(scope: Scope) -> impl Iterator<Item = (String, Literal)> {
+    let toggles = match scope {
+        Scope::All => TOGGLES.as_slice(),
+        Scope::Plugins => &[],
+    };
+    toggles
+        .iter()
+        .map(|t| (t.key.to_owned(), Literal::Bool(t.default)))
+        .chain(plugins::setting_keys())
+}
+
+fn import_all(_: &'static str) {
+    import_settings(Scope::All);
+}
+
+fn import_plugins(_: &'static str) {
+    import_settings(Scope::Plugins);
+}
+
+fn export_all(_: &'static str) {
+    export_settings(Scope::All);
+}
+
+fn export_plugins(_: &'static str) {
+    export_settings(Scope::Plugins);
+}
+
+fn import_settings(scope: Scope) {
     std::thread::spawn(move || {
         let Some(path) = pick(None) else { return };
         let mut bytes = Vec::new();
@@ -194,12 +227,7 @@ fn import_settings(label: &'static str) {
                 true => Err("that file is too large to be a settings backup".to_owned()),
                 false => serde_json::from_slice(&bytes).map_err(|err| err.to_string()),
             });
-        let toggles = TOGGLES
-            .iter()
-            .filter(|_| label == "Import All Settings")
-            .map(|t| (t.key.to_owned(), Literal::Bool(t.default)));
-        let keys = toggles.chain(plugins::setting_keys());
-        let imported = json.and_then(|json| settings_model::import(&json, keys).map_err(|err| err.to_string()));
+        let imported = json.and_then(|json| settings_model::import(&json, keys(scope)).map_err(|err| err.to_string()));
         match imported {
             Ok(0) => notifications::show(report(
                 "Failed to import settings: That file has no Equicord settings.".to_owned(),
@@ -213,22 +241,20 @@ fn import_settings(label: &'static str) {
     });
 }
 
-fn export_settings(label: &'static str) {
+fn export_settings(scope: Scope) {
     std::thread::spawn(move || {
         if let Err(unknown) = settings_model::known() {
             report(unknown.to_owned());
             return;
         }
-        let all = label == "Export All Settings";
-        let Some(path) = pick(Some(if all { "all" } else { "plugins" })) else {
+        let name = match scope {
+            Scope::All => "all",
+            Scope::Plugins => "plugins",
+        };
+        let Some(path) = pick(Some(name)) else {
             return;
         };
-        let toggles = TOGGLES
-            .iter()
-            .filter(|_| all)
-            .map(|t| (t.key.to_owned(), Literal::Bool(t.default)));
-        let keys = toggles.chain(plugins::setting_keys());
-        let text = serde_json::to_string_pretty(&settings_model::export(keys)).unwrap_or_default();
+        let text = serde_json::to_string_pretty(&settings_model::export(keys(scope))).unwrap_or_default();
         match std::fs::write(&path, text) {
             Ok(()) => {
                 report(format!("Exported to {}.", path.display()));
@@ -281,11 +307,11 @@ pub fn render(g: &Gpui) -> Div {
         "Import All Settings",
         "Import All Settings",
         SECONDARY,
-        import_settings,
+        import_all,
     );
     page = g.child(
         page,
-        g.button_for(import, "Import Plugins", "Import Plugins", PRIMARY, import_settings),
+        g.button_for(import, "Import Plugins", "Import Plugins", PRIMARY, import_plugins),
     );
     page = g.child(page, g.divider());
     page = g.child(
@@ -300,14 +326,30 @@ pub fn render(g: &Gpui) -> Div {
         "Export All Settings",
         "Export All Settings",
         SECONDARY,
-        export_settings,
+        export_all,
     );
     page = g.child(
         page,
-        g.button_for(export, "Export Plugins", "Export Plugins", PRIMARY, export_settings),
+        g.button_for(export, "Export Plugins", "Export Plugins", PRIMARY, export_plugins),
     );
     if let Some(status) = status {
         page = g.child(page, g.text(status, 14.0, 0.0, MUTED));
     }
     g.center(page)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_all_scope_holds_the_top_level_toggles() {
+        let all: Vec<String> = keys(Scope::All).map(|(key, _)| key).collect();
+        let plugins: Vec<String> = keys(Scope::Plugins).map(|(key, _)| key).collect();
+        for toggle in &TOGGLES {
+            assert!(all.iter().any(|key| key == toggle.key), "{}", toggle.key);
+        }
+        assert_eq!(all.len(), plugins.len() + TOGGLES.len());
+        assert_eq!(all[TOGGLES.len()..], plugins[..]);
+    }
 }
