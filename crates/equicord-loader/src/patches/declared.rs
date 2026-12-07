@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use iced_x86::{Decoder, DecoderOptions};
+use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind};
 use serde_json::Value;
 
 use crate::utils::image::Image;
@@ -125,11 +125,109 @@ fn locate_skip(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, St
         .read(*addr, replace.len())
         .ok_or("skip is outside the image")?
         .to_vec();
-    Ok(Site {
+    let site = Site {
         addr: *addr,
         original,
         replace: replace.clone(),
-    })
+    };
+    guards_the_load(image, text, &site).map_err(|why| format!("skip refused, {why}"))?;
+    Ok(site)
+}
+
+fn guards_the_load(image: &Image, text: &str, site: &Site) -> Result<(), String> {
+    let start = image
+        .function_start(site.addr)
+        .ok_or("the site is outside every function")?;
+    let mut loads: Vec<usize> = functions(image, text)
+        .into_iter()
+        .flat_map(|function| image.lea_refs(function))
+        .filter(|&load| image.function_start(load) == Some(start))
+        .collect();
+    loads.sort_unstable();
+    loads.dedup();
+    if let Some(earlier) = loads.iter().find(|&&load| load < site.addr) {
+        return Err(format!("a load at {earlier:#x} sits before the site"));
+    }
+    let [load] = loads[..] else {
+        return Err(format!("{} loads follow the site in its function", loads.len()));
+    };
+    let code = image
+        .read(site.addr, load - site.addr)
+        .ok_or("the code before the load is unreadable")?;
+    let instructions: Vec<Instruction> = Decoder::with_ip(64, code, site.addr as u64, DecoderOptions::NONE)
+        .into_iter()
+        .collect();
+    let branch = instructions[0];
+    if !branch.is_jcc_short_or_near() {
+        return Err("the site is not a conditional branch".to_owned());
+    }
+    if instructions[1..].iter().any(Instruction::is_jcc_short_or_near) {
+        return Err("another conditional branch sits between the site and the load".to_owned());
+    }
+    let (_, end) = image
+        .function_bounds(site.addr)
+        .ok_or("the site is outside every function")?;
+    let body = image.read(start, end - start).ok_or("the function is unreadable")?;
+    let whole: Vec<Instruction> = Decoder::with_ip(64, body, start as u64, DecoderOptions::NONE)
+        .into_iter()
+        .collect();
+    let load_end = whole
+        .iter()
+        .find(|ins| ins.ip() as usize == load)
+        .map(|ins| ins.next_ip() as usize)
+        .ok_or("the load does not decode from the function start")?;
+    if let Some(indirect) = whole
+        .iter()
+        .find(|ins| ins.flow_control() == FlowControl::IndirectBranch)
+    {
+        return Err(format!(
+            "the function jumps through a register or memory at {:#x}",
+            indirect.ip()
+        ));
+    }
+    if let Some(other) = whole.iter().find(|ins| {
+        ins.ip() as usize != site.addr
+            && ins.op0_kind() == OpKind::NearBranch64
+            && ins.mnemonic() != Mnemonic::Call
+            && (site.addr + 1..=load_end).contains(&(ins.near_branch_target() as usize))
+    }) {
+        return Err(format!(
+            "the branch at {:#x} also lands between the site and the load",
+            other.ip()
+        ));
+    }
+    let target = branch.near_branch_target() as usize;
+    let after = site.addr + branch.len();
+    let short = branch.len() == 2;
+    match &site.replace[..] {
+        nops if nops.iter().all(|&byte| byte == 0x90) && nops.len() == branch.len() => {
+            if !(after < target && target <= load) {
+                return Err(format!(
+                    "the branch to {target:#x} does not jump toward the load at {load:#x}"
+                ));
+            }
+            let leaves = instructions.iter().any(|ins| {
+                (after..target).contains(&(ins.ip() as usize))
+                    && match ins.flow_control() {
+                        FlowControl::Return => true,
+                        FlowControl::UnconditionalBranch => {
+                            !(site.addr..=load).contains(&(ins.near_branch_target() as usize))
+                        }
+                        _ => false,
+                    }
+            });
+            if leaves {
+                Ok(())
+            } else {
+                Err("the code the removed branch falls into does not leave before the load".to_owned())
+            }
+        }
+        [0xEB] if short && target > load => Ok(()),
+        [0x90, 0xE9] if !short && target > load => Ok(()),
+        replace => Err(format!(
+            "{replace:02X?} does not turn the branch to {target:#x} into a jump past the load at {load:#x}"
+        )),
+    }
 }
 
 fn locate(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, String> {
@@ -277,9 +375,7 @@ pub fn toggle(plugin: &str, enabled: bool) {
 mod tests {
     use serde_json::json;
 
-    use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind};
-
-    use super::{anchored, functions, hex, locate, owner, Patched, Site};
+    use super::{anchored, guards_the_load, hex, locate, owner, Patched, Site};
     use crate::utils::image::Image;
     use crate::utils::pins::{Byte, Pins};
 
@@ -366,102 +462,6 @@ mod tests {
         );
     }
 
-    fn guards_the_load(image: &Image, text: &str, site: &Site) -> Result<(), String> {
-        let start = image
-            .function_start(site.addr)
-            .ok_or("the site is outside every function")?;
-        let mut loads: Vec<usize> = functions(image, text)
-            .into_iter()
-            .flat_map(|function| image.lea_refs(function))
-            .filter(|&load| image.function_start(load) == Some(start))
-            .collect();
-        loads.sort_unstable();
-        loads.dedup();
-        if let Some(earlier) = loads.iter().find(|&&load| load < site.addr) {
-            return Err(format!("a load at {earlier:#x} sits before the site"));
-        }
-        let [load] = loads[..] else {
-            return Err(format!("{} loads follow the site in its function", loads.len()));
-        };
-        let code = image
-            .read(site.addr, load - site.addr)
-            .ok_or("the code before the load is unreadable")?;
-        let instructions: Vec<Instruction> = Decoder::with_ip(64, code, site.addr as u64, DecoderOptions::NONE)
-            .into_iter()
-            .collect();
-        let branch = instructions[0];
-        if !branch.is_jcc_short_or_near() {
-            return Err("the site is not a conditional branch".to_owned());
-        }
-        if instructions[1..].iter().any(Instruction::is_jcc_short_or_near) {
-            return Err("another conditional branch sits between the site and the load".to_owned());
-        }
-        let (_, end) = image
-            .function_bounds(site.addr)
-            .ok_or("the site is outside every function")?;
-        let body = image.read(start, end - start).ok_or("the function is unreadable")?;
-        let whole: Vec<Instruction> = Decoder::with_ip(64, body, start as u64, DecoderOptions::NONE)
-            .into_iter()
-            .collect();
-        let load_end = whole
-            .iter()
-            .find(|ins| ins.ip() as usize == load)
-            .map(|ins| ins.next_ip() as usize)
-            .ok_or("the load does not decode from the function start")?;
-        if let Some(indirect) = whole
-            .iter()
-            .find(|ins| ins.flow_control() == FlowControl::IndirectBranch)
-        {
-            return Err(format!(
-                "the function jumps through a register or memory at {:#x}",
-                indirect.ip()
-            ));
-        }
-        if let Some(other) = whole.iter().find(|ins| {
-            ins.ip() as usize != site.addr
-                && ins.op0_kind() == OpKind::NearBranch64
-                && ins.mnemonic() != Mnemonic::Call
-                && (site.addr + 1..=load_end).contains(&(ins.near_branch_target() as usize))
-        }) {
-            return Err(format!(
-                "the branch at {:#x} also lands between the site and the load",
-                other.ip()
-            ));
-        }
-        let target = branch.near_branch_target() as usize;
-        let after = site.addr + branch.len();
-        let short = branch.len() == 2;
-        match &site.replace[..] {
-            nops if nops.iter().all(|&byte| byte == 0x90) && nops.len() == branch.len() => {
-                if !(after < target && target <= load) {
-                    return Err(format!(
-                        "the branch to {target:#x} does not jump toward the load at {load:#x}"
-                    ));
-                }
-                let leaves = instructions.iter().any(|ins| {
-                    (after..target).contains(&(ins.ip() as usize))
-                        && match ins.flow_control() {
-                            FlowControl::Return => true,
-                            FlowControl::UnconditionalBranch => {
-                                !(site.addr..=load).contains(&(ins.near_branch_target() as usize))
-                            }
-                            _ => false,
-                        }
-                });
-                if leaves {
-                    Ok(())
-                } else {
-                    Err("the code the removed branch falls into does not leave before the load".to_owned())
-                }
-            }
-            [0xEB] if short && target > load => Ok(()),
-            [0x90, 0xE9] if !short && target > load => Ok(()),
-            replace => Err(format!(
-                "{replace:02X?} does not turn the branch to {target:#x} into a jump past the load at {load:#x}"
-            )),
-        }
-    }
-
     // The branch before the gate screen's load; a new branch in between would be
     // picked silently, so the sites are pinned here.
     #[test]
@@ -473,11 +473,13 @@ mod tests {
             };
             let site = locate(&image, &patch, &[]).unwrap();
             assert_eq!(site.original.len(), site.replace.len(), "{variable}");
-            assert_eq!(
-                guards_the_load(&image, patch["find"].as_str().unwrap(), &site),
-                Ok(()),
-                "{variable}"
-            );
+            let wrong = Site {
+                addr: site.addr,
+                original: site.original.clone(),
+                replace: vec![0xCC; site.replace.len()],
+            };
+            let refused = guards_the_load(&image, patch["find"].as_str().unwrap(), &wrong).unwrap_err();
+            assert!(refused.contains("does not turn the branch"), "{variable}: {refused}");
             let mut pins = Pins::open(&image, "declared.gate_skip");
             pins.address("site", site.addr);
             pins.list("original", site.original.iter().copied().map(Byte));
