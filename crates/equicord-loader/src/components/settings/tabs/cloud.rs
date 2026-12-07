@@ -71,6 +71,8 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static ARMED: AtomicBool = AtomicBool::new(false);
 static INVALID: AtomicBool = AtomicBool::new(false);
 static CUSTOM: AtomicBool = AtomicBool::new(false);
+// Set from the click that turns integration on until its check of the account ends.
+static ENABLING: AtomicBool = AtomicBool::new(false);
 static USER: Mutex<Option<String>> = Mutex::new(None);
 
 fn report(status: String) {
@@ -79,6 +81,7 @@ fn report(status: String) {
         // Native text is borrowed for as long as Phoenix keeps the element.
         *slot = Some(Box::leak(status.into_boxed_str()));
     }
+    ENABLING.store(false, Ordering::Release);
     BUSY.store(false, Ordering::Release);
 }
 
@@ -339,12 +342,23 @@ fn authorize() {
     });
 }
 
+fn connected(state: &Value, base: &str, user: Option<&str>) -> bool {
+    user.is_some_and(|id| state["secrets"][format!("{base}:{id}")].is_string())
+}
+
 fn enable(_: &'static str, on: bool) {
     if !on {
         ARMED.store(false, Ordering::Relaxed);
+        ENABLING.store(false, Ordering::Release);
         return settings_model::set(AUTHENTICATED, false);
     }
+    let user = USER.lock().unwrap_or_else(|err| err.into_inner()).clone();
+    if connected(&state(), &base(), user.as_deref()) {
+        ARMED.store(false, Ordering::Relaxed);
+        return settings_model::set(AUTHENTICATED, true);
+    }
     if begin() {
+        ENABLING.store(true, Ordering::Release);
         authorize();
     }
 }
@@ -664,7 +678,7 @@ pub fn render(g: &Gpui) -> Div {
             AUTHENTICATED,
             "Enable Cloud Integration",
             "Connect to the cloud backend for settings synchronization. This will request authorization if you haven't set up cloud integration yet.",
-            authenticated,
+            authenticated || ENABLING.load(Ordering::Acquire),
             enable,
         ),
     );
@@ -847,6 +861,21 @@ mod tests {
             let response = json!({ "downloads": [{ "key": "settings", "value": value }] });
             assert_eq!(super::downloaded(&response), Some(Value::from(text)));
         }
+    }
+
+    #[test]
+    fn only_the_signed_in_account_with_a_secret_on_this_backend_is_connected() {
+        let state = json!({ "secrets": { "https://cloud.equicord.org:390884143749136386": "made-up-secret" } });
+        let connected = |base, user| super::connected(&state, base, user);
+        assert!(connected("https://cloud.equicord.org", Some("390884143749136386")));
+        assert!(!connected("https://cloud.equicord.org", Some("1")));
+        assert!(!connected("https://api.vencord.dev", Some("390884143749136386")));
+        assert!(!connected("https://cloud.equicord.org", None));
+        assert!(!super::connected(
+            &json!({}),
+            "https://cloud.equicord.org",
+            Some("390884143749136386")
+        ));
     }
 
     #[test]
