@@ -2,6 +2,7 @@ mod engine;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
@@ -61,6 +62,47 @@ static TASKS: Mutex<Option<Sender<Task>>> = Mutex::new(None);
 fn send(task: Task) -> bool {
     let sender = TASKS.lock().ok().and_then(|tasks| tasks.clone());
     sender.is_some_and(|sender| sender.send(task).is_ok())
+}
+
+const AFTER_QUEUE: usize = 4096;
+static AFTER_QUEUED: AtomicUsize = AtomicUsize::new(0);
+static AFTER_DROPPED: AtomicUsize = AtomicUsize::new(0);
+static DROPS_REPORTED: Mutex<Option<Instant>> = Mutex::new(None);
+const DROPS_REPORTED_EVERY: Duration = Duration::from_secs(10);
+
+fn send_after(event: &str, data: &str) {
+    if AFTER_QUEUED.load(Ordering::Relaxed) >= AFTER_QUEUE {
+        AFTER_DROPPED.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    AFTER_QUEUED.fetch_add(1, Ordering::Relaxed);
+    if !send(Task::After {
+        event: event.to_owned(),
+        data: data.to_owned(),
+    }) {
+        after_taken();
+    }
+}
+
+fn after_taken() {
+    let waiting = AFTER_QUEUED
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |queued| queued.checked_sub(1))
+        .map_or(0, |before| before - 1);
+    if AFTER_DROPPED.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let Ok(mut reported) = DROPS_REPORTED.lock() else {
+        return;
+    };
+    if waiting > 0 && reported.is_some_and(|at| at.elapsed() < DROPS_REPORTED_EVERY) {
+        return;
+    }
+    *reported = Some(Instant::now());
+    drop(reported);
+    log(&format!(
+        "plugins: {} events never reached plugins, {AFTER_QUEUE} were already waiting",
+        AFTER_DROPPED.swap(0, Ordering::Relaxed)
+    ));
 }
 
 fn ask(event: &str, data: &str) -> Verdict {
