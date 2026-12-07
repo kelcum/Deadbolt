@@ -83,27 +83,62 @@ pub(super) fn intern(text: String) -> &'static str {
 // Users whose profile Discord refuses, so Phoenix's profile view would show only the ID.
 static REFUSED: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 
-// The asset path once the avatar is downloaded. The first call starts the
-// download: GET /users/<id>/profile for the hash, then the CDN, or Discord's default avatar.
+#[cfg(windows)]
+enum Avatar {
+    Loading,
+    Ready(&'static str),
+    Failed(std::time::Instant),
+}
+
+// How long a failed avatar waits before the next draw asks for it again.
+#[cfg(windows)]
+const RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[cfg(windows)]
+fn wanted(avatar: Option<&Avatar>, now: std::time::Instant) -> bool {
+    match avatar {
+        None => true,
+        Some(Avatar::Loading | Avatar::Ready(_)) => false,
+        Some(Avatar::Failed(at)) => now.saturating_duration_since(*at) >= RETRY,
+    }
+}
+
+// Discord's answer for a profile it will not show, as opposed to a lookup that failed.
+#[cfg(windows)]
+fn refuses(status: u16) -> bool {
+    matches!(status, 403 | 404)
+}
+
+// The asset path once the avatar is downloaded. A call starts the download when none
+// runs: GET /users/<id>/profile for the hash, then the CDN, or Discord's default avatar.
 #[cfg(windows)]
 fn avatar(id: u64) -> Option<&'static str> {
-    static AVATARS: Mutex<BTreeMap<u64, Option<&'static str>>> = Mutex::new(BTreeMap::new());
-    let mut avatars = AVATARS.lock().unwrap_or_else(|err| err.into_inner());
-    if let Some(path) = avatars.get(&id) {
-        return *path;
+    static AVATARS: Mutex<BTreeMap<u64, Avatar>> = Mutex::new(BTreeMap::new());
+    fn settle(id: u64, avatar: Avatar) {
+        AVATARS.lock().unwrap_or_else(|err| err.into_inner()).insert(id, avatar);
     }
-    avatars.insert(id, None);
+    let mut avatars = AVATARS.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(Avatar::Ready(path)) = avatars.get(&id) {
+        return Some(path);
+    }
+    if !wanted(avatars.get(&id), std::time::Instant::now()) {
+        return None;
+    }
+    avatars.insert(id, Avatar::Loading);
     drop(avatars);
     let request = serde_json::json!({ "method": "GET", "path": format!("/users/{id}/profile") }).to_string();
     rest::send(&request, move |result| {
         // Discord refuses profiles of users you share no server with; those get the default avatar.
         let user = match result {
             Ok(response) if response.status == 200 => serde_json::from_str::<Value>(&response.text).unwrap_or_default(),
+            Ok(response) if refuses(response.status) => {
+                REFUSED.lock().unwrap_or_else(|err| err.into_inner()).insert(id);
+                Value::Null
+            }
             failed => {
                 let reason = failed.map_or_else(|err| err, |response| format!("status {}", response.status));
                 crate::log(&format!("plugins: avatar {id} lookup failed: {reason}"));
-                REFUSED.lock().unwrap_or_else(|err| err.into_inner()).insert(id);
-                Value::Null
+                return settle(id, Avatar::Failed(std::time::Instant::now()));
             }
         };
         let hash = user["user"]["avatar"].as_str().map(str::to_owned);
@@ -113,14 +148,12 @@ fn avatar(id: u64) -> Option<&'static str> {
                 None => format!("https://cdn.discordapp.com/embed/avatars/{}.png", (id >> 22) % 6),
             };
             let Some(bytes) = recognition::download(&url) else {
-                return crate::log(&format!("plugins: avatar {id} could not be downloaded"));
+                crate::log(&format!("plugins: avatar {id} could not be downloaded"));
+                return settle(id, Avatar::Failed(std::time::Instant::now()));
             };
             let path = intern(format!("equicord/avatars/{id}.png"));
             artwork::add(path, Vec::leak(bytes));
-            AVATARS
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .insert(id, Some(path));
+            settle(id, Avatar::Ready(path));
         });
     });
     None
@@ -666,6 +699,27 @@ pub fn render(g: &Gpui) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn an_avatar_is_asked_for_once_and_again_only_a_minute_after_it_failed() {
+        let now = std::time::Instant::now();
+        assert!(wanted(None, now));
+        assert!(!wanted(Some(&Avatar::Loading), now));
+        assert!(!wanted(Some(&Avatar::Ready("equicord/avatars/1.png")), now));
+        assert!(!wanted(
+            Some(&Avatar::Failed(now)),
+            now + RETRY - std::time::Duration::from_secs(1)
+        ));
+        assert!(wanted(Some(&Avatar::Failed(now)), now + RETRY));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_profile_discord_will_not_show_is_refused() {
+        assert_eq!([403, 404].map(refuses), [true, true]);
+        assert_eq!([200, 401, 429, 500, 503].map(refuses), [false; 5]);
+    }
 
     const PLUGIN: Plugin = Plugin {
         name: "BetterFolders",

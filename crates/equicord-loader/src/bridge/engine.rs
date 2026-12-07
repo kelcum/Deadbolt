@@ -33,6 +33,8 @@ type Subscriptions = HashMap<(String, String), (u64, Vec<String>)>;
 
 type Subscriptions = HashMap<(String, String), (u64, Vec<String>)>;
 
+type Subscriptions = HashMap<(String, String), (u64, Vec<String>)>;
+
 #[derive(Default)]
 struct Shared {
     owner: gateway::Owner,
