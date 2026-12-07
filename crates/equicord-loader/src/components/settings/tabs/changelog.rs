@@ -106,9 +106,12 @@ fn state() -> Value {
 }
 
 fn save(update: impl FnOnce(&mut Value)) {
+    // Held from the read of changelog.json to the end of its write.
+    static FILE: Mutex<()> = Mutex::new(());
+    let _file = FILE.lock().unwrap_or_else(|err| err.into_inner());
     let mut state = state();
     update(&mut state);
-    if let Err(err) = std::fs::write(home().join("settings").join("changelog.json"), state.to_string()) {
+    if let Err(err) = super::store("changelog.json", &state) {
         log(&format!("changelog: changelog.json could not be saved: {err}"));
     }
 }

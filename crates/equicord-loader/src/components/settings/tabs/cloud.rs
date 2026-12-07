@@ -142,11 +142,7 @@ fn save(update: impl FnOnce(&mut Value)) -> bool {
     let _file = FILE.lock().unwrap_or_else(|err| err.into_inner());
     let mut state = state();
     update(&mut state);
-    let dir = home().join("settings");
-    let staged = dir.join("cloud.json.tmp");
-    let written = std::fs::create_dir_all(&dir)
-        .and_then(|()| std::fs::write(&staged, state.to_string()))
-        .and_then(|()| std::fs::rename(&staged, dir.join("cloud.json")));
+    let written = super::store("cloud.json", &state);
     if let Err(err) = &written {
         log(&format!("cloud: cloud.json could not be saved: {err}"));
     }
