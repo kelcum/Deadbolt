@@ -20,6 +20,7 @@ pub static PLUGIN: Plugin = define_plugin! {
     authors: &[Dev { name: "thororen", id: 848339671629299742 }],
     tags: &["Developers"],
     enabled_by_default: true,
+    restart_needed: true,
 };
 
 #[link(name = "kernel32")]
@@ -180,7 +181,9 @@ pub fn enable(image: &Image) -> String {
         == Code::Je_rel8_64
     {
         // SAFETY: replacing the readiness je rel8 with two NOPs in the image's code.
-        unsafe { image.write(render_je, &[0x90, 0x90]) };
+        if !unsafe { image.write(render_je, &[0x90, 0x90]) } {
+            status.push_str("; render je could not be written");
+        }
     } else {
         status.push_str("; render je guard mismatch, left unpatched");
     }
@@ -197,7 +200,9 @@ pub fn enable(image: &Image) -> String {
                 == Code::Jne_rel8_64
             {
                 // SAFETY: flipping the jne opcode to jmp (rel8 unchanged) in the image's code.
-                unsafe { image.write(jne, &[0xEB]) };
+                if !unsafe { image.write(jne, &[0xEB]) } {
+                    status.push_str("; popout jne could not be written");
+                }
             } else {
                 status.push_str("; popout jne guard mismatch, left unpatched");
             }

@@ -78,10 +78,12 @@ fn on_attach() {
     #[cfg(any(windows, target_os = "linux"))]
     status.extend(host.as_ref().map(bridge::patch_builtins).unwrap_or_default());
     #[cfg(windows)]
-    status.push(host.as_ref().map_or_else(
-        || "devtools: host image not found".to_owned(),
-        plugins::devtools::enable,
-    ));
+    if plugins::devtools::PLUGIN.enabled() {
+        status.push(host.as_ref().map_or_else(
+            || "devtools: host image not found".to_owned(),
+            plugins::devtools::enable,
+        ));
+    }
     #[cfg(any(windows, target_os = "linux"))]
     status.push(
         host.as_ref()
