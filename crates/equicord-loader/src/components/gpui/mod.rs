@@ -543,8 +543,8 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
                 return None;
             }
             let thunk = Decoder::with_ip(64, image.read(layout, 0x10)?, layout as u64, DecoderOptions::NONE).decode();
-            if thunk.mnemonic() == Mnemonic::Jmp && thunk.op0_kind() == OpKind::NearBranch64 {
-                layout = thunk.near_branch_target() as usize;
+            if thunk.mnemonic() == Mnemonic::Jmp {
+                layout = locate::branch_target(image, &thunk)?;
             }
             Decoder::with_ip(64, image.read(layout, 0x100)?, layout as u64, DecoderOptions::NONE)
                 .into_iter()

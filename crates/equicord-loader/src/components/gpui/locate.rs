@@ -128,16 +128,29 @@ impl Raster {
             .into_iter()
             .flat_map(|literal| image.lea_refs(literal));
         choose(sites, Survivors::One, |site| {
-            let fourth = decode(image, site, 0x20)?
+            let setup: Vec<Instruction> = decode(image, site, 0x20)?.into_iter().collect();
+            if !setup.iter().any(|ins| ins.mnemonic() == Mnemonic::Call) {
+                return Err("no call follows the asset".to_owned());
+            }
+            let fourth = setup
                 .into_iter()
                 .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
-                .filter(|ins| ins.op0_register() == args[3] && ins.op1_kind() == OpKind::Memory)
-                .find_map(|ins| match ins.mnemonic() {
-                    Mnemonic::Lea if ins.is_ip_rel_memory_operand() => Some(RasterArg::Location),
-                    Mnemonic::Mov if !ins.is_ip_rel_memory_operand() => Some(RasterArg::App),
-                    _ => None,
+                .filter(|ins| {
+                    ins.op0_kind() == OpKind::Register
+                        && ins.op0_register().full_register() == args[3]
+                        && !matches!(ins.mnemonic(), Mnemonic::Cmp | Mnemonic::Test)
                 })
+                .last()
                 .ok_or("fourth argument not set")?;
+            let fourth = match (fourth.mnemonic(), fourth.op1_kind()) {
+                _ if fourth.op0_register() != args[3] => {
+                    return Err("fourth argument set in part".to_owned());
+                }
+                (Mnemonic::Lea, OpKind::Memory) if fourth.is_ip_rel_memory_operand() => RasterArg::Location,
+                (Mnemonic::Mov, OpKind::Memory) if !fourth.is_ip_rel_memory_operand() => RasterArg::App,
+                (Mnemonic::Mov, OpKind::Register) => RasterArg::App,
+                _ => return Err(format!("fourth argument set by an unknown {:?}", fourth.mnemonic())),
+            };
             let calls = direct_calls(image, site, 0x85, false)?;
             let [construct, width, height, add] = calls[..] else {
                 return Err(format!("{} calls after the asset, not 4", calls.len()));
@@ -598,14 +611,27 @@ pub struct Sidebar {
 }
 
 fn page_read(image: &Image, function: usize, arg: Register) -> Option<usize> {
-    let mut copies = vec![arg];
+    let (mut copies, mut spills) = (vec![arg], Vec::new());
     decode(image, function, 0x200).ok()?.into_iter().find_map(|ins| {
+        let slot = (ins.memory_index() == Register::None && matches!(ins.memory_base(), Register::RSP | Register::RBP))
+            .then(|| (ins.memory_base(), ins.memory_displacement64()));
+        let moves = ins.mnemonic() == Mnemonic::Mov;
+        if let (OpKind::Memory, Some(slot)) = (ins.op0_kind(), slot) {
+            spills.retain(|&spill| spill != slot);
+            if moves && ins.op1_kind() == OpKind::Register && copies.contains(&ins.op1_register()) {
+                spills.push(slot);
+            }
+        }
         if ins.op0_kind() == OpKind::Register {
             copies.retain(|&copy| copy != ins.op0_register());
-            if ins.mnemonic() == Mnemonic::Mov
-                && ins.op1_kind() == OpKind::Register
-                && copies.contains(&ins.op1_register())
-            {
+            let copied = match ins.op1_kind() {
+                OpKind::Register => copies.contains(&ins.op1_register()),
+                OpKind::Memory => {
+                    ins.memory_size() == MemorySize::UInt64 && slot.is_some_and(|slot| spills.contains(&slot))
+                }
+                _ => false,
+            };
+            if moves && copied {
                 copies.push(ins.op0_register());
             }
         }
@@ -1659,6 +1685,9 @@ mod tests {
 
     #[test]
     fn locates_linux_builders() {
-        located("EQUICORD_TEST_ELF");
+        let Some((_memory, _image, builders)) = located("EQUICORD_TEST_ELF") else {
+            return;
+        };
+        assert_eq!(builders.raster.fourth, RasterArg::App);
     }
 }
