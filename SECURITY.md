@@ -6,7 +6,7 @@ There are no releases yet. Fixes land on `dev`, so the newest commit on `dev` is
 
 ## Reporting a vulnerability
 
-Report it privately through GitHub: open the [Security tab](https://github.com/Equicord/Equicord-2/security) of this repository and choose "Report a vulnerability", or go straight to the [new advisory form](https://github.com/Equicord/Equicord-2/security/advisories/new).
+Report it privately through GitHub: open the [Security tab](https://github.com/Equicord/Equicord/security) of this repository and choose "Report a vulnerability", or go straight to the [new advisory form](https://github.com/Equicord/Equicord/security/advisories/new).
 
 Do not open an issue or a pull request for it, and do not post it in the Discord server.
 
@@ -35,6 +35,6 @@ Out of scope:
 
 - That Equicord changes Discord at all, or that using it is against Discord's terms of service.
 - Bugs in Discord Phoenix that exist without Equicord. Those go to Discord.
-- A patch or plugin that stopped working after a Discord update. That is a normal [bug report](https://github.com/Equicord/Equicord-2/issues/new/choose).
+- A patch or plugin that stopped working after a Discord update. That is a normal [bug report](https://github.com/Equicord/Equicord/issues/new/choose).
 - Attacks that need code already running as the user or an administrator on the machine.
 - Plugins and forks that are not in this repository.

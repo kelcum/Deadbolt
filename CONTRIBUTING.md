@@ -25,8 +25,8 @@ You need:
 - [Node.js](https://nodejs.org) 22.18 or newer and [pnpm](https://pnpm.io). Node runs `plugins/bundle.ts` directly, which older versions cannot.
 
 ```sh
-git clone https://github.com/Equicord/Equicord-2
-cd Equicord-2
+git clone https://github.com/Equicord/Equicord
+cd Equicord
 git switch dev
 pnpm --dir plugins install --frozen-lockfile
 pnpm --dir plugins run bundle
