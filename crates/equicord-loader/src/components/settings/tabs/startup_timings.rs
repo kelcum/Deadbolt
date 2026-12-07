@@ -2,11 +2,50 @@ use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use crate::components::gpui::{Div, Gpui, SharedString};
+
+use super::plugins::intern;
+
+// How long an unfinished trace is shown before the log is read again.
+const RELOAD: Duration = Duration::from_secs(2);
+
+// What the page shows. Phoenix writes its summary last, so a trace with one is finished.
+#[derive(Clone, Copy)]
+struct Report {
+    summary: &'static str,
+    columns: Option<[&'static str; 4]>,
+    finished: bool,
+    read: Instant,
+}
+
+fn outdated(finished: bool, age: Duration) -> bool {
+    !finished && age >= RELOAD
+}
+
+fn report() -> Report {
+    let (summary, columns, finished) = match load() {
+        Ok(trace) => match trace.events.first() {
+            Some(first) => (
+                format!("Trace ended at {}", trace.end),
+                Some(columns(&trace, first.uptime).map(intern)),
+                !trace.summary.is_empty(),
+            ),
+            None => ("Phoenix has not recorded any startup timings.".into(), None, false),
+        },
+        Err(err) => (format!("Unable to read Phoenix startup timings: {err}"), None, false),
+    };
+    Report {
+        summary: intern(summary),
+        columns,
+        finished,
+        read: Instant::now(),
+    }
+}
 
 #[derive(Default)]
 struct Trace {
@@ -216,20 +255,17 @@ fn columns(trace: &Trace, first: u64) -> [String; 4] {
 }
 
 pub fn render(g: &Gpui) -> Div {
-    // The native elements borrow their text.
-    static REPORT: OnceLock<(String, Option<[String; 4]>)> = OnceLock::new();
-    let (summary, values) = REPORT.get_or_init(|| match load() {
-        Ok(trace) => match trace.events.first() {
-            Some(first) => (
-                format!("Trace ended at {}", trace.end),
-                Some(columns(&trace, first.uptime)),
-            ),
-            None => ("Phoenix has not recorded any startup timings.".into(), None),
-        },
-        Err(err) => (format!("Unable to read Phoenix startup timings: {err}"), None),
-    });
+    static REPORT: Mutex<Option<Report>> = Mutex::new(None);
+    let mut shown = REPORT.lock().unwrap_or_else(|err| err.into_inner());
+    if shown.is_none_or(|report| outdated(report.finished, report.read.elapsed())) {
+        *shown = Some(report());
+    }
+    let Some(Report { summary, columns, .. }) = *shown else {
+        return g.div();
+    };
+    drop(shown);
     let heading = g.text_block(&SharedString::new("Startup Timings"), &SharedString::new(summary));
-    let Some(values) = values else { return heading };
+    let Some(values) = columns else { return heading };
 
     let mut table = g.gap(g.flex(g.div()), 18.0);
     for (title, values) in ["Start", "Interval", "Delta", "Event"].into_iter().zip(values) {
@@ -246,6 +282,13 @@ pub fn render(g: &Gpui) -> Div {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn only_an_unfinished_trace_is_read_again_and_not_before_its_wait_is_over() {
+        assert!(!outdated(true, RELOAD * 100));
+        assert!(!outdated(false, RELOAD - Duration::from_millis(1)));
+        assert!(outdated(false, RELOAD));
+    }
 
     const TRACE: &str = concat!(
         r#"{"message":"session start","fields":{"pid":7}}"#,
