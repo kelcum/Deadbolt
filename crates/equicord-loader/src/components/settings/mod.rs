@@ -466,6 +466,12 @@ pub fn install(image: &Image) -> Result<Installed, String> {
     IMAGE_BASE.store(image.base, Ordering::Relaxed);
     let developer_mode = gpui::anchor(image, b"set-devmode")?;
     let sidebar = gpui::sidebar(image, developer_mode, &PAGE_LABELS.map(|(_, _, icon)| icon))?;
+    if sidebar.last_native_page >= FIRST_PAGE {
+        return Err(format!(
+            "Phoenix has a settings page {}, and Equicord's pages start at {FIRST_PAGE}",
+            sidebar.last_native_page
+        ));
+    }
     if image.read(sidebar.icon_table, usize::from(FIRST_PAGE) * 2).is_none() {
         return Err("sidebar icon table outside image".to_owned());
     }
@@ -522,7 +528,8 @@ pub fn install(image: &Image) -> Result<Installed, String> {
     unsafe { Hook::install_all(&hooks.map(|(_, target, detour, slot)| (target, detour, slot))) }
         .map_err(|(position, err)| format!("{} {err}", hooks[position].0))?;
 
-    let status = install_section(image, &sidebar)?;
+    let status = install_section(image, &sidebar)
+        .map_err(|err| format!("{err}. The {} page hooks stay installed", hooks.len()))?;
     Ok(Installed { developer_mode, status })
 }
 

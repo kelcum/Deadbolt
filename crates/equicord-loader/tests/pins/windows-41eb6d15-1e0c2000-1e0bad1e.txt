@@ -203,6 +203,7 @@ settings.sidebar.icons.qr_code = 510
 settings.sidebar.icons.settings = 547
 settings.sidebar.label = 0x85669b0
 settings.sidebar.label_ctor = 0x97c95e0
+settings.sidebar.last_native_page = 29
 settings.sidebar.last_section_tests.0 = 0x1dbba6
 settings.sidebar.last_section_tests.1 = 0x2370c3
 settings.sidebar.last_section_tests.count = 2

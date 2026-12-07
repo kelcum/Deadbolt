@@ -154,6 +154,7 @@ settings.sidebar.icons.qr_code = 510
 settings.sidebar.icons.settings = 547
 settings.sidebar.label = 0x116b87e4
 settings.sidebar.label_ctor = 0x12cfb450
+settings.sidebar.last_native_page = 29
 settings.sidebar.last_section_tests.0 = 0xab3cd2d
 settings.sidebar.last_section_tests.count = 1
 settings.sidebar.native_starts.count = 0

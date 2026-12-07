@@ -605,6 +605,7 @@ pub struct Sidebar {
     pub native_starts: Vec<usize>,
     pub bounds: Vec<Bound>,
     pub last_section: u8,
+    pub last_native_page: u8,
     pub last_section_tests: Vec<usize>,
     pub icon_table: usize,
     pub icon_sites: Vec<usize>,
@@ -902,6 +903,20 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         return Err(format!("settings has {sections} native sections, not {SECTIONS}"));
     }
     let table_end = table + sections * ENTRY;
+    let word = |at: usize| {
+        image
+            .read(at, 8)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(usize::from_le_bytes)
+    };
+    let mut last_native_page = 0;
+    for section in (table..table_end).step_by(ENTRY) {
+        let pages = word(section + 0x30)
+            .zip(word(section + 0x38).filter(|count| (1..0x100).contains(count)))
+            .and_then(|(pages, count)| image.read(pages, count))
+            .ok_or_else(|| format!("settings section at {section:#x} has no readable page list"))?;
+        last_native_page = pages.iter().copied().fold(last_native_page, u8::max);
+    }
 
     let (rows, rows_end) = image
         .function_bounds(row_loop)
@@ -1167,6 +1182,7 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         native_starts,
         bounds,
         last_section: SECTIONS as u8 - 1,
+        last_native_page,
         last_section_tests,
         icon_table,
         icon_sites,
@@ -1671,6 +1687,7 @@ mod tests {
         );
         pins.addresses("bounds", s.bounds.iter().map(|bound| bound.at));
         pins.addresses("last_section_tests", s.last_section_tests.iter().copied());
+        pins.pin("last_native_page", Id(usize::from(s.last_native_page)));
         pins.addresses("icon_sites", s.icon_sites.iter().copied());
         drop(pins);
         Some((memory, image, builders))
