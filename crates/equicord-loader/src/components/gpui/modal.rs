@@ -1971,7 +1971,7 @@ impl Gpui {
     // the app and window.
     pub fn text_input(
         &self,
-        mut parent: Div,
+        parent: impl FnOnce() -> Div,
         id: &'static str,
         value: &str,
         placeholder: &str,
@@ -2056,7 +2056,7 @@ impl Gpui {
             let new: extern "C" fn(*mut u8, *const [u8; 0x20]) = transmute(inputs.input_new);
             new(input.0.as_mut_ptr(), &fields[id].handle);
             let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(inputs.input_child);
-            child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), input.0.as_mut_ptr());
+            child(out.0.as_mut_ptr(), parent().0.as_mut_ptr(), input.0.as_mut_ptr());
         }
         drop(fields);
         if let Some(text) = changed {
@@ -2066,7 +2066,13 @@ impl Gpui {
     }
 
     // Shows the user's name as a tooltip and opens their profile on click.
-    pub fn profile_button(&self, mut parent: Div, id: &'static str, text: &'static str, user: u64) -> Option<Div> {
+    pub fn profile_button(
+        &self,
+        parent: impl FnOnce() -> Div,
+        id: &'static str,
+        text: &'static str,
+        user: u64,
+    ) -> Option<Div> {
         let &(tooltip, position) = TOOLTIP.get()?;
         let controls = CONTROLS.get().unwrap();
         let builders = &controls.builders;
@@ -2096,13 +2102,19 @@ impl Gpui {
                 &PROFILE_CALLBACK,
             );
             let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
-            child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
+            child(out.0.as_mut_ptr(), parent().0.as_mut_ptr(), button.0.as_mut_ptr());
         }
         Some(out)
     }
 
     // Opens Phoenix's modal with content(name) as its body.
-    pub fn modal_button(&self, mut parent: Div, id: &'static str, name: &'static str, content: Content) -> Option<Div> {
+    pub fn modal_button(
+        &self,
+        parent: impl FnOnce() -> Div,
+        id: &'static str,
+        name: &'static str,
+        content: Content,
+    ) -> Option<Div> {
         VIEWS.get()?;
         entity_read()?;
         let controls = CONTROLS.get().unwrap();
@@ -2122,7 +2134,7 @@ impl Gpui {
                 &VIEW_CALLBACK,
             );
             let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
-            child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
+            child(out.0.as_mut_ptr(), parent().0.as_mut_ptr(), button.0.as_mut_ptr());
         }
         Some(out)
     }
@@ -2132,7 +2144,7 @@ impl Gpui {
     #[allow(clippy::too_many_arguments)]
     pub fn confirm_button(
         &self,
-        parent: Div,
+        parent: impl FnOnce() -> Div,
         label: &'static str,
         variant: u8,
         size: u8,
@@ -2144,7 +2156,7 @@ impl Gpui {
         entity_read()?;
         let action = [ask as *const Ask as usize, 0, 0];
         Some(self.any_button_with(
-            parent,
+            parent(),
             label,
             label,
             variant,
@@ -2159,7 +2171,7 @@ impl Gpui {
 
     pub fn info_button(
         &self,
-        mut parent: Div,
+        parent: impl FnOnce() -> Div,
         id: &'static str,
         name: &'static str,
         content: fn(&'static str) -> (&'static str, &'static str),
@@ -2183,7 +2195,7 @@ impl Gpui {
                 &INFO_CALLBACK,
             );
             let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
-            child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
+            child(out.0.as_mut_ptr(), parent().0.as_mut_ptr(), button.0.as_mut_ptr());
         }
         Some(out)
     }
@@ -2302,7 +2314,7 @@ mod tests {
         });
         modals_without_an_entity_read();
         assert!(Gpui
-            .modal_button(Div([0; 0x88]), "settings", "Plugin", content)
+            .modal_button(|| Div([0; 0x88]), "settings", "Plugin", content)
             .is_none());
     }
 
@@ -2313,7 +2325,7 @@ mod tests {
         }
         CONFIRM.get_or_init(|| Confirm::Records { cancel_drop: 0 });
         modals_without_an_entity_read();
-        assert!(Gpui.info_button(Div([0; 0x88]), "info", "Plugin", content).is_none());
+        assert!(Gpui.info_button(|| Div([0; 0x88]), "info", "Plugin", content).is_none());
     }
 
     fn modals_without_an_entity_read() {

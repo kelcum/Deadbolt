@@ -321,9 +321,9 @@ pub(super) fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
         ICON,
         TEXT,
     );
-    let button = g.modal_button(g.div(), id, plugin.name, modal);
+    let button = g.modal_button(|| g.div(), id, plugin.name, modal);
     let button = if button.is_none() && !settings {
-        g.info_button(g.div(), id, plugin.name, info)
+        g.info_button(|| g.div(), id, plugin.name, info)
     } else {
         button
     };
@@ -491,9 +491,11 @@ fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
                 click,
             )
         };
-        let input = g.style(g.div(), |style| {
-            style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
-        });
+        let input = || {
+            g.style(g.div(), |style| {
+                style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
+            })
+        };
         if let Some(input) = g.text_input(input, setting.key, value.as_str().unwrap_or(&text), "", edit) {
             controls = g.child(controls, input);
         } else if number {
@@ -551,7 +553,7 @@ fn modal(g: &Gpui, name: &'static str) -> Div {
                         .unwrap_or_else(|err| err.into_inner())
                         .contains(&author.id);
                     let image = match (!refused)
-                        .then(|| g.profile_button(g.div(), id, author.name, author.id))
+                        .then(|| g.profile_button(|| g.div(), id, author.name, author.id))
                         .flatten()
                     {
                         Some(button) => overlay(g, button, image),
@@ -615,7 +617,7 @@ pub fn render(g: &Gpui) -> Div {
     let mut filters = g.child(g.stack(8.0), g.text("Filters", 16.0, 700.0, TEXT));
     let search = SEARCH.lock().unwrap_or_else(|err| err.into_inner()).clone();
     if let Some(input) = g.text_input(
-        g.div(),
+        || g.div(),
         "plugin-search",
         &search,
         "Search for a plugin...",

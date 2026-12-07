@@ -444,7 +444,7 @@ pub fn render(g: &Gpui) -> Div {
         };
         controls = g.button_with(controls, label, variant, SMALL, false, None, false, toggle_logs);
         let clear = g
-            .confirm_button(g.div(), "Clear All Logs", DANGER, SMALL, None, false, &CLEAR)
+            .confirm_button(|| g.div(), "Clear All Logs", DANGER, SMALL, None, false, &CLEAR)
             .unwrap_or_else(|| {
                 let label = match ARMED.load(Ordering::Relaxed) {
                     true => "Clear All",

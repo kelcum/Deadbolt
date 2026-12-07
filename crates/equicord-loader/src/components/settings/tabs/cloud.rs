@@ -698,9 +698,11 @@ pub fn render(g: &Gpui) -> Div {
         style.px::<2>(style.layout.gap, 8.0);
         style.put(style.layout.align_items, 4u8);
     });
-    let input = g.style(g.div(), |style| {
-        style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
-    });
+    let input = || {
+        g.style(g.div(), |style| {
+            style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
+        })
+    };
     row = match g.text_input(input, URL, &url, "", edit_url) {
         Some(input) => g.child(row, input),
         None => {
@@ -803,7 +805,7 @@ pub fn render(g: &Gpui) -> Div {
     let skull = Some("icons/Skull.svg");
     let account = g
         .confirm_button(
-            g.div(),
+            || g.div(),
             "Delete Cloud Account",
             DANGER_SECONDARY,
             MEDIUM,
