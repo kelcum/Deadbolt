@@ -204,7 +204,8 @@ fn downloaded(response: &Value) -> Option<Value> {
 
 // A v1 settings blob: raw DEFLATE around an Equicord export.
 fn inflated(bytes: &[u8]) -> Option<Value> {
-    let text = miniz_oxide::inflate::decompress_to_vec(bytes).ok()?;
+    let limit = super::backup_restore::IMPORT_LIMIT as usize;
+    let text = miniz_oxide::inflate::decompress_to_vec_with_limit(bytes, limit).ok()?;
     serde_json::from_slice(&text).ok()
 }
 
@@ -872,5 +873,10 @@ mod tests {
         let blob = miniz_oxide::deflate::compress_to_vec(settings.to_string().as_bytes(), 6);
         assert_eq!(super::inflated(&blob), Some(settings));
         assert_eq!(super::inflated(b"not deflate"), None);
+        let limit = super::super::backup_restore::IMPORT_LIMIT as usize;
+        let large = serde_json::Value::String("a".repeat(limit));
+        let bomb = miniz_oxide::deflate::compress_to_vec(large.to_string().as_bytes(), 6);
+        assert!(bomb.len() < limit / 100);
+        assert_eq!(super::inflated(&bomb), None);
     }
 }

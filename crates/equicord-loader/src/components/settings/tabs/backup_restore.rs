@@ -179,7 +179,7 @@ fn report(status: String) -> &'static str {
 }
 
 // Parsed JSON takes many times the file's size in memory.
-const IMPORT_LIMIT: u64 = 8 << 20;
+pub(super) const IMPORT_LIMIT: u64 = 8 << 20;
 
 // The dialogs pump messages, so they run off the GPUI thread.
 // Plugins covers the plugin settings, All adds the top-level toggles.
