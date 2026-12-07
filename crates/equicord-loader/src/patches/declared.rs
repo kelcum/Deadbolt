@@ -259,11 +259,9 @@ fn locate(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, String>
                     .enumerate()
                     .filter(|(_, run)| run.iter().all(|&known| !known))
                     .any(|(at, _)| {
-                        functions.contains(
-                            &site
-                                .wrapping_add(at + 4)
-                                .wrapping_add(image.read_i32(site + at) as usize),
-                        )
+                        image.read_i32(site + at).is_some_and(|rel| {
+                            functions.contains(&site.wrapping_add(at + 4).wrapping_add(rel as usize))
+                        })
                     })
         });
     }

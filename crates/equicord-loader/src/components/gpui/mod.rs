@@ -382,7 +382,7 @@ fn prepare_overlay(image: &Image, style_mut: usize) -> Result<(usize, usize), St
         .into_iter()
         .flat_map(|location| image.lea_refs(location))
         .filter_map(|site| image.function_start(site))
-        .flat_map(|deferred| modal::callers(image, deferred))
+        .flat_map(|deferred| image.callers(deferred))
         .collect();
     let [site] = sites[..] else {
         return Err(format!("deferred() caller not unique ({} matches)", sites.len()));

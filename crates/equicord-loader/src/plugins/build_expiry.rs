@@ -41,17 +41,7 @@ pub fn disable(image: &Image) -> String {
 fn locate(image: &Image, arg: Register) -> Result<(usize, Vec<u8>), String> {
     let functions = image.functions_at_column(b"build_expiry.rs", 49);
     let sibling = choose(functions, Survivors::One, |(start, _)| Ok(start)).named("build expiry: anchor")?;
-    let slots = image.pointer_refs(sibling);
-    let mut callers = image.call_refs(sibling);
-    if let Some(code) = image.code().filter(|_| !slots.is_empty()) {
-        let bytes = code.read(code.base, code.size).unwrap_or_default();
-        for at in memchr::memchr_iter(0xFF, &bytes[..bytes.len().saturating_sub(6)]) {
-            let rel = i32::from_le_bytes([bytes[at + 2], bytes[at + 3], bytes[at + 4], bytes[at + 5]]) as usize;
-            if bytes[at + 1] == 0x15 && slots.contains(&(code.base + at + 6).wrapping_add(rel)) {
-                callers.push(code.base + at);
-            }
-        }
-    }
+    let callers = image.callers(sibling);
 
     let mut targets = Vec::new();
     for caller in callers {
