@@ -409,6 +409,9 @@ fn link(arg: &'static str) {
 // desktop Equicord has stay as they are.
 fn push() {
     if begin() {
+        if let Err(unknown) = settings_model::known() {
+            return report(unknown.to_owned());
+        }
         authorized(|base, _, auth| match v1(&base) {
             true => push_v1(base, auth),
             false => push_v2(base, auth),

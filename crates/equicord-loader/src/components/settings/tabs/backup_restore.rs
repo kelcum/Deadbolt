@@ -215,6 +215,10 @@ fn import_settings(label: &'static str) {
 
 fn export_settings(label: &'static str) {
     std::thread::spawn(move || {
+        if let Err(unknown) = settings_model::known() {
+            report(unknown.to_owned());
+            return;
+        }
         let all = label == "Export All Settings";
         let Some(path) = pick(Some(if all { "all" } else { "plugins" })) else {
             return;

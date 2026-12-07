@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use serde_json::Value;
@@ -154,6 +155,23 @@ static LISTENERS: RwLock<Vec<fn(&str)>> = RwLock::new(Vec::new());
 // Held by a writer from its change to the end of its file write, so files land
 // in the order of the changes. Readers never take it.
 static WRITER: Mutex<()> = Mutex::new(());
+static DISK: Mutex<Disk> = Mutex::new(Disk::Known);
+static SAVE_REFUSED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Disk {
+    Known,
+    Replaceable,
+    Kept,
+}
+
+fn disk() -> Disk {
+    *DISK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn mark(disk: Disk) {
+    *DISK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = disk;
+}
 
 fn dir() -> PathBuf {
     home().join("settings")
@@ -166,16 +184,21 @@ fn load() -> BTreeMap<String, Value> {
             Err(err) => {
                 // The next save replaces the unreadable file.
                 crate::log(&format!("settings: settings.json could not be read: {err}"));
+                mark(Disk::Replaceable);
                 if let Err(err) = fs::write(dir().join("settings.json.bad"), &bytes) {
+                    mark(Disk::Kept);
                     crate::log(&format!(
-                        "settings: no copy of the unreadable settings.json was kept: {err}"
+                        "settings: no copy of the unreadable settings.json could be kept, so it is not replaced: {err}"
                     ));
                 }
                 return BTreeMap::new();
             }
         },
         Err(err) if err.kind() != ErrorKind::NotFound => {
-            crate::log(&format!("settings: settings.json could not be read: {err}"));
+            mark(Disk::Kept);
+            crate::log(&format!(
+                "settings: settings.json could not be read, so this run starts from defaults and saves nothing: {err}"
+            ));
             return BTreeMap::new();
         }
         Err(_) => {}
@@ -201,6 +224,11 @@ fn text_of(values: &BTreeMap<String, Value>) -> String {
 }
 
 fn save(text: &str) -> std::io::Result<()> {
+    if disk() == Disk::Kept {
+        return Err(std::io::Error::other(
+            "the settings.json on disk was never read, so it is not replaced",
+        ));
+    }
     let d = dir();
     fs::create_dir_all(&d)?;
     let tmp = d.join("settings.json.tmp");
@@ -210,7 +238,21 @@ fn save(text: &str) -> std::io::Result<()> {
 
 fn save_logged(text: &str) {
     if let Err(err) = save(text) {
+        if disk() == Disk::Kept && SAVE_REFUSED.swap(true, Ordering::AcqRel) {
+            return;
+        }
         crate::log(&format!("settings: settings.json could not be saved: {err}"));
+    }
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn known() -> Result<(), &'static str> {
+    store();
+    match disk() {
+        Disk::Known => Ok(()),
+        Disk::Replaceable | Disk::Kept => Err(
+            "settings.json could not be read when Discord started, so nothing was sent or exported. Restart Discord and try again.",
+        ),
     }
 }
 
@@ -485,11 +527,54 @@ pub(crate) mod tests {
         fs::write(dir().join("settings.json"), "{broken").unwrap();
         assert!(load().is_empty());
         assert_eq!(fs::read_to_string(dir().join("settings.json.bad")).unwrap(), "{broken");
+        assert!(disk() == Disk::Replaceable);
+        assert!(known().is_err());
+        save("{}").unwrap();
+        fs::write(dir().join("settings.json"), "{broken").unwrap();
 
         let utf16 = [0xFF, 0xFE, b'{', 0, b'}', 0];
         fs::write(dir().join("settings.json"), utf16).unwrap();
         assert!(load().is_empty());
         assert_eq!(fs::read(dir().join("settings.json.bad")).unwrap(), utf16);
+        mark(Disk::Known);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_not_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
+        std::env::set_var("EQUICORD_HOME", &tmp);
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(dir()).unwrap();
+        fs::write(dir().join("settings.json"), r#"{"keep":true}"#).unwrap();
+
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(dir().join("settings.json"))
+            .unwrap();
+        assert!(load().is_empty());
+        assert!(disk() == Disk::Kept);
+        drop(held);
+        assert!(save(r#"{"other":1}"#).is_err());
+        assert_eq!(
+            fs::read_to_string(dir().join("settings.json")).unwrap(),
+            r#"{"keep":true}"#
+        );
+
+        assert!(known().is_err());
+
+        mark(Disk::Known);
+        SAVE_REFUSED.store(false, Ordering::Release);
+        assert_eq!(known(), Ok(()));
+        save(r#"{"other":1}"#).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir().join("settings.json")).unwrap(),
+            r#"{"other":1}"#
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 
