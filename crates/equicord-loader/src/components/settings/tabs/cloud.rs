@@ -165,8 +165,55 @@ fn forget(id: &str) {
     });
 }
 
-fn direction() -> String {
-    state()["direction"].as_str().unwrap_or("both").to_owned()
+// Which way this device's settings may move. The values are the ones in DIRECTIONS.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Direction {
+    Both,
+    Push,
+    Pull,
+    Manual,
+}
+
+impl Direction {
+    fn named(value: &str) -> Self {
+        match value {
+            "push" => Self::Push,
+            "pull" => Self::Pull,
+            "manual" => Self::Manual,
+            _ => Self::Both,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Both => "both",
+            Self::Push => "push",
+            Self::Pull => "pull",
+            Self::Manual => "manual",
+        }
+    }
+
+    fn uploads(self) -> bool {
+        match self {
+            Self::Both | Self::Push | Self::Manual => true,
+            Self::Pull => false,
+        }
+    }
+
+    fn downloads(self) -> bool {
+        match self {
+            Self::Both | Self::Pull | Self::Manual => true,
+            Self::Push => false,
+        }
+    }
+}
+
+// Read from cloud.json once, then kept here, so a draw reads no file.
+static DIRECTION: Mutex<Option<Direction>> = Mutex::new(None);
+
+fn direction() -> Direction {
+    let mut direction = DIRECTION.lock().unwrap_or_else(|err| err.into_inner());
+    *direction.get_or_insert_with(|| Direction::named(state()["direction"].as_str().unwrap_or_default()))
 }
 
 fn v1(base: &str) -> bool {
@@ -469,6 +516,7 @@ fn paste_url(_: &'static str) {
 }
 
 fn choose_direction(direction: &'static str) {
+    *DIRECTION.lock().unwrap_or_else(|err| err.into_inner()) = Some(Direction::named(direction));
     save(|state| state["direction"] = Value::from(direction));
 }
 
@@ -706,6 +754,7 @@ pub fn render(g: &Gpui) -> Div {
     let sync_on = settings_model::get_or(SYNC, false);
     let sync = authenticated && sync_on;
     let url = url();
+    let direction = direction();
     let heading = |title, text| g.text_block(&SharedString::new(title), &SharedString::new(text));
     let section = |page: Div, title, text| g.child(g.child(page, g.divider()), heading(title, text));
 
@@ -837,19 +886,35 @@ pub fn render(g: &Gpui) -> Div {
     );
     page = g.child(
         page,
-        g.select("cloud-direction", &DIRECTIONS, &direction(), !sync, choose_direction),
+        g.select(
+            "cloud-direction",
+            &DIRECTIONS,
+            direction.name(),
+            !sync,
+            choose_direction,
+        ),
     );
     let mut buttons = g.style(g.flex(g.div()), |style| style.px::<2>(style.layout.gap, 8.0));
-    for (label, icon, click) in [
-        ("Sync to Cloud", "icons/CloudUpload.svg", push as fn()),
-        ("Sync from Cloud", "icons/CloudDownload.svg", pull),
+    for (label, icon, click, allowed) in [
+        (
+            "Sync to Cloud",
+            "icons/CloudUpload.svg",
+            push as fn(),
+            direction.uploads(),
+        ),
+        (
+            "Sync from Cloud",
+            "icons/CloudDownload.svg",
+            pull,
+            direction.downloads(),
+        ),
     ] {
         let cell = g.style(g.flex(g.div()), |style| {
             style.px::<1>(style.layout.flex_basis, 0.0);
             style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
             style.put(style.layout.justify_content, 4u8);
         });
-        let button = g.button_with(cell, label, PRIMARY, MEDIUM, true, Some(icon), !sync, click);
+        let button = g.button_with(cell, label, PRIMARY, MEDIUM, true, Some(icon), !sync || !allowed, click);
         buttons = g.child(buttons, button);
     }
     page = g.child(page, buttons);
@@ -959,6 +1024,23 @@ mod tests {
         let kept =
             json!({ "secrets": { "https://cloud.equicord.org:1": "made-up-secret" }, "versions": {}, "written": 5 });
         assert_eq!(super::usable(Some(kept.clone())), kept);
+    }
+
+    #[test]
+    fn a_one_way_direction_stops_the_other_way_and_every_choice_has_one() {
+        use super::Direction::{Both, Manual, Pull, Push};
+        assert_eq!(
+            [Both, Push, Pull, Manual].map(|d| d.uploads()),
+            [true, true, false, true]
+        );
+        assert_eq!(
+            [Both, Push, Pull, Manual].map(|d| d.downloads()),
+            [true, false, true, true]
+        );
+        let choices = super::DIRECTIONS.map(|choice| super::Direction::named(choice.value));
+        assert_eq!(choices, [Both, Push, Pull, Manual]);
+        assert_eq!(choices.map(|d| d.name()), super::DIRECTIONS.map(|choice| choice.value));
+        assert_eq!(super::Direction::named(""), Both);
     }
 
     #[test]
