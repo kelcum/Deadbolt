@@ -31,10 +31,6 @@ const MAX_EXCUSED: u32 = 10;
 
 type Subscriptions = HashMap<(String, String), (u64, Vec<String>)>;
 
-type Subscriptions = HashMap<(String, String), (u64, Vec<String>)>;
-
-type Subscriptions = HashMap<(String, String), (u64, Vec<String>)>;
-
 #[derive(Default)]
 struct Shared {
     owner: gateway::Owner,
