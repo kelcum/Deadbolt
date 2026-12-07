@@ -6,6 +6,26 @@ Equicord but for Discord's Phoenix Client
 
 You can join our [Discord server](https://equicord.org/discord) for commits, changes, chatting, or even support.
 
+## What it is
+
+Discord Phoenix is Discord's native desktop client, written in Rust. It has no web app to patch, so this is not a port of the Equicord you know but a native mod with the same plugin ideas:
+
+- `equicord-loader` is a library loaded into the Discord process. It finds Phoenix's code by stable anchors such as strings, then hooks or patches it.
+- `equicord-inject` starts Discord Phoenix with that library, or installs it.
+- Plugins are written in TypeScript, bundled at build time and run inside the loader.
+
+## Status
+
+There are no releases yet. You build it yourself, and a Discord update can break a feature until its anchors are found again.
+
+| Platform | State |
+|---|---|
+| Windows | The furthest along. Every feature is built here first. |
+| Linux | The plugin engine, gateway events and the settings pages are ported. The message hooks, REST, toasts, the typing hook and devtools are not yet. |
+| macOS | The loader attaches and opens the access gate. Plugins and the settings pages are not ported yet. |
+
+The locator tests run against the Windows x64, Linux x64 and macOS arm64 builds of Phoenix.
+
 ## Building
 
 You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) and [pnpm](https://pnpm.io).
@@ -65,3 +85,29 @@ Regardless, if your account is essential to you and getting disabled would be a 
 Additionally, make sure not to post screenshots with Equicord in a server where you might get banned for it.
 
 </details>
+
+## Repository layout
+
+| Path | What is in it |
+|---|---|
+| `crates/equicord-loader` | The mod itself, the library that runs inside Discord |
+| `crates/equicord-inject` | The launcher and installer |
+| `plugins/` | The built-in plugins and their bundler |
+| `tools/equicord-devkit` | A workbench for finding things in a Phoenix binary |
+| `tools/equicord-images` | Fetches the newest Phoenix images and runs the locator tests against them |
+| `scripts/` | Platform helpers and notes |
+| `docs/` | Architecture, code style and the plugin guide |
+
+## Contributing
+
+Start with [CONTRIBUTING.md](CONTRIBUTING.md). It covers the setup, the checks, and the rules for commits and pull requests.
+
+- [docs/architecture.md](docs/architecture.md): how the loader gets into Phoenix and what its parts do.
+- [docs/style.md](docs/style.md): the rules for Rust and TypeScript code.
+- [docs/plugins.md](docs/plugins.md): how to write a plugin.
+- [AGENTS.md](AGENTS.md): how Phoenix code is located and how the locator tests run.
+- [SECURITY.md](SECURITY.md): how to report a vulnerability.
+
+## License
+
+Equicord is free software under the GNU General Public License, version 3 or any later version. The full text is in [LICENSE](LICENSE).
