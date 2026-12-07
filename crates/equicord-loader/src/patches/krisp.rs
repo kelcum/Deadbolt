@@ -215,8 +215,8 @@ pub fn install() -> String {
         return "krisp: ntdll unavailable".to_owned();
     }
     // SAFETY: GetProcAddress for known ntdll exports.
-    let create = unsafe { GetProcAddress(ntdll, b"NtCreateSection\0".as_ptr()) as usize };
-    let map = unsafe { GetProcAddress(ntdll, b"NtMapViewOfSection\0".as_ptr()) as usize };
+    let create = unsafe { GetProcAddress(ntdll, c"NtCreateSection".as_ptr().cast()) as usize };
+    let map = unsafe { GetProcAddress(ntdll, c"NtMapViewOfSection".as_ptr().cast()) as usize };
     if create == 0 || map == 0 {
         return "krisp: section calls not found".to_owned();
     }

@@ -734,14 +734,16 @@ impl Image {
         };
         if self.arm64 {
             return bytes
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .enumerate()
-                .filter_map(|(i, word)| {
-                    match arm64::decode(u32::from_le_bytes(word.try_into().unwrap()), start + i * 4) {
+                .filter_map(
+                    |(i, word)| match arm64::decode(u32::from_le_bytes(*word), start + i * 4) {
                         Ins::Bl(target) | Ins::B(target) => Some((start + i * 4, target)),
                         _ => None,
-                    }
-                })
+                    },
+                )
                 .collect();
         }
         Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
@@ -827,6 +829,7 @@ impl Image {
             })
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn function_start(&self, addr: usize) -> Option<usize> {
         self.function_bounds(addr).map(|(start, _)| start)
     }
@@ -918,12 +921,14 @@ impl Image {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Survivors {
     One,
     Agree,
 }
 
 #[derive(Debug, PartialEq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Chosen<T> {
     One(T),
     Ambiguous(usize),
@@ -932,6 +937,7 @@ pub enum Chosen<T> {
 }
 
 impl<T> Chosen<T> {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn named(self, name: &str) -> Result<T, String> {
         match self {
             Chosen::One(found) => Ok(found),
@@ -944,6 +950,7 @@ impl<T> Chosen<T> {
     }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn choose<C, T: PartialEq>(
     candidates: impl IntoIterator<Item = C>,
     survivors: Survivors,
@@ -1091,7 +1098,7 @@ pub(crate) mod testing {
                     loop {
                         let raw = int(bytes, slot, 8);
                         let value = if raw >> 63 == 0 {
-                            base + (raw & 0xf_ffff_ffff) | (raw >> 36 & 0xff) << 56
+                            (base + (raw & 0xf_ffff_ffff)) | ((raw >> 36 & 0xff) << 56)
                         } else {
                             0
                         };
@@ -1387,7 +1394,7 @@ mod tests {
     fn the_chooser_names_each_outcome() {
         use super::{choose, Chosen, Survivors};
         let check = |n: u32| {
-            if n % 2 == 0 {
+            if n.is_multiple_of(2) {
                 Ok(n / 2)
             } else {
                 Err(format!("{n} is odd"))

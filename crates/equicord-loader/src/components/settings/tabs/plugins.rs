@@ -546,7 +546,10 @@ fn modal(g: &Gpui, name: &'static str) -> Div {
             match image {
                 Some(image) => {
                     let id = intern(format!("{name}-author-{}", author.id));
-                    let refused = REFUSED.lock().unwrap_or_else(|err| err.into_inner()).contains(&author.id);
+                    let refused = REFUSED
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .contains(&author.id);
                     let image = match (!refused)
                         .then(|| g.profile_button(g.div(), id, author.name, author.id))
                         .flatten()

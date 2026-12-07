@@ -39,6 +39,7 @@ pub struct Count(pub usize);
 pub struct Index(pub usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub struct Id(pub usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -721,6 +722,7 @@ impl Pins {
         self.pin(name, Address(rva));
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn addresses(&mut self, name: &str, found: impl IntoIterator<Item = usize>) {
         let base = self.base;
         let rvas: Vec<Address> = found

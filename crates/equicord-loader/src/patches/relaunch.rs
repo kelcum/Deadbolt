@@ -90,7 +90,10 @@ pub fn request() {
     }
     let mut command = std::process::Command::new("/bin/sh");
     command
-        .args(["-c", "while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; exec \"$@\""])
+        .args([
+            "-c",
+            "while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; exec \"$@\"",
+        ])
         .arg(std::process::id().to_string());
     match (std::env::var_os("APPIMAGE"), std::env::current_exe()) {
         (Some(appimage), _) => command.arg(appimage).arg("--appimage-extract-and-run"),

@@ -17,6 +17,7 @@ use crate::home;
 pub const TEXT_LIMIT: usize = 64 << 10;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Literal {
     Bool(bool),
     Number(f64),
@@ -82,6 +83,7 @@ impl Choices {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Setting {
     pub key: &'static str,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub label: &'static str,
     pub description: &'static str,
     pub default: Literal,
@@ -109,6 +111,7 @@ impl Setting {
 
 pub struct Toggle {
     pub key: &'static str,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub label: &'static str,
     pub default: bool,
 }
@@ -292,6 +295,7 @@ pub fn put(key: &str, value: Value) {
     notify(key);
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn on_change(listener: fn(&str)) {
     if let Ok(mut listeners) = LISTENERS.write() {
         listeners.push(listener);

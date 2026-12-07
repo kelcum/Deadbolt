@@ -282,6 +282,7 @@ impl Hook {
     ///
     /// Every target and detour must meet `install`, and no other thread may run a target
     /// before this returns. An error names the position of the hook that failed.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub unsafe fn install_all(hooks: &[(usize, usize, &AtomicUsize)]) -> Result<(), (usize, String)> {
         let mut installed: Vec<Hook> = Vec::new();
         for (position, &(target, detour, slot)) in hooks.iter().enumerate() {

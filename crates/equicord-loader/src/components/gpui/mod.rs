@@ -18,6 +18,7 @@ pub use widgets::Choice;
 
 #[repr(C, align(16))]
 pub struct Div([u8; 0x88]);
+pub type Action = (&'static str, &'static str, f32, fn());
 
 #[repr(C, align(16))]
 struct Switch([u8; 0x258]);
@@ -1214,12 +1215,7 @@ impl Gpui {
         out
     }
 
-    pub fn action_row(
-        &self,
-        equal_width: bool,
-        backplate: Option<[f32; 4]>,
-        actions: &[(&'static str, &'static str, f32, fn())],
-    ) -> Div {
+    pub fn action_row(&self, equal_width: bool, backplate: Option<[f32; 4]>, actions: &[Action]) -> Div {
         let mut row = self.style(self.flex(self.div()), |style| {
             if cfg!(windows) {
                 style.px::<2>(style.layout.gap, if equal_width { 0.0 } else { 8.0 });
@@ -1396,6 +1392,7 @@ impl Gpui {
         out
     }
 
+    #[allow(clippy::wrong_self_convention)]
     pub fn into_any(&self, mut d: Div, sret: *mut u8) {
         // SAFETY: sret points at the 32-byte AnyElement slot handed to the hook.
         unsafe {
