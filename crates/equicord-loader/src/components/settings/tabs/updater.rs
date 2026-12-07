@@ -218,9 +218,18 @@ fn finish(state: State) {
     }
 }
 
+// An installed update waits for its restart, a check then would compare the
+// build that still runs and offer the same update again.
+fn may_check(state: &State) -> bool {
+    match state {
+        State::Checking | State::Updating(_) | State::Updated => false,
+        State::Idle | State::UpToDate | State::Newer(_) | State::Outdated(..) | State::Failed(_) => true,
+    }
+}
+
 fn check() {
     let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
-    if matches!(*state, State::Checking | State::Updating(_)) {
+    if !may_check(&state) {
         return;
     }
     *state = State::Checking;
@@ -293,7 +302,7 @@ fn check() {
                             .unwrap_or("Unknown");
                         (
                             leak(message.lines().next().unwrap_or_default().to_owned()),
-                            leak(format!("{} by {author}", &sha[..sha.len().min(7)])),
+                            leak(format!("{} by {author}", sha.get(..7).unwrap_or(sha))),
                         )
                     });
                     match (json["ahead_by"].as_u64(), download) {
@@ -569,6 +578,22 @@ mod tests {
     extern "system" {
         fn LoadLibraryW(name: *const u16) -> *mut c_void;
         fn FreeLibrary(module: *mut c_void) -> i32;
+    }
+
+    #[test]
+    fn no_check_runs_while_one_is_under_way_or_an_update_waits_for_its_restart() {
+        for state in [State::Checking, State::Updating("Downloading"), State::Updated] {
+            assert!(!may_check(&state));
+        }
+        for state in [
+            State::Idle,
+            State::UpToDate,
+            State::Newer(Vec::new()),
+            State::Outdated("1 update available", Vec::new(), None),
+            State::Failed("made-up failure"),
+        ] {
+            assert!(may_check(&state));
+        }
     }
 
     #[cfg(windows)]
