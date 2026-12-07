@@ -125,6 +125,12 @@ fn on_attach() {
     #[cfg(any(windows, target_os = "linux"))]
     let settings = host.as_ref().map(components::settings::install);
     #[cfg(any(windows, target_os = "linux"))]
+    if let (Some(host), Some(Ok(_))) = (&host, &settings) {
+        status.push(components::artwork::install(host));
+    }
+    #[cfg(target_os = "linux")]
+    status.push(plugins::notrack::install());
+    #[cfg(any(windows, target_os = "linux"))]
     if let (Some(host), true) = (&host, plugins::build_expiry::PLUGIN.enabled()) {
         status.push(plugins::build_expiry::disable(host));
     }
@@ -154,6 +160,7 @@ fn on_attach() {
                 Some(Err(err)) => log(&format!("settings: {err}")),
                 None => {}
             }
+            #[cfg(windows)]
             log(&plugins::notrack::install());
             bridge::start();
         }

@@ -37,10 +37,11 @@ struct Loaded {
     len: usize,
 }
 
-unsafe extern "C" fn load(sret: *mut Loaded, path: *const u8, len: usize) -> *mut Loaded {
+unsafe extern "C-unwind" fn load(sret: *mut Loaded, path: *const u8, len: usize) -> *mut Loaded {
+    let allocate = ALLOCATE.load(Ordering::Acquire);
     let runtime = RUNTIME.read().map(|runtime| runtime.clone()).unwrap_or_default();
     for (name, asset) in ASSETS.into_iter().chain(runtime) {
-        if len != name.len() || unsafe { std::slice::from_raw_parts(path, len) } != name.as_bytes() {
+        if allocate == 0 || len != name.len() || unsafe { std::slice::from_raw_parts(path, len) } != name.as_bytes() {
             continue;
         }
         if name == DONATIONS && !LOADED.swap(true, Ordering::Relaxed) {
@@ -48,8 +49,7 @@ unsafe extern "C" fn load(sret: *mut Loaded, path: *const u8, len: usize) -> *mu
         }
         // SAFETY: the host owns the returned Vec and frees it with this allocator.
         unsafe {
-            let allocate: extern "C" fn(usize, usize) -> *mut u8 =
-                core::mem::transmute(ALLOCATE.load(Ordering::Relaxed));
+            let allocate: extern "C" fn(usize, usize) -> *mut u8 = core::mem::transmute(allocate);
             let bytes = allocate(1, asset.len());
             core::ptr::copy_nonoverlapping(asset.as_ptr(), bytes, asset.len());
             sret.write(Loaded {
@@ -61,7 +61,7 @@ unsafe extern "C" fn load(sret: *mut Loaded, path: *const u8, len: usize) -> *mu
         return sret;
     }
     // SAFETY: the hook trampoline shares the asset loader's ABI.
-    let original: unsafe extern "C" fn(*mut Loaded, *const u8, usize) -> *mut Loaded =
+    let original: unsafe extern "C-unwind" fn(*mut Loaded, *const u8, usize) -> *mut Loaded =
         unsafe { core::mem::transmute(LOAD.load(Ordering::Acquire)) };
     unsafe { original(sret, path, len) }
 }
@@ -73,10 +73,19 @@ pub fn add(path: &'static str, bytes: &'static [u8]) {
     }
 }
 
-pub fn prepare(image: &Image, allocator: usize) -> Result<(), String> {
-    let loader = gpui::asset_loader(image)?;
-    ALLOCATE.store(allocator, Ordering::Relaxed);
-    // SAFETY: this is the native asset loader, matched by bundle identity and call shape.
-    unsafe { Hook::install(loader, load as *const () as usize, &LOAD) }?;
-    Ok(())
+pub fn install(image: &Image) -> String {
+    let loader = match gpui::asset_loader(image) {
+        Ok(loader) => loader,
+        Err(err) => return format!("artwork: asset loader not hooked: {err}"),
+    };
+    // SAFETY: this is the native asset loader, matched by bundle identity and call shape, and the host has no
+    // thread running it yet.
+    match unsafe { Hook::install(loader, load as *const () as usize, &LOAD) } {
+        Ok(_) => format!("artwork: asset loader hooked at {loader:#x}"),
+        Err(err) => format!("artwork: asset loader not hooked: {err}"),
+    }
+}
+
+pub fn ready(allocator: usize) {
+    ALLOCATE.store(allocator, Ordering::Release);
 }

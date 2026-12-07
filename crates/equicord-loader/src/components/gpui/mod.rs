@@ -654,7 +654,7 @@ pub fn prepare(image: &Image, developer_mode: usize) -> Result<(), String> {
 fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> {
     let basics = BASICS.get().ok_or("GPUI builders not located")?;
     let controls = controls(image, developer_mode, basics)?;
-    artwork::prepare(image, controls.builders.allocate)?;
+    artwork::ready(controls.builders.allocate);
     match prepare_hover(image, basics.text_block) {
         Ok(hover) => {
             let _ = HOVER.set(hover);
