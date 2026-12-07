@@ -18,6 +18,7 @@ impl Rig {
         let home = std::env::temp_dir().join(format!("eq-bridge-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::env::set_var("EQUICORD_HOME", &home);
+        STALLED.store(false, Ordering::Relaxed);
         let (sender, tasks) = channel();
         *TASKS.lock().unwrap() = Some(sender);
         Rig {
@@ -321,6 +322,30 @@ fn after_events_past_the_queue_bound_are_dropped_and_counted() {
             .count(),
         1
     );
+}
+
+#[test]
+fn a_thread_that_does_not_answer_stops_holding_gateway_data_until_it_runs_again() {
+    let mut rig = Rig::new();
+    let began = Instant::now();
+    assert!(matches!(ask("TEST", "{}"), Verdict::Pass));
+    assert!(began.elapsed() >= BEFORE_LIMIT);
+    assert!(matches!(rig.tasks.try_recv(), Ok(Task::Before { .. })));
+    assert!(matches!(rig.tasks.try_recv(), Ok(Task::Alive)));
+
+    let began = Instant::now();
+    assert!(matches!(ask("TEST", "{}"), Verdict::Pass));
+    assert!(matches!(ask("TEST", "{}"), Verdict::Pass));
+    assert!(began.elapsed() < BEFORE_LIMIT);
+    assert!(rig.tasks.try_recv().is_err());
+
+    send(Task::Alive);
+    *TASKS.lock().unwrap() = None;
+    rig.engine.run(&rig.tasks);
+    assert!(!STALLED.load(Ordering::Relaxed));
+    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    assert_eq!(log.matches("gateway: plugins took too long on TEST").count(), 1);
+    assert_eq!(log.matches("plugins: the JS thread answers again").count(), 1);
 }
 
 #[test]

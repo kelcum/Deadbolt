@@ -2,7 +2,7 @@ mod engine;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
@@ -32,6 +32,8 @@ pub enum Task {
         event: String,
         data: String,
     },
+    // Carries nothing. The engine taking it shows the JS thread runs again.
+    Alive,
     Setting(String),
     Settled {
         plugin: String,
@@ -105,7 +107,18 @@ fn after_taken() {
     ));
 }
 
+static STALLED: AtomicBool = AtomicBool::new(false);
+
+fn task_done() {
+    if STALLED.swap(false, Ordering::Relaxed) {
+        log("plugins: the JS thread answers again, plugins see gateway data before Discord again");
+    }
+}
+
 fn ask(event: &str, data: &str) -> Verdict {
+    if STALLED.load(Ordering::Relaxed) {
+        return Verdict::Pass;
+    }
     let (reply, answer) = sync_channel(1);
     let deadline = Instant::now() + BEFORE_LIMIT;
     if !send(Task::Before {
@@ -117,7 +130,12 @@ fn ask(event: &str, data: &str) -> Verdict {
         return Verdict::Pass;
     }
     answer.recv_timeout(BEFORE_LIMIT).unwrap_or_else(|_| {
-        log(&format!("gateway: plugins took too long on {event}, left unchanged"));
+        if !STALLED.swap(true, Ordering::Relaxed) {
+            log(&format!(
+                "gateway: plugins took too long on {event}, gateway data goes through unchanged until the JS thread answers"
+            ));
+            send(Task::Alive);
+        }
         Verdict::Pass
     })
 }
