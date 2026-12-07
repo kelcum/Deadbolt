@@ -1,10 +1,14 @@
 /target
 Cargo.lock
 node_modules
-docs/
+/docs/re/
 dist/
 /tools/equicord-devkit/target
 /crates/*/src/target
 /tools/equicord-images/target
 /tools/equicord-images/manifest-url.local
 /phoenix-images/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
