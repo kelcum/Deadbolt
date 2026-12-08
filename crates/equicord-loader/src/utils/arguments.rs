@@ -40,6 +40,74 @@ impl Abi {
             Abi::SysV => None,
         }
     }
+
+    fn volatile(self) -> &'static [Register] {
+        match self {
+            Abi::Win64 => &[
+                Register::RAX,
+                Register::RCX,
+                Register::RDX,
+                Register::R8,
+                Register::R9,
+                Register::R10,
+                Register::R11,
+            ],
+            Abi::SysV => &[
+                Register::RAX,
+                Register::RCX,
+                Register::RDX,
+                Register::RSI,
+                Register::RDI,
+                Register::R8,
+                Register::R9,
+                Register::R10,
+                Register::R11,
+            ],
+        }
+    }
+}
+
+pub struct Holding {
+    abi: Abi,
+    info: InstructionInfoFactory,
+    registers: Vec<Register>,
+}
+
+impl Holding {
+    pub fn new(source: Register, abi: Abi) -> Self {
+        Self {
+            abi,
+            info: InstructionInfoFactory::new(),
+            registers: vec![source.full_register()],
+        }
+    }
+
+    pub fn holds(&self, register: Register) -> bool {
+        self.registers.contains(&register.full_register())
+    }
+
+    pub fn step(&mut self, ins: &Instruction) {
+        let copy = matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64)
+            && ins.op0_kind() == OpKind::Register
+            && ins.op1_kind() == OpKind::Register
+            && self.holds(ins.op1_register());
+        if ins.mnemonic() == Mnemonic::Call {
+            let volatile = self.abi.volatile();
+            self.registers.retain(|register| !volatile.contains(register));
+        }
+        for used in self.info.info(ins).used_registers() {
+            if matches!(
+                used.access(),
+                OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+            ) {
+                let written = used.register().full_register();
+                self.registers.retain(|&register| register != written);
+            }
+        }
+        if copy {
+            self.registers.push(ins.op0_register());
+        }
+    }
 }
 
 // ASM: the whole of MSVC's __chkstk, which a Windows function calls with its frame size in eax.
@@ -688,6 +756,7 @@ fn compare(found: usize, forwarded: usize, abi: Abi) -> Result<(), Refusal> {
     }
 }
 
+#[cfg(test)]
 pub fn check(
     code: &[u8],
     start: usize,
@@ -698,25 +767,71 @@ pub fn check(
     compare(read(code, start, abi, probe)?, forwarded, abi)
 }
 
-// Up to the ABI's register count this only proves the target reads no stack argument.
-pub fn forwards(image: &Image, target: usize, forwarded: usize) -> Result<(), Refusal> {
+pub fn count(image: &Image, target: usize) -> Result<usize, Refusal> {
     let abi = abi(image)?;
     let (start, end) = image
         .function_bounds(target)
         .filter(|&(start, _)| start == target)
         .ok_or(Refusal::NotAFunctionStart(target))?;
-    check(
+    read(
         image.read(start, end - start).ok_or(Refusal::OutsideImage)?,
         start,
-        forwarded,
         abi,
         stack_probe(image, abi),
     )
 }
 
+// Up to the ABI's register count this only proves the target reads no stack argument.
+pub fn forwards(image: &Image, target: usize, forwarded: usize) -> Result<(), Refusal> {
+    compare(count(image, target)?, forwarded, abi(image)?)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{check, read, Abi, Refusal};
+    use super::{check, read, Abi, Holding, Refusal};
+    use iced_x86::{Decoder, DecoderOptions, Register};
+
+    fn holding_after(source: Register, abi: Abi, code: &[u8]) -> Holding {
+        let mut holding = Holding::new(source, abi);
+        for ins in Decoder::with_ip(64, code, 0x1000, DecoderOptions::NONE) {
+            holding.step(&ins);
+        }
+        holding
+    }
+
+    #[test]
+    fn a_register_move_copies_the_value() {
+        let holding = holding_after(Register::R9, Abi::Win64, &[0x4C, 0x89, 0xCB]);
+        assert!(holding.holds(Register::RBX));
+        assert!(holding.holds(Register::R9));
+    }
+
+    #[test]
+    fn a_call_drops_the_volatile_registers_of_its_abi() {
+        let win64 = holding_after(Register::RSI, Abi::Win64, &[0xE8, 0, 0, 0, 0]);
+        assert!(win64.holds(Register::RSI));
+        let sysv = holding_after(Register::RSI, Abi::SysV, &[0xE8, 0, 0, 0, 0]);
+        assert!(!sysv.holds(Register::RSI));
+        let kept = holding_after(Register::RCX, Abi::SysV, &[0x48, 0x89, 0xCB, 0xE8, 0, 0, 0, 0]);
+        assert!(kept.holds(Register::RBX));
+        assert!(!kept.holds(Register::RCX));
+    }
+
+    #[test]
+    fn a_32_bit_move_is_not_a_copy_and_drops_the_target() {
+        let holding = holding_after(Register::RCX, Abi::Win64, &[0x48, 0x89, 0xCA, 0x89, 0xC2]);
+        assert!(!holding.holds(Register::RDX));
+        let narrowed = holding_after(Register::RCX, Abi::Win64, &[0x89, 0xCA]);
+        assert!(!narrowed.holds(Register::RDX));
+    }
+
+    #[test]
+    fn an_implicit_write_drops_the_register() {
+        let div = holding_after(Register::RDX, Abi::Win64, &[0x48, 0xF7, 0xF1]);
+        assert!(!div.holds(Register::RDX));
+        let xchg = holding_after(Register::RCX, Abi::Win64, &[0x48, 0x87, 0xD1]);
+        assert!(!xchg.holds(Register::RCX));
+    }
 
     fn no_probe(_: usize) -> bool {
         false

@@ -464,7 +464,7 @@ mod tests {
     // picked silently, so the sites are pinned here.
     #[test]
     fn skip_finds_the_gate_branch() {
-        let patch = json!({ "find": "This app isn't available for your account", "skip": "load" });
+        let patch = json!({ "find": "This client is only available for select users", "skip": "load" });
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;

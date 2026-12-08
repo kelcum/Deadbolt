@@ -141,6 +141,7 @@ modal.functions.views.upgrade = 0x13ac3c70
 modal.placeholder.setter = 0x103da0ee
 notrack.gate = 0x16f8ada9
 notrack.tracker = 0x16f84d1c
+notrack.tracker_arguments = 9
 settings.sidebar.asset_loader = 0x108c5407
 settings.sidebar.bounds.0 = 0xab3b32e
 settings.sidebar.bounds.1 = 0xab7fcef

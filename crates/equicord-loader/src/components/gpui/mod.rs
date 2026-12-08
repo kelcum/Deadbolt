@@ -565,23 +565,47 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
 
 fn prepare_button_fields(image: &Image, button_size: usize) -> Result<(usize, usize), String> {
     let stack = |ins: &Instruction| matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP);
-    // The sessions page's log out button: the translated label, then icon_button(id, IconName, label).
-    let site = anchor(image, b"AUTH_SESSIONS_SESSION_LOG_OUT")?;
-    let [_, icon_button, ..] = direct_calls(image, site, 0x50, false)?[..] else {
-        return Err("icon button builder missing".to_owned());
-    };
-    let icon = image.read(icon_button, 0x90).ok_or("icon button outside image")?;
-    let icon = Decoder::with_ip(64, icon, icon_button as u64, DecoderOptions::NONE)
-        .into_iter()
-        .find(|ins| {
+    // icon_button(id, IconName, label) right after a translated label: the sessions page's
+    // log out button, and the Clear button (its English label sits right before its key).
+    // A build can inline either one, so each that still calls it must agree on the field.
+    let icon_field = |icon_button: usize| {
+        let code = image.read(icon_button, 0x90)?;
+        let code: Vec<Instruction> = Decoder::with_ip(64, code, icon_button as u64, DecoderOptions::NONE)
+            .into_iter()
+            .collect();
+        let at = code.iter().position(|ins| {
             ins.mnemonic() == Mnemonic::Mov
                 && ins.op0_kind() == OpKind::Memory
                 && ins.memory_size() == MemorySize::UInt16
                 && ins.op1_kind() == OpKind::Register
                 && !stack(ins)
+        })?;
+        let icon = &code[at];
+        let field = icon.memory_displacement64();
+        let some = code[at + 1..].iter().take(3).any(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.op0_kind() == OpKind::Memory
+                && ins.memory_size() == MemorySize::UInt8
+                && ins.memory_base() == icon.memory_base()
+                && ins.memory_displacement64() == field + 2
+                && ins.try_immediate(1).ok() == Some(1)
+        });
+        some.then_some(field as usize)
+    };
+    let mut icons: Vec<usize> = [&b"AUTH_SESSIONS_SESSION_LOG_OUT"[..], b"ClearCLEAR"]
+        .into_iter()
+        .flat_map(|key| image.find(key))
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|site| match direct_calls(image, site, 0x80, false).ok()?[..] {
+            [_, icon_button, ..] => icon_field(icon_button),
+            _ => None,
         })
-        .ok_or("icon button icon field missing")?
-        .memory_displacement64() as usize;
+        .collect();
+    icons.sort_unstable();
+    icons.dedup();
+    let [icon] = icons[..] else {
+        return Err(format!("icon button icon field not unique ({icons:x?})"));
+    };
     // The payment flow's subscribe button is disabled by the flag that also gives it its tooltip.
     let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
     let start = image.function_start(site).ok_or("payment flow outside a function")?;

@@ -59,19 +59,19 @@ mod native {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::OnceLock;
 
-    use iced_x86::{
-        Code, Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
-    };
+    use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
     use serde_json::Value;
 
     use super::{Done, Response};
     use crate::log;
-    use crate::utils::arguments;
+    use crate::utils::arguments::{self, Abi, Holding};
     use crate::utils::hook::Hook;
     use crate::utils::image::Image;
 
     const OPTIONS_WORDS: usize = 0x298 / 8;
     const SPAWN_ARGUMENTS: usize = 6;
+    const BYTES_SIZE: usize = 0x20;
+    const REPLY_SIZE: usize = 0x80;
     pub type Options = [u64; OPTIONS_WORDS];
 
     #[derive(Debug, PartialEq)]
@@ -222,6 +222,13 @@ mod native {
         pub(crate) options: Shape,
         pub(crate) token: TokenField,
         pub(crate) spawn_args: SpawnArgs,
+        pub(crate) reply: ReplyField,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct ReplyField {
+        pub(crate) bytes: usize,
+        pub(crate) status: usize,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -419,6 +426,48 @@ mod native {
         calls.filter(|target| !(start..end).contains(target)).collect()
     }
 
+    // The boxed future's poll writes Ok(Response) through the pointer it gets in rcx: the u16 status, right after the four word Bytes.
+    pub(crate) fn reply_field(image: &Image, poll: usize) -> Result<ReplyField, String> {
+        let (start, end) = image
+            .function_bounds(poll)
+            .filter(|&(start, _)| start == poll)
+            .ok_or_else(|| format!("reply poll {poll:#x} is not a function start"))?;
+        let mut out = Holding::new(Register::RCX, Abi::Win64);
+        let mut stores = Vec::new();
+        let mut past_end = Vec::new();
+        for ins in decoded(image, start, end) {
+            if ins.mnemonic() == Mnemonic::Mov
+                && ins.op0_kind() == OpKind::Memory
+                && ins.memory_index() == Register::None
+                && out.holds(ins.memory_base())
+            {
+                let at = ins.memory_displacement64() as usize;
+                if at.saturating_add(ins.memory_size().size()) > REPLY_SIZE {
+                    past_end.push(ins.ip());
+                }
+                if ins.code() == Code::Mov_rm16_r16 {
+                    stores.push(at);
+                }
+            }
+            out.step(&ins);
+        }
+        if let Some(at) = past_end.first() {
+            return Err(format!(
+                "reply poll writes past the {REPLY_SIZE:#x} byte answer at {at:#x}"
+            ));
+        }
+        stores.sort_unstable();
+        stores.dedup();
+        let [status] = stores[..] else {
+            return Err(format!("reply status store not unique ({} matches)", stores.len()));
+        };
+        let bytes = status
+            .checked_sub(BYTES_SIZE)
+            .filter(|&bytes| bytes >= 8 && bytes % 8 == 0 && status + 2 <= REPLY_SIZE)
+            .ok_or_else(|| format!("reply status at {status:#x} leaves no room for Bytes"))?;
+        Ok(ReplyField { bytes, status })
+    }
+
     fn decoded(image: &Image, start: usize, end: usize) -> Vec<Instruction> {
         let code = image.read(start, end - start).unwrap_or_default();
         Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
@@ -550,46 +599,17 @@ mod native {
         let Some((start, end)) = image.function_bounds(body).filter(|&(start, _)| start == body) else {
             return Vec::new();
         };
-        let mut options = vec![Register::R8];
-        let mut info = InstructionInfoFactory::new();
+        let mut options = Holding::new(Register::R8, Abi::Win64);
         let mut found = Vec::new();
         for ins in decoded(image, start, end.min(start + 0x80)) {
             if ins.code() == Code::Cmp_rm64_imm8
                 && ins.immediate8to64() == -1
                 && ins.memory_index() == Register::None
-                && options.contains(&ins.memory_base())
+                && options.holds(ins.memory_base())
             {
                 found.push(ins.memory_displacement64() as usize);
             }
-            let copy = matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64)
-                && ins.op0_kind() == OpKind::Register
-                && ins.op1_kind() == OpKind::Register
-                && options.contains(&ins.op1_register());
-            if ins.mnemonic() == Mnemonic::Call {
-                options.retain(|register| {
-                    !matches!(
-                        register,
-                        Register::RAX
-                            | Register::RCX
-                            | Register::RDX
-                            | Register::R8
-                            | Register::R9
-                            | Register::R10
-                            | Register::R11
-                    )
-                });
-            }
-            for used in info.info(&ins).used_registers() {
-                if matches!(
-                    used.access(),
-                    OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
-                ) {
-                    options.retain(|&register| register != used.register().full_register());
-                }
-            }
-            if copy {
-                options.push(ins.op0_register());
-            }
+            options.step(&ins);
         }
         found
     }
@@ -608,6 +628,15 @@ mod native {
             .into_iter()
             .flat_map(|at| image.lea_refs(at))
             .filter_map(|site| image.function_start(site))
+            .collect();
+        let mfa: std::collections::HashSet<usize> = mfa
+            .iter()
+            .copied()
+            .chain(
+                mfa.iter()
+                    .flat_map(|&header| image.call_refs(header))
+                    .filter_map(|site| image.function_start(site)),
+            )
             .collect();
         let mut builders: Vec<usize> = image
             .call_refs(body)
@@ -721,6 +750,8 @@ mod native {
         let [(send_bytes, vtable)] = boxed[..] else {
             return Err(format!("send_bytes not unique ({} matches)", boxed.len()));
         };
+        let poll = word(vtable + 0x18).ok_or_else(|| format!("reply poll unreadable in vtable {vtable:#x}"))?;
+        let reply = reply_field(image, poll)?;
         let mut sizes: Vec<usize> = routes
             .iter()
             .filter_map(|&route| image.function_bounds(route))
@@ -804,6 +835,7 @@ mod native {
             },
             token: token_field(image)?,
             spawn_args: spawn_args(image)?,
+            reply,
         })
     }
 
@@ -1065,12 +1097,12 @@ mod native {
         text
     }
 
-    // send_bytes output: -1 Ok (Bytes +0x30, status +0x50), else an Error.
+    // send_bytes output: -1 Ok (Bytes and status where reply_field found them), else an Error.
     unsafe fn finish(native: &Native, layout: &Layout, out: &mut [u64; 16]) -> Result<Response, String> {
         let words = out.as_mut_ptr();
         if out[0] == OK {
-            let status = *words.cast::<u8>().add(0x50).cast::<u16>();
-            let text = take_bytes(words.add(6));
+            let status = *words.cast::<u8>().add(native.reply.status).cast::<u16>();
+            let text = take_bytes(words.add(native.reply.bytes / 8));
             return Ok(Response {
                 status,
                 headers: Default::default(),
@@ -1586,6 +1618,8 @@ mod tests {
         let token = super::native::token_field(&image).unwrap();
         pins.pin("token.client_offset", Offset(token.client));
         pins.pin("token.no_token_offset", Offset(token.no_token));
+        pins.pin("reply.bytes_offset", Offset(native.reply.bytes));
+        pins.pin("reply.status_offset", Offset(native.reply.status));
         assert_eq!(native.spawn_args, super::native::SpawnArgs::ZeroThenLocation);
     }
 
@@ -1813,6 +1847,10 @@ mod tests {
                 no_token: 0xf0,
             },
             spawn_args: super::native::SpawnArgs::ZeroThenLocation,
+            reply: super::native::ReplyField {
+                bytes: 0x38,
+                status: 0x58,
+            },
         }
     }
 
