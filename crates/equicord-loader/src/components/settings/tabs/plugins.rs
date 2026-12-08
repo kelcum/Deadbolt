@@ -8,9 +8,11 @@ use serde_json::Value;
 
 use crate::api::settings_model::{self, Literal, Setting};
 #[cfg(windows)]
-use crate::api::{recognition, rest};
+use crate::api::{recognition, rest, users};
 #[cfg(windows)]
 use crate::components::artwork;
+#[cfg(windows)]
+use crate::components::gpui::{redraw_view, ViewRefusal};
 use crate::components::gpui::{Choice, Div, Gpui};
 use crate::patches::relaunch;
 use crate::plugins::{self, Plugin};
@@ -110,7 +112,8 @@ fn refuses(status: u16) -> bool {
 }
 
 // The asset path once the avatar is downloaded. A call starts the download when none
-// runs: GET /users/<id>/profile for the hash, then the CDN, or Discord's default avatar.
+// runs: the hash from Phoenix's user store, else GET /users/<id>/profile, then the CDN,
+// or Discord's default avatar. The modal redraws once it lands.
 #[cfg(windows)]
 fn avatar(id: u64) -> Option<&'static str> {
     static AVATARS: Mutex<BTreeMap<u64, Avatar>> = Mutex::new(BTreeMap::new());
@@ -126,6 +129,32 @@ fn avatar(id: u64) -> Option<&'static str> {
     }
     avatars.insert(id, Avatar::Loading);
     drop(avatars);
+    fn download(id: u64, hash: Option<String>) {
+        std::thread::spawn(move || {
+            let url = match hash {
+                Some(hash) => format!("https://cdn.discordapp.com/avatars/{id}/{hash}.png?size=64"),
+                None => format!("https://cdn.discordapp.com/embed/avatars/{}.png", (id >> 22) % 6),
+            };
+            let Some(bytes) = recognition::download(&url) else {
+                crate::log(&format!("plugins: avatar {id} could not be downloaded"));
+                return settle(id, Avatar::Failed(std::time::Instant::now()));
+            };
+            let path = intern(format!("equicord/avatars/{id}.png"));
+            artwork::add(path, Vec::leak(bytes));
+            settle(id, Avatar::Ready(path));
+            match redraw_view() {
+                Ok(()) | Err(ViewRefusal::NotOpen) => {}
+                Err(refused) => crate::log(&format!(
+                    "plugins: avatar {id} is ready but the modal was not redrawn: {}",
+                    refused.describe()
+                )),
+            }
+        });
+    }
+    if let Some(user) = users::get(id) {
+        download(id, user["avatar"].as_str().map(str::to_owned));
+        return None;
+    }
     let request = serde_json::json!({ "method": "GET", "path": format!("/users/{id}/profile") }).to_string();
     rest::send(&request, move |result| {
         // Discord refuses profiles of users you share no server with; those get the default avatar.
@@ -141,20 +170,7 @@ fn avatar(id: u64) -> Option<&'static str> {
                 return settle(id, Avatar::Failed(std::time::Instant::now()));
             }
         };
-        let hash = user["user"]["avatar"].as_str().map(str::to_owned);
-        std::thread::spawn(move || {
-            let url = match hash {
-                Some(hash) => format!("https://cdn.discordapp.com/avatars/{id}/{hash}.png?size=64"),
-                None => format!("https://cdn.discordapp.com/embed/avatars/{}.png", (id >> 22) % 6),
-            };
-            let Some(bytes) = recognition::download(&url) else {
-                crate::log(&format!("plugins: avatar {id} could not be downloaded"));
-                return settle(id, Avatar::Failed(std::time::Instant::now()));
-            };
-            let path = intern(format!("equicord/avatars/{id}.png"));
-            artwork::add(path, Vec::leak(bytes));
-            settle(id, Avatar::Ready(path));
-        });
+        download(id, user["user"]["avatar"].as_str().map(str::to_owned));
     });
     None
 }

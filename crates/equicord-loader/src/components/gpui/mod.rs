@@ -14,6 +14,8 @@ use locate::direct_calls;
 pub use locate::{abi, anchor, asset_loader, call_target, install, readiness, sidebar, SharedString, Sidebar};
 use locate::{Basics, Builders, RasterArg, Style, BASICS, PREPARED};
 pub use modal::{prepare_modals, remember_workspace, Ask};
+#[cfg(windows)]
+pub use modal::{redraw_view, ViewRefusal};
 pub use widgets::Choice;
 
 #[repr(C, align(16))]

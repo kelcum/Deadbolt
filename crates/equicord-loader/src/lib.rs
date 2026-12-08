@@ -175,6 +175,10 @@ fn on_attach() {
                 log(&format!("settings: GPUI controls unavailable: {err}"));
             }
         }
+        #[cfg(windows)]
+        if let Some(host) = &host {
+            api::users::prepare(host);
+        }
         if let (Some(host), Some((path, _))) = (&host, &answers) {
             for wait in SAVE_ANSWERS_AFTER {
                 std::thread::sleep(wait);

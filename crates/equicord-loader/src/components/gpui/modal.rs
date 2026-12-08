@@ -1,7 +1,7 @@
 use core::ffi::c_void;
 use core::mem::transmute;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
@@ -145,6 +145,9 @@ impl AvatarOutcome {
     }
 }
 static AVATAR_OUTCOMES: AtomicU8 = AtomicU8::new(0);
+// The EntityId of the view our modal last rendered in, for redraw_view.
+static MODAL_VIEW: AtomicU64 = AtomicU64::new(0);
+static MODAL_OPEN: AtomicBool = AtomicBool::new(false);
 // Mana's text input: a FieldState entity that owns the text and a TextInput element
 // built from it on every render. See docs/re/text-input.md.
 struct Inputs {
@@ -519,6 +522,71 @@ fn api_slot(app: *mut c_void, slot: usize) -> Option<usize> {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, PartialEq)]
+pub enum ViewRefusal {
+    NotLocated,
+    NoWorkspace,
+    NotHooked,
+    Busy,
+    NotOpen,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl ViewRefusal {
+    pub fn describe(&self) -> &'static str {
+        match self {
+            ViewRefusal::NotLocated => "the modal view functions were not located on this build",
+            ViewRefusal::NoWorkspace => "no workspace yet, open Equicord's Plugins page once first",
+            ViewRefusal::NotHooked => "App::push_effect is not hooked, nothing runs on the main thread",
+            ViewRefusal::Busy => "too many requests are waiting for the main thread",
+            ViewRefusal::NotOpen => "no plugin modal is open",
+        }
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn queued(refused: crate::api::notifications::AppRefusal) -> ViewRefusal {
+    match refused {
+        crate::api::notifications::AppRefusal::NotHooked => ViewRefusal::NotHooked,
+        crate::api::notifications::AppRefusal::Full => ViewRefusal::Busy,
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn views_ready() -> Result<(), ViewRefusal> {
+    if VIEWS.get().is_none() || entity_read().is_none() {
+        return Err(ViewRefusal::NotLocated);
+    }
+    match WORKSPACE.load(Ordering::Relaxed) {
+        0 => Err(ViewRefusal::NoWorkspace),
+        _ => Ok(()),
+    }
+}
+
+// Draws our modal again on the main thread, for content that arrived after its last render.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn redraw_view() -> Result<(), ViewRefusal> {
+    views_ready()?;
+    if super::DISMISS.get().is_none() {
+        return Err(ViewRefusal::NotLocated);
+    }
+    if !MODAL_OPEN.load(Ordering::Relaxed) || MODAL_VIEW.load(Ordering::Relaxed) == 0 {
+        return Err(ViewRefusal::NotOpen);
+    }
+    crate::api::notifications::on_app(|app| {
+        let (Some(&(_, _, _, notify)), view) = (super::DISMISS.get(), MODAL_VIEW.load(Ordering::Relaxed)) else {
+            return;
+        };
+        // SAFETY: App::notify takes the app and the EntityId's two u32 halves.
+        unsafe {
+            let notify: extern "C" fn(*mut c_void, u32, u32) = transmute(notify);
+            notify(app, view as u32, (view >> 32) as u32);
+        }
+    })
+    .map_err(queued)
+}
+
 unsafe extern "C" fn on_view(action: *const [usize; 3], _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
     // SAFETY: our GPUI closure captures a content builder and the &'static str it is called with.
     unsafe {
@@ -561,6 +629,7 @@ unsafe extern "C" fn on_open_view(
             app,
         );
     }
+    MODAL_OPEN.store(true, Ordering::Relaxed);
 }
 
 unsafe extern "C" fn render_view(sret: *mut u8, view: *const u8, window: *mut c_void, _app: *mut c_void) -> *mut u8 {
@@ -570,6 +639,7 @@ unsafe extern "C" fn render_view(sret: *mut u8, view: *const u8, window: *mut c_
         // lookup the same way. Reading the entity in render lets its notify redraw the modal.
         unsafe {
             let [generation, slot] = view.cast::<[u32; 2]>().read_unaligned();
+            MODAL_VIEW.store(u64::from(generation) | u64::from(slot) << 32, Ordering::Relaxed);
             let lookup: extern "C" fn(usize, u32, u32) -> *const u8 = transmute(entity.function);
             lookup(_app as usize + entity.entities, generation, slot);
         }
@@ -614,6 +684,7 @@ unsafe extern "C" fn on_close_view(
     // SAFETY: the close slot takes the leased api Workspace and the app.
     let close: extern "C" fn(*mut c_void, *mut c_void) = unsafe { transmute(close) };
     close(workspace, app);
+    MODAL_OPEN.store(false, Ordering::Relaxed);
 }
 
 // ASM: the host key thunk is `call reader; mov rcx, rax; add rsp; jmp leaf`, the leaf loads two Workspace fields and jumps to the rax:rdx key helper.

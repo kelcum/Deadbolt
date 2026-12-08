@@ -20,6 +20,7 @@ static DEFER: AtomicUsize = AtomicUsize::new(0);
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static PENDING: AtomicBool = AtomicBool::new(false);
 static QUEUE: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+static TASKS: Mutex<Vec<fn(*mut c_void)>> = Mutex::new(Vec::new());
 
 // Box<dyn FnOnce(&mut App)> of a zero-sized closure.
 #[repr(C)]
@@ -66,6 +67,37 @@ extern "C-unwind" fn show_queued(_closure: *mut u8, app: *mut c_void) {
     for text in texts {
         toast(&[0; 3], app, &SharedString::new(text), 0);
     }
+    let tasks = std::mem::take(&mut *TASKS.lock().unwrap_or_else(|err| err.into_inner()));
+    for task in tasks {
+        task(app);
+    }
+}
+
+// Main thread tasks waiting at once, past which on_app refuses.
+const MOST_TASKS: usize = 32;
+
+#[derive(Debug, PartialEq)]
+pub enum AppRefusal {
+    NotHooked,
+    Full,
+}
+
+// Runs task on the main thread with &mut App when effects next flush.
+pub fn on_app(task: fn(*mut c_void)) -> Result<(), AppRefusal> {
+    if TRAMPOLINE.load(Ordering::Acquire) == 0 {
+        return Err(AppRefusal::NotHooked);
+    }
+    queue_task(&mut TASKS.lock().unwrap_or_else(|err| err.into_inner()), task)?;
+    PENDING.store(true, Ordering::Release);
+    Ok(())
+}
+
+fn queue_task(tasks: &mut Vec<fn(*mut c_void)>, task: fn(*mut c_void)) -> Result<(), AppRefusal> {
+    if tasks.len() >= MOST_TASKS {
+        return Err(AppRefusal::Full);
+    }
+    tasks.push(task);
+    Ok(())
 }
 
 pub fn show(text: &'static str) {
@@ -139,6 +171,18 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use crate::utils::image::testing::load;
     use crate::utils::pins::Pins;
+
+    fn nothing(_app: *mut core::ffi::c_void) {}
+
+    #[test]
+    fn a_full_queue_refuses_the_next_task_and_keeps_the_rest() {
+        let mut tasks = Vec::new();
+        for _ in 0..32 {
+            assert_eq!(super::queue_task(&mut tasks, nothing), Ok(()));
+        }
+        assert_eq!(super::queue_task(&mut tasks, nothing), Err(super::AppRefusal::Full));
+        assert_eq!(tasks.len(), 32);
+    }
 
     #[test]
     fn locates_the_toast_path() {

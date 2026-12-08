@@ -170,20 +170,39 @@ unsafe fn text(field: *const u8) -> Option<String> {
         .then(|| String::from_utf8_lossy(std::slice::from_raw_parts((inner + 0x10) as *const u8, len)).into_owned())
 }
 
-// None before Phoenix has a client, or when the user is not cached.
+// Locates the store off the UI thread, so the first lookup from a render is cheap.
 #[cfg(windows)]
-pub fn get(id: u64) -> Option<Value> {
-    let store = STORE
+pub fn prepare(host: &Image) {
+    store(Some(host));
+}
+
+#[cfg(windows)]
+fn store(host: Option<&Image>) -> Option<&'static Store> {
+    STORE
         .get_or_init(|| {
-            let store = Image::host()
+            let owned;
+            let image = match host {
+                Some(image) => Some(image),
+                None => {
+                    owned = Image::host();
+                    owned.as_ref()
+                }
+            };
+            let store = image
                 .ok_or("host image not found".to_owned())
-                .and_then(|image| locate(&image).map(|(_, store)| store));
+                .and_then(|image| locate(image).map(|(_, store)| store));
             if let Err(err) = &store {
                 crate::log(&format!("users: store unavailable: {err}"));
             }
             store.ok()
         })
-        .as_ref()?;
+        .as_ref()
+}
+
+// None before Phoenix has a client, or when the user is not cached.
+#[cfg(windows)]
+pub fn get(id: u64) -> Option<Value> {
+    let store = store(None)?;
     let client = crate::api::rest::core();
     if client == 0 {
         return None;
