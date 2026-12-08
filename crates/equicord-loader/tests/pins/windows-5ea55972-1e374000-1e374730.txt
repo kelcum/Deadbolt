@@ -169,6 +169,7 @@ notrack.gate = 0xd57e7f2
 notrack.tracker = 0xd57809e
 notrack.tracker_arguments = 11
 rest.defaults.store.end = 0xb5f2fdf # by hand
+rest.defaults.store.idempotent_retries_offset = 0x295
 rest.defaults.store.start = 0xb5f2efd # by hand
 rest.defaults.store.written_bytes = 186
 rest.external.execute = 0xb6ea503

@@ -20,12 +20,28 @@ type Gate = extern "C-unwind" fn(usize, *const u8, usize) -> bool;
 type Track = extern "C-unwind" fn(usize, usize, usize, *const u8, usize, *const u64, usize, usize, usize) -> usize;
 type TrackWithSource =
     extern "C-unwind" fn(usize, usize, usize, *const u8, usize, *const u64, usize, usize, usize, usize, usize) -> usize;
+type TrackThirteen = extern "C-unwind" fn(
+    usize,
+    usize,
+    usize,
+    *const u8,
+    usize,
+    *const u64,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+) -> usize;
 const GATE_ARGUMENTS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tracker {
     Nine,
     WithSource,
+    Thirteen,
 }
 
 impl Tracker {
@@ -33,6 +49,7 @@ impl Tracker {
         match arguments {
             9 => Some(Self::Nine),
             11 => Some(Self::WithSource),
+            13 => Some(Self::Thirteen),
             _ => None,
         }
     }
@@ -41,6 +58,7 @@ impl Tracker {
         match self {
             Self::Nine => 9,
             Self::WithSource => 11,
+            Self::Thirteen => 13,
         }
     }
 
@@ -48,6 +66,7 @@ impl Tracker {
         match self {
             Self::Nine => track_detour as *const () as usize,
             Self::WithSource => track_with_source_detour as *const () as usize,
+            Self::Thirteen => track_thirteen_detour as *const () as usize,
         }
     }
 }
@@ -145,6 +164,28 @@ extern "C-unwind" fn track_with_source_detour(
     original(out, analytics, flag, name, len, properties, a, b, c, source, source_len)
 }
 
+#[allow(clippy::too_many_arguments)]
+extern "C-unwind" fn track_thirteen_detour(
+    out: usize,
+    analytics: usize,
+    flag: usize,
+    name: *const u8,
+    len: usize,
+    properties: *const u64,
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+    e: usize,
+    f: usize,
+    g: usize,
+) -> usize {
+    skip_if_blocked(name, len, properties);
+    // SAFETY: set before the entry is patched.
+    let original: TrackThirteen = unsafe { std::mem::transmute(TRACK_TRAMP.load(Ordering::Acquire)) };
+    original(out, analytics, flag, name, len, properties, a, b, c, d, e, f, g)
+}
+
 fn locate(image: &Image) -> Result<(usize, usize, Tracker), String> {
     let unique = |name: &str, mut found: Vec<usize>| {
         found.sort_unstable();
@@ -211,8 +252,9 @@ fn locate(image: &Image) -> Result<(usize, usize, Tracker), String> {
     passes_name_to_gate(image, track, gate)?;
     arguments::forwards(image, gate, GATE_ARGUMENTS).map_err(|refusal| refusal.describe("notrack: event gate"))?;
     let read = arguments::count(image, track).map_err(|refusal| refusal.describe("notrack: event tracker"))?;
-    let tracker =
-        Tracker::reading(read).ok_or(format!("notrack: event tracker takes {read} arguments, not 9 or 11"))?;
+    let tracker = Tracker::reading(read).ok_or(format!(
+        "notrack: event tracker takes {read} arguments, not 9, 11 or 13"
+    ))?;
     Ok((gate, track, tracker))
 }
 
@@ -387,12 +429,18 @@ mod tests {
     fn picks_the_tracker_detour_by_its_argument_count() {
         assert_eq!(Tracker::reading(9), Some(Tracker::Nine));
         assert_eq!(Tracker::reading(11), Some(Tracker::WithSource));
+        assert_eq!(Tracker::reading(13), Some(Tracker::Thirteen));
         assert_eq!(Tracker::reading(10), None);
+        assert_eq!(Tracker::reading(12), None);
         assert_eq!(Tracker::reading(4), None);
         assert_eq!(Tracker::Nine.detour(), super::track_detour as *const () as usize);
         assert_eq!(
             Tracker::WithSource.detour(),
             super::track_with_source_detour as *const () as usize
+        );
+        assert_eq!(
+            Tracker::Thirteen.detour(),
+            super::track_thirteen_detour as *const () as usize
         );
     }
 }

@@ -26,7 +26,7 @@ pub fn send(request: &str, done: impl FnOnce(Result<Response, String>) + Send + 
         return done(Err("url must be an API path like /users/@me".to_owned()));
     }
     #[cfg(windows)]
-    native::send(&request, false, Box::new(done));
+    native::send(&request, Box::new(done));
     #[cfg(not(windows))]
     done(Err("RestAPI is not available on this platform yet".to_owned()));
 }
@@ -1068,15 +1068,11 @@ mod native {
 
     pub(crate) fn fill(
         layout: &Layout,
-        anonymous: bool,
         content_type: &'static str,
         body: Option<(&'static [u8], StaticBytesVtable)>,
         headers: &[[usize; 6]],
     ) -> Options {
         let mut options = defaults(layout);
-        if anonymous {
-            put_bytes(&mut options, layout.flags, &[1, 0, 0, 0, 1, 1]);
-        }
         if let Some((body, static_bytes)) = body {
             put_body(&mut options, layout, content_type, body, static_bytes);
         }
@@ -1404,7 +1400,7 @@ mod native {
         join_drop(&handle);
     }
 
-    pub fn send(request: &Value, anonymous: bool, done: Done) {
+    pub fn send(request: &Value, done: Done) {
         let Some(native) = loaded() else {
             return done(Err("RestAPI is not available on this Discord build".to_owned()));
         };
@@ -1454,7 +1450,7 @@ mod native {
                 ]
             })
             .collect();
-        let options = fill(layout, anonymous, content_type, body, &headers);
+        let options = fill(layout, content_type, body, &headers);
 
         let request = Box::into_raw(Box::new(Request {
             method: [method, 0, 0],
@@ -1641,7 +1637,6 @@ mod tests {
         pins.address("header_name", external.header_name);
     }
 
-    const NO_TOKEN_FLAGS: u64 = 0x0000_0101_0000_0001;
     const LOW_DWORD: u64 = 0xffff_ffff;
 
     fn filled(layout: &super::native::Layout) -> ([u64; 83], [u64; 3]) {
@@ -1650,7 +1645,6 @@ mod tests {
         let headers = vec![[1, 2, 3, 4, 5, 6]];
         let options = super::native::fill(
             layout,
-            true,
             CONTENT_TYPE,
             Some((BODY, super::native::StaticBytesVtable::new(0x5150))),
             &headers,
@@ -1674,7 +1668,6 @@ mod tests {
         for at in [0x1c0, 0x1d0, 0x1e0] {
             expected[at / 8] = LOW_DWORD;
         }
-        expected[0x208 / 8] = NO_TOKEN_FLAGS;
         assert_eq!(options, expected);
     }
 
@@ -1694,7 +1687,6 @@ mod tests {
         for at in [0x1e0, 0x1f0, 0x200, 0x210] {
             expected[at / 8] = LOW_DWORD;
         }
-        expected[0x240 / 8] = NO_TOKEN_FLAGS;
         assert_eq!(options, expected);
     }
 
@@ -1714,7 +1706,6 @@ mod tests {
         for at in [0x230, 0x240, 0x250] {
             expected[at / 8] = LOW_DWORD;
         }
-        expected[0x280 / 8] = NO_TOKEN_FLAGS;
         assert_eq!(options, expected);
     }
 
@@ -1734,28 +1725,27 @@ mod tests {
         for at in [0x230, 0x240, 0x250] {
             expected[at / 8] = LOW_DWORD;
         }
-        expected[0x288 / 8] = NO_TOKEN_FLAGS;
         assert_eq!(options, expected);
     }
 
     #[test]
     fn leaves_content_type_and_headers_unset_without_them() {
-        let options = super::native::fill(&super::native::OPTIONS_258, false, "", None, &[]);
+        let options = super::native::fill(&super::native::OPTIONS_258, "", None, &[]);
         assert_eq!(
             [0x170, 0x188, 0x1c0, 0x240].map(|at| options[at / 8]),
             [u64::MAX, 0, u64::MAX, 0]
         );
-        let options = super::native::fill(&super::native::OPTIONS_218, false, "", None, &[]);
+        let options = super::native::fill(&super::native::OPTIONS_218, "", None, &[]);
         assert_eq!(
             [0x150, 0x168, 0x1a0, 0x208].map(|at| options[at / 8]),
             [u64::MAX, 0, u64::MAX, 0]
         );
-        let options = super::native::fill(&super::native::OPTIONS_290, false, "", None, &[]);
+        let options = super::native::fill(&super::native::OPTIONS_290, "", None, &[]);
         assert_eq!(
             [0x190, 0x1a8, 0x1c8, 0x210, 0x280].map(|at| options[at / 8]),
             [u64::MAX, 0, u64::MAX, u64::MAX, 0]
         );
-        let options = super::native::fill(&super::native::OPTIONS_298, false, "", None, &[]);
+        let options = super::native::fill(&super::native::OPTIONS_298, "", None, &[]);
         assert_eq!(
             [0x190, 0x1a8, 0x1c8, 0x210, 0x280, 0x288].map(|at| options[at / 8]),
             [u64::MAX, 0, u64::MAX, u64::MAX, 0, 0]
@@ -1813,12 +1803,15 @@ mod tests {
         }
         pins.pin("store.written_bytes", Count(written.len()));
         let layout = super::native::resolve(&image).unwrap().layout().unwrap();
-        let idempotent_retries = match layout.size {
-            0x290 => 0x28d,
-            0x298 => 0x295,
-            size => panic!("no idempotent retry limit offset known for {size:#x} byte options"),
+        let twos: Vec<usize> = written
+            .iter()
+            .filter(|&(&at, &byte)| at > layout.flags && byte == 2)
+            .map(|(&at, _)| at)
+            .collect();
+        let [idempotent_retries] = twos[..] else {
+            panic!("the idempotent retry limit is not the one 2 past the flags: {twos:x?}");
         };
-        assert_eq!(written.get(&idempotent_retries), Some(&2));
+        pins.pin("store.idempotent_retries_offset", Offset(idempotent_retries));
         let defaults = super::native::defaults(layout);
         let defaults: Vec<u8> = defaults.iter().flat_map(|word| word.to_le_bytes()).collect();
         let differing: Vec<usize> = written

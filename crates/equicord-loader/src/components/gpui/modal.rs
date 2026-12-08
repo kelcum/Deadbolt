@@ -911,22 +911,30 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
 }
 
 // The profile card's View Full Profile calls an app API slot through a wrapper that
-// reads it right after the getter.
+// reads it right after the getter. The card is one of the calls of the function that
+// holds the render.rs location.
 fn prepare_profile(image: &Image, api: usize, api_callers: &[usize]) -> Result<Profile, String> {
-    let sites = image.column_refs(b"nav/profile/render.rs", 47);
-    choose(sites, Survivors::One, |site| profile_at(image, api, api_callers, site)).named("profile card")
+    let mut cards = Vec::new();
+    for site in image.column_refs(b"nav/profile/render.rs", 47) {
+        let (start, end) = image
+            .function_bounds(site)
+            .ok_or("profile render function has no unwind info")?;
+        cards.extend(direct_calls(image, start, end - start, false)?);
+    }
+    cards.sort_unstable();
+    cards.dedup();
+    choose(cards, Survivors::One, |card| profile_at(image, api, api_callers, card)).named("profile card")
 }
 
-fn profile_at(image: &Image, api: usize, api_callers: &[usize], site: usize) -> Result<Profile, String> {
-    let calls = direct_calls(image, site, 0x50, false)?;
-    let [_, card, ..] = calls.as_slice() else {
-        return Err("profile card calls missing".to_owned());
-    };
-    let [context] = direct_calls(image, *card, 0x80, true)?[..] else {
+fn profile_at(image: &Image, api: usize, api_callers: &[usize], card: usize) -> Result<Profile, String> {
+    let [context] = direct_calls(image, card, 0x80, true)?[..] else {
         return Err("profile context missing".to_owned());
     };
     let (args, _) = abi(image);
-    let body = code(image, context, 0x300)?;
+    let (_, context_end) = image
+        .function_bounds(context)
+        .ok_or("profile context has no unwind info")?;
+    let body = code(image, context, (context_end - context).min(0x300))?;
     let store = |ins: &Instruction| {
         ins.op0_kind() == OpKind::Memory && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
     };
@@ -950,6 +958,9 @@ fn profile_at(image: &Image, api: usize, api_callers: &[usize], site: usize) -> 
         })
         .ok_or("profile context flag missing")?[1]
         .memory_displacement64() as usize;
+    if flag >= 0x58 {
+        return Err("profile layout changed".to_owned());
+    }
     let tests_context = |wrapper: usize| {
         code(image, wrapper, 0x40).is_ok_and(|head| {
             head.iter()
@@ -979,7 +990,7 @@ fn profile_at(image: &Image, api: usize, api_callers: &[usize], site: usize) -> 
         profile_slot(image, api, wrapper, args)
     })
     .named("profile card wrapper")?;
-    if slot > 0x4000 || flag >= 0x58 {
+    if slot > 0x4000 {
         return Err("profile layout changed".to_owned());
     }
     Ok(Profile {
