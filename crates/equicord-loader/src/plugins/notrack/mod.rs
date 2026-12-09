@@ -5,6 +5,8 @@
 use std::borrow::Cow;
 use std::ffi::{c_char, c_int, c_void, CStr};
 
+use discord_types::shared::routes::SCIENCE_HOST;
+
 use crate::api::settings_model::{Choices, Literal, Setting, ANALYTICS};
 use crate::plugins::{Dev, Plugin};
 use crate::utils::hook::{Hook, HookFn, Trampoline};
@@ -83,7 +85,7 @@ pub static PLUGIN: Plugin = define_plugin! {
 fn is_analytics_host(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     let under = |root: &str| host == root || host.ends_with(&[".", root].concat());
-    under("sentry.io") || under("vibeyard.tools") || host == "science.discord.com"
+    under("sentry.io") || under("vibeyard.tools") || host == SCIENCE_HOST
 }
 
 /// # Safety

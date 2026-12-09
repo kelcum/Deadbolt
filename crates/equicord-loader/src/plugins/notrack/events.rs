@@ -8,6 +8,8 @@ use crate::utils::arguments::{self, Abi, Holding};
 use crate::utils::hook::{Hook, Planned, Trampoline};
 use crate::utils::image::{choose, unique, Image, Survivors};
 
+const LAUNCH_GAME: &[u8] = b"launch_game";
+
 static GATE_TRAMP: Trampoline<Gate> = Trampoline::new();
 static TRACK_TRAMP: Trampoline<Track> = Trampoline::new();
 static TRACK_WITH_SOURCE_TRAMP: Trampoline<TrackWithSource> = Trampoline::new();
@@ -102,7 +104,7 @@ fn blocked(name: &[u8], properties: Option<*const u64>) -> bool {
         return true;
     }
     match name {
-        b"launch_game" | b"running_game_heartbeat" => false,
+        LAUNCH_GAME | b"running_game_heartbeat" => false,
         b"media_session_joined" | b"video_stream_started" | b"video_stream_ended" => {
             // SAFETY: the tracker's properties argument is a live Value.
             properties.is_some_and(|properties| unsafe {
@@ -217,7 +219,7 @@ fn locate(image: &Image) -> Result<Hooks, String> {
     };
     let launch = unique(
         image
-            .string_refs(b"launch_game")
+            .string_refs(LAUNCH_GAME)
             .into_iter()
             .filter_map(|site| image.function_start(site))
             .filter(|&function| calls(function).contains(&gate))
