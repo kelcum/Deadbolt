@@ -198,7 +198,10 @@ declare namespace Equicord {
 
     /** Colors are "#rgb" or "#rrggbb". */
     interface MessageRender {
-        /** Shown in a row under the message text, before the accessories. */
+        /** Shown instead of the message text, drawn with Phoenix's markdown. */
+        content?: string;
+        /** Shown instead of the author's name, on the first message of a group. */
+        authorName?: string;
         decorations?: MessageDecoration[];
         /** Blocks under the message text. */
         accessories?: MessageAccessory[];
@@ -206,10 +209,16 @@ declare namespace Equicord {
 
     interface MessageDecoration {
         text: string;
-        /** A Phoenix icon path such as "icons/Star.svg". */
+        /** "header" adds the text after the author's name, as plain text in the name's color. "body", the default,
+         * shows it in a row under the message text, before the accessories. */
+        position?: "header" | "body";
+        /** A Phoenix icon path such as "icons/Star.svg". Body only. */
         icon?: string;
+        /** Body only. */
         color?: string;
-        /** Turns the decoration into a small button. */
+        /** Shown on hover. Turns a body decoration into a small button. */
+        tooltip?: string;
+        /** Turns a body decoration into a small button. */
         onClick?(): void;
     }
 

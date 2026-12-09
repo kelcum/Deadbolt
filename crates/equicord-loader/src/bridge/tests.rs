@@ -1873,6 +1873,12 @@ fn a_plugin_renders_a_message_and_gets_its_clicks() {
             renderMessage(message, context) {
                 equicord.storage.set("seen", { content: message.content, author: message.author.id, channelId: context.channelId });
                 return {
+                    content: "Hallo",
+                    authorName: "prism",
+                    decorations: [
+                        { text: "(she/her)", position: "header" },
+                        { text: "Tip", tooltip: "Shown on hover", onClick() { equicord.storage.set("tipped", message.id); } },
+                    ],
                     accessories: [{ text: "hi", buttons: [{ label: "Go", onClick() { equicord.storage.set("clicked", message.id); } }] }],
                 };
             },
@@ -1899,4 +1905,10 @@ fn a_plugin_renders_a_message_and_gets_its_clicks() {
         key: "a0.0".to_owned(),
     }));
     assert_eq!(rig.storage("TestRender")["clicked"], json!("4"));
+    rig.engine.handle(Task::Click(Click {
+        plugin: "TestRender".to_owned(),
+        message: 4,
+        key: "d1".to_owned(),
+    }));
+    assert_eq!(rig.storage("TestRender")["tipped"], json!("4"));
 }

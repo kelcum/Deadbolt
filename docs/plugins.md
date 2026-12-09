@@ -62,7 +62,7 @@ definePlugin({
 | Read users, guilds, channels, members, roles, presences, voice states, recent messages and permissions | `equicord.stores` | |
 | Send, edit, delete, react to or fetch messages on a user action | `equicord.messages` | |
 | Show a message or an edit only in this client | `equicord.gateway.dispatch` | |
-| Add badges or a block with buttons under a message | `renderMessage` in the manifest, `equicord.messages.rerender` | |
+| Add badges, a name suffix or a block with buttons to a message, or show other text or another author name for it | `renderMessage` in the manifest, `equicord.messages.rerender` | |
 | Call Discord's API as the client does | `equicord.RestAPI` | `plugins/relationshipNotifier` |
 | Fetch an https URL without the token | `fetch` | `plugins/clearURLs` |
 | Keep data between starts | `equicord.storage` | `plugins/relationshipNotifier` |
@@ -90,7 +90,11 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 
 `equicord.messages.send`, `edit`, `delete`, `react`, `unreact` and `fetch` go through `RestAPI`. Call them only on something the user did.
 
-`renderMessage(message, context)` is asked once for each message Phoenix shows, with the message from `equicord.stores` when it has it and otherwise its id, channel, author and text. Its decorations and accessories are drawn under the message text from the next frame on, and kept until the message changes or `equicord.messages.rerender(messageId)` asks again. A decoration or button with `onClick` calls it when clicked.
+`renderMessage(message, context)` is asked once for each message Phoenix shows, with the message from `equicord.stores` when it has it and otherwise its id, channel, author and text. What it answers shows from the next frame on, and is kept until the message changes or `equicord.messages.rerender(messageId)` asks again.
+
+- `content` replaces the text Phoenix shows for the message, drawn with Phoenix's own markdown. Edits and copies still use the real text.
+- `authorName` replaces the author's name in the header, which only the first message of a group has.
+- A decoration with `position: "header"` is added after the author's name as plain text in the name's color. Every other decoration is drawn in a row under the message text, where it can have an icon, a color, a `tooltip` and an `onClick`. A decoration or button with `onClick` calls it when clicked.
 
 `equicord.gateway.dispatch(event, data)` makes Phoenix take in an event as if the gateway had sent it, only in this client, like a bot message only you see or a local edit. It rides on the next frame Phoenix gets, so it can take up to a heartbeat (about 40 seconds) to show. Plugins and the state copy see it like any other event. Only message, reaction, typing and presence events are taken.
 

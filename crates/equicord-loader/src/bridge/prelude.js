@@ -907,18 +907,23 @@
             if (!result) return undefined;
             rendered.set(message.id, result);
             if (rendered.size > 2048) rendered.delete(rendered.keys().next().value);
-            const color = value => typeof value === "string" ? value : undefined;
             const click = (fn, key) => typeof fn === "function" ? key : undefined;
+            const text = value => typeof value === "string" ? value : undefined;
             return JSON.stringify({
+                content: text(result.content),
+                authorName: text(result.authorName),
+                authorColor: text(result.authorColor),
                 decorations: (result.decorations ?? []).map((decoration, i) => ({
                     text: String(decoration.text ?? ""),
-                    icon: typeof decoration.icon === "string" ? decoration.icon : undefined,
-                    color: color(decoration.color),
+                    icon: text(decoration.icon),
+                    color: text(decoration.color),
+                    tooltip: text(decoration.tooltip),
+                    position: text(decoration.position),
                     click: click(decoration.onClick, `d${i}`),
                 })),
                 accessories: (result.accessories ?? []).map((accessory, i) => ({
                     text: String(accessory.text ?? ""),
-                    color: color(accessory.color),
+                    color: text(accessory.color),
                     buttons: (accessory.buttons ?? []).map((button, j) => ({
                         label: String(button.label ?? ""),
                         click: click(button.onClick, `a${i}.${j}`),

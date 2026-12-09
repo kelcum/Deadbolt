@@ -181,6 +181,8 @@ static CLIPBOARD: OnceLock<Clipboard> = OnceLock::new();
 // and every IconName path with its id.
 static BUTTON_FIELDS: OnceLock<ButtonFields> = OnceLock::new();
 static SWITCH_DISABLED: OnceLock<usize> = OnceLock::new();
+// Mana Button tooltip text (Option<SharedString>) and position (Option<u8>) offsets.
+static TOOLTIP_FIELDS: OnceLock<(usize, usize)> = OnceLock::new();
 struct Hover {
     default: usize,
     style: usize,
@@ -771,6 +773,40 @@ fn prepare_button_fields(image: &Image, button_size: usize) -> Result<ButtonFiel
     Ok(ButtonFields { icon, disabled })
 }
 
+// Discord gives the devtools "Already subscribed" button a tooltip with tooltip_text then tooltip,
+// whose stores give the field offsets.
+fn prepare_tooltip_fields(image: &Image, button_size: usize) -> Result<(usize, usize), String> {
+    let (args, _) = locate::abi(image);
+    let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
+    let [_, text, position, ..] = direct_calls(image, site, 0x70, false)?[..] else {
+        return Err("tooltip setters missing".to_owned());
+    };
+    let text = image
+        .instructions(text, 0x40)
+        .ok_or("tooltip text setter outside image")?
+        .iter()
+        .find(|ins| ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == args[1])
+        .ok_or("tooltip text field missing")?
+        .memory_displacement64() as usize;
+    let position = image
+        .instructions(position, 0x60)
+        .ok_or("tooltip setter outside image")?
+        .iter()
+        .find(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.op0_kind() == OpKind::Memory
+                && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
+                && ins.op1_kind() == OpKind::Immediate8
+                && ins.immediate8() == 0
+        })
+        .ok_or("tooltip position field missing")?
+        .memory_displacement64() as usize;
+    if text + size_of::<SharedString>() > button_size || position >= button_size {
+        return Err("tooltip fields outside the button".to_owned());
+    }
+    Ok((text, position))
+}
+
 // Switch::new clears the two flags after the checked byte with one word store; disabled is the first.
 fn prepare_switch_disabled(image: &Image, switch_new: usize, switch_size: usize) -> Result<usize, String> {
     let disabled = image
@@ -836,6 +872,11 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
         &BUTTON_FIELDS,
         prepare_button_fields(image, controls.builders.button_size),
         "button icons and disabled buttons off",
+    );
+    keep(
+        &TOOLTIP_FIELDS,
+        prepare_tooltip_fields(image, controls.builders.button_size),
+        "button tooltips unavailable",
     );
     keep(
         &SWITCH_DISABLED,
@@ -1020,6 +1061,34 @@ impl Gpui {
     ) -> Div {
         let action = StrAction::words(click as usize, arg);
         self.any_button(parent, arg, label, variant, action, &BUTTON_FOR_CALLBACK)
+    }
+
+    // Like button_for, with Phoenix's tooltip when this build has its fields. No click leaves it inert.
+    pub fn tooltip_button(
+        &self,
+        parent: Div,
+        arg: &'static str,
+        label: &'static str,
+        variant: Variant,
+        tooltip: &'static str,
+        click: Option<fn(&'static str)>,
+    ) -> Div {
+        let click = click.map(|click| (StrAction::words(click as usize, arg), &BUTTON_FOR_CALLBACK));
+        self.native_button(parent, arg, label, variant, Size::Sm, click, |button| {
+            if let Some(&(text, position)) = TOOLTIP_FIELDS.get() {
+                // SAFETY: on a fresh button both tooltip fields are None, so writing them drops nothing.
+                // The offsets were checked against the button size.
+                unsafe {
+                    button
+                        .0
+                        .as_mut_ptr()
+                        .add(text)
+                        .cast::<SharedString>()
+                        .write_unaligned(SharedString::new(tooltip));
+                }
+                button.0[position] = 0;
+            }
+        })
     }
 
     pub fn can_paste(&self) -> bool {
@@ -1656,6 +1725,20 @@ mod tests {
             pins.pin("style_offset", Offset(hover.style));
             pins.pin("behaviour_offset", Offset(hover.behaviour));
             pins.pin("scroll_offset", hover.scroll.map(Offset));
+        }
+    }
+
+    #[test]
+    fn locates_the_button_tooltip_fields() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let (text, position) =
+                prepare_tooltip_fields(&image, size_of::<Button>()).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let mut pins = Pins::open(&image, "gpui.tooltip");
+            pins.pin("text_offset", Offset(text));
+            pins.pin("position_offset", Offset(position));
         }
     }
 

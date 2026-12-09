@@ -25,6 +25,15 @@ pub struct Shown {
 pub struct Rendered {
     pub decorations: Vec<Decoration>,
     pub accessories: Vec<Accessory>,
+    pub content: Option<String>,
+    pub author_name: Option<String>,
+    pub author_color: Option<[f32; 4]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Position {
+    Header,
+    Body,
 }
 
 #[derive(Debug, PartialEq)]
@@ -33,6 +42,8 @@ pub struct Decoration {
     pub icon: Option<String>,
     pub color: Option<[f32; 4]>,
     pub click: Option<Click>,
+    pub tooltip: Option<String>,
+    pub position: Position,
 }
 
 #[derive(Debug, PartialEq)]
@@ -228,8 +239,18 @@ pub fn parse(plugin: &str, message: u64, answer: &Value, into: &mut Rendered) {
             icon: text(&decoration["icon"]).filter(|icon| icon.starts_with("icons/")),
             color: decoration["color"].as_str().and_then(color),
             click: click(&decoration["click"]),
+            tooltip: text(&decoration["tooltip"]),
+            position: match decoration["position"].as_str() {
+                Some("header") => Position::Header,
+                _ => Position::Body,
+            },
         });
     }
+    into.content = into.content.take().or_else(|| text(&answer["content"]));
+    into.author_name = into.author_name.take().or_else(|| text(&answer["authorName"]));
+    into.author_color = into
+        .author_color
+        .or_else(|| answer["authorColor"].as_str().and_then(color));
     for accessory in answer["accessories"].as_array().into_iter().flatten() {
         let Some(body) = text(&accessory["text"]) else {
             continue;
@@ -310,11 +331,28 @@ mod tests {
     fn answers_keep_only_entries_with_text() {
         let mut rendered = Rendered::default();
         let answer = json!({
-            "decorations": [{ "text": "BOT", "color": "#5865f2", "click": "d0" }, { "icon": "icons/Star.svg" }],
+            "content": "Hallo",
+            "authorName": "prism",
+            "decorations": [
+                { "text": "BOT", "color": "#5865f2", "click": "d0", "tooltip": "A bot" },
+                { "icon": "icons/Star.svg" },
+                { "text": "(she/her)", "position": "header" },
+            ],
             "accessories": [{ "text": "Translated", "buttons": [{ "label": "Undo", "click": "a0.0" }, { "label": "No click" }] }],
         });
         parse("Translate", 1, &answer, &mut rendered);
-        assert_eq!(rendered.decorations.len(), 1);
+        assert_eq!(rendered.content.as_deref(), Some("Hallo"));
+        assert_eq!(rendered.author_name.as_deref(), Some("prism"));
+        assert_eq!(rendered.decorations.len(), 2);
+        assert_eq!(rendered.decorations[0].tooltip.as_deref(), Some("A bot"));
+        assert_eq!(
+            rendered
+                .decorations
+                .iter()
+                .map(|decoration| decoration.position)
+                .collect::<Vec<_>>(),
+            [Position::Body, Position::Header]
+        );
         assert_eq!(
             rendered.decorations[0].click.as_ref().map(|click| click.key.as_str()),
             Some("d0")
