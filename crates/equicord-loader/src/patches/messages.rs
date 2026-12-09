@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::LocalKey;
 
+use discord_types::shared::ids::ChannelId;
+use discord_types::shared::message::{MessageFlags, Nonce};
+use discord_types::shared::routes::MessageRoute;
 use iced_x86::{Code, Instruction, Mnemonic, OpKind, Register};
 use serde_json::{json, Value};
 
@@ -42,12 +45,6 @@ type Lookup = extern "C-unwind" fn(usize, usize) -> usize;
 type AsmShim = unsafe extern "C" fn();
 
 #[derive(PartialEq)]
-struct ChannelId(u64);
-
-#[derive(Clone, Copy, PartialEq)]
-struct Nonce(u64);
-
-#[derive(PartialEq)]
 struct Cancelled {
     channel: ChannelId,
     nonce: Nonce,
@@ -55,7 +52,7 @@ struct Cancelled {
 
 struct Flagged {
     nonce: Nonce,
-    flags: u64,
+    flags: MessageFlags,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,6 +105,7 @@ extern "C-unwind" fn create(out: usize, text: *const u8, len: usize, nonce: u64)
     let (1.., Some(&FieldOffset(channel_at))) = (future, SEND_CHANNEL.get()) else {
         return original(out, text, len, nonce);
     };
+    let nonce = Nonce::new(nonce);
     // SAFETY: the op future outlives its poll, and the content is a &str.
     let (channel, content) = unsafe {
         let channel = ((future + channel_at) as *const u64).read_unaligned();
@@ -116,42 +114,35 @@ extern "C-unwind" fn create(out: usize, text: *const u8, len: usize, nonce: u64)
         } else {
             std::slice::from_raw_parts(text, len)
         };
-        (channel, std::str::from_utf8(bytes).unwrap_or_default())
+        (ChannelId::new(channel), std::str::from_utf8(bytes).unwrap_or_default())
     };
-    let data = json!({ "channelId": channel.to_string(), "content": content, "nonce": nonce.to_string(), "flags": 0 });
+    let data = json!({
+        "channelId": channel.to_string(),
+        "content": content,
+        "nonce": nonce.to_string(),
+        "flags": MessageFlags::empty().bits(),
+    });
     let verdict = catch_unwind(AssertUnwindSafe(|| gateway::local("equicord:send", data.to_string())));
     match verdict {
         Ok(Some(Verdict::Replace(json))) => {
             let message: Value = serde_json::from_str(&json).unwrap_or_default();
             // The poll sets the CreateMessage flags after this returns, so they are added to the POST body instead.
-            let flags = message["flags"].as_u64().unwrap_or(0);
-            if flags != 0 {
-                remember(
-                    &FLAGGED,
-                    Flagged {
-                        nonce: Nonce(nonce),
-                        flags,
-                    },
-                );
+            let flags = MessageFlags::from_bits_retain(message["flags"].as_u64().unwrap_or(0));
+            if !flags.is_empty() {
+                remember(&FLAGGED, Flagged { nonce, flags });
             }
             match message["content"].as_str() {
-                Some(content) => original(out, content.as_ptr(), content.len(), nonce),
-                None => original(out, text, len, nonce),
+                Some(content) => original(out, content.as_ptr(), content.len(), nonce.get()),
+                None => original(out, text, len, nonce.get()),
             }
         }
         Ok(Some(Verdict::Drop)) => {
             // The echo is built after this call, so the outbox fails the send instead.
-            remember(
-                &CANCELLED,
-                Cancelled {
-                    channel: ChannelId(channel),
-                    nonce: Nonce(nonce),
-                },
-            );
+            remember(&CANCELLED, Cancelled { channel, nonce });
             log("messages: a plugin cancelled a send");
-            original(out, text, len, nonce)
+            original(out, text, len, nonce.get())
         }
-        Ok(Some(Verdict::Pass) | None) | Err(_) => original(out, text, len, nonce),
+        Ok(Some(Verdict::Pass) | None) | Err(_) => original(out, text, len, nonce.get()),
     }
 }
 
@@ -177,8 +168,8 @@ extern "C-unwind" fn flag(client: usize, index: usize) -> usize {
     let target = unsafe {
         let read = |FieldOffset(at): FieldOffset| ((future + at) as *const u64).read_unaligned();
         Cancelled {
-            channel: ChannelId(read(outbox.channel)),
-            nonce: Nonce(read(outbox.nonce)),
+            channel: ChannelId::new(read(outbox.channel)),
+            nonce: Nonce::new(read(outbox.nonce)),
         }
     };
     if CANCELLED.lock().is_ok_and(|cancelled| cancelled.contains(&target)) {
@@ -284,21 +275,12 @@ extern "C" fn edit(
             return false;
         }
         let route = std::str::from_utf8(std::slice::from_raw_parts(route, len)).unwrap_or_default();
-        let Some((channel, message)) = route.strip_prefix("/channels/").and_then(|ids| match sending {
-            true => Some((ids.strip_suffix("/messages")?, None)),
-            false => ids
-                .split_once("/messages/")
-                .map(|(channel, message)| (channel, Some(message))),
-        }) else {
-            return false;
+        let route = match (sending, MessageRoute::parse(route)) {
+            (true, Some(route @ MessageRoute::Create(_))) | (false, Some(route @ MessageRoute::Edit(..))) => route,
+            (true, Some(MessageRoute::Edit(..)) | None) | (false, Some(MessageRoute::Create(_)) | None) => {
+                return false
+            }
         };
-        if [Some(channel), message]
-            .into_iter()
-            .flatten()
-            .any(|id| id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()))
-        {
-            return false;
-        }
         let mut built = [0u64; 13];
         let defaults = rest::defaults(layout);
         let build: extern "C-unwind" fn(*mut u64, *const u64, *const u64) =
@@ -308,24 +290,32 @@ extern "C" fn edit(
             return false;
         }
         let mut json: Value = serde_json::from_str(&rest::take_bytes(built.as_mut_ptr().add(2))).unwrap_or_default();
-        let Some(message) = message else {
-            let nonce = json["nonce"].as_str().and_then(|nonce| nonce.parse().ok()).map(Nonce);
-            let flags = FLAGGED.lock().ok().and_then(|mut flagged| {
-                let at = flagged.iter().position(|flagged| Some(flagged.nonce) == nonce)?;
-                flagged.remove(at).map(|flagged| flagged.flags)
-            });
-            if let Some(flags) = flags {
-                json["flags"] = (json["flags"].as_u64().unwrap_or(0) | flags).into();
-                let body: &'static [u8] = Vec::leak(json.to_string().into_bytes());
-                let options = std::slice::from_raw_parts_mut(options, layout.size / 8);
-                rest::put_body(options, layout, JSON_TYPE, body, static_bytes);
+        let (channel, message) = match route {
+            MessageRoute::Edit(channel, message) => (channel, message),
+            MessageRoute::Create(_) => {
+                let nonce = json["nonce"]
+                    .as_str()
+                    .and_then(|nonce| nonce.parse().ok())
+                    .map(Nonce::new);
+                let flags = FLAGGED.lock().ok().and_then(|mut flagged| {
+                    let at = flagged.iter().position(|flagged| Some(flagged.nonce) == nonce)?;
+                    flagged.remove(at).map(|flagged| flagged.flags)
+                });
+                if let Some(flags) = flags {
+                    json["flags"] = (MessageFlags::from_bits_retain(json["flags"].as_u64().unwrap_or(0)) | flags)
+                        .bits()
+                        .into();
+                    let body: &'static [u8] = Vec::leak(json.to_string().into_bytes());
+                    let options = std::slice::from_raw_parts_mut(options, layout.size / 8);
+                    rest::put_body(options, layout, JSON_TYPE, body, static_bytes);
+                }
+                return false;
             }
-            return false;
         };
         let Some(content) = json["content"].as_str().map(str::to_owned) else {
             return false;
         };
-        let data = json!({ "channelId": channel, "messageId": message, "content": content });
+        let data = json!({ "channelId": channel.to_string(), "messageId": message.to_string(), "content": content });
         match gateway::local("equicord:edit", data.to_string()) {
             Some(Verdict::Drop) => {
                 log("messages: a plugin cancelled an edit");

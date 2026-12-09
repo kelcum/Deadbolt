@@ -3,6 +3,8 @@
 
 use std::panic::catch_unwind;
 
+use discord_types::shared::gateway::ETF_VERSION;
+
 use crate::api::gateway;
 use crate::utils::arguments;
 use crate::utils::hook::{Hook, Trampoline};
@@ -40,7 +42,7 @@ extern "C-unwind" fn detour(
             std::slice::from_raw_parts(ptr as *const u8, len)
         }
     };
-    if bytes.first() == Some(&0x83) {
+    if bytes.first() == Some(&ETF_VERSION) {
         ETF_SEEN.log(|| "gateway: this session uses ETF, plugins will not see its events".to_owned());
     }
     let Some(dispatch) = catch_unwind(|| gateway::inbound(bytes)).ok().flatten() else {
