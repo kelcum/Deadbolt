@@ -292,6 +292,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         return id
             .parse()
             .ok()
+            .map(discord_types::shared::ids::UserId::new)
             .and_then(crate::api::users::get)
             .map(|user| user.to_string());
         #[cfg(not(windows))]

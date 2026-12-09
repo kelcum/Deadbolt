@@ -148,7 +148,7 @@ fn avatar(id: u64) -> Option<&'static str> {
             }
         });
     }
-    if let Some(user) = users::get(id) {
+    if let Some(user) = users::get(discord_types::shared::ids::UserId::new(id)) {
         download(id, user["avatar"].as_str().map(str::to_owned));
         return None;
     }

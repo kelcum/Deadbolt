@@ -17,6 +17,7 @@ name = "equicord"
 dev = []
 
 [dependencies]
+discord-types = { path = "../discord-types" }
 memchr = "2"
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "encoder", "block_encoder", "instr_info"] }
 

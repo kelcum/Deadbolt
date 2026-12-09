@@ -6,10 +6,17 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
+use discord_types::shared::ids::{GuildId, RoleId, UserId};
+use discord_types::stores::cache::member_key;
+
 const CONTRIBUTORS: &[u64] = include!("contributors.rs");
 pub const CONTRIBUTOR: u8 = 1;
 pub const EQUICORD_DONOR: u8 = 2;
 pub const VENCORD_DONOR: u8 = 4;
+const EQUICORD_GUILD: GuildId = GuildId::new(1173279886065029291);
+const EQUICORD_DONOR_ROLE: RoleId = RoleId::new(1173316879083896912);
+const VENCORD_GUILD: GuildId = GuildId::new(1015060230222131221);
+const VENCORD_DONOR_ROLE: RoleId = RoleId::new(1042507929485586532);
 static FLAGS: AtomicU8 = AtomicU8::new(0);
 const SQLITE_OPEN_READONLY: i32 = 1;
 const SQLITE_OPEN_READWRITE: i32 = 2;
@@ -88,7 +95,7 @@ impl Db {
     }
 }
 
-fn local_flags(root: PathBuf, memory: &Db) -> Option<(u64, u8)> {
+fn local_flags(root: PathBuf, memory: &Db) -> Option<(UserId, u8)> {
     let accounts = std::fs::read(root.join("accounts.json")).ok()?;
     // Phoenix's public account list contains profile fields, not credentials.
     // With multiple saved accounts this file does not identify the active one.
@@ -96,8 +103,8 @@ fn local_flags(root: PathBuf, memory: &Db) -> Option<(u64, u8)> {
         c"SELECT json_extract(?1, '$[0].id') WHERE json_array_length(?1) = 1",
         &[&accounts],
     )?;
-    let id = u64::try_from(id).ok().filter(|id| *id != 0)?;
-    let mut flags = if CONTRIBUTORS.binary_search(&id).is_ok() {
+    let id = u64::try_from(id).ok().filter(|id| *id != 0).map(UserId::new)?;
+    let mut flags = if CONTRIBUTORS.binary_search(&id.get()).is_ok() {
         CONTRIBUTOR
     } else {
         0
@@ -107,11 +114,12 @@ fn local_flags(root: PathBuf, memory: &Db) -> Option<(u64, u8)> {
     if let Some(cache) = Db::open(&path, SQLITE_OPEN_READONLY) {
         const MEMBER_ROLE: &CStr = c"SELECT EXISTS(SELECT 1 FROM members, json_each(CAST(members.v AS TEXT), '$.roles') WHERE members.k=?1 AND CAST(json_each.value AS TEXT)=?2)";
         for (guild, role, flag) in [
-            (1173279886065029291u64, b"1173316879083896912", EQUICORD_DONOR),
-            (1015060230222131221u64, b"1042507929485586532", VENCORD_DONOR),
+            (EQUICORD_GUILD, EQUICORD_DONOR_ROLE, EQUICORD_DONOR),
+            (VENCORD_GUILD, VENCORD_DONOR_ROLE, VENCORD_DONOR),
         ] {
-            let key = format!("{guild:020}:{id:020}");
-            if cache.int(MEMBER_ROLE, &[key.as_bytes(), role]) == Some(1) {
+            let key = member_key(guild, id);
+            let role = role.to_string();
+            if cache.int(MEMBER_ROLE, &[key.as_bytes(), role.as_bytes()]) == Some(1) {
                 flags |= flag;
             }
         }

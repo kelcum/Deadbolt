@@ -5,6 +5,8 @@
 #[cfg(windows)]
 use std::sync::OnceLock;
 
+#[cfg(windows)]
+use discord_types::shared::ids::UserId;
 use iced_x86::{Code, Instruction, Mnemonic, OpKind, Register};
 #[cfg(windows)]
 use serde_json::{json, Value};
@@ -175,7 +177,7 @@ fn store(host: Option<&Image>) -> Option<&'static Store> {
 
 // None before Phoenix has a client, or when the user is not cached.
 #[cfg(windows)]
-pub fn get(id: u64) -> Option<Value> {
+pub fn get(id: UserId) -> Option<Value> {
     let store = store(None)?;
     let client = crate::api::rest::core();
     if client == 0 {
@@ -189,11 +191,12 @@ pub fn get(id: u64) -> Option<Value> {
         read(guard.as_mut_ptr(), &client, &LOCATION);
         let base = guard[0];
         let lookup: extern "C" fn(usize, *const u64) -> usize = std::mem::transmute(store.lookup);
-        let mut record = lookup(base + store.users, &id);
+        let raw = id.get();
+        let mut record = lookup(base + store.users, &raw);
         if record == 0 && ((base + store.current) as *const u32).read_unaligned() != 2 {
             record = base + store.current;
         }
-        let user = (record != 0 && ((record + ID) as *const u64).read_unaligned() == id).then(|| {
+        let user = (record != 0 && ((record + ID) as *const u64).read_unaligned() == raw).then(|| {
             let field = |at: usize| text((record + at) as *const u8);
             json!({
                 "id": id.to_string(),

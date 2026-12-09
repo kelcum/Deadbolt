@@ -1,7 +1,8 @@
 # cargo-deny configuration: https://embarkstudios.github.io/cargo-deny/
 # Run `cargo deny check` in the repository root. It covers the workspace that
-# ships (the loader and the injector). The tools under tools/ are separate
-# workspaces with their own dependency trees and are not checked by this file.
+# ships (the loader, the injector and discord-types). The tools under tools/
+# are separate workspaces with their own dependency trees and are not checked
+# by this file.
 
 [graph]
 all-features = true
@@ -35,6 +36,7 @@ ignore = true
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

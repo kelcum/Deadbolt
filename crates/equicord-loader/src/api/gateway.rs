@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
+use discord_types::shared::gateway::{DATA_FIELD, EVENT_FIELD};
 use serde_json::value::RawValue;
 
 use crate::log;
@@ -166,13 +167,13 @@ pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
         return None;
     }
     let mut envelope: BTreeMap<&str, &RawValue> = serde_json::from_slice(frame).ok()?;
-    let event: String = serde_json::from_str(envelope.get("t")?.get()).ok()?;
+    let event: String = serde_json::from_str(envelope.get(EVENT_FIELD)?.get()).ok()?;
     let handlers = handlers(&event);
     if handlers.is_empty() {
         return None;
     }
 
-    let original = *envelope.get("d")?;
+    let original = *envelope.get(DATA_FIELD)?;
     let mut data = original.get().to_owned();
     let mut changed = false;
     let mut after = Vec::new();
@@ -190,8 +191,8 @@ pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
                     // Keep the sequence number, Phoenix needs it to resume.
                     let dropped = RawValue::from_string("\"EQUICORD_DROPPED\"".to_owned()).ok()?;
                     let empty = RawValue::from_string("{}".to_owned()).ok()?;
-                    envelope.insert("t", &dropped);
-                    envelope.insert("d", &empty);
+                    envelope.insert(EVENT_FIELD, &dropped);
+                    envelope.insert(DATA_FIELD, &empty);
                     let frame = serde_json::to_vec(&envelope).ok();
                     return Some(Dispatch {
                         event,
@@ -205,7 +206,7 @@ pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
     }
     let frame = if changed {
         let raw = RawValue::from_string(data.clone()).ok()?;
-        envelope.insert("d", &raw);
+        envelope.insert(DATA_FIELD, &raw);
         serde_json::to_vec(&envelope).ok()
     } else {
         None
