@@ -5,10 +5,6 @@ use crate::utils::image::{unique, Arch, Image};
 
 // No file I/O, so it is safe to call from the entry point under the loader lock.
 pub fn open(image: &Image) -> String {
-    access_gate(image)
-}
-
-fn access_gate(image: &Image) -> String {
     const ALLOWED: &[u8] = &[0xB0, 0x02, 0xC3]; // mov al,2; ret
     const ALLOWED_ARM64: &[u8] = &[0x40, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6]; // mov w0,#2; ret
 

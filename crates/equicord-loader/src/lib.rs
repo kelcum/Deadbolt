@@ -75,54 +75,35 @@ fn save_answers(host: &Image, path: &Path) -> Option<String> {
     Some(format!("locate cache: saved {} bytes for the next launch", saved.len()))
 }
 
+fn on_host(host: Option<&Image>, name: &str, install: impl FnOnce(&Image) -> String) -> String {
+    host.map_or_else(|| format!("{name}: host image not found"), install)
+}
+
 fn on_attach() {
     let host = Image::host();
     let answers = host.as_ref().and_then(restore_answers);
     #[cfg(any(windows, target_os = "linux"))]
     plugins::register_native();
-    let mut status = vec![host
-        .as_ref()
-        .map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open)];
+    let mut status = vec![on_host(host.as_ref(), "gate", patches::gate::open)];
     status.extend(answers.iter().map(|(_, restored)| restored.clone()));
     #[cfg(any(windows, target_os = "linux"))]
     status.extend(host.as_ref().map(bridge::patch_builtins).unwrap_or_default());
     #[cfg(windows)]
     if plugins::devtools::PLUGIN.enabled() {
-        status.push(host.as_ref().map_or_else(
-            || "devtools: host image not found".to_owned(),
-            plugins::devtools::enable,
-        ));
+        status.push(on_host(host.as_ref(), "devtools", plugins::devtools::enable));
     }
     #[cfg(any(windows, target_os = "linux"))]
-    status.push(
-        host.as_ref()
-            .map_or_else(|| "gateway: host image not found".to_owned(), patches::gateway::install),
-    );
+    status.push(on_host(host.as_ref(), "gateway", patches::gateway::install));
     #[cfg(windows)]
-    status.push(
-        host.as_ref()
-            .map_or_else(|| "rest: host image not found".to_owned(), api::rest::install),
-    );
+    status.push(on_host(host.as_ref(), "rest", api::rest::install));
     #[cfg(windows)]
-    status.push(
-        host.as_ref()
-            .map_or_else(|| "typing: host image not found".to_owned(), patches::typing::install),
-    );
+    status.push(on_host(host.as_ref(), "typing", patches::typing::install));
     #[cfg(windows)]
-    status.push(host.as_ref().map_or_else(
-        || "notifications: host image not found".to_owned(),
-        api::notifications::install,
-    ));
+    status.push(on_host(host.as_ref(), "notifications", api::notifications::install));
     #[cfg(windows)]
-    status.push(host.as_ref().map_or_else(
-        || "messages: host image not found".to_owned(),
-        patches::messages::install,
-    ));
+    status.push(on_host(host.as_ref(), "messages", patches::messages::install));
     #[cfg(any(windows, target_os = "linux"))]
-    status.push(host.as_ref().map_or_else(
-        || "notrack: host image not found".to_owned(),
-        plugins::notrack::events::install,
-    ));
+    status.push(on_host(host.as_ref(), "notrack", plugins::notrack::events::install));
     // Install the sidebar before Phoenix can open settings.
     #[cfg(any(windows, target_os = "linux"))]
     let settings = host.as_ref().map(components::settings::install);

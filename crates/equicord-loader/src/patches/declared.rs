@@ -11,10 +11,41 @@ struct Site {
     replace: Vec<u8>,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Bytes {
+    Original,
+    Replaced,
+}
+
+impl Bytes {
+    fn wanted(enabled: bool) -> Bytes {
+        match enabled {
+            true => Bytes::Replaced,
+            false => Bytes::Original,
+        }
+    }
+}
+
+impl Site {
+    fn bytes(&self, which: Bytes) -> &[u8] {
+        match which {
+            Bytes::Original => &self.original,
+            Bytes::Replaced => &self.replace,
+        }
+    }
+
+    fn span(&self) -> Span {
+        Span {
+            addr: self.addr,
+            len: self.replace.len(),
+        }
+    }
+}
+
 struct Patched {
     plugin: String,
     sites: Vec<Site>,
-    applied: bool,
+    written: Bytes,
 }
 
 static PATCHED: Mutex<Vec<Patched>> = Mutex::new(Vec::new());
@@ -24,8 +55,17 @@ const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
 // address in the code is a candidate.
 const FIXED_RUN: usize = 4;
 
-// A stretch of code, as (address, length).
-type Range = (usize, usize);
+#[derive(Clone, Copy)]
+struct Span {
+    addr: usize,
+    len: usize,
+}
+
+impl Span {
+    fn overlaps(self, other: Span) -> bool {
+        self.addr < other.addr + other.len && other.addr < self.addr + self.len
+    }
+}
 
 fn anchored(mask: &[bool]) -> bool {
     mask.split(|&fixed| !fixed).any(|run| run.len() >= FIXED_RUN)
@@ -34,12 +74,12 @@ fn anchored(mask: &[bool]) -> bool {
 // The plugin that declares a patch over part of this stretch, applied or not.
 // A plugin that is off still holds its site, its restore would undo the other's bytes.
 // Returned with the address of that patch.
-fn owner(all: &[Patched], (addr, len): Range) -> Option<(&str, usize)> {
+fn owner(all: &[Patched], span: Span) -> Option<(&str, usize)> {
     all.iter().find_map(|patched| {
         patched
             .sites
             .iter()
-            .find(|site| site.addr < addr + len && addr < site.addr + site.replace.len())
+            .find(|site| span.overlaps(site.span()))
             .map(|site| (patched.plugin.as_str(), site.addr))
     })
 }
@@ -74,11 +114,7 @@ fn functions(image: &Image, text: &str) -> Vec<usize> {
 // is never reached: removed when it jumps to the load, made unconditional when it
 // jumps past it. The branch is picked by reading the code before the load, so a
 // patch of another plugin in that code is refused, it has changed what is read.
-fn locate_skip(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, String> {
-    if patch["skip"].as_str() != Some("load") {
-        return Err("skip is not \"load\"".to_owned());
-    }
-    let text = patch["find"].as_str().ok_or("skip needs find")?;
+fn locate_skip(image: &Image, text: &str, taken: &[Span]) -> Result<Site, String> {
     let mut sites: Vec<(usize, Vec<u8>)> = Vec::new();
     for load in functions(image, text)
         .into_iter()
@@ -90,7 +126,11 @@ fn locate_skip(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, St
         let Some(code) = image.decoder(start, load - start) else {
             continue;
         };
-        if let Some((addr, _)) = taken.iter().find(|&&(addr, len)| addr < load && start < addr + len) {
+        let read = Span {
+            addr: start,
+            len: load - start,
+        };
+        if let Some(&Span { addr, .. }) = taken.iter().find(|span| span.overlaps(read)) {
             return Err(format!("another plugin declares a patch in this code at {addr:#x}"));
         }
         let branch = code
@@ -225,11 +265,32 @@ fn guards_the_load(image: &Image, text: &str, site: &Site) -> Result<(), String>
     }
 }
 
-fn locate(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, String> {
+enum Declared<'a> {
+    SkipLoad { find: &'a str },
+    Match(Pattern<'a>),
+    OtherPlatform,
+}
+
+struct Pattern<'a> {
+    needle: Vec<u8>,
+    mask: Vec<bool>,
+    replace: Vec<u8>,
+    find: Option<&'a str>,
+}
+
+fn parse(patch: &Value) -> Result<Declared<'_>, String> {
     if !patch["skip"].is_null() {
-        return locate_skip(image, patch, taken);
+        if patch["skip"].as_str() != Some("load") {
+            return Err("skip is not \"load\"".to_owned());
+        }
+        let find = patch["find"].as_str().ok_or("skip needs find")?;
+        return Ok(Declared::SkipLoad { find });
     }
-    let pattern = patch["match"][PLATFORM].as_str().ok_or("match is not a string")?;
+    let pattern = &patch["match"][PLATFORM];
+    if pattern.is_null() {
+        return Ok(Declared::OtherPlatform);
+    }
+    let pattern = pattern.as_str().ok_or("match is not a string")?;
     let (needle, mask) = hex(pattern).ok_or("match is not hex bytes")?;
     if !anchored(&mask) {
         return Err(format!("match needs {FIXED_RUN} fixed bytes in a row"));
@@ -241,15 +302,28 @@ fn locate(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, String>
     if replace.len() > needle.len() {
         return Err("replace is longer than match".to_owned());
     }
-    let mut found = image.code().ok_or("no code section")?.find_masked(&needle, &mask);
-    if let Some(text) = patch["find"].as_str() {
+    Ok(Declared::Match(Pattern {
+        needle,
+        mask,
+        replace,
+        find: patch["find"].as_str(),
+    }))
+}
+
+fn locate_match(image: &Image, pattern: Pattern) -> Result<Site, String> {
+    let mut found = image
+        .code()
+        .ok_or("no code section")?
+        .find_masked(&pattern.needle, &pattern.mask);
+    if let Some(text) = pattern.find {
         let functions = functions(image, text);
         // A run of four ?? is taken as a rip relative operand ending the instruction.
         found.retain(|&site| {
             image
                 .function_start(site)
                 .is_some_and(|function| functions.contains(&function))
-                || mask
+                || pattern
+                    .mask
                     .windows(4)
                     .enumerate()
                     .filter(|(_, run)| run.iter().all(|&known| !known))
@@ -264,41 +338,34 @@ fn locate(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, String>
         return Err(format!("match found {} times", found.len()));
     };
     let original = image
-        .read(addr, replace.len())
+        .read(addr, pattern.replace.len())
         .ok_or("match is outside the image")?
         .to_vec();
     Ok(Site {
         addr,
         original,
-        replace,
+        replace: pattern.replace,
     })
 }
 
-fn write(patched: &mut Patched, applied: bool) -> Result<(), String> {
-    if patched.applied == applied {
+fn write(patched: &mut Patched, to: Bytes) -> Result<(), String> {
+    if patched.written == to {
         return Ok(());
-    }
-    fn bytes(site: &Site, applied: bool) -> &[u8] {
-        if applied {
-            &site.replace
-        } else {
-            &site.original
-        }
     }
     for (written, site) in patched.sites.iter().enumerate() {
         // SAFETY: the site was matched in the host's code and the bytes are as long as the original.
-        if unsafe { crate::utils::sys::write_code(site.addr, bytes(site, applied)) } {
+        if unsafe { crate::utils::sys::write_code(site.addr, site.bytes(to)) } {
             continue;
         }
         let mut restored = true;
         for earlier in patched.sites[..written].iter().rev() {
             // SAFETY: the same site, given back the bytes it held before this call.
-            restored &= unsafe { crate::utils::sys::write_code(earlier.addr, bytes(earlier, !applied)) };
+            restored &= unsafe { crate::utils::sys::write_code(earlier.addr, earlier.bytes(patched.written)) };
         }
         let rollback = if restored { "" } else { ", rollback incomplete" };
         return Err(format!("write at {:#x} failed{rollback}", site.addr));
     }
-    patched.applied = applied;
+    patched.written = to;
     Ok(())
 }
 
@@ -306,7 +373,7 @@ fn write(patched: &mut Patched, applied: bool) -> Result<(), String> {
 pub fn load(image: &Image, plugin: &str, patches: &[Value], enabled: bool) -> Option<String> {
     let mut all = PATCHED.lock().ok()?;
     if let Some(index) = all.iter().position(|patched| patched.plugin == plugin) {
-        if let Err(err) = write(&mut all[index], false) {
+        if let Err(err) = write(&mut all[index], Bytes::Original) {
             return Some(format!("{plugin}: old patches still applied, {err}"));
         }
         all.remove(index);
@@ -314,20 +381,18 @@ pub fn load(image: &Image, plugin: &str, patches: &[Value], enabled: bool) -> Op
     if patches.is_empty() {
         return None;
     }
-    let taken: Vec<Range> = all
-        .iter()
-        .flat_map(|patched| &patched.sites)
-        .map(|site| (site.addr, site.replace.len()))
-        .collect();
+    let taken: Vec<Span> = all.iter().flat_map(|patched| &patched.sites).map(Site::span).collect();
     let mut status = Vec::new();
     let mut sites = Vec::new();
-    for (index, patch) in patches
-        .iter()
-        .enumerate()
-        .filter(|(_, patch)| !patch["skip"].is_null() || !patch["match"][PLATFORM].is_null())
-    {
-        match locate(image, patch, &taken) {
-            Ok(site) => match owner(&all, (site.addr, site.replace.len())) {
+    for (index, patch) in patches.iter().enumerate() {
+        let located = match parse(patch) {
+            Ok(Declared::SkipLoad { find }) => locate_skip(image, find, &taken),
+            Ok(Declared::Match(pattern)) => locate_match(image, pattern),
+            Ok(Declared::OtherPlatform) => continue,
+            Err(err) => Err(err),
+        };
+        match located {
+            Ok(site) => match owner(&all, site.span()) {
                 Some((other, at)) => {
                     status.push(format!("patch {index} skipped, {other} declares a patch at {at:#x}"));
                 }
@@ -342,9 +407,9 @@ pub fn load(image: &Image, plugin: &str, patches: &[Value], enabled: bool) -> Op
     let mut patched = Patched {
         plugin: plugin.to_owned(),
         sites,
-        applied: false,
+        written: Bytes::Original,
     };
-    let written = write(&mut patched, enabled);
+    let written = write(&mut patched, Bytes::wanted(enabled));
     all.push(patched);
     match written {
         Ok(()) => (!status.is_empty()).then(|| format!("{plugin}: {}", status.join("; "))),
@@ -357,7 +422,7 @@ pub fn toggle(plugin: &str, enabled: bool) {
     let Some(patched) = all.iter_mut().find(|patched| patched.plugin == plugin) else {
         return;
     };
-    let written = write(patched, enabled);
+    let written = write(patched, Bytes::wanted(enabled));
     drop(all);
     if let Err(err) = written {
         crate::log(&format!("{plugin}: patches left as they were, {err}"));
@@ -368,18 +433,20 @@ pub fn toggle(plugin: &str, enabled: bool) {
 mod tests {
     use serde_json::json;
 
-    use super::{anchored, guards_the_load, hex, locate, owner, Patched, Site};
-    use crate::utils::image::Image;
+    use super::{anchored, guards_the_load, hex, locate_skip, owner, parse, Bytes, Patched, Site, Span};
     use crate::utils::pins::{Byte, Pins};
 
-    // Nothing is mapped in this image, so a search would fault.
     #[test]
     fn a_match_without_a_run_of_fixed_bytes_is_refused_before_any_search() {
-        let image = Image::new(0, 0);
         for weak in ["??", "E8 ?? ?? ?? ??", "48 8B ?? 05 ?? 90 90 90"] {
             let patch = json!({ "match": { "windows": weak, "linux": weak }, "replace": "90" });
-            let refused = locate(&image, &patch, &[]).err().unwrap();
+            let refused = parse(&patch).err().unwrap();
             assert_eq!(refused, "match needs 4 fixed bytes in a row", "{weak}");
+            assert_eq!(
+                super::load(&crate::utils::image::Image::new(0, 0), "Weak", &[patch], false),
+                Some("Weak: patch 0 skipped, match needs 4 fixed bytes in a row".to_owned()),
+                "{weak}"
+            );
         }
     }
 
@@ -402,20 +469,21 @@ mod tests {
             Patched {
                 plugin: "First".to_owned(),
                 sites: vec![site(0x1000, 2)],
-                applied: true,
+                written: Bytes::Replaced,
             },
             Patched {
                 plugin: "Second".to_owned(),
                 sites: vec![site(0x2000, 5), site(0x3000, 1)],
-                applied: false,
+                written: Bytes::Original,
             },
         ];
-        assert_eq!(owner(&all, (0x1000, 2)), Some(("First", 0x1000)));
-        assert_eq!(owner(&all, (0x1001, 4)), Some(("First", 0x1000)));
-        assert_eq!(owner(&all, (0x0ffe, 2)), None);
-        assert_eq!(owner(&all, (0x1002, 6)), None);
-        assert_eq!(owner(&all, (0x2004, 1)), Some(("Second", 0x2000)));
-        assert_eq!(owner(&all, (0x2fff, 2)), Some(("Second", 0x3000)));
+        let span = |addr, len| Span { addr, len };
+        assert_eq!(owner(&all, span(0x1000, 2)), Some(("First", 0x1000)));
+        assert_eq!(owner(&all, span(0x1001, 4)), Some(("First", 0x1000)));
+        assert_eq!(owner(&all, span(0x0ffe, 2)), None);
+        assert_eq!(owner(&all, span(0x1002, 6)), None);
+        assert_eq!(owner(&all, span(0x2004, 1)), Some(("Second", 0x2000)));
+        assert_eq!(owner(&all, span(0x2fff, 2)), Some(("Second", 0x3000)));
     }
 
     #[test]
@@ -436,10 +504,13 @@ mod tests {
                 site(code + 2, &[0x75], &[0xEB]),
                 site(UNMAPPED, &[0x75], &[0xEB]),
             ],
-            applied: false,
+            written: Bytes::Original,
         };
-        assert_eq!(super::write(&mut patched, true), Err("write at 0x8 failed".to_owned()));
-        assert!(!patched.applied);
+        assert_eq!(
+            super::write(&mut patched, Bytes::Replaced),
+            Err("write at 0x8 failed".to_owned())
+        );
+        assert_eq!(patched.written, Bytes::Original);
         // SAFETY: the four bytes written above.
         assert_eq!(
             unsafe { std::slice::from_raw_parts(code as *const u8, 4) },
@@ -447,7 +518,7 @@ mod tests {
         );
 
         patched.sites.pop();
-        assert_eq!(super::write(&mut patched, true), Ok(()));
+        assert_eq!(super::write(&mut patched, Bytes::Replaced), Ok(()));
         // SAFETY: the same four bytes.
         assert_eq!(
             unsafe { std::slice::from_raw_parts(code as *const u8, 4) },
@@ -464,14 +535,15 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let site = locate(&image, &patch, &[]).unwrap();
+            let find = patch["find"].as_str().unwrap();
+            let site = locate_skip(&image, find, &[]).unwrap();
             assert_eq!(site.original.len(), site.replace.len(), "{variable}");
             let wrong = Site {
                 addr: site.addr,
                 original: site.original.clone(),
                 replace: vec![0xCC; site.replace.len()],
             };
-            let refused = guards_the_load(&image, patch["find"].as_str().unwrap(), &wrong).unwrap_err();
+            let refused = guards_the_load(&image, find, &wrong).unwrap_err();
             assert!(refused.contains("does not turn the branch"), "{variable}: {refused}");
             let mut pins = Pins::open(&image, "declared.gate_skip");
             pins.address("site", site.addr);
@@ -479,8 +551,8 @@ mod tests {
             pins.list("replace", site.replace.iter().copied().map(Byte));
             drop(pins);
 
-            let taken = [(site.addr, site.replace.len())];
-            let refused = locate(&image, &patch, &taken).err().unwrap();
+            let taken = [site.span()];
+            let refused = locate_skip(&image, find, &taken).err().unwrap();
             let at = format!("{:#x}", site.addr);
             assert_eq!(
                 refused,

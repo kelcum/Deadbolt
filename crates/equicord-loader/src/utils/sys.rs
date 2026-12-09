@@ -59,6 +59,44 @@ mod imp {
         FlushInstructionCache(GetCurrentProcess(), addr as *const c_void, bytes.len());
         true
     }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+        fn GetForegroundWindow() -> Handle;
+        fn GetWindowThreadProcessId(wnd: Handle, pid: *mut u32) -> u32;
+        fn PostThreadMessageW(thread: u32, message: u32, wparam: usize, lparam: isize) -> i32;
+    }
+
+    pub fn on_hotkey(key: i32, held: &'static [i32], released: &'static [i32], pressed: impl Fn(u32) + Send + 'static) {
+        std::thread::spawn(move || {
+            // SAFETY: GetAsyncKeyState takes any virtual key code.
+            let down = |k| unsafe { GetAsyncKeyState(k) as u16 & 0x8000 != 0 };
+            let mut prev = false;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                let now = down(key);
+                if now && !prev && held.iter().all(|&k| down(k)) && !released.iter().any(|&k| down(k)) {
+                    let mut pid = 0u32;
+                    // SAFETY: GetForegroundWindow may return null; GetWindowThreadProcessId tolerates it.
+                    let thread = unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+                    if pid == std::process::id() {
+                        pressed(thread);
+                    }
+                }
+                prev = now;
+            }
+        });
+    }
+
+    pub fn quit_thread(thread: u32) -> std::io::Result<()> {
+        const WM_QUIT: u32 = 0x0012;
+        // SAFETY: WM_QUIT is a thread message and carries no pointers.
+        match unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) } {
+            0 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -362,6 +400,9 @@ fn candidates_near(near: usize) -> impl Iterator<Item = usize> {
         })
         .filter(move |&cand| lo <= cand && cand <= hi && cand != 0)
 }
+
+#[cfg(windows)]
+pub use imp::{on_hotkey, quit_thread};
 
 #[cfg(windows)]
 pub fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {

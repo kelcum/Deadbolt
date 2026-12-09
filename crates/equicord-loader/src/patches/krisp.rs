@@ -44,9 +44,18 @@ static FLAGS_OFFSET: AtomicU64 = AtomicU64::new(0);
 static ORIGINAL_FLAGS: AtomicU32 = AtomicU32::new(0);
 static SECTIONS: RwLock<Option<HashSet<usize>>> = RwLock::new(None);
 
-// DependentLoadFlags file offset in Discord.exe and its value before our patch, or
-// None if the file is not patched (signature intact, nothing to spoof).
-fn original_flags() -> Option<(u64, u16)> {
+enum HostFlags {
+    Patched { at: u64, original: u16 },
+    NotPatched,
+    Unreadable,
+}
+
+fn host_flags() -> HostFlags {
+    read_flags().unwrap_or(HostFlags::Unreadable)
+}
+
+// DependentLoadFlags file offset in Discord.exe and its value before our patch.
+fn read_flags() -> Option<HostFlags> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
     let mut h = vec![0u8; 0x2000];
@@ -58,7 +67,7 @@ fn original_flags() -> Option<(u64, u16)> {
     let opt = pe + 24;
     let lc_rva = g32(opt + 112 + 10 * 8) as u64;
     if lc_rva == 0 {
-        return None;
+        return Some(HostFlags::NotPatched);
     }
     let sec = opt + g16(pe + 20) as usize;
     let mut lc_off = None;
@@ -75,7 +84,20 @@ fn original_flags() -> Option<(u64, u16)> {
     let mut b = [0u8; 2];
     f.read_exact(&mut b).ok()?;
     let cur = u16::from_le_bytes(b);
-    (cur & APP_DIR != 0).then_some((off, cur & !APP_DIR))
+    Some(match cur & APP_DIR {
+        0 => HostFlags::NotPatched,
+        _ => HostFlags::Patched {
+            at: off,
+            original: cur & !APP_DIR,
+        },
+    })
+}
+
+/// # Safety
+///
+/// `ptr` is null or points to a readable value.
+unsafe fn read_or_zero<T: Copy + Default>(ptr: *const T) -> T {
+    ptr.as_ref().copied().unwrap_or_default()
 }
 
 fn is_discord_exe(handle: *mut c_void) -> bool {
@@ -146,16 +168,8 @@ extern "system" fn map_view_detour(
     // Copy-on-write only the one view that will cover our byte; wintrust maps the
     // file in hundreds of chunks and upgrading them all makes the hash crawl.
     let off = FLAGS_OFFSET.load(Ordering::Relaxed);
-    let start = if section_offset.is_null() {
-        0
-    } else {
-        (unsafe { *section_offset }) as u64
-    };
-    let want = if view_size.is_null() {
-        0
-    } else {
-        (unsafe { *view_size }) as u64
-    };
+    // SAFETY: NtMapViewOfSection's in-out arguments are null or point to their values.
+    let (start, want) = unsafe { (read_or_zero(section_offset) as u64, read_or_zero(view_size) as u64) };
     let covers = !DONE.load(Ordering::Relaxed)
         && protect & 0xFF == PAGE_READONLY
         && start <= off
@@ -187,11 +201,8 @@ extern "system" fn map_view_detour(
         )
     };
     if status >= 0 && covers && !base.is_null() {
-        let size = if view_size.is_null() {
-            0
-        } else {
-            (unsafe { *view_size }) as u64
-        };
+        // SAFETY: as above, after the call.
+        let size = unsafe { read_or_zero(view_size) } as u64;
         if off + 2 <= start + size {
             let addr = unsafe { *base } as usize + (off - start) as usize;
             let bytes = (ORIGINAL_FLAGS.load(Ordering::Relaxed) as u16).to_le_bytes();
@@ -205,8 +216,11 @@ extern "system" fn map_view_detour(
 }
 
 pub fn install() -> String {
-    let Some((off, orig)) = original_flags() else {
-        return "krisp: host signature intact; spoof not needed".to_owned();
+    let (off, orig) = match host_flags() {
+        HostFlags::Patched { at, original } => (at, original),
+        HostFlags::NotPatched | HostFlags::Unreadable => {
+            return "krisp: host signature intact; spoof not needed".to_owned()
+        }
     };
     FLAGS_OFFSET.store(off, Ordering::Relaxed);
     ORIGINAL_FLAGS.store(orig as u32, Ordering::Relaxed);

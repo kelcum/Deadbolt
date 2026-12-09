@@ -5,7 +5,6 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
 
 use iced_x86::{Code, Mnemonic, OpKind, Register};
 
@@ -28,13 +27,6 @@ extern "system" {
     fn SetEnvironmentVariableW(name: *const u16, value: *const u16) -> i32;
 }
 
-#[link(name = "user32")]
-extern "system" {
-    fn GetAsyncKeyState(key: i32) -> i16;
-    fn GetForegroundWindow() -> *mut c_void;
-    fn GetWindowThreadProcessId(wnd: *mut c_void, pid: *mut u32) -> u32;
-}
-
 static PENDING: AtomicBool = AtomicBool::new(false);
 static BITS_TRAMP: Trampoline<extern "system" fn(*mut c_void) -> u64> = Trampoline::new();
 static RESOLVE: AtomicUsize = AtomicUsize::new(0);
@@ -53,13 +45,6 @@ extern "system" fn bitfield_detour(settings: *mut c_void) -> u64 {
     // SAFETY: set before the entry is patched.
     let orig = unsafe { BITS_TRAMP.original() };
     orig(settings)
-}
-
-fn foreground_is_ours() -> bool {
-    let mut pid = 0u32;
-    // SAFETY: GetForegroundWindow may return null; GetWindowThreadProcessId tolerates it.
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
-    pid == std::process::id()
 }
 
 // (render-gate je, bitfield getter, popout jne sites, record resolver)
@@ -207,16 +192,9 @@ pub fn enable(image: &Image) -> String {
         return format!("{status}; getter hook failed: {err}");
     }
 
-    std::thread::spawn(|| {
-        let down = |k| unsafe { GetAsyncKeyState(k) as u16 & 0x8000 != 0 };
-        let mut prev = false;
-        loop {
-            std::thread::sleep(Duration::from_millis(40));
-            let i = down(0x49);
-            if i && !prev && down(0x11) && down(0x10) && foreground_is_ours() && PLUGIN.enabled() {
-                PENDING.store(true, Ordering::Relaxed);
-            }
-            prev = i;
+    sys::on_hotkey(0x49, &[0x11, 0x10], &[], |_| {
+        if PLUGIN.enabled() {
+            PENDING.store(true, Ordering::Relaxed);
         }
     });
 
