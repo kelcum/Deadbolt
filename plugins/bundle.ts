@@ -14,7 +14,6 @@ function metadata(dir: string, code: string): Equicord.Manifest {
     let found: Equicord.Manifest | undefined;
     const noop = () => noop;
     const stub = new Proxy({
-        OptionType: { STRING: "string", NUMBER: "number", BOOLEAN: "boolean", SELECT: "select", SLIDER: "slider" },
         definePlugin: (plugin: Equicord.Manifest) => found = plugin,
         definePluginSettings: (def: object) => ({ def, store: {} }),
     }, { get: (target, key) => key in target ? target[key as keyof typeof target] : new Proxy(noop, { get: () => noop }) });
