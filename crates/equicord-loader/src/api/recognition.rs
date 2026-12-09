@@ -18,7 +18,7 @@ const EQUICORD_DONOR_ROLE: RoleId = RoleId::new(1173316879083896912);
 const VENCORD_GUILD: GuildId = GuildId::new(1015060230222131221);
 const VENCORD_DONOR_ROLE: RoleId = RoleId::new(1042507929485586532);
 static FLAGS: AtomicU8 = AtomicU8::new(0);
-const SQLITE_OPEN_READONLY: i32 = 1;
+pub(crate) const SQLITE_OPEN_READONLY: i32 = 1;
 const SQLITE_OPEN_READWRITE: i32 = 2;
 const SQLITE_OPEN_CREATE: i32 = 4;
 
@@ -40,6 +40,8 @@ extern "C" {
     fn sqlite3_bind_text(stmt: *mut c_void, index: i32, text: *const c_char, len: i32, destroy: *const c_void) -> i32;
     fn sqlite3_step(stmt: *mut c_void) -> i32;
     fn sqlite3_column_int64(stmt: *mut c_void, index: i32) -> i64;
+    fn sqlite3_column_blob(stmt: *mut c_void, index: i32) -> *const u8;
+    fn sqlite3_column_bytes(stmt: *mut c_void, index: i32) -> i32;
     fn sqlite3_finalize(stmt: *mut c_void) -> i32;
 }
 
@@ -56,7 +58,7 @@ extern "system" {
     ) -> i32;
 }
 
-struct Db(*mut c_void);
+pub(crate) struct Db(*mut c_void);
 
 impl Drop for Db {
     fn drop(&mut self) {
@@ -66,7 +68,7 @@ impl Drop for Db {
 }
 
 impl Db {
-    fn open(path: &CStr, flags: i32) -> Option<Self> {
+    pub(crate) fn open(path: &CStr, flags: i32) -> Option<Self> {
         let mut db = std::ptr::null_mut();
         // SAFETY: the SQLite output slot and NUL-terminated path live through the call.
         let result = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db, flags, std::ptr::null()) };
@@ -75,6 +77,27 @@ impl Db {
     }
 
     fn int(&self, sql: &CStr, args: &[&[u8]]) -> Option<i64> {
+        // SAFETY: the column is read while the statement is on its row.
+        self.query(sql, args, |stmt| unsafe { sqlite3_column_int64(stmt, 0) })?
+            .into_iter()
+            .next()
+    }
+
+    pub(crate) fn values(&self, sql: &CStr, args: &[&[u8]]) -> Vec<Vec<u8>> {
+        // SAFETY: the column is read while the statement is on its row, and SQLite
+        // returns the length of the bytes it points at.
+        let read = |stmt: *mut c_void| unsafe {
+            let bytes = sqlite3_column_blob(stmt, 0);
+            let len = usize::try_from(sqlite3_column_bytes(stmt, 0)).unwrap_or(0);
+            match bytes.is_null() || len == 0 {
+                true => Vec::new(),
+                false => std::slice::from_raw_parts(bytes, len).to_vec(),
+            }
+        };
+        self.query(sql, args, read).unwrap_or_default()
+    }
+
+    fn query<T>(&self, sql: &CStr, args: &[&[u8]], mut read: impl FnMut(*mut c_void) -> T) -> Option<Vec<T>> {
         const SQLITE_ROW: i32 = 100;
         let mut stmt = std::ptr::null_mut();
         // SAFETY: the arguments outlive the statement since it is finalized here.
@@ -88,9 +111,12 @@ impl Db {
                 };
                 sqlite3_bind_text(stmt, i as i32 + 1, value.as_ptr().cast(), len, std::ptr::null()) == 0
             });
-            let result = (bound && sqlite3_step(stmt) == SQLITE_ROW).then(|| sqlite3_column_int64(stmt, 0));
+            let mut rows = Vec::new();
+            while bound && sqlite3_step(stmt) == SQLITE_ROW {
+                rows.push(read(stmt));
+            }
             sqlite3_finalize(stmt);
-            result
+            bound.then_some(rows)
         }
     }
 }

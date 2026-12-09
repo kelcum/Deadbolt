@@ -174,6 +174,159 @@ declare namespace Equicord {
         json<T = any>(): Promise<T>;
     }
 
+    /** Discord's raw payload objects, as the gateway sends them. Only the fields plugins read so far are typed. */
+    interface Raw {
+        [field: string]: any;
+    }
+
+    interface RawUser extends Raw {
+        id: string;
+        username: string;
+        global_name?: string | null;
+        avatar?: string | null;
+        bot?: boolean;
+    }
+
+    interface RawGuild extends Raw {
+        id: string;
+        name?: string;
+        owner_id?: string;
+        unavailable?: boolean;
+    }
+
+    interface RawChannel extends Raw {
+        id: string;
+        type: number;
+        guild_id?: string;
+        parent_id?: string | null;
+        name?: string | null;
+        last_message_id?: string | null;
+        recipient_ids?: string[];
+        recipients?: RawUser[];
+    }
+
+    interface RawMember extends Raw {
+        user: RawUser;
+        nick?: string | null;
+        roles: string[];
+    }
+
+    interface RawRole extends Raw {
+        id: string;
+        name: string;
+        position: number;
+        permissions: string;
+        color?: number;
+    }
+
+    interface RawRelationship extends Raw {
+        id: string;
+        type: number;
+        nickname?: string | null;
+        user?: RawUser;
+    }
+
+    interface RawPresence extends Raw {
+        user_id: string;
+        status: string;
+        activities: Raw[];
+        client_status?: Record<string, string>;
+    }
+
+    interface RawVoiceState extends Raw {
+        user_id: string;
+        channel_id: string;
+        guild_id?: string;
+        session_id?: string;
+        self_mute?: boolean;
+        self_deaf?: boolean;
+    }
+
+    interface RawMessage extends Raw {
+        id: string;
+        channel_id: string;
+        guild_id?: string;
+        author: RawUser;
+        content: string;
+        type: number;
+        flags?: number;
+    }
+
+    interface RawReadState extends Raw {
+        id: string;
+        last_message_id?: string | null;
+        mention_count?: number;
+    }
+
+    /** Names of Discord's permission bits, such as "SEND_MESSAGES". A decimal string of bits works too. */
+    type Permission = string | bigint;
+
+    interface SendOptions {
+        /** Replies to this message. */
+        messageReference?: { message_id: string; channel_id?: string; guild_id?: string; fail_if_not_exists?: boolean; };
+        allowedMentions?: { parse?: ("users" | "roles" | "everyone")[]; users?: string[]; roles?: string[]; replied_user?: boolean; };
+        flags?: number;
+        stickerIds?: string[];
+        /** A snowflake from the current time when left out. */
+        nonce?: string;
+        tts?: boolean;
+    }
+
+    interface HistoryQuery {
+        limit?: number;
+        before?: string;
+        after?: string;
+        around?: string;
+    }
+
+    /** What Equicord has seen on the gateway since READY, with the guilds Phoenix cached. Getters are synchronous, undefined means not known. */
+    interface Stores {
+        currentUser(): RawUser | undefined;
+        /** Falls back to Phoenix's own user cache on Windows. */
+        user(userId: string): RawUser | undefined;
+        guild(guildId: string): RawGuild | undefined;
+        guilds(): RawGuild[];
+        channel(channelId: string): RawChannel | undefined;
+        /** The guild's channels and threads. */
+        channels(guildId: string): RawChannel[];
+        /** DMs and group DMs, the latest message first. */
+        privateChannels(): RawChannel[];
+        dmChannelId(userId: string): string | undefined;
+        member(guildId: string, userId: string): RawMember | undefined;
+        /** Only the members the gateway has sent, not the whole guild. */
+        members(guildId: string): RawMember[];
+        role(guildId: string, roleId: string): RawRole | undefined;
+        /** Highest first. */
+        roles(guildId: string): RawRole[];
+        relationship(userId: string): RawRelationship | undefined;
+        relationships(): RawRelationship[];
+        isFriend(userId: string): boolean;
+        isBlocked(userId: string): boolean;
+        /** Undefined for offline users. */
+        presence(userId: string): RawPresence | undefined;
+        voiceState(userId: string): RawVoiceState | undefined;
+        voiceStates(channelId: string): RawVoiceState[];
+        guildVoiceStates(guildId: string): RawVoiceState[];
+        /** The last 50 messages the gateway sent in the channel, oldest first. Phoenix's own history loads are not seen. */
+        messages(channelId: string): RawMessage[];
+        message(channelId: string, messageId: string): RawMessage | undefined;
+        /** Ids of the users typing in the channel now. */
+        typingUsers(channelId: string): string[];
+        /** Null for the settings of DMs. */
+        guildSettings(guildId: string | null): Raw | undefined;
+        isGuildMuted(guildId: string | null): boolean;
+        /** Only the channel's own mute. */
+        isChannelMuted(channelId: string): boolean;
+        /** Muted by the channel, its category or its guild. */
+        isMuted(channelId: string): boolean;
+        readState(channelId: string): RawReadState | undefined;
+        hasUnread(channelId: string): boolean;
+        /** Decimal bits in a guild channel, for the signed in user when no user is given. Undefined outside guilds or for unknown members. */
+        permissions(channelId: string, userId?: string): string | undefined;
+        guildPermissions(guildId: string, userId?: string): string | undefined;
+        can(permission: Permission, channelId: string, userId?: string): boolean;
+    }
+
     /** Rust functions registered with plugins::natives. Missing when the patch behind one failed. */
     interface Natives {
         setSilentTyping?(enabled: boolean): void;
@@ -207,6 +360,11 @@ declare const equicord: {
     readonly gateway: {
         on<E extends string>(event: E, handler: Equicord.Listener<E extends keyof Equicord.GatewayEvents ? Equicord.GatewayEvents[E] : any>): () => void;
         before<E extends string>(event: E, handler: Equicord.Interceptor<E extends keyof Equicord.GatewayEvents ? Equicord.GatewayEvents[E] : any>): () => void;
+        /** Makes Phoenix take in an event as if the gateway had sent it, only in this client. It lands with the next frame
+         * Phoenix gets, so it can take until the next heartbeat. Only MESSAGE_CREATE, MESSAGE_UPDATE, MESSAGE_DELETE,
+         * MESSAGE_DELETE_BULK, MESSAGE_REACTION_ADD, MESSAGE_REACTION_REMOVE, TYPING_START and PRESENCE_UPDATE. Throws when
+         * the gateway hook is missing or 64 events are already waiting. */
+        dispatch<E extends string>(event: E, data: E extends keyof Equicord.GatewayEvents ? Equicord.GatewayEvents[E] : any): void;
     };
     /** Rejects when the status is not 2xx. The error has the response fields on it. */
     readonly RestAPI: {
@@ -226,11 +384,20 @@ declare const equicord: {
         onBeforeEdit(
             handler: (channelId: string, messageId: string, message: Equicord.EditedMessage) => void | Equicord.Cancel,
         ): () => void;
+        /** These call Discord's API through RestAPI. Only on a user action, never on their own. */
+        send(channelId: string, content: string, options?: Equicord.SendOptions): Promise<Equicord.RawMessage>;
+        edit(channelId: string, messageId: string, edit: string | Equicord.Raw): Promise<Equicord.RawMessage>;
+        delete(channelId: string, messageId: string): Promise<void>;
+        /** The emoji is the unicode character, or name:id for a custom one. */
+        react(channelId: string, messageId: string, emoji: string): Promise<void>;
+        unreact(channelId: string, messageId: string, emoji: string, userId?: string): Promise<void>;
+        fetch(channelId: string, query?: Equicord.HistoryQuery): Promise<Equicord.RawMessage[]>;
     };
-    /** Users Phoenix has cached, and the signed in user. Undefined for anyone else. */
+    /** Users Phoenix has cached or Equicord saw on the gateway, and the signed in user. Undefined for anyone else. */
     readonly users: {
         get(id: string): Equicord.User | undefined;
     };
+    readonly stores: Equicord.Stores;
 };
 
 declare const console: Pick<typeof equicord.log, "info" | "warn" | "error"> & {

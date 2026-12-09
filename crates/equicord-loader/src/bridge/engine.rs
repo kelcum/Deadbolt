@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use super::{Source, Task};
 use crate::api::gateway::{self, Verdict};
 use crate::api::settings_model::{Choice, Choices, Literal, Setting};
-use crate::api::{rest, settings_model};
+use crate::api::{rest, settings_model, stores};
 use crate::patches::declared;
 use crate::plugins::{self, Plugin};
 use crate::utils::files;
@@ -288,18 +288,25 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         }
     });
     set!("getUser", |id: String| {
+        let id = discord_types::shared::ids::UserId::new(id.parse().ok()?);
         #[cfg(windows)]
-        return id
-            .parse()
-            .ok()
-            .map(discord_types::shared::ids::UserId::new)
-            .and_then(crate::api::users::get)
-            .map(|user| user.to_string());
-        #[cfg(not(windows))]
-        return {
-            let _ = id;
-            None::<String>
-        };
+        if let Some(user) = crate::api::users::get(id) {
+            return Some(user.to_string());
+        }
+        let user = stores::user(id)?;
+        Some(json!({ "id": user["id"], "username": user["username"], "globalName": user["global_name"], "avatar": user["avatar"] }).to_string())
+    });
+    set!("dispatch", |event: String, data: String| gateway::dispatch_local(
+        &event, &data
+    )
+    .err());
+    set!("queryStore", |method: String, args: String| {
+        let args: Vec<Value> = serde_json::from_str(&args).unwrap_or_default();
+        match stores::query(&method, &args) {
+            Ok(value) => json!({ "value": value }),
+            Err(error) => json!({ "error": error }),
+        }
+        .to_string()
     });
     set!("natives", plugins::natives::names);
     set!("callNative", |name: String, args: String| {

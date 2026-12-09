@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
-use discord_types::shared::gateway::{DATA_FIELD, EVENT_FIELD};
+use discord_types::shared::gateway::*;
 use serde_json::value::RawValue;
 
 use crate::log;
@@ -160,6 +160,58 @@ pub fn local(event: &str, data: String) -> Option<Verdict> {
     Some(chain(before, data, |handler, data| handler(event, data)))
 }
 
+pub const LOCAL_EVENTS: [&str; 8] = [
+    MESSAGE_CREATE,
+    MESSAGE_UPDATE,
+    MESSAGE_DELETE,
+    MESSAGE_DELETE_BULK,
+    MESSAGE_REACTION_ADD,
+    MESSAGE_REACTION_REMOVE,
+    TYPING_START,
+    PRESENCE_UPDATE,
+];
+const LOCAL_QUEUE: usize = 64;
+
+static LOCAL: Mutex<VecDeque<(&'static str, String)>> = Mutex::new(VecDeque::new());
+static LOCAL_READY: AtomicBool = AtomicBool::new(false);
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+pub fn enable_local() {
+    LOCAL_READY.store(true, Ordering::Relaxed);
+}
+
+pub fn dispatch_local(event: &str, data: &str) -> Result<(), String> {
+    if !LOCAL_READY.load(Ordering::Relaxed) {
+        return Err("local events are not available, the gateway hook is not installed".to_owned());
+    }
+    let Some(event) = LOCAL_EVENTS.into_iter().find(|known| *known == event) else {
+        return Err(format!("{event} cannot be dispatched locally"));
+    };
+    if !serde_json::from_str::<&RawValue>(data).is_ok_and(|raw| raw.get().starts_with('{')) {
+        return Err("the data must be a JSON object".to_owned());
+    }
+    let mut local = LOCAL.lock().map_err(|_| "local events are not available".to_owned())?;
+    if local.len() >= LOCAL_QUEUE {
+        return Err(format!("{LOCAL_QUEUE} local events are already waiting"));
+    }
+    local.push_back((event, data.to_owned()));
+    Ok(())
+}
+
+pub fn local_frames() -> Vec<Vec<u8>> {
+    let sequence = SEQUENCE.load(Ordering::Relaxed);
+    if sequence == 0 {
+        return Vec::new();
+    }
+    let Ok(mut local) = LOCAL.lock() else {
+        return Vec::new();
+    };
+    local
+        .drain(..)
+        .map(|(event, data)| format!(r#"{{"op":0,"s":{sequence},"t":"{event}","d":{data}}}"#).into_bytes())
+        .collect()
+}
+
 // Runs the before handlers on a JSON frame. None means nobody listens, so the
 // original frame goes through untouched.
 pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
@@ -167,6 +219,9 @@ pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
         return None;
     }
     let mut envelope: BTreeMap<&str, &RawValue> = serde_json::from_slice(frame).ok()?;
+    if let Some(sequence) = envelope.get(SEQUENCE_FIELD).and_then(|raw| raw.get().parse().ok()) {
+        SEQUENCE.store(sequence, Ordering::Relaxed);
+    }
     let event: String = serde_json::from_str(envelope.get(EVENT_FIELD)?.get()).ok()?;
     let handlers = handlers(&event);
     if handlers.is_empty() {
@@ -270,6 +325,47 @@ mod tests {
         assert_eq!(frame["t"], "EQUICORD_DROPPED");
         remove(id);
         assert!(inbound(FRAME).is_none());
+    }
+
+    #[test]
+    fn local_events_are_checked_and_wait_for_a_sequence_to_repeat() {
+        let _home = Home::new("gateway");
+        LOCAL.lock().unwrap().clear();
+        LOCAL_READY.store(false, Ordering::Relaxed);
+        SEQUENCE.store(0, Ordering::Relaxed);
+        assert!(dispatch_local(MESSAGE_CREATE, "{}").is_err());
+        enable_local();
+        assert_eq!(
+            dispatch_local(READY, "{}").unwrap_err(),
+            "READY cannot be dispatched locally"
+        );
+        for data in ["[]", "{broken", "1"] {
+            assert_eq!(
+                dispatch_local(MESSAGE_CREATE, data).unwrap_err(),
+                "the data must be a JSON object"
+            );
+        }
+        dispatch_local(MESSAGE_CREATE, r#"{"id":"1"}"#).unwrap();
+        assert!(local_frames().is_empty());
+        let id = after(Owner::new(), "OTHER_EVENT", |_, _| {});
+        assert!(inbound(FRAME).is_none());
+        let frames = local_frames();
+        let frame: Value = serde_json::from_slice(&frames[0]).unwrap();
+        assert_eq!(
+            frame,
+            json!({ "op": 0, "s": 7, "t": "MESSAGE_CREATE", "d": { "id": "1" } })
+        );
+        assert_eq!(frames.len(), 1);
+        assert!(local_frames().is_empty());
+        for _ in 0..LOCAL_QUEUE {
+            dispatch_local(TYPING_START, "{}").unwrap();
+        }
+        assert_eq!(
+            dispatch_local(TYPING_START, "{}").unwrap_err(),
+            "64 local events are already waiting"
+        );
+        LOCAL.lock().unwrap().clear();
+        remove(id);
     }
 
     #[test]

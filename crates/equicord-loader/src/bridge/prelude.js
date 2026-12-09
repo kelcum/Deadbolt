@@ -522,6 +522,25 @@
         host.defineSettings(JSON.stringify(settings));
     };
 
+    const STORE_METHODS = [
+        "currentUser", "user", "guild", "guilds", "channel", "channels", "privateChannels", "dmChannelId", "member", "members",
+        "role", "roles", "relationship", "relationships", "isFriend", "isBlocked", "presence", "voiceState", "voiceStates",
+        "guildVoiceStates", "messages", "message", "typingUsers", "guildSettings", "isGuildMuted", "isChannelMuted", "isMuted",
+        "readState", "hasUnread", "permissions", "guildPermissions", "can",
+    ];
+    const stores = Object.fromEntries(STORE_METHODS.map(method => [method, (...args) => {
+        const plain = args.map(arg => typeof arg === "bigint" ? String(arg) : arg);
+        const result = JSON.parse(host.queryStore(method, JSON.stringify(plain)));
+        if ("error" in result) throw new Error(result.error);
+        return result.value ?? undefined;
+    }]));
+
+    const DISCORD_EPOCH = 1420070400000n;
+    const snowflake = () => String(BigInt(Date.now()) - DISCORD_EPOCH << 22n);
+    const messagePath = (channelId, messageId) => `/channels/${channelId}/messages` + (messageId === undefined ? "" : `/${messageId}`);
+    const reactionPath = (channelId, messageId, emoji, user) => `${messagePath(channelId, messageId)}/reactions/${encodeURIComponent(emoji)}/${user}`;
+    const body = response => response.body;
+
     const native = {};
     for (const name of host.natives()) {
         native[name] = (...args) => {
@@ -539,7 +558,14 @@
         definePluginSettings,
         log,
         storage,
-        gateway: Object.freeze({ before: listen("before"), on: listen("after") }),
+        gateway: Object.freeze({
+            before: listen("before"),
+            on: listen("after"),
+            dispatch(event, data) {
+                const error = host.dispatch(String(event), JSON.stringify(data));
+                if (error) throw new Error(error);
+            },
+        }),
         RestAPI: Object.freeze({
             get: request("GET"), post: request("POST"), put: request("PUT"), patch: request("PATCH"), del: request("DELETE"),
         }),
@@ -553,6 +579,30 @@
                 if (handler(message.channelId, message.messageId, message)?.cancel) return false;
                 return message;
             }),
+            send(channelId, content, options = {}) {
+                const { messageReference, allowedMentions, flags, stickerIds, nonce, tts } = options;
+                return request("POST")({
+                    url: messagePath(channelId),
+                    body: {
+                        content,
+                        nonce: nonce ?? snowflake(),
+                        tts: !!tts,
+                        flags,
+                        sticker_ids: stickerIds,
+                        allowed_mentions: allowedMentions,
+                        message_reference: messageReference && { fail_if_not_exists: false, ...messageReference },
+                    },
+                }).then(body);
+            },
+            edit: (channelId, messageId, edit) => request("PATCH")({
+                url: messagePath(channelId, messageId),
+                body: typeof edit === "string" ? { content: edit } : edit,
+            }).then(body),
+            delete: (channelId, messageId) => request("DELETE")(messagePath(channelId, messageId)).then(() => undefined),
+            react: (channelId, messageId, emoji) => request("PUT")(reactionPath(channelId, messageId, emoji, "@me")).then(() => undefined),
+            unreact: (channelId, messageId, emoji, userId = "@me") =>
+                request("DELETE")(reactionPath(channelId, messageId, emoji, userId)).then(() => undefined),
+            fetch: (channelId, query = {}) => request("GET")({ url: messagePath(channelId), query }).then(body),
         }),
         users: Object.freeze({
             get(id) {
@@ -560,6 +610,7 @@
                 return user ? JSON.parse(user) : undefined;
             },
         }),
+        stores: Object.freeze(stores),
     });
 
     const define = (name, value) => Object.defineProperty(globalThis, name, { value, enumerable: false });

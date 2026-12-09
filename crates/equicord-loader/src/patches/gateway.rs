@@ -15,6 +15,9 @@ const ARGUMENTS: usize = 6;
 
 static TRAMPOLINE: Trampoline<Handle> = Trampoline::new();
 static ETF_SEEN: crate::LogOnce = crate::LogOnce::new();
+static LOCAL_REFUSED: crate::LogOnce = crate::LogOnce::new();
+// The handler's errors are 0x8000000000000000 and up, with the kind in the low byte.
+const ERROR: u64 = 1 << 63;
 
 // Phoenix panics may unwind through here.
 extern "C-unwind" fn detour(
@@ -25,8 +28,6 @@ extern "C-unwind" fn detour(
     compressed: u8,
     events: *mut u8,
 ) -> *mut u8 {
-    // SAFETY: installed while the process is still starting, before any session exists.
-    let original = unsafe { TRAMPOLINE.original() };
     // SAFETY: both frame forms stay valid until the original returns.
     let bytes = unsafe {
         let [ptr, len] = *frame;
@@ -42,9 +43,44 @@ extern "C-unwind" fn detour(
             std::slice::from_raw_parts(ptr as *const u8, len)
         }
     };
-    if bytes.first() == Some(&ETF_VERSION) {
+    let etf = bytes.first() == Some(&ETF_VERSION);
+    if etf {
         ETF_SEEN.log(|| "gateway: this session uses ETF, plugins will not see its events".to_owned());
     }
+    let result = handle(out, session, frame, bytes, now, compressed, events);
+    // Local events ride on the real frame: Phoenix takes them in on the same
+    // thread, right after it, into the same event list.
+    let local = catch_unwind(gateway::local_frames).unwrap_or_default();
+    for bytes in local.iter().filter(|_| !etf) {
+        let mut scratch = [0u64; 4];
+        let frame = [bytes.as_ptr() as usize, bytes.len()];
+        handle(
+            scratch.as_mut_ptr().cast(),
+            session,
+            &frame,
+            bytes,
+            now,
+            compressed,
+            events,
+        );
+        if scratch[0] & !0xff == ERROR {
+            LOCAL_REFUSED.log(|| format!("gateway: Phoenix refused a local event (status {:#x})", scratch[0]));
+        }
+    }
+    result
+}
+
+fn handle(
+    out: *mut u8,
+    session: *mut u8,
+    frame: *const [usize; 2],
+    bytes: &[u8],
+    now: u64,
+    compressed: u8,
+    events: *mut u8,
+) -> *mut u8 {
+    // SAFETY: installed while the process is still starting, before any session exists.
+    let original = unsafe { TRAMPOLINE.original() };
     let Some(dispatch) = catch_unwind(|| gateway::inbound(bytes)).ok().flatten() else {
         return original(out, session, frame, now, compressed, events);
     };
@@ -90,7 +126,10 @@ pub fn install(image: &Image) -> String {
     };
     // SAFETY: target starts the frame handler and the detour matches its ABI.
     match unsafe { Hook::install(target, &TRAMPOLINE, detour) } {
-        Ok(_) => format!("gateway: hooked at {target:#x}"),
+        Ok(_) => {
+            gateway::enable_local();
+            format!("gateway: hooked at {target:#x}")
+        }
         Err(err) => format!("gateway: hook failed: {err}"),
     }
 }

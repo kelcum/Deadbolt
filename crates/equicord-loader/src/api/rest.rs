@@ -60,9 +60,14 @@ type Done = Box<dyn FnOnce(Result<Response, RestError>) + Send>;
 #[cfg(windows)]
 pub use native::{core, defaults, install, put_body, resolved, take_bytes, Layout, StaticBytesVtable};
 
+#[cfg(test)]
+pub static SENT: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+
 // request is {"method", "path", "body"?, "headers"?}.
 pub fn send(request: &str, done: impl FnOnce(Result<Response, RestError>) + Send + 'static) {
     let request: Value = serde_json::from_str(request).unwrap_or_default();
+    #[cfg(test)]
+    SENT.lock().unwrap().push(request.clone());
     let path = request["path"].as_str().unwrap_or_default();
     if !path.starts_with('/') || path.starts_with("//") {
         return done(Err(RestError::NotAnApiPath));

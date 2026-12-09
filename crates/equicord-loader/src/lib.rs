@@ -93,6 +93,8 @@ fn on_attach() {
         status.push(on_host(host.as_ref(), "devtools", plugins::devtools::enable));
     }
     #[cfg(any(windows, target_os = "linux"))]
+    status.push(api::stores::install());
+    #[cfg(any(windows, target_os = "linux"))]
     status.push(on_host(host.as_ref(), "gateway", patches::gateway::install));
     #[cfg(windows)]
     status.push(on_host(host.as_ref(), "rest", api::rest::install));

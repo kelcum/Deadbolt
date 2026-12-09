@@ -1454,3 +1454,114 @@ fn relationship_notifier_toasts_removals_offline_and_live() {
     );
     plugins::unregister("RelationshipNotifier");
 }
+
+#[test]
+fn stores_and_message_helpers_reach_rust() {
+    let mut rig = Rig::new();
+    crate::api::stores::apply_now(
+        gateway::READY,
+        json!({
+            "user": { "id": "390884143749136386", "username": "prism" },
+            "guilds": [{
+                "id": "100",
+                "properties": { "name": "Test Guild", "owner_id": "1" },
+                "channels": [{ "id": "110", "type": 0 }],
+                "roles": [{ "id": "100", "position": 0, "permissions": "3072" }],
+            }],
+            "merged_members": [[{ "user_id": "390884143749136386", "roles": [] }]],
+            "relationships": [{ "id": "1", "type": 2, "user": { "id": "1", "username": "nobody" } }],
+        }),
+    );
+    crate::api::rest::SENT.lock().unwrap().clear();
+    crate::api::gateway::enable_local();
+    rig.load(
+        "TestStores",
+        r#"equicord.definePlugin({ async start() {
+            const { stores, messages, gateway } = equicord;
+            const thrown = fn => { try { fn() } catch (e) { return e.message } };
+            equicord.storage.set("out", {
+                me: stores.currentUser().username,
+                guild: stores.guild("100").name,
+                channels: stores.channels("100").map(channel => channel.id),
+                blocked: stores.isBlocked("1"),
+                friend: stores.isFriend("1"),
+                user: equicord.users.get("1")?.username ?? null,
+                missing: stores.channel("9") === undefined,
+                can: [stores.can("SEND_MESSAGES", "110"), stores.can(2048n, "110"), stores.can("MANAGE_GUILD", "110")],
+                permissions: stores.permissions("110"),
+                errors: [
+                    thrown(() => stores.member("x", "1")),
+                    thrown(() => stores.can("NOPE", "110")),
+                    thrown(() => gateway.dispatch("READY", {})),
+                    thrown(() => gateway.dispatch("MESSAGE_CREATE", { id: "1" })) ?? null,
+                ],
+            });
+            await Promise.allSettled([
+                messages.send("110", "hi", { messageReference: { message_id: "5" }, flags: 4096, nonce: "7" }),
+                messages.edit("110", "5", "edited"),
+                messages.delete("110", "5"),
+                messages.react("110", "5", "\u{1F44D}"),
+                messages.unreact("110", "5", "name:6", "1"),
+                messages.fetch("110", { limit: 10, before: "5" }),
+                messages.send("110", "plain"),
+            ]);
+        } })"#,
+    );
+    rig.pump();
+    assert_eq!(
+        rig.storage("TestStores")["out"],
+        json!({
+            "me": "prism",
+            "guild": "Test Guild",
+            "channels": ["110"],
+            "blocked": true,
+            "friend": false,
+            "user": "nobody",
+            "missing": true,
+            "can": [true, true, false],
+            "permissions": "3072",
+            "errors": [
+                "argument 1: the id is not decimal digits",
+                "unknown permission NOPE",
+                "READY cannot be dispatched locally",
+                null,
+            ],
+        })
+    );
+    let sent: Vec<Value> = std::mem::take(&mut *crate::api::rest::SENT.lock().unwrap());
+    let routes: Vec<String> = sent
+        .iter()
+        .map(|request| {
+            format!(
+                "{} {}",
+                request["method"].as_str().unwrap(),
+                request["path"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            "POST /channels/110/messages",
+            "PATCH /channels/110/messages/5",
+            "DELETE /channels/110/messages/5",
+            "PUT /channels/110/messages/5/reactions/%F0%9F%91%8D/@me",
+            "DELETE /channels/110/messages/5/reactions/name%3A6/1",
+            "GET /channels/110/messages?limit=10&before=5",
+            "POST /channels/110/messages",
+        ]
+    );
+    let nonce: u64 = sent[6]["body"]["nonce"].as_str().unwrap().parse().unwrap();
+    assert!(nonce >> 22 > 1 << 38, "{nonce} is not a snowflake from now");
+    assert_eq!(
+        sent[0]["body"],
+        json!({
+            "content": "hi",
+            "nonce": "7",
+            "tts": false,
+            "flags": 4096,
+            "message_reference": { "fail_if_not_exists": false, "message_id": "5" },
+        })
+    );
+    assert_eq!(sent[1]["body"], json!({ "content": "edited" }));
+}

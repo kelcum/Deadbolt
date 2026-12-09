@@ -59,6 +59,9 @@ definePlugin({
 | React to a gateway event after Discord handled it | `gateway` in the manifest, or `equicord.gateway.on` | `plugins/messageNotifier` |
 | Change or drop a gateway event before Discord sees it | `gatewayBefore`, or `equicord.gateway.before` | `plugins/noTypingIndicators` |
 | Rewrite or stop a message before it is sent or edited | `onBeforeMessageSend`, `onBeforeMessageEdit` | `plugins/writeUpperCase` |
+| Read users, guilds, channels, members, roles, presences, voice states, recent messages and permissions | `equicord.stores` | |
+| Send, edit, delete, react to or fetch messages on a user action | `equicord.messages` | |
+| Show a message or an edit only in this client | `equicord.gateway.dispatch` | |
 | Call Discord's API as the client does | `equicord.RestAPI` | `plugins/relationshipNotifier` |
 | Fetch an https URL without the token | `fetch` | `plugins/clearURLs` |
 | Keep data between starts | `equicord.storage` | `plugins/relationshipNotifier` |
@@ -66,13 +69,25 @@ definePlugin({
 | Call into Rust | `equicord.native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 
-Not all of it works everywhere yet. The engine runs on Windows and Linux. The message hooks, `RestAPI`, `fetch`, toasts and the typing hook are Windows only for now.
+Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
 
 Three things to keep in mind:
 
 - The data of a gateway event is Discord's raw payload, not the shape the web client's stores use.
 - A handler that runs before Phoenix goes on has to answer at once. A promise is ignored, and after 100 ms the data goes through unchanged.
 - Each task of a plugin has a time limit. A plugin that keeps running into it is stopped.
+
+## Client state
+
+There are no Flux stores to read, so the loader keeps its own copy of the client state from the gateway events Phoenix gets, from READY on, with the guilds Phoenix had cached filled in from its cache database. `equicord.stores` reads it synchronously and answers in Discord's raw payload shape (`global_name`, `guild_id`, `permission_overwrites`), or `undefined` when it does not know.
+
+- It only knows the members the gateway sent or Phoenix cached, not every member of a guild, and the last 50 messages per channel it saw, not the history Phoenix loads.
+- `permissions` and `can` apply Discord's rules: roles, the channel's overwrites (a thread uses its parent's), administrator, owner and timeouts.
+- `equicord.users.get` asks Phoenix's own user cache first on Windows, then this copy.
+
+`equicord.messages.send`, `edit`, `delete`, `react`, `unreact` and `fetch` go through `RestAPI`. Call them only on something the user did.
+
+`equicord.gateway.dispatch(event, data)` makes Phoenix take in an event as if the gateway had sent it, only in this client, like a bot message only you see or a local edit. It rides on the next frame Phoenix gets, so it can take up to a heartbeat (about 40 seconds) to show. Plugins and the state copy see it like any other event. Only message, reaction, typing and presence events are taken.
 
 ## Native functions
 

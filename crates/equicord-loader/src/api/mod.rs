@@ -8,6 +8,8 @@ pub mod recognition;
 pub mod rest;
 pub mod settings_model;
 #[cfg(any(windows, target_os = "linux"))]
+pub mod stores;
+#[cfg(any(windows, target_os = "linux"))]
 pub mod users;
 
 #[cfg(windows)]
