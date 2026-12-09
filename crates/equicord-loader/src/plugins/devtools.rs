@@ -47,8 +47,14 @@ extern "system" fn bitfield_detour(settings: *mut c_void) -> u64 {
     orig(settings)
 }
 
-// (render-gate je, bitfield getter, popout jne sites, record resolver)
-fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), String> {
+struct Sites {
+    render_je: usize,
+    getter: usize,
+    popout: Vec<usize>,
+    resolver: Option<usize>,
+}
+
+fn locate(image: &Image) -> Result<Sites, String> {
     let refs: Vec<usize> = image.string_refs(b"DISCORD_DESKTOP_DEVTOOLS_OPEN");
     let [lea] = refs.as_slice() else {
         return Err(format!("devtools: bitfield getter not unique ({} refs)", refs.len()));
@@ -130,7 +136,12 @@ fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), St
                 })
         })
         .map(|(_, target)| target);
-    Ok((je, getter, popout, resolver))
+    Ok(Sites {
+        render_je: je,
+        getter,
+        popout,
+        resolver,
+    })
 }
 
 pub fn enable(image: &Image) -> String {
@@ -139,7 +150,7 @@ pub fn enable(image: &Image) -> String {
     // SAFETY: two null-terminated UTF-16 strings.
     unsafe { SetEnvironmentVariableW(name.as_ptr(), one.as_ptr()) };
 
-    let (render_je, getter, popout, resolver) = match locate(image) {
+    let sites = match locate(image) {
         Ok(found) => found,
         Err(error) => return error,
     };
@@ -147,11 +158,11 @@ pub fn enable(image: &Image) -> String {
     let mut status = String::from("devtools: Ctrl+Shift+I toggles devtools");
 
     if image
-        .decoder(render_je, 2)
+        .decoder(sites.render_je, 2)
         .is_some_and(|mut code| code.decode().code() == Code::Je_rel8_64)
     {
         // SAFETY: replacing the readiness je rel8 with two NOPs in the image's code.
-        if !unsafe { image.write(render_je, &[0x90, 0x90]) } {
+        if !unsafe { image.write(sites.render_je, &[0x90, 0x90]) } {
             status.push_str("; render je could not be written");
         }
     } else {
@@ -160,7 +171,7 @@ pub fn enable(image: &Image) -> String {
 
     // Popout teardown branch: the readiness `jne` skips the window close when the
     // staff gate passes. Flip it to jmp.
-    match popout.as_slice() {
+    match sites.popout.as_slice() {
         [jne] => {
             let jne = *jne;
             if image
@@ -182,13 +193,13 @@ pub fn enable(image: &Image) -> String {
         )),
     }
 
-    let Some(resolver) = resolver else {
+    let Some(resolver) = sites.resolver else {
         return format!("{status}; record resolver not found, getter left unhooked");
     };
     RESOLVE.store(resolver, Ordering::Relaxed);
 
     // SAFETY: a wrapper over the settings getter; the detour matches its ABI.
-    if let Err(err) = unsafe { Hook::install(getter, &BITS_TRAMP, bitfield_detour) } {
+    if let Err(err) = unsafe { Hook::install(sites.getter, &BITS_TRAMP, bitfield_detour) } {
         return format!("{status}; getter hook failed: {err}");
     }
 
@@ -211,11 +222,11 @@ mod tests {
         let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
             return;
         };
-        let (render_je, getter, popout, resolver) = super::locate(&image).unwrap();
+        let sites = super::locate(&image).unwrap();
         let mut pins = Pins::open(&image, "devtools");
-        pins.address("render_branch", render_je);
-        pins.address("getter", getter);
-        pins.addresses("popout", popout);
-        pins.address("resolver", resolver.expect("the resolver is found"));
+        pins.address("render_branch", sites.render_je);
+        pins.address("getter", sites.getter);
+        pins.addresses("popout", sites.popout);
+        pins.address("resolver", sites.resolver.expect("the resolver is found"));
     }
 }

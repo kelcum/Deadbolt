@@ -39,10 +39,11 @@ type TrackThirteen = extern "C-unwind" fn(
 const GATE_ARGUMENTS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
 enum Tracker {
-    Nine,
-    WithSource,
-    Thirteen,
+    Nine = 9,
+    WithSource = 11,
+    Thirteen = 13,
 }
 
 impl Tracker {
@@ -56,11 +57,7 @@ impl Tracker {
     }
 
     fn arguments(self) -> usize {
-        match self {
-            Self::Nine => 9,
-            Self::WithSource => 11,
-            Self::Thirteen => 13,
-        }
+        self as usize
     }
 
     fn planned(self, target: usize) -> Planned<'static> {
@@ -187,7 +184,13 @@ extern "C-unwind" fn track_thirteen_detour(
     original(out, analytics, flag, name, len, properties, a, b, c, d, e, f, g)
 }
 
-fn locate(image: &Image) -> Result<(usize, usize, Tracker), String> {
+struct Hooks {
+    gate: usize,
+    track: usize,
+    tracker: Tracker,
+}
+
+fn locate(image: &Image) -> Result<Hooks, String> {
     let lists = image
         .find(b"session_start_client")
         .into_iter()
@@ -248,7 +251,7 @@ fn locate(image: &Image) -> Result<(usize, usize, Tracker), String> {
     let tracker = Tracker::reading(read).ok_or(format!(
         "notrack: event tracker takes {read} arguments, not 9, 11 or 13"
     ))?;
-    Ok((gate, track, tracker))
+    Ok(Hooks { gate, track, tracker })
 }
 
 fn passes_name_to_gate(image: &Image, tracker: usize, gate: usize) -> Result<(), String> {
@@ -298,7 +301,7 @@ fn name_reaches_gate(
 }
 
 pub fn install(image: &Image) -> String {
-    let (gate, track, tracker) = match locate(image) {
+    let Hooks { gate, track, tracker } = match locate(image) {
         Ok(found) => found,
         Err(err) => return err,
     };
@@ -327,7 +330,7 @@ mod tests {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
-            let (gate, track, tracker) =
+            let super::Hooks { gate, track, tracker } =
                 super::locate(&image).unwrap_or_else(|refusal| panic!("{variable}: {refusal}"));
             assert_ne!(gate, track, "{variable}");
             let mut pins = Pins::open(&image, "notrack");
@@ -410,6 +413,9 @@ mod tests {
         assert_eq!(Tracker::reading(10), None);
         assert_eq!(Tracker::reading(12), None);
         assert_eq!(Tracker::reading(4), None);
+        assert_eq!(Tracker::Nine.arguments(), 9);
+        assert_eq!(Tracker::WithSource.arguments(), 11);
+        assert_eq!(Tracker::Thirteen.arguments(), 13);
         assert_eq!(
             Tracker::Nine.planned(0x1000),
             Planned::new(0x1000, &super::TRACK_TRAMP, super::track_detour)
