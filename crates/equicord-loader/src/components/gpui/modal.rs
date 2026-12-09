@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+use discord_types::shared::ids::UserId;
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 
 use super::locate::{abi, branch_target, call_target, mov_imm32};
@@ -2164,7 +2165,7 @@ pub fn remember_workspace(view: *const u8, app: *mut c_void) {
 impl Gpui {
     // Phoenix's own avatar for a user it has cached, at a Mana size index (1 = 20px).
     // Only inside our modal's render, which provides the app.
-    pub fn native_avatar(&self, user: u64, name: &'static str, size: u8) -> Option<Div> {
+    pub fn native_avatar(&self, user: UserId, name: &'static str, size: u8) -> Option<Div> {
         let built = self.build_native_avatar(user, name, size);
         let outcome = built.as_ref().map_or_else(|&outcome| outcome, |_| AvatarOutcome::Built);
         let bit = 1u8 << outcome as u8;
@@ -2174,7 +2175,7 @@ impl Gpui {
         built.ok()
     }
 
-    fn build_native_avatar(&self, user: u64, name: &'static str, size: u8) -> Result<Div, AvatarOutcome> {
+    fn build_native_avatar(&self, user: UserId, name: &'static str, size: u8) -> Result<Div, AvatarOutcome> {
         #[repr(C)]
         struct Options {
             px: u32,
@@ -2205,7 +2206,7 @@ impl Gpui {
                 flags: 0,
             };
             let avatar_url: extern "C" fn(*mut u64, u64, u64, u64, usize, *const Options) = transmute(avatars.url);
-            avatar_url(url.as_mut_ptr(), user, 0, 0, entry + 0x20, &options);
+            avatar_url(url.as_mut_ptr(), user.get(), 0, 0, entry + 0x20, &options);
             if url[0] == u64::MAX {
                 return Err(AvatarOutcome::NotCached);
             }
@@ -2332,7 +2333,7 @@ impl Gpui {
         parent: impl FnOnce() -> Div,
         id: &'static str,
         text: &'static str,
-        user: u64,
+        user: UserId,
     ) -> Option<Div> {
         let &Tooltip {
             text: tooltip,
@@ -2342,7 +2343,7 @@ impl Gpui {
         if tooltip + size_of::<SharedString>() > builders.button_size || position >= builders.button_size {
             return None;
         }
-        let click = Some(([user as usize, 0, 0], &PROFILE_CALLBACK));
+        let click = Some(([user.get() as usize, 0, 0], &PROFILE_CALLBACK));
         Some(self.native_button(
             parent(),
             id,

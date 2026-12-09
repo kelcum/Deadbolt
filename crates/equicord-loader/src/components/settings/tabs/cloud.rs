@@ -2,6 +2,10 @@ use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use discord_types::shared::permissions::Permissions;
+use discord_types::shared::routes::{
+    IntegrationType, CURRENT_USER, OAUTH2_AUTHORIZE, RESPONSE_TYPE_CODE, SCOPE_IDENTIFY,
+};
 use serde_json::{json, Value};
 
 use super::backup_restore::Scope;
@@ -296,7 +300,8 @@ fn failure(response: &Value) -> Option<String> {
 }
 
 fn me(next: impl FnOnce(String) + Send + 'static) {
-    rest::send(r#"{"method":"GET","path":"/users/@me"}"#, move |result| match result {
+    let request = json!({ "method": "GET", "path": CURRENT_USER }).to_string();
+    rest::send(&request, move |result| match result {
         Ok(response) if response.status == 200 => match response.json()["id"].as_str() {
             Some(id) => {
                 *lock(&USER) = Some(id.to_owned());
@@ -394,11 +399,16 @@ fn authorize() {
                 return report("Setup failed, couldn't get the OAuth configuration.".to_owned());
             };
             let path = format!(
-                "/oauth2/authorize?client_id={}&response_type=code&redirect_uri={}&scope=identify",
+                "{OAUTH2_AUTHORIZE}?client_id={}&response_type={RESPONSE_TYPE_CODE}\
+                 &redirect_uri={}&scope={SCOPE_IDENTIFY}",
                 escape(client),
                 escape(redirect)
             );
-            let body = json!({ "permissions": "0", "authorize": true, "integration_type": 0 });
+            let body = json!({
+                "permissions": Permissions::empty().to_string(),
+                "authorize": true,
+                "integration_type": u8::from(IntegrationType::GuildInstall),
+            });
             let request = json!({ "method": "POST", "path": path, "body": body });
             rest::send(&request.to_string(), move |result| {
                 let location = match result {
