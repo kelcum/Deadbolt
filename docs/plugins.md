@@ -62,6 +62,7 @@ definePlugin({
 | Read users, guilds, channels, members, roles, presences, voice states, recent messages and permissions | `equicord.stores` | |
 | Send, edit, delete, react to or fetch messages on a user action | `equicord.messages` | |
 | Show a message or an edit only in this client | `equicord.gateway.dispatch` | |
+| Add badges or a block with buttons under a message | `renderMessage` in the manifest, `equicord.messages.rerender` | |
 | Call Discord's API as the client does | `equicord.RestAPI` | `plugins/relationshipNotifier` |
 | Fetch an https URL without the token | `fetch` | `plugins/clearURLs` |
 | Keep data between starts | `equicord.storage` | `plugins/relationshipNotifier` |
@@ -70,9 +71,9 @@ definePlugin({
 | Call into Rust | `equicord.native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 
-Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
-Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks, context menus, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
+Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks, context menus, `renderMessage`, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
 
+Three things to keep in mind:
 
 - The data of a gateway event is Discord's raw payload, not the shape the web client's stores use.
 - A handler that runs before Phoenix goes on has to answer at once. A promise is ignored, and after 100 ms the data goes through unchanged.
@@ -87,6 +88,8 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 - `equicord.users.get` asks Phoenix's own user cache first on Windows, then this copy.
 
 `equicord.messages.send`, `edit`, `delete`, `react`, `unreact` and `fetch` go through `RestAPI`. Call them only on something the user did.
+
+`renderMessage(message, context)` is asked once for each message Phoenix shows, with the message from `equicord.stores` when it has it and otherwise its id, channel, author and text. Its decorations and accessories are drawn under the message text from the next frame on, and kept until the message changes or `equicord.messages.rerender(messageId)` asks again. A decoration or button with `onClick` calls it when clicked.
 
 `equicord.gateway.dispatch(event, data)` makes Phoenix take in an event as if the gateway had sent it, only in this client, like a bot message only you see or a local edit. It rides on the next frame Phoenix gets, so it can take up to a heartbeat (about 40 seconds) to show. Plugins and the state copy see it like any other event. Only message, reaction, typing and presence events are taken.
 

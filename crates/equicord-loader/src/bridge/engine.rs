@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use super::{Source, Task};
 use crate::api::gateway::{self, Verdict};
+use crate::api::message_render::{self, Rendered};
 use crate::api::settings_model::{Choice, Choices, Literal, Setting};
 use crate::api::{context_menu, rest, settings_model, stores};
 use crate::patches::declared;
@@ -58,6 +59,7 @@ struct Shared {
     timers: RefCell<BTreeMap<(Instant, u32), String>>,
     subscriptions: RefCell<Subscriptions>,
     settings: RefCell<HashMap<String, Value>>,
+    renderers: RefCell<HashSet<String>>,
 }
 
 struct Loaded {
@@ -321,6 +323,23 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     });
     let owner = name.to_owned();
     set!("removeMenuItem", move |id: u32| context_menu::remove(&owner, id));
+    let (owner, state) = (name.to_owned(), shared.clone());
+    set!("renders", move |renders: bool| {
+        let mut renderers = state.renderers.borrow_mut();
+        if renders {
+            renderers.insert(owner.clone());
+        } else {
+            renderers.remove(&owner);
+        }
+        message_render::set_renderers(renderers.len());
+    });
+    set!("rerender", |message: Option<String>| {
+        match message.map(|message| message.parse()) {
+            Some(Ok(message)) => message_render::refresh(Some(message)),
+            Some(Err(_)) => {}
+            None => message_render::refresh(None),
+        }
+    });
     set!("natives", plugins::natives::names);
     set!("callNative", |name: String, args: String| {
         let args = serde_json::from_str(&args).unwrap_or_default();
@@ -545,6 +564,10 @@ impl Engine {
         }
         self.shared.timers.borrow_mut().retain(|_, owner| owner != name);
         context_menu::release(name);
+        let mut renderers = self.shared.renderers.borrow_mut();
+        if renderers.remove(name) {
+            message_render::set_renderers(renderers.len());
+        }
     }
 
     fn stop(&mut self, index: usize) {
@@ -685,6 +708,38 @@ impl Engine {
                         log(&format!("plugins: reloaded {name}"));
                     }
                     None => log(&format!("plugins: unloaded {name}")),
+                }
+            }
+            Task::Render {
+                shown,
+                generation,
+                stamp,
+            } => {
+                let context = message_render::context(&shown).to_string();
+                let mut rendered = Rendered::default();
+                for index in 0..self.loaded.len() {
+                    let name = self.loaded[index].plugin.name;
+                    if !self.loaded[index].running || !self.shared.renderers.borrow().contains(name) {
+                        continue;
+                    }
+                    let answer = self.call(index, TASK_LIMIT, |_, bridge| {
+                        bridge
+                            .get::<_, Function>("render")?
+                            .call::<_, Option<String>>((context.as_str(),))
+                    });
+                    if let Some(answer) = answer.flatten().and_then(|json| serde_json::from_str(&json).ok()) {
+                        message_render::parse(name, shown.message, &answer, &mut rendered);
+                    }
+                }
+                message_render::answer(shown.message, generation, stamp, rendered);
+            }
+            Task::Click(click) => {
+                if let Some(index) = self.running(&click.plugin) {
+                    self.call(index, TASK_LIMIT, |_, bridge| {
+                        bridge
+                            .get::<_, Function>("click")?
+                            .call::<_, ()>((click.message.to_string(), click.key.as_str()))
+                    });
                 }
             }
             Task::Settled { plugin, id, json } => {

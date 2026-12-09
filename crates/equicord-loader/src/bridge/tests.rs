@@ -1656,3 +1656,43 @@ fn stores_and_message_helpers_reach_rust() {
     );
     assert_eq!(sent[1]["body"], json!({ "content": "edited" }));
 }
+
+#[test]
+fn a_plugin_renders_a_message_and_gets_its_clicks() {
+    let _serial = message_render::SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut rig = Rig::new();
+    rig.load(
+        "TestRender",
+        r#"equicord.definePlugin({
+            renderMessage(message, context) {
+                equicord.storage.set("seen", { content: message.content, author: message.author.id, channelId: context.channelId });
+                return {
+                    accessories: [{ text: "hi", buttons: [{ label: "Go", onClick() { equicord.storage.set("clicked", message.id); } }] }],
+                };
+            },
+        })"#,
+    );
+    let shown = Shown {
+        message: 4,
+        channel: 3,
+        author: 390884143749136386,
+        content: "hello".to_owned(),
+    };
+    rig.engine.handle(Task::Render {
+        shown,
+        generation: u64::MAX,
+        stamp: 0,
+    });
+    assert_eq!(
+        rig.storage("TestRender")["seen"],
+        json!({ "content": "hello", "author": "390884143749136386", "channelId": "3" })
+    );
+    rig.engine.handle(Task::Click(Click {
+        plugin: "TestRender".to_owned(),
+        message: 4,
+        key: "a0.0".to_owned(),
+    }));
+    assert_eq!(rig.storage("TestRender")["clicked"], json!("4"));
+}

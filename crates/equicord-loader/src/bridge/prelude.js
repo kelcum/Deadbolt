@@ -4,6 +4,8 @@
     const handlers = { before: new Map(), after: new Map() };
     const timers = new Map();
     const requests = new Map();
+    const rendered = new Map();
+    let renderWarned = false;
     let plugin = null;
 
     const format = value => {
@@ -626,6 +628,9 @@
             unreact: (channelId, messageId, emoji, userId = "@me") =>
                 request("DELETE")(reactionPath(channelId, messageId, emoji, userId)).then(() => undefined),
             fetch: (channelId, query = {}) => request("GET")({ url: messagePath(channelId), query }).then(body),
+            rerender(messageId) {
+                host.rerender(messageId === undefined ? undefined : String(messageId));
+            },
         }),
         actions: Object.freeze({
             getChannelId: () => action("getChannelId"),
@@ -675,6 +680,7 @@
             for (const [menu, items] of Object.entries(plugin.contextMenus ?? {})) {
                 for (const item of items) contextMenu.add(menu, { ...item, onClick: item.onClick?.bind(plugin) });
             }
+            if (plugin.renderMessage) host.renders(true);
             const result = plugin.start?.();
             if (result instanceof Promise) result.catch(error => log.error("start:", error));
         },
@@ -688,6 +694,44 @@
             timers.clear();
             menuItems.clear();
             menuClicks = null;
+            rendered.clear();
+        },
+        render(json) {
+            const { message, channelId, guildId } = JSON.parse(json);
+            const result = guard("renderMessage", () => plugin.renderMessage?.(message, { channelId, guildId }));
+            rendered.delete(message.id);
+            if (result instanceof Promise) {
+                if (!renderWarned) log.warn("renderMessage returned a promise, its answer is ignored");
+                renderWarned = true;
+                return undefined;
+            }
+            if (!result) return undefined;
+            rendered.set(message.id, result);
+            if (rendered.size > 2048) rendered.delete(rendered.keys().next().value);
+            const color = value => typeof value === "string" ? value : undefined;
+            const click = (fn, key) => typeof fn === "function" ? key : undefined;
+            return JSON.stringify({
+                decorations: (result.decorations ?? []).map((decoration, i) => ({
+                    text: String(decoration.text ?? ""),
+                    icon: typeof decoration.icon === "string" ? decoration.icon : undefined,
+                    color: color(decoration.color),
+                    click: click(decoration.onClick, `d${i}`),
+                })),
+                accessories: (result.accessories ?? []).map((accessory, i) => ({
+                    text: String(accessory.text ?? ""),
+                    color: color(accessory.color),
+                    buttons: (accessory.buttons ?? []).map((button, j) => ({
+                        label: String(button.label ?? ""),
+                        click: click(button.onClick, `a${i}.${j}`),
+                    })),
+                })),
+            });
+        },
+        click(messageId, key) {
+            const result = rendered.get(messageId);
+            const [, kind, i, j] = /^([da])(\d+)(?:\.(\d+))?$/.exec(key) ?? [];
+            const fn = kind === "d" ? result?.decorations?.[i]?.onClick : result?.accessories?.[i]?.buttons?.[j]?.onClick;
+            if (typeof fn === "function") guard("click", () => fn());
         },
         before(event, json) {
             let value = JSON.parse(json);

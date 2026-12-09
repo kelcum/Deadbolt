@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 
 use crate::api::gateway::Verdict;
+use crate::api::message_render::{self, Click, Shown};
 use crate::api::settings_model;
 use crate::patches::declared;
 use crate::plugins::{self, Dev};
@@ -40,6 +41,13 @@ pub enum Task {
         id: u32,
         json: String,
     },
+    // Asks the plugins that render messages about one message Phoenix shows.
+    Render {
+        shown: Shown,
+        generation: u64,
+        stamp: u64,
+    },
+    Click(Click),
     // Unloads the plugin with this name, then loads the source if there is one.
     Reload {
         name: String,
@@ -335,6 +343,18 @@ pub fn start() {
     if let Ok(mut slot) = TASKS.lock() {
         *slot = Some(sender);
     }
+    message_render::connect(
+        |shown, generation, stamp| {
+            send(Task::Render {
+                shown,
+                generation,
+                stamp,
+            });
+        },
+        |click| {
+            send(Task::Click(click));
+        },
+    );
     settings_model::on_change(|key| {
         if key.starts_with("plugins.") {
             send(Task::Setting(key.to_owned()));

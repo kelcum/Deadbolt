@@ -10,6 +10,8 @@ pub mod gateway;
 #[cfg(windows)]
 pub mod krisp;
 #[cfg(windows)]
+pub mod message_render;
+#[cfg(windows)]
 pub mod messages;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod relaunch;

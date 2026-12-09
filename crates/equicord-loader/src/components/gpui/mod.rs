@@ -1399,6 +1399,25 @@ impl Gpui {
         out
     }
 
+    // Without a color the text takes its parent's.
+    pub fn inline_text(&self, text: &'static str, size: f32, color: Option<[f32; 4]>) -> Div {
+        let mut line = self.style(self.div(), |style| {
+            style.px::<1>(style.layout.font_size, size);
+            if let Some(color) = color {
+                style.some(style.layout.text_color, color);
+            }
+        });
+        let mut out = Div::EMPTY;
+        let mut child = SharedString::new(text);
+        // SAFETY: the native builder appends the borrowed string element and moves the Div to out.
+        unsafe {
+            let add: extern "C" fn(*mut u8, *mut u8, *mut SharedString) =
+                transmute(BASICS.get().unwrap().div_child_text);
+            add(out.0.as_mut_ptr(), line.0.as_mut_ptr(), &mut child);
+        }
+        out
+    }
+
     pub fn action_row(&self, equal_width: bool, backplate: Option<[f32; 4]>, actions: &[Action]) -> Div {
         let mut row = self.style(self.flex(self.div()), |style| {
             if cfg!(windows) {
@@ -1575,6 +1594,13 @@ impl Gpui {
             f(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), child.0.as_mut_ptr());
         }
         out
+    }
+
+    // element holds an AnyElement Phoenix built, which the Div takes over.
+    pub fn push_any(&self, mut div: Div, element: &mut [u64; 4]) -> Div {
+        // SAFETY: the caller passes an AnyElement that Phoenix's into_any built and nothing else owns.
+        unsafe { self.push_element(&mut div, element) };
+        div
     }
 
     #[allow(clippy::wrong_self_convention)]

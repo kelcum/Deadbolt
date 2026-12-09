@@ -5,6 +5,8 @@ pub mod context_menu;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod gateway;
 #[cfg(any(windows, target_os = "linux"))]
+pub mod message_render;
+#[cfg(any(windows, target_os = "linux"))]
 pub mod notifications;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod recognition;

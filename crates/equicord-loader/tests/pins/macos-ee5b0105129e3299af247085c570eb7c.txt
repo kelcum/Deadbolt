@@ -1,0 +1,8 @@
+# Locator pins for macos build ee5b0105129e3299af247085c570eb7c.
+# Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+# First written at unix time 1796796608.
+message_render.author_id_offset = 0x38
+message_render.author_offset = 0x1d0
+message_render.id_offset = 0x1e8
+message_render.row_body = 0x56bf8c9
+message_render.row_message_offset = 0x7b8

@@ -130,6 +130,37 @@ declare namespace Equicord {
         /** Draws the row red. */
         danger?: boolean;
         onClick(context: C): void | Promise<void>;
+        /** Asked once for each message Phoenix shows, on the JS thread. The answer is kept until the message changes or
+         * equicord.messages.rerender is called. Answer at once: a promise is ignored. Windows only for now. */
+        renderMessage?(message: Equicord.RawMessage, context: Equicord.MessageContext): Equicord.MessageRender | void;
+    }
+
+    interface MessageContext {
+        channelId: string;
+        guildId: string | null;
+    }
+
+    /** Colors are "#rgb" or "#rrggbb". */
+    interface MessageRender {
+        /** Shown in a row under the message text, before the accessories. */
+        decorations?: MessageDecoration[];
+        /** Blocks under the message text. */
+        accessories?: MessageAccessory[];
+    }
+
+    interface MessageDecoration {
+        text: string;
+        /** A Phoenix icon path such as "icons/Star.svg". */
+        icon?: string;
+        color?: string;
+        /** Turns the decoration into a small button. */
+        onClick?(): void;
+    }
+
+    interface MessageAccessory {
+        text: string;
+        color?: string;
+        buttons?: { label: string; onClick(): void; }[];
     }
 
     interface OutgoingMessage {
@@ -410,6 +441,8 @@ declare const equicord: {
         react(channelId: string, messageId: string, emoji: string): Promise<void>;
         unreact(channelId: string, messageId: string, emoji: string, userId?: string): Promise<void>;
         fetch(channelId: string, query?: Equicord.HistoryQuery): Promise<Equicord.RawMessage[]>;
+        /** Asks renderMessage again for one message, or for every message when no id is given. */
+        rerender(messageId?: string): void;
     };
     /** Phoenix's own navigation, voice toggles, clipboard and browser. An action runs on Phoenix's main thread
      * shortly after the call, and throws when it is missing on this build. Windows only for now. */
