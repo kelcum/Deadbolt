@@ -152,6 +152,7 @@ macro_rules! hook_fn {
         impl<R, $($arg),*> HookFn for unsafe extern $abi fn($($arg),*) -> R {}
     };
     () => {
+        hook_fn!(@abi "Rust");
         hook_fn!(@abi "C");
         hook_fn!(@abi "C-unwind");
         hook_fn!(@abi "system");
@@ -159,6 +160,7 @@ macro_rules! hook_fn {
         hook_fn!(@abi "sysv64");
     };
     ($first:ident $($arg:ident)*) => {
+        hook_fn!(@abi "Rust" $first $($arg)*);
         hook_fn!(@abi "C" $first $($arg)*);
         hook_fn!(@abi "C-unwind" $first $($arg)*);
         hook_fn!(@abi "system" $first $($arg)*);
