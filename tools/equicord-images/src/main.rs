@@ -3,6 +3,7 @@
 
 mod download;
 mod manifest;
+mod path_error;
 mod target;
 mod template;
 mod unpack;
@@ -16,6 +17,7 @@ use std::process::{Command, ExitCode, ExitStatus, Stdio};
 
 use download::{Client, FetchError};
 use manifest::{parse_update, ManifestError, Sha256, Version};
+use path_error::PathError;
 use target::{Os, Target, DEFAULT_TARGETS};
 use template::{ManifestTemplate, ENV_VAR, LOCAL_FILE};
 use unpack::UnpackError;
@@ -82,7 +84,7 @@ enum ImageError {
     BadManifest(ManifestError),
     Package(FetchError),
     Unpack(UnpackError),
-    Io { what: PathBuf, err: io::Error },
+    Io(PathError),
     Busy { dir: PathBuf },
     NoBinary { candidates: &'static [&'static str] },
 }
@@ -94,7 +96,7 @@ impl fmt::Display for ImageError {
             ImageError::BadManifest(err) => write!(f, "{err}"),
             ImageError::Package(err) => write!(f, "no package, {err}"),
             ImageError::Unpack(err) => write!(f, "could not unpack, {err}"),
-            ImageError::Io { what, err } => write!(f, "{}: {err}", what.display()),
+            ImageError::Io(err) => write!(f, "{err}"),
             ImageError::Busy { dir } => {
                 write!(
                     f,
@@ -106,6 +108,12 @@ impl fmt::Display for ImageError {
                 write!(f, "the package has none of {}", candidates.join(", "))
             }
         }
+    }
+}
+
+impl From<PathError> for ImageError {
+    fn from(err: PathError) -> ImageError {
+        ImageError::Io(err)
     }
 }
 
@@ -327,7 +335,7 @@ fn fetch(client: &Client, template: &ManifestTemplate, root: &Path, target: Targ
     let package = parse_update(&answer).map_err(ImageError::BadManifest)?;
     let version = package.version.to_string();
     let dir = root.join(target.to_string());
-    fs::create_dir_all(&dir).map_err(|err| ImageError::Io { what: dir.clone(), err })?;
+    fs::create_dir_all(&dir).map_err(PathError::at(&dir))?;
     let _lock = lock_target(&dir)?;
     let tree = dir.join(&version);
     let file = dir.join(format!("{version}.distro"));
@@ -359,10 +367,7 @@ fn fetch(client: &Client, template: &ManifestTemplate, root: &Path, target: Targ
                     .map_err(ImageError::Package)?;
             }
             eprintln!("{target}: unpacking {version}");
-            let reader = File::open(&file).map_err(|err| ImageError::Io {
-                what: file.clone(),
-                err,
-            })?;
+            let reader = File::open(&file).map_err(PathError::at(&file))?;
             let tar = brotli_decompressor::Decompressor::new(BufReader::new(reader), 64 * 1024);
             let staging = dir.join(format!("{version}.unpacking"));
             let manifest = unpack::install(tar, &staging, &tree, package.sha256).map_err(ImageError::Unpack)?;
@@ -374,7 +379,7 @@ fn fetch(client: &Client, template: &ManifestTemplate, root: &Path, target: Targ
             find_binary(&tree, target.os).ok_or(ImageError::NoBinary { candidates })?
         }
     };
-    let binary = std::path::absolute(&binary).map_err(|err| ImageError::Io { what: binary, err })?;
+    let binary = std::path::absolute(&binary).map_err(PathError::at(&binary))?;
     Ok(Image {
         target,
         version: package.version,
@@ -392,14 +397,11 @@ enum Cached {
 
 fn cached(tree: &Path, sha256: Sha256, os: Os) -> Result<Cached, ImageError> {
     let path = tree.join(unpack::MARKER);
-    let io_err = |err| ImageError::Io {
-        what: path.clone(),
-        err,
-    };
+    let io_err = PathError::at(&path);
     let file = match File::open(&path) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Cached::NoMarker),
-        Err(err) => return Err(io_err(err)),
+        Err(err) => return Err(io_err(err).into()),
     };
     let mut marker = Vec::new();
     file.take(128).read_to_end(&mut marker).map_err(io_err)?;
@@ -411,13 +413,7 @@ fn cached(tree: &Path, sha256: Sha256, os: Os) -> Result<Cached, ImageError> {
 
 fn remove_tree(tree: &Path) -> Result<(), ImageError> {
     remove_file_if_present(&tree.join(unpack::MARKER))?;
-    match fs::remove_dir_all(tree) {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(ImageError::Io {
-            what: tree.to_path_buf(),
-            err,
-        }),
-        _ => Ok(()),
-    }
+    Ok(PathError::unless_missing(tree, fs::remove_dir_all(tree))?)
 }
 
 fn find_binary(tree: &Path, os: Os) -> Option<PathBuf> {
@@ -432,13 +428,7 @@ fn find_binary(tree: &Path, os: Os) -> Option<PathBuf> {
 }
 
 fn remove_file_if_present(path: &Path) -> Result<(), ImageError> {
-    match fs::remove_file(path) {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(ImageError::Io {
-            what: path.to_path_buf(),
-            err,
-        }),
-        _ => Ok(()),
-    }
+    Ok(PathError::unless_missing(path, fs::remove_file(path))?)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -471,14 +461,11 @@ fn lock_target(dir: &Path) -> Result<File, ImageError> {
         .truncate(false)
         .write(true)
         .open(&path)
-        .map_err(|err| ImageError::Io {
-            what: path.clone(),
-            err,
-        })?;
+        .map_err(PathError::at(&path))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(ImageError::Busy { dir: dir.to_path_buf() }),
-        Err(TryLockError::Error(err)) => Err(ImageError::Io { what: path, err }),
+        Err(TryLockError::Error(err)) => Err(PathError::at(&path)(err).into()),
     }
 }
 
@@ -749,7 +736,7 @@ mod tests {
         assert!(matches!(cached(&tree, abc, Os::Linux), Ok(Cached::NoBinary)));
         fs::remove_file(tree.join(unpack::MARKER)).unwrap();
         fs::create_dir(tree.join(unpack::MARKER)).unwrap();
-        assert!(matches!(cached(&tree, abc, Os::Linux), Err(ImageError::Io { .. })));
+        assert!(matches!(cached(&tree, abc, Os::Linux), Err(ImageError::Io(_))));
         assert!(tree.join("files").is_dir());
         fs::remove_dir_all(tree).unwrap();
     }

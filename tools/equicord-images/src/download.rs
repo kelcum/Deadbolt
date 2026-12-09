@@ -1,12 +1,13 @@
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use sha2::Digest;
 
 use crate::manifest::{Package, Sha256};
+use crate::path_error::PathError;
 
 const MAX_MANIFEST_ANSWER: u64 = 1 << 20;
 const BODY_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
@@ -15,7 +16,7 @@ const MANIFEST_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Debug)]
 pub enum FetchError {
     Http(ureq::Error),
-    Io { what: PathBuf, err: io::Error },
+    Io(PathError),
     Verify(VerifyError),
     ContentLength { expected: u64, announced: u64 },
 }
@@ -70,10 +71,7 @@ impl Client {
                 announced,
             });
         }
-        let file = File::create(part).map_err(|err| FetchError::Io {
-            what: part.to_path_buf(),
-            err,
-        })?;
+        let file = File::create(part).map_err(PathError::at(part))?;
         let mut writer = BufWriter::new(file);
         let result = read_body(body, &mut writer, package.size, package.sha256)
             .and_then(|()| writer.flush().map_err(VerifyError::Write))
@@ -83,10 +81,8 @@ impl Client {
             let _ = fs::remove_file(part);
             return Err(err);
         }
-        fs::rename(part, dest).map_err(|err| FetchError::Io {
-            what: dest.to_path_buf(),
-            err,
-        })
+        fs::rename(part, dest).map_err(PathError::at(dest))?;
+        Ok(())
     }
 }
 
@@ -96,14 +92,11 @@ fn read_body(body: ureq::Body, writer: impl Write, size: u64, expected: Sha256) 
 }
 
 pub fn file_matches(path: &Path, size: u64, sha256: Sha256) -> Result<bool, FetchError> {
-    let io_err = |err| FetchError::Io {
-        what: path.to_path_buf(),
-        err,
-    };
+    let io_err = PathError::at(path);
     let file = match File::open(path) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(io_err(err)),
+        Err(err) => return Err(io_err(err).into()),
     };
     if file.metadata().map_err(io_err)?.len() != size {
         return Ok(false);
@@ -111,7 +104,7 @@ pub fn file_matches(path: &Path, size: u64, sha256: Sha256) -> Result<bool, Fetc
     match copy_verified(file, io::sink(), size, sha256) {
         Ok(()) => Ok(true),
         Err(VerifyError::Short { .. } | VerifyError::Long { .. } | VerifyError::Hash { .. }) => Ok(false),
-        Err(VerifyError::Read(err) | VerifyError::Write(err)) => Err(io_err(err)),
+        Err(VerifyError::Read(err) | VerifyError::Write(err)) => Err(io_err(err).into()),
     }
 }
 
@@ -182,7 +175,7 @@ impl fmt::Display for FetchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FetchError::Http(err) => write!(f, "the request failed, {}", describe_http(err)),
-            FetchError::Io { what, err } => write!(f, "{}: {err}", what.display()),
+            FetchError::Io(err) => write!(f, "{err}"),
             FetchError::Verify(err) => write!(f, "{err}"),
             FetchError::ContentLength { expected, announced } => {
                 write!(
@@ -191,6 +184,12 @@ impl fmt::Display for FetchError {
                 )
             }
         }
+    }
+}
+
+impl From<PathError> for FetchError {
+    fn from(err: PathError) -> FetchError {
+        FetchError::Io(err)
     }
 }
 
