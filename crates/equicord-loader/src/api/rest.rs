@@ -59,13 +59,13 @@ mod native {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::OnceLock;
 
-    use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+    use iced_x86::{Code, Instruction, Mnemonic, OpKind, Register};
     use serde_json::Value;
 
     use super::{Done, Response};
     use crate::utils::arguments::{self, Abi, Holding};
     use crate::utils::hook::Hook;
-    use crate::utils::image::Image;
+    use crate::utils::image::{unique, Image};
     use crate::{log, LogOnce};
 
     const OPTIONS_WORDS: usize = 0x298 / 8;
@@ -406,16 +406,11 @@ mod native {
     }
 
     fn function(image: &Image, name: &str, sites: Vec<usize>) -> Result<usize, String> {
-        let mut found: Vec<_> = sites
+        let found: Vec<_> = sites
             .into_iter()
             .filter_map(|site| image.function_start(site))
             .collect();
-        found.sort_unstable();
-        found.dedup();
-        match found.as_slice() {
-            [found] => Ok(*found),
-            found => Err(format!("{name} not unique ({} matches)", found.len())),
-        }
+        unique(found, name)
     }
 
     fn callees(image: &Image, function: usize) -> Vec<usize> {
@@ -429,13 +424,12 @@ mod native {
     // The boxed future's poll writes Ok(Response) through the pointer it gets in rcx: the u16 status, right after the four word Bytes.
     pub(crate) fn reply_field(image: &Image, poll: usize) -> Result<ReplyField, String> {
         let (start, end) = image
-            .function_bounds(poll)
-            .filter(|&(start, _)| start == poll)
+            .function_at(poll)
             .ok_or_else(|| format!("reply poll {poll:#x} is not a function start"))?;
         let mut out = Holding::new(Register::RCX, Abi::Win64);
         let mut stores = Vec::new();
         let mut past_end = Vec::new();
-        for ins in decoded(image, start, end) {
+        for ins in image.instructions(start, end - start).unwrap_or_default() {
             if ins.mnemonic() == Mnemonic::Mov
                 && ins.op0_kind() == OpKind::Memory
                 && ins.memory_index() == Register::None
@@ -456,11 +450,7 @@ mod native {
                 "reply poll writes past the {REPLY_SIZE:#x} byte answer at {at:#x}"
             ));
         }
-        stores.sort_unstable();
-        stores.dedup();
-        let [status] = stores[..] else {
-            return Err(format!("reply status store not unique ({} matches)", stores.len()));
-        };
+        let status = unique(stores, "reply status store")?;
         let bytes = status
             .checked_sub(BYTES_SIZE)
             .filter(|&bytes| bytes >= 8 && bytes % 8 == 0 && status + 2 <= REPLY_SIZE)
@@ -468,17 +458,12 @@ mod native {
         Ok(ReplyField { bytes, status })
     }
 
-    fn decoded(image: &Image, start: usize, end: usize) -> Vec<Instruction> {
-        let code = image.read(start, end - start).unwrap_or_default();
-        Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
-            .into_iter()
-            .collect()
-    }
-
     // ASM: has_token opens with the lock, then `cmp byte ptr [inner+no_token], 0xff` and `setne`.
     fn no_token_check(image: &Image, target: usize) -> Option<usize> {
-        let (start, end) = image.function_bounds(target).filter(|&(start, _)| start == target)?;
-        decoded(image, start, end.min(start + 0x80))
+        let (start, end) = image.function_at(target)?;
+        image
+            .instructions(start, (end - start).min(0x80))
+            .unwrap_or_default()
             .windows(2)
             .find(|pair| {
                 pair[0].code() == Code::Cmp_rm8_imm8
@@ -502,7 +487,7 @@ mod native {
             let Some((start, end)) = image.function_bounds(site) else {
                 continue;
             };
-            let code = decoded(image, start, end);
+            let code = image.instructions(start, end - start).unwrap_or_default();
             for (at, ins) in code.iter().enumerate() {
                 if ins.code() != Code::Call_rel32_64 {
                     continue;
@@ -548,12 +533,8 @@ mod native {
         let [site] = sites[..] else {
             return Err(format!("spawn caller not unique ({} matches)", sites.len()));
         };
-        let (start, end) = image.function_bounds(site).ok_or("spawn caller has no unwind info")?;
-        let calls = image.calls_in(site, end).into_iter().map(|(_, target)| target);
-        match calls
-            .filter(|target| !(start..end).contains(target))
-            .collect::<Vec<_>>()[..]
-        {
+        image.function_bounds(site).ok_or("spawn caller has no unwind info")?;
+        match image.calls_after(site)[..] {
             [spawn, join_drop, ..] => Ok([spawn, join_drop]),
             _ => Err("spawn call not found".to_owned()),
         }
@@ -566,7 +547,7 @@ mod native {
             return Err(format!("spawn caller not unique ({} matches)", sites.len()));
         };
         let (_, end) = image.function_bounds(site).ok_or("spawn caller has no unwind info")?;
-        let code = decoded(image, site, end.min(site + 0x40));
+        let code = image.instructions(site, (end - site).min(0x40)).unwrap_or_default();
         let call = code
             .iter()
             .position(|ins| ins.code() == Code::Call_rel32_64)
@@ -596,12 +577,12 @@ mod native {
     // ASM: the body builder tests each content type in turn with `cmp qword ptr [options+offset], -1`,
     // options in r8 or in a register copied from it.
     fn content_type_offsets(image: &Image, body: usize) -> Vec<usize> {
-        let Some((start, end)) = image.function_bounds(body).filter(|&(start, _)| start == body) else {
+        let Some((start, end)) = image.function_at(body) else {
             return Vec::new();
         };
         let mut options = Holding::new(Register::R8, Abi::Win64);
         let mut found = Vec::new();
-        for ins in decoded(image, start, end.min(start + 0x80)) {
+        for ins in image.instructions(start, (end - start).min(0x80)).unwrap_or_default() {
             if ins.code() == Code::Cmp_rm64_imm8
                 && ins.immediate8to64() == -1
                 && ins.memory_index() == Register::None
@@ -624,9 +605,8 @@ mod native {
 
     fn flags_offset(image: &Image, body: usize) -> Option<usize> {
         let mfa: Vec<usize> = image
-            .find(b"x-discord-mfa-authorization")
+            .string_refs(b"x-discord-mfa-authorization")
             .into_iter()
-            .flat_map(|at| image.lea_refs(at))
             .filter_map(|site| image.function_start(site))
             .collect();
         let mfa: std::collections::HashSet<usize> = mfa
@@ -651,7 +631,7 @@ mod native {
             return None;
         };
         let (start, end) = image.function_bounds(builder)?;
-        let code = decoded(image, start, end.min(start + 0x80));
+        let code = image.instructions(start, (end - start).min(0x80)).unwrap_or_default();
         let options = code.iter().find_map(|ins| {
             let from_r8 = ins.op0_kind() == OpKind::Register
                 && ins.op1_kind() == OpKind::Register
@@ -670,11 +650,6 @@ mod native {
 
     pub(super) fn resolve(image: &Image) -> Result<Native, String> {
         let code = image.code().ok_or("executable code range missing")?;
-        let word = |at: usize| {
-            image
-                .read(at, 8)
-                .map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()))
-        };
 
         // Bytes::new() makes empty Bytes with the static vtable, the only lea pointing at code behind several panics.
         let mut vtable_lines: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
@@ -689,12 +664,17 @@ mod native {
                 .into_iter()
                 .filter_map(|site| image.function_bounds(site))
             {
-                let body = image.read(start, end - start).unwrap_or_default();
-                let vtables = Decoder::with_ip(64, body, start as u64, DecoderOptions::NONE)
+                let vtables = image
+                    .decoder(start, end - start)
                     .into_iter()
+                    .flatten()
                     .filter(|ins| ins.code() == Code::Lea_r64_m && ins.is_ip_rel_memory_operand())
                     .map(|ins| ins.ip_rel_memory_address() as usize)
-                    .filter(|&at| word(at).is_some_and(|slot| (code.base..code.base + code.size).contains(&slot)));
+                    .filter(|&at| {
+                        image
+                            .read_usize(at)
+                            .is_some_and(|slot| (code.base..code.base + code.size).contains(&slot))
+                    });
                 for vtable in vtables {
                     vtable_lines.entry(vtable).or_default().push(line);
                 }
@@ -715,19 +695,14 @@ mod native {
         let poll_sites = image.locations_at_column(b"http/src/client.rs", 22);
         let poll_sites: Vec<usize> = poll_sites.into_iter().flat_map(|at| image.lea_refs(at)).collect();
         let mut boxed = Vec::new();
-        let routes: Vec<usize> = image
-            .find(b"/users/@me/saved-messages")
-            .into_iter()
-            .flat_map(|at| image.lea_refs(at))
-            .collect();
+        let routes: Vec<usize> = image.string_refs(b"/users/@me/saved-messages");
         for &route in &routes {
             for send_bytes in callees(image, route) {
                 for boxer in callees(image, send_bytes) {
-                    let Some((start, end)) = image.function_bounds(boxer).filter(|&(start, _)| start == boxer) else {
+                    let Some((start, end)) = image.function_at(boxer) else {
                         continue;
                     };
-                    let code = image.read(start, end - start).unwrap_or_default();
-                    for ins in Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE) {
+                    for ins in image.decoder(start, end - start).into_iter().flatten() {
                         if ins.code() != Code::Lea_r64_m
                             || ins.op0_register() != Register::RDX
                             || !ins.is_ip_rel_memory_operand()
@@ -735,8 +710,9 @@ mod native {
                             continue;
                         }
                         let vtable = ins.ip_rel_memory_address() as usize;
-                        let polls_column = word(vtable + 0x18)
-                            .and_then(|poll| image.function_bounds(poll).filter(|&(from, _)| from == poll))
+                        let polls_column = image
+                            .read_usize(vtable + 0x18)
+                            .and_then(|poll| image.function_at(poll))
                             .is_some_and(|(from, to)| poll_sites.iter().any(|site| (from..to).contains(site)));
                         if polls_column {
                             boxed.push((send_bytes, vtable));
@@ -745,25 +721,16 @@ mod native {
                 }
             }
         }
-        boxed.sort_unstable();
-        boxed.dedup();
-        let [(send_bytes, vtable)] = boxed[..] else {
-            return Err(format!("send_bytes not unique ({} matches)", boxed.len()));
-        };
-        let poll = word(vtable + 0x18).ok_or_else(|| format!("reply poll unreadable in vtable {vtable:#x}"))?;
+        let (send_bytes, vtable) = unique(boxed, "send_bytes")?;
+        let poll = image
+            .read_usize(vtable + 0x18)
+            .ok_or_else(|| format!("reply poll unreadable in vtable {vtable:#x}"))?;
         let reply = reply_field(image, poll)?;
         let mut sizes: Vec<usize> = routes
             .iter()
             .filter_map(|&route| image.function_bounds(route))
             .flat_map(|(start, end)| {
-                let code: Vec<_> = Decoder::with_ip(
-                    64,
-                    image.read(start, end - start).unwrap_or_default(),
-                    start as u64,
-                    DecoderOptions::NONE,
-                )
-                .into_iter()
-                .collect();
+                let code = image.instructions(start, end - start).unwrap_or_default();
                 code.windows(4)
                     .filter(|window| {
                         window[0].code() == Code::Mov_r32_imm32
@@ -783,41 +750,28 @@ mod native {
         };
 
         // The future's drop frees the boxed send future, then the arguments.
-        let box_drop = match callees(image, word(vtable).unwrap_or_default())[..] {
+        let box_drop = match callees(image, image.read_usize(vtable).unwrap_or_default())[..] {
             [box_drop, _] => box_drop,
             ref found => return Err(format!("Box drop not found ({} calls)", found.len())),
         };
 
         // ASM: only the Error drop opens with `sub rcx, 2` and then `cmp rax, 7`, two registers.
-        let send_poll = image
-            .find(b"captcha: retry answered")
-            .into_iter()
-            .flat_map(|at| image.lea_refs(at))
-            .collect();
+        let send_poll = image.string_refs(b"captcha: retry answered");
         let send_poll = function(image, "send poll", send_poll)?;
-        let mut errors: Vec<usize> = callees(image, send_poll)
+        let errors: Vec<usize> = callees(image, send_poll)
             .into_iter()
             .filter(|&target| {
-                let Some((start, end)) = image.function_bounds(target).filter(|&(start, _)| start == target) else {
+                let Some((start, end)) = image.function_at(target) else {
                     return false;
                 };
-                let code = image.read(start, (end - start).min(0x40)).unwrap_or_default();
-                let mut code = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE).into_iter();
+                let mut code = image.decoder(start, (end - start).min(0x40)).into_iter().flatten();
                 code.any(|ins| ins.mnemonic() == Mnemonic::Sub && ins.try_immediate(1).ok() == Some(2))
                     && code.any(|ins| ins.mnemonic() == Mnemonic::Cmp && ins.try_immediate(1).ok() == Some(7))
             })
             .collect();
-        errors.sort_unstable();
-        errors.dedup();
-        let [error_drop] = errors[..] else {
-            return Err(format!("Error drop not unique ({} matches)", errors.len()));
-        };
+        let error_drop = unique(errors, "Error drop")?;
 
-        let body = image
-            .find(b"invalid Content-Type")
-            .into_iter()
-            .flat_map(|at| image.lea_refs(at))
-            .collect();
+        let body = image.string_refs(b"invalid Content-Type");
         let body = function(image, "body builder", body)?;
         let (parts_content_type, content_type) = content_types(image, body);
         Ok(Native {
@@ -842,36 +796,22 @@ mod native {
     // external_streaming.rs calls a foreign host the way external does: a default HttpRequest, then
     // Client::execute right before box_drop frees its future, then the response drop.
     pub(super) fn resolve_external(image: &Image, box_drop: usize) -> Result<External, String> {
-        let first_call = |site: usize| {
-            let (start, end) = image.function_bounds(site)?;
-            let mut calls = image.calls_in(site, end).into_iter().map(|(_, target)| target);
-            calls.find(|target| !(start..end).contains(target))
-        };
+        let first_call = |site: usize| image.calls_after(site).first().copied();
 
-        let builder = image
-            .find(b"X-Installation-ID")
-            .into_iter()
-            .flat_map(|at| image.lea_refs(at))
-            .collect();
+        let builder = image.string_refs(b"X-Installation-ID");
         let builder = function(image, "header builder", builder)?;
         let header_map = *callees(image, builder).first().ok_or("HeaderMap::new not found")?;
-        let mut inserts: Vec<usize> = [&b"X-Installation-ID"[..], b"X-Fingerprint"]
+        let inserts: Vec<usize> = [&b"X-Installation-ID"[..], b"X-Fingerprint"]
             .into_iter()
-            .flat_map(|name| image.find(name))
-            .flat_map(|at| image.lea_refs(at))
+            .flat_map(|name| image.string_refs(name))
             .filter_map(first_call)
             .collect();
-        inserts.sort_unstable();
-        inserts.dedup();
-        let [insert] = inserts[..] else {
-            return Err(format!("header insert not unique ({} matches)", inserts.len()));
-        };
+        let insert = unique(inserts, "header insert")?;
 
         // The transport turns this message into its error with a helper that only calls str::to_owned.
         let mut messages: Vec<usize> = image
-            .find(b"a host file body needs the host's transport")
+            .string_refs(b"a host file body needs the host's transport")
             .into_iter()
-            .flat_map(|at| image.lea_refs(at))
             .filter_map(first_call)
             .collect();
         messages.sort_unstable();
@@ -905,7 +845,7 @@ mod native {
         let (start, end) = image
             .function_bounds(streaming)
             .ok_or("external streaming poll has no unwind info")?;
-        let code = decoded(image, start, end);
+        let code = image.instructions(start, end - start).unwrap_or_default();
         let call = code
             .iter()
             .position(|ins| ins.code() == Code::Call_rel32_64 && ins.near_branch_target() as usize == execute)
@@ -920,18 +860,14 @@ mod native {
                 HTTP_REQUEST * 8
             ));
         }
-        let mut requests: Vec<usize> = calls
+        let requests: Vec<usize> = calls
             .iter()
             .copied()
             .filter(|&target| callees(image, target).contains(&header_map))
             .collect();
-        requests.sort_unstable();
-        requests.dedup();
-        let [request] = requests[..] else {
-            return Err(format!("default HttpRequest not unique ({} matches)", requests.len()));
-        };
+        let request = unique(requests, "default HttpRequest")?;
         // The response drop frees the HeaderMap and the body Vec, both also dropped directly there.
-        let mut drops: Vec<usize> = calls
+        let drops: Vec<usize> = calls
             .iter()
             .copied()
             .filter(|&target| match callees(image, target)[..] {
@@ -939,11 +875,7 @@ mod native {
                 _ => false,
             })
             .collect();
-        drops.sort_unstable();
-        drops.dedup();
-        let [response_drop] = drops[..] else {
-            return Err(format!("response drop not unique ({} matches)", drops.len()));
-        };
+        let response_drop = unique(drops, "response drop")?;
 
         // hyper's h1 encode calls write_headers (HeaderMap::iter, Iter::next, HeaderName::as_str,
         // Vec::extend) and its title case twin, which starts with the same three. Encode calls as_str too.
@@ -960,7 +892,7 @@ mod native {
                 })
             })
             .collect();
-        let mut writers: Vec<&Vec<usize>> = lists
+        let writers: Vec<&Vec<usize>> = lists
             .iter()
             .filter(|calls| {
                 calls.len() == 4
@@ -968,11 +900,7 @@ mod native {
                     && lists.iter().any(|twin| twin.len() > 4 && twin[..3] == calls[..3])
             })
             .collect();
-        writers.sort_unstable();
-        writers.dedup();
-        let [writer] = writers[..] else {
-            return Err(format!("write_headers not unique ({} matches)", writers.len()));
-        };
+        let writer = unique(writers, "write_headers")?;
         Ok(External {
             execute,
             request,
@@ -1750,7 +1678,7 @@ mod tests {
 
     #[test]
     fn defaults_match_the_saved_messages_options() {
-        use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
+        use iced_x86::{Mnemonic, OpKind, Register};
         let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
             return;
         };
@@ -1761,7 +1689,7 @@ mod tests {
              messages send.",
         );
         let end = pins.address_by_hand("store.end", "It is the address just past the last of those stores.");
-        let code = image.read(start, end - start).unwrap();
+        let code = image.decoder(start, end - start).unwrap();
         let widest = |register: Register| match register {
             Register::AL | Register::EAX => Register::RAX,
             other => other,
@@ -1769,7 +1697,7 @@ mod tests {
         let mut registers: std::collections::HashMap<Register, u128> = std::collections::HashMap::new();
         let mut pushed = 0u64;
         let mut written = std::collections::BTreeMap::new();
-        for ins in Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE) {
+        for ins in code {
             match ins.mnemonic() {
                 Mnemonic::Xor | Mnemonic::Xorps => {
                     registers.insert(widest(ins.op0_register()), 0u128);

@@ -11,7 +11,7 @@ use iced_x86::{
     Code, Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
 };
 
-use crate::utils::image::Image;
+use crate::utils::image::{Arch, Format, Image};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Abi {
@@ -211,12 +211,12 @@ impl Refusal {
 }
 
 pub fn abi(image: &Image) -> Result<Abi, Refusal> {
-    if image.arm64 {
-        Err(Refusal::Arm64)
-    } else if image.read(image.base, 2) == Some(&b"MZ"[..]) {
-        Ok(Abi::Win64)
-    } else {
-        Ok(Abi::SysV)
+    match image.arch {
+        Arch::Arm64 => Err(Refusal::Arm64),
+        Arch::X64 => match image.format {
+            Format::Pe => Ok(Abi::Win64),
+            Format::Elf | Format::MachO | Format::Raw => Ok(Abi::SysV),
+        },
     }
 }
 
@@ -769,10 +769,7 @@ pub fn check(
 
 pub fn count(image: &Image, target: usize) -> Result<usize, Refusal> {
     let abi = abi(image)?;
-    let (start, end) = image
-        .function_bounds(target)
-        .filter(|&(start, _)| start == target)
-        .ok_or(Refusal::NotAFunctionStart(target))?;
+    let (start, end) = image.function_at(target).ok_or(Refusal::NotAFunctionStart(target))?;
     read(
         image.read(start, end - start).ok_or(Refusal::OutsideImage)?,
         start,

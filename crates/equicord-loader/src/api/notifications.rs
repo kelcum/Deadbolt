@@ -111,36 +111,23 @@ pub fn show(text: &'static str) {
 
 // Boot warning -> toast helper -> push -> boxed closure -> App::defer -> App::push_effect.
 fn locate(image: &Image) -> Result<[usize; 3], String> {
-    let calls = |at: usize| -> Vec<usize> {
-        let (start, end) = image.function_bounds(at).unwrap_or((at, at));
-        image
-            .calls_in(at, end)
-            .into_iter()
-            .map(|(_, target)| target)
-            .filter(|target| !(start..end).contains(target))
-            .collect()
-    };
-    let sites: Vec<usize> = image
-        .find(b"DESKTOP_SECRETS_SESSION_ONLY_WARNING")
-        .into_iter()
-        .flat_map(|at| image.lea_refs(at))
-        .collect();
+    let sites: Vec<usize> = image.string_refs(b"DESKTOP_SECRETS_SESSION_ONLY_WARNING");
     let [site] = sites[..] else {
         return Err(format!("boot warning not unique ({} matches)", sites.len()));
     };
-    let [_, toast, ..] = calls(site)[..] else {
+    let [_, toast, ..] = image.calls_after(site)[..] else {
         return Err("toast helper not found".to_owned());
     };
-    let [_, push] = calls(toast)[..] else {
+    let [_, push] = image.calls_after(toast)[..] else {
         return Err("toast push not found".to_owned());
     };
-    let [_, boxed] = calls(push)[..] else {
+    let [_, boxed] = image.calls_after(push)[..] else {
         return Err("toast defer not found".to_owned());
     };
-    let [_, defer] = calls(boxed)[..] else {
+    let [_, defer] = image.calls_after(boxed)[..] else {
         return Err("App::defer not found".to_owned());
     };
-    let [push_effect, ..] = calls(defer)[..] else {
+    let [push_effect, ..] = image.calls_after(defer)[..] else {
         return Err("App::push_effect not found".to_owned());
     };
     Ok([toast, defer, push_effect])

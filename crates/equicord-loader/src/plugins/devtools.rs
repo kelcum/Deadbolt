@@ -8,11 +8,11 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use iced_x86::{Code, Decoder, DecoderOptions, Mnemonic, OpKind, Register};
+use iced_x86::{Code, Mnemonic, OpKind, Register};
 
 use crate::plugins::{Dev, Plugin};
 use crate::utils::hook::Hook;
-use crate::utils::image::{choose, Image, Survivors};
+use crate::utils::image::{choose, unique, Image, Survivors};
 
 pub static PLUGIN: Plugin = define_plugin! {
     name: "DevTools",
@@ -67,11 +67,7 @@ fn foreground_is_ours() -> bool {
 
 // (render-gate je, bitfield getter, popout jne sites, record resolver)
 fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), String> {
-    let refs: Vec<usize> = image
-        .find(b"DISCORD_DESKTOP_DEVTOOLS_OPEN")
-        .into_iter()
-        .flat_map(|at| image.lea_refs(at))
-        .collect();
+    let refs: Vec<usize> = image.string_refs(b"DISCORD_DESKTOP_DEVTOOLS_OPEN");
     let [lea] = refs.as_slice() else {
         return Err(format!("devtools: bitfield getter not unique ({} refs)", refs.len()));
     };
@@ -84,15 +80,16 @@ fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), St
         let calls = image.calls_in(start, end);
         let mut chain = Vec::new();
         for &(_, render) in &calls {
-            let Some((from, to)) = image.function_bounds(render).filter(|&(from, _)| from == render) else {
+            let Some((from, to)) = image.function_at(render) else {
                 continue;
             };
             for pair in image.calls_in(from, to).windows(2) {
                 if pair[1].1 != getter {
                     continue;
                 }
-                let code = image.read(pair[0].0, 0x20).unwrap_or_default();
-                let mut decoder = Decoder::with_ip(64, code, pair[0].0 as u64, DecoderOptions::NONE);
+                let Some(mut decoder) = image.decoder(pair[0].0, 0x20) else {
+                    continue;
+                };
                 let [_, test, je] = [decoder.decode(), decoder.decode(), decoder.decode()];
                 if test.mnemonic() == Mnemonic::Test
                     && test.op0_register() == Register::AL
@@ -103,20 +100,17 @@ fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), St
                 }
             }
         }
-        chain.sort_unstable();
-        chain.dedup();
-        match chain[..] {
-            [(je, readiness)] => Ok((je, readiness, calls)),
-            _ => Err(format!("render gate not unique ({} matches)", chain.len())),
-        }
+        let (je, readiness) = unique(chain, "render gate")?;
+        Ok((je, readiness, calls))
     })
     .named("devtools: popout fn")?;
 
     let mut popout = Vec::new();
     for &(call, _) in calls.iter().filter(|&&(_, target)| target == readiness) {
-        let code = image.read(call, 0x20).unwrap_or_default();
-        let mut code = Decoder::with_ip(64, code, call as u64, DecoderOptions::NONE)
+        let mut code = image
+            .decoder(call, 0x20)
             .into_iter()
+            .flatten()
             .skip(1)
             .skip_while(|ins| {
                 ins.mnemonic() == Mnemonic::Nop
@@ -144,10 +138,9 @@ fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), St
         .calls_in(getter, getter_end)
         .into_iter()
         .find(|&(call, _)| {
-            let code = image.read(call, 0x20).unwrap_or_default();
-            Decoder::with_ip(64, code, call as u64, DecoderOptions::NONE)
-                .into_iter()
-                .nth(1)
+            image
+                .decoder(call, 0x20)
+                .and_then(|code| code.into_iter().nth(1))
                 .is_some_and(|test| {
                     test.mnemonic() == Mnemonic::Test
                         && test.op0_register() == Register::RAX
@@ -174,11 +167,9 @@ pub fn enable(image: &Image) -> String {
 
     let mut status = String::from("devtools: Ctrl+Shift+I toggles devtools");
 
-    let code = image.read(render_je, 2).unwrap_or_default();
-    if Decoder::with_ip(64, code, render_je as u64, DecoderOptions::NONE)
-        .decode()
-        .code()
-        == Code::Je_rel8_64
+    if image
+        .decoder(render_je, 2)
+        .is_some_and(|mut code| code.decode().code() == Code::Je_rel8_64)
     {
         // SAFETY: replacing the readiness je rel8 with two NOPs in the image's code.
         if !unsafe { image.write(render_je, &[0x90, 0x90]) } {
@@ -193,11 +184,9 @@ pub fn enable(image: &Image) -> String {
     match popout.as_slice() {
         [jne] => {
             let jne = *jne;
-            let code = image.read(jne, 2).unwrap_or_default();
-            if Decoder::with_ip(64, code, jne as u64, DecoderOptions::NONE)
-                .decode()
-                .code()
-                == Code::Jne_rel8_64
+            if image
+                .decoder(jne, 2)
+                .is_some_and(|mut code| code.decode().code() == Code::Jne_rel8_64)
             {
                 // SAFETY: flipping the jne opcode to jmp (rel8 unchanged) in the image's code.
                 if !unsafe { image.write(jne, &[0xEB]) } {

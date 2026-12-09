@@ -25,7 +25,9 @@ const SAVE_ANSWERS_AFTER: [std::time::Duration; 3] = [
 ];
 
 fn restore_answers(host: &Image) -> Option<(PathBuf, String)> {
-    let path = home().join("cache").join(format!("locate-{}.bin", host.build()?));
+    let path = home()
+        .join("cache")
+        .join(format!("locate-{}.bin", host.build()?.cache_name()));
     let saved = std::fs::File::open(&path).and_then(|file| {
         let mut saved = Vec::new();
         file.take(SAVED_ANSWERS_MAX + 1).read_to_end(&mut saved)?;

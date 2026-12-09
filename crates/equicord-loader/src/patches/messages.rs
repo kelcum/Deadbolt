@@ -8,14 +8,14 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::LocalKey;
 
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Code, Instruction, Mnemonic, OpKind, Register};
 use serde_json::{json, Value};
 
 use crate::api::gateway::{self, Verdict};
 use crate::api::rest;
 use crate::log;
 use crate::utils::hook::Hook;
-use crate::utils::image::{choose, Image, Survivors};
+use crate::utils::image::{choose, unique, Image, Survivors};
 
 static POLL: AtomicUsize = AtomicUsize::new(0);
 static CREATE: AtomicUsize = AtomicUsize::new(0);
@@ -290,19 +290,14 @@ extern "C" fn edit(
     .unwrap_or(false)
 }
 
-fn decode(image: &Image, start: usize, end: usize) -> Decoder<'_> {
-    let bytes = image.read(start, end - start).unwrap_or_default();
-    Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
-}
-
 // Of the poll's callees only CreateMessage::new loads "unknown", its default mobile_network_type.
 fn create_fn(image: &Image, (start, end): (usize, usize)) -> Result<usize, String> {
-    let mut found: Vec<usize> = image
+    let found: Vec<usize> = image
         .calls_in(start, end)
         .into_iter()
-        .filter_map(|(_, target)| image.function_bounds(target).filter(|&(from, _)| from == target))
+        .filter_map(|(_, target)| image.function_at(target))
         .filter(|&(from, to)| {
-            decode(image, from, to).into_iter().any(|ins| {
+            image.decoder(from, to - from).into_iter().flatten().any(|ins| {
                 ins.mnemonic() == Mnemonic::Lea
                     && ins.is_ip_rel_memory_operand()
                     && image.read(ins.ip_rel_memory_address() as usize, 7) == Some(&b"unknown"[..])
@@ -310,21 +305,18 @@ fn create_fn(image: &Image, (start, end): (usize, usize)) -> Result<usize, Strin
         })
         .map(|(from, _)| from)
         .collect();
-    found.sort_unstable();
-    found.dedup();
-    let [target] = found[..] else {
-        return Err(format!(
-            "messages: CreateMessage::new not unique ({} matches)",
-            found.len()
-        ));
-    };
-    Ok(target)
+    unique(found, "messages: CreateMessage::new")
 }
 
 // On its first poll the op moves the channel id within the future: the first store
 // through rdx copies a value just loaded through rdx.
 fn channel_offset(image: &Image, (start, end): (usize, usize)) -> Result<usize, String> {
-    let code: Vec<_> = decode(image, start, end).into_iter().take(64).collect();
+    let code: Vec<_> = image
+        .decoder(start, end - start)
+        .into_iter()
+        .flatten()
+        .take(64)
+        .collect();
     code.windows(2)
         .find(|pair| {
             pair[0].code() == Code::Mov_r64_rm64
@@ -384,7 +376,7 @@ fn post_poll(
     (start, end): (usize, usize),
     names: &[usize],
 ) -> Result<(usize, usize, u8, usize, usize), String> {
-    let code: Vec<_> = decode(image, start, end).into_iter().collect();
+    let code: Vec<_> = image.instructions(start, end - start).unwrap_or_default();
     let loads = |ins: &Instruction, register: Register| {
         ins.code() == Code::Mov_r64_rm64
             && ins.op0_register() == register
@@ -407,15 +399,14 @@ fn post_poll(
             )
         })
         .find(|&(lookup, index, _)| {
-            image.function_bounds(lookup).is_some_and(|(from, to)| {
-                from == lookup
-                    && decode(image, from, to).into_iter().any(|ins| {
-                        ins.code() == Code::Lea_r64_m
-                            && ins.is_ip_rel_memory_operand()
-                            && image
-                                .read(ins.ip_rel_memory_address() as usize + 8 * index as usize, 8)
-                                .is_some_and(|word| names.contains(&usize::from_le_bytes(word.try_into().unwrap())))
-                    })
+            image.function_at(lookup).is_some_and(|(from, to)| {
+                image.decoder(from, to - from).into_iter().flatten().any(|ins| {
+                    ins.code() == Code::Lea_r64_m
+                        && ins.is_ip_rel_memory_operand()
+                        && image
+                            .read_usize(ins.ip_rel_memory_address() as usize + 8 * index as usize)
+                            .is_some_and(|word| names.contains(&word))
+                })
             })
         })
         .ok_or("messages: send_fail_100 lookup not found")?;
@@ -543,7 +534,7 @@ mod tests {
         };
         let (post, flag, index, _, _) = super::outbox(&image).unwrap();
         let (from, to) = image.function_bounds(post).unwrap();
-        let code: Vec<_> = super::decode(&image, from, to).into_iter().collect();
+        let code = image.instructions(from, to - from).unwrap_or_default();
         let sites: Vec<usize> = code
             .windows(2)
             .filter(|ins| {

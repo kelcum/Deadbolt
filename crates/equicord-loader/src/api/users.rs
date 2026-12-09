@@ -5,7 +5,7 @@
 #[cfg(windows)]
 use std::sync::OnceLock;
 
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Code, Instruction, Mnemonic, OpKind, Register};
 #[cfg(windows)]
 use serde_json::{json, Value};
 
@@ -81,16 +81,9 @@ const MAX_FIELD: usize = 0x10000;
 fn store_at(image: &Image, site: usize) -> Result<Store, String> {
     let (args, _) = abi(image);
     let (start, end) = image.function_bounds(site).ok_or("avatar url builder missing")?;
-    let code: Vec<Instruction> = Decoder::with_ip(
-        64,
-        image
-            .read(start, end - start)
-            .ok_or("avatar url builder outside image")?,
-        start as u64,
-        DecoderOptions::NONE,
-    )
-    .into_iter()
-    .collect();
+    let code = image
+        .instructions(start, end - start)
+        .ok_or("avatar url builder outside image")?;
     if !code
         .iter()
         .any(|ins| ins.ip() as usize == site && ins.op0_register() == args[2])

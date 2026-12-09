@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use iced_x86::{Code, Decoder, DecoderOptions};
+use iced_x86::{Code, Decoder, DecoderOptions, Instruction};
 
 use crate::utils::arm64::{self, Ins};
 use crate::utils::sync::lock;
@@ -14,38 +14,72 @@ pub struct Image {
     literals: Vec<(usize, usize)>,
     code: Option<(usize, usize)>,
     unwind: Option<(usize, usize)>,
-    pub arm64: bool,
+    pub format: Format,
+    pub arch: Arch,
     build: Option<Build>,
     index: Arc<Index>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Format {
+    Pe,
+    Elf,
+    MachO,
+    Raw,
+}
+
+#[derive(Clone, Copy)]
+pub enum Arch {
+    X64,
+    Arm64,
+}
+
+#[derive(Clone, Copy)]
+enum Refs {
+    Calls,
+    Loads,
 }
 
 #[derive(Default)]
 struct Index {
     calls: OnceLock<Vec<u64>>,
     loads: OnceLock<Vec<u64>>,
-    functions: OnceLock<Vec<u32>>,
+    functions: OnceLock<Vec<Rva>>,
     answers: Mutex<Answers>,
 }
 
 #[derive(Clone, Copy)]
-struct Build {
+pub struct Build {
     stamp: u32,
     size: u32,
     checksum: u32,
 }
 
+impl Build {
+    pub fn cache_name(self) -> String {
+        format!("{SEARCH_RULES:08x}-{}", self.pin_name())
+    }
+
+    pub fn pin_name(self) -> String {
+        format!("{:08x}-{:08x}-{:08x}", self.stamp, self.size, self.checksum)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Rva(u32);
+
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Query {
     Find(Vec<u8>),
-    Pointed(u32, Vec<u8>),
+    Pointed(Rva, Vec<u8>),
     Code(Vec<u8>),
-    Lea(u32),
-    Call(u32),
+    Lea(Rva),
+    Call(Rva),
     Column(u32, Vec<u8>),
 }
 
 struct Answer {
-    hits: Vec<u32>,
+    hits: Vec<Rva>,
     used: bool,
     saved: bool,
 }
@@ -84,7 +118,8 @@ impl Image {
             literals: vec![(0, size)],
             code: None,
             unwind: None,
-            arm64: false,
+            format: Format::Raw,
+            arch: Arch::X64,
             build: None,
             index: Arc::default(),
         }
@@ -97,18 +132,16 @@ impl Image {
     // `base` must start a loaded module whose headers are mapped.
     pub fn loaded(base: usize, size: usize) -> Image {
         let whole = Image::new(base, size);
-        let int = |offset: usize, len: usize| {
-            whole
-                .read(base.checked_add(offset)?, len)
-                .map(|bytes| bytes.iter().rev().fold(0, |v, &b| v << 8 | b as usize))
-        };
+        let int = |offset: usize, len: usize| whole.read(base.checked_add(offset)?, len).map(from_le);
         let mut mapped = vec![(0, size)];
         let mut sections = Vec::new();
         let mut code = None;
         let mut unwind = None;
-        let mut arm64 = false;
+        let mut format = Format::Raw;
+        let mut arch = Arch::X64;
         let mut build = None;
         if let Some(pe) = int(0x3c, 4).filter(|&pe| whole.read(base + pe, 4) == Some(&b"PE\0\0"[..])) {
+            format = Format::Pe;
             code = int(pe + 0x2c, 4)
                 .zip(int(pe + 0x1c, 4))
                 .map(|(start, len)| (start, start + len))
@@ -148,7 +181,12 @@ impl Image {
             const PT_GNU_EH_FRAME: usize = 0x6474e550;
             const PF_X: usize = 1;
             mapped.clear();
-            arm64 = int(0x12, 2) == Some(0xb7);
+            format = Format::Elf;
+            arch = if int(0x12, 2) == Some(0xb7) {
+                Arch::Arm64
+            } else {
+                Arch::X64
+            };
             let (phoff, phentsize, phnum) = (
                 int(0x20, 8).unwrap_or(0),
                 int(0x36, 2).unwrap_or(0),
@@ -183,7 +221,12 @@ impl Image {
             const LC_SEGMENT_64: usize = 0x19;
             const LC_FUNCTION_STARTS: usize = 0x26;
             mapped.clear();
-            arm64 = int(4, 4) == Some(0x0100000c);
+            format = Format::MachO;
+            arch = if int(4, 4) == Some(0x0100000c) {
+                Arch::Arm64
+            } else {
+                Arch::X64
+            };
             let (mut text, mut files, mut starts, mut header) = (None, Vec::new(), None, 0x20);
             for _ in 0..int(0x10, 4).unwrap_or(0) {
                 let (Some(kind), Some(len)) = (int(header, 4), int(header + 4, 4)) else {
@@ -253,7 +296,8 @@ impl Image {
             literals,
             code,
             unwind,
-            arm64,
+            format,
+            arch,
             build,
             index,
         }
@@ -279,13 +323,18 @@ impl Image {
             .map(|(start, bytes)| &bytes[addr - start..end - start])
     }
 
-    pub fn build(&self) -> Option<String> {
-        self.build.map(|build| {
-            format!(
-                "{SEARCH_RULES:08x}-{:08x}-{:08x}-{:08x}",
-                build.stamp, build.size, build.checksum
-            )
-        })
+    fn rva(&self, addr: usize) -> Option<Rva> {
+        addr.checked_sub(self.base)
+            .filter(|&rva| rva < self.size)
+            .map(|rva| Rva(rva as u32))
+    }
+
+    fn at(&self, rva: Rva) -> usize {
+        self.base + rva.0 as usize
+    }
+
+    pub fn build(&self) -> Option<Build> {
+        self.build
     }
 
     pub fn restore(&self, saved: &[u8]) -> Result<usize, MalformedAnswers> {
@@ -304,14 +353,19 @@ impl Image {
             }
             take(rest, len).map(<[u8]>::to_vec)
         }
+        let rva = |value: u32| {
+            ((value as usize) < self.size)
+                .then_some(Rva(value))
+                .ok_or(MalformedAnswers)
+        };
         let mut rest = saved.strip_prefix(ANSWERS_MAGIC).ok_or(MalformedAnswers)?;
         let mut known = BTreeMap::new();
         while !rest.is_empty() {
             let query = match take(&mut rest, 1)?[0] {
                 0 => Query::Find(bytes(&mut rest)?),
-                1 => Query::Lea(int(&mut rest)?),
-                2 => Query::Call(int(&mut rest)?),
-                3 => Query::Pointed(int(&mut rest)?, bytes(&mut rest)?),
+                1 => Query::Lea(rva(int(&mut rest)?)?),
+                2 => Query::Call(rva(int(&mut rest)?)?),
+                3 => Query::Pointed(rva(int(&mut rest)?)?, bytes(&mut rest)?),
                 4 => Query::Code(bytes(&mut rest)?),
                 5 => Query::Column(int(&mut rest)?, bytes(&mut rest)?),
                 _ => return Err(MalformedAnswers),
@@ -320,12 +374,12 @@ impl Image {
             if count > ANSWER_HITS_MAX || known.len() == ANSWERS_MAX {
                 return Err(MalformedAnswers);
             }
-            let hits: Vec<u32> = take(&mut rest, count * 4)?
+            let hits: Vec<Rva> = take(&mut rest, count * 4)?
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .map(|&hit| u32::from_le_bytes(hit))
-                .collect();
+                .map(|&hit| rva(u32::from_le_bytes(hit)))
+                .collect::<Result<_, _>>()?;
             if !hits.is_sorted_by(|a, b| a < b)
                 || known
                     .insert(
@@ -359,36 +413,21 @@ impl Image {
             saved.extend(bytes);
         };
         for (query, answer) in answers.known.iter().filter(|(_, answer)| answer.used) {
-            match query {
-                Query::Find(needle) => {
-                    saved.push(0);
-                    put(&mut saved, needle);
-                }
-                Query::Lea(target) => {
-                    saved.push(1);
-                    saved.extend(target.to_le_bytes());
-                }
-                Query::Call(target) => {
-                    saved.push(2);
-                    saved.extend(target.to_le_bytes());
-                }
-                Query::Pointed(target, rest) => {
-                    saved.push(3);
-                    saved.extend(target.to_le_bytes());
-                    put(&mut saved, rest);
-                }
-                Query::Code(needle) => {
-                    saved.push(4);
-                    put(&mut saved, needle);
-                }
-                Query::Column(col, file) => {
-                    saved.push(5);
-                    saved.extend(col.to_le_bytes());
-                    put(&mut saved, file);
-                }
+            let (tag, number, bytes): (u8, Option<u32>, Option<&[u8]>) = match query {
+                Query::Find(needle) => (0, None, Some(needle)),
+                Query::Lea(target) => (1, Some(target.0), None),
+                Query::Call(target) => (2, Some(target.0), None),
+                Query::Pointed(target, rest) => (3, Some(target.0), Some(rest)),
+                Query::Code(needle) => (4, None, Some(needle)),
+                Query::Column(col, file) => (5, Some(*col), Some(file)),
+            };
+            saved.push(tag);
+            saved.extend(number.iter().flat_map(|number| number.to_le_bytes()));
+            if let Some(bytes) = bytes {
+                put(&mut saved, bytes);
             }
             saved.extend((answer.hits.len() as u32).to_le_bytes());
-            saved.extend(answer.hits.iter().flat_map(|hit| hit.to_le_bytes()));
+            saved.extend(answer.hits.iter().flat_map(|hit| hit.0.to_le_bytes()));
         }
         for answer in answers.known.values_mut() {
             answer.saved = answer.used;
@@ -401,9 +440,9 @@ impl Image {
     }
 
     fn holds(&self, query: &Query, at: usize) -> bool {
-        let reaches = |next: usize, rel: &[u8], target: u32| {
+        let reaches = |next: usize, rel: &[u8], target: Rva| {
             let rel = i32::from_le_bytes([rel[0], rel[1], rel[2], rel[3]]);
-            next.wrapping_add(rel as usize) == self.base + target as usize
+            next.wrapping_add(rel as usize) == self.at(target)
         };
         let within = |ranges: &[(usize, usize)], len: usize| {
             ranges
@@ -423,9 +462,9 @@ impl Image {
         }
         match query {
             Query::Find(needle) | Query::Code(needle) => self.read(at, needle.len()) == Some(&needle[..]),
-            Query::Pointed(target, rest) => self.read(at, 8 + rest.len()).is_some_and(|bytes| {
-                bytes[..8] == (self.base + *target as usize).to_le_bytes() && bytes[8..] == rest[..]
-            }),
+            Query::Pointed(target, rest) => self
+                .read(at, 8 + rest.len())
+                .is_some_and(|bytes| bytes[..8] == self.at(*target).to_le_bytes() && bytes[8..] == rest[..]),
             Query::Lea(target) => self.read(at, 7).is_some_and(|code| {
                 matches!(code[0], 0x48 | 0x4C)
                     && code[1] == 0x8D
@@ -450,7 +489,7 @@ impl Image {
             answers.changed |= left_out;
             hits
         };
-        let hits: Vec<usize> = saved.iter().map(|&hit| self.base + hit as usize).collect();
+        let hits: Vec<usize> = saved.iter().map(|&hit| self.at(hit)).collect();
         hits.iter().all(|&at| self.holds(query, at)).then_some(hits)
     }
 
@@ -470,7 +509,9 @@ impl Image {
         }
         let mut answers = lock(&self.index.answers);
         if answers.known.len() < ANSWERS_MAX || answers.known.contains_key(&query) {
-            let hits = hits.iter().map(|&at| (at - self.base) as u32).collect();
+            let Some(hits) = hits.iter().map(|&at| self.rva(at)).collect() else {
+                return;
+            };
             answers.known.insert(
                 query,
                 Answer {
@@ -498,10 +539,9 @@ impl Image {
         }
         let pointer = needle
             .first_chunk::<8>()
-            .and_then(|pointer| usize::from_le_bytes(*pointer).checked_sub(self.base))
-            .filter(|&target| target < self.size);
+            .and_then(|pointer| self.rva(usize::from_le_bytes(*pointer)));
         let query = match pointer {
-            Some(target) => Query::Pointed(target as u32, needle[8..].to_vec()),
+            Some(target) => Query::Pointed(target, needle[8..].to_vec()),
             None => Query::Find(needle.to_vec()),
         };
         self.answered(query, || self.search(needle))
@@ -583,115 +623,120 @@ impl Image {
     pub fn code(&self) -> Option<Self> {
         let (start, end) = self.code?;
         Some(Self {
-            arm64: self.arm64,
+            arch: self.arch,
             ..Self::new(self.base + start, end - start)
         })
     }
 
-    fn scan(&self, calls: bool, mut found: impl FnMut(usize, usize)) {
+    fn scan(&self, refs: Refs, mut found: impl FnMut(usize, usize)) {
         let code = self.code();
         let image = code.as_ref().unwrap_or(self);
         for (base, h) in image.segments() {
-            if self.arm64 {
-                let word = |i: usize| u32::from_le_bytes(h[i * 4..i * 4 + 4].try_into().unwrap());
-                for i in 0..h.len() / 4 {
-                    let at = base + i * 4;
-                    if word(i) & 0x7C00_0000 != 0x1400_0000 && word(i) & 0x1F00_0000 != 0x1000_0000 {
-                        continue;
-                    }
-                    match arm64::decode(word(i), at) {
-                        Ins::Bl(target) | Ins::B(target) if calls => found(at, target),
-                        Ins::Adr { target, .. } if !calls => found(at, target),
-                        Ins::Adrp { rd, page } if !calls => {
-                            for j in i + 1..(i + 9).min(h.len() / 4) {
-                                let ins = arm64::decode(word(j), base + j * 4);
-                                match ins {
-                                    Ins::Add {
-                                        rn, imm, flags: false, ..
-                                    } if rn == rd => found(at, page.wrapping_add(imm as usize)),
-                                    Ins::Load { rn, offset, .. } | Ins::Store { rn, offset, .. } if rn == rd => {
-                                        found(at, page + offset)
+            match self.arch {
+                Arch::Arm64 => {
+                    let word = |i: usize| u32::from_le_bytes(h[i * 4..i * 4 + 4].try_into().unwrap());
+                    for i in 0..h.len() / 4 {
+                        let at = base + i * 4;
+                        if word(i) & 0x7C00_0000 != 0x1400_0000 && word(i) & 0x1F00_0000 != 0x1000_0000 {
+                            continue;
+                        }
+                        match (refs, arm64::decode(word(i), at)) {
+                            (Refs::Calls, Ins::Bl(target) | Ins::B(target)) => found(at, target),
+                            (Refs::Loads, Ins::Adr { target, .. }) => found(at, target),
+                            (Refs::Loads, Ins::Adrp { rd, page }) => {
+                                for j in i + 1..(i + 9).min(h.len() / 4) {
+                                    let ins = arm64::decode(word(j), base + j * 4);
+                                    match ins {
+                                        Ins::Add {
+                                            rn, imm, flags: false, ..
+                                        } if rn == rd => found(at, page.wrapping_add(imm as usize)),
+                                        Ins::Load { rn, offset, .. } | Ins::Store { rn, offset, .. } if rn == rd => {
+                                            found(at, page + offset)
+                                        }
+                                        _ => {}
                                     }
-                                    _ => {}
-                                }
-                                let reads = matches!(
-                                    ins,
-                                    Ins::Store { .. }
-                                        | Ins::StorePair { .. }
-                                        | Ins::BCond { .. }
-                                        | Ins::Cbz { .. }
-                                        | Ins::Tbz { .. }
-                                );
-                                if (word(j) & 31 == rd as u32 && !reads)
-                                    || matches!(ins, Ins::B(_) | Ins::Bl(_) | Ins::Ret)
-                                {
-                                    break;
+                                    let reads = matches!(
+                                        ins,
+                                        Ins::Store { .. }
+                                            | Ins::StorePair { .. }
+                                            | Ins::BCond { .. }
+                                            | Ins::Cbz { .. }
+                                            | Ins::Tbz { .. }
+                                    );
+                                    if (word(j) & 31 == rd as u32 && !reads)
+                                        || matches!(ins, Ins::B(_) | Ins::Bl(_) | Ins::Ret)
+                                    {
+                                        break;
+                                    }
                                 }
                             }
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
-            } else if calls {
-                let Some(opcodes) = h.get(..h.len().saturating_sub(4)) else {
-                    continue;
-                };
-                for i in memchr::memchr2_iter(0xE8, 0xE9, opcodes) {
-                    let rel = i32::from_le_bytes([h[i + 1], h[i + 2], h[i + 3], h[i + 4]]);
-                    found(base + i, (base + i).wrapping_add(5).wrapping_add(rel as usize));
-                }
-            } else {
-                let Some(opcodes) = h.get(1..h.len().saturating_sub(6)) else {
-                    continue;
-                };
-                for i in memchr::memchr_iter(0x8D, opcodes) {
-                    if (h[i] == 0x48 || h[i] == 0x4C) && h[i + 2] & 0xC7 == 0x05 {
-                        let rel = i32::from_le_bytes([h[i + 3], h[i + 4], h[i + 5], h[i + 6]]);
-                        found(base + i, (base + i).wrapping_add(7).wrapping_add(rel as usize));
+                Arch::X64 => match refs {
+                    Refs::Calls => {
+                        let Some(opcodes) = h.get(..h.len().saturating_sub(4)) else {
+                            continue;
+                        };
+                        for i in memchr::memchr2_iter(0xE8, 0xE9, opcodes) {
+                            let rel = i32::from_le_bytes([h[i + 1], h[i + 2], h[i + 3], h[i + 4]]);
+                            found(base + i, (base + i).wrapping_add(5).wrapping_add(rel as usize));
+                        }
                     }
-                }
+                    Refs::Loads => {
+                        let Some(opcodes) = h.get(1..h.len().saturating_sub(6)) else {
+                            continue;
+                        };
+                        for i in memchr::memchr_iter(0x8D, opcodes) {
+                            if (h[i] == 0x48 || h[i] == 0x4C) && h[i + 2] & 0xC7 == 0x05 {
+                                let rel = i32::from_le_bytes([h[i + 3], h[i + 4], h[i + 5], h[i + 6]]);
+                                found(base + i, (base + i).wrapping_add(7).wrapping_add(rel as usize));
+                            }
+                        }
+                    }
+                },
             }
         }
     }
 
-    fn refs(&self, calls: bool, target: usize) -> Vec<usize> {
+    fn refs(&self, refs: Refs, target: usize) -> Vec<usize> {
         let mut out = Vec::new();
         if self.code.is_none() {
-            self.scan(calls, |site, to| {
+            self.scan(refs, |site, to| {
                 if to == target {
                     out.push(site);
                 }
             });
             return out;
         }
-        let Some(rva) = target.checked_sub(self.base).filter(|&rva| rva < self.size) else {
+        let Some(rva) = self.rva(target) else {
             return out;
         };
-        let query = if calls {
-            Query::Call(rva as u32)
-        } else {
-            Query::Lea(rva as u32)
+        let (query, table) = match refs {
+            Refs::Calls => (Query::Call(rva), &self.index.calls),
+            Refs::Loads => (Query::Lea(rva), &self.index.loads),
         };
         if let Some(hits) = self.recall(&query) {
             return hits;
         }
-        let table = if calls { &self.index.calls } else { &self.index.loads }.get_or_init(|| {
+        let table = table.get_or_init(|| {
             let mut table = Vec::new();
-            self.scan(calls, |site, to| {
-                if let Some(to) = to.checked_sub(self.base).filter(|&to| to < self.size) {
-                    table.push((to as u64) << 32 | (site - self.base) as u64);
+            self.scan(refs, |site, to| {
+                if let Some(to) = self.rva(to) {
+                    table.push(u64::from(to.0) << 32 | (site - self.base) as u64);
                 }
             });
             table.sort_unstable();
             table.dedup();
             table
         });
-        let from = table.partition_point(|&entry| entry >> 32 < rva as u64);
+        let from = table.partition_point(|&entry| entry >> 32 < u64::from(rva.0));
         out.extend(
             table[from..]
                 .iter()
-                .take_while(|&&entry| entry >> 32 == rva as u64)
-                .map(|&entry| self.base + (entry as u32) as usize),
+                .take_while(|&&entry| entry >> 32 == u64::from(rva.0))
+                .map(|&entry| self.at(Rva(entry as u32))),
         );
         self.remember(query, &out);
         out
@@ -700,19 +745,28 @@ impl Image {
     // Every `lea reg, [rip + disp]` whose effective address is `target`. On arm64 every `adr`, and
     // every `adrp` (the reported site) followed by an `add`/`ldr`/`str` on its register.
     pub fn lea_refs(&self, target: usize) -> Vec<usize> {
-        self.refs(false, target)
+        self.refs(Refs::Loads, target)
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn string_refs(&self, needle: &[u8]) -> Vec<usize> {
+        self.find(needle).into_iter().flat_map(|at| self.lea_refs(at)).collect()
+    }
+
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn call_refs(&self, target: usize) -> Vec<usize> {
-        self.refs(true, target)
+        self.refs(Refs::Calls, target)
     }
 
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn callers(&self, target: usize) -> Vec<usize> {
         let slots = self.pointer_refs(target);
         let mut callers = self.call_refs(target);
-        if let Some(code) = self.code().filter(|_| !slots.is_empty() && !self.arm64) {
+        let indirect = match self.arch {
+            Arch::X64 => !slots.is_empty(),
+            Arch::Arm64 => false,
+        };
+        if let Some(code) = self.code().filter(|_| indirect) {
             let bytes = code.read(code.base, code.size).unwrap_or_default();
             for at in memchr::memchr_iter(0xFF, &bytes[..bytes.len().saturating_sub(5)]) {
                 let rel = i32::from_le_bytes([bytes[at + 2], bytes[at + 3], bytes[at + 4], bytes[at + 5]]) as usize;
@@ -724,13 +778,12 @@ impl Image {
         callers
     }
 
-    #[allow(dead_code)]
     pub fn calls_in(&self, start: usize, end: usize) -> Vec<(usize, usize)> {
         let Some(bytes) = end.checked_sub(start).and_then(|len| self.read(start, len)) else {
             return Vec::new();
         };
-        if self.arm64 {
-            return bytes
+        match self.arch {
+            Arch::Arm64 => bytes
                 .as_chunks::<4>()
                 .0
                 .iter()
@@ -741,16 +794,26 @@ impl Image {
                         _ => None,
                     },
                 )
-                .collect();
+                .collect(),
+            Arch::X64 => Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+                .into_iter()
+                .filter(|ins| matches!(ins.code(), Code::Call_rel32_64 | Code::Jmp_rel32_64))
+                .map(|ins| (ins.ip() as usize, ins.near_branch_target() as usize))
+                .collect(),
         }
-        Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+    }
+
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn calls_after(&self, site: usize) -> Vec<usize> {
+        let (start, end) = self.function_bounds(site).unwrap_or((site, site));
+        self.calls_in(site, end)
             .into_iter()
-            .filter(|ins| matches!(ins.code(), Code::Call_rel32_64 | Code::Jmp_rel32_64))
-            .map(|ins| (ins.ip() as usize, ins.near_branch_target() as usize))
+            .map(|(_, target)| target)
+            .filter(|target| !(start..end).contains(target))
             .collect()
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn pointer_refs(&self, target: usize) -> Vec<usize> {
         let code = self.code.map(|(start, end)| self.base + start..self.base + end);
         self.find(&target.to_le_bytes())
@@ -760,7 +823,7 @@ impl Image {
     }
 
     // `core::panic::Location` structs whose file path ends with `file`.
-    #[allow(dead_code)]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn locations_at_column(&self, file: &[u8], col: u32) -> Vec<usize> {
         let search = || {
             let mut out = Vec::new();
@@ -782,7 +845,7 @@ impl Image {
         self.answered(Query::Column(col, file.to_vec()), search)
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn column_refs(&self, file: &[u8], col: u32) -> Vec<usize> {
         self.locations_at_column(file, col)
             .into_iter()
@@ -790,7 +853,7 @@ impl Image {
             .collect()
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn functions_at_column(&self, file: &[u8], col: u32) -> Vec<(usize, usize)> {
         let mut functions: Vec<(usize, usize)> = self
             .column_refs(file, col)
@@ -803,27 +866,26 @@ impl Image {
     }
 
     fn is_location(&self, at: usize, file: &[u8], col: u32) -> bool {
-        let int = |addr: usize| {
-            self.read(addr, 8)
-                .map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()))
-        };
         at.is_multiple_of(8)
             && !self
                 .code
                 .is_some_and(|(start, end)| (self.base + start..self.base + end).contains(&at))
             && self.read(at + 20, 4) == Some(&col.to_le_bytes()[..])
-            && int(at).zip(int(at + 8)).is_some_and(|(ptr, len)| {
-                let separator = |byte: u8| byte == b'/' || byte == b'\\';
-                let Some(path) = self.read(ptr, len).filter(|path| path.len() >= file.len()) else {
-                    return false;
-                };
-                let (before, name) = path.split_at(path.len() - file.len());
-                before.last().is_none_or(|&byte| separator(byte))
-                    && name
-                        .iter()
-                        .zip(file)
-                        .all(|(&have, &want)| have == want || separator(have) && separator(want))
-            })
+            && self
+                .read_usize(at)
+                .zip(self.read_usize(at + 8))
+                .is_some_and(|(ptr, len)| {
+                    let separator = |byte: u8| byte == b'/' || byte == b'\\';
+                    let Some(path) = self.read(ptr, len).filter(|path| path.len() >= file.len()) else {
+                        return false;
+                    };
+                    let (before, name) = path.split_at(path.len() - file.len());
+                    before.last().is_none_or(|&byte| separator(byte))
+                        && name
+                            .iter()
+                            .zip(file)
+                            .all(|(&have, &want)| have == want || separator(have) && separator(want))
+                })
     }
 
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -831,41 +893,46 @@ impl Image {
         self.function_bounds(addr).map(|(start, _)| start)
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn function_at(&self, start: usize) -> Option<(usize, usize)> {
+        self.function_bounds(start).filter(|&(from, _)| from == start)
+    }
+
     pub fn function_bounds(&self, addr: usize) -> Option<(usize, usize)> {
         let (start, len) = self.unwind?;
-        if self.read(self.base, 4) == Some(&0xfeedfacfu32.to_le_bytes()[..]) {
-            let starts = self.index.functions.get_or_init(|| {
-                let (mut out, mut function, mut delta, mut shift) = (Vec::new(), 0, 0, 0);
-                for &byte in self.read(self.base + start, len).unwrap_or_default() {
-                    delta |= (byte as usize & 0x7f) << shift;
-                    shift += 7;
-                    if byte & 0x80 == 0 {
-                        if delta == 0 {
-                            break;
+        let elf = match self.format {
+            Format::Elf => true,
+            Format::Pe | Format::Raw => false,
+            Format::MachO => {
+                let starts = self.index.functions.get_or_init(|| {
+                    let (mut out, mut function, mut delta, mut shift) = (Vec::new(), 0, 0, 0);
+                    for &byte in self.read(self.base + start, len).unwrap_or_default() {
+                        delta |= (byte as usize & 0x7f) << shift;
+                        shift += 7;
+                        if byte & 0x80 == 0 {
+                            if delta == 0 {
+                                break;
+                            }
+                            function += delta;
+                            out.push(Rva(function as u32));
+                            (delta, shift) = (0, 0);
                         }
-                        function += delta;
-                        out.push(function as u32);
-                        (delta, shift) = (0, 0);
                     }
-                }
-                out
-            });
-            let i = starts
-                .partition_point(|&function| self.base + function as usize <= addr)
-                .checked_sub(1)?;
-            let end = self.base
-                + starts
-                    .get(i + 1)
-                    .map(|&next| next as usize)
-                    .or(self.code.map(|(_, end)| end))?;
-            return (addr < end).then_some((self.base + starts[i] as usize, end));
-        }
-        let at = self.base + start;
-        let int = |addr: usize, len: usize| {
-            self.read(addr, len)
-                .map(|bytes| bytes.iter().rev().fold(0, |v, &b| v << 8 | b as usize))
+                    out
+                });
+                let i = starts
+                    .partition_point(|&function| self.at(function) <= addr)
+                    .checked_sub(1)?;
+                let end = self.base
+                    + starts
+                        .get(i + 1)
+                        .map(|&next| next.0 as usize)
+                        .or(self.code.map(|(_, end)| end))?;
+                return (addr < end).then_some((self.at(starts[i]), end));
+            }
         };
-        let elf = self.read(self.base, 4) == Some(&b"\x7fELF"[..]);
+        let at = self.base + start;
+        let int = |addr: usize, len: usize| self.read(addr, len).map(from_le);
         // .eh_frame_hdr must use the usual pcrel/udata4/datarel sdata4 encodings.
         if elf && self.read(at, 4)? != [1, 0x1b, 0x03, 0x3b] {
             return None;
@@ -905,8 +972,28 @@ impl Image {
     }
 
     #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn decoder(&self, start: usize, len: usize) -> Option<Decoder<'_>> {
+        Some(Decoder::with_ip(
+            64,
+            self.read(start, len)?,
+            start as u64,
+            DecoderOptions::NONE,
+        ))
+    }
+
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn instructions(&self, start: usize, len: usize) -> Option<Vec<Instruction>> {
+        Some(self.decoder(start, len)?.into_iter().collect())
+    }
+
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn read_i32(&self, addr: usize) -> Option<i32> {
         Some(i32::from_le_bytes(self.read(addr, 4)?.try_into().ok()?))
+    }
+
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn read_usize(&self, addr: usize) -> Option<usize> {
+        Some(usize::from_le_bytes(self.read(addr, 8)?.try_into().ok()?))
     }
 
     /// # Safety
@@ -915,6 +1002,10 @@ impl Image {
     pub unsafe fn write(&self, addr: usize, bytes: &[u8]) -> bool {
         sys::write_code(addr, bytes)
     }
+}
+
+pub fn from_le(bytes: &[u8]) -> usize {
+    bytes.iter().rev().fold(0, |value, &byte| value << 8 | byte as usize)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -948,6 +1039,18 @@ impl<T> Chosen<T> {
 }
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn unique<T: Ord>(mut found: Vec<T>, name: &str) -> Result<T, String> {
+    found.sort_unstable();
+    found.dedup();
+    let count = found.len();
+    match <[T; 1]>::try_from(found) {
+        Ok([one]) => Chosen::One(one),
+        Err(_) => Chosen::Ambiguous(count),
+    }
+    .named(name)
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn choose<C, T: PartialEq>(
     candidates: impl IntoIterator<Item = C>,
     survivors: Survivors,
@@ -977,8 +1080,16 @@ pub fn choose<C, T: PartialEq>(
 
 #[cfg(test)]
 pub(crate) mod testing {
-    use super::Image;
+    use super::{from_le, Image};
+    use iced_x86::{Decoder, DecoderOptions, Instruction};
     use std::io::{Read, Seek, SeekFrom};
+
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn decoded(ip: u64, bytes: &[u8]) -> Vec<Instruction> {
+        Decoder::with_ip(64, bytes, ip, DecoderOptions::NONE)
+            .into_iter()
+            .collect()
+    }
 
     pub fn load(variable: &str) -> Option<(Vec<u64>, Image)> {
         let Ok(path) = std::env::var(variable) else {
@@ -988,8 +1099,7 @@ pub(crate) mod testing {
         let mut file = std::fs::File::open(path).unwrap();
         let mut head = vec![0u8; 0x10000];
         file.read_exact(&mut head).unwrap();
-        let int =
-            |bytes: &[u8], at: usize, len: usize| bytes[at..at + len].iter().rev().fold(0, |v, &b| v << 8 | b as usize);
+        let int = |bytes: &[u8], at: usize, len: usize| from_le(&bytes[at..at + len]);
         let (mut pieces, mut dynamic, mut relocs, mut size) = (Vec::new(), None, None, 0);
         let mut fixups = Vec::new();
         if head.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]) {
@@ -1153,7 +1263,7 @@ mod tests {
             pins.address("lea", refs[0]);
             pins.address("function", start);
             drop(pins);
-            let file = usize::from_le_bytes(image.read(locations[0], 8).unwrap().try_into().unwrap());
+            let file = image.read_usize(locations[0]).unwrap();
             assert!(image.pointer_refs(file).contains(&locations[0]));
             let &(site, target) = image
                 .calls_in(start, end)
@@ -1235,10 +1345,67 @@ mod tests {
     const LEA: [u8; 3] = [0x48, 0x8D, 0x05];
 
     #[test]
+    fn an_elf_header_sets_the_format_and_the_arch() {
+        const EM_X86_64: u16 = 0x3e;
+        const EM_AARCH64: u16 = 0xb7;
+        let mut memory = [0u8; 0x40];
+        memory[..4].copy_from_slice(b"\x7fELF");
+        memory[0x12..0x14].copy_from_slice(&EM_X86_64.to_le_bytes());
+        let image = super::Image::loaded(memory.as_ptr() as usize, memory.len());
+        assert!(matches!(
+            (image.format, image.arch),
+            (super::Format::Elf, super::Arch::X64)
+        ));
+        memory[0x12..0x14].copy_from_slice(&EM_AARCH64.to_le_bytes());
+        let image = super::Image::loaded(memory.as_ptr() as usize, memory.len());
+        assert!(matches!(
+            (image.format, image.arch),
+            (super::Format::Elf, super::Arch::Arm64)
+        ));
+    }
+
+    #[test]
+    fn a_pe_header_sets_the_format_and_the_arch() {
+        let mut memory = [0u8; 0x80];
+        memory[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        memory[0x40..0x44].copy_from_slice(b"PE\0\0");
+        let image = super::Image::loaded(memory.as_ptr() as usize, memory.len());
+        assert!(matches!(
+            (image.format, image.arch),
+            (super::Format::Pe, super::Arch::X64)
+        ));
+    }
+
+    #[test]
+    fn a_macho_header_sets_the_format_and_the_arch() {
+        const CPU_TYPE_X86_64: u32 = 0x0100_0007;
+        const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+        let mut memory = [0u8; 0x40];
+        memory[..4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
+        memory[4..8].copy_from_slice(&CPU_TYPE_X86_64.to_le_bytes());
+        let image = super::Image::loaded(memory.as_ptr() as usize, memory.len());
+        assert!(matches!(
+            (image.format, image.arch),
+            (super::Format::MachO, super::Arch::X64)
+        ));
+        memory[4..8].copy_from_slice(&CPU_TYPE_ARM64.to_le_bytes());
+        let image = super::Image::loaded(memory.as_ptr() as usize, memory.len());
+        assert!(matches!(
+            (image.format, image.arch),
+            (super::Format::MachO, super::Arch::Arm64)
+        ));
+    }
+
+    #[test]
     fn saved_answers_are_reused_only_while_the_bytes_still_agree() {
         let mut first = amd64_image(0x2100);
         let image = loaded(&mut first);
-        assert!(image.build().unwrap().ends_with("-60000001-00003000-00000000"));
+        assert_eq!(image.build().unwrap().pin_name(), "60000001-00003000-00000000");
+        assert!(image
+            .build()
+            .unwrap()
+            .cache_name()
+            .ends_with("-60000001-00003000-00000000"));
         assert_eq!(image.find(b"anchor"), [image.base + 0x2100]);
         assert_eq!(image.lea_refs(image.base + 0x2100), [image.base + 0x1040]);
         assert_eq!(image.pointer_refs(image.base + 0x2100), [image.base + 0x2208]);
@@ -1332,6 +1499,8 @@ mod tests {
             &[1u8, 0, 0x21, 0, 0, 2, 0, 0, 0, 0x40, 0x10, 0, 0, 0x40, 0x10, 0, 0][..],
         ]
         .concat();
+        let hit_past_the_end = [&saved[..5], &[1u8, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0x30, 0, 0][..]].concat();
+        let target_past_the_end = [&saved[..5], &[1u8, 0, 0x30, 0, 0, 0, 0, 0, 0][..]].concat();
         let outside_literals = [
             &saved[..5],
             &[0u8, 2, 0, 0, 0, b'P', b'E', 1, 0, 0, 0, 0x80, 0, 0, 0][..],
@@ -1342,6 +1511,8 @@ mod tests {
             &wrong_magic[..],
             &unknown_kind[..],
             &huge_count[..],
+            &hit_past_the_end[..],
+            &target_past_the_end[..],
             &b""[..],
         ] {
             assert_eq!(image.restore(bad), Err(super::MalformedAnswers));
@@ -1417,6 +1588,20 @@ mod tests {
         assert_eq!(
             choose([2, 6], Survivors::One, check).named("half"),
             Err("half not unique (2 matches)".to_owned())
+        );
+    }
+
+    #[test]
+    fn unique_counts_matches_after_dropping_repeats() {
+        use super::unique;
+        assert_eq!(unique(vec![7, 7, 7], "entry"), Ok(7));
+        assert_eq!(
+            unique(vec![9, 3, 9], "entry"),
+            Err("entry not unique (2 matches)".to_owned())
+        );
+        assert_eq!(
+            unique(Vec::<usize>::new(), "entry"),
+            Err("entry not unique (0 matches)".to_owned())
         );
     }
 

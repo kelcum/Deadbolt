@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::utils::files;
-use crate::utils::image::Image;
+use crate::utils::image::{from_le, Format, Image};
 use crate::utils::sync::lock;
 
 const ABSENT: &str = "none";
@@ -68,69 +68,28 @@ fn decimal(text: &str) -> Option<usize> {
     text.parse().ok()
 }
 
-impl Pinned for Address {
-    fn parse(text: &str) -> Option<Self> {
-        hex(text).map(Address)
-    }
+macro_rules! pinned {
+    ($name:ident, $parse:ident, $render:literal $(, $word:literal)?) => {
+        impl Pinned for $name {
+            $(const WORD: Option<&'static str> = Some($word);)?
 
-    fn render(&self) -> String {
-        format!("{:#x}", self.0)
-    }
+            fn parse(text: &str) -> Option<Self> {
+                $parse(text).map($name)
+            }
+
+            fn render(&self) -> String {
+                format!($render, self.0)
+            }
+        }
+    };
 }
 
-impl Pinned for Offset {
-    const WORD: Option<&'static str> = Some("offset");
-
-    fn parse(text: &str) -> Option<Self> {
-        hex(text).map(Offset)
-    }
-
-    fn render(&self) -> String {
-        format!("{:#x}", self.0)
-    }
-}
-
-impl Pinned for Size {
-    const WORD: Option<&'static str> = Some("size");
-
-    fn parse(text: &str) -> Option<Self> {
-        hex(text).map(Size)
-    }
-
-    fn render(&self) -> String {
-        format!("{:#x}", self.0)
-    }
-}
-
-impl Pinned for Index {
-    fn parse(text: &str) -> Option<Self> {
-        decimal(text).map(Index)
-    }
-
-    fn render(&self) -> String {
-        self.0.to_string()
-    }
-}
-
-impl Pinned for Count {
-    fn parse(text: &str) -> Option<Self> {
-        decimal(text).map(Count)
-    }
-
-    fn render(&self) -> String {
-        self.0.to_string()
-    }
-}
-
-impl Pinned for Id {
-    fn parse(text: &str) -> Option<Self> {
-        decimal(text).map(Id)
-    }
-
-    fn render(&self) -> String {
-        self.0.to_string()
-    }
-}
+pinned!(Address, hex, "{:#x}");
+pinned!(Offset, hex, "{:#x}", "offset");
+pinned!(Size, hex, "{:#x}", "size");
+pinned!(Index, decimal, "{}");
+pinned!(Count, decimal, "{}");
+pinned!(Id, decimal, "{}");
 
 impl Pinned for Byte {
     fn parse(text: &str) -> Option<Self> {
@@ -369,13 +328,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
 }
 
 fn word(bytes: &[u8], at: usize, len: usize) -> Option<usize> {
-    Some(
-        bytes
-            .get(at..at.checked_add(len)?)?
-            .iter()
-            .rev()
-            .fold(0, |value, &byte| value << 8 | byte as usize),
-    )
+    Some(from_le(bytes.get(at..at.checked_add(len)?)?))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -480,17 +433,14 @@ fn macho_uuid(image: &Image) -> Result<String, IdentityError> {
 }
 
 pub fn identity(image: &Image) -> Result<Identity, IdentityError> {
-    let magic = image.read(image.base, 4).ok_or(IdentityError::Unreadable)?;
-    let (platform, build) = if magic.starts_with(b"MZ") {
-        let build = image.build().ok_or(IdentityError::NoPeBuild)?;
-        let (_, build) = build.split_once('-').ok_or(IdentityError::NoPeBuild)?;
-        (Platform::Windows, build.to_owned())
-    } else if magic == b"\x7fELF" {
-        (Platform::Linux, elf_build_id(image)?)
-    } else if magic == [0xcf, 0xfa, 0xed, 0xfe] {
-        (Platform::Macos, macho_uuid(image)?)
-    } else {
-        return Err(IdentityError::UnknownFormat);
+    let (platform, build) = match image.format {
+        Format::Pe => (
+            Platform::Windows,
+            image.build().ok_or(IdentityError::NoPeBuild)?.pin_name(),
+        ),
+        Format::Elf => (Platform::Linux, elf_build_id(image)?),
+        Format::MachO => (Platform::Macos, macho_uuid(image)?),
+        Format::Raw => return Err(IdentityError::UnknownFormat),
     };
     Ok(Identity { platform, build })
 }
@@ -808,7 +758,7 @@ mod tests {
         identity, merge, run_from, Address, Byte, Change, Count, IdentityError, Index, Offset, Origin, PinError, Pins,
         Run, Size, Snapshot, Target, UpdateInCi,
     };
-    use crate::utils::image::Image;
+    use crate::utils::image::{Format, Image};
     use std::ffi::OsStr;
     use std::path::Path;
 
@@ -836,7 +786,9 @@ mod tests {
     }
 
     fn identify(bytes: &[u8]) -> Result<String, IdentityError> {
-        identity(&Image::new(bytes.as_ptr() as usize, bytes.len())).map(|identity| identity.build)
+        let mut image = Image::new(bytes.as_ptr() as usize, bytes.len());
+        image.format = Format::Elf;
+        identity(&image).map(|identity| identity.build)
     }
 
     fn scratch(test: &str, text: &str) -> Target {

@@ -1,4 +1,4 @@
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Code, Instruction, Mnemonic, OpKind, Register};
 
 use crate::plugins::{Dev, Plugin};
 use crate::utils::image::{choose, Image, Survivors};
@@ -48,15 +48,15 @@ fn locate(image: &Image, arg: Register) -> Result<(usize, Vec<u8>), String> {
         let Some((start, end)) = image.function_bounds(caller) else {
             continue;
         };
-        let Some(bytes) = image.read(start, end - start) else {
+        let Some(code) = image.decoder(start, end - start) else {
             continue;
         };
-        for ins in Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE) {
+        for ins in code {
             match ins.code() {
                 Code::Call_rel32_64 => targets.push(ins.near_branch_target() as usize),
                 Code::Call_rm64 if ins.is_ip_rel_memory_operand() => {
-                    if let Some(slot) = image.read(ins.ip_rel_memory_address() as usize, 8) {
-                        targets.push(usize::from_le_bytes(slot.try_into().unwrap()));
+                    if let Some(slot) = image.read_usize(ins.ip_rel_memory_address() as usize) {
+                        targets.push(slot);
                     }
                 }
                 _ => {}
@@ -71,14 +71,7 @@ fn locate(image: &Image, arg: Register) -> Result<(usize, Vec<u8>), String> {
         let end = image
             .function_bounds(target)
             .map_or(target.saturating_add(WINDOW).min(next), |(_, end)| end);
-        let code: Vec<Instruction> = Decoder::with_ip(
-            64,
-            image.read(target, end - target).unwrap_or_default(),
-            target as u64,
-            DecoderOptions::NONE,
-        )
-        .into_iter()
-        .collect();
+        let code = image.instructions(target, end - target).unwrap_or_default();
         let immediates: Vec<u64> = code
             .iter()
             .flat_map(|ins| (0..ins.op_count()).filter_map(move |op| ins.try_immediate(op).ok()))

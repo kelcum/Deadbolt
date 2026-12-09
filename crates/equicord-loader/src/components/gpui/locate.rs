@@ -6,7 +6,7 @@ use iced_x86::{
     OpKind, Register,
 };
 
-use crate::utils::image::{choose, Image, Survivors};
+use crate::utils::image::{choose, unique, Format, Image, Survivors};
 
 pub static BASICS: OnceLock<Basics> = OnceLock::new();
 pub static PREPARED: OnceLock<bool> = OnceLock::new();
@@ -123,10 +123,7 @@ impl Raster {
         // This use of the balance card's PNG constructs an embedded GPUI Img,
         // sets its width and height, then adds it directly to a Div.
         let (args, args32) = abi(image);
-        let sites = image
-            .find(b"features_ui/orbs/balance_widget_card_asset.png")
-            .into_iter()
-            .flat_map(|literal| image.lea_refs(literal));
+        let sites = image.string_refs(b"features_ui/orbs/balance_widget_card_asset.png");
         choose(sites, Survivors::One, |site| {
             let setup: Vec<Instruction> = decode(image, site, 0x20)?.into_iter().collect();
             if !setup.iter().any(|ins| ins.mnemonic() == Mnemonic::Call) {
@@ -349,22 +346,20 @@ impl Layout {
 }
 
 pub fn abi(image: &Image) -> ([Register; 4], [Register; 4]) {
-    if image.read(image.base, 4) == Some(&b"\x7fELF"[..]) {
-        (
+    match image.format {
+        Format::Elf => (
             [Register::RDI, Register::RSI, Register::RDX, Register::RCX],
             [Register::EDI, Register::ESI, Register::EDX, Register::ECX],
-        )
-    } else {
-        (
+        ),
+        Format::Pe | Format::MachO | Format::Raw => (
             [Register::RCX, Register::RDX, Register::R8, Register::R9],
             [Register::ECX, Register::EDX, Register::R8D, Register::R9D],
-        )
+        ),
     }
 }
 
-fn decode<'a>(image: &'a Image, start: usize, len: usize) -> Result<Decoder<'a>, String> {
-    let code = image.read(start, len).ok_or("GPUI code outside image")?;
-    Ok(Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE))
+fn decode(image: &Image, start: usize, len: usize) -> Result<Decoder<'_>, String> {
+    Ok(image.decoder(start, len).ok_or("GPUI code outside image")?)
 }
 
 pub fn call_target(image: &Image, ins: &Instruction) -> Option<usize> {
@@ -378,8 +373,7 @@ pub(super) fn branch_target(image: &Image, ins: &Instruction) -> Option<usize> {
     match ins.op0_kind() {
         OpKind::NearBranch64 => Some(ins.near_branch_target() as usize),
         OpKind::Memory if ins.is_ip_rel_memory_operand() => {
-            let slot = image.read(ins.ip_rel_memory_address() as usize, 8)?;
-            let target = usize::from_le_bytes(slot.try_into().ok()?);
+            let target = image.read_usize(ins.ip_rel_memory_address() as usize)?;
             let code = image.code()?;
             (code.base..code.base + code.size).contains(&target).then_some(target)
         }
@@ -396,11 +390,7 @@ pub fn direct_calls(image: &Image, start: usize, len: usize, through_return: boo
 }
 
 pub fn anchor(image: &Image, key: &[u8]) -> Result<usize, String> {
-    let sites: Vec<_> = image
-        .find(key)
-        .into_iter()
-        .flat_map(|addr| image.lea_refs(addr))
-        .collect();
+    let sites: Vec<_> = image.string_refs(key);
     match sites.as_slice() {
         [] => Err(format!("GPUI anchor {:?} is missing", String::from_utf8_lossy(key))),
         [site] => Ok(*site),
@@ -884,12 +874,7 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         return Err(format!("settings section table not unique ({} matches)", loops.len()));
     };
     let is_section = |entry: usize| {
-        let word = |i: usize| {
-            image
-                .read(entry + i * 8, 8)
-                .and_then(|bytes| bytes.try_into().ok())
-                .map(usize::from_le_bytes)
-        };
+        let word = |i: usize| image.read_usize(entry + i * 8);
         let text = |i: usize| {
             word(i)
                 .zip(word(i + 1).filter(|len| (1..0x100).contains(len)))
@@ -903,16 +888,15 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         return Err(format!("settings has {sections} native sections, not {SECTIONS}"));
     }
     let table_end = table + sections * ENTRY;
-    let word = |at: usize| {
-        image
-            .read(at, 8)
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(usize::from_le_bytes)
-    };
     let mut last_native_page = 0;
     for section in (table..table_end).step_by(ENTRY) {
-        let pages = word(section + 0x30)
-            .zip(word(section + 0x38).filter(|count| (1..0x100).contains(count)))
+        let pages = image
+            .read_usize(section + 0x30)
+            .zip(
+                image
+                    .read_usize(section + 0x38)
+                    .filter(|count| (1..0x100).contains(count)),
+            )
             .and_then(|(pages, count)| image.read(pages, count))
             .ok_or_else(|| format!("settings section at {section:#x} has no readable page list"))?;
         last_native_page = pages.iter().copied().fold(last_native_page, u8::max);
@@ -1080,11 +1064,7 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
 
     // The gear menu ids each row `settings-{page:?}`, and that Debug impl indexes its name tables unchecked.
     let mut page_names = Vec::new();
-    for site in image
-        .find(b"settings-logout")
-        .into_iter()
-        .flat_map(|logout| image.lea_refs(logout))
-    {
+    for site in image.string_refs(b"settings-logout") {
         let (start, end) = image
             .function_bounds(site)
             .ok_or("settings gear menu outside a function")?;
@@ -1117,11 +1097,7 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
             }
         }
     }
-    page_names.sort_unstable();
-    page_names.dedup();
-    let [(page_name, write_str)] = page_names[..] else {
-        return Err(format!("settings page name not unique ({} matches)", page_names.len()));
-    };
+    let (page_name, write_str) = unique(page_names, "settings page name")?;
 
     // The row builder, or a getter it calls, reads a u16 icon id indexed by page.
     let mut icon_tables = Vec::new();
@@ -1142,14 +1118,7 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
                 .then(|| lea.ip_rel_memory_address() as usize)
         }));
     }
-    icon_tables.sort_unstable();
-    icon_tables.dedup();
-    let [icon_table] = icon_tables[..] else {
-        return Err(format!(
-            "settings icon table not unique ({} matches)",
-            icon_tables.len()
-        ));
-    };
+    let icon_table = unique(icon_tables, "settings icon table")?;
     let icon_sites = image.lea_refs(icon_table);
 
     let first = icons.first().ok_or("no native icons requested")?;
@@ -1194,7 +1163,7 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
 pub fn icon_names(image: &Image, first: &str) -> Result<Vec<(String, u16)>, String> {
     // IconName records are 0x50 bytes; the packed asset catalog uses a different index.
     let path = |record: usize| {
-        let descriptor = usize::from_le_bytes(image.read(record + 0x10, 8)?.try_into().ok()?);
+        let descriptor = image.read_usize(record + 0x10)?;
         let slice = image.read(descriptor.wrapping_add(0x18), 16)?;
         let path = image.read(
             usize::from_le_bytes(slice[..8].try_into().ok()?),
@@ -1318,16 +1287,10 @@ pub fn builders(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::image::testing::load;
+    use crate::utils::image::testing::{decoded, load};
     use crate::utils::pins::{Id, Offset, Pins, Size};
 
     const SIDEBAR_ICONS: [&str; 3] = ["icons/Settings.svg", "icons/Clock.svg", "icons/QrCode.svg"];
-
-    fn decoded(ip: u64, bytes: &[u8]) -> Vec<Instruction> {
-        Decoder::with_ip(64, bytes, ip, DecoderOptions::NONE)
-            .into_iter()
-            .collect()
-    }
 
     // ASM: the Windows gear menu loop from its table lea to the back edge, `cmp r12, 0x180` at +0x11,
     // `cmp rdi, 5` at +0x4e, `add r12, 0x40` and `inc rdi` before the jmp.

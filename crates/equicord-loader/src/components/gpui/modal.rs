@@ -689,9 +689,8 @@ unsafe extern "C" fn on_close_view(
 fn prepare_scope(image: &Image) -> Result<usize, String> {
     let (args, _) = abi(image);
     let mut readers: Vec<usize> = image
-        .find(WORKSPACE_TYPE.as_bytes())
+        .string_refs(WORKSPACE_TYPE.as_bytes())
         .into_iter()
-        .flat_map(|name| image.lea_refs(name))
         .filter_map(|site| image.function_start(site))
         .collect();
     readers.sort_unstable();
@@ -887,9 +886,8 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
         return Err("avatar url options changed".to_owned());
     }
     let mut sessions: Vec<usize> = image
-        .find(b"call for an ended sign-in; using its connection")
+        .string_refs(b"call for an ended sign-in; using its connection")
         .into_iter()
-        .flat_map(|string| image.lea_refs(string))
         .filter_map(|site| image.function_start(site))
         .collect();
     sessions.dedup();
@@ -1400,13 +1398,13 @@ fn modal_child(
     const CHAIN_WINDOW: usize = 0x400;
     let mut uses: BTreeMap<usize, usize> = BTreeMap::new();
     for site in sites {
-        let Some(bytes) = image
+        let Some(code) = image
             .function_bounds(site)
-            .and_then(|(_, end)| image.read(site, (end - site).min(CHAIN_WINDOW)))
+            .and_then(|(_, end)| image.decoder(site, (end - site).min(CHAIN_WINDOW)))
         else {
             continue;
         };
-        let mut called: Vec<usize> = Decoder::with_ip(64, bytes, site as u64, DecoderOptions::NONE)
+        let mut called: Vec<usize> = code
             .into_iter()
             .filter_map(|ins| call_target(image, &ins))
             .filter(|callee| methods.binary_search(callee).is_ok())
@@ -1492,11 +1490,7 @@ fn on_close_setters(image: &Image, methods: &[usize], modal_size: usize) -> Resu
 }
 
 fn close_slot(image: &Image, api: usize, vtable: usize, args: [Register; 4]) -> Result<usize, String> {
-    let call = image
-        .read(vtable + 0x20, 8)
-        .and_then(|bytes| bytes.try_into().ok())
-        .map(usize::from_le_bytes)
-        .ok_or("closure vtable outside image")?;
+    let call = image.read_usize(vtable + 0x20).ok_or("closure vtable outside image")?;
     let close_fn = match code(image, call, 9)?.as_slice() {
         [mov, jump, ..]
             if mov.mnemonic() == Mnemonic::Mov
@@ -1653,10 +1647,7 @@ fn hosted_type(image: &Image, path: &str) -> Result<Vec<usize>, String> {
 }
 
 fn code(image: &Image, start: usize, len: usize) -> Result<Vec<Instruction>, String> {
-    let bytes = image.read(start, len).ok_or("modal code outside image")?;
-    Ok(Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
-        .into_iter()
-        .collect())
+    Ok(image.instructions(start, len).ok_or("modal code outside image")?)
 }
 
 fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
@@ -1754,9 +1745,8 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
     // the app API's confirm modal slot from its wrapper.
     let body_key = b"RESET_VOICE_SETTINGS_BODY";
     let resets: Vec<usize> = image
-        .find(b"RESET_VOICE_AND_VIDEO_SETTINGS")
+        .string_refs(b"RESET_VOICE_AND_VIDEO_SETTINGS")
         .into_iter()
-        .flat_map(|at| image.lea_refs(at))
         .chain(
             image
                 .find(body_key)
@@ -1825,8 +1815,7 @@ fn entity_lookup(image: &Image, read: usize, args: [Register; 4]) -> Result<Enti
     let (_, end) = image
         .function_bounds(read)
         .ok_or_else(|| format!("entity read {read:#x} has no function bounds"))?;
-    let bytes = image.read(read, end - read).ok_or("modal code outside image")?;
-    let read_code = Decoder::with_ip(64, bytes, read as u64, DecoderOptions::NONE);
+    let read_code = image.decoder(read, end - read).ok_or("modal code outside image")?;
     let (call, entities) = app_entities(read_code, args).map_err(|err| format!("entity read {read:#x}: {err}"))?;
     let function = lookup_function(image, read, &call)?;
     Ok(EntityLookup { function, entities })
@@ -2049,8 +2038,7 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
                 .iter()
                 .rfind(|load| load.mnemonic() == Mnemonic::Mov && load.op0_register() == ins.op0_register())
                 .filter(|load| load.is_ip_rel_memory_operand())
-                .and_then(|load| image.read(load.ip_rel_memory_address() as usize, 8))
-                .map(|slot| usize::from_le_bytes(slot.try_into().unwrap())),
+                .and_then(|load| image.read_usize(load.ip_rel_memory_address() as usize)),
             _ => call_target(image, ins),
         })
         .collect();
@@ -2082,8 +2070,7 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
     };
     let body_drop = tail(modals.wrapper, 0x200)?;
     let (_, drop_end) = image
-        .function_bounds(body_drop)
-        .filter(|&(start, _)| start == body_drop)
+        .function_at(body_drop)
         .ok_or("confirm body drop has no unwind info")?;
     let cancel_drop = tail(body_drop, 0x80)?;
     // Linux keeps the landing pads after the tail jump.
@@ -2537,6 +2524,7 @@ impl Gpui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::image::testing::decoded;
     use crate::utils::pins::{Offset, Pins, Size};
 
     fn locates(variable: &str) {
@@ -3242,49 +3230,43 @@ mod tests {
         );
     }
 
-    fn decoded(code: &[u8]) -> Vec<Instruction> {
-        Decoder::with_ip(64, code, 0x1000, DecoderOptions::NONE)
-            .into_iter()
-            .collect()
-    }
-
     #[test]
     fn accepts_a_call_through_the_loaded_slot() {
-        let call = decoded(&[0xFF, 0xD1]);
+        let call = decoded(0x1000, &[0xFF, 0xD1]);
         assert!(calls_through(
-            &decoded(&[0x48, 0x89, 0xC1]),
+            &decoded(0x1000, &[0x48, 0x89, 0xC1]),
             Register::RAX,
             &call[0],
             Abi::Win64
         ));
-        let guard = decoded(&[0xFF, 0x15, 0, 0, 0, 0]);
+        let guard = decoded(0x1000, &[0xFF, 0x15, 0, 0, 0, 0]);
         assert!(calls_through(&[], Register::RAX, &guard[0], Abi::Win64));
     }
 
     #[test]
     fn refuses_a_direct_call_after_the_slot_load() {
-        let call = decoded(&[0xE8, 0, 0, 0, 0]);
+        let call = decoded(0x1000, &[0xE8, 0, 0, 0, 0]);
         assert!(!calls_through(&[], Register::RAX, &call[0], Abi::Win64));
     }
 
     #[test]
     fn refuses_a_got_call_as_the_slot_call_on_sysv() {
-        let got = decoded(&[0xFF, 0x15, 0, 0, 0, 0]);
+        let got = decoded(0x1000, &[0xFF, 0x15, 0, 0, 0, 0]);
         assert!(!calls_through(&[], Register::RAX, &got[0], Abi::SysV));
     }
 
     #[test]
     fn refuses_a_slot_register_lost_before_the_call() {
-        let call = decoded(&[0xFF, 0xD0]);
+        let call = decoded(0x1000, &[0xFF, 0xD0]);
         assert!(!calls_through(
-            &decoded(&[0xE8, 0, 0, 0, 0]),
+            &decoded(0x1000, &[0xE8, 0, 0, 0, 0]),
             Register::RAX,
             &call[0],
             Abi::SysV
         ));
-        let overwritten = decoded(&[0xFF, 0xD1]);
+        let overwritten = decoded(0x1000, &[0xFF, 0xD1]);
         assert!(!calls_through(
-            &decoded(&[0x31, 0xC9]),
+            &decoded(0x1000, &[0x31, 0xC9]),
             Register::RCX,
             &overwritten[0],
             Abi::Win64

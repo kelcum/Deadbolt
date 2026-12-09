@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind};
+use iced_x86::{FlowControl, Instruction, Mnemonic, OpKind};
 use serde_json::Value;
 
 use crate::utils::image::Image;
@@ -63,9 +63,8 @@ fn hex(text: &str) -> Option<(Vec<u8>, Vec<bool>)> {
 // Functions that load the find string.
 fn functions(image: &Image, text: &str) -> Vec<usize> {
     image
-        .find(text.as_bytes())
+        .string_refs(text.as_bytes())
         .into_iter()
-        .flat_map(|string| image.lea_refs(string))
         .filter_map(|lea| image.function_start(lea))
         .collect()
 }
@@ -88,13 +87,13 @@ fn locate_skip(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, St
         let Some(start) = image.function_start(load) else {
             continue;
         };
-        let Some(code) = image.read(start, load - start) else {
+        let Some(code) = image.decoder(start, load - start) else {
             continue;
         };
         if let Some((addr, _)) = taken.iter().find(|&&(addr, len)| addr < load && start < addr + len) {
             return Err(format!("another plugin declares a patch in this code at {addr:#x}"));
         }
-        let branch = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
+        let branch = code
             .into_iter()
             .filter(|ins| {
                 matches!(
@@ -151,12 +150,9 @@ fn guards_the_load(image: &Image, text: &str, site: &Site) -> Result<(), String>
     let [load] = loads[..] else {
         return Err(format!("{} loads follow the site in its function", loads.len()));
     };
-    let code = image
-        .read(site.addr, load - site.addr)
+    let instructions = image
+        .instructions(site.addr, load - site.addr)
         .ok_or("the code before the load is unreadable")?;
-    let instructions: Vec<Instruction> = Decoder::with_ip(64, code, site.addr as u64, DecoderOptions::NONE)
-        .into_iter()
-        .collect();
     let branch = instructions[0];
     if !branch.is_jcc_short_or_near() {
         return Err("the site is not a conditional branch".to_owned());
@@ -167,10 +163,9 @@ fn guards_the_load(image: &Image, text: &str, site: &Site) -> Result<(), String>
     let (_, end) = image
         .function_bounds(site.addr)
         .ok_or("the site is outside every function")?;
-    let body = image.read(start, end - start).ok_or("the function is unreadable")?;
-    let whole: Vec<Instruction> = Decoder::with_ip(64, body, start as u64, DecoderOptions::NONE)
-        .into_iter()
-        .collect();
+    let whole = image
+        .instructions(start, end - start)
+        .ok_or("the function is unreadable")?;
     let load_end = whole
         .iter()
         .find(|ins| ins.ip() as usize == load)

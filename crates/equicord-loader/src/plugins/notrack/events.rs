@@ -1,13 +1,13 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, Register};
+use iced_x86::{Code, Instruction, Mnemonic, Register};
 
 use super::BADGES;
 use crate::api::settings_model::{self, ANALYTICS};
 use crate::utils::arguments::{self, Abi, Holding};
 use crate::utils::hook::Hook;
-use crate::utils::image::{choose, Image, Survivors};
+use crate::utils::image::{choose, unique, Image, Survivors};
 
 static GATE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static TRACK_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -187,46 +187,38 @@ extern "C-unwind" fn track_thirteen_detour(
 }
 
 fn locate(image: &Image) -> Result<(usize, usize, Tracker), String> {
-    let unique = |name: &str, mut found: Vec<usize>| {
-        found.sort_unstable();
-        found.dedup();
-        match found[..] {
-            [found] => Ok(found),
-            _ => Err(format!("notrack: {name} not unique ({} matches)", found.len())),
-        }
-    };
     let lists = image
         .find(b"session_start_client")
         .into_iter()
         .flat_map(|name| image.pointer_refs(name))
         .filter(|&entry| image.read(entry + 8, 8) == Some(&20usize.to_le_bytes()[..]));
     let gate = unique(
-        "event gate",
         lists
             .flat_map(|list| image.lea_refs(list))
             .filter_map(|site| image.function_start(site))
             .collect(),
+        "notrack: event gate",
     )?;
     // The Linux build calls through GOT slots as well as directly.
     let calls = |function: usize| {
         let Some((start, end)) = image.function_bounds(function) else {
             return Vec::new();
         };
-        let bytes = image.read(start, end - start).unwrap_or_default();
-        Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+        image
+            .decoder(start, end - start)
             .into_iter()
+            .flatten()
             .filter_map(|ins| branch_target(image, &ins))
             .collect::<Vec<_>>()
     };
     let launch = unique(
-        "launch_game tracking",
         image
-            .find(b"launch_game")
+            .string_refs(b"launch_game")
             .into_iter()
-            .flat_map(|name| image.lea_refs(name))
             .filter_map(|site| image.function_start(site))
             .filter(|&function| calls(function).contains(&gate))
             .collect(),
+        "notrack: launch_game tracking",
     )?;
     let asks_gate = |target: usize| -> Result<usize, String> {
         let called = calls(target);
@@ -247,7 +239,7 @@ fn locate(image: &Image) -> Result<(usize, usize, Tracker), String> {
     };
     let candidates = calls(launch)
         .into_iter()
-        .filter(|&target| target != gate && image.function_start(target) == Some(target));
+        .filter(|&target| target != gate && image.function_at(target).is_some());
     let track = choose(candidates, Survivors::Agree, asks_gate).named("notrack: event tracker")?;
     passes_name_to_gate(image, track, gate)?;
     arguments::forwards(image, gate, GATE_ARGUMENTS).map_err(|refusal| refusal.describe("notrack: event gate"))?;
@@ -263,12 +255,9 @@ fn passes_name_to_gate(image: &Image, tracker: usize, gate: usize) -> Result<(),
     let (start, end) = image
         .function_bounds(tracker)
         .ok_or("notrack: event tracker has no unwind info")?;
-    let bytes = image
-        .read(start, end - start)
+    let code = image
+        .instructions(start, end - start)
         .ok_or("notrack: event tracker outside image")?;
-    let code: Vec<Instruction> = Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
-        .into_iter()
-        .collect();
     let probe = arguments::stack_probe(image, abi);
     let probing = |ins: &Instruction| ins.code() == Code::Call_rel32_64 && probe(ins.near_branch_target() as usize);
     name_reaches_gate(&code, abi, probing, |ins| branch_target(image, ins) == Some(gate))
@@ -277,10 +266,7 @@ fn passes_name_to_gate(image: &Image, tracker: usize, gate: usize) -> Result<(),
 fn branch_target(image: &Image, ins: &Instruction) -> Option<usize> {
     match ins.code() {
         Code::Call_rel32_64 | Code::Jmp_rel32_64 => Some(ins.near_branch_target() as usize),
-        Code::Call_rm64 if ins.is_ip_rel_memory_operand() => image
-            .read(ins.ip_rel_memory_address() as usize, 8)
-            .and_then(|slot| slot.try_into().ok())
-            .map(usize::from_le_bytes),
+        Code::Call_rm64 if ins.is_ip_rel_memory_operand() => image.read_usize(ins.ip_rel_memory_address() as usize),
         _ => None,
     }
 }
@@ -335,7 +321,7 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use super::Tracker;
     use crate::utils::arguments::Abi;
-    use crate::utils::image::testing::load;
+    use crate::utils::image::testing::{decoded, load};
     use crate::utils::pins::{Count, Pins};
 
     #[test]
@@ -354,12 +340,6 @@ mod tests {
         }
     }
 
-    fn decoded(code: &[u8]) -> Vec<iced_x86::Instruction> {
-        iced_x86::Decoder::with_ip(64, code, 0x1000, iced_x86::DecoderOptions::NONE)
-            .into_iter()
-            .collect()
-    }
-
     const GATE: u64 = 0x2000;
     const PROBE: u64 = 0x3000;
 
@@ -371,7 +351,7 @@ mod tests {
 
     fn reaches(abi: Abi, code: &[u8]) -> Result<(), String> {
         super::name_reaches_gate(
-            &decoded(code),
+            &decoded(0x1000, code),
             abi,
             |ins| ins.near_branch_target() == PROBE,
             |ins| ins.near_branch_target() == GATE,
