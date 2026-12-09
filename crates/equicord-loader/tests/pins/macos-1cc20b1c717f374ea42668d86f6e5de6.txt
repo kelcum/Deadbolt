@@ -1,6 +1,19 @@
 # Locator pins for macos build 1cc20b1c717f374ea42668d86f6e5de6.
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
 # First written at unix time 1796791846.
+actions.join_voice = 0x2ab6264
+actions.leave_voice = 0x2c56574
+actions.open_channel_link = 0x3f4fc1c
+actions.open_dm = 0x3f56414
+actions.play_sound_bytes = 0x4ab1fc4
+actions.play_voice_sound = 0x4ab0384
+actions.select_guild_after = 0x3eae278
+actions.set_custom_status = 0x707d1b4
+actions.set_status = 0x7744fe8
+actions.show_channel = 0x3f51a18
+actions.sound_count = 68
+actions.toggle_deafen = 0x2c4cde4
+actions.toggle_mute = 0x2c4cd38
 chat_bar.sticker_button = 0x392b4bc
 context_menus.builders.channel = 0x20e1cd4
 context_menus.builders.group_dm = 0x1938420

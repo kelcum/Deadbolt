@@ -1,6 +1,30 @@
 # Locator pins for windows build 61a206dc-1dc08000-1dc0235b.
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
 # First written at unix time 1796790921.
+actions.clipboard.0 = 0x9c76220
+actions.clipboard.1 = 0x9a4bf70
+actions.clipboard.2 = 0x9890a60
+actions.clipboard.3 = 0x63a7c80
+actions.clipboard.count = 4
+actions.join_voice = 0x5688059
+actions.leave_voice = 0x551e188
+actions.open_channel_link = 0x705f0a6
+actions.open_dm = 0x706a554
+actions.open_target = 0xe113bd0
+actions.play_sound_bytes = 0x7f990ef
+actions.play_voice_sound = 0x7f963fa
+actions.route_guild_offset = 0x68
+actions.route_model_offset = 0x12a0
+actions.route_read = 0x70ba715
+actions.select_guild_after = 0x7060daf
+actions.session = 0xa068562
+actions.set_custom_status = 0xdba0a2d
+actions.set_status = 0xb946460
+actions.show_channel = 0x7061a88
+actions.sound_count = 68
+actions.toggle_deafen = 0x565b580
+actions.toggle_mute = 0x565b490
+actions.update_entity = 0x9a4c2a0
 build_expiry.state = 0x9fac6a0
 chat_bar.sticker_button = 0x6bbcb48
 context_menus.builders.channel = 0x3ff6790

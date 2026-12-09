@@ -1,6 +1,18 @@
 # Locator pins for linux build 1bbb78e71769ddf86159727e803a7863dd1673e2.
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
 # First written at unix time 1796791640.
+actions.join_voice = 0xe1b8ea0
+actions.leave_voice = 0xe1a76a1
+actions.open_channel_link = 0xfbe3c28
+actions.open_dm = 0xfbec9fa
+actions.play_sound_bytes = 0x10f019cd
+actions.play_voice_sound = 0x10efeaae
+actions.select_guild_after = 0xf1fdb45
+actions.set_custom_status = 0x14581353
+actions.show_channel = 0xfbe5bbc
+actions.sound_count = 68
+actions.toggle_deafen = 0xe3ffba9
+actions.toggle_mute = 0xe3ffae5
 build_expiry.state = 0x17bafae0
 chat_bar.sticker_button = 0xf50c0d6
 context_menus.builders.channel = 0xd571f12
