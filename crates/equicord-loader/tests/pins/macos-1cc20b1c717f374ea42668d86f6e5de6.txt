@@ -14,3 +14,4 @@ image.typing_location.lea = 0x78f66cc
 image.typing_location.location = 0x13d70d10
 message_popover.downcast = 0x4528088
 message_render.row_body = 0x3d464d8
+profiles.about = 0xacbf04

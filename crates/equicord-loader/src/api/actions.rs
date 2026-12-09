@@ -493,6 +493,11 @@ fn located<T>(found: &Result<T, String>, name: &str) -> Result<(), String> {
         .map_err(|err| format!("{name} is not available on this build: {err}"))
 }
 
+// The guild open in the main window, 0 for none.
+pub fn guild() -> u64 {
+    GUILD.load(Ordering::Relaxed)
+}
+
 pub fn call(name: &str, args: &Value) -> Result<Value, String> {
     let id = |at: usize| {
         args[at]

@@ -63,6 +63,8 @@ definePlugin({
 | Send, edit, delete, react to or fetch messages on a user action | `equicord.messages` | |
 | Show a message or an edit only in this client | `equicord.gateway.dispatch` | |
 | Add badges, a name suffix or a block with buttons to a message, or show other text or another author name for it | `renderMessage` in the manifest, `equicord.messages.rerender` | |
+| Add sections and badges to user profiles | `renderProfile` in the manifest, `equicord.profiles.rerender` | |
+| Add text after names in the member list | `renderMember` in the manifest, `equicord.profiles.rerender` | |
 | Call Discord's API as the client does | `equicord.RestAPI` | `plugins/relationshipNotifier` |
 | Fetch an https URL without the token | `fetch` | `plugins/clearURLs` |
 | Keep data between starts | `equicord.storage` | `plugins/relationshipNotifier` |
@@ -74,7 +76,7 @@ definePlugin({
 | Call into Rust | `equicord.native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 
-Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar and message popover buttons, `renderMessage`, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
+Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar and message popover buttons, `renderMessage`, `renderProfile`, `renderMember`, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
 
 Three things to keep in mind:
 
@@ -97,6 +99,11 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 - `content` replaces the text Phoenix shows for the message, drawn with Phoenix's own markdown. Edits and copies still use the real text.
 - `authorName` replaces the author's name in the header, which only the first message of a group has.
 - A decoration with `position: "header"` is added after the author's name as plain text in the name's color. Every other decoration is drawn in a row under the message text, where it can have an icon, a color, a `tooltip` and an `onClick`. A decoration or button with `onClick` calls it when clicked.
+
+`renderProfile(user, context)` is asked once for each user whose popout or full profile Phoenix shows, and `renderMember(user, context)` once for each user in a member list, with the user from `equicord.stores` when it has it. The answers show from the next frame on and are kept until `equicord.profiles.rerender(userId)` asks again.
+
+- Sections and badges go under the popout's content and after the note of the full profile, not into Phoenix's own badge row.
+- A member decoration is added to the name as text. The DM list and the name color are not covered yet.
 
 `equicord.gateway.dispatch(event, data)` makes Phoenix take in an event as if the gateway had sent it, only in this client, like a bot message only you see or a local edit. Phoenix takes it in on its gateway thread with the next frame or within half a second, whichever comes first. Nothing is sent to Discord for it. Plugins and the state copy see it like any other event. Only message, reaction, typing and presence events are taken.
 

@@ -6,6 +6,8 @@
     const requests = new Map();
     const rendered = new Map();
     let renderWarned = false;
+    const profileRendered = new Map();
+    let profileWarned = false;
     let plugin = null;
 
     const format = value => {
@@ -933,6 +935,11 @@
                 actionLater("playAudio", typeof source === "string" ? source : Array.from(source instanceof ArrayBuffer ? new Uint8Array(source) : source), Number(volume)),
             readClipboard: () => actionLater("readClipboard"),
         }),
+        profiles: Object.freeze({
+            rerender(userId) {
+                host.rerenderProfiles(userId === undefined ? undefined : String(userId));
+            },
+        }),
         users: Object.freeze({
             get(id) {
                 const user = host.getUser(String(id));
@@ -986,6 +993,8 @@
             const popover = plugin.messagePopoverButton;
             if (popover) guard("messagePopoverButton", () => messagePopover.add({ ...popover, onClick: popover.onClick?.bind(plugin) }));
             if (plugin.renderMessage) host.renders(true);
+            if (plugin.renderProfile) host.profileRenders("profile", true);
+            if (plugin.renderMember) host.profileRenders("member", true);
             for (const command of plugin.commands ?? []) guard(`command ${command?.name}`, () => registerCommand(command));
             const result = plugin.start?.();
             if (result instanceof Promise) result.catch(error => log.error("start:", error));
@@ -1008,6 +1017,7 @@
             popoverClicks = null;
             menuOpens = null;
             rendered.clear();
+            profileRendered.clear();
             commands.clear();
             commandSends = null;
         },
@@ -1051,6 +1061,53 @@
             const result = rendered.get(messageId);
             const [, kind, i, j] = /^([da])(\d+)(?:\.(\d+))?$/.exec(key) ?? [];
             const fn = kind === "d" ? result?.decorations?.[i]?.onClick : result?.accessories?.[i]?.buttons?.[j]?.onClick;
+            if (typeof fn === "function") guard("click", () => fn());
+        },
+        renderProfile(json) {
+            const { surface, user, userId, guildId, member } = JSON.parse(json);
+            const isMember = surface === "member";
+            const context = isMember ? { userId, guildId, member, type: guildId ? "guild" : "dm" } : { userId, guildId, member };
+            const result = guard(isMember ? "renderMember" : "renderProfile", () =>
+                isMember ? plugin.renderMember?.(user, context) : plugin.renderProfile?.(user, context));
+            const key = `${surface}:${userId}`;
+            profileRendered.delete(key);
+            if (result instanceof Promise) {
+                if (!profileWarned) log.warn(`${isMember ? "renderMember" : "renderProfile"} returned a promise, its answer is ignored`);
+                profileWarned = true;
+                return undefined;
+            }
+            if (!result) return undefined;
+            profileRendered.set(key, result);
+            if (profileRendered.size > 1024) profileRendered.delete(profileRendered.keys().next().value);
+            const click = (fn, key) => typeof fn === "function" ? key : undefined;
+            const text = value => typeof value === "string" ? value : undefined;
+            const badge = (badge, key) => ({
+                text: text(badge.text),
+                icon: text(badge.icon),
+                image: text(badge.image),
+                color: text(badge.color),
+                tooltip: text(badge.tooltip),
+                click: click(badge.onClick, key),
+            });
+            return JSON.stringify({
+                sections: (result.sections ?? []).map((section, i) => ({
+                    title: text(section.title),
+                    lines: (section.lines ?? []).map(line => typeof line === "string"
+                        ? { text: line }
+                        : { text: String(line.text ?? ""), color: text(line.color) }),
+                    buttons: (section.buttons ?? []).map((button, j) => ({
+                        label: String(button.label ?? ""),
+                        click: click(button.onClick, `s${i}.${j}`),
+                    })),
+                })),
+                badges: (result.badges ?? []).map((entry, i) => badge(entry, `b${i}`)),
+                decorations: (result.decorations ?? []).map(entry => ({ text: text(entry.text) })),
+            });
+        },
+        profileClick(surface, userId, key) {
+            const result = profileRendered.get(`${surface}:${userId}`);
+            const [, kind, i, j] = /^([sb])(\d+)(?:\.(\d+))?$/.exec(key) ?? [];
+            const fn = kind === "s" ? result?.sections?.[i]?.buttons?.[j]?.onClick : result?.badges?.[i]?.onClick;
             if (typeof fn === "function") guard("click", () => fn());
         },
         before(event, json) {

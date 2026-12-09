@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use crate::api::gateway::Verdict;
 use crate::api::message_render::{self, Click, Shown};
+use crate::api::profiles;
 use crate::api::settings_model;
 use crate::patches::declared;
 use crate::plugins::{self, Dev};
@@ -48,6 +49,12 @@ pub enum Task {
         stamp: u64,
     },
     Click(Click),
+    // Asks the plugins that render profiles or member rows about one user Phoenix shows.
+    Profile {
+        shown: profiles::Shown,
+        generation: u64,
+    },
+    ProfileClick(profiles::Click),
     // Unloads the plugin with this name, then loads the source if there is one.
     Reload {
         name: String,
@@ -353,6 +360,14 @@ pub fn start() {
         },
         |click| {
             send(Task::Click(click));
+        },
+    );
+    profiles::connect(
+        |shown, generation| {
+            send(Task::Profile { shown, generation });
+        },
+        |click| {
+            send(Task::ProfileClick(click));
         },
     );
     settings_model::on_change(|key| {

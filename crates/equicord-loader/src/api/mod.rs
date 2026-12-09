@@ -13,6 +13,8 @@ pub mod message_render;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod notifications;
 #[cfg(any(windows, target_os = "linux"))]
+pub mod profiles;
+#[cfg(any(windows, target_os = "linux"))]
 pub mod recognition;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod rest;

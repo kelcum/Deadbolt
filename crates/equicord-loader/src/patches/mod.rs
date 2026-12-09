@@ -12,11 +12,15 @@ pub mod gateway;
 #[cfg(windows)]
 pub mod krisp;
 #[cfg(windows)]
+pub mod member_list;
+#[cfg(windows)]
 pub mod message_popover;
 #[cfg(windows)]
 pub mod message_render;
 #[cfg(windows)]
 pub mod messages;
+#[cfg(windows)]
+pub mod profiles;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod relaunch;
 #[cfg(windows)]

@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use super::{Source, Task};
 use crate::api::gateway::{self, Verdict};
 use crate::api::message_render::{self, Rendered};
+use crate::api::profiles::{self, Surface};
 use crate::api::settings_model::{Choice, Choices, Literal, Setting};
 use crate::api::{chat_bar, context_menu, message_popover, rest, settings_model, stores};
 use crate::patches::declared;
@@ -60,6 +61,8 @@ struct Shared {
     subscriptions: RefCell<Subscriptions>,
     settings: RefCell<HashMap<String, Value>>,
     renderers: RefCell<HashSet<String>>,
+    profile_renderers: RefCell<HashSet<String>>,
+    member_renderers: RefCell<HashSet<String>>,
 }
 
 struct Loaded {
@@ -380,6 +383,28 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         }
         message_render::set_renderers(renderers.len());
     });
+    let (owner, state) = (name.to_owned(), shared.clone());
+    set!("profileRenders", move |surface: String, renders: bool| {
+        let (surface, renderers) = match surface.as_str() {
+            "profile" => (Surface::Profile, &state.profile_renderers),
+            "member" => (Surface::Member, &state.member_renderers),
+            _ => return,
+        };
+        let mut renderers = renderers.borrow_mut();
+        if renders {
+            renderers.insert(owner.clone());
+        } else {
+            renderers.remove(&owner);
+        }
+        profiles::set_renderers(surface, renderers.len());
+    });
+    set!("rerenderProfiles", |user: Option<String>| {
+        match user.map(|user| user.parse()) {
+            Some(Ok(user)) => profiles::refresh(Some(user)),
+            Some(Err(_)) => {}
+            None => profiles::refresh(None),
+        }
+    });
     set!("rerender", |message: Option<String>| {
         match message.map(|message| message.parse()) {
             Some(Ok(message)) => message_render::refresh(Some(message)),
@@ -640,6 +665,15 @@ impl Engine {
         if renderers.remove(name) {
             message_render::set_renderers(renderers.len());
         }
+        for (surface, renderers) in [
+            (Surface::Profile, &self.shared.profile_renderers),
+            (Surface::Member, &self.shared.member_renderers),
+        ] {
+            let mut renderers = renderers.borrow_mut();
+            if renderers.remove(name) {
+                profiles::set_renderers(surface, renderers.len());
+            }
+        }
     }
 
     fn stop(&mut self, index: usize) {
@@ -804,6 +838,41 @@ impl Engine {
                     }
                 }
                 message_render::answer(shown.message, generation, stamp, rendered);
+            }
+            Task::Profile { shown, generation } => {
+                let context = profiles::context(&shown).to_string();
+                let mut rendered = profiles::Rendered::default();
+                let shared = self.shared.clone();
+                let renderers = match shown.surface {
+                    Surface::Profile => &shared.profile_renderers,
+                    Surface::Member => &shared.member_renderers,
+                };
+                for index in 0..self.loaded.len() {
+                    let name = self.loaded[index].plugin.name;
+                    if !self.loaded[index].running || !renderers.borrow().contains(name) {
+                        continue;
+                    }
+                    let answer = self.call(index, TASK_LIMIT, |_, bridge| {
+                        bridge
+                            .get::<_, Function>("renderProfile")?
+                            .call::<_, Option<String>>((context.as_str(),))
+                    });
+                    if let Some(answer) = answer.flatten().and_then(|json| serde_json::from_str(&json).ok()) {
+                        profiles::parse(name, &shown, &answer, &mut rendered);
+                    }
+                }
+                profiles::answer(shown, generation, rendered);
+            }
+            Task::ProfileClick(click) => {
+                if let Some(index) = self.running(&click.plugin) {
+                    self.call(index, TASK_LIMIT, |_, bridge| {
+                        bridge.get::<_, Function>("profileClick")?.call::<_, ()>((
+                            click.surface.name(),
+                            click.user.to_string(),
+                            click.key.as_str(),
+                        ))
+                    });
+                }
             }
             Task::Click(click) => {
                 if let Some(index) = self.running(&click.plugin) {

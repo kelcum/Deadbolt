@@ -123,6 +123,55 @@ declare namespace Equicord {
         /** Asked once for each message Phoenix shows, on the JS thread. The answer is kept until the message changes or
          * equicord.messages.rerender is called. Answer at once: a promise is ignored. Windows only for now. */
         renderMessage?(message: Equicord.RawMessage, context: Equicord.MessageContext): Equicord.MessageRender | void;
+        /** Asked once for each user whose profile popout or full profile Phoenix shows, on the JS thread. The answer is
+         * kept until equicord.profiles.rerender is called. Answer at once: a promise is ignored. Windows only for now. */
+        renderProfile?(user: Equicord.RawUser, context: Equicord.ProfileContext): Equicord.ProfileRender | void;
+        /** Asked once for each user Phoenix shows in a member list, like renderProfile. The DM list is not covered. */
+        renderMember?(user: Equicord.RawUser, context: Equicord.MemberContext): Equicord.MemberRender | void;
+    }
+
+    interface ProfileContext {
+        userId: string;
+        guildId: string | null;
+        /** The member in that guild, when equicord.stores knows it. */
+        member: RawMember | null;
+    }
+
+    interface MemberContext extends ProfileContext {
+        /** "dm" in a group DM's member list, where guildId is null. */
+        type: "guild" | "dm";
+    }
+
+    /** Colors are "#rgb" or "#rrggbb". */
+    interface ProfileRender {
+        /** Blocks at the end of the popout and of the full profile's about section. */
+        sections?: ProfileSection[];
+        /** A row above the plugin sections, not in Phoenix's own badge row. */
+        badges?: ProfileBadge[];
+    }
+
+    interface ProfileSection {
+        title?: string;
+        lines?: (string | { text: string; color?: string; })[];
+        buttons?: { label: string; onClick(): void; }[];
+    }
+
+    /** Needs text, an icon or an image. tooltip and onClick turn the text into a small button. */
+    interface ProfileBadge {
+        text?: string;
+        /** A Phoenix icon path such as "icons/Star.svg". */
+        icon?: string;
+        /** An https image URL, drawn 20 px square. */
+        image?: string;
+        /** The color of the text or icon. */
+        color?: string;
+        tooltip?: string;
+        onClick?(): void;
+    }
+
+    interface MemberRender {
+        /** Added after the name as plain text in the name's color. */
+        decorations?: { text: string; }[];
     }
 
     /** Values of equicord.commands.ApplicationCommandOptionType: SUB_COMMAND 1, STRING 3, INTEGER 4, BOOLEAN 5,
@@ -626,6 +675,10 @@ declare const equicord: {
     readonly messagePopover: {
         /** Returns a function that removes the button. */
         add(button: Equicord.MessagePopoverButton): () => void;
+    };
+    readonly profiles: {
+        /** Asks renderProfile and renderMember again for one user, or for every user when no id is given. */
+        rerender(userId?: string): void;
     };
     /** Users Phoenix has cached, and the signed in user. Undefined for anyone else. */
     readonly users: {

@@ -2042,3 +2042,59 @@ fn a_plugin_renders_a_message_and_gets_its_clicks() {
     }));
     assert_eq!(rig.storage("TestRender")["tipped"], json!("4"));
 }
+
+#[test]
+fn a_plugin_renders_a_profile_and_a_member_row_and_gets_its_clicks() {
+    let _serial = profiles::SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut rig = Rig::new();
+    rig.load(
+        "TestProfile",
+        r#"equicord.definePlugin({
+            renderProfile(user, context) {
+                equicord.storage.set("profile", { id: user.id, userId: context.userId, guildId: context.guildId });
+                return {
+                    badges: [{ text: "Donor", tooltip: "Thanks", onClick() { equicord.storage.set("badge", context.userId); } }],
+                    sections: [{ title: "Time", lines: ["12:00"], buttons: [{ label: "Copy", onClick() { equicord.storage.set("copied", context.userId); } }] }],
+                };
+            },
+            renderMember(user, context) {
+                equicord.storage.set("member", { id: user.id, type: context.type });
+                return { decorations: [{ text: "(she/her)" }] };
+            },
+        })"#,
+    );
+    let shown = profiles::Shown {
+        surface: profiles::Surface::Profile,
+        user: 390884143749136386,
+        guild: 1,
+    };
+    rig.engine.handle(Task::Profile {
+        shown,
+        generation: u64::MAX,
+    });
+    assert_eq!(
+        rig.storage("TestProfile")["profile"],
+        json!({ "id": "390884143749136386", "userId": "390884143749136386", "guildId": "1" })
+    );
+    rig.engine.handle(Task::Profile {
+        shown: profiles::Shown {
+            surface: profiles::Surface::Member,
+            guild: 0,
+            ..shown
+        },
+        generation: u64::MAX,
+    });
+    assert_eq!(
+        rig.storage("TestProfile")["member"],
+        json!({ "id": "390884143749136386", "type": "dm" })
+    );
+    for (key, stored) in [("s0.0", "copied"), ("b0", "badge")] {
+        rig.engine.handle(Task::ProfileClick(profiles::Click {
+            plugin: "TestProfile".to_owned(),
+            surface: profiles::Surface::Profile,
+            user: 390884143749136386,
+            key: key.to_owned(),
+        }));
+        assert_eq!(rig.storage("TestProfile")[stored], json!("390884143749136386"));
+    }
+}
