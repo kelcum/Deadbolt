@@ -112,8 +112,8 @@ declare namespace Equicord {
         onBeforeMessageSend?(channelId: string, message: Equicord.OutgoingMessage): void | Equicord.Cancel;
         /** Runs before a message edit is saved. Change message.content to rewrite it, return { cancel: true } to stop it. */
         onBeforeMessageEdit?(channelId: string, messageId: string, message: Equicord.EditedMessage): void | Equicord.Cancel;
-        /** Rows added to Discord's right click menus while the plugin runs. */
-        contextMenus?: { [M in keyof MenuContexts]?: MenuItem<MenuContexts[M]>[]; };
+        /** Rows added to Discord's right click menus while the plugin runs. A function is asked once each time the menu opens. */
+        contextMenus?: { [M in keyof MenuContexts]?: MenuItem<MenuContexts[M]>[] | MenuRows<MenuContexts[M]>; };
         /** Slash commands registered while the plugin runs. */
         commands?: Command[];
         /** An icon button in the chat input bar while the plugin runs. */
@@ -184,6 +184,8 @@ declare namespace Equicord {
         message: { messageId: string | null; channelId: string | null; authorId?: string | null; content?: string; };
         user: { userId: string | null; guildId: string | null; channelId: string | null; };
         channel: { channelId: string | null; };
+        thread: { channelId: string | null; };
+        gdm: { channelId: string | null; };
         guild: { guildId: string | null; };
     }
 
@@ -217,12 +219,27 @@ declare namespace Equicord {
         messageId: string;
     }
 
-    interface MenuItem<C> {
+    /** Asked on the JS thread once each time the menu opens, the rows show from the next frame on. Answer at once: a promise is ignored. */
+    type MenuRows<C> = (context: C) => MenuItem<C>[] | MenuItem<C> | undefined;
+
+    type MenuItem<C> = MenuRow<C> | { type: "separator"; visible?(context: C): boolean; };
+
+    interface MenuRow<C> {
         /** Up to 100 characters. */
         label: string;
+        /** A radio row unchecks the other rows of its group when clicked. */
+        type?: "radio";
+        group?: string;
         /** Draws the row red. */
         danger?: boolean;
-        onClick(context: C): void | Promise<void>;
+        /** Makes the row a checkbox, or the checked radio row. A boolean is flipped on click, a function is asked once each time the menu opens. */
+        checked?: boolean | ((context: C) => boolean);
+        /** Asked once each time the menu opens. False leaves the row out. */
+        visible?(context: C): boolean;
+        /** Opens a submenu, up to three levels deep. The server menu shows no submenus. */
+        children?: MenuItem<C>[];
+        /** checked is the row's new state for checkbox and radio rows. */
+        onClick?(context: C, checked?: boolean): void | Promise<void>;
     }
 
     interface MessageContext {
@@ -588,9 +605,13 @@ declare const equicord: {
     };
     /** Users Phoenix has cached or Equicord saw on the gateway, and the signed in user. Undefined for anyone else. */
     /** Appends rows to the end of a menu, after a separator. At most 32 per menu. Returns a function that removes the row.
+     * A function, or a row with a visible or checked function, is asked once each time the menu opens.
      * Rows are removed when the plugin stops. Windows only for now. */
     readonly contextMenu: {
-        add<M extends keyof Equicord.MenuContexts>(menu: M, item: Equicord.MenuItem<Equicord.MenuContexts[M]>): () => void;
+        add<M extends keyof Equicord.MenuContexts>(
+            menu: M,
+            item: Equicord.MenuItem<Equicord.MenuContexts[M]> | Equicord.MenuRows<Equicord.MenuContexts[M]>,
+        ): () => void;
     };
     /** Icon buttons after Phoenix's own at the end of the chat input, at most 16. Removed when the plugin stops.
      * Windows only for now. */

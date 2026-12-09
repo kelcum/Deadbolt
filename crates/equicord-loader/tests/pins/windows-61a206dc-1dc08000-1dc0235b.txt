@@ -3,10 +3,12 @@
 # First written at unix time 1796792757.
 chat_bar.sticker_button = 0x6bbcb48
 context_menus.builders.channel = 0x3ff6790
+context_menus.builders.group_dm = 0x2f48be0
 context_menus.builders.guild = 0x73b81af
 context_menus.builders.guild_click = 0xfda8a90
 context_menus.builders.message = 0x6954925
 context_menus.builders.user = 0x11b1260
+context_menus.rows.leyline_check_offset = 0x474
 context_menus.rows.leyline_danger_offset = 0x481
 context_menus.rows.leyline_push = 0x73b3599
 context_menus.rows.leyline_row_new = 0x8b6fe90
@@ -18,6 +20,9 @@ context_menus.rows.mana_row_size = 0x210
 context_menus.rows.message_channel_offset = 0x80
 context_menus.rows.message_id_offset = 0x88
 context_menus.rows.message_record_offset = 0x70
+gateway.frame_handler = 0xd31c2e0
+gateway_wake.deadline = 0xd31bd40
+gateway_wake.tick = 0xd3213d0
 gpui.fields.button_disabled_offset = 0x315
 gpui.fields.button_icon_offset = 0x312
 gpui.fields.icons.checkmark_large_bold = 110

@@ -548,18 +548,68 @@
     const reactionPath = (channelId, messageId, emoji, user) => `${messagePath(channelId, messageId)}/reactions/${encodeURIComponent(emoji)}/${user}`;
     const body = response => response.body;
     const menuItems = new Map();
+    const menuAnswered = new Map();
+    const menuProviders = new Map();
     let menuClicks = null;
+    let menuOpens = null;
+    const shownIn = (item, context) => typeof item?.visible !== "function" || !!item.visible.call(plugin, context);
+    const menuChildren = (item, context) => item.type === "separator" ? [] : (item.children ?? []).filter(child => shownIn(child, context));
+    const menuSpec = (item, context) => {
+        if (item?.type === "separator") return { kind: "separator" };
+        if (typeof item?.label !== "string") throw new TypeError("a menu item needs a label");
+        const checked = typeof item.checked === "function" ? item.checked.call(plugin, context) : item.checked;
+        return {
+            label: item.label,
+            kind: item.type === "radio" ? "radio" : checked !== undefined ? "checkbox" : "action",
+            danger: !!item.danger,
+            checked: !!checked,
+            group: item.group === undefined ? undefined : String(item.group),
+            children: menuChildren(item, context).map(child => menuSpec(child, context)),
+        };
+    };
+    // In the order Rust hands out the ids: each row, then its children.
+    const menuNodes = (item, context) => [item, ...menuChildren(item, context).flatMap(child => menuNodes(child, context))];
+    const decides = item => typeof item?.visible === "function" || typeof item?.checked === "function" || (item?.children ?? []).some(decides);
+    const onMenuOpen = ({ menu, serial, context }) => {
+        const rows = [];
+        for (const provider of menuProviders.get(menu) ?? []) {
+            const given = guard("contextMenu", () => provider.call(plugin, context));
+            if (given instanceof Promise) log.warn("a context menu function returned a promise, its rows are ignored");
+            else for (const item of [given ?? []].flat()) if (shownIn(item, context)) rows.push(item);
+        }
+        const specs = guard("contextMenu", () => rows.map(item => menuSpec(item, context))) ?? [];
+        const result = JSON.parse(host.answerMenu(serial, JSON.stringify(specs)));
+        if ("error" in result) return log.error("contextMenu:", result.error);
+        const nodes = rows.flatMap(item => menuNodes(item, context));
+        result.value.forEach((id, index) => menuAnswered.set(id, nodes[index]));
+        while (menuAnswered.size > 1024) menuAnswered.delete(menuAnswered.keys().next().value);
+    };
+    const onMenuClick = ({ id, context, checked }) => {
+        const node = menuItems.get(id) ?? menuAnswered.get(id);
+        return node?.onClick?.call(plugin, context, checked ?? undefined);
+    };
     const contextMenu = Object.freeze({
         add(menu, item) {
-            if (typeof item?.label !== "string" || typeof item.onClick !== "function") {
-                throw new TypeError("a menu item needs a label and an onClick function");
+            menu = String(menu);
+            menuClicks ??= listen("after")("equicord:contextMenu", onMenuClick);
+            if (typeof item === "function" || decides(item)) {
+                const provider = typeof item === "function" ? item : () => [item];
+                const error = host.provideMenu(menu, true);
+                if (error) throw new Error(error);
+                if (!menuProviders.has(menu)) menuProviders.set(menu, new Set());
+                menuProviders.get(menu).add(provider);
+                menuOpens ??= listen("after")("equicord:contextMenuOpen", onMenuOpen);
+                return () => {
+                    if (menuProviders.get(menu)?.delete(provider)) host.provideMenu(menu, false);
+                };
             }
-            const result = JSON.parse(host.addMenuItem(String(menu), item.label, !!item.danger));
+            const result = JSON.parse(host.addMenuItem(menu, JSON.stringify(menuSpec(item))));
             if ("error" in result) throw new Error(result.error);
-            menuItems.set(result.value, item.onClick);
-            menuClicks ??= listen("after")("equicord:contextMenu", ({ id, context }) => menuItems.get(id)?.(context));
+            menuNodes(item).forEach((node, index) => menuItems.set(result.value[index], node));
             return () => {
-                if (menuItems.delete(result.value)) host.removeMenuItem(result.value);
+                if (!menuItems.has(result.value[0])) return;
+                for (const id of result.value) menuItems.delete(id);
+                host.removeMenuItem(result.value[0]);
             };
         },
     });
@@ -927,7 +977,7 @@
             if (plugin.onBeforeMessageSend) equicord.messages.onBeforeSend(plugin.onBeforeMessageSend.bind(plugin));
             if (plugin.onBeforeMessageEdit) equicord.messages.onBeforeEdit(plugin.onBeforeMessageEdit.bind(plugin));
             for (const [menu, items] of Object.entries(plugin.contextMenus ?? {})) {
-                for (const item of items) contextMenu.add(menu, { ...item, onClick: item.onClick?.bind(plugin) });
+                for (const item of [items].flat()) guard(`contextMenus.${menu}`, () => contextMenu.add(menu, item));
             }
             const button = plugin.chatBarButton;
             if (button) {
@@ -949,11 +999,14 @@
             for (const id of timers.keys()) host.clearTimer(id);
             timers.clear();
             menuItems.clear();
+            menuAnswered.clear();
+            menuProviders.clear();
             menuClicks = null;
             chatBarButtons.clear();
             chatBarClicks = null;
             popoverButtons.clear();
             popoverClicks = null;
+            menuOpens = null;
             rendered.clear();
             commands.clear();
             commandSends = null;

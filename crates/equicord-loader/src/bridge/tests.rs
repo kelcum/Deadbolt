@@ -819,6 +819,56 @@ fn message_popover_buttons_get_the_clicked_message_and_leave_when_the_plugin_sto
 }
 
 #[test]
+fn menu_functions_are_asked_once_per_opening_and_checkboxes_report_their_state() {
+    use crate::api::context_menu::{self, Kind, Menu};
+    let mut rig = Rig::new();
+    rig.load(
+        "TestMenuRows",
+        r#"equicord.definePlugin({
+            contextMenus: {
+                gdm: ctx => ctx.channelId === "5" ? [{ label: "Menu test five", onClick() { equicord.storage.set("five", "contextMenus" in this) } }] : undefined,
+                thread: [
+                    { label: "Menu test tools", children: [
+                        { type: "separator" },
+                        { label: "Menu test bold", checked: false, onClick(ctx, checked) { equicord.storage.set("bold", checked) } },
+                    ] },
+                    { label: "Menu test hidden", visible: ctx => ctx.channelId === "7", onClick() {} },
+                ],
+            },
+        })"#,
+    );
+    let tools = context_menu::items(Menu::Thread)
+        .into_iter()
+        .find(|item| item.label == "Menu test tools")
+        .unwrap();
+    assert_eq!(
+        tools.children.iter().map(|child| child.kind).collect::<Vec<_>>(),
+        [Kind::Separator, Kind::Checkbox]
+    );
+    context_menu::clicked(tools.children[1].id, json!({ "channelId": "6" }));
+    rig.pump();
+    assert_eq!(rig.storage("TestMenuRows")["bold"], true);
+
+    let serial = context_menu::open(Menu::GroupDm, json!({ "channelId": "5" }));
+    rig.pump();
+    let rows = context_menu::rows(Menu::GroupDm, serial);
+    assert_eq!(rows.iter().map(|row| row.label).collect::<Vec<_>>(), ["Menu test five"]);
+    context_menu::clicked(rows[0].id, json!({ "channelId": "5" }));
+    rig.pump();
+    assert_eq!(rig.storage("TestMenuRows")["five"], true);
+
+    let hidden = |channel: &str, rig: &mut Rig| {
+        let serial = context_menu::open(Menu::Thread, json!({ "channelId": channel }));
+        rig.pump();
+        !context_menu::rows(Menu::Thread, serial)
+            .iter()
+            .any(|row| row.label == "Menu test hidden")
+    };
+    assert!(hidden("8", &mut rig));
+    assert!(!hidden("7", &mut rig));
+}
+
+#[test]
 fn a_dropped_engine_takes_its_gateway_handlers_with_it() {
     const FRAME: &[u8] = br#"{"t":"TEST_LEFTOVER","s":1,"op":0,"d":{}}"#;
     let mut rig = Rig::new();

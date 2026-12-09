@@ -311,18 +311,39 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         .to_string()
     });
     let owner = name.to_owned();
-    set!("addMenuItem", move |menu: String, label: String, danger: bool| {
+    set!("addMenuItem", move |menu: String, spec: String| {
         let added = context_menu::Menu::parse(&menu)
             .ok_or_else(|| format!("unknown menu {menu}"))
-            .and_then(|menu| context_menu::add(&owner, menu, &label, danger));
+            .and_then(|menu| {
+                let spec = serde_json::from_str(&spec).map_err(|err| err.to_string())?;
+                context_menu::add(&owner, menu, &spec)
+            });
         match added {
-            Ok(id) => json!({ "value": id }),
+            Ok(ids) => json!({ "value": ids }),
             Err(error) => json!({ "error": error }),
         }
         .to_string()
     });
     let owner = name.to_owned();
     set!("removeMenuItem", move |id: u32| context_menu::remove(&owner, id));
+    let owner = name.to_owned();
+    set!("provideMenu", move |menu: String, on: bool| {
+        context_menu::Menu::parse(&menu)
+            .map(|menu| context_menu::provide(&owner, menu, on))
+            .ok_or_else(|| format!("unknown menu {menu}"))
+            .err()
+    });
+    let owner = name.to_owned();
+    set!("answerMenu", move |serial: f64, rows: String| {
+        let answered = serde_json::from_str(&rows)
+            .map_err(|err| err.to_string())
+            .and_then(|rows| context_menu::answer(&owner, serial as usize, &rows));
+        match answered {
+            Ok(ids) => json!({ "value": ids }),
+            Err(error) => json!({ "error": error }),
+        }
+        .to_string()
+    });
     let owner = name.to_owned();
     set!("addChatBarButton", move |icon: String, tooltip: String| {
         match chat_bar::add(&owner, &icon, &tooltip) {

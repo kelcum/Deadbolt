@@ -2,6 +2,12 @@
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
 # First written at unix time 1796796608.
 chat_bar.sticker_button = 0x50b9a6c
+context_menus.builders.channel = 0x2d73106
+context_menus.builders.group_dm = 0x2201736
+context_menus.builders.guild = 0x5f1a8c5
+context_menus.builders.guild_click = 0x2de096f
+context_menus.builders.message = 0x55872f1
+context_menus.builders.user = 0xc415bc
 message_popover.append = 0x853b3
 message_popover.bar_button = 0x61d05ab
 message_popover.click.action_offset = 0x18

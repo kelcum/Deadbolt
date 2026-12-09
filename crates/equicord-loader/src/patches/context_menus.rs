@@ -1,21 +1,21 @@
 // Phoenix builds the rows of each context menu in one function per menu and returns them in a
-// Vec. The message, user and channel menus hold mana rows, the server menu leyline rows. The
-// hooks append the plugin rows once the builder returns. See docs/re/context-menus.md.
+// Vec. The message, user, channel and group DM menus hold mana rows, the server menu leyline rows.
+// The hooks append the plugin rows once the builder returns. See docs/re/context-menus.md.
 
-use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 use serde_json::{json, Value};
 
-use crate::api::context_menu::{self, Item, Menu};
+use crate::api::context_menu::{self, Item, Kind, Menu};
+use crate::api::stores;
 use crate::components::gpui::{self, SharedString};
 use crate::utils::arguments;
 use crate::utils::hook::{Hook, Trampoline};
 use crate::utils::image::Image;
-use crate::utils::sync::lock;
 use crate::LogOnce;
 
 const ID_PREFIX: &str = "equicord-menu-";
@@ -27,6 +27,13 @@ const SHARED_STRING: usize = 0x18;
 const ACTION: u64 = 2;
 const ACTION_RC: usize = 0x10;
 const ACTION_ROW: usize = 0x20;
+// A mana submenu: tag, the Rc and vtable of the closure that builds its rows, 2 for no second closure, then the row.
+const SUBMENU: u64 = 1;
+const SUBMENU_RC: usize = 0x08;
+const SUBMENU_NONE: usize = 0x18;
+const SUBMENU_ROW: usize = 0x30;
+// The mana row constructor's two flags: the row has a check mark, and it is set.
+const CHECKABLE: u32 = 1;
 // The message the menu is for, as Phoenix keeps it. Read only once its two ids match the menu's.
 const RECORD_AUTHOR: usize = 0x1d0;
 const RECORD_CONTENT: usize = 0x1d8;
@@ -35,7 +42,7 @@ const AUTHOR_ID: usize = 0x38;
 const CONTENT_LIMIT: usize = 16 << 10;
 // The user menu's place: pairs of a tag and a channel id, in the order Phoenix picks from them.
 const USER_CHANNELS: [usize; 4] = [0x00, 0x20, 0x10, 0x40];
-const REMEMBERED: usize = 16;
+const THREAD_TYPES: [u64; 3] = [10, 11, 12];
 
 #[repr(C, align(16))]
 struct Row([u8; ROW_LIMIT]);
@@ -57,6 +64,16 @@ struct CallbackVtable {
     call: unsafe extern "C" fn(*const [usize; 3], *const c_void, *mut c_void, *mut c_void),
 }
 
+#[repr(C)]
+struct SubmenuVtable {
+    drop: usize,
+    size: usize,
+    align: usize,
+    call_once: unsafe extern "C" fn(*mut [usize; 3], *const [usize; 3], *mut c_void, *mut c_void) -> *mut [usize; 3],
+    call_mut: unsafe extern "C" fn(*mut [usize; 3], *const [usize; 3], *mut c_void, *mut c_void) -> *mut [usize; 3],
+    call: unsafe extern "C" fn(*mut [usize; 3], *const [usize; 3], *mut c_void, *mut c_void) -> *mut [usize; 3],
+}
+
 static CLICK: CallbackVtable = CallbackVtable {
     drop: 0,
     size: size_of::<[usize; 3]>(),
@@ -66,12 +83,22 @@ static CLICK: CallbackVtable = CallbackVtable {
     call: on_click,
 };
 
+static OPEN_SUBMENU: SubmenuVtable = SubmenuVtable {
+    drop: 0,
+    size: size_of::<[usize; 3]>(),
+    align: align_of::<usize>(),
+    call_once: on_submenu,
+    call_mut: on_submenu,
+    call: on_submenu,
+};
+
 #[derive(Debug, PartialEq)]
 struct Mana {
     row_new: usize,
     push: usize,
     size: usize,
     danger: Option<usize>,
+    submenus: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -80,6 +107,7 @@ struct Leyline {
     push: usize,
     size: usize,
     danger: usize,
+    check: Option<usize>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -92,9 +120,10 @@ struct MessageFields {
 static MANA: OnceLock<Mana> = OnceLock::new();
 static LEYLINE: OnceLock<Leyline> = OnceLock::new();
 static MESSAGE_FIELDS: OnceLock<MessageFields> = OnceLock::new();
-static CONTEXTS: Mutex<VecDeque<(usize, Value)>> = Mutex::new(VecDeque::new());
 static UNREADABLE_MESSAGE: LogOnce = LogOnce::new();
 static FAILED: LogOnce = LogOnce::new();
+// The last channel the channel menu was opened on, and whether it is a thread.
+static THREAD: AtomicU64 = AtomicU64::new(0);
 
 fn anchored(image: &Image, text: &[u8]) -> Result<(usize, usize), String> {
     let site = gpui::anchor(image, text)?;
@@ -179,27 +208,82 @@ fn mana(image: &Image, message: usize) -> Result<Mana, String> {
         row_new,
         push,
         size,
-        danger: mana_danger(image, size),
+        danger: mana_danger(image, size, row_new),
+        submenus: submenu_matches(image, submenu),
     })
 }
 
-// The red rows pass the danger color, 2, to a setter that stores it as one byte of the row.
-fn mana_danger(image: &Image, size: usize) -> Option<usize> {
-    let (start, site) = anchored(image, b"remove-emoji-reactions").ok()?;
-    let color = gpui::abi(image).0[2];
-    let (_, end) = image.function_bounds(start)?;
-    let body = code(image, site, end - site);
-    let setter = body.windows(3).find_map(|window| {
-        let sets = window[..2].iter().any(|ins| {
+// The submenu row builder writes the tag, the empty second closure and the row where the hook writes them.
+fn submenu_matches(image: &Image, submenu: usize) -> bool {
+    let Some((start, end)) = image.function_bounds(submenu) else {
+        return false;
+    };
+    let body = code(image, start, end - start);
+    let stores = |offset: usize, value: u64| {
+        body.iter().any(|ins| {
             ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_kind() == OpKind::Register
-                && ins.op0_register().full_register() == color
-                && ins.op1_kind() == OpKind::Immediate8
-                && ins.immediate8() == DANGER
-        });
-        (sets && window[2].mnemonic() == Mnemonic::Call)
-            .then(|| gpui::call_target(image, &window[2]))
-            .flatten()
+                && ins.op0_kind() == OpKind::Memory
+                && ins.memory_size() == iced_x86::MemorySize::UInt64
+                && ins.memory_base() != Register::RSP
+                && ins.memory_base() != Register::RBP
+                && ins.memory_displacement64() as usize == offset
+                && ins.op1_kind() == OpKind::Immediate32to64
+                && ins.immediate(1) == value
+        })
+    };
+    let row = body
+        .iter()
+        .any(|ins| ins.mnemonic() == Mnemonic::Lea && ins.memory_displacement64() as usize == SUBMENU_ROW);
+    stores(0, SUBMENU) && stores(SUBMENU_NONE, 2) && row
+}
+
+// The red rows pass the danger color, 2, to a setter that stores it as one byte of the row. The
+// message menu's reaction row shows it on Windows, Linux builds that row from a table, so Delete Channel stands in.
+// The row constructor clears the same byte.
+fn mana_danger(image: &Image, size: usize, row_new: usize) -> Option<usize> {
+    let cleared: Vec<usize> = code(image, row_new, 0x100)
+        .iter()
+        .filter_map(|ins| byte_store(ins, None))
+        .collect();
+    [&b"remove-emoji-reactions"[..], b"DELETE_CHANNEL"]
+        .into_iter()
+        .flat_map(|anchor| image.string_refs(anchor))
+        .filter_map(|site| danger_after(image, site, size))
+        .find(|offset| cleared.contains(offset))
+}
+
+fn danger_after(image: &Image, site: usize, size: usize) -> Option<usize> {
+    let color = gpui::abi(image).0[2];
+    let (_, end) = image.function_bounds(site)?;
+    let body = code(image, site, end - site);
+    // The last write to the color register before a call, `mov reg, 2` or `push 2; pop reg`.
+    let danger_before = |at: usize| {
+        let from = at.saturating_sub(5);
+        let last = (from..at).rev().find(|&i| {
+            body[i].op_count() > 0
+                && body[i].op0_kind() == OpKind::Register
+                && body[i].op0_register().full_register() == color
+        })?;
+        let ins = &body[last];
+        let two = match ins.mnemonic() {
+            Mnemonic::Mov => {
+                ins.op1_kind() != OpKind::Register
+                    && ins.op1_kind() != OpKind::Memory
+                    && ins.immediate(1) == u64::from(DANGER)
+            }
+            Mnemonic::Pop => {
+                last > 0
+                    && body[last - 1].mnemonic() == Mnemonic::Push
+                    && body[last - 1].op0_kind() == OpKind::Immediate8to64
+                    && body[last - 1].immediate(0) == u64::from(DANGER)
+            }
+            _ => false,
+        };
+        two.then_some(())
+    };
+    let setter = (0..body.len()).find_map(|at| {
+        danger_before(at)?;
+        gpui::call_target(image, &body[at])
     })?;
     let mut seen = vec![setter];
     seen.extend(
@@ -242,6 +326,22 @@ fn leyline(image: &Image, guild: usize) -> Result<Leyline, String> {
         push,
         size,
         danger,
+        check: leyline_check(image, guild, size),
+    })
+}
+
+// Hide Muted Channels is a check row: its constructor marks the row checkable, then stores the state in the next byte.
+fn leyline_check(image: &Image, guild: usize, size: usize) -> Option<usize> {
+    let site = image
+        .string_refs(b"hide-muted-channels")
+        .into_iter()
+        .find(|&site| image.function_start(site) == Some(guild))?;
+    let (_, constructor) = *outside_calls(image, guild).iter().find(|(at, _)| *at > site)?;
+    let (_, end) = image.function_bounds(constructor)?;
+    let body = code(image, constructor, end - constructor);
+    body.windows(2).find_map(|pair| {
+        let offset = byte_store(&pair[0], Some(1))?;
+        (byte_store(&pair[1], None) == Some(offset + 1) && offset + 1 < size).then_some(offset)
     })
 }
 
@@ -294,6 +394,7 @@ struct Targets {
     message: Result<usize, String>,
     user: Result<usize, String>,
     channel: Result<usize, String>,
+    group_dm: Result<usize, String>,
     guild: Result<usize, String>,
     guild_click: Result<usize, String>,
 }
@@ -303,6 +404,7 @@ fn targets(image: &Image) -> Targets {
         message: anchored(image, b"message_context_menu").map(|(start, _)| start),
         user: anchored(image, b"guild channel user menu").map(|(start, _)| start),
         channel: at_column(image, b"discord-desktop-channel-list/src/channel_menu.rs", 84),
+        group_dm: at_column(image, b"discord-desktop-friends/src/nav/menus/group_dm.rs", 15),
         guild: anchored(image, b"[STAFF] Test Guild Report").map(|(start, _)| start),
         guild_click: guild_click(image),
     }
@@ -320,33 +422,30 @@ fn id(value: u64) -> Option<String> {
     (value >> 22 != 0).then(|| value.to_string())
 }
 
-fn remember(context: Value) -> usize {
-    let mut contexts = lock(&CONTEXTS);
-    if let Some((serial, last)) = contexts.back() {
-        if *last == context {
-            return *serial;
-        }
-    }
-    let serial = contexts.back().map_or(1, |(serial, _)| serial + 1);
-    contexts.push_back((serial, context));
-    if contexts.len() > REMEMBERED {
-        contexts.pop_front();
-    }
-    serial
-}
-
 unsafe extern "C" fn on_click(action: *const [usize; 3], _: *const c_void, _: *mut c_void, _: *mut c_void) {
-    // SAFETY: our Rc holds the words append_mana wrote.
+    // SAFETY: our Rc holds the words mana_row wrote.
     let [item, serial, _] = unsafe { *action };
     let _ = catch_unwind(|| {
-        let context = lock(&CONTEXTS)
-            .iter()
-            .find(|(known, _)| *known == serial)
-            .map(|(_, context)| context.clone());
-        if let Some(context) = context {
+        if let Some(context) = context_menu::context(serial) {
             context_menu::clicked(item as u32, context);
         }
     });
+}
+
+unsafe extern "C" fn on_submenu(
+    rows: *mut [usize; 3],
+    data: *const [usize; 3],
+    _: *mut c_void,
+    _: *mut c_void,
+) -> *mut [usize; 3] {
+    // SAFETY: Phoenix hands the submenu closure an uninitialised Vec to fill, and our Rc holds the words mana_row wrote.
+    unsafe {
+        rows.write([0, align_of::<usize>(), 0]);
+        let [item, serial, _] = *data;
+        let children = catch_unwind(|| context_menu::children(item as u32)).unwrap_or_default();
+        guarded(|| append_mana(rows as usize, &children, serial, false));
+    }
+    rows
 }
 
 unsafe fn rc_closure(allocate: usize, item: u32, serial: usize) -> *mut Callback {
@@ -363,35 +462,71 @@ unsafe fn rc_closure(allocate: usize, item: u32, serial: usize) -> *mut Callback
     }
 }
 
+fn put(row: &mut Row, at: usize, value: usize) {
+    row.0[at..at + 8].copy_from_slice(&value.to_le_bytes());
+}
+
 /// # Safety
 ///
-/// `rows` is the Vec of mana rows the builder just returned.
-unsafe fn append_mana(rows: usize, items: &[Item], context: Value) {
+/// Called with Phoenix's allocator and the located mana constructors.
+unsafe fn mana_row(mana: &Mana, allocate: usize, item: &Item, serial: usize) -> Row {
+    let mut row = Row([0; ROW_LIMIT]);
+    if item.kind == Kind::Separator {
+        row.0[..8].copy_from_slice(&SEPARATOR.to_le_bytes());
+        return row;
+    }
+    // SAFETY: the located row constructor takes these arguments, see mana().
+    let inner = unsafe {
+        let row_new: extern "C" fn(*mut u8, *const SharedString, u32, u32) = std::mem::transmute(mana.row_new);
+        let label = SharedString::new(item.label);
+        let mut inner = Row([0; ROW_LIMIT]);
+        let checked = matches!(item.kind, Kind::Checkbox | Kind::Radio) && item.children.is_empty();
+        row_new(
+            inner.0.as_mut_ptr(),
+            &label,
+            if checked { CHECKABLE } else { 0 },
+            u32::from(checked && item.checked),
+        );
+        inner
+    };
+    // SAFETY: the caller's promise.
+    let rc = unsafe { rc_closure(allocate, item.id, serial) } as usize;
+    let offset = if !item.children.is_empty() && mana.submenus {
+        row.0[..8].copy_from_slice(&SUBMENU.to_le_bytes());
+        put(&mut row, SUBMENU_RC, rc);
+        put(&mut row, SUBMENU_RC + 8, &raw const OPEN_SUBMENU as usize);
+        put(&mut row, SUBMENU_NONE, 2);
+        SUBMENU_ROW
+    } else {
+        row.0[..8].copy_from_slice(&ACTION.to_le_bytes());
+        put(&mut row, ACTION_RC, rc);
+        put(&mut row, ACTION_RC + 8, &raw const CLICK as usize);
+        ACTION_ROW
+    };
+    row.0[offset..offset + mana.size - ACTION_ROW].copy_from_slice(&inner.0[..mana.size - ACTION_ROW]);
+    if let (true, Some(danger)) = (item.danger, mana.danger) {
+        row.0[offset + danger] = DANGER;
+    }
+    row
+}
+
+/// # Safety
+///
+/// `rows` is a Vec of mana rows, the one a builder just returned or a submenu's.
+unsafe fn append_mana(rows: usize, items: &[Item], serial: usize, separated: bool) {
     let (Some(mana), Some(allocate)) = (MANA.get(), gpui::allocator()) else {
         return;
     };
-    let serial = remember(context);
-    // SAFETY: the located row constructor and push take these arguments, see mana().
+    // SAFETY: the located push takes the Vec and a row, see mana().
     unsafe {
-        let row_new: extern "C" fn(*mut u8, *const SharedString, u32, u32) = std::mem::transmute(mana.row_new);
         let push: extern "C" fn(usize, *const u8) = std::mem::transmute(mana.push);
-        let mut row = Row([0; ROW_LIMIT]);
-        row.0[..8].copy_from_slice(&SEPARATOR.to_le_bytes());
-        push(rows, row.0.as_ptr());
-        for item in items {
-            let label = SharedString::new(item.label);
-            let mut inner = Row([0; ROW_LIMIT]);
-            row_new(inner.0.as_mut_ptr(), &label, 0, 0);
+        if separated && !items.is_empty() {
             let mut row = Row([0; ROW_LIMIT]);
-            row.0[..8].copy_from_slice(&ACTION.to_le_bytes());
-            let rc = rc_closure(allocate, item.id, serial);
-            row.0[ACTION_RC..ACTION_RC + 8].copy_from_slice(&(rc as usize).to_le_bytes());
-            row.0[ACTION_RC + 8..ACTION_ROW].copy_from_slice(&(&raw const CLICK as usize).to_le_bytes());
-            row.0[ACTION_ROW..mana.size].copy_from_slice(&inner.0[..mana.size - ACTION_ROW]);
-            if let (true, Some(danger)) = (item.danger, mana.danger) {
-                row.0[ACTION_ROW + danger] = DANGER;
-            }
+            row.0[..8].copy_from_slice(&SEPARATOR.to_le_bytes());
             push(rows, row.0.as_ptr());
+        }
+        for item in items {
+            push(rows, mana_row(mana, allocate, item, serial).0.as_ptr());
         }
     }
 }
@@ -407,12 +542,20 @@ unsafe fn append_leyline(rows: usize, items: &[Item]) {
     unsafe {
         let row_new: extern "C" fn(*mut u8, *const u8, usize, *const u8, usize) = std::mem::transmute(leyline.row_new);
         let push: extern "C" fn(usize, *const u8) = std::mem::transmute(leyline.push);
+        if items.is_empty() {
+            return;
+        }
         let mut row = Row([0; ROW_LIMIT]);
         row.0[..8].copy_from_slice(&SEPARATOR.to_le_bytes());
         push(rows, row.0.as_ptr());
         for item in items {
-            let id = format!("{ID_PREFIX}{}", item.id);
             let mut row = Row([0; ROW_LIMIT]);
+            if item.kind == Kind::Separator {
+                row.0[..8].copy_from_slice(&SEPARATOR.to_le_bytes());
+                push(rows, row.0.as_ptr());
+                continue;
+            }
+            let id = format!("{ID_PREFIX}{}", item.id);
             row_new(
                 row.0.as_mut_ptr(),
                 id.as_ptr(),
@@ -422,6 +565,10 @@ unsafe fn append_leyline(rows: usize, items: &[Item]) {
             );
             if item.danger {
                 row.0[leyline.danger] = DANGER;
+            }
+            if let (Kind::Checkbox | Kind::Radio, Some(check)) = (item.kind, leyline.check) {
+                row.0[check] = 1;
+                row.0[check + 1] = u8::from(item.checked);
             }
             push(rows, row.0.as_ptr());
         }
@@ -506,14 +653,32 @@ fn guarded(run: impl FnOnce()) {
 type Message = extern "C-unwind" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> usize;
 type User = extern "C-unwind" fn(usize, usize, usize, usize, usize, usize, usize) -> usize;
 type Channel = extern "C-unwind" fn(usize, usize, usize, usize) -> usize;
+type GroupDm = extern "C-unwind" fn(usize, usize, usize) -> usize;
 type Guild = extern "C-unwind" fn(usize, usize, usize, usize, usize) -> usize;
 type Click = extern "C-unwind" fn(usize, usize, usize, usize) -> usize;
 
 static MESSAGE: Trampoline<Message> = Trampoline::new();
 static USER: Trampoline<User> = Trampoline::new();
 static CHANNEL: Trampoline<Channel> = Trampoline::new();
+static GROUP_DM: Trampoline<GroupDm> = Trampoline::new();
 static GUILD: Trampoline<Guild> = Trampoline::new();
 static GUILD_CLICK: Trampoline<Click> = Trampoline::new();
+
+// Reads the context before the builder runs, and appends the rows of this opening after it returned.
+fn mana_menu(rows: usize, menu: Menu, context: impl FnOnce() -> Value, build: impl FnOnce() -> usize) -> usize {
+    let context = context_menu::wanted(menu)
+        .then(|| catch_unwind(AssertUnwindSafe(context)).ok())
+        .flatten();
+    let out = build();
+    if let Some(context) = context {
+        guarded(|| {
+            let serial = context_menu::open(menu, context);
+            // SAFETY: the builder returned its rows in `rows`.
+            unsafe { append_mana(rows, &context_menu::rows(menu, serial), serial, true) }
+        });
+    }
+    out
+}
 
 extern "C-unwind" fn on_message(
     rows: usize,
@@ -525,23 +690,14 @@ extern "C-unwind" fn on_message(
     e: usize,
     f: usize,
 ) -> usize {
-    let items = context_menu::items(Menu::Message);
-    let context = (!items.is_empty())
-        .then(|| {
-            catch_unwind(|| {
-                // SAFETY: Phoenix called the builder with its menu.
-                unsafe { message_context(menu) }
-            })
-            .ok()
-        })
-        .flatten();
-    // SAFETY: set before the entry is patched.
-    let out = unsafe { MESSAGE.original() }(rows, menu, a, b, c, d, e, f);
-    if let Some(context) = context {
-        // SAFETY: the builder returned its rows in `rows`.
-        guarded(|| unsafe { append_mana(rows, &items, context) });
-    }
-    out
+    mana_menu(
+        rows,
+        Menu::Message,
+        // SAFETY: Phoenix called the builder with its menu.
+        || unsafe { message_context(menu) },
+        // SAFETY: set before the entry is patched.
+        || unsafe { MESSAGE.original() }(rows, menu, a, b, c, d, e, f),
+    )
 }
 
 extern "C-unwind" fn on_user(
@@ -553,43 +709,69 @@ extern "C-unwind" fn on_user(
     a: usize,
     b: usize,
 ) -> usize {
-    let items = context_menu::items(Menu::User);
-    let context = (!items.is_empty())
-        .then(|| {
-            catch_unwind(|| {
-                // SAFETY: Phoenix called the builder with its place.
-                unsafe { user_context(user as u64, (tag as u64, guild as u64), place) }
-            })
-            .ok()
-        })
-        .flatten();
-    // SAFETY: set before the entry is patched.
-    let out = unsafe { USER.original() }(rows, user, tag, guild, place, a, b);
-    if let Some(context) = context {
-        // SAFETY: the builder returned its rows in `rows`.
-        guarded(|| unsafe { append_mana(rows, &items, context) });
+    mana_menu(
+        rows,
+        Menu::User,
+        // SAFETY: Phoenix called the builder with its place.
+        || unsafe { user_context(user as u64, (tag as u64, guild as u64), place) },
+        // SAFETY: set before the entry is patched.
+        || unsafe { USER.original() }(rows, user, tag, guild, place, a, b),
+    )
+}
+
+// The channel list opens the same menu on threads. Which one it is comes from the state copy, once per channel.
+fn channel_menu(channel: u64) -> Menu {
+    if !context_menu::wanted(Menu::Thread) {
+        return Menu::Channel;
     }
-    out
+    let known = THREAD.load(Ordering::Relaxed);
+    let thread = if known >> 1 == channel >> 1 && known != 0 {
+        known & 1 == 1
+    } else {
+        let found = stores::query("channel", &[Value::from(channel.to_string())])
+            .ok()
+            .and_then(|channel| channel.get("type")?.as_u64())
+            .is_some_and(|kind| THREAD_TYPES.contains(&kind));
+        THREAD.store(channel & !1 | u64::from(found), Ordering::Relaxed);
+        found
+    };
+    if thread {
+        Menu::Thread
+    } else {
+        Menu::Channel
+    }
 }
 
 extern "C-unwind" fn on_channel(rows: usize, channel: usize, a: usize, b: usize) -> usize {
-    // SAFETY: set before the entry is patched.
-    let out = unsafe { CHANNEL.original() }(rows, channel, a, b);
-    let items = context_menu::items(Menu::Channel);
-    if !items.is_empty() {
-        // SAFETY: the builder returned its rows in `rows`.
-        guarded(|| unsafe { append_mana(rows, &items, json!({ "channelId": id(channel as u64) })) });
-    }
-    out
+    let menu = catch_unwind(|| channel_menu(channel as u64)).unwrap_or(Menu::Channel);
+    mana_menu(
+        rows,
+        menu,
+        || json!({ "channelId": id(channel as u64) }),
+        // SAFETY: set before the entry is patched.
+        || unsafe { CHANNEL.original() }(rows, channel, a, b),
+    )
 }
 
-extern "C-unwind" fn on_guild(rows: usize, a: usize, b: usize, c: usize, d: usize) -> usize {
+extern "C-unwind" fn on_group_dm(rows: usize, channel: usize, app: usize) -> usize {
+    mana_menu(
+        rows,
+        Menu::GroupDm,
+        || json!({ "channelId": id(channel as u64) }),
+        // SAFETY: set before the entry is patched.
+        || unsafe { GROUP_DM.original() }(rows, channel, app),
+    )
+}
+
+extern "C-unwind" fn on_guild(rows: usize, a: usize, guild: usize, c: usize, d: usize) -> usize {
     // SAFETY: set before the entry is patched.
-    let out = unsafe { GUILD.original() }(rows, a, b, c, d);
-    let items = context_menu::items(Menu::Guild);
-    if !items.is_empty() {
-        // SAFETY: the builder returned its rows in `rows`.
-        guarded(|| unsafe { append_leyline(rows, &items) });
+    let out = unsafe { GUILD.original() }(rows, a, guild, c, d);
+    if context_menu::wanted(Menu::Guild) {
+        guarded(|| {
+            let serial = context_menu::open(Menu::Guild, json!({ "guildId": id(guild as u64) }));
+            // SAFETY: the builder returned its rows in `rows`.
+            unsafe { append_leyline(rows, &context_menu::rows(Menu::Guild, serial)) }
+        });
     }
     out
 }
@@ -660,19 +842,30 @@ pub fn install(image: &Image) -> String {
     let user = mana
         .clone()
         .and_then(|()| hook(image, &targets.user, 7, &USER, on_user));
-    let channel = mana.and_then(|()| hook(image, &targets.channel, 4, &CHANNEL, on_channel));
+    let channel = mana
+        .clone()
+        .and_then(|()| hook(image, &targets.channel, 4, &CHANNEL, on_channel));
+    let group_dm = mana.and_then(|()| hook(image, &targets.group_dm, 3, &GROUP_DM, on_group_dm));
     let guild = leyline
         .and_then(|()| hook(image, &targets.guild_click, 4, &GUILD_CLICK, on_guild_click))
         .and_then(|_| hook(image, &targets.guild, 5, &GUILD, on_guild));
-    let danger = match MANA.get().and_then(|mana| mana.danger) {
-        Some(_) => String::new(),
-        None => ", red rows off in mana menus".to_owned(),
-    };
+    let mut off = Vec::new();
+    if MANA.get().is_some_and(|mana| mana.danger.is_none()) {
+        off.push("red rows off in mana menus");
+    }
+    if MANA.get().is_some_and(|mana| !mana.submenus) {
+        off.push("submenus off");
+    }
+    if LEYLINE.get().is_some_and(|leyline| leyline.check.is_none()) {
+        off.push("check marks off in the server menu");
+    }
+    let off: String = off.iter().map(|what| format!(", {what}")).collect();
     format!(
-        "context menus: {}, {}, {}, {}{danger}",
+        "context menus: {}, {}, {}, {}, {}{off}",
         status("message", message),
         status("user", user),
         status("channel", channel),
+        status("group dm", group_dm),
         status("server", guild),
     )
 }
@@ -695,6 +888,7 @@ mod tests {
                 ("message", &targets.message),
                 ("user", &targets.user),
                 ("channel", &targets.channel),
+                ("group_dm", &targets.group_dm),
                 ("guild", &targets.guild),
                 ("guild_click", &targets.guild_click),
             ] {
@@ -724,10 +918,12 @@ mod tests {
             pins.address("mana_push", mana.push);
             pins.pin("mana_row_size", Size(mana.size));
             pins.pin("mana_danger_offset", mana.danger.map(Offset));
+            assert!(mana.submenus, "{variable}: the submenu row layout changed");
             pins.address("leyline_row_new", leyline.row_new);
             pins.address("leyline_push", leyline.push);
             pins.pin("leyline_row_size", Size(leyline.size));
             pins.pin("leyline_danger_offset", Offset(leyline.danger));
+            pins.pin("leyline_check_offset", leyline.check.map(Offset));
             pins.pin("message_record_offset", Offset(fields.record));
             pins.pin("message_id_offset", Offset(fields.message));
             pins.pin("message_channel_offset", Offset(fields.channel));
@@ -744,24 +940,13 @@ mod tests {
             (targets.message, 8),
             (targets.user, 7),
             (targets.channel, 4),
+            (targets.group_dm, 3),
             (targets.guild, 5),
             (targets.guild_click, 4),
         ] {
             let target = found.unwrap();
             assert_eq!(arguments::forwards(&image, target, forwarded), Ok(()), "{target:#x}");
         }
-    }
-
-    #[test]
-    fn a_context_seen_again_keeps_its_serial_and_old_ones_are_forgotten() {
-        let first = remember(json!({ "channelId": "1" }));
-        assert_eq!(remember(json!({ "channelId": "1" })), first);
-        let second = remember(json!({ "channelId": "2" }));
-        assert_eq!(second, first + 1);
-        for n in 0..REMEMBERED {
-            remember(json!({ "channelId": n.to_string(), "n": n }));
-        }
-        assert!(!lock(&CONTEXTS).iter().any(|(serial, _)| *serial == first));
     }
 
     #[test]

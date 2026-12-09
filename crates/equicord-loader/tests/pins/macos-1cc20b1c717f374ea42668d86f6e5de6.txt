@@ -3,6 +3,7 @@
 # First written at unix time 1796792878.
 chat_bar.sticker_button = 0x392b4bc
 context_menus.builders.channel = 0x20e1cd4
+context_menus.builders.group_dm = 0x1938420
 context_menus.builders.guild = 0x433c110
 context_menus.builders.guild_click = 0x212d1ec
 context_menus.builders.message = 0x3c61b40

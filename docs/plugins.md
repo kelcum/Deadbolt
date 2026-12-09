@@ -67,7 +67,7 @@ definePlugin({
 | Fetch an https URL without the token | `fetch` | `plugins/clearURLs` |
 | Keep data between starts | `equicord.storage` | `plugins/relationshipNotifier` |
 | Offer settings | `definePluginSettings` | `plugins/noTypingIndicators` |
-| Add rows to the message, user, channel and server right click menus | `contextMenus` in the manifest, or `equicord.contextMenu.add` | |
+| Add rows, checkboxes and submenus to the message, user, channel, thread, group DM and server right click menus | `contextMenus` in the manifest, or `equicord.contextMenu.add` | |
 | Add slash commands, with replies only you see | `commands` in the manifest, or `equicord.commands.register` | |
 | Add icon buttons to the chat input bar | `chatBarButton` in the manifest, or `equicord.chatBar.add` | `plugins/silentMessageToggle` |
 | Add icon buttons to the bar over a hovered message | `messagePopoverButton` in the manifest, or `equicord.messagePopover.add` | |
@@ -98,11 +98,19 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 - `authorName` replaces the author's name in the header, which only the first message of a group has.
 - A decoration with `position: "header"` is added after the author's name as plain text in the name's color. Every other decoration is drawn in a row under the message text, where it can have an icon, a color, a `tooltip` and an `onClick`. A decoration or button with `onClick` calls it when clicked.
 
-`equicord.gateway.dispatch(event, data)` makes Phoenix take in an event as if the gateway had sent it, only in this client, like a bot message only you see or a local edit. It rides on the next frame Phoenix gets, so it can take up to a heartbeat (about 40 seconds) to show. Plugins and the state copy see it like any other event. Only message, reaction, typing and presence events are taken.
+`equicord.gateway.dispatch(event, data)` makes Phoenix take in an event as if the gateway had sent it, only in this client, like a bot message only you see or a local edit. Phoenix takes it in on its gateway thread with the next frame or within half a second, whichever comes first. Nothing is sent to Discord for it. Plugins and the state copy see it like any other event. Only message, reaction, typing and presence events are taken.
+
+## Context menus
+
+A row is `{ label, onClick(context, checked) }`. `checked` makes it a checkbox, `type: "radio"` with a `group` a radio row that unchecks the rest of its group, `children` a submenu up to three levels deep, `{ type: "separator" }` a line, and `danger` draws it red. The context is what the menu was opened on, see `MenuContexts` in `equicord.d.ts`.
+
+A boolean `checked` is flipped on click and `onClick` gets the new state. A row with a `visible` or `checked` function, or a function in place of the list (`contextMenus: { message: ctx => [...] }`), is asked once on the JS thread each time the menu opens, and its rows show from the next frame on. Answer at once, a promise is ignored.
+
+Radio rows show the same check mark as checkboxes. The server menu shows check marks but no submenus.
 
 ## Slash commands
 
-The API is Vencord's: `commands: [{ name, description, options, inputType, predicate, execute(args, ctx) }]`, with `findOption`, `sendBotMessage` and the option types on `equicord.commands`. They do not show in Discord's command picker. A message that starts with `/name` is cancelled before it is sent and the command runs with the options parsed from the text: `/name 3 some text` or `/name count:3 text:"some text"`. Content that `execute` returns is sent as a new message. The cancelled message shows as failed until a local delete removes it, and `sendBotMessage` goes through `equicord.gateway.dispatch` too, so both can take until the next heartbeat.
+The API is Vencord's: `commands: [{ name, description, options, inputType, predicate, execute(args, ctx) }]`, with `findOption`, `sendBotMessage` and the option types on `equicord.commands`. They do not show in Discord's command picker. A message that starts with `/name` is cancelled before it is sent and the command runs with the options parsed from the text: `/name 3 some text` or `/name count:3 text:"some text"`. Content that `execute` returns is sent as a new message. The cancelled message shows as failed until a local delete removes it, and `sendBotMessage` goes through `equicord.gateway.dispatch` too, so both show within half a second.
 
 ## Native functions
 
