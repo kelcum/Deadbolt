@@ -1,5 +1,10 @@
 use std::sync::mpsc::Receiver;
 
+use discord_types::shared::channel::ChannelType;
+use discord_types::shared::gateway;
+use discord_types::shared::message::{MessageFlags, MessageType};
+use discord_types::shared::relationship::RelationshipType;
+
 use super::engine::Engine;
 use super::*;
 
@@ -675,16 +680,16 @@ fn typing_is_hidden_per_place() {
     let mut rig = Rig::new();
     rig.builtin("NoTypingIndicators");
     assert!(matches!(
-        rig.before("TYPING_START", r#"{"guild_id":"1"}"#),
+        rig.before(gateway::TYPING_START, r#"{"guild_id":"1"}"#),
         Some(Verdict::Drop)
     ));
-    assert!(matches!(rig.before("TYPING_START", "{}"), Some(Verdict::Drop)));
+    assert!(matches!(rig.before(gateway::TYPING_START, "{}"), Some(Verdict::Drop)));
     settings_model::set("plugins.NoTypingIndicators.servers", false);
     assert!(matches!(
-        rig.before("TYPING_START", r#"{"guild_id":"1"}"#),
+        rig.before(gateway::TYPING_START, r#"{"guild_id":"1"}"#),
         Some(Verdict::Pass)
     ));
-    assert!(matches!(rig.before("TYPING_START", "{}"), Some(Verdict::Drop)));
+    assert!(matches!(rig.before(gateway::TYPING_START, "{}"), Some(Verdict::Drop)));
     plugins::unregister("NoTypingIndicators");
 }
 
@@ -880,11 +885,11 @@ fn silenced_users_lose_their_mentions() {
         json!({ "author": { "id": author }, "content": "@everyone", "mention_everyone": true, "mention_roles": ["3"], "mentions": [{ "id": "4" }] }).to_string()
     };
     assert!(matches!(
-        rig.before("MESSAGE_CREATE", &message("1")),
+        rig.before(gateway::MESSAGE_CREATE, &message("1")),
         Some(Verdict::Pass)
     ));
     settings_model::put("plugins.SilenceUsers.mutedUserIds", json!("2, 1"));
-    let Some(Verdict::Replace(json)) = rig.before("MESSAGE_CREATE", &message("1")) else {
+    let Some(Verdict::Replace(json)) = rig.before(gateway::MESSAGE_CREATE, &message("1")) else {
         panic!("message was not rewritten");
     };
     assert_eq!(
@@ -892,11 +897,11 @@ fn silenced_users_lose_their_mentions() {
         json!({ "author": { "id": "1" }, "content": "@everyone", "mention_everyone": false, "mention_roles": [], "mentions": [] })
     );
     assert!(matches!(
-        rig.before("MESSAGE_UPDATE", &message("1")),
+        rig.before(gateway::MESSAGE_UPDATE, &message("1")),
         Some(Verdict::Replace(_))
     ));
     assert!(matches!(
-        rig.before("MESSAGE_CREATE", &message("3")),
+        rig.before(gateway::MESSAGE_CREATE, &message("3")),
         Some(Verdict::Pass)
     ));
     plugins::unregister("SilenceUsers");
@@ -907,16 +912,19 @@ fn ignored_calls_do_not_ring() {
     let mut rig = Rig::new();
     rig.builtin("IgnoreCalls");
     rig.pump();
-    rig.after("READY", r#"{"user":{"id":"5"}}"#);
+    rig.after(gateway::READY, r#"{"user":{"id":"5"}}"#);
     settings_model::put("plugins.IgnoreCalls.permanentlyIgnoredUsers", json!("10, 11"));
     let call = |channel: &str| json!({ "channel_id": channel, "message_id": "1", "ringing": ["5", "6"] }).to_string();
-    for event in ["CALL_CREATE", "CALL_UPDATE"] {
+    for event in [gateway::CALL_CREATE, gateway::CALL_UPDATE] {
         assert!(matches!(
             rig.before(event, &call("11")),
             Some(Verdict::Replace(json)) if serde_json::from_str::<Value>(&json).unwrap() == json!({ "channel_id": "11", "message_id": "1", "ringing": ["6"] })
         ));
     }
-    assert!(matches!(rig.before("CALL_CREATE", &call("12")), Some(Verdict::Pass)));
+    assert!(matches!(
+        rig.before(gateway::CALL_CREATE, &call("12")),
+        Some(Verdict::Pass)
+    ));
     plugins::unregister("IgnoreCalls");
 }
 
@@ -933,17 +941,29 @@ fn message_notifier_toasts_chosen_users() {
     });
     settings_model::put("plugins.MessageNotifier.users", json!("1, 2"));
     rig.builtin("MessageNotifier");
-    let message = |kind: u8, author: Value| json!({ "type": kind, "author": author }).to_string();
+    let message = |kind: MessageType, author: Value| json!({ "type": u8::from(kind), "author": author }).to_string();
     rig.after(
-        "MESSAGE_CREATE",
-        &message(0, json!({ "id": "1", "username": "one", "global_name": "One" })),
+        gateway::MESSAGE_CREATE,
+        &message(
+            MessageType::Default,
+            json!({ "id": "1", "username": "one", "global_name": "One" }),
+        ),
     );
     rig.after(
-        "MESSAGE_CREATE",
-        &message(0, json!({ "id": "2", "username": "two", "global_name": null })),
+        gateway::MESSAGE_CREATE,
+        &message(
+            MessageType::Default,
+            json!({ "id": "2", "username": "two", "global_name": null }),
+        ),
     );
-    rig.after("MESSAGE_CREATE", &message(19, json!({ "id": "1", "username": "one" })));
-    rig.after("MESSAGE_CREATE", &message(0, json!({ "id": "3", "username": "three" })));
+    rig.after(
+        gateway::MESSAGE_CREATE,
+        &message(MessageType::Reply, json!({ "id": "1", "username": "one" })),
+    );
+    rig.after(
+        gateway::MESSAGE_CREATE,
+        &message(MessageType::Default, json!({ "id": "3", "username": "three" })),
+    );
     assert_eq!(*TOASTS.lock().unwrap(), ["One sent a message", "two sent a message"]);
     plugins::unregister("MessageNotifier");
 }
@@ -1242,13 +1262,13 @@ fn silent_message_toggle_flags_the_next_send() {
     assert_eq!(silent(), Some(json!(false)));
     assert_eq!(flags(&mut rig), 0);
     settings_model::put("plugins.SilentMessageToggle.silent", json!(true));
-    assert_eq!(flags(&mut rig), 4096);
+    assert_eq!(flags(&mut rig), MessageFlags::SUPPRESS_NOTIFICATIONS.bits());
     assert_eq!(silent(), Some(json!(false)));
     assert_eq!(flags(&mut rig), 0);
     settings_model::set("plugins.SilentMessageToggle.autoDisable", false);
     settings_model::put("plugins.SilentMessageToggle.silent", json!(true));
-    assert_eq!(flags(&mut rig), 4096);
-    assert_eq!(flags(&mut rig), 4096);
+    assert_eq!(flags(&mut rig), MessageFlags::SUPPRESS_NOTIFICATIONS.bits());
+    assert_eq!(flags(&mut rig), MessageFlags::SUPPRESS_NOTIFICATIONS.bits());
     settings_model::put("plugins.SilentMessageToggle.persistState", json!("restarts"));
     rig.builtin("SilentMessageToggle");
     assert_eq!(silent(), Some(json!(true)));
@@ -1345,18 +1365,21 @@ fn relationship_notifier_toasts_removals_offline_and_live() {
     )
     .unwrap();
     rig.builtin("RelationshipNotifier");
-    rig.after("READY", r#"{"user":{"id":"5"}}"#);
+    rig.after(gateway::READY, r#"{"user":{"id":"5"}}"#);
+    let group = u8::from(ChannelType::GroupDm);
+    let friend = u8::from(RelationshipType::Friend);
+    let incoming = u8::from(RelationshipType::IncomingRequest);
     let bodies = [
         json!({ "id": "5", "username": "me" }),
         json!([{ "id": "11", "name": "Kept Server" }, { "id": "12", "name": "New Server" }]),
         json!([
-            { "id": "21", "type": 3, "name": null, "recipients": [{ "username": "a" }, { "username": "b" }] },
+            { "id": "21", "type": group, "name": null, "recipients": [{ "username": "a" }, { "username": "b" }] },
             { "id": "22", "type": 1, "recipients": [{ "username": "c" }] },
         ]),
         json!([
-            { "id": "31", "type": 1, "user": { "username": "kept" } },
-            { "id": "41", "type": 1, "user": { "username": "accepted" } },
-            { "id": "42", "type": 3, "user": { "username": "asking" } },
+            { "id": "31", "type": friend, "user": { "username": "kept" } },
+            { "id": "41", "type": friend, "user": { "username": "accepted" } },
+            { "id": "42", "type": incoming, "user": { "username": "asking" } },
         ]),
     ];
     for (id, body) in (1..).zip(bodies) {
@@ -1385,17 +1408,35 @@ fn relationship_notifier_toasts_removals_offline_and_live() {
         })
     );
 
-    rig.after("GUILD_DELETE", r#"{"id":"12","unavailable":true}"#);
-    rig.after("GUILD_DELETE", r#"{"id":"11"}"#);
-    rig.after("GUILD_CREATE", r#"{"id":"13","properties":{"name":"Joined"}}"#);
-    rig.after("GUILD_DELETE", r#"{"id":"13"}"#);
-    rig.after("RELATIONSHIP_REMOVE", r#"{"id":"31","type":1}"#);
-    rig.after("RELATIONSHIP_REMOVE", r#"{"id":"42","type":3}"#);
-    rig.after("CHANNEL_RECIPIENT_REMOVE", r#"{"channel_id":"21","user":{"id":"6"}}"#);
-    rig.after("CHANNEL_RECIPIENT_REMOVE", r#"{"channel_id":"21","user":{"id":"5"}}"#);
-    rig.after("CHANNEL_DELETE", r#"{"id":"21","type":3}"#);
+    rig.after(gateway::GUILD_DELETE, r#"{"id":"12","unavailable":true}"#);
+    rig.after(gateway::GUILD_DELETE, r#"{"id":"11"}"#);
+    rig.after(gateway::GUILD_CREATE, r#"{"id":"13","properties":{"name":"Joined"}}"#);
+    rig.after(gateway::GUILD_DELETE, r#"{"id":"13"}"#);
+    rig.after(
+        gateway::RELATIONSHIP_REMOVE,
+        &json!({ "id": "31", "type": friend }).to_string(),
+    );
+    rig.after(
+        gateway::RELATIONSHIP_REMOVE,
+        &json!({ "id": "42", "type": incoming }).to_string(),
+    );
+    rig.after(
+        gateway::CHANNEL_RECIPIENT_REMOVE,
+        r#"{"channel_id":"21","user":{"id":"6"}}"#,
+    );
+    rig.after(
+        gateway::CHANNEL_RECIPIENT_REMOVE,
+        r#"{"channel_id":"21","user":{"id":"5"}}"#,
+    );
+    rig.after(
+        gateway::CHANNEL_DELETE,
+        &json!({ "id": "21", "type": group }).to_string(),
+    );
     settings_model::set("plugins.RelationshipNotifier.friends", false);
-    rig.after("RELATIONSHIP_REMOVE", r#"{"id":"41","type":1}"#);
+    rig.after(
+        gateway::RELATIONSHIP_REMOVE,
+        &json!({ "id": "41", "type": friend }).to_string(),
+    );
     settings_model::set("plugins.RelationshipNotifier.friends", true);
     assert_eq!(
         std::mem::take(&mut *TOASTS.lock().unwrap()),
