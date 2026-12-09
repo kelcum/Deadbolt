@@ -892,6 +892,162 @@ fn message_handlers_rewrite_and_cancel() {
 }
 
 #[test]
+fn commands_take_their_send_and_answer_with_a_message_or_a_local_reply() {
+    let mut rig = Rig::new();
+    crate::api::stores::apply_now(
+        gateway::READY,
+        json!({
+            "user": { "id": "1", "username": "me" },
+            "guilds": [{ "id": "100", "properties": { "name": "Test Guild" }, "channels": [{ "id": "110", "type": 0 }] }],
+        }),
+    );
+    crate::api::gateway::enable_local();
+    crate::api::rest::SENT.lock().unwrap().clear();
+    rig.load(
+        "TestCommands",
+        r#"const { ApplicationCommandOptionType: T, ApplicationCommandInputType, findOption, sendBotMessage, register } = equicord.commands;
+        const show = (args, ctx) => ({ content: JSON.stringify([ctx.guild?.name ?? null, ...args.map(arg => [arg.name, arg.value])]) });
+        equicord.definePlugin({
+            commands: [
+                {
+                    name: "show",
+                    description: "",
+                    options: [
+                        { name: "count", description: "", type: T.INTEGER, required: true },
+                        { name: "loud", description: "", type: T.BOOLEAN },
+                        { name: "who", description: "", type: T.USER },
+                        { name: "size", description: "", type: T.STRING, choices: [{ name: "Big", value: "b" }] },
+                        { name: "text", description: "", type: T.STRING },
+                    ],
+                    execute: show,
+                },
+                {
+                    name: "tell",
+                    description: "",
+                    inputType: ApplicationCommandInputType.BUILT_IN,
+                    options: [equicord.commands.RequiredMessageOption],
+                    execute(args, ctx) {
+                        sendBotMessage(ctx.channel.id, { content: findOption(args, "message"), author: { username: "Tester" } });
+                        return { content: "not sent" };
+                    },
+                },
+                {
+                    name: "group",
+                    description: "",
+                    options: [{ name: "add", description: "", type: T.SUB_COMMAND, options: [{ name: "n", description: "", type: T.NUMBER }] }],
+                    execute: show,
+                },
+                { name: "boom", description: "", execute() { throw new Error("it broke"); } },
+                { name: "never", description: "", predicate: () => false, execute: show },
+            ],
+            start() {
+                try { register({ name: "show", description: "", execute: show }); } catch (error) { equicord.storage.set("clash", error.message); }
+                register({ name: "gone", description: "", execute: show })();
+            },
+        })"#,
+    );
+    let send = |content: &str| json!({ "channelId": "110", "content": content, "nonce": "9" }).to_string();
+    for content in [
+        r#"/show 3 yes <@!42> big a  "quoted"  text"#,
+        "/show text:\"x y\" count:-2",
+        "/SHOW 1",
+        "/tell hi there",
+        "/group add 1.5",
+        "/boom",
+        "/show",
+        "/show 1 maybe",
+        "/show 1 no 5 small",
+        "/group",
+    ] {
+        assert!(
+            matches!(rig.before("equicord:send", &send(content)), Some(Verdict::Drop)),
+            "{content}"
+        );
+    }
+    for content in ["/never", "/gone", "/unknown 1", "hello /show 1", "/show/x"] {
+        assert!(
+            matches!(rig.before("equicord:send", &send(content)), Some(Verdict::Pass)),
+            "{content}"
+        );
+    }
+    assert_eq!(rig.storage("TestCommands")["clash"], "Command 'show' already exists.");
+
+    let (sender, tasks) = channel::<Task>();
+    let close = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(sender);
+    });
+    rig.engine.run(&tasks);
+    close.join().unwrap();
+
+    let sent: Vec<Value> = std::mem::take(&mut *crate::api::rest::SENT.lock().unwrap());
+    let bodies: Vec<(&str, &str, &str)> = sent
+        .iter()
+        .map(|request| {
+            (
+                request["path"].as_str().unwrap(),
+                request["body"]["content"].as_str().unwrap(),
+                request["body"]["nonce"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let path = "/channels/110/messages";
+    assert_eq!(
+        bodies,
+        [
+            (
+                path,
+                r#"["Test Guild",["count",3],["loud",true],["who","42"],["size","b"],["text","a  \"quoted\"  text"]]"#,
+                "9"
+            ),
+            (path, r#"["Test Guild",["count",-2],["text","x y"]]"#, "9"),
+            (path, r#"["Test Guild",["count",1]]"#, "9"),
+            (path, r#"["Test Guild",["n",1.5]]"#, "9"),
+        ]
+    );
+
+    crate::api::gateway::inbound(br#"{"op":0,"s":7,"t":"OTHER","d":{}}"#);
+    let frames: Vec<Value> = crate::api::gateway::local_frames()
+        .iter()
+        .map(|frame| serde_json::from_slice(frame).unwrap())
+        .collect();
+    let (deleted, created): (Vec<&Value>, Vec<&Value>) =
+        frames.iter().partition(|frame| frame["t"] == "MESSAGE_DELETE");
+    assert_eq!(deleted.len(), 10);
+    for frame in deleted {
+        assert_eq!(frame["d"], json!({ "id": "9", "channel_id": "110", "guild_id": "100" }));
+    }
+    let replies: Vec<(String, String)> = created
+        .iter()
+        .map(|frame| {
+            let message = &frame["d"];
+            assert_eq!(
+                (&frame["t"], &message["flags"], &message["author"]["id"]),
+                (&json!("MESSAGE_CREATE"), &json!(64), &json!("1"))
+            );
+            assert_eq!(
+                (&message["channel_id"], &message["guild_id"]),
+                (&json!("110"), &json!("100"))
+            );
+            let text = |value: &Value| value.as_str().unwrap().to_owned();
+            (text(&message["author"]["username"]), text(&message["content"]))
+        })
+        .collect();
+    let reply = |author: &str, content: &str| (author.to_owned(), content.to_owned());
+    assert_eq!(
+        replies,
+        [
+            reply("Tester", "hi there"),
+            reply("Equicord", "An error occurred while running /boom:\n```\nit broke\n```"),
+            reply("Equicord", "/show: count is required"),
+            reply("Equicord", "/show: loud must be true or false"),
+            reply("Equicord", "/show: size must be one of Big"),
+            reply("Equicord", "/group: Pick one of add"),
+        ]
+    );
+}
+
+#[test]
 fn signature_is_appended_while_enabled() {
     let mut rig = Rig::new();
     rig.builtin("Signature");

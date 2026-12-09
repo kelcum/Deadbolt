@@ -538,7 +538,12 @@
     }]));
 
     const DISCORD_EPOCH = 1420070400000n;
-    const snowflake = () => String(BigInt(Date.now()) - DISCORD_EPOCH << 22n);
+    let lastSnowflake = 0n;
+    const snowflake = () => {
+        const now = BigInt(Date.now()) - DISCORD_EPOCH << 22n;
+        lastSnowflake = now > lastSnowflake ? now : lastSnowflake + 1n;
+        return String(lastSnowflake);
+    };
     const messagePath = (channelId, messageId) => `/channels/${channelId}/messages` + (messageId === undefined ? "" : `/${messageId}`);
     const reactionPath = (channelId, messageId, emoji, user) => `${messagePath(channelId, messageId)}/reactions/${encodeURIComponent(emoji)}/${user}`;
     const body = response => response.body;
@@ -573,6 +578,169 @@
         if ("error" in result) throw new Error(result.error);
         return result.value ?? undefined;
     };
+
+    const ApplicationCommandOptionType = Object.freeze({
+        SUB_COMMAND: 1, SUB_COMMAND_GROUP: 2, STRING: 3, INTEGER: 4, BOOLEAN: 5, USER: 6, CHANNEL: 7, ROLE: 8,
+        MENTIONABLE: 9, NUMBER: 10, ATTACHMENT: 11,
+    });
+    const ApplicationCommandInputType = Object.freeze({ BUILT_IN: 0, BUILT_IN_TEXT: 1, BUILT_IN_INTEGRATION: 2, BOT: 3, PLACEHOLDER: 4 });
+    const Opt = ApplicationCommandOptionType;
+    const commands = new Map();
+    let commandSends = null;
+
+    const sendBotMessage = (channelId, message = {}) => {
+        const guildId = stores.channel(String(channelId))?.guild_id;
+        const full = {
+            id: snowflake(),
+            channel_id: String(channelId),
+            ...guildId && { guild_id: guildId },
+            type: 0,
+            content: "",
+            flags: 64,
+            timestamp: new Date().toISOString(),
+            edited_timestamp: null,
+            tts: false,
+            mention_everyone: false,
+            mentions: [],
+            mention_roles: [],
+            attachments: [],
+            embeds: [],
+            components: [],
+            pinned: false,
+            ...message,
+            author: { id: "1", username: "Equicord", discriminator: "0000", global_name: null, avatar: null, bot: true, ...message.author },
+        };
+        equicord.gateway.dispatch("MESSAGE_CREATE", full);
+        return full;
+    };
+
+    const findOption = (args, name, fallbackValue) => args.find(arg => arg.name === name)?.value ?? fallbackValue;
+
+    const ids = {
+        [Opt.USER]: /^(?:<@!?(\d+)>|(\d+))$/,
+        [Opt.CHANNEL]: /^(?:<#(\d+)>|(\d+))$/,
+        [Opt.ROLE]: /^(?:<@&(\d+)>|(\d+))$/,
+        [Opt.MENTIONABLE]: /^(?:<@[!&]?(\d+)>|(\d+))$/,
+    };
+    const BOOLEANS = { true: true, yes: true, on: true, 1: true, false: false, no: false, off: false, 0: false };
+    const convert = (option, raw) => {
+        const choice = option.choices?.length && option.choices.find(choice => String(choice.value) === raw
+            || [choice.name, choice.label, choice.displayName].some(name => name?.toLowerCase() === raw.toLowerCase()));
+        if (choice) return choice.value;
+        if (option.choices?.length) {
+            throw new Error(`${option.name} must be one of ${option.choices.map(choice => choice.name ?? choice.label ?? choice.value).join(", ")}`);
+        }
+        switch (option.type) {
+            case Opt.INTEGER:
+                if (!/^-?\d+$/.test(raw)) throw new Error(`${option.name} must be a whole number`);
+                return Number(raw);
+            case Opt.NUMBER:
+                if (raw === "" || !Number.isFinite(Number(raw))) throw new Error(`${option.name} must be a number`);
+                return Number(raw);
+            case Opt.BOOLEAN:
+                if (!Object.hasOwn(BOOLEANS, raw.toLowerCase())) throw new Error(`${option.name} must be true or false`);
+                return BOOLEANS[raw.toLowerCase()];
+            case Opt.USER:
+            case Opt.CHANNEL:
+            case Opt.ROLE:
+            case Opt.MENTIONABLE: {
+                const match = ids[option.type].exec(raw);
+                if (!match) throw new Error(`${option.name} must be a mention or an id`);
+                return match[1] ?? match[2];
+            }
+            case Opt.ATTACHMENT:
+                throw new Error(`${option.name} needs a file, which a typed command cannot carry`);
+            default:
+                return raw;
+        }
+    };
+    const unquote = raw => /^"(?:[^"\\]|\\.)*"$/s.test(raw) ? raw.slice(1, -1).replace(/\\(.)/gs, "$1") : raw;
+
+    const parseArguments = (options = [], text) => {
+        const tokens = [...text.matchAll(/(?:([\p{L}\p{N}_-]+):)?(?:"(?:[^"\\]|\\.)*"|\S+)/gsu)].map(match => {
+            const named = match[1] !== undefined && options.find(option => option.name === match[1].toLowerCase());
+            return named
+                ? { option: named, raw: unquote(match[0].slice(match[1].length + 1)) }
+                : { start: match.index, end: match.index + match[0].length, raw: unquote(match[0]) };
+        });
+        const values = new Map(tokens.filter(token => token.option).map(token => [token.option, token.raw]));
+        const positional = tokens.filter(token => !token.option);
+        const open = options.filter(option => !values.has(option));
+        open.forEach((option, index) => {
+            if (!positional.length) return;
+            const last = index === open.length - 1;
+            if (last && option.type === Opt.STRING && positional.length > 1) {
+                const tail = text.slice(positional[0].start, positional.at(-1).end);
+                values.set(option, tokens.some(token => token.option) ? positional.map(token => token.raw).join(" ") : tail);
+                positional.length = 0;
+            } else values.set(option, positional.shift().raw);
+        });
+        if (positional.length) throw new Error(`Unexpected ${positional[0].raw}`);
+        const missing = options.find(option => option.required && !values.has(option));
+        if (missing) throw new Error(`${missing.name} is required`);
+        return options.filter(option => values.has(option)).map(option => ({
+            type: option.type, name: option.name, value: convert(option, values.get(option)), focused: undefined, options: [],
+        }));
+    };
+
+    const runCommand = async (command, text, ctx, nonce) => {
+        const guildId = ctx.channel.guild_id;
+        // Phoenix keys the failed local echo of the cancelled send by its nonce.
+        guard(`/${command.name}`, () => equicord.gateway.dispatch("MESSAGE_DELETE", { id: nonce, channel_id: ctx.channel.id, ...guildId && { guild_id: guildId } }));
+        let target = command;
+        let args;
+        try {
+            if (command.options?.[0]?.type === Opt.SUB_COMMAND) {
+                const name = /^\S*/.exec(text)[0].toLowerCase();
+                const sub = command.options.find(option => option.name === name);
+                if (!sub) throw new Error(`Pick one of ${command.options.map(option => option.name).join(", ")}`);
+                target = { ...command, ...sub, execute: sub.execute ?? command.execute };
+                text = text.slice(name.length).trimStart();
+            }
+            args = parseArguments(target.options, text);
+        } catch (error) {
+            return sendBotMessage(ctx.channel.id, { content: `/${command.name}: ${error.message}` });
+        }
+        try {
+            const result = await target.execute(args, ctx);
+            if ((command.inputType ?? ApplicationCommandInputType.BUILT_IN_TEXT) === ApplicationCommandInputType.BUILT_IN_TEXT && result?.content) {
+                await equicord.messages.send(ctx.channel.id, result.content, { nonce });
+            }
+        } catch (error) {
+            log.error(`/${command.name}:`, error);
+            sendBotMessage(ctx.channel.id, {
+                content: `An error occurred while running /${command.name}:\n\`\`\`\n${error instanceof Error ? error.message : String(error)}\n\`\`\``,
+            });
+        }
+    };
+
+    const onCommandSend = message => {
+        const match = /^\/([^\s/]+)(?:\s+([\s\S]*))?$/u.exec(message.content);
+        const command = match && commands.get(match[1].toLowerCase());
+        if (!command) return;
+        const channel = stores.channel(message.channelId) ?? { id: message.channelId };
+        const ctx = { channel, guild: channel.guild_id ? stores.guild(channel.guild_id) : undefined };
+        if (command.predicate && !guard(`/${command.name} predicate`, () => command.predicate(ctx))) return;
+        setTimeout(runCommand, 0, command, (match[2] ?? "").trim(), ctx, message.nonce);
+        return false;
+    };
+
+    const registerCommand = command => {
+        if (typeof command?.name !== "string" || !/^[-_\p{L}\p{N}]{1,32}$/u.test(command.name) || command.name !== command.name.toLowerCase()) {
+            throw new TypeError("a command name is 1 to 32 lowercase letters, digits, - or _");
+        }
+        if (typeof command.execute !== "function" && !command.options?.every(option => option.type === Opt.SUB_COMMAND && option.execute)) {
+            throw new TypeError(`command ${command.name} needs an execute function`);
+        }
+        if (command.options?.[0]?.type === Opt.SUB_COMMAND && !command.options.every(option => option.type === Opt.SUB_COMMAND)) {
+            throw new TypeError("When specifying sub-command options, all options must be sub-commands.");
+        }
+        if (commands.has(command.name)) throw new Error(`Command '${command.name}' already exists.`);
+        commands.set(command.name, command);
+        commandSends ??= listen("before")("equicord:send", onCommandSend);
+        return () => commands.get(command.name) === command && unregisterCommand(command.name);
+    };
+    const unregisterCommand = name => commands.delete(name);
 
     const equicord = Object.freeze({
         name: manifest.name,
@@ -651,6 +819,16 @@
             },
         }),
         stores: Object.freeze(stores),
+        commands: Object.freeze({
+            register: registerCommand,
+            unregister: unregisterCommand,
+            sendBotMessage,
+            findOption,
+            ApplicationCommandOptionType,
+            ApplicationCommandInputType,
+            OptionalMessageOption: Object.freeze({ name: "message", description: "Your message", type: Opt.STRING, required: false }),
+            RequiredMessageOption: Object.freeze({ name: "message", description: "Your message", type: Opt.STRING, required: true }),
+        }),
     });
 
     const define = (name, value) => Object.defineProperty(globalThis, name, { value, enumerable: false });
@@ -681,6 +859,7 @@
                 for (const item of items) contextMenu.add(menu, { ...item, onClick: item.onClick?.bind(plugin) });
             }
             if (plugin.renderMessage) host.renders(true);
+            for (const command of plugin.commands ?? []) guard(`command ${command?.name}`, () => registerCommand(command));
             const result = plugin.start?.();
             if (result instanceof Promise) result.catch(error => log.error("start:", error));
         },
@@ -695,6 +874,8 @@
             menuItems.clear();
             menuClicks = null;
             rendered.clear();
+            commands.clear();
+            commandSends = null;
         },
         render(json) {
             const { message, channelId, guildId } = JSON.parse(json);

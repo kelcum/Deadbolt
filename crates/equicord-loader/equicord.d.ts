@@ -114,6 +114,62 @@ declare namespace Equicord {
         onBeforeMessageEdit?(channelId: string, messageId: string, message: Equicord.EditedMessage): void | Equicord.Cancel;
         /** Rows added to Discord's right click menus while the plugin runs. */
         contextMenus?: { [M in keyof MenuContexts]?: MenuItem<MenuContexts[M]>[]; };
+        /** Slash commands registered while the plugin runs. */
+        commands?: Command[];
+    }
+
+    /** Values of equicord.commands.ApplicationCommandOptionType: SUB_COMMAND 1, STRING 3, INTEGER 4, BOOLEAN 5,
+     * USER 6, CHANNEL 7, ROLE 8, MENTIONABLE 9, NUMBER 10, ATTACHMENT 11. */
+    type ApplicationCommandOptionType = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+    /** Values of equicord.commands.ApplicationCommandInputType: BUILT_IN 0, BUILT_IN_TEXT 1. */
+    type ApplicationCommandInputType = 0 | 1 | 2 | 3 | 4;
+
+    interface CommandChoice {
+        name: string;
+        value: string | number;
+        label?: string;
+        displayName?: string;
+    }
+
+    interface CommandOption {
+        name: string;
+        description: string;
+        type: ApplicationCommandOptionType;
+        required?: boolean;
+        choices?: CommandChoice[];
+        /** The options of a SUB_COMMAND. */
+        options?: CommandOption[];
+        /** A SUB_COMMAND can have its own, the command's runs otherwise. */
+        execute?: Command["execute"];
+    }
+
+    /** A number for INTEGER and NUMBER, a boolean for BOOLEAN, the id for USER, CHANNEL, ROLE and MENTIONABLE. */
+    interface CommandArgument {
+        type: ApplicationCommandOptionType;
+        name: string;
+        value: any;
+        focused: undefined;
+        options: CommandArgument[];
+    }
+
+    interface CommandContext {
+        /** Only { id } when equicord.stores does not know the channel. */
+        channel: RawChannel;
+        guild?: RawGuild;
+    }
+
+    /** Typed as `/name value value` or `/name option:value option:"two words"`. The typed message is cancelled and shows as
+     * failed until the next frame Phoenix gets removes it. The last string option takes the rest of the text. A choice
+     * matches its value or name. */
+    interface Command {
+        name: string;
+        description: string;
+        options?: CommandOption[];
+        /** BUILT_IN_TEXT, the default, sends the content execute returns. BUILT_IN ignores it. */
+        inputType?: ApplicationCommandInputType;
+        /** When this returns false the command is left alone and the text is sent as a message. */
+        predicate?(ctx: CommandContext): boolean;
+        execute(args: CommandArgument[], ctx: CommandContext): void | { content: string; } | Promise<void | { content: string; }>;
     }
 
     /** What each menu was opened on. An id Phoenix did not give the menu is null. */
@@ -473,6 +529,39 @@ declare const equicord: {
         get(id: string): Equicord.User | undefined;
     };
     readonly stores: Equicord.Stores;
+    /** Commands of other plugins are not checked for clashes, the first plugin to answer a send wins. */
+    readonly commands: {
+        /** Throws when the plugin already has a command of that name. Returns a function that removes it. */
+        register(command: Equicord.Command): () => void;
+        unregister(name: string): boolean;
+        /** Shows a message only this client sees, from the bot "Equicord" unless message.author says otherwise. It goes through
+         * gateway.dispatch, so it lands with the next frame Phoenix gets. */
+        sendBotMessage(channelId: string, message: Partial<Equicord.RawMessage>): Equicord.RawMessage;
+        findOption<T = any>(args: Equicord.CommandArgument[], name: string): T | undefined;
+        findOption<T>(args: Equicord.CommandArgument[], name: string, fallbackValue: T): T;
+        readonly ApplicationCommandOptionType: {
+            readonly SUB_COMMAND: 1;
+            readonly SUB_COMMAND_GROUP: 2;
+            readonly STRING: 3;
+            readonly INTEGER: 4;
+            readonly BOOLEAN: 5;
+            readonly USER: 6;
+            readonly CHANNEL: 7;
+            readonly ROLE: 8;
+            readonly MENTIONABLE: 9;
+            readonly NUMBER: 10;
+            readonly ATTACHMENT: 11;
+        };
+        readonly ApplicationCommandInputType: {
+            readonly BUILT_IN: 0;
+            readonly BUILT_IN_TEXT: 1;
+            readonly BUILT_IN_INTEGRATION: 2;
+            readonly BOT: 3;
+            readonly PLACEHOLDER: 4;
+        };
+        readonly OptionalMessageOption: Equicord.CommandOption;
+        readonly RequiredMessageOption: Equicord.CommandOption;
+    };
 };
 
 declare const console: Pick<typeof equicord.log, "info" | "warn" | "error"> & {

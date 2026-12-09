@@ -68,10 +68,11 @@ definePlugin({
 | Keep data between starts | `equicord.storage` | `plugins/relationshipNotifier` |
 | Offer settings | `definePluginSettings` | `plugins/noTypingIndicators` |
 | Add rows to the message, user, channel and server right click menus | `contextMenus` in the manifest, or `equicord.contextMenu.add` | |
+| Add slash commands, with replies only you see | `commands` in the manifest, or `equicord.commands.register` | |
 | Call into Rust | `equicord.native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 
-Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks, context menus, `renderMessage`, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
+Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks and so slash commands, context menus, `renderMessage`, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
 
 Three things to keep in mind:
 
@@ -92,6 +93,10 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 `renderMessage(message, context)` is asked once for each message Phoenix shows, with the message from `equicord.stores` when it has it and otherwise its id, channel, author and text. Its decorations and accessories are drawn under the message text from the next frame on, and kept until the message changes or `equicord.messages.rerender(messageId)` asks again. A decoration or button with `onClick` calls it when clicked.
 
 `equicord.gateway.dispatch(event, data)` makes Phoenix take in an event as if the gateway had sent it, only in this client, like a bot message only you see or a local edit. It rides on the next frame Phoenix gets, so it can take up to a heartbeat (about 40 seconds) to show. Plugins and the state copy see it like any other event. Only message, reaction, typing and presence events are taken.
+
+## Slash commands
+
+The API is Vencord's: `commands: [{ name, description, options, inputType, predicate, execute(args, ctx) }]`, with `findOption`, `sendBotMessage` and the option types on `equicord.commands`. They do not show in Discord's command picker. A message that starts with `/name` is cancelled before it is sent and the command runs with the options parsed from the text: `/name 3 some text` or `/name count:3 text:"some text"`. Content that `execute` returns is sent as a new message. The cancelled message shows as failed until a local delete removes it, and `sendBotMessage` goes through `equicord.gateway.dispatch` too, so both can take until the next heartbeat.
 
 ## Native functions
 
