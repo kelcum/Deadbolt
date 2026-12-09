@@ -170,6 +170,19 @@ mod native {
         flags: 0x280,
     };
 
+    pub(crate) const OPTIONS_290_178: Layout = Layout {
+        size: 0x290,
+        tag: 0,
+        empty_lists: &[0xd8, 0xf0],
+        none: &[0xb0, 0x100, 0x148, 0x160, 0x178, 0x1b0, 0x1e0, 0x1f8],
+        none_dwords: &[0x218, 0x228, 0x238],
+        parts_content_type: Some(0x1b0),
+        content_type: 0x178,
+        body: 0x190,
+        headers: 0x1f8,
+        flags: 0x280,
+    };
+
     pub(crate) const OPTIONS_298: Layout = Layout {
         size: 0x298,
         tag: 0,
@@ -183,7 +196,7 @@ mod native {
         flags: 0x288,
     };
 
-    const LAYOUTS: [&Layout; 4] = [&OPTIONS_218, &OPTIONS_258, &OPTIONS_290, &OPTIONS_298];
+    const LAYOUTS: [&Layout; 5] = [&OPTIONS_218, &OPTIONS_258, &OPTIONS_290, &OPTIONS_290_178, &OPTIONS_298];
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub(crate) struct Shape {
@@ -297,7 +310,8 @@ mod native {
             } = self.options;
             let layout = LAYOUTS
                 .into_iter()
-                .find(|layout| layout.size == size)
+                .filter(|layout| layout.size == size)
+                .min_by_key(|layout| Some(layout.content_type) != content_type)
                 .ok_or(LayoutError::Size(size))?;
             let content_type = content_type.ok_or(LayoutError::ContentTypeUnread)?;
             if content_type != layout.content_type {
@@ -1641,6 +1655,14 @@ mod tests {
                 &[0x230, 0x240, 0x250],
             ),
             (
+                &super::native::OPTIONS_290_178,
+                0,
+                &[0xd8, 0xf0],
+                &[0xb0, 0x100, 0x148, 0x160, 0x1b0, 0x1e0],
+                [0x178, 0x190, 0x1f8],
+                &[0x218, 0x228, 0x238],
+            ),
+            (
                 &super::native::OPTIONS_298,
                 0,
                 &[0xf0, 0x108],
@@ -1671,7 +1693,7 @@ mod tests {
 
     #[test]
     fn leaves_content_type_and_headers_unset_without_them() {
-        let layouts: [(_, &[usize], &[u64]); 4] = [
+        let layouts: [(_, &[usize], &[u64]); 5] = [
             (
                 &super::native::OPTIONS_258,
                 &[0x170, 0x188, 0x1c0, 0x240],
@@ -1685,6 +1707,11 @@ mod tests {
             (
                 &super::native::OPTIONS_290,
                 &[0x190, 0x1a8, 0x1c8, 0x210, 0x280],
+                &[u64::MAX, 0, u64::MAX, u64::MAX, 0],
+            ),
+            (
+                &super::native::OPTIONS_290_178,
+                &[0x178, 0x190, 0x1b0, 0x1f8, 0x280],
                 &[u64::MAX, 0, u64::MAX, u64::MAX, 0],
             ),
             (
@@ -1902,6 +1929,10 @@ mod tests {
         assert_eq!(
             native(parts_shape(Some(0x1c8), 0x190)).layout(),
             Ok(&super::native::OPTIONS_290)
+        );
+        assert_eq!(
+            native(parts_shape(Some(0x1b0), 0x178)).layout(),
+            Ok(&super::native::OPTIONS_290_178)
         );
         assert_eq!(
             native(super::native::Shape {
