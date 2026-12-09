@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use crate::api::rest::{self, Response};
+use crate::api::rest::{self, Response, RestError};
 use crate::api::settings_model::{self, Literal, TOGGLES};
 use crate::components::gpui::{Ask, Choice, Div, Gpui, SharedString};
 use crate::utils::sync::lock;
@@ -339,7 +339,7 @@ fn authorized(next: impl FnOnce(String, String, String) + Send + 'static) {
     });
 }
 
-fn answer(result: Result<Response, String>, done: impl FnOnce(Response)) {
+fn answer(result: Result<Response, RestError>, done: impl FnOnce(Response)) {
     match result {
         Ok(response) if response.status == 401 => {
             settings_model::set(AUTHENTICATED, false);

@@ -149,11 +149,11 @@ fn add_timer(shared: &Shared, name: &str, id: u32, wait: f64) {
         .insert((Instant::now() + wait, id), name.to_owned());
 }
 
-fn settle(plugin: String, id: u32) -> impl FnOnce(Result<rest::Response, String>) + Send + 'static {
+fn settle(plugin: String, id: u32) -> impl FnOnce(Result<rest::Response, rest::RestError>) + Send + 'static {
     move |result| {
         let json = match result {
             Ok(response) => json!({ "status": response.status, "headers": response.headers, "text": response.text }),
-            Err(error) => json!({ "error": error }),
+            Err(error) => json!({ "error": error.to_string() }),
         };
         super::send(Task::Settled {
             plugin,
@@ -584,15 +584,14 @@ impl Engine {
     }
 
     fn before(&mut self, event: &str, data: String, deadline: Instant) -> Verdict {
-        let mut data = data;
-        let mut changed = false;
-        for index in self.listeners("before", event) {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            let result = self.call(index, left, |_, bridge| {
-                let value: JsValue = bridge.get::<_, Function>("before")?.call((event, data.as_str()))?;
+        let open = self
+            .listeners("before", event)
+            .into_iter()
+            .map(|index| (index, deadline.saturating_duration_since(Instant::now())))
+            .take_while(|(_, left)| !left.is_zero());
+        gateway::chain(open, data, |(index, left), data| {
+            self.call(index, left, |_, bridge| {
+                let value: JsValue = bridge.get::<_, Function>("before")?.call((event, data))?;
                 if value.as_bool() == Some(false) {
                     return Ok(Verdict::Drop);
                 }
@@ -600,21 +599,9 @@ impl Engine {
                     Some(text) => Ok(Verdict::Replace(text.to_string()?)),
                     None => Ok(Verdict::Pass),
                 }
-            });
-            match result {
-                Some(Verdict::Drop) => return Verdict::Drop,
-                Some(Verdict::Replace(next)) => {
-                    data = next;
-                    changed = true;
-                }
-                Some(Verdict::Pass) | None => {}
-            }
-        }
-        if changed {
-            Verdict::Replace(data)
-        } else {
-            Verdict::Pass
-        }
+            })
+            .unwrap_or(Verdict::Pass)
+        })
     }
 
     pub fn handle(&mut self, task: Task) {

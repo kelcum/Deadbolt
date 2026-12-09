@@ -122,6 +122,29 @@ impl Dispatch {
     }
 }
 
+pub fn chain<T>(
+    askers: impl IntoIterator<Item = T>,
+    mut data: String,
+    mut ask: impl FnMut(T, &str) -> Verdict,
+) -> Verdict {
+    let mut changed = false;
+    for asker in askers {
+        match ask(asker, &data) {
+            Verdict::Pass => {}
+            Verdict::Replace(next) => {
+                data = next;
+                changed = true;
+            }
+            Verdict::Drop => return Verdict::Drop,
+        }
+    }
+    if changed {
+        Verdict::Replace(data)
+    } else {
+        Verdict::Pass
+    }
+}
+
 // Runs the before handlers of an event Phoenix raises in process. None means nobody listens.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn local(event: &str, data: String) -> Option<Verdict> {
@@ -129,21 +152,11 @@ pub fn local(event: &str, data: String) -> Option<Verdict> {
     if handlers.is_empty() {
         return None;
     }
-    let mut data = data;
-    let mut changed = false;
-    for handler in handlers {
-        if let Handler::Before(handler) = handler {
-            match handler(event, &data) {
-                Verdict::Pass => {}
-                Verdict::Replace(next) => {
-                    data = next;
-                    changed = true;
-                }
-                Verdict::Drop => return Some(Verdict::Drop),
-            }
-        }
-    }
-    Some(if changed { Verdict::Replace(data) } else { Verdict::Pass })
+    let before = handlers.into_iter().filter_map(|handler| match handler {
+        Handler::Before(handler) => Some(handler),
+        Handler::After(_) => None,
+    });
+    Some(chain(before, data, |handler, data| handler(event, data)))
 }
 
 // Runs the before handlers on a JSON frame. None means nobody listens, so the

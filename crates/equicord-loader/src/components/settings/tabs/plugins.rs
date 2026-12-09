@@ -165,7 +165,8 @@ fn avatar(id: u64) -> Option<&'static str> {
                 Value::Null
             }
             failed => {
-                let reason = failed.map_or_else(|err| err, |response| format!("status {}", response.status));
+                let reason =
+                    failed.map_or_else(|err| err.to_string(), |response| format!("status {}", response.status));
                 crate::log(&format!("plugins: avatar {id} lookup failed: {reason}"));
                 return settle(id, Avatar::Failed(std::time::Instant::now()));
             }

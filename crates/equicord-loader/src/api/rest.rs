@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+const BODY_LIMIT: usize = 32 << 20;
+
 pub struct Response {
     pub status: u16,
     pub headers: BTreeMap<String, String>,
@@ -13,43 +15,77 @@ pub struct Response {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-type Done = Box<dyn FnOnce(Result<Response, String>) + Send>;
+pub enum RestError {
+    NotAnApiPath,
+    NotHttps,
+    #[cfg_attr(windows, allow(dead_code))]
+    NoPlatform,
+    NoBuild,
+    NotReady,
+    UnsupportedMethod,
+    NotSignedIn,
+    Cancelled,
+    Failed(u64),
+    TransportFailed,
+    TooLarge,
+}
+
+impl std::fmt::Display for RestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            RestError::NotAnApiPath => write!(f, "url must be an API path like /users/@me"),
+            RestError::NotHttps => write!(f, "url must start with https://"),
+            RestError::NoPlatform => write!(f, "RestAPI is not available on this platform yet"),
+            RestError::NoBuild => write!(f, "RestAPI is not available on this Discord build"),
+            RestError::NotReady => write!(f, "Discord is not ready yet"),
+            RestError::UnsupportedMethod => write!(f, "unsupported method"),
+            RestError::NotSignedIn => write!(f, "not signed in"),
+            RestError::Cancelled => write!(f, "the request was cancelled"),
+            RestError::Failed(tag) => write!(f, "request failed (error {tag})"),
+            RestError::TransportFailed => write!(f, "the request failed"),
+            RestError::TooLarge => write!(f, "the response is larger than {} MiB", BODY_LIMIT >> 20),
+        }
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+type Done = Box<dyn FnOnce(Result<Response, RestError>) + Send>;
 
 #[cfg(windows)]
 pub use native::{core, defaults, install, put_body, resolved, take_bytes, Layout, StaticBytesVtable};
 
 // request is {"method", "path", "body"?, "headers"?}.
-pub fn send(request: &str, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
+pub fn send(request: &str, done: impl FnOnce(Result<Response, RestError>) + Send + 'static) {
     let request: Value = serde_json::from_str(request).unwrap_or_default();
     let path = request["path"].as_str().unwrap_or_default();
     if !path.starts_with('/') || path.starts_with("//") {
-        return done(Err("url must be an API path like /users/@me".to_owned()));
+        return done(Err(RestError::NotAnApiPath));
     }
     #[cfg(windows)]
     native::send(&request, Box::new(done));
     #[cfg(not(windows))]
-    done(Err("RestAPI is not available on this platform yet".to_owned()));
+    done(Err(RestError::NoPlatform));
 }
 
 // Our own calls to other hosts, straight to Phoenix's HTTP transport. Only our headers go out.
-pub fn external(request: &Value, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
+pub fn external(request: &Value, done: impl FnOnce(Result<Response, RestError>) + Send + 'static) {
     let body = (!request["body"].is_null()).then(|| (request["body"].to_string().into_bytes(), "application/json"));
     fetch(request, body, Box::new(done));
 }
 
-pub fn external_raw(request: &Value, body: Vec<u8>, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
+pub fn external_raw(request: &Value, body: Vec<u8>, done: impl FnOnce(Result<Response, RestError>) + Send + 'static) {
     fetch(request, Some((body, "application/octet-stream")), Box::new(done));
 }
 
 #[cfg_attr(not(windows), allow(unused_variables))]
 fn fetch(request: &Value, body: Option<(Vec<u8>, &'static str)>, done: Done) {
     if !request["path"].as_str().unwrap_or_default().starts_with("https://") {
-        return done(Err("url must start with https://".to_owned()));
+        return done(Err(RestError::NotHttps));
     }
     #[cfg(windows)]
     native::external(request, body, done);
     #[cfg(not(windows))]
-    done(Err("RestAPI is not available on this platform yet".to_owned()));
+    done(Err(RestError::NoPlatform));
 }
 
 #[cfg(windows)]
@@ -62,7 +98,8 @@ mod native {
     use iced_x86::{Code, Instruction, Mnemonic, OpKind, Register};
     use serde_json::Value;
 
-    use super::{Done, Response};
+    use super::{Done, Response, RestError, BODY_LIMIT};
+    use crate::api::{Location, LOCATION};
     use crate::utils::arguments::{self, Abi, Holding};
     use crate::utils::hook::{Hook, Trampoline};
     use crate::utils::image::{unique, Image};
@@ -140,7 +177,7 @@ mod native {
         flags: 0x288,
     };
 
-    static LAYOUTS: [&Layout; 4] = [&OPTIONS_218, &OPTIONS_258, &OPTIONS_290, &OPTIONS_298];
+    const LAYOUTS: [&Layout; 4] = [&OPTIONS_218, &OPTIONS_258, &OPTIONS_290, &OPTIONS_298];
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub(crate) struct Shape {
@@ -188,12 +225,13 @@ mod native {
         }
     }
 
-    const _: () = assert!(
-        OPTIONS_218.size <= OPTIONS_WORDS * 8
-            && OPTIONS_258.size <= OPTIONS_WORDS * 8
-            && OPTIONS_290.size <= OPTIONS_WORDS * 8
-            && OPTIONS_298.size <= OPTIONS_WORDS * 8
-    );
+    const _: () = {
+        let mut at = 0;
+        while at < LAYOUTS.len() {
+            assert!(LAYOUTS[at].size <= OPTIONS_WORDS * 8);
+            at += 1;
+        }
+    };
 
     const PENDING: u64 = -2i64 as u64;
     const OK: u64 = -1i64 as u64;
@@ -237,7 +275,7 @@ mod native {
         ZeroThenLocation,
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     pub(crate) struct TokenField {
         pub(crate) client: usize,
         pub(crate) no_token: usize,
@@ -294,24 +332,6 @@ mod native {
     pub fn resolved(image: &Image) -> Result<&'static Native, String> {
         NATIVE.get_or_init(|| resolve(image)).as_ref().map_err(Clone::clone)
     }
-
-    #[repr(C)]
-    struct Location {
-        file: *const u8,
-        len: usize,
-        line: u32,
-        col: u32,
-    }
-
-    // SAFETY: points at a static string.
-    unsafe impl Sync for Location {}
-
-    static LOCATION: Location = Location {
-        file: "equicord".as_ptr(),
-        len: 8,
-        line: 1,
-        col: 1,
-    };
 
     // Box<dyn Future<Output = ()> + Send>. Size 0 so Phoenix never frees our memory.
     #[repr(C)]
@@ -400,7 +420,7 @@ mod native {
         layout: &'static Layout,
         _content_type: &'static str,
         _headers: Vec<[usize; 6]>,
-        _header_text: Vec<String>,
+        _header_text: Vec<(String, String)>,
         future: Option<[usize; 2]>,
         done: Option<Done>,
     }
@@ -519,12 +539,7 @@ mod native {
                 }
             }
         }
-        found.sort_unstable_by_key(|field| (field.client, field.no_token));
-        found.dedup();
-        match found[..] {
-            [field] => Ok(field),
-            _ => Err(format!("client token field not unique ({} matches)", found.len())),
-        }
+        unique(found, "client token field")
     }
 
     // ops/typing.rs column 14 passes its Location to spawn, then drops the JoinHandle.
@@ -688,9 +703,7 @@ mod native {
                 (lines.len() > 1).then_some(vtable)
             })
             .collect();
-        let [static_bytes] = shared[..] else {
-            return Err(format!("static Bytes vtable not unique ({} matches)", shared.len()));
-        };
+        let static_bytes = unique(shared, "static Bytes vtable")?;
 
         let poll_sites = image.locations_at_column(b"http/src/client.rs", 22);
         let poll_sites: Vec<usize> = poll_sites.into_iter().flat_map(|at| image.lea_refs(at)).collect();
@@ -1023,7 +1036,7 @@ mod native {
     }
 
     // send_bytes output: -1 Ok (Bytes and status where reply_field found them), else an Error.
-    unsafe fn finish(native: &Native, layout: &Layout, out: &mut [u64; 16]) -> Result<Response, String> {
+    unsafe fn finish(native: &Native, layout: &Layout, out: &mut [u64; 16]) -> Result<Response, RestError> {
         let words = out.as_mut_ptr();
         if out[0] == OK {
             let status = *words.cast::<u8>().add(native.reply.status).cast::<u16>();
@@ -1062,7 +1075,7 @@ mod native {
                 text,
                 bytes: Vec::new(),
             }),
-            None => Err(format!("request failed (error {tag})")),
+            None => Err(RestError::Failed(tag)),
         }
     }
 
@@ -1076,7 +1089,7 @@ mod native {
 
     // Runs a reply handler on Phoenix's executor. A panic in it ends there and
     // never unwinds into Phoenix.
-    pub(super) fn settle(done: Option<Done>, result: Result<Response, String>) {
+    pub(super) fn settle(done: Option<Done>, result: Result<Response, RestError>) {
         let Some(done) = done else { return };
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| done(result))).is_err() {
             log("rest: a reply handler panicked, its reply is dropped");
@@ -1092,7 +1105,7 @@ mod native {
                 let core = CORE.load(Ordering::Acquire);
                 let client = core + native.token.client;
                 if *((*(client as *const usize) + native.token.no_token) as *const u8) == 0xff {
-                    settle(request.done.take(), Err("not signed in".to_owned()));
+                    settle(request.done.take(), Err(RestError::NotSignedIn));
                     return 0;
                 }
                 let mut future = [0usize; 2];
@@ -1134,7 +1147,7 @@ mod native {
     unsafe extern "C-unwind" fn drop_request(data: *mut Request) {
         let mut request = Box::from_raw(data);
         drop_future(&mut request.future);
-        settle(request.done.take(), Err("the request was cancelled".to_owned()));
+        settle(request.done.take(), Err(RestError::Cancelled));
     }
 
     unsafe extern "C" fn clone_body(
@@ -1218,9 +1231,8 @@ mod native {
         // Transport output: -1 an error at +8, leaked since its drop is not located. Else
         // HeaderMap +0, body Vec cap +0x60, ptr +0x68, len +0x70, status +0x78.
         let result = if out[0] == u64::MAX {
-            Err("the request failed".to_owned())
+            Err(RestError::TransportFailed)
         } else {
-            const BODY_LIMIT: usize = 32 << 20;
             let body = (out[14] as usize <= BODY_LIMIT)
                 .then(|| std::slice::from_raw_parts(out[13] as *const u8, out[14] as usize).to_vec());
             let status = out[15] as u16;
@@ -1260,7 +1272,7 @@ mod native {
                     text: String::from_utf8_lossy(&bytes).into_owned(),
                     bytes,
                 }),
-                None => Err(format!("the response is larger than {} MiB", BODY_LIMIT >> 20)),
+                None => Err(RestError::TooLarge),
             }
         };
         settle(fetch.done.take(), result);
@@ -1270,7 +1282,7 @@ mod native {
     unsafe extern "C-unwind" fn drop_fetch(data: *mut Fetch) {
         let mut fetch = Box::from_raw(data);
         drop_future(&mut fetch.future);
-        settle(fetch.done.take(), Err("the request was cancelled".to_owned()));
+        settle(fetch.done.take(), Err(RestError::Cancelled));
     }
 
     fn loaded() -> Option<&'static Native> {
@@ -1328,23 +1340,53 @@ mod native {
         join_drop(&handle);
     }
 
-    pub fn send(request: &Value, done: Done) {
-        let Some(native) = loaded() else {
-            return done(Err("RestAPI is not available on this Discord build".to_owned()));
-        };
-        let layout = match native.layout() {
-            Ok(layout) => layout,
-            Err(err) => {
-                REFUSAL_LOGGED.log(|| format!("rest: {err}"));
-                return done(Err("RestAPI is not available on this Discord build".to_owned()));
-            }
-        };
+    struct Ready<T> {
+        native: &'static Native,
+        built: T,
+        core: usize,
+        method: u64,
+    }
+
+    fn ready<T>(request: &Value, build: impl FnOnce(&'static Native) -> Option<T>) -> Result<Ready<T>, RestError> {
+        let native = loaded().ok_or(RestError::NoBuild)?;
+        let built = build(native).ok_or(RestError::NoBuild)?;
         let core = CORE.load(Ordering::Acquire);
         if core == 0 {
-            return done(Err("Discord is not ready yet".to_owned()));
+            return Err(RestError::NotReady);
         }
-        let Some(method) = method(request) else {
-            return done(Err("unsupported method".to_owned()));
+        let method = method(request).ok_or(RestError::UnsupportedMethod)?;
+        Ok(Ready {
+            native,
+            built,
+            core,
+            method,
+        })
+    }
+
+    fn headers(request: &Value) -> Vec<(String, String)> {
+        request["headers"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .collect()
+    }
+
+    pub fn send(request: &Value, done: Done) {
+        let layout = |native: &'static Native| {
+            native
+                .layout()
+                .inspect_err(|err| REFUSAL_LOGGED.log(|| format!("rest: {err}")))
+                .ok()
+        };
+        let Ready {
+            native,
+            built: layout,
+            method,
+            ..
+        } = match ready(request, layout) {
+            Ok(ready) => ready,
+            Err(err) => return done(Err(err)),
         };
 
         let mut content_type = "";
@@ -1355,17 +1397,10 @@ mod native {
             let bytes: &'static [u8] = Vec::leak(request["body"].to_string().into_bytes());
             body = Some((bytes, native.static_bytes));
         }
-        let header_text: Vec<String> = request["headers"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(key, value)| Some([key.clone(), value.as_str()?.to_owned()]))
-            .flatten()
-            .collect();
+        let header_text = headers(request);
         let headers: Vec<[usize; 6]> = header_text
-            .chunks(2)
-            .map(|pair| {
-                let [key, value] = [&pair[0], &pair[1]];
+            .iter()
+            .map(|(key, value)| {
                 [
                     key.len(),
                     key.as_ptr() as usize,
@@ -1393,35 +1428,28 @@ mod native {
     }
 
     pub fn external(request: &Value, body: Option<(Vec<u8>, &'static str)>, done: Done) {
-        let Some(native) = loaded() else {
-            return done(Err("RestAPI is not available on this Discord build".to_owned()));
+        let external = |native: &'static Native| {
+            EXTERNAL
+                .get_or_init(|| {
+                    let external = IMAGE
+                        .get()
+                        .ok_or_else(|| "host image not found".to_owned())
+                        .and_then(|&(base, size)| resolve_external(&Image::loaded(base, size), native.box_drop));
+                    if let Err(err) = &external {
+                        log(&format!("rest: {err}"));
+                    }
+                    external
+                })
+                .as_ref()
+                .ok()
         };
-        let external = EXTERNAL.get_or_init(|| {
-            let external = IMAGE
-                .get()
-                .ok_or_else(|| "host image not found".to_owned())
-                .and_then(|&(base, size)| resolve_external(&Image::loaded(base, size), native.box_drop));
-            if let Err(err) = &external {
-                log(&format!("rest: {err}"));
-            }
-            external
-        });
-        if external.is_err() {
-            return done(Err("RestAPI is not available on this Discord build".to_owned()));
-        }
-        let core = CORE.load(Ordering::Acquire);
-        if core == 0 {
-            return done(Err("Discord is not ready yet".to_owned()));
-        }
-        let Some(method) = method(request) else {
-            return done(Err("unsupported method".to_owned()));
+        let Ready {
+            native, core, method, ..
+        } = match ready(request, external) {
+            Ok(ready) => ready,
+            Err(err) => return done(Err(err)),
         };
-        let mut headers: Vec<(String, String)> = request["headers"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
-            .collect();
+        let mut headers = headers(request);
         // GitHub's API refuses requests without a User-Agent.
         let content_type = body.as_ref().map(|&(_, kind)| ("Content-Type", kind));
         for (name, value) in [("User-Agent", "Equicord")].into_iter().chain(content_type) {
@@ -1495,10 +1523,10 @@ mod tests {
                 seen.store(true, std::sync::atomic::Ordering::Release);
                 panic!("made-up handler failure");
             })),
-            Err("the request failed".to_owned()),
+            Err(super::RestError::TransportFailed),
         );
         assert!(ran.load(std::sync::atomic::Ordering::Acquire));
-        super::native::settle(None, Err("the request failed".to_owned()));
+        super::native::settle(None, Err(super::RestError::TransportFailed));
     }
 
     #[test]
@@ -1580,102 +1608,90 @@ mod tests {
     }
 
     #[test]
-    fn fills_the_218_byte_options() {
-        let (options, [text, body, headers]) = filled(&super::native::OPTIONS_218);
-        let mut expected = [0u64; 83];
-        expected[0x10 / 8] = 2;
-        expected[0xc8 / 8] = 8;
-        for at in [0xd8, 0x120, 0x138, 0x188] {
-            expected[at / 8] = u64::MAX;
+    fn fills_each_options_layout() {
+        let layouts = [
+            (
+                &super::native::OPTIONS_218,
+                0x10,
+                &[0xc8][..],
+                &[0xd8, 0x120, 0x138, 0x188][..],
+                [0x150, 0x168, 0x1a0],
+                &[0x1c0, 0x1d0, 0x1e0][..],
+            ),
+            (
+                &super::native::OPTIONS_258,
+                0,
+                &[0xd0, 0xe8],
+                &[0xf8, 0x140, 0x158, 0x1a8],
+                [0x170, 0x188, 0x1c0],
+                &[0x1e0, 0x1f0, 0x200, 0x210],
+            ),
+            (
+                &super::native::OPTIONS_290,
+                0,
+                &[0xf0, 0x108],
+                &[0xc8, 0x118, 0x160, 0x178, 0x1c8, 0x1f8],
+                [0x190, 0x1a8, 0x210],
+                &[0x230, 0x240, 0x250],
+            ),
+            (
+                &super::native::OPTIONS_298,
+                0,
+                &[0xf0, 0x108],
+                &[0xc8, 0x118, 0x160, 0x178, 0x1c8, 0x1f8],
+                [0x190, 0x1a8, 0x210],
+                &[0x230, 0x240, 0x250],
+            ),
+        ];
+        for (layout, tag, lists, none, [content_type, body_at, headers_at], dwords) in layouts {
+            let (options, [text, body, headers]) = filled(layout);
+            let mut expected = [0u64; 83];
+            expected[tag / 8] = 2;
+            for at in lists {
+                expected[at / 8] = 8;
+            }
+            for at in none {
+                expected[at / 8] = u64::MAX;
+            }
+            expected[content_type / 8..content_type / 8 + 3].copy_from_slice(&[0, text, 16]);
+            expected[body_at / 8..body_at / 8 + 4].copy_from_slice(&[0x5150, body, 2, 0]);
+            expected[headers_at / 8..headers_at / 8 + 3].copy_from_slice(&[1, headers, 1]);
+            for at in dwords {
+                expected[at / 8] = LOW_DWORD;
+            }
+            assert_eq!(options, expected, "{:#x} byte options", layout.size);
         }
-        expected[0x150 / 8..0x168 / 8].copy_from_slice(&[0, text, 16]);
-        expected[0x168 / 8..0x188 / 8].copy_from_slice(&[0x5150, body, 2, 0]);
-        expected[0x1a0 / 8..0x1b8 / 8].copy_from_slice(&[1, headers, 1]);
-        for at in [0x1c0, 0x1d0, 0x1e0] {
-            expected[at / 8] = LOW_DWORD;
-        }
-        assert_eq!(options, expected);
-    }
-
-    #[test]
-    fn fills_the_258_byte_options() {
-        let (options, [text, body, headers]) = filled(&super::native::OPTIONS_258);
-        let mut expected = [0u64; 83];
-        expected[0] = 2;
-        expected[0xd0 / 8] = 8;
-        expected[0xe8 / 8] = 8;
-        for at in [0xf8, 0x140, 0x158, 0x1a8] {
-            expected[at / 8] = u64::MAX;
-        }
-        expected[0x170 / 8..0x188 / 8].copy_from_slice(&[0, text, 16]);
-        expected[0x188 / 8..0x1a8 / 8].copy_from_slice(&[0x5150, body, 2, 0]);
-        expected[0x1c0 / 8..0x1d8 / 8].copy_from_slice(&[1, headers, 1]);
-        for at in [0x1e0, 0x1f0, 0x200, 0x210] {
-            expected[at / 8] = LOW_DWORD;
-        }
-        assert_eq!(options, expected);
-    }
-
-    #[test]
-    fn fills_the_290_byte_options() {
-        let (options, [text, body, headers]) = filled(&super::native::OPTIONS_290);
-        let mut expected = [0u64; 83];
-        expected[0] = 2;
-        expected[0xf0 / 8] = 8;
-        expected[0x108 / 8] = 8;
-        for at in [0xc8, 0x118, 0x160, 0x178, 0x1c8, 0x1f8] {
-            expected[at / 8] = u64::MAX;
-        }
-        expected[0x190 / 8..0x1a8 / 8].copy_from_slice(&[0, text, 16]);
-        expected[0x1a8 / 8..0x1c8 / 8].copy_from_slice(&[0x5150, body, 2, 0]);
-        expected[0x210 / 8..0x228 / 8].copy_from_slice(&[1, headers, 1]);
-        for at in [0x230, 0x240, 0x250] {
-            expected[at / 8] = LOW_DWORD;
-        }
-        assert_eq!(options, expected);
-    }
-
-    #[test]
-    fn fills_the_298_byte_options() {
-        let (options, [text, body, headers]) = filled(&super::native::OPTIONS_298);
-        let mut expected = [0u64; 83];
-        expected[0] = 2;
-        expected[0xf0 / 8] = 8;
-        expected[0x108 / 8] = 8;
-        for at in [0xc8, 0x118, 0x160, 0x178, 0x1c8, 0x1f8] {
-            expected[at / 8] = u64::MAX;
-        }
-        expected[0x190 / 8..0x1a8 / 8].copy_from_slice(&[0, text, 16]);
-        expected[0x1a8 / 8..0x1c8 / 8].copy_from_slice(&[0x5150, body, 2, 0]);
-        expected[0x210 / 8..0x228 / 8].copy_from_slice(&[1, headers, 1]);
-        for at in [0x230, 0x240, 0x250] {
-            expected[at / 8] = LOW_DWORD;
-        }
-        assert_eq!(options, expected);
     }
 
     #[test]
     fn leaves_content_type_and_headers_unset_without_them() {
-        let options = super::native::fill(&super::native::OPTIONS_258, "", None, &[]);
-        assert_eq!(
-            [0x170, 0x188, 0x1c0, 0x240].map(|at| options[at / 8]),
-            [u64::MAX, 0, u64::MAX, 0]
-        );
-        let options = super::native::fill(&super::native::OPTIONS_218, "", None, &[]);
-        assert_eq!(
-            [0x150, 0x168, 0x1a0, 0x208].map(|at| options[at / 8]),
-            [u64::MAX, 0, u64::MAX, 0]
-        );
-        let options = super::native::fill(&super::native::OPTIONS_290, "", None, &[]);
-        assert_eq!(
-            [0x190, 0x1a8, 0x1c8, 0x210, 0x280].map(|at| options[at / 8]),
-            [u64::MAX, 0, u64::MAX, u64::MAX, 0]
-        );
-        let options = super::native::fill(&super::native::OPTIONS_298, "", None, &[]);
-        assert_eq!(
-            [0x190, 0x1a8, 0x1c8, 0x210, 0x280, 0x288].map(|at| options[at / 8]),
-            [u64::MAX, 0, u64::MAX, u64::MAX, 0, 0]
-        );
+        let layouts: [(_, &[usize], &[u64]); 4] = [
+            (
+                &super::native::OPTIONS_258,
+                &[0x170, 0x188, 0x1c0, 0x240],
+                &[u64::MAX, 0, u64::MAX, 0],
+            ),
+            (
+                &super::native::OPTIONS_218,
+                &[0x150, 0x168, 0x1a0, 0x208],
+                &[u64::MAX, 0, u64::MAX, 0],
+            ),
+            (
+                &super::native::OPTIONS_290,
+                &[0x190, 0x1a8, 0x1c8, 0x210, 0x280],
+                &[u64::MAX, 0, u64::MAX, u64::MAX, 0],
+            ),
+            (
+                &super::native::OPTIONS_298,
+                &[0x190, 0x1a8, 0x1c8, 0x210, 0x280, 0x288],
+                &[u64::MAX, 0, u64::MAX, u64::MAX, 0, 0],
+            ),
+        ];
+        for (layout, offsets, expected) in layouts {
+            let options = super::native::fill(layout, "", None, &[]);
+            let read: Vec<u64> = offsets.iter().map(|at| options[at / 8]).collect();
+            assert_eq!(read, expected, "{:#x} byte options", layout.size);
+        }
     }
 
     #[test]
@@ -1928,5 +1944,29 @@ mod tests {
         assert_eq!(image.read(site, 2), Some(&[0x90, 0x90][..]));
         crate::patches::declared::toggle("NoAccountGate", false);
         assert_eq!(image.read(site, 2), Some(original));
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::RestError;
+
+    #[test]
+    fn each_rest_error_reads_as_its_own_text() {
+        for (error, text) in [
+            (RestError::NotAnApiPath, "url must be an API path like /users/@me"),
+            (RestError::NotHttps, "url must start with https://"),
+            (RestError::NoPlatform, "RestAPI is not available on this platform yet"),
+            (RestError::NoBuild, "RestAPI is not available on this Discord build"),
+            (RestError::NotReady, "Discord is not ready yet"),
+            (RestError::UnsupportedMethod, "unsupported method"),
+            (RestError::NotSignedIn, "not signed in"),
+            (RestError::Cancelled, "the request was cancelled"),
+            (RestError::Failed(7), "request failed (error 7)"),
+            (RestError::TransportFailed, "the request failed"),
+            (RestError::TooLarge, "the response is larger than 32 MiB"),
+        ] {
+            assert_eq!(error.to_string(), text);
+        }
     }
 }

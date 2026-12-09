@@ -48,7 +48,7 @@ impl Literal {
     pub fn is(self, value: &Value) -> bool {
         match self {
             Literal::Number(number) => value.as_f64() == Some(number),
-            _ => self.value() == *value,
+            Literal::Bool(_) | Literal::Text(_) => self.value() == *value,
         }
     }
 }
@@ -118,6 +118,19 @@ pub struct Toggle {
     pub default: bool,
 }
 
+impl Toggle {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn get(&self) -> bool {
+        get_or(self.key, self.default)
+    }
+}
+
+pub const QUICK_CSS: Toggle = Toggle {
+    key: "useQuickCss",
+    label: "Enable Custom CSS",
+    default: true,
+};
+
 pub const ANALYTICS: Toggle = Toggle {
     key: "plugins.NoTrack.disableAnalytics",
     label: "Block Discord Analytics",
@@ -130,28 +143,31 @@ pub const CTRL_Q: Toggle = Toggle {
     default: false,
 };
 
+pub const AUTO_UPDATE: Toggle = Toggle {
+    key: "autoUpdate",
+    label: "Automatically update Equicord",
+    default: true,
+};
+
+pub const AUTO_UPDATE_NOTIFICATION: Toggle = Toggle {
+    key: "autoUpdateNotification",
+    label: "Get notified when an automatic update completes",
+    default: true,
+};
+
+pub const REACT_DEVTOOLS: Toggle = Toggle {
+    key: "enableReactDevtools",
+    label: "Enable React Developer Tools",
+    default: false,
+};
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub static TOGGLES: [Toggle; 6] = [
-    Toggle {
-        key: "useQuickCss",
-        label: "Enable Custom CSS",
-        default: true,
-    },
+    QUICK_CSS,
     ANALYTICS,
-    Toggle {
-        key: "autoUpdate",
-        label: "Automatically update Equicord",
-        default: true,
-    },
-    Toggle {
-        key: "autoUpdateNotification",
-        label: "Get notified when an automatic update completes",
-        default: true,
-    },
-    Toggle {
-        key: "enableReactDevtools",
-        label: "Enable React Developer Tools",
-        default: false,
-    },
+    AUTO_UPDATE,
+    AUTO_UPDATE_NOTIFICATION,
+    REACT_DEVTOOLS,
     CTRL_Q,
 ];
 
@@ -257,10 +273,6 @@ pub fn known() -> Result<(), &'static str> {
     }
 }
 
-pub fn get(key: &str) -> bool {
-    get_or(key, TOGGLES.iter().find(|t| t.key == key).is_some_and(|t| t.default))
-}
-
 pub fn get_or(key: &str, default: bool) -> bool {
     store()
         .read()
@@ -273,6 +285,7 @@ pub fn value(key: &str) -> Option<Value> {
     store().read().ok().and_then(|values| values.get(key).cloned())
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn set(key: &str, value: bool) {
     put(key, Value::Bool(value));
 }
@@ -378,10 +391,10 @@ pub fn export<K: AsRef<str>>(keys: impl IntoIterator<Item = (K, Literal)>) -> Va
     serde_json::json!({ "settings": settings })
 }
 
-#[allow(dead_code)]
-pub fn toggle(key: &str) -> bool {
-    let now = !get(key);
-    set(key, now);
+#[cfg(test)]
+fn toggle(toggle: &Toggle) -> bool {
+    let now = !toggle.get();
+    set(toggle.key, now);
     now
 }
 
@@ -432,8 +445,8 @@ pub(crate) mod tests {
         });
         let keys = || TOGGLES.iter().map(|t| (t.key, Literal::Bool(t.default)));
         assert_eq!(import(&json, keys()).unwrap(), 2);
-        assert!(get("enableReactDevtools"));
-        assert!(!get(ANALYTICS.key));
+        assert!(REACT_DEVTOOLS.get());
+        assert!(!ANALYTICS.get());
 
         let exported = export(keys());
         assert_eq!(exported["settings"]["plugins"]["NoTrack"]["disableAnalytics"], false);
@@ -466,7 +479,7 @@ pub(crate) mod tests {
 
         let json = serde_json::json!({ "enableReactDevtools": true });
         assert!(import(&json, [("enableReactDevtools", Literal::Bool(false))]).is_err());
-        assert!(!get("enableReactDevtools"));
+        assert!(!REACT_DEVTOOLS.get());
     }
 
     #[test]
@@ -513,9 +526,9 @@ pub(crate) mod tests {
     fn toggle_persists_and_reloads() {
         let _home = Home::new("settings");
 
-        assert!(get("useQuickCss"));
-        assert!(!toggle("useQuickCss"));
-        assert!(!get("useQuickCss"));
+        assert!(QUICK_CSS.get());
+        assert!(!toggle(&QUICK_CSS));
+        assert!(!QUICK_CSS.get());
 
         // Re-parse from disk, independent of the cached store.
         assert_eq!(load()["useQuickCss"], false);

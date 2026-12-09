@@ -95,7 +95,7 @@ unsafe fn property<'a>(value: *const u64, key: &[u8]) -> Option<&'a [u8]> {
 }
 
 fn blocked(name: &[u8], properties: Option<*const u64>) -> bool {
-    if !settings_model::get(ANALYTICS.key) {
+    if !ANALYTICS.get() {
         return false;
     }
     if !settings_model::get_or(BADGES, true) {

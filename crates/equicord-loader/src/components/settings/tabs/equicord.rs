@@ -158,7 +158,7 @@ pub fn render(g: &Gpui) -> Div {
         ANALYTICS.key,
         ANALYTICS.label,
         "Block Discord's tracking analytics.",
-        settings_model::get(ANALYTICS.key),
+        ANALYTICS.get(),
         settings_model::set,
     );
     let client = g.child(client, analytics);
@@ -169,7 +169,7 @@ pub fn render(g: &Gpui) -> Div {
             CTRL_Q.key,
             CTRL_Q.label,
             "Alternative to Alt+F4.",
-            settings_model::get(CTRL_Q.key),
+            CTRL_Q.get(),
             settings_model::set,
         ),
     );

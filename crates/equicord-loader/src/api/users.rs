@@ -9,6 +9,8 @@ use iced_x86::{Code, Instruction, Mnemonic, OpKind, Register};
 #[cfg(windows)]
 use serde_json::{json, Value};
 
+#[cfg(windows)]
+use crate::api::{Location, LOCATION};
 use crate::components::gpui::{abi, call_target};
 use crate::utils::image::{choose, Image, Survivors};
 
@@ -24,27 +26,6 @@ struct Store {
 
 #[cfg(windows)]
 static STORE: OnceLock<Option<Store>> = OnceLock::new();
-
-#[cfg(windows)]
-#[repr(C)]
-struct Location {
-    file: *const u8,
-    len: usize,
-    line: u32,
-    col: u32,
-}
-
-// SAFETY: points at a static string.
-#[cfg(windows)]
-unsafe impl Sync for Location {}
-
-#[cfg(windows)]
-static LOCATION: Location = Location {
-    file: "equicord".as_ptr(),
-    len: 8,
-    line: 1,
-    col: 1,
-};
 
 // User record fields, from the avatar URL builder and the display name helper.
 #[cfg(windows)]

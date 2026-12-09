@@ -11,6 +11,9 @@ pub const CONTRIBUTOR: u8 = 1;
 pub const EQUICORD_DONOR: u8 = 2;
 pub const VENCORD_DONOR: u8 = 4;
 static FLAGS: AtomicU8 = AtomicU8::new(0);
+const SQLITE_OPEN_READONLY: i32 = 1;
+const SQLITE_OPEN_READWRITE: i32 = 2;
+const SQLITE_OPEN_CREATE: i32 = 4;
 
 #[cfg_attr(windows, link(name = "winsqlite3"))]
 #[cfg_attr(
@@ -101,7 +104,7 @@ fn local_flags(root: PathBuf, memory: &Db) -> Option<(u64, u8)> {
     };
     let db_path = root.join("store").join(id.to_string()).join("cache.sqlite");
     let path = std::ffi::CString::new(db_path.to_str()?).ok()?;
-    if let Some(cache) = Db::open(&path, 1) {
+    if let Some(cache) = Db::open(&path, SQLITE_OPEN_READONLY) {
         const MEMBER_ROLE: &CStr = c"SELECT EXISTS(SELECT 1 FROM members, json_each(CAST(members.v AS TEXT), '$.roles') WHERE members.k=?1 AND CAST(json_each.value AS TEXT)=?2)";
         for (guild, role, flag) in [
             (1173279886065029291u64, b"1173316879083896912", EQUICORD_DONOR),
@@ -157,7 +160,7 @@ pub fn start() {
         };
         config.join("discord-phoenix")
     };
-    let Some(memory) = Db::open(c":memory:", 2 | 4) else {
+    let Some(memory) = Db::open(c":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) else {
         return;
     };
     let Some((_id, flags)) = local_flags(root, &memory) else {
@@ -167,7 +170,7 @@ pub fn start() {
     // Public registries are downloaded whole. The account ID stays in this process.
     #[cfg(windows)]
     std::thread::spawn(move || {
-        let Some(memory) = Db::open(c":memory:", 2 | 4) else {
+        let Some(memory) = Db::open(c":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) else {
             return;
         };
         let id = _id.to_string();

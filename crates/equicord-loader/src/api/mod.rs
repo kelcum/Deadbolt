@@ -9,3 +9,24 @@ pub mod rest;
 pub mod settings_model;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod users;
+
+#[cfg(windows)]
+#[repr(C)]
+pub struct Location {
+    file: *const u8,
+    len: usize,
+    line: u32,
+    col: u32,
+}
+
+// SAFETY: points at a static string.
+#[cfg(windows)]
+unsafe impl Sync for Location {}
+
+#[cfg(windows)]
+pub static LOCATION: Location = Location {
+    file: "equicord".as_ptr(),
+    len: 8,
+    line: 1,
+    col: 1,
+};

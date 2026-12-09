@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::ffi::{c_char, c_int, c_void, CStr};
 
-use crate::api::settings_model::{self, Choices, Literal, Setting, ANALYTICS};
+use crate::api::settings_model::{Choices, Literal, Setting, ANALYTICS};
 use crate::plugins::{Dev, Plugin};
 use crate::utils::hook::{Hook, HookFn, Trampoline};
 
@@ -90,7 +90,7 @@ fn is_analytics_host(host: &str) -> bool {
 ///
 /// `result` is null or a valid out pointer.
 unsafe fn block_if_analytics<'a>(host: impl FnOnce() -> Cow<'a, str>, result: *mut *mut c_void) -> bool {
-    let blocked = settings_model::get(ANALYTICS.key) && is_analytics_host(&host());
+    let blocked = ANALYTICS.get() && is_analytics_host(&host());
     if blocked && !result.is_null() {
         // SAFETY: result is non-null and the caller vouches it is a valid out pointer.
         unsafe { *result = std::ptr::null_mut() };
