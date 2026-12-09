@@ -107,6 +107,14 @@ fn on_attach() {
     #[cfg(windows)]
     status.push(on_host(host.as_ref(), "context menus", patches::context_menus::install));
     #[cfg(windows)]
+    status.push(on_host(host.as_ref(), "chat bar", patches::chat_bar::install));
+    #[cfg(windows)]
+    status.push(on_host(
+        host.as_ref(),
+        "message popover",
+        patches::message_popover::install,
+    ));
+    #[cfg(windows)]
     status.push(on_host(
         host.as_ref(),
         "message render",

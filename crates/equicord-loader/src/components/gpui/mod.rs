@@ -71,6 +71,7 @@ pub enum Variant {
     Danger = 2,
     DangerSecondary = 3,
     Positive = 4,
+    IconOnly = 8,
 }
 
 #[repr(u8)]
@@ -1017,6 +1018,11 @@ unsafe fn allocate<T>(align: usize, size: usize) -> *mut T {
 }
 
 #[cfg(windows)]
+// The IconName id of a path such as "icons/Bell.svg".
+pub fn icon(path: &str) -> Option<u16> {
+    ICONS.get()?.iter().find(|(name, _)| name == path).map(|&(_, id)| id)
+}
+
 pub fn allocator() -> Option<usize> {
     CONTROLS.get().map(|controls| controls.builders.allocate)
 }
@@ -1089,6 +1095,39 @@ impl Gpui {
                 button.0[position] = 0;
             }
         })
+    }
+
+    // An icon-only Mana button that shows its label as a tooltip, or nothing when the icon is unknown.
+    // arg doubles as the element ID, so it must be unique on the page.
+    pub fn icon_button(
+        &self,
+        parent: Div,
+        arg: &'static str,
+        icon: &str,
+        label: &'static str,
+        active: bool,
+        click: fn(&'static str),
+    ) -> Div {
+        let (Some(fields), Some(icon)) = (BUTTON_FIELDS.get(), self::icon(icon)) else {
+            return parent;
+        };
+        let variant = if active { Variant::Primary } else { Variant::IconOnly };
+        let action = StrAction::words(click as usize, arg);
+        self.native_button(
+            parent,
+            arg,
+            label,
+            variant,
+            Size::Sm,
+            Some((action, &BUTTON_FOR_CALLBACK)),
+            |button| {
+                button.0[fields.icon..fields.icon + 2].copy_from_slice(&icon.to_le_bytes());
+                button.0[fields.icon + 2] = 1;
+                if let Some(&(_, position)) = TOOLTIP_FIELDS.get() {
+                    button.0[position] = 0;
+                }
+            },
+        )
     }
 
     pub fn can_paste(&self) -> bool {

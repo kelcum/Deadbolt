@@ -13,7 +13,7 @@ use super::{Source, Task};
 use crate::api::gateway::{self, Verdict};
 use crate::api::message_render::{self, Rendered};
 use crate::api::settings_model::{Choice, Choices, Literal, Setting};
-use crate::api::{context_menu, rest, settings_model, stores};
+use crate::api::{chat_bar, context_menu, message_popover, rest, settings_model, stores};
 use crate::patches::declared;
 use crate::plugins::{self, Plugin};
 use crate::utils::files;
@@ -323,6 +323,32 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     });
     let owner = name.to_owned();
     set!("removeMenuItem", move |id: u32| context_menu::remove(&owner, id));
+    let owner = name.to_owned();
+    set!("addChatBarButton", move |icon: String, tooltip: String| {
+        match chat_bar::add(&owner, &icon, &tooltip) {
+            Ok(id) => json!({ "value": id }),
+            Err(error) => json!({ "error": error }),
+        }
+        .to_string()
+    });
+    let owner = name.to_owned();
+    set!("setChatBarActive", move |id: u32, active: bool| chat_bar::set_active(
+        &owner, id, active
+    ));
+    let owner = name.to_owned();
+    set!("removeChatBarButton", move |id: u32| chat_bar::remove(&owner, id));
+    let owner = name.to_owned();
+    set!("addPopoverButton", move |icon: String, label: String| {
+        match message_popover::add(&owner, &icon, &label) {
+            Ok(id) => json!({ "value": id }),
+            Err(error) => json!({ "error": error }),
+        }
+        .to_string()
+    });
+    let owner = name.to_owned();
+    set!("removePopoverButton", move |id: u32| message_popover::remove(
+        &owner, id
+    ));
     let (owner, state) = (name.to_owned(), shared.clone());
     set!("renders", move |renders: bool| {
         let mut renderers = state.renderers.borrow_mut();
@@ -587,6 +613,8 @@ impl Engine {
         }
         self.shared.timers.borrow_mut().retain(|_, owner| owner != name);
         context_menu::release(name);
+        chat_bar::release(name);
+        message_popover::release(name);
         let mut renderers = self.shared.renderers.borrow_mut();
         if renderers.remove(name) {
             message_render::set_renderers(renderers.len());

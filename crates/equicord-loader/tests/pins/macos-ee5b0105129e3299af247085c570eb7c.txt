@@ -1,6 +1,20 @@
 # Locator pins for macos build ee5b0105129e3299af247085c570eb7c.
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
 # First written at unix time 1796796608.
+chat_bar.sticker_button = 0x50b9a6c
+message_popover.append = 0x853b3
+message_popover.bar_button = 0x61d05ab
+message_popover.click.action_offset = 0x18
+message_popover.click.message_offset = 0x10
+message_popover.click.outer = 143
+message_popover.click.tag = 51
+message_popover.dispatch = 0x566396f
+message_popover.downcast = 0x61b9a69
+message_popover.hover.action_offset = 0x28
+message_popover.hover.message_offset = 0x10
+message_popover.hover.outer = 143
+message_popover.hover.tag = 58
+message_popover.more = 0x61ce908
 message_render.author_id_offset = 0x38
 message_render.author_offset = 0x1d0
 message_render.id_offset = 0x1e8

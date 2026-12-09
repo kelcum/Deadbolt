@@ -739,6 +739,86 @@ fn menu_rows_reach_their_plugin_on_click_and_leave_when_it_stops() {
 }
 
 #[test]
+fn chat_bar_buttons_reach_their_plugin_show_their_state_and_leave_when_it_stops() {
+    use crate::api::chat_bar;
+    let mut rig = Rig::new();
+    rig.load(
+        "TestChatBar",
+        r#"let on = false;
+        equicord.definePlugin({
+            chatBarButton: {
+                icon: "BellSlash",
+                tooltip: "Chat bar test toggle",
+                onClick(ctx) { on = !on; equicord.storage.set("clicked", ctx) },
+                isActive: () => on,
+            },
+            start() {
+                equicord.chatBar.add({ icon: "Star", tooltip: "Chat bar test removed", onClick() {} })();
+                let error;
+                try { equicord.chatBar.add({ icon: "../x", tooltip: "x", onClick() {} }) } catch (e) { error = e.message }
+                equicord.storage.set("error", error);
+            },
+        })"#,
+    );
+    let button = |tooltip: &str| chat_bar::buttons().into_iter().find(|button| button.tooltip == tooltip);
+    let toggle = button("Chat bar test toggle").unwrap();
+    assert_eq!((toggle.icon.as_str(), toggle.active), ("icons/BellSlash.svg", false));
+    assert!(button("Chat bar test removed").is_none());
+    assert!(rig.storage("TestChatBar")["error"]
+        .as_str()
+        .unwrap()
+        .contains("icon name"));
+
+    chat_bar::clicked(toggle.key);
+    rig.pump();
+    assert!(rig.storage("TestChatBar")["clicked"].is_object());
+    assert!(button("Chat bar test toggle").unwrap().active);
+
+    settings_model::set("plugins.TestChatBar.enabled", false);
+    rig.engine
+        .handle(Task::Setting("plugins.TestChatBar.enabled".to_owned()));
+    assert!(button("Chat bar test toggle").is_none());
+}
+
+#[test]
+fn message_popover_buttons_get_the_clicked_message_and_leave_when_the_plugin_stops() {
+    use crate::api::message_popover;
+    let mut rig = Rig::new();
+    rig.load(
+        "TestPopover",
+        r#"equicord.definePlugin({
+            messagePopoverButton: {
+                icon: "Quote",
+                label: "Popover test quote",
+                onClick(message, ctx) { equicord.storage.set("clicked", { id: message.id, ctx }) },
+            },
+            start() {
+                equicord.messagePopover.add({ icon: "Copy", label: "Popover test removed", onClick() {} })();
+            },
+        })"#,
+    );
+    let button = |label: &str| {
+        message_popover::buttons()
+            .into_iter()
+            .find(|button| button.label == label)
+    };
+    let quote = button("Popover test quote").unwrap();
+    assert_eq!(quote.icon, "icons/Quote.svg");
+    assert!(button("Popover test removed").is_none());
+
+    message_popover::clicked(quote.slot, 1577163167673491518);
+    rig.pump();
+    let clicked = &rig.storage("TestPopover")["clicked"];
+    assert_eq!(clicked["id"], "1577163167673491518");
+    assert_eq!(clicked["ctx"]["messageId"], "1577163167673491518");
+
+    settings_model::set("plugins.TestPopover.enabled", false);
+    rig.engine
+        .handle(Task::Setting("plugins.TestPopover.enabled".to_owned()));
+    assert!(button("Popover test quote").is_none());
+}
+
+#[test]
 fn a_dropped_engine_takes_its_gateway_handlers_with_it() {
     const FRAME: &[u8] = br#"{"t":"TEST_LEFTOVER","s":1,"op":0,"d":{}}"#;
     let mut rig = Rig::new();

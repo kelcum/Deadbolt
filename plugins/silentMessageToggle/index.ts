@@ -39,9 +39,20 @@ definePlugin({
     start() {
         if (settings.store.persistState !== "restarts") settings.store.silent = false;
     },
+    chatBarButton: {
+        icon: "BellSlash",
+        tooltip: "Toggle Silent Message",
+        onClick() {
+            settings.store.silent = !settings.store.silent;
+        },
+        isActive: () => settings.store.silent,
+    },
     onBeforeMessageSend(_, msg) {
         if (!settings.store.silent) return;
-        if (settings.store.autoDisable) settings.store.silent = false;
+        if (settings.store.autoDisable) {
+            settings.store.silent = false;
+            equicord.chatBar.refresh();
+        }
         msg.flags |= MessageFlags.SuppressNotifications;
     },
 });

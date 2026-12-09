@@ -564,6 +564,57 @@
         },
     });
 
+    const chatBarButtons = new Map();
+    let chatBarClicks = null;
+    const showActive = (id, button) => host.setChatBarActive(id, !!guard("isActive", () => button.isActive?.()));
+    const chatBar = Object.freeze({
+        add(button) {
+            if (typeof button?.icon !== "string" || typeof button.tooltip !== "string" || typeof button.onClick !== "function") {
+                throw new TypeError("a chat bar button needs an icon, a tooltip and an onClick function");
+            }
+            const result = JSON.parse(host.addChatBarButton(button.icon, button.tooltip));
+            if ("error" in result) throw new Error(result.error);
+            chatBarButtons.set(result.value, button);
+            showActive(result.value, button);
+            chatBarClicks ??= listen("after")("equicord:chatBar", async ({ id }) => {
+                const clicked = chatBarButtons.get(id);
+                if (!clicked) return;
+                const channelId = JSON.parse(host.action("getChannelId", "[]")).value ?? undefined;
+                await guard("chat bar button", () => clicked.onClick({ channelId }));
+                chatBar.refresh();
+            });
+            return () => {
+                if (chatBarButtons.delete(result.value)) host.removeChatBarButton(result.value);
+            };
+        },
+        refresh() {
+            for (const [id, button] of chatBarButtons) showActive(id, button);
+        },
+    });
+
+    const popoverButtons = new Map();
+    let popoverClicks = null;
+    const messagePopover = Object.freeze({
+        add(button) {
+            if (typeof button?.icon !== "string" || typeof button.label !== "string" || typeof button.onClick !== "function") {
+                throw new TypeError("a message popover button needs an icon, a label and an onClick function");
+            }
+            const result = JSON.parse(host.addPopoverButton(button.icon, button.label));
+            if ("error" in result) throw new Error(result.error);
+            popoverButtons.set(result.value, button);
+            popoverClicks ??= listen("after")("equicord:messagePopover", ({ id, messageId }) => {
+                const clicked = popoverButtons.get(id);
+                if (!clicked) return;
+                const channelId = JSON.parse(host.action("getChannelId", "[]")).value ?? undefined;
+                const message = (channelId && guard("stores", () => stores.message(channelId, messageId))) || { id: messageId, channel_id: channelId };
+                guard("message popover button", () => clicked.onClick(message, { channelId, messageId }));
+            });
+            return () => {
+                if (popoverButtons.delete(result.value)) host.removePopoverButton(result.value);
+            };
+        },
+    });
+
     const native = {};
     for (const name of host.natives()) {
         native[name] = (...args) => {
@@ -768,6 +819,8 @@
         }),
         native: Object.freeze(native),
         contextMenu,
+        chatBar,
+        messagePopover,
         messages: Object.freeze({
             onBeforeSend: handler => listen("before")("equicord:send", message => {
                 if (handler(message.channelId, message)?.cancel) return false;
@@ -876,6 +929,12 @@
             for (const [menu, items] of Object.entries(plugin.contextMenus ?? {})) {
                 for (const item of items) contextMenu.add(menu, { ...item, onClick: item.onClick?.bind(plugin) });
             }
+            const button = plugin.chatBarButton;
+            if (button) {
+                guard("chatBarButton", () => chatBar.add({ ...button, onClick: button.onClick?.bind(plugin), isActive: button.isActive?.bind(plugin) }));
+            }
+            const popover = plugin.messagePopoverButton;
+            if (popover) guard("messagePopoverButton", () => messagePopover.add({ ...popover, onClick: popover.onClick?.bind(plugin) }));
             if (plugin.renderMessage) host.renders(true);
             for (const command of plugin.commands ?? []) guard(`command ${command?.name}`, () => registerCommand(command));
             const result = plugin.start?.();
@@ -891,6 +950,10 @@
             timers.clear();
             menuItems.clear();
             menuClicks = null;
+            chatBarButtons.clear();
+            chatBarClicks = null;
+            popoverButtons.clear();
+            popoverClicks = null;
             rendered.clear();
             commands.clear();
             commandSends = null;

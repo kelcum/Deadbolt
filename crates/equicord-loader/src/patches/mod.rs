@@ -1,4 +1,6 @@
 #[cfg(windows)]
+pub mod chat_bar;
+#[cfg(windows)]
 pub mod context_menus;
 #[cfg(windows)]
 pub mod ctrl_q;
@@ -9,6 +11,8 @@ pub mod gate;
 pub mod gateway;
 #[cfg(windows)]
 pub mod krisp;
+#[cfg(windows)]
+pub mod message_popover;
 #[cfg(windows)]
 pub mod message_render;
 #[cfg(windows)]

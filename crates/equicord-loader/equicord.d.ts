@@ -116,6 +116,13 @@ declare namespace Equicord {
         contextMenus?: { [M in keyof MenuContexts]?: MenuItem<MenuContexts[M]>[]; };
         /** Slash commands registered while the plugin runs. */
         commands?: Command[];
+        /** An icon button in the chat input bar while the plugin runs. */
+        chatBarButton?: ChatBarButton;
+        /** An icon button in the bar over a hovered message while the plugin runs. */
+        messagePopoverButton?: MessagePopoverButton;
+        /** Asked once for each message Phoenix shows, on the JS thread. The answer is kept until the message changes or
+         * equicord.messages.rerender is called. Answer at once: a promise is ignored. Windows only for now. */
+        renderMessage?(message: Equicord.RawMessage, context: Equicord.MessageContext): Equicord.MessageRender | void;
     }
 
     /** Values of equicord.commands.ApplicationCommandOptionType: SUB_COMMAND 1, STRING 3, INTEGER 4, BOOLEAN 5,
@@ -180,15 +187,42 @@ declare namespace Equicord {
         guild: { guildId: string | null; };
     }
 
+    interface ChatBarButton {
+        /** A Phoenix icon name such as "Bell" or "icons/Bell.svg". The button is left out when Phoenix has no such icon. */
+        icon: string;
+        /** Up to 100 characters, shown on hover. */
+        tooltip: string;
+        onClick(context: ChatBarContext): void | Promise<void>;
+        /** Draws the button filled. Asked when the button is added, after each of its clicks and on equicord.chatBar.refresh(). */
+        isActive?(): boolean;
+    }
+
+    interface ChatBarContext {
+        /** The channel last opened in the main window. */
+        channelId?: string;
+    }
+
+    interface MessagePopoverButton {
+        /** A Phoenix icon name such as "Quote" or "icons/Quote.svg". The button is left out when Phoenix has no such icon. */
+        icon: string;
+        /** Up to 100 characters, read by screen readers. Phoenix shows no tooltip for it. */
+        label: string;
+        /** The message from equicord.stores when it has it, otherwise only its id and channel. */
+        onClick(message: Equicord.RawMessage | { id: string; channel_id?: string; }, context: MessagePopoverContext): void | Promise<void>;
+    }
+
+    interface MessagePopoverContext {
+        /** The channel last opened in the main window, which the hovered message is in. */
+        channelId?: string;
+        messageId: string;
+    }
+
     interface MenuItem<C> {
         /** Up to 100 characters. */
         label: string;
         /** Draws the row red. */
         danger?: boolean;
         onClick(context: C): void | Promise<void>;
-        /** Asked once for each message Phoenix shows, on the JS thread. The answer is kept until the message changes or
-         * equicord.messages.rerender is called. Answer at once: a promise is ignored. Windows only for now. */
-        renderMessage?(message: Equicord.RawMessage, context: Equicord.MessageContext): Equicord.MessageRender | void;
     }
 
     interface MessageContext {
@@ -557,6 +591,20 @@ declare const equicord: {
      * Rows are removed when the plugin stops. Windows only for now. */
     readonly contextMenu: {
         add<M extends keyof Equicord.MenuContexts>(menu: M, item: Equicord.MenuItem<Equicord.MenuContexts[M]>): () => void;
+    };
+    /** Icon buttons after Phoenix's own at the end of the chat input, at most 16. Removed when the plugin stops.
+     * Windows only for now. */
+    readonly chatBar: {
+        /** Returns a function that removes the button. */
+        add(button: Equicord.ChatBarButton): () => void;
+        /** Asks isActive of every button of the plugin again. */
+        refresh(): void;
+    };
+    /** Icon buttons before More in the bar over a hovered message, at most 16. Removed when the plugin stops.
+     * Windows only for now. */
+    readonly messagePopover: {
+        /** Returns a function that removes the button. */
+        add(button: Equicord.MessagePopoverButton): () => void;
     };
     /** Users Phoenix has cached, and the signed in user. Undefined for anyone else. */
     readonly users: {

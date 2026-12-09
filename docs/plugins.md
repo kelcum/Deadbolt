@@ -69,10 +69,12 @@ definePlugin({
 | Offer settings | `definePluginSettings` | `plugins/noTypingIndicators` |
 | Add rows to the message, user, channel and server right click menus | `contextMenus` in the manifest, or `equicord.contextMenu.add` | |
 | Add slash commands, with replies only you see | `commands` in the manifest, or `equicord.commands.register` | |
+| Add icon buttons to the chat input bar | `chatBarButton` in the manifest, or `equicord.chatBar.add` | `plugins/silentMessageToggle` |
+| Add icon buttons to the bar over a hovered message | `messagePopoverButton` in the manifest, or `equicord.messagePopover.add` | |
 | Call into Rust | `equicord.native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 
-Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks and so slash commands, context menus, `renderMessage`, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
+Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar and message popover buttons, `renderMessage`, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
 
 Three things to keep in mind:
 
