@@ -1,0 +1,7 @@
+# Locator pins for macos build 1cc20b1c717f374ea42668d86f6e5de6.
+# Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+# First written at unix time 1796791846.
+gate.access = 0x378abbc
+image.typing_location.function = 0x78f63fc
+image.typing_location.lea = 0x78f66cc
+image.typing_location.location = 0x13d70d10
