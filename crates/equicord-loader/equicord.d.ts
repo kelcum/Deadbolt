@@ -88,19 +88,26 @@ declare namespace Equicord {
         readonly store: { -readonly [K in keyof D]: OptionValue<D[K]>; };
     }
 
+    /** Event name to payload type. Empty here, declarations elsewhere fill it in. An event not listed gets any.
+     * A listed payload can hold only the fields plugins read so far. Add the one you read. */
+    interface GatewayEvents {}
+
     /** Event data is the raw gateway payload, not Discord's Flux shape. */
-    type Listener = (data: any, event: string) => void | Promise<void>;
+    type Listener<T = any> = (data: T, event: string) => void | Promise<void>;
     /** Return new data to replace it, false to drop the event, nothing to leave it alone. Answer at once: a promise is ignored. */
-    type Interceptor = (data: any, event: string) => unknown;
+    type Interceptor<T = any> = (data: T, event: string) => unknown;
+
+    type Listeners = { [K in keyof GatewayEvents]?: Listener<GatewayEvents[K]>; } & Record<string, Listener>;
+    type Interceptors = { [K in keyof GatewayEvents]?: Interceptor<GatewayEvents[K]>; } & Record<string, Interceptor>;
 
     interface Plugin extends Manifest {
         settings?: Settings<any>;
         start?(): void | Promise<void>;
         stop?(): void;
         /** Runs after Discord has handled the event. "*" matches every event. */
-        gateway?: Record<string, Listener>;
+        gateway?: Listeners;
         /** Runs before Discord sees the event. Keep it fast, it holds the event for at most 100 ms. */
-        gatewayBefore?: Record<string, Interceptor>;
+        gatewayBefore?: Interceptors;
         /** Runs before a message is sent. Change message.content to rewrite it, return { cancel: true } to stop it. */
         onBeforeMessageSend?(channelId: string, message: Equicord.OutgoingMessage): void | Equicord.Cancel;
         /** Runs before a message edit is saved. Change message.content to rewrite it, return { cancel: true } to stop it. */
@@ -140,6 +147,14 @@ declare namespace Equicord {
     }
 
     type Request = <T = any>(options: RequestOptions | string) => Promise<Response<T>>;
+
+    /** API path to the body a GET of it answers. Empty here, declarations elsewhere fill it in. A path not listed gets any.
+     * A listed body can hold only the fields plugins read so far. Add the one you read. */
+    interface GetRoutes {}
+
+    interface Get extends Request {
+        <K extends keyof GetRoutes>(url: K | `${K}`): Promise<Response<GetRoutes[K]>>;
+    }
 
     interface FetchInit {
         method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -190,12 +205,12 @@ declare const equicord: {
     };
     /** Both return a function that removes the handler. Handlers are removed when the plugin stops. */
     readonly gateway: {
-        on(event: string, handler: Equicord.Listener): () => void;
-        before(event: string, handler: Equicord.Interceptor): () => void;
+        on<E extends string>(event: E, handler: Equicord.Listener<E extends keyof Equicord.GatewayEvents ? Equicord.GatewayEvents[E] : any>): () => void;
+        before<E extends string>(event: E, handler: Equicord.Interceptor<E extends keyof Equicord.GatewayEvents ? Equicord.GatewayEvents[E] : any>): () => void;
     };
     /** Rejects when the status is not 2xx. The error has the response fields on it. */
     readonly RestAPI: {
-        readonly get: Equicord.Request;
+        readonly get: Equicord.Get;
         readonly post: Equicord.Request;
         readonly put: Equicord.Request;
         readonly patch: Equicord.Request;

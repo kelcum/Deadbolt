@@ -1,3 +1,4 @@
+import { Route, type PrivateCall, type Ready } from "../shared/discord";
 import { ids } from "../shared/text";
 
 const { OptionType, RestAPI, definePlugin, definePluginSettings } = equicord;
@@ -12,7 +13,7 @@ const settings = definePluginSettings({
 
 let self: string | undefined;
 
-function ignore(call: { channel_id: string; ringing?: string[]; }) {
+function ignore(call: PrivateCall) {
     const ignored = ids(settings.store.permanentlyIgnoredUsers);
     if (self && call.ringing?.includes(self) && ignored.includes(call.channel_id)) return { ...call, ringing: call.ringing.filter(id => id !== self) };
 }
@@ -27,10 +28,10 @@ definePlugin({
     tags: ["Voice"],
     settings,
     start() {
-        RestAPI.get("/users/@me").then(res => self ??= res.body.id, () => {});
+        RestAPI.get(Route.CurrentUser).then(res => self ??= res.body.id, () => {});
     },
     gateway: {
-        READY(data: { user: { id: string; }; }) {
+        READY(data: Ready) {
             self = data.user.id;
         },
     },

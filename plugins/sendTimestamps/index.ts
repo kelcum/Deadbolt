@@ -1,3 +1,5 @@
+import { TimestampStyle, timestampTag } from "../shared/discord";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -17,7 +19,7 @@ function parseTime(time: string) {
     // tomorrow can be 23 or 25 hours away across dst changes
     if (Date.now() > date.getTime()) date.setDate(date.getDate() + 1);
 
-    return `<t:${Math.round(date.getTime() / 1000)}:t>`;
+    return timestampTag(Math.round(date.getTime() / 1000), TimestampStyle.ShortTime);
 }
 
 definePlugin({

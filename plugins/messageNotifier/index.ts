@@ -1,4 +1,4 @@
-import { MessageType } from "../shared/discord";
+import { MessageType, type Message } from "../shared/discord";
 import { ids } from "../shared/text";
 
 const { OptionType, definePlugin, definePluginSettings, native, log } = equicord;
@@ -24,7 +24,7 @@ definePlugin({
         if (!native.showToast) log.warn("not supported on this Discord build");
     },
     gateway: {
-        MESSAGE_CREATE(message: { type: number; author: { id: string; username: string; global_name?: string | null; }; }) {
+        MESSAGE_CREATE(message: Message) {
             if (message.type !== MessageType.Default || !ids(settings.store.users).includes(message.author.id)) return;
             native.showToast?.(`${message.author.global_name ?? message.author.username} sent a message`);
         },
