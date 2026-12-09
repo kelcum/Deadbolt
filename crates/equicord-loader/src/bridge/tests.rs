@@ -74,6 +74,10 @@ impl Rig {
             .to_owned()
     }
 
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.home.join("equicord.log")).unwrap_or_default()
+    }
+
     fn storage(&self, name: &str) -> Value {
         let path = self.home.join("plugins-data").join(format!("{name}.json"));
         std::fs::read_to_string(path)
@@ -236,7 +240,7 @@ fn a_loop_among_many_listeners_is_still_stopped_after_three_strikes() {
     for _ in 0..4 {
         rig.before("CROWD", "{}");
     }
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = rig.log();
     assert_eq!(
         log.matches("TestCrowdLoop: took too long and was interrupted").count(),
         3
@@ -259,13 +263,13 @@ fn a_loop_starved_by_another_plugin_gets_no_strike_and_is_stopped_after_ten_in_a
     for _ in 0..9 {
         rig.before("SHORT", "{}");
     }
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = rig.log();
     assert_eq!(log.matches("TestStarved: stopped until the next restart").count(), 0);
     rig.before("SHORT", "{}");
     let started = Instant::now();
     rig.before("SHORT", "{}");
     assert!(started.elapsed() < Duration::from_millis(95));
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = rig.log();
     assert_eq!(log.matches("TestStarved: took too long and was interrupted").count(), 0);
     assert_eq!(
         log.matches("TestStarved: interrupted before it had run for 50 ms")
@@ -305,7 +309,7 @@ fn after_events_past_the_queue_bound_are_dropped_and_counted() {
     after_taken();
     assert_eq!(AFTER_QUEUED.load(Ordering::Relaxed), 0);
     assert_eq!(AFTER_DROPPED.load(Ordering::Relaxed), 0);
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = rig.log();
     assert_eq!(
         log.matches("plugins: 2 events never reached plugins, 4096 were already waiting")
             .count(),
@@ -337,7 +341,7 @@ fn a_thread_that_does_not_answer_stops_holding_gateway_data_until_it_runs_again(
     *TASKS.lock().unwrap() = None;
     rig.engine.run(&rig.tasks);
     assert!(!STALLED.load(Ordering::Relaxed));
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = rig.log();
     assert_eq!(log.matches("gateway: plugins took too long on TEST").count(), 1);
     assert_eq!(log.matches("plugins: the JS thread answers again").count(), 1);
 }
@@ -368,7 +372,7 @@ fn work_left_in_promise_jobs_counts_against_the_time_limit() {
     let started = Instant::now();
     assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
     assert!(started.elapsed() < Duration::from_millis(50));
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = rig.log();
     assert_eq!(log.matches("a before handler returned a promise").count(), 1);
     assert_eq!(log.matches("TestJobs: stopped until the next restart").count(), 1);
 }
@@ -383,7 +387,7 @@ fn jobs_that_queue_themselves_again_end_with_the_time_limit() {
     let started = Instant::now();
     assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
     assert!(started.elapsed() < Duration::from_secs(1));
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = rig.log();
     assert_eq!(log.matches("TestChain: took too long and was interrupted").count(), 1);
 }
 
@@ -401,7 +405,7 @@ fn jobs_a_plugin_queues_while_loading_run_inside_its_own_load() {
     let started = Instant::now();
     assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Drop)));
     assert!(started.elapsed() < Duration::from_millis(50));
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = rig.log();
     assert_eq!(
         log.matches("TestTop: failed to load: the work it queued while loading took too long")
             .count(),
@@ -600,17 +604,14 @@ fn a_dropped_engine_takes_its_gateway_handlers_with_it() {
     assert!(crate::api::gateway::inbound(FRAME).is_none());
 }
 
-#[test]
-fn a_frame_goes_through_the_bus_into_js_and_back() {
-    let rig = Rig::new();
+fn through_the_bus(code: &'static str, frame: &[u8]) -> (Value, std::thread::JoinHandle<()>) {
     let (sender, tasks) = channel();
     *TASKS.lock().unwrap() = Some(sender);
     let engine = std::thread::spawn(move || {
         let mut engine = Engine::new().unwrap();
-        engine.load(parse("// @name TestFrame\n// @enabled true\nequicord.definePlugin({ gatewayBefore: { TEST_FRAME: d => ({ ...d, seen: true }) } })", true).unwrap());
+        engine.load(parse(code, true).unwrap());
         engine.run(&tasks);
     });
-    let frame = br#"{"t":"TEST_FRAME","s":1,"op":0,"d":{"a":1}}"#;
     let mut out = None;
     for _ in 0..100 {
         out = crate::api::gateway::inbound(frame).and_then(|dispatch| dispatch.frame);
@@ -619,7 +620,16 @@ fn a_frame_goes_through_the_bus_into_js_and_back() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let out: Value = serde_json::from_slice(&out.unwrap()).unwrap();
+    (serde_json::from_slice(&out.unwrap()).unwrap(), engine)
+}
+
+#[test]
+fn a_frame_goes_through_the_bus_into_js_and_back() {
+    let rig = Rig::new();
+    let (out, engine) = through_the_bus(
+        "// @name TestFrame\n// @enabled true\nequicord.definePlugin({ gatewayBefore: { TEST_FRAME: d => ({ ...d, seen: true }) } })",
+        br#"{"t":"TEST_FRAME","s":1,"op":0,"d":{"a":1}}"#,
+    );
     assert_eq!(out["d"], json!({ "a": 1, "seen": true }));
     *TASKS.lock().unwrap() = None;
     engine.join().unwrap();
@@ -629,23 +639,10 @@ fn a_frame_goes_through_the_bus_into_js_and_back() {
 #[test]
 fn a_named_and_a_wildcard_handler_each_run_once_per_frame() {
     let rig = Rig::new();
-    let (sender, tasks) = channel();
-    *TASKS.lock().unwrap() = Some(sender);
-    let engine = std::thread::spawn(move || {
-        let mut engine = Engine::new().unwrap();
-        engine.load(parse("// @name TestOnce\n// @enabled true\nequicord.definePlugin({ gatewayBefore: { TEST_ONCE: d => ({ n: d.n + 1 }), '*': d => ({ n: d.n * 10 }) } })", true).unwrap());
-        engine.run(&tasks);
-    });
-    let frame = br#"{"t":"TEST_ONCE","s":1,"op":0,"d":{"n":1}}"#;
-    let mut out = None;
-    for _ in 0..100 {
-        out = crate::api::gateway::inbound(frame).and_then(|dispatch| dispatch.frame);
-        if out.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let out: Value = serde_json::from_slice(&out.unwrap()).unwrap();
+    let (out, engine) = through_the_bus(
+        "// @name TestOnce\n// @enabled true\nequicord.definePlugin({ gatewayBefore: { TEST_ONCE: d => ({ n: d.n + 1 }), '*': d => ({ n: d.n * 10 }) } })",
+        br#"{"t":"TEST_ONCE","s":1,"op":0,"d":{"n":1}}"#,
+    );
     assert_eq!(out["d"], json!({ "n": 20 }));
     send(Task::Reload {
         name: "TestOnce".to_owned(),
@@ -676,12 +673,7 @@ fn bundled_plugins_load_and_start() {
 #[test]
 fn typing_is_hidden_per_place() {
     let mut rig = Rig::new();
-    let (_, code) = BUILTIN
-        .iter()
-        .find(|(label, _)| label.starts_with("noTypingIndicators"))
-        .unwrap();
-    settings_model::set("plugins.NoTypingIndicators.enabled", true);
-    rig.engine.load(parse(code, false).unwrap());
+    rig.builtin("NoTypingIndicators");
     assert!(matches!(
         rig.before("TYPING_START", r#"{"guild_id":"1"}"#),
         Some(Verdict::Drop)
@@ -707,12 +699,7 @@ fn silent_typing_follows_its_setting_and_the_plugin_switch() {
             .push(args[0].as_bool().ok_or("expected a boolean")?);
         Ok(Value::Null)
     });
-    let (_, code) = BUILTIN
-        .iter()
-        .find(|(label, _)| label.starts_with("silentTyping"))
-        .unwrap();
-    settings_model::set("plugins.SilentTyping.enabled", true);
-    rig.engine.load(parse(code, false).unwrap());
+    rig.builtin("SilentTyping");
     settings_model::set("plugins.SilentTyping.isEnabled", false);
     rig.engine
         .handle(Task::Setting("plugins.SilentTyping.isEnabled".to_owned()));

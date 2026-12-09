@@ -209,7 +209,7 @@ fn chip(g: &Gpui, text: &'static str) -> Div {
 }
 
 fn set(name: &'static str, enabled: bool) {
-    let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
+    let Some(plugin) = plugins::named(name) else {
         return;
     };
     settings_model::set(&plugin.key(), enabled);
@@ -264,10 +264,7 @@ fn step(arg: &'static str) {
 }
 
 fn reset_all(arg: &'static str) {
-    let Some(plugin) = plugins::all()
-        .into_iter()
-        .find(|plugin| Some(plugin.name) == arg.strip_suffix(" defaults"))
-    else {
+    let Some(plugin) = arg.strip_suffix(" defaults").and_then(plugins::named) else {
         return;
     };
     for setting in plugin.settings {
@@ -299,7 +296,7 @@ fn edit(key: &'static str, text: &str) {
 }
 
 fn info(name: &'static str) -> (&'static str, &'static str) {
-    let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
+    let Some(plugin) = plugins::named(name) else {
         return (name, "");
     };
     let authors: Vec<&str> = plugin.authors.iter().map(|dev| dev.name).collect();

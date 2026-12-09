@@ -59,6 +59,12 @@ pub struct Source {
     code: String,
 }
 
+impl Source {
+    fn is_enabled(&self) -> bool {
+        self.required || settings_model::get_or(&plugins::setting_key(&self.name, "enabled"), self.enabled)
+    }
+}
+
 static TASKS: Mutex<Option<Sender<Task>>> = Mutex::new(None);
 
 fn send(task: Task) -> bool {
@@ -211,7 +217,7 @@ fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
 fn sources() -> Vec<Source> {
     let mut sources: Vec<Source> = Vec::new();
     let mut add = |label: &str, code: &str, userplugin: bool| match parse(code, userplugin) {
-        Ok(source) if plugins::all().iter().any(|plugin| plugin.name == source.name) => {
+        Ok(source) if plugins::named(&source.name).is_some() => {
             log(&format!(
                 "plugins: {label} uses the name of a native plugin, {}",
                 source.name
@@ -240,11 +246,7 @@ pub fn patch_builtins(image: &Image) -> Vec<String> {
     BUILTIN
         .iter()
         .filter_map(|(_, code)| parse(code, false).ok())
-        .filter_map(|source| {
-            let enabled =
-                source.required || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled);
-            declared::load(image, &source.name, &source.patches, enabled)
-        })
+        .filter_map(|source| declared::load(image, &source.name, &source.patches, source.is_enabled()))
         .collect()
 }
 
@@ -349,9 +351,7 @@ pub fn start() {
             let host = Image::host();
             for source in sources() {
                 if let (true, Some(host)) = (source.userplugin, &host) {
-                    let enabled = source.required
-                        || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled);
-                    if let Some(status) = declared::load(host, &source.name, &source.patches, enabled) {
+                    if let Some(status) = declared::load(host, &source.name, &source.patches, source.is_enabled()) {
                         log(&status);
                     }
                 }
