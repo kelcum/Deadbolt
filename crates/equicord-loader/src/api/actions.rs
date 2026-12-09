@@ -256,14 +256,26 @@ fn phoenix_bytes(copy: &Copy, bytes: &[u8]) -> *mut u8 {
 
 // The account session's libdiscord client, &Arc<Client>, or null when nobody is signed in.
 fn client(session: usize, app: *mut c_void) -> *const c_void {
+    let session = lookup(session, app);
+    if session.is_null() {
+        return core::ptr::null();
+    }
+    // SAFETY: the session keeps its client at this offset.
+    unsafe { session.add(SESSION_CLIENT).cast() }
+}
+
+fn lookup(session: usize, app: *mut c_void) -> *const u8 {
     // SAFETY: the session lookup takes the app and returns an Option<&Session>.
-    unsafe {
-        let session: extern "C-unwind" fn(*mut c_void) -> *const u8 = transmute(session);
-        let session = session(app);
-        if session.is_null() {
-            return core::ptr::null();
-        }
-        session.add(SESSION_CLIENT).cast()
+    let session: extern "C-unwind" fn(*mut c_void) -> *const u8 = unsafe { transmute(session) };
+    session(app)
+}
+
+// The signed in account's &Session, null when nobody is signed in or the lookup is missing. Main
+// thread only.
+pub fn session(app: *mut c_void) -> *const u8 {
+    match FOUND.get().map(|found| &found.session) {
+        Some(Ok(session)) => lookup(*session, app),
+        _ => core::ptr::null(),
     }
 }
 

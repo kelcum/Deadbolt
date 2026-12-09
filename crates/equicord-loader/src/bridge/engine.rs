@@ -16,7 +16,7 @@ use crate::api::guild_badges;
 use crate::api::message_render::{self, Rendered};
 use crate::api::profiles::{self, Surface};
 use crate::api::settings_model::{Choice, Choices, Literal, Setting};
-use crate::api::{chat_bar, context_menu, message_popover, rest, settings_model, stores};
+use crate::api::{chat_bar, context_menu, keybinds, message_popover, notifications, rest, settings_model, stores};
 use crate::patches::declared;
 use crate::plugins::{self, Plugin};
 use crate::utils::files;
@@ -413,6 +413,29 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             None => guild_badges::refresh(None),
         }
     });
+    let owner = name.to_owned();
+    set!("addKeybind", move |keys: String, prevent: bool| {
+        match keybinds::add(&owner, &keys, prevent) {
+            Ok(id) => json!({ "value": id }),
+            Err(error) => json!({ "error": error }),
+        }
+        .to_string()
+    });
+    let owner = name.to_owned();
+    set!("removeKeybind", move |id: u32| keybinds::remove(&owner, id));
+    set!("keyModifiers", || {
+        let held = keybinds::modifiers();
+        json!({ "ctrl": held.ctrl, "alt": held.alt, "shift": held.shift, "meta": held.meta }).to_string()
+    });
+    set!("showNotification", |title: String,
+                              body: String,
+                              icon: Option<String>| {
+        match notifications::show_desktop(&title, &body, icon) {
+            Ok(id) => json!({ "value": id }),
+            Err(error) => json!({ "error": error }),
+        }
+        .to_string()
+    });
     let (owner, state) = (name.to_owned(), shared.clone());
     set!("renders", move |renders: bool| {
         let mut renderers = state.renderers.borrow_mut();
@@ -700,6 +723,7 @@ impl Engine {
         self.shared.timers.borrow_mut().retain(|_, owner| owner != name);
         context_menu::release(name);
         chat_bar::release(name);
+        keybinds::release(name);
         message_popover::release(name);
         chrome::release(name);
         let mut renderers = self.shared.renderers.borrow_mut();

@@ -11,6 +11,8 @@ pub mod gate;
 pub mod gateway;
 #[cfg(windows)]
 pub mod header_bar;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod input;
 #[cfg(windows)]
 pub mod krisp;
 #[cfg(windows)]

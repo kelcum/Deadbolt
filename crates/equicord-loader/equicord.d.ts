@@ -588,6 +588,35 @@ declare namespace Equicord {
         can(permission: Permission, channelId: string, userId?: string): boolean;
     }
 
+    interface Modifiers {
+        ctrl: boolean;
+        alt: boolean;
+        shift: boolean;
+        /** The Windows or Command key. */
+        meta: boolean;
+    }
+
+    /** key is GPUI's lowercase name: "k", "1", "f9", "escape", "enter", "space", "backspace", "up", "pageup". */
+    interface KeyEvent extends Modifiers {
+        key: string;
+    }
+
+    interface Keybind {
+        /** Like "ctrl+shift+k". Modifiers are ctrl, alt, shift and meta (or cmd, win). */
+        keys: string;
+        onPress(event: KeyEvent): void;
+        /** Keeps the key from Phoenix, so a text input does not type it either. */
+        preventDefault?: boolean;
+    }
+
+    interface DesktopNotification {
+        title: string;
+        body?: string;
+        /** An https URL of an image, downloaded before the notification shows. */
+        icon?: string;
+        onClick?(): void;
+    }
+
     /** Rust functions registered with plugins::natives. Missing when the patch behind one failed. */
     interface Natives {
         setSilentTyping?(enabled: boolean): void;
@@ -750,6 +779,24 @@ declare const equicord: {
         refresh(): void;
         /** Asks renderGuild again for one guild, or for every guild when no id is given. */
         rerender(guildId?: string): void;
+    };
+    /** Keys pressed while a Phoenix window is focused, not a global shortcut. Keybinds are removed when the plugin stops.
+     * Windows and Linux. */
+    readonly keybinds: {
+        /** Runs once per press, not again while the key repeats. At most 64 keybinds over all plugins.
+         * Returns a function that removes it. */
+        add(keybind: Equicord.Keybind): () => void;
+        /** Every key going down or up. Observe only. Returns a function that removes the handler. */
+        onKey(handler: (event: Equicord.KeyEvent & { type: "down" | "up"; repeat?: boolean }) => void): () => void;
+        /** The modifiers held at the last key or click in a Phoenix window, for a click handler that checks shift or ctrl. */
+        modifiers(): Equicord.Modifiers;
+    };
+    readonly notifications: {
+        /** A notification from the operating system through Phoenix's own path, like a message notification.
+         * onClick runs when it is clicked. Windows only for now. */
+        show(notification: Equicord.DesktopNotification): void;
+        /** Phoenix's toast at the top of the window. Windows and Linux. */
+        toast(text: string): void;
     };
     /** Users Phoenix has cached, and the signed in user. Undefined for anyone else. */
     readonly users: {

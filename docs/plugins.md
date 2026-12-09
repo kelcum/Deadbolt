@@ -76,10 +76,14 @@ definePlugin({
 | Add icon buttons to the channel header's toolbar | `headerBarButton` in the manifest, or `equicord.headerBar.add` | |
 | Add icon buttons to the user area at the bottom of the channel list | `userAreaButton` in the manifest, or `equicord.userArea.add` | |
 | Add items to the server list, or a badge to a guild's icon | `serverListItem` and `renderGuild` in the manifest, or `equicord.serverList.add` | |
+| React to a shortcut or watch keys going down and up while Phoenix is focused | `equicord.keybinds.add`, `equicord.keybinds.onKey` | |
+| Check whether shift or ctrl was held at the last key or click | `equicord.keybinds.modifiers` | |
+| Show a notification from the operating system, with a click handler | `equicord.notifications.show` | |
+| Show a toast at the top of the window | `equicord.notifications.toast` | |
 | Call into Rust | `equicord.native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 
-Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar, message popover, header bar, user area and server list additions, `renderMessage`, `renderProfile`, `renderMember`, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
+Not all of it works everywhere yet. The engine, `equicord.stores`, keybinds and toasts run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar, message popover, header bar, user area and server list additions, `renderMessage`, `renderProfile`, `renderMember`, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, desktop notifications and the typing hook are Windows only for now.
 
 Three things to keep in mind:
 

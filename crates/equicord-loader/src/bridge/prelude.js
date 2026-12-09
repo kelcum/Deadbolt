@@ -706,6 +706,49 @@
         rerender: guildId => host.rebadge(guildId == null ? undefined : String(guildId)),
     });
 
+    const keybinds = new Map();
+    let keybindPresses = null;
+    const keybindsApi = Object.freeze({
+        add({ keys, onPress, preventDefault = false } = {}) {
+            if (typeof keys !== "string" || typeof onPress !== "function") {
+                throw new TypeError("a keybind needs keys like \"ctrl+shift+k\" and an onPress function");
+            }
+            const result = JSON.parse(host.addKeybind(keys, !!preventDefault));
+            if ("error" in result) throw new Error(result.error);
+            keybinds.set(result.value, onPress);
+            keybindPresses ??= listen("after")("equicord:keybind", ({ id, ...context }) => {
+                const pressed = keybinds.get(id);
+                if (pressed) guard("keybind", () => pressed.call(plugin, context));
+            });
+            return () => {
+                if (keybinds.delete(result.value)) host.removeKeybind(result.value);
+            };
+        },
+        onKey: handler => listen("after")("equicord:key", handler),
+        modifiers: () => JSON.parse(host.keyModifiers()),
+    });
+
+    const notificationClicks = new Map();
+    let notificationClickers = null;
+    const notifications = Object.freeze({
+        show({ title, body = "", icon, onClick } = {}) {
+            const result = JSON.parse(host.showNotification(String(title ?? ""), String(body), icon == null ? undefined : String(icon)));
+            if ("error" in result) throw new Error(result.error);
+            if (typeof onClick !== "function") return;
+            notificationClicks.set(result.value, onClick);
+            while (notificationClicks.size > 256) notificationClicks.delete(notificationClicks.keys().next().value);
+            notificationClickers ??= listen("after")("equicord:notificationClick", ({ id }) => {
+                const clicked = notificationClicks.get(id);
+                notificationClicks.delete(id);
+                if (clicked) guard("notification click", () => clicked.call(plugin));
+            });
+        },
+        toast(text) {
+            if (!native.showToast) throw new Error("toasts are not available on this build");
+            native.showToast(String(text));
+        },
+    });
+
     const native = {};
     for (const name of host.natives()) {
         native[name] = (...args) => {
@@ -915,6 +958,8 @@
         headerBar,
         userArea,
         serverList,
+        keybinds: keybindsApi,
+        notifications,
         messages: Object.freeze({
             onBeforeSend: handler => listen("before")("equicord:send", message => {
                 if (handler(message.channelId, message)?.cancel) return false;

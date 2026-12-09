@@ -819,6 +819,66 @@ fn message_popover_buttons_get_the_clicked_message_and_leave_when_the_plugin_sto
 }
 
 #[test]
+fn keybinds_run_once_per_press_see_every_key_and_leave_when_the_plugin_stops() {
+    use crate::api::keybinds::{self, Kind, Modifiers};
+    let mut rig = Rig::new();
+    rig.load(
+        "TestKeybinds",
+        r#"equicord.definePlugin({ start() {
+            const seen = { presses: [], keys: [] };
+            equicord.keybinds.add({ keys: "ctrl+shift+f14", preventDefault: true, onPress(e) {
+                seen.presses.push(e);
+                equicord.storage.set("seen", seen);
+            } });
+            equicord.keybinds.add({ keys: "f15", onPress() {} })();
+            equicord.keybinds.onKey(e => {
+                if (e.key.startsWith("f1")) seen.keys.push(`${e.type} ${e.key}`);
+                equicord.storage.set("seen", seen);
+            });
+            const errors = [];
+            for (const keys of ["ctrl+shift", "k+j"]) {
+                try { equicord.keybinds.add({ keys, onPress() {} }) } catch (e) { errors.push(e.message) }
+            }
+            try { equicord.notifications.show({ title: "x" }) } catch (e) { errors.push(e.message) }
+            equicord.storage.set("errors", errors);
+        } })"#,
+    );
+    let held = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    assert!(keybinds::key(Kind::Down { repeat: false }, "f14", held));
+    assert!(keybinds::key(Kind::Down { repeat: true }, "f14", held));
+    assert!(!keybinds::key(Kind::Up, "f14", held));
+    assert!(!keybinds::key(
+        Kind::Down { repeat: false },
+        "f15",
+        Modifiers::default()
+    ));
+    rig.pump();
+    let seen = &rig.storage("TestKeybinds")["seen"];
+    assert_eq!(
+        seen["presses"],
+        json!([{ "key": "f14", "ctrl": true, "alt": false, "shift": true, "meta": false }])
+    );
+    assert_eq!(seen["keys"], json!(["down f14", "down f14", "up f14", "down f15"]));
+    assert_eq!(
+        rig.storage("TestKeybinds")["errors"],
+        json!([
+            "\"ctrl+shift\" has no key besides its modifiers",
+            "\"k+j\" names more than one key",
+            "desktop notifications are not available on this build"
+        ])
+    );
+
+    settings_model::set("plugins.TestKeybinds.enabled", false);
+    rig.engine
+        .handle(Task::Setting("plugins.TestKeybinds.enabled".to_owned()));
+    assert!(!keybinds::key(Kind::Down { repeat: false }, "f14", held));
+}
+
+#[test]
 fn menu_functions_are_asked_once_per_opening_and_checkboxes_report_their_state() {
     use crate::api::context_menu::{self, Kind, Menu};
     let mut rig = Rig::new();

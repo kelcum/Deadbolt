@@ -96,11 +96,13 @@ fn on_attach() {
     status.push(api::stores::install());
     #[cfg(any(windows, target_os = "linux"))]
     status.push(on_host(host.as_ref(), "gateway", patches::gateway::install));
+    #[cfg(any(windows, target_os = "linux"))]
+    status.push(on_host(host.as_ref(), "input", patches::input::install));
     #[cfg(windows)]
     status.push(on_host(host.as_ref(), "rest", api::rest::install));
     #[cfg(windows)]
     status.push(on_host(host.as_ref(), "typing", patches::typing::install));
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     status.push(on_host(host.as_ref(), "notifications", api::notifications::install));
     #[cfg(windows)]
     status.push(on_host(host.as_ref(), "messages", patches::messages::install));

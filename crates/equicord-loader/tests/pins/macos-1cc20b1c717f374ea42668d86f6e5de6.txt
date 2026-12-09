@@ -26,6 +26,7 @@ header_bar.member_list_button = 0x3f0f0f0
 image.typing_location.function = 0x78f63fc
 image.typing_location.lea = 0x78f66cc
 image.typing_location.location = 0x13d70d10
+input.dispatch_event = 0x69da480
 message_popover.downcast = 0x4528088
 message_render.row_body = 0x3d464d8
 profiles.about = 0xacbf04
