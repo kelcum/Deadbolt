@@ -23,6 +23,15 @@ const MUTE_CLOSURE: &str =
     "discord_desktop_voice::voice::mute_toggles::voice_op<discord_desktop_voice::voice::mute_toggles::toggle_mute::{{closure}}";
 const DEAFEN_CLOSURE: &str =
     "discord_desktop_voice::voice::mute_toggles::voice_op<discord_desktop_voice::voice::mute_toggles::toggle_deafen::{{closure}}";
+const GUILD_CLOSURE: &str = "discord_desktop_workspace::nav::workspace_new::<impl discord_desktop_workspace::workspace::Workspace>::select_guild_after::{{closure}}";
+const JOIN_CLOSURE: &str = "discord_desktop_voice::voice::op_runner::run<discord_desktop_voice::voice::joins::select_voice_channel<discord_desktop_voice::voice::joins::switch_to_voice_channel::{{closure}}>";
+const LEAVE_CLOSURE: &str = "discord_desktop_voice::voice::op_runner::run<discord_desktop_voice::voice::op_runner::account_op_then<discord_desktop_voice::voice::watch_and_leave::op_offering_feedback<discord_desktop_voice::voice::watch_and_leave::disconnect::{{closure}}>";
+const MOST_SOUNDS_IN_OTHER_TABLES: usize = 32;
+const STATUSES: [&str; 4] = ["online", "idle", "dnd", "invisible"];
+// CustomStatus clear_after: today, 4 hours, 1 hour, 30 minutes. Anything else never clears.
+const CLEAR_AFTER: [&str; 4] = ["today", "4h", "1h", "30m"];
+// Phoenix plays its own sounds at this share of the sound volume setting.
+const SOUND_VOLUME: f32 = 0.4;
 // Phoenix's own mute and deafen buttons pass this source.
 const TOGGLE_SOURCE: u8 = 1;
 const MOST_JOBS: usize = 32;
@@ -35,6 +44,14 @@ struct Copy {
     allocate: usize,
 }
 
+// The Workspace's Entity<RouteModel> offset, Entity::read and the Option<GuildId> offset in it.
+#[derive(Debug, PartialEq)]
+struct Route {
+    read: usize,
+    model: usize,
+    guild: usize,
+}
+
 struct Found {
     update: Result<usize, String>,
     show: Result<usize, String>,
@@ -44,6 +61,21 @@ struct Found {
     deafen: Result<usize, String>,
     copy: Result<Copy, String>,
     open: Result<usize, String>,
+    select_guild: Result<usize, String>,
+    route: Result<Route, String>,
+    join: Result<usize, String>,
+    leave: Result<usize, String>,
+    session: Result<usize, String>,
+    status: Result<usize, String>,
+    custom: Result<usize, String>,
+    sound: Result<usize, String>,
+    play: Result<usize, String>,
+    sounds: Result<Vec<String>, String>,
+}
+
+struct Emoji {
+    id: Option<u64>,
+    name: String,
 }
 
 enum Job {
@@ -56,9 +88,25 @@ enum Job {
     Mute,
     Deafen,
     Copy(String),
+    Join(u64),
+    Leave,
+    Status {
+        status: u8,
+        expires: Option<u64>,
+    },
+    CustomStatus {
+        text: String,
+        emoji: Option<Emoji>,
+        clear: u8,
+    },
+    Sound(String),
+    Audio(Vec<u8>, f32),
+    ReadClipboard(Box<dyn FnOnce(Option<String>) + Send>),
 }
 
 static FOUND: OnceLock<Found> = OnceLock::new();
+static GUILD: AtomicU64 = AtomicU64::new(0);
+static SELECT_GUILD_TRAMPOLINE: Trampoline<SelectGuild> = Trampoline::new();
 // The account window's Entity<Workspace> handle: id, ref counts and TypeId, as a WeakEntity.
 static WORKSPACE: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static CHANNEL: AtomicU64 = AtomicU64::new(0);
@@ -75,6 +123,14 @@ type Show = extern "C-unwind" fn(*mut c_void, u64, u64, u64, *mut c_void);
 // Workspace::open_channel_link: workspace, Option<GuildId>, channel, Option<MessageId>, a word the
 // native callers fill that 0 works for, &mut Context.
 type Link = extern "C-unwind" fn(*mut c_void, u64, u64, u64, u64, u64, u64, *mut c_void);
+// Workspace::select_guild_after: workspace, Option<GuildId>, a bool that reselects the same
+// guild, &mut Context.
+type SelectGuild = extern "C-unwind" fn(*mut c_void, u64, u64, u64, *mut c_void);
+// The account session keeps its libdiscord client, an Arc, at this offset. Ops take &Arc<Client>.
+const SESSION_CLIENT: usize = 0x20;
+// Custom status analytics name the prompt the status came from, this is none.
+const NO_PROMPT: u8 = 0xff;
+const NEVER_CLEAR: u8 = 0xff;
 
 // Box<dyn FnOnce(&mut Workspace, &mut Context<Workspace>)> for the erased update.
 #[repr(C)]
@@ -147,6 +203,68 @@ extern "C-unwind" fn show_detour(workspace: *mut c_void, channel: u64, tag: u64,
     // SAFETY: set before the entry is patched.
     let original = unsafe { SHOW_TRAMPOLINE.original() };
     original(workspace, channel, tag, message, cx);
+    // SAFETY: as above, the app comes first.
+    guild_changed(workspace, unsafe { cx.cast::<*mut c_void>().read() });
+}
+
+extern "C-unwind" fn select_guild_detour(workspace: *mut c_void, tag: u64, guild: u64, again: u64, cx: *mut c_void) {
+    // SAFETY: set before the entry is patched.
+    let original = unsafe { SELECT_GUILD_TRAMPOLINE.original() };
+    original(workspace, tag, guild, again, cx);
+    // SAFETY: Phoenix passes its &mut Context<Workspace>, the app first.
+    guild_changed(workspace, unsafe { cx.cast::<*mut c_void>().read() });
+}
+
+// Reads the window's guild out of its RouteModel, as select_guild_after does, and reports a change.
+fn guild_changed(workspace: *mut c_void, app: *mut c_void) {
+    let Some(Ok(route)) = FOUND.get().map(|found| &found.route) else {
+        return;
+    };
+    // SAFETY: the Workspace is leased to the caller, which owns the RouteModel entity, and
+    // Entity::read takes it with the app and returns the model.
+    let guild = unsafe {
+        let read: extern "C-unwind" fn(*mut c_void, *mut c_void) -> *const u8 = transmute(route.read);
+        let model = read(workspace.cast::<u8>().add(route.model).cast(), app);
+        match model.add(route.guild).cast::<u64>().read() {
+            1 => model.add(route.guild + 8).cast::<u64>().read(),
+            _ => 0,
+        }
+    };
+    if GUILD.swap(guild, Ordering::Relaxed) != guild {
+        let _ = std::panic::catch_unwind(|| {
+            let guild = (guild != 0).then(|| guild.to_string());
+            gateway::emit("equicord:guildSelect", &json!({ "guildId": guild }).to_string());
+        });
+    }
+}
+
+// Phoenix frees what it is handed, so the bytes have to come from its allocator.
+fn phoenix_bytes(copy: &Copy, bytes: &[u8]) -> *mut u8 {
+    if bytes.is_empty() {
+        return core::ptr::NonNull::dangling().as_ptr();
+    }
+    // SAFETY: __rust_alloc(size, align), as new_string calls it.
+    unsafe {
+        let allocate: extern "C-unwind" fn(usize, usize) -> *mut u8 = transmute(copy.allocate);
+        let at = allocate(bytes.len(), 1);
+        if !at.is_null() {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len());
+        }
+        at
+    }
+}
+
+// The account session's libdiscord client, &Arc<Client>, or null when nobody is signed in.
+fn client(session: usize, app: *mut c_void) -> *const c_void {
+    // SAFETY: the session lookup takes the app and returns an Option<&Session>.
+    unsafe {
+        let session: extern "C-unwind" fn(*mut c_void) -> *const u8 = transmute(session);
+        let session = session(app);
+        if session.is_null() {
+            return core::ptr::null();
+        }
+        session.add(SESSION_CLIENT).cast()
+    }
 }
 
 unsafe extern "C" fn in_workspace(job: *mut Job, workspace: *mut c_void, _vtable: *const c_void, app: *mut c_void) {
@@ -195,6 +313,10 @@ fn run(app: *mut c_void) {
     let jobs = std::mem::take(&mut *lock(&JOBS));
     let Some(found) = FOUND.get() else { return };
     for mut job in jobs {
+        if let Job::ReadClipboard(done) = job {
+            done(crate::components::gpui::read_clipboard(app));
+            continue;
+        }
         // SAFETY: on the main thread with &mut App, as Phoenix calls each of these.
         unsafe {
             match (&mut job, &found.update, &found.mute, &found.deafen, &found.copy) {
@@ -215,17 +337,11 @@ fn run(app: *mut c_void) {
                     toggle(TOGGLE_SOURCE, app);
                 }
                 (Job::Copy(text), .., Ok(copy)) => {
-                    // ClipboardItem takes the String over, so it lives in Phoenix's allocator.
-                    let allocate: extern "C-unwind" fn(usize, usize) -> *mut u8 = transmute(copy.allocate);
-                    let bytes = if text.is_empty() {
-                        core::ptr::NonNull::dangling().as_ptr()
-                    } else {
-                        allocate(text.len(), 1)
-                    };
+                    // ClipboardItem takes the String over.
+                    let bytes = phoenix_bytes(copy, text.as_bytes());
                     if bytes.is_null() {
                         continue;
                     }
-                    core::ptr::copy_nonoverlapping(text.as_ptr(), bytes, text.len());
                     let string = [text.len(), bytes as usize, text.len()];
                     let (mut item, mut task) = ([0usize; 3], [0usize; 8]);
                     let new_string: extern "C-unwind" fn(*mut [usize; 3], *const [usize; 3]) =
@@ -237,6 +353,105 @@ fn run(app: *mut c_void) {
                     let detach: extern "C-unwind" fn(*const [usize; 8], *mut c_void, *const super::Location) =
                         transmute(copy.detach);
                     detach(&task, app, &super::LOCATION);
+                }
+                (Job::Join(channel), ..) => {
+                    if let Ok(join) = found.join {
+                        let join: extern "C-unwind" fn(u64, *mut c_void) = transmute(join);
+                        join(*channel, app);
+                    }
+                }
+                (Job::Leave, ..) => {
+                    if let Ok(leave) = found.leave {
+                        // Phoenix's leave button names its op "leave voice".
+                        let label = "leave voice";
+                        let leave: extern "C-unwind" fn(*mut c_void, *const u8, usize) = transmute(leave);
+                        leave(app, label.as_ptr(), label.len());
+                    }
+                }
+                (Job::Status { status, expires }, ..) => {
+                    let (Ok(session), Ok(set)) = (&found.session, &found.status) else {
+                        continue;
+                    };
+                    let client = client(*session, app);
+                    if client.is_null() {
+                        crate::log("actions: no account is signed in, the status was not set");
+                        continue;
+                    }
+                    // Ready(Option<presence error>), whose None is a first dword of -1.
+                    let mut result = [u64::MAX; 16];
+                    let set: extern "C-unwind" fn(*mut [u64; 16], *const c_void, u8, u64, u64, u64) = transmute(*set);
+                    set(
+                        &mut result,
+                        client,
+                        *status,
+                        expires.is_some() as u64,
+                        expires.unwrap_or(0),
+                        0,
+                    );
+                    if result[0] as u32 != u32::MAX {
+                        crate::log(&format!("actions: set_status returned {:#x}", result[0]));
+                    }
+                }
+                (Job::CustomStatus { text, emoji, clear }, ..) => {
+                    let (Ok(session), Ok(set)) = (&found.session, &found.custom) else {
+                        continue;
+                    };
+                    let client = client(*session, app);
+                    if client.is_null() {
+                        crate::log("actions: no account is signed in, the custom status was not set");
+                        continue;
+                    }
+                    // The emoji's name is an Arc<str>, which the op only copies out of: the two counts, then the text.
+                    let name: Vec<u8> = emoji
+                        .iter()
+                        .flat_map(|emoji| [0u8; 16].into_iter().chain(emoji.name.bytes()))
+                        .collect();
+                    let emoji = emoji.as_ref().map(|emoji| {
+                        [
+                            emoji.id.is_some() as usize,
+                            emoji.id.unwrap_or(0) as usize,
+                            name.as_ptr() as usize,
+                            emoji.name.len(),
+                        ]
+                    });
+                    let set: extern "C-unwind" fn(
+                        *const c_void,
+                        *const u8,
+                        usize,
+                        *const [usize; 4],
+                        u8,
+                        u8,
+                        *const u8,
+                        usize,
+                    ) = transmute(*set);
+                    set(
+                        client,
+                        text.as_ptr(),
+                        text.len(),
+                        emoji.as_ref().map_or(core::ptr::null(), |emoji| emoji),
+                        *clear,
+                        NO_PROMPT,
+                        core::ptr::NonNull::<u64>::dangling().as_ptr().cast(),
+                        0,
+                    );
+                }
+                (Job::Sound(name), ..) => {
+                    if let Ok(sound) = found.sound {
+                        let sound: extern "C-unwind" fn(*const u8, usize, *mut c_void) = transmute(sound);
+                        sound(name.as_ptr(), name.len(), app);
+                    }
+                }
+                (Job::Audio(bytes, volume), .., Ok(copy)) => {
+                    let Ok(play) = found.play else { continue };
+                    // The sound thread takes a Vec<u8> over and decodes it.
+                    let at = phoenix_bytes(copy, bytes);
+                    if at.is_null() {
+                        continue;
+                    }
+                    let mut data = [bytes.len(), at as usize, bytes.len()];
+                    let name = "equicord";
+                    let play: extern "C-unwind" fn(*const u8, usize, *mut [usize; 3], f32, u8) = transmute(play);
+                    play(name.as_ptr(), name.len(), &mut data, *volume, 0);
                 }
                 _ => {}
             }
@@ -363,7 +578,146 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
             }
             Ok(Value::Null)
         }
+        "getGuildId" => Ok(match GUILD.load(Ordering::Relaxed) {
+            0 => Value::Null,
+            guild => json!(guild.to_string()),
+        }),
+        "getVoiceChannelId" => {
+            let user = crate::api::stores::query("currentUser", &[])?;
+            let state = crate::api::stores::query("voiceState", &[user["id"].clone()])?;
+            Ok(state["channel_id"].clone())
+        }
+        "joinVoiceChannel" => {
+            let channel = id(0)?;
+            located(&found?.join, name)?;
+            queue(Job::Join(channel))
+        }
+        "leaveVoiceChannel" => {
+            located(&found?.leave, name)?;
+            queue(Job::Leave)
+        }
+        "setStatus" => {
+            let status = STATUSES
+                .iter()
+                .position(|&status| args[0].as_str() == Some(status))
+                .ok_or_else(|| format!("{name}: argument 1 is not one of {}", STATUSES.join(", ")))?;
+            let expires = match &args[1] {
+                Value::Null => None,
+                ms => Some(
+                    ms.as_u64()
+                        .filter(|&ms| ms > 0)
+                        .ok_or_else(|| format!("{name}: argument 2 is not a positive number of milliseconds"))?,
+                ),
+            };
+            let found = found?;
+            located(&found.session, name)?;
+            located(&found.status, name)?;
+            queue(Job::Status {
+                status: status as u8,
+                expires,
+            })
+        }
+        "setCustomStatus" => {
+            let text = text(0)?;
+            let emoji = match &args[1] {
+                Value::Null => None,
+                Value::String(emoji) => Some(Emoji {
+                    id: None,
+                    name: emoji.clone(),
+                }),
+                emoji => Some(Emoji {
+                    id: Some(
+                        emoji["id"]
+                            .as_str()
+                            .and_then(|id| id.parse().ok())
+                            .ok_or_else(|| format!("{name}: the emoji has no id"))?,
+                    ),
+                    name: emoji["name"].as_str().unwrap_or_default().to_owned(),
+                }),
+            };
+            let clear = match &args[2] {
+                Value::Null => NEVER_CLEAR,
+                after => CLEAR_AFTER
+                    .iter()
+                    .position(|&choice| after.as_str() == Some(choice))
+                    .ok_or_else(|| format!("{name}: clearAfter is not one of {}", CLEAR_AFTER.join(", ")))?
+                    as u8,
+            };
+            let found = found?;
+            located(&found.session, name)?;
+            located(&found.custom, name)?;
+            queue(Job::CustomStatus { text, emoji, clear })
+        }
+        "soundNames" => Ok(json!(found?
+            .sounds
+            .as_ref()
+            .map_err(|err| format!("{name} is not available on this build: {err}"))?)),
+        "playSound" => {
+            let sound = text(0)?;
+            let found = found?;
+            if found.sounds.as_ref().is_ok_and(|sounds| !sounds.contains(&sound)) {
+                return Err(format!("{name}: Phoenix has no sound {sound}"));
+            }
+            located(&found.sound, name)?;
+            queue(Job::Sound(sound))
+        }
         _ => Err(format!("{name} is not an action")),
+    }
+}
+
+// Actions that answer later. done runs once, on some thread.
+pub fn call_async(name: &str, args: &Value, done: impl FnOnce(Result<Value, String>) + Send + 'static) {
+    let found = FOUND
+        .get()
+        .ok_or_else(|| format!("{name} is not available, Phoenix was not searched"));
+    match name {
+        "readClipboard" => {
+            if let Err(err) = found {
+                return done(Err(err));
+            }
+            if lock(&JOBS).len() >= MOST_JOBS {
+                return done(Err("too many actions are waiting for the main thread".to_owned()));
+            }
+            if let Err(err) = queue(Job::ReadClipboard(Box::new(move |text| done(Ok(json!(text)))))) {
+                crate::log(&format!("actions: {err}"));
+            }
+        }
+        "playAudio" => {
+            let volume = args[1].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) as f32 * SOUND_VOLUME;
+            if let Err(err) = found.and_then(|found| {
+                located(&found.play, name)?;
+                located(&found.copy, name)
+            }) {
+                return done(Err(err));
+            }
+            let play = move |bytes: Vec<u8>| queue(Job::Audio(bytes, volume)).map(|_| Value::Null);
+            match &args[0] {
+                Value::String(url) if url.starts_with("https://") => {
+                    let name = name.to_owned();
+                    let request = json!({ "method": "GET", "path": url, "headers": {} });
+                    crate::api::rest::external(&request, move |response| {
+                        done(match response {
+                            Ok(response) if (200..300).contains(&response.status) => play(response.bytes),
+                            Ok(response) => Err(format!(
+                                "{name}: the audio request failed with status {}",
+                                response.status
+                            )),
+                            Err(err) => Err(format!("{name}: {err}")),
+                        })
+                    });
+                }
+                Value::Array(bytes) => done(
+                    bytes
+                        .iter()
+                        .map(|byte| byte.as_u64().and_then(|byte| u8::try_from(byte).ok()))
+                        .collect::<Option<Vec<u8>>>()
+                        .ok_or_else(|| format!("{name}: the audio is not bytes"))
+                        .and_then(play),
+                ),
+                _ => done(Err(format!("{name}: argument 1 is not an https URL or bytes"))),
+            }
+        }
+        _ => done(Err(format!("{name} is not an action"))),
     }
 }
 
@@ -450,19 +804,190 @@ fn locate_show(image: &Image) -> Result<usize, String> {
 // From the async closure's type name, up through the functions that only it calls,
 // to the first one with several callers: the entry Phoenix's buttons call.
 fn climb(image: &Image, closure: &str) -> Result<usize, String> {
-    let starts: Vec<usize> = image
+    let mut starts: Vec<usize> = image
         .string_refs(closure.as_bytes())
         .into_iter()
         .filter_map(|site| image.function_start(site))
         .collect();
-    let mut function = unique(starts, "closure type name")?;
-    for _ in 0..8 {
-        match caller_functions(image, function)[..] {
-            [caller] => function = caller,
-            _ => return Ok(function),
+    starts.sort_unstable();
+    starts.dedup();
+    if starts.is_empty() {
+        return Err("closure type name not found".to_owned());
+    }
+    // An async fn with several closures names the same type in each, and they share the entry.
+    let mut entries = Vec::new();
+    'closures: for mut function in starts {
+        for _ in 0..8 {
+            match caller_functions(image, function)[..] {
+                [caller] => function = caller,
+                _ => {
+                    entries.push(function);
+                    continue 'closures;
+                }
+            }
+        }
+        return Err(format!("no entry above {function:#x}"));
+    }
+    unique(entries, "closure entry")
+}
+
+fn first_call(image: &Image, function: usize) -> Result<usize, String> {
+    let (start, end) = image
+        .function_bounds(function)
+        .ok_or_else(|| format!("{function:#x} has no bounds"))?;
+    image
+        .calls_in(start, end)
+        .into_iter()
+        .map(|(_, target)| target)
+        .find(|target| !(start..end).contains(target))
+        .ok_or_else(|| format!("{function:#x} calls nothing"))
+}
+
+// select_guild_after first asks for the window's current guild, a getter that reads it out of the
+// Workspace's RouteModel entity: `add rcx, model; call read; mov rcx, [rax + guild]`.
+fn locate_route(image: &Image, select: usize) -> Result<Route, String> {
+    if !matches!(image.arch, Arch::X64) {
+        return Err("only read on x64".to_owned());
+    }
+    let getter = first_call(image, select)?;
+    let decoder = image.decoder(getter, 0x40).ok_or("guild getter unreadable")?;
+    let (mut model, mut read) = (None, None);
+    for ins in decoder {
+        match ins.mnemonic() {
+            Mnemonic::Add if model.is_none() && ins.op0_register() == iced_x86::Register::RCX => {
+                model = Some(ins.immediate32() as usize)
+            }
+            Mnemonic::Call if read.is_none() => read = Some(ins.near_branch_target() as usize),
+            Mnemonic::Mov if read.is_some() && ins.memory_base() == iced_x86::Register::RAX => {
+                return match model {
+                    Some(model) => Ok(Route {
+                        read: read.unwrap_or_default(),
+                        model,
+                        guild: ins.memory_displacement64() as usize,
+                    }),
+                    None => Err("guild getter has no RouteModel offset".to_owned()),
+                };
+            }
+            Mnemonic::Ret => break,
+            _ => {}
         }
     }
-    Err(format!("no entry above {function:#x}"))
+    Err(format!("guild getter at {getter:#x} not understood"))
+}
+
+// Two functions log at column 25 of ops/status_expiry.rs, set_status and the expiry check, and
+// each calls the other. set_status reports "user_status_updated".
+fn locate_status(image: &Image) -> Result<usize, String> {
+    let reporters: Vec<usize> = image
+        .string_refs(b"user_status_updated")
+        .into_iter()
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    let reporter = unique(reporters, "status report")?;
+    let reporting = image
+        .functions_at_column(b"ops/status_expiry.rs", 25)
+        .into_iter()
+        .filter(|&(start, end)| image.calls_in(start, end).iter().any(|&(_, target)| target == reporter))
+        .map(|(start, _)| start)
+        .collect();
+    unique(reporting, "set_status")
+}
+
+// CustomStatus::save's op reports clear_after (TODAY, DONT_CLEAR, ...) through one function
+// that only the op calls.
+fn locate_custom_status(image: &Image) -> Result<usize, String> {
+    let reporters: Vec<usize> = image
+        .string_refs(b"DONT_CLEAR")
+        .into_iter()
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    let reporter = unique(reporters, "custom status report")?;
+    unique(caller_functions(image, reporter), "set_custom_status")
+}
+
+fn locate_sound(image: &Image) -> Result<usize, String> {
+    let starts = image
+        .string_refs(b"voice sound: off")
+        .into_iter()
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    unique(starts, "play_voice_sound")
+}
+
+// play_voice_sound and the notification sound share the call that hands a sound to the sound
+// thread, the one of their shared callees with the fewest callers.
+fn locate_play(image: &Image, sound: usize) -> Result<usize, String> {
+    let notification = unique(
+        image
+            .string_refs(b"notification sound: playing")
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .collect(),
+        "notification sound",
+    )?;
+    let callees = |function: usize| -> Vec<usize> {
+        image
+            .function_bounds(function)
+            .map(|(start, end)| {
+                image
+                    .calls_in(start, end)
+                    .into_iter()
+                    .map(|(_, target)| target)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let other = callees(notification);
+    let mut shared: Vec<(usize, usize)> = callees(sound)
+        .into_iter()
+        .filter(|target| other.contains(target))
+        .map(|target| (caller_functions(image, target).len(), target))
+        .collect();
+    shared.sort_unstable();
+    shared.dedup();
+    match shared[..] {
+        [(_, play)] => Ok(play),
+        [(fewest, play), (next, _), ..] if fewest < next => Ok(play),
+        _ => Err("sound thread entry not clear".to_owned()),
+    }
+}
+
+// The bundled sounds are a sorted table of (path, bytes) slices.
+fn locate_sounds(image: &Image) -> Result<Vec<String>, String> {
+    let word = size_of::<usize>();
+    let path = |entry: usize| -> Option<String> {
+        let (at, len) = (image.read_usize(entry)?, image.read_usize(entry + word)?);
+        let text = std::str::from_utf8(image.read(at, len.min(64))?).ok()?;
+        Some(text.strip_prefix("sounds/")?.strip_suffix(".mp3")?.to_owned())
+    };
+    for at in image.find(b".mp3") {
+        let Some(start) = (1..64)
+            .map(|back| at - back)
+            .find(|&start| image.read(start, 7) == Some(&b"sounds/"[..]))
+        else {
+            continue;
+        };
+        let Some(mut entry) = image
+            .pointer_refs(start)
+            .into_iter()
+            .find(|&entry| path(entry).is_some())
+        else {
+            continue;
+        };
+        while path(entry - 4 * word).is_some() {
+            entry -= 4 * word;
+        }
+        let mut names = Vec::new();
+        while let Some(name) = path(entry) {
+            names.push(name);
+            entry += 4 * word;
+        }
+        // A smaller table of 16 sound paths exists too.
+        if names.len() >= MOST_SOUNDS_IN_OTHER_TABLES {
+            return Ok(names);
+        }
+    }
+    Err("bundled sound table not found".to_owned())
 }
 
 // "Copied to clipboard." follows ClipboardItem::new_string, App::write_to_clipboard and the
@@ -530,6 +1055,20 @@ fn locate(image: &Image) -> Found {
         deafen: climb(image, DEAFEN_CLOSURE),
         copy: locate_copy(image),
         open: locate_open(image),
+        select_guild: climb(image, GUILD_CLOSURE),
+        route: climb(image, GUILD_CLOSURE).and_then(|select| locate_route(image, select)),
+        join: climb(image, JOIN_CLOSURE),
+        leave: climb(image, LEAVE_CLOSURE),
+        // switch_to_voice_channel starts with the active session, which panics without one.
+        // The Option it unwraps comes from its first call.
+        session: climb(image, JOIN_CLOSURE)
+            .and_then(|join| first_call(image, join))
+            .and_then(|session| first_call(image, session)),
+        status: locate_status(image),
+        custom: locate_custom_status(image),
+        sound: locate_sound(image),
+        play: locate_sound(image).and_then(|sound| locate_play(image, sound)),
+        sounds: locate_sounds(image),
     }
 }
 
@@ -547,8 +1086,16 @@ pub fn install(image: &Image) -> String {
             Ok(_) => format!("navigation hooked at {update:#x} and {show:#x}"),
             Err(err) => format!("navigation hook failed: {err}"),
         });
+        if let (Ok(select), Ok(_)) = (&found.select_guild, &found.route) {
+            // SAFETY: the target starts select_guild_after and the detour forwards its arguments.
+            let hooked = unsafe { Hook::install(*select, &SELECT_GUILD_TRAMPOLINE, select_guild_detour) };
+            lines.push(match hooked {
+                Ok(_) => format!("guild select hooked at {select:#x}"),
+                Err(err) => format!("guild select hook failed: {err}"),
+            });
+        }
     }
-    let results: [(&str, Result<usize, &String>); 8] = [
+    let results: [(&str, Result<usize, &String>); 17] = [
         ("update_entity", found.update.as_ref().copied()),
         ("show_channel", found.show.as_ref().copied()),
         ("open_channel_link", found.link.as_ref().copied()),
@@ -557,6 +1104,15 @@ pub fn install(image: &Image) -> String {
         ("toggle deafen", found.deafen.as_ref().copied()),
         ("clipboard write", found.copy.as_ref().map(|copy| copy.write)),
         ("open url", found.open.as_ref().copied()),
+        ("select_guild_after", found.select_guild.as_ref().copied()),
+        ("guild read", found.route.as_ref().map(|route| route.read)),
+        ("join voice", found.join.as_ref().copied()),
+        ("leave voice", found.leave.as_ref().copied()),
+        ("session", found.session.as_ref().copied()),
+        ("set_status", found.status.as_ref().copied()),
+        ("set_custom_status", found.custom.as_ref().copied()),
+        ("play_voice_sound", found.sound.as_ref().copied()),
+        ("play sound bytes", found.play.as_ref().copied()),
     ];
     for (name, result) in results {
         lines.push(match result {
@@ -572,7 +1128,7 @@ mod tests {
     use serde_json::json;
 
     use crate::utils::image::testing::load;
-    use crate::utils::pins::Pins;
+    use crate::utils::pins::{Count, Offset, Pins};
 
     #[test]
     fn arguments_are_checked_before_anything_runs() {
@@ -601,6 +1157,26 @@ mod tests {
             call("copyToClipboard", json!([1])),
             "copyToClipboard: argument 1 is not a string"
         );
+        assert_eq!(
+            call("setStatus", json!(["away", null])),
+            "setStatus: argument 1 is not one of online, idle, dnd, invisible"
+        );
+        assert_eq!(
+            call("setStatus", json!(["idle", -5])),
+            "setStatus: argument 2 is not a positive number of milliseconds"
+        );
+        assert_eq!(
+            call("setCustomStatus", json!(["hi", { "name": "blob" }, null])),
+            "setCustomStatus: the emoji has no id"
+        );
+        assert_eq!(
+            call("setCustomStatus", json!(["hi", null, "2h"])),
+            "setCustomStatus: clearAfter is not one of today, 4h, 1h, 30m"
+        );
+        assert_eq!(
+            call("joinVoiceChannel", json!([null])),
+            "joinVoiceChannel: argument 1 is not a Discord id"
+        );
         assert_eq!(call("launchMissiles", json!([])), "launchMissiles is not an action");
     }
 
@@ -620,6 +1196,21 @@ mod tests {
         pins.address("toggle_deafen", found.deafen.unwrap());
         pins.addresses("clipboard", [copy.new_string, copy.write, copy.detach, copy.allocate]);
         pins.address("open_target", found.open.unwrap());
+        let route = found.route.unwrap();
+        pins.address("select_guild_after", found.select_guild.unwrap());
+        pins.address("route_read", route.read);
+        pins.pin("route_model_offset", Offset(route.model));
+        pins.pin("route_guild_offset", Offset(route.guild));
+        pins.address("join_voice", found.join.unwrap());
+        pins.address("leave_voice", found.leave.unwrap());
+        pins.address("session", found.session.unwrap());
+        pins.address("set_status", found.status.unwrap());
+        pins.address("set_custom_status", found.custom.unwrap());
+        pins.address("play_voice_sound", found.sound.unwrap());
+        pins.address("play_sound_bytes", found.play.unwrap());
+        let sounds = found.sounds.unwrap();
+        assert!(sounds.iter().any(|sound| sound == "message1"));
+        pins.pin("sound_count", Count(sounds.len()));
     }
 
     // Only Windows runs the actions so far. These are the entries the other builds share.
@@ -637,6 +1228,19 @@ mod tests {
             pins.address("open_dm", entry(found.dm));
             pins.address("toggle_mute", entry(found.mute));
             pins.address("toggle_deafen", entry(found.deafen));
+            pins.address("select_guild_after", entry(found.select_guild));
+            pins.address("join_voice", entry(found.join));
+            pins.address("leave_voice", entry(found.leave));
+            // Not located on Linux, where set_status does not call the status report itself.
+            if variable == "EQUICORD_TEST_MACHO" {
+                pins.address("set_status", entry(found.status));
+            }
+            pins.address("set_custom_status", entry(found.custom));
+            pins.address("play_voice_sound", entry(found.sound));
+            pins.address("play_sound_bytes", entry(found.play));
+            let sounds = found.sounds.unwrap_or_else(|err| panic!("{variable}: {err}"));
+            assert!(sounds.iter().any(|sound| sound == "message1"));
+            pins.pin("sound_count", Count(sounds.len()));
         }
     }
 }

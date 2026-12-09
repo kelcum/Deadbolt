@@ -364,6 +364,29 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         }
         .to_string()
     });
+    let owner = name.to_owned();
+    set!("actionLater", move |id: u32, name: String, args: String| {
+        let args: Value = serde_json::from_str(&args).unwrap_or_default();
+        let plugin = owner.clone();
+        let done = move |result: Result<Value, String>| {
+            let json = match result {
+                Ok(value) => json!({ "value": value }),
+                Err(error) => json!({ "error": error }),
+            };
+            super::send(Task::Settled {
+                plugin,
+                id,
+                json: json.to_string(),
+            });
+        };
+        #[cfg(windows)]
+        crate::api::actions::call_async(&name, &args, done);
+        #[cfg(not(windows))]
+        {
+            drop(args);
+            done(Err(format!("{name} is not available on this platform")));
+        }
+    });
     Ok(host)
 }
 

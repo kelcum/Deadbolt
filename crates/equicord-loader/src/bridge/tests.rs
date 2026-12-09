@@ -634,6 +634,54 @@ fn channel_select_events_reach_their_handler_until_it_is_removed() {
 }
 
 #[test]
+fn guild_select_events_reach_their_handler_with_undefined_for_home() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestGuildSelect",
+        r#"const seen = []; equicord.definePlugin({ start() {
+            equicord.actions.onGuildSelect(guildId => {
+                seen.push(guildId === undefined ? "home" : guildId);
+                equicord.storage.set("seen", seen);
+            });
+        } })"#,
+    );
+    rig.after("equicord:guildSelect", r#"{"guildId":"5"}"#);
+    rig.after("equicord:guildSelect", r#"{"guildId":null}"#);
+    assert_eq!(rig.storage("TestGuildSelect")["seen"], json!(["5", "home"]));
+}
+
+#[test]
+fn later_actions_settle_their_promise_with_a_value_or_an_error() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestLater",
+        r#"equicord.definePlugin({ start() {
+            equicord.actions.readClipboard().then(text => equicord.storage.set("text", text));
+            equicord.actions.playAudio("https://example.com/a.mp3").catch(error => equicord.storage.set("error", error.message));
+        } })"#,
+    );
+    let mut ids = Vec::new();
+    while let Ok(task) = rig.tasks.try_recv() {
+        if let Task::Settled { id, .. } = task {
+            ids.push(id);
+        }
+    }
+    assert_eq!(ids.len(), 2);
+    rig.engine.handle(Task::Settled {
+        plugin: "TestLater".to_owned(),
+        id: ids[0],
+        json: json!({ "value": "copied" }).to_string(),
+    });
+    rig.engine.handle(Task::Settled {
+        plugin: "TestLater".to_owned(),
+        id: ids[1],
+        json: json!({ "error": "playAudio is not available" }).to_string(),
+    });
+    assert_eq!(rig.storage("TestLater")["text"], "copied");
+    assert_eq!(rig.storage("TestLater")["error"], "playAudio is not available");
+}
+
+#[test]
 fn after_handlers_see_every_event_they_asked_for() {
     let mut rig = Rig::new();
     rig.load(

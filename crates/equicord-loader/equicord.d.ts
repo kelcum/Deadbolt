@@ -517,6 +517,31 @@ declare const equicord: {
         openUrl(url: string): void;
         toggleSelfMute(): void;
         toggleSelfDeaf(): void;
+        /** The guild the main window shows, undefined on Home and until one is shown. */
+        getGuildId(): string | undefined;
+        /** Runs when the main window changes guild, with undefined for Home. Returns a function that removes it. */
+        onGuildSelect(handler: (guildId?: string) => void): () => void;
+        /** From the signed in user's voice state on the gateway, so a call on another device counts too. */
+        getVoiceChannelId(): string | undefined;
+        /** Joins, or switches to, a voice channel as Phoenix's channel list does. */
+        joinVoiceChannel(channelId: string): void;
+        leaveVoiceChannel(): void;
+        /** Phoenix's status menu offers expiries of 15 minutes, 1 hour, 8 hours, 1 day and 3 days. */
+        setStatus(status: "online" | "idle" | "dnd" | "invisible", expiresInMs?: number): void;
+        /** An empty text without an emoji clears it. A string emoji is a unicode emoji. */
+        setCustomStatus(
+            text: string,
+            options?: { emoji?: string | { id: string; name: string }; clearAfter?: "today" | "4h" | "1h" | "30m" }
+        ): void;
+        /** The sounds bundled with Phoenix, such as "message1" and "user_join". */
+        soundNames(): string[];
+        /** Plays a bundled sound as Phoenix does, so the user's sound settings apply. */
+        playSound(name: string): void;
+        /** Plays MP3, Ogg Vorbis or WAV from an https URL or bytes on Phoenix's sound output.
+         * Volume runs from 0 to 1, where 1 is as loud as Phoenix's own sounds at full volume. */
+        playAudio(source: string | Uint8Array | ArrayBuffer | number[], volume?: number): Promise<void>;
+        /** The clipboard's text, undefined when it holds none. */
+        readClipboard(): Promise<string | undefined>;
     };
     /** Users Phoenix has cached or Equicord saw on the gateway, and the signed in user. Undefined for anyone else. */
     /** Appends rows to the end of a menu, after a separator. At most 32 per menu. Returns a function that removes the row.

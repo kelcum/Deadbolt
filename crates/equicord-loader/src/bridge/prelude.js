@@ -578,6 +578,11 @@
         if ("error" in result) throw new Error(result.error);
         return result.value ?? undefined;
     };
+    const actionLater = (name, ...args) => new Promise((resolve, reject) => {
+        const id = host.requestId();
+        requests.set(id, { resolve, reject, action: true });
+        host.actionLater(id, name, JSON.stringify(args));
+    });
 
     const ApplicationCommandOptionType = Object.freeze({
         SUB_COMMAND: 1, SUB_COMMAND_GROUP: 2, STRING: 3, INTEGER: 4, BOOLEAN: 5, USER: 6, CHANNEL: 7, ROLE: 8,
@@ -811,6 +816,19 @@
             openUrl: url => action("openUrl", String(url)),
             toggleSelfMute: () => action("toggleSelfMute"),
             toggleSelfDeaf: () => action("toggleSelfDeaf"),
+            getGuildId: () => action("getGuildId"),
+            onGuildSelect: handler => listen("after")("equicord:guildSelect", data => handler(data.guildId ?? undefined)),
+            getVoiceChannelId: () => action("getVoiceChannelId"),
+            joinVoiceChannel: channelId => action("joinVoiceChannel", String(channelId)),
+            leaveVoiceChannel: () => action("leaveVoiceChannel"),
+            setStatus: (status, expiresInMs) => action("setStatus", String(status), expiresInMs ?? null),
+            setCustomStatus: (text, { emoji, clearAfter } = {}) =>
+                action("setCustomStatus", String(text), emoji == null || typeof emoji === "string" ? emoji ?? null : { id: String(emoji.id), name: String(emoji.name ?? "") }, clearAfter ?? null),
+            soundNames: () => action("soundNames"),
+            playSound: name => action("playSound", String(name)),
+            playAudio: (source, volume = 1) =>
+                actionLater("playAudio", typeof source === "string" ? source : Array.from(source instanceof ArrayBuffer ? new Uint8Array(source) : source), Number(volume)),
+            readClipboard: () => actionLater("readClipboard"),
         }),
         users: Object.freeze({
             get(id) {
@@ -943,11 +961,12 @@
             guard("timer", () => timer.fn(...timer.args));
         },
         settled(id, json) {
-            const { resolve, reject, url } = requests.get(id) ?? {};
+            const { resolve, reject, url, action } = requests.get(id) ?? {};
             requests.delete(id);
             if (!resolve) return;
-            const { error, status, headers, text } = JSON.parse(json);
+            const { error, status, headers, text, value } = JSON.parse(json);
             if (error !== undefined) return reject(new Error(error));
+            if (action) return resolve(value ?? undefined);
             if (url !== undefined) {
                 const named = new Map(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
                 return resolve(Object.freeze({

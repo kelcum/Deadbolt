@@ -228,6 +228,35 @@ fn scoped<R>(values: &[(&AtomicUsize, usize)], run: impl FnOnce() -> R) -> R {
     run()
 }
 
+pub fn read_clipboard(app: *mut c_void) -> Option<String> {
+    let clipboard = CLIPBOARD.get()?;
+    let (mut item, mut string) = ([0usize; 3], [0usize; 3]);
+    // SAFETY: the calls Phoenix's text input pastes with. Both write an Option whose
+    // None is a first word of usize::MAX. Phoenix's own drops free the item and text,
+    // since only Phoenix's allocator can.
+    unsafe {
+        let read: extern "C" fn(*mut [usize; 3], usize) = transmute(clipboard.read);
+        read(&mut item, app as usize);
+        if item[0] == usize::MAX {
+            return None;
+        }
+        let text: extern "C" fn(*mut [usize; 3], *const [usize; 3]) = transmute(clipboard.text);
+        text(&mut string, &item);
+        let pasted = (string[0] != usize::MAX).then(|| {
+            let pasted =
+                String::from_utf8_lossy(std::slice::from_raw_parts(string[1] as *const u8, string[2])).into_owned();
+            for drop in clipboard.text_drops {
+                transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut string);
+            }
+            pasted
+        });
+        for drop in clipboard.item_drops {
+            transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut item);
+        }
+        pasted
+    }
+}
+
 // Native text borrows its string for as long as Phoenix keeps the element.
 pub fn intern(text: String) -> &'static str {
     static TEXTS: std::sync::Mutex<Option<std::collections::HashSet<&'static str>>> = std::sync::Mutex::new(None);
@@ -999,35 +1028,9 @@ impl Gpui {
 
     // Only inside a button_for click, which provides the app.
     pub fn clipboard_text(&self) -> Option<String> {
-        let clipboard = CLIPBOARD.get()?;
-        let app = CLICK_APP.load(Ordering::Relaxed);
-        if app == 0 {
-            return None;
-        }
-        let (mut item, mut string) = ([0usize; 3], [0usize; 3]);
-        // SAFETY: the calls Phoenix's text input pastes with. Both write an Option whose
-        // None is a first word of usize::MAX. Phoenix's own drops free the item and text,
-        // since only Phoenix's allocator can.
-        unsafe {
-            let read: extern "C" fn(*mut [usize; 3], usize) = transmute(clipboard.read);
-            read(&mut item, app);
-            if item[0] == usize::MAX {
-                return None;
-            }
-            let text: extern "C" fn(*mut [usize; 3], *const [usize; 3]) = transmute(clipboard.text);
-            text(&mut string, &item);
-            let pasted = (string[0] != usize::MAX).then(|| {
-                let pasted =
-                    String::from_utf8_lossy(std::slice::from_raw_parts(string[1] as *const u8, string[2])).into_owned();
-                for drop in clipboard.text_drops {
-                    transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut string);
-                }
-                pasted
-            });
-            for drop in clipboard.item_drops {
-                transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut item);
-            }
-            pasted
+        match CLICK_APP.load(Ordering::Relaxed) {
+            0 => None,
+            app => read_clipboard(app as *mut c_void),
         }
     }
 
