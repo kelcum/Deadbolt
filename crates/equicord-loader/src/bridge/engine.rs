@@ -10,7 +10,9 @@ use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Persistent, Runti
 use serde_json::{json, Value};
 
 use super::{Source, Task};
+use crate::api::chrome::{self, Bar};
 use crate::api::gateway::{self, Verdict};
+use crate::api::guild_badges;
 use crate::api::message_render::{self, Rendered};
 use crate::api::profiles::{self, Surface};
 use crate::api::settings_model::{Choice, Choices, Literal, Setting};
@@ -63,6 +65,7 @@ struct Shared {
     renderers: RefCell<HashSet<String>>,
     profile_renderers: RefCell<HashSet<String>>,
     member_renderers: RefCell<HashSet<String>>,
+    badgers: RefCell<HashSet<String>>,
 }
 
 struct Loaded {
@@ -373,6 +376,43 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     set!("removePopoverButton", move |id: u32| message_popover::remove(
         &owner, id
     ));
+    let owner = name.to_owned();
+    set!("addChromeItem", move |bar: String,
+                                icon: Option<String>,
+                                text: Option<String>,
+                                tooltip: String| {
+        let added = Bar::parse(&bar)
+            .ok_or_else(|| format!("unknown bar {bar}"))
+            .and_then(|bar| chrome::add(&owner, bar, icon.as_deref(), text.as_deref(), &tooltip));
+        match added {
+            Ok(id) => json!({ "value": id }),
+            Err(error) => json!({ "error": error }),
+        }
+        .to_string()
+    });
+    let owner = name.to_owned();
+    set!("setChromeActive", move |id: u32, active: bool| chrome::set_active(
+        &owner, id, active
+    ));
+    let owner = name.to_owned();
+    set!("removeChromeItem", move |id: u32| chrome::remove(&owner, id));
+    let (owner, state) = (name.to_owned(), shared.clone());
+    set!("badges", move |badges: bool| {
+        let mut badgers = state.badgers.borrow_mut();
+        if badges {
+            badgers.insert(owner.clone());
+        } else {
+            badgers.remove(&owner);
+        }
+        guild_badges::set_renderers(badgers.len());
+    });
+    set!("rebadge", |guild: Option<String>| {
+        match guild.map(|guild| guild.parse()) {
+            Some(Ok(guild)) => guild_badges::refresh(Some(guild)),
+            Some(Err(_)) => {}
+            None => guild_badges::refresh(None),
+        }
+    });
     let (owner, state) = (name.to_owned(), shared.clone());
     set!("renders", move |renders: bool| {
         let mut renderers = state.renderers.borrow_mut();
@@ -661,6 +701,7 @@ impl Engine {
         context_menu::release(name);
         chat_bar::release(name);
         message_popover::release(name);
+        chrome::release(name);
         let mut renderers = self.shared.renderers.borrow_mut();
         if renderers.remove(name) {
             message_render::set_renderers(renderers.len());
@@ -673,6 +714,10 @@ impl Engine {
             if renderers.remove(name) {
                 profiles::set_renderers(surface, renderers.len());
             }
+        }
+        let mut badgers = self.shared.badgers.borrow_mut();
+        if badgers.remove(name) {
+            guild_badges::set_renderers(badgers.len());
         }
     }
 
@@ -873,6 +918,27 @@ impl Engine {
                         ))
                     });
                 }
+            }
+            Task::Badge { guild, generation } => {
+                let (context, known) = guild_badges::context(guild);
+                let context = context.to_string();
+                let mut badge = None;
+                for index in 0..self.loaded.len() {
+                    let name = self.loaded[index].plugin.name;
+                    if badge.is_some() || !self.loaded[index].running || !self.shared.badgers.borrow().contains(name) {
+                        continue;
+                    }
+                    let found = self.call(index, TASK_LIMIT, |_, bridge| {
+                        bridge
+                            .get::<_, Function>("badge")?
+                            .call::<_, Option<String>>((context.as_str(),))
+                    });
+                    badge = found
+                        .flatten()
+                        .and_then(|json| serde_json::from_str(&json).ok())
+                        .and_then(|found| guild_badges::parse(&found));
+                }
+                guild_badges::answer(guild, generation, badge, known);
             }
             Task::Click(click) => {
                 if let Some(index) = self.running(&click.plugin) {

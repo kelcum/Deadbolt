@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 
 use crate::api::gateway::Verdict;
+use crate::api::guild_badges;
 use crate::api::message_render::{self, Click, Shown};
 use crate::api::profiles;
 use crate::api::settings_model;
@@ -55,6 +56,11 @@ pub enum Task {
         generation: u64,
     },
     ProfileClick(profiles::Click),
+    // Asks the plugins that badge the server list about one guild.
+    Badge {
+        guild: u64,
+        generation: u64,
+    },
     // Unloads the plugin with this name, then loads the source if there is one.
     Reload {
         name: String,
@@ -370,6 +376,9 @@ pub fn start() {
             send(Task::ProfileClick(click));
         },
     );
+    guild_badges::connect(|guild, generation| {
+        send(Task::Badge { guild, generation });
+    });
     settings_model::on_change(|key| {
         if key.starts_with("plugins.") {
             send(Task::Setting(key.to_owned()));

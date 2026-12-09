@@ -667,6 +667,45 @@
         },
     });
 
+    const chromeItems = new Map();
+    let chromeClicks = null;
+    const chromeActive = (id, item) => host.setChromeActive(id, !!guard("isActive", () => item.isActive?.()));
+    const refreshChrome = (...bars) => {
+        for (const [id, { bar, item }] of chromeItems) if (bars.includes(bar)) chromeActive(id, item);
+    };
+    const addChrome = (bar, item, what) => {
+        const icon = typeof item?.icon === "string" ? item.icon : undefined;
+        const text = typeof item?.text === "string" ? item.text : undefined;
+        if (typeof item?.tooltip !== "string" || (icon ?? text) === undefined) throw new TypeError(`${what} needs a tooltip and an icon`);
+        const result = JSON.parse(host.addChromeItem(bar, icon, text, item.tooltip));
+        if ("error" in result) throw new Error(result.error);
+        chromeItems.set(result.value, { bar, item });
+        chromeActive(result.value, item);
+        chromeClicks ??= listen("after")("equicord:chrome", async ({ id }) => {
+            const clicked = chromeItems.get(id);
+            if (typeof clicked?.item.onClick !== "function") return;
+            const current = name => JSON.parse(host.action(name, "[]")).value ?? undefined;
+            await guard(what, () => clicked.item.onClick({ channelId: current("getChannelId"), guildId: current("getGuildId") }));
+            refreshChrome(clicked.bar);
+        });
+        return () => {
+            if (chromeItems.delete(result.value)) host.removeChromeItem(result.value);
+        };
+    };
+    const headerBar = Object.freeze({
+        add: button => addChrome("header", button, "a header bar button"),
+        refresh: () => refreshChrome("header"),
+    });
+    const userArea = Object.freeze({
+        add: button => addChrome("userArea", button, "a user area button"),
+        refresh: () => refreshChrome("userArea"),
+    });
+    const serverList = Object.freeze({
+        add: item => addChrome(item?.position === "above" ? "above" : "below", item, "a server list item"),
+        refresh: () => refreshChrome("above", "below"),
+        rerender: guildId => host.rebadge(guildId == null ? undefined : String(guildId)),
+    });
+
     const native = {};
     for (const name of host.natives()) {
         native[name] = (...args) => {
@@ -873,6 +912,9 @@
         contextMenu,
         chatBar,
         messagePopover,
+        headerBar,
+        userArea,
+        serverList,
         messages: Object.freeze({
             onBeforeSend: handler => listen("before")("equicord:send", message => {
                 if (handler(message.channelId, message)?.cancel) return false;
@@ -992,9 +1034,14 @@
             }
             const popover = plugin.messagePopoverButton;
             if (popover) guard("messagePopoverButton", () => messagePopover.add({ ...popover, onClick: popover.onClick?.bind(plugin) }));
+            for (const [field, chrome] of [["headerBarButton", headerBar], ["userAreaButton", userArea], ["serverListItem", serverList]]) {
+                const item = plugin[field];
+                if (item) guard(field, () => chrome.add({ ...item, onClick: item.onClick?.bind(plugin), isActive: item.isActive?.bind(plugin) }));
+            }
             if (plugin.renderMessage) host.renders(true);
             if (plugin.renderProfile) host.profileRenders("profile", true);
             if (plugin.renderMember) host.profileRenders("member", true);
+            if (plugin.renderGuild) host.badges(true);
             for (const command of plugin.commands ?? []) guard(`command ${command?.name}`, () => registerCommand(command));
             const result = plugin.start?.();
             if (result instanceof Promise) result.catch(error => log.error("start:", error));
@@ -1016,6 +1063,8 @@
             popoverButtons.clear();
             popoverClicks = null;
             menuOpens = null;
+            chromeItems.clear();
+            chromeClicks = null;
             rendered.clear();
             profileRendered.clear();
             commands.clear();
@@ -1109,6 +1158,11 @@
             const [, kind, i, j] = /^([sb])(\d+)(?:\.(\d+))?$/.exec(key) ?? [];
             const fn = kind === "s" ? result?.sections?.[i]?.buttons?.[j]?.onClick : result?.badges?.[i]?.onClick;
             if (typeof fn === "function") guard("click", () => fn());
+        },
+        badge(json) {
+            const result = guard("renderGuild", () => plugin.renderGuild?.(JSON.parse(json)));
+            if (!result || result instanceof Promise) return undefined;
+            return JSON.stringify(result);
         },
         before(event, json) {
             let value = JSON.parse(json);

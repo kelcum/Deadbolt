@@ -10,6 +10,8 @@ pub mod gate;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod gateway;
 #[cfg(windows)]
+pub mod header_bar;
+#[cfg(windows)]
 pub mod krisp;
 #[cfg(windows)]
 pub mod member_list;
@@ -24,4 +26,8 @@ pub mod profiles;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod relaunch;
 #[cfg(windows)]
+pub mod server_list;
+#[cfg(windows)]
 pub mod typing;
+#[cfg(windows)]
+pub mod user_area;

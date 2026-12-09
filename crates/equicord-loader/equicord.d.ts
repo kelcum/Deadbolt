@@ -128,6 +128,15 @@ declare namespace Equicord {
         renderProfile?(user: Equicord.RawUser, context: Equicord.ProfileContext): Equicord.ProfileRender | void;
         /** Asked once for each user Phoenix shows in a member list, like renderProfile. The DM list is not covered. */
         renderMember?(user: Equicord.RawUser, context: Equicord.MemberContext): Equicord.MemberRender | void;
+        /** An icon button in the channel header's toolbar while the plugin runs. */
+        headerBarButton?: ChromeButton;
+        /** An icon button in the user area at the bottom of the channel list while the plugin runs. */
+        userAreaButton?: ChromeButton;
+        /** An item in the server list while the plugin runs. */
+        serverListItem?: ServerListItem;
+        /** Asked once for each guild the server list shows, on the JS thread. The answer is kept until
+         * equicord.serverList.rerender is called. Answer at once: a promise is ignored. Windows only for now. */
+        renderGuild?(guild: Equicord.RawGuild | { id: string; }): Equicord.GuildRender | void;
     }
 
     interface ProfileContext {
@@ -266,6 +275,44 @@ declare namespace Equicord {
         /** The channel last opened in the main window, which the hovered message is in. */
         channelId?: string;
         messageId: string;
+    }
+
+    interface ChromeButton {
+        /** A Phoenix icon name such as "Bell" or "icons/Bell.svg". The button is left out when Phoenix has no such icon. */
+        icon: string;
+        /** Up to 100 characters, shown on hover. */
+        tooltip: string;
+        onClick(context: ChromeContext): void | Promise<void>;
+        /** Draws the button filled. Asked when the button is added, after each of its clicks and on refresh(). */
+        isActive?(): boolean;
+    }
+
+    interface ChromeContext {
+        /** The channel last opened in the main window. */
+        channelId?: string;
+        /** The guild selected in the server list, undefined in DMs. */
+        guildId?: string;
+    }
+
+    /** An icon button, or a small button with text when it has no icon. */
+    interface ServerListItem {
+        /** "above" puts it under Home, "below", the default, under the last item of the list. */
+        position?: "above" | "below";
+        icon?: string;
+        /** Up to 100 characters, shown when there is no icon. */
+        text?: string;
+        /** Up to 100 characters, shown on hover. */
+        tooltip: string;
+        onClick?(context: ChromeContext): void | Promise<void>;
+        /** Draws an icon button filled. */
+        isActive?(): boolean;
+    }
+
+    /** Colors are "#rgb" or "#rrggbb". */
+    interface GuildRender {
+        /** Up to 100 characters, drawn over the bottom right of the guild's icon. */
+        badge?: string;
+        badgeColor?: string;
     }
 
     /** Asked on the JS thread once each time the menu opens, the rows show from the next frame on. Answer at once: a promise is ignored. */
@@ -679,6 +726,30 @@ declare const equicord: {
     readonly profiles: {
         /** Asks renderProfile and renderMember again for one user, or for every user when no id is given. */
         rerender(userId?: string): void;
+    };
+    /** Icon buttons after Phoenix's own in the channel header's toolbar, at most 16. Removed when the plugin stops.
+     * Windows only for now. */
+    readonly headerBar: {
+        /** Returns a function that removes the button. */
+        add(button: Equicord.ChromeButton): () => void;
+        /** Asks isActive of every button of the plugin again. */
+        refresh(): void;
+    };
+    /** A row of icon buttons at the bottom of the user area, at most 16. Removed when the plugin stops.
+     * Windows only for now. */
+    readonly userArea: {
+        /** Returns a function that removes the button. */
+        add(button: Equicord.ChromeButton): () => void;
+        refresh(): void;
+    };
+    /** Items under Home and at the end of the server list, at most 16 in each place. Removed when the plugin stops.
+     * Windows only for now. */
+    readonly serverList: {
+        /** Returns a function that removes the item. */
+        add(item: Equicord.ServerListItem): () => void;
+        refresh(): void;
+        /** Asks renderGuild again for one guild, or for every guild when no id is given. */
+        rerender(guildId?: string): void;
     };
     /** Users Phoenix has cached, and the signed in user. Undefined for anyone else. */
     readonly users: {

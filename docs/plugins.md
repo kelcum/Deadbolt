@@ -73,10 +73,13 @@ definePlugin({
 | Add slash commands, with replies only you see | `commands` in the manifest, or `equicord.commands.register` | |
 | Add icon buttons to the chat input bar | `chatBarButton` in the manifest, or `equicord.chatBar.add` | `plugins/silentMessageToggle` |
 | Add icon buttons to the bar over a hovered message | `messagePopoverButton` in the manifest, or `equicord.messagePopover.add` | |
+| Add icon buttons to the channel header's toolbar | `headerBarButton` in the manifest, or `equicord.headerBar.add` | |
+| Add icon buttons to the user area at the bottom of the channel list | `userAreaButton` in the manifest, or `equicord.userArea.add` | |
+| Add items to the server list, or a badge to a guild's icon | `serverListItem` and `renderGuild` in the manifest, or `equicord.serverList.add` | |
 | Call into Rust | `equicord.native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 
-Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar and message popover buttons, `renderMessage`, `renderProfile`, `renderMember`, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
+Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar, message popover, header bar, user area and server list additions, `renderMessage`, `renderProfile`, `renderMember`, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
 
 Three things to keep in mind:
 
@@ -104,6 +107,8 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 
 - Sections and badges go under the popout's content and after the note of the full profile, not into Phoenix's own badge row.
 - A member decoration is added to the name as text. The DM list and the name color are not covered yet.
+
+`renderGuild(guild)` works the same way for the guilds of the server list, with the guild from `equicord.stores`. Its answer is kept until `equicord.serverList.rerender` asks again, and a guild the state copy did not know yet is asked again a few seconds later.
 
 `equicord.gateway.dispatch(event, data)` makes Phoenix take in an event as if the gateway had sent it, only in this client, like a bot message only you see or a local edit. Phoenix takes it in on its gateway thread with the next frame or within half a second, whichever comes first. Nothing is sent to Discord for it. Plugins and the state copy see it like any other event. Only message, reaction, typing and presence events are taken.
 

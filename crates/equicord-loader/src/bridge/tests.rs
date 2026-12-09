@@ -869,6 +869,91 @@ fn menu_functions_are_asked_once_per_opening_and_checkboxes_report_their_state()
 }
 
 #[test]
+fn chrome_items_reach_their_plugin_and_leave_when_it_stops() {
+    use crate::api::chrome::{self, Bar};
+    let mut rig = Rig::new();
+    rig.load(
+        "TestChrome",
+        r#"let on = false;
+        equicord.definePlugin({
+            headerBarButton: {
+                icon: "Star",
+                tooltip: "Chrome test header",
+                onClick(ctx) { on = !on; equicord.storage.set("clicked", ctx) },
+                isActive: () => on,
+            },
+            userAreaButton: { icon: "Bell", tooltip: "Chrome test user", onClick() {} },
+            serverListItem: { position: "above", text: "EQ", tooltip: "Chrome test above" },
+            start() {
+                equicord.serverList.add({ icon: "Sparkles", tooltip: "Chrome test below", onClick() {} });
+                equicord.headerBar.add({ icon: "Copy", tooltip: "Chrome test removed", onClick() {} })();
+                let error;
+                try { equicord.userArea.add({ text: "x", tooltip: "x", onClick() {} }) } catch (e) { error = e.message }
+                equicord.storage.set("error", error);
+            },
+        })"#,
+    );
+    let item = |bar, tooltip: &str| chrome::buttons(bar).into_iter().find(|item| item.tooltip == tooltip);
+    let header = item(Bar::Header, "Chrome test header").unwrap();
+    assert!(!header.active);
+    assert!(item(Bar::UserArea, "Chrome test user").is_some());
+    assert_eq!(item(Bar::ServersAbove, "Chrome test above").unwrap().text, Some("EQ"));
+    assert!(item(Bar::ServersBelow, "Chrome test below").is_some());
+    assert!(item(Bar::Header, "Chrome test removed").is_none());
+    assert_eq!(
+        rig.storage("TestChrome")["error"],
+        "a user area button shows an icon, not text"
+    );
+
+    chrome::clicked(header.key);
+    rig.pump();
+    assert!(rig.storage("TestChrome")["clicked"].is_object());
+    assert!(item(Bar::Header, "Chrome test header").unwrap().active);
+
+    settings_model::set("plugins.TestChrome.enabled", false);
+    rig.engine
+        .handle(Task::Setting("plugins.TestChrome.enabled".to_owned()));
+    assert!(item(Bar::Header, "Chrome test header").is_none());
+    assert!(item(Bar::ServersBelow, "Chrome test below").is_none());
+}
+
+#[test]
+fn a_plugin_badges_the_guilds_of_the_server_list() {
+    use crate::api::guild_badges;
+    let _serial = guild_badges::SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guild_badges::connect(|_, _| {});
+    let mut rig = Rig::new();
+    rig.load(
+        "TestBadges",
+        r##"equicord.definePlugin({
+            renderGuild(guild) {
+                equicord.storage.set("guild", guild.id);
+                return guild.id === "8" ? { badge: "3", badgeColor: "#ff0000" } : undefined;
+            },
+        })"##,
+    );
+    assert!(guild_badges::active());
+    for guild in [8, 9] {
+        assert_eq!(guild_badges::badge(guild), None);
+        rig.engine.handle(Task::Badge {
+            guild,
+            generation: guild_badges::generation(),
+        });
+    }
+    assert_eq!(rig.storage("TestBadges")["guild"], "9");
+    let badged = guild_badges::badge(8).unwrap();
+    assert_eq!(badged.as_ref().as_ref().map(|badge| badge.text.as_str()), Some("3"));
+    assert_eq!(guild_badges::badge(9).as_deref(), Some(&None));
+
+    settings_model::set("plugins.TestBadges.enabled", false);
+    rig.engine
+        .handle(Task::Setting("plugins.TestBadges.enabled".to_owned()));
+    assert!(!guild_badges::active());
+}
+
+#[test]
 fn a_dropped_engine_takes_its_gateway_handlers_with_it() {
     const FRAME: &[u8] = br#"{"t":"TEST_LEFTOVER","s":1,"op":0,"d":{}}"#;
     let mut rig = Rig::new();

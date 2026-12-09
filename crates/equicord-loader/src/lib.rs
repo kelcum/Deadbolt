@@ -124,6 +124,12 @@ fn on_attach() {
     status.push(on_host(host.as_ref(), "profiles", patches::profiles::install));
     #[cfg(windows)]
     status.push(on_host(host.as_ref(), "member list", patches::member_list::install));
+    #[cfg(windows)]
+    status.push(on_host(host.as_ref(), "header bar", patches::header_bar::install));
+    #[cfg(windows)]
+    status.push(on_host(host.as_ref(), "user area", patches::user_area::install));
+    #[cfg(windows)]
+    status.push(on_host(host.as_ref(), "server list", patches::server_list::install));
     #[cfg(any(windows, target_os = "linux"))]
     status.push(on_host(host.as_ref(), "notrack", plugins::notrack::events::install));
     // Install the sidebar before Phoenix can open settings.
