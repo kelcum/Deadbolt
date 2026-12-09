@@ -9,6 +9,7 @@ use super::{
     CallbackVtable, Div, Gpui, Style, BASICS, BUTTON_FOR_CALLBACK, CONTROLS, DISMISS, HOVER, OVERLAY,
     STYLE_REFINEMENT_SIZE,
 };
+use crate::utils::sync::lock;
 
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
@@ -66,7 +67,7 @@ unsafe extern "C" fn on_dismiss(
     if (left..=left + width).contains(&x) && (top - 44.0..=top + height).contains(&y) {
         return;
     }
-    OPEN.lock().unwrap_or_else(|err| err.into_inner()).clear();
+    lock(&OPEN).clear();
     redraw(app);
 }
 
@@ -84,7 +85,7 @@ unsafe extern "C" fn on_select(
             std::str::from_utf8_unchecked(std::slice::from_raw_parts(arg as *const u8, len)),
         )
     };
-    let mut open = OPEN.lock().unwrap_or_else(|err| err.into_inner());
+    let mut open = lock(&OPEN);
     if choose == 0 {
         if !open.remove(arg) {
             open.insert(arg);
@@ -233,7 +234,7 @@ impl Gpui {
         disabled: bool,
         choose: fn(&'static str),
     ) -> Div {
-        let open = !disabled && OPEN.lock().unwrap_or_else(|err| err.into_inner()).contains(id);
+        let open = !disabled && lock(&OPEN).contains(id);
         let row = |choice: Option<&Choice>, text: Div, height: f32| {
             let row = self.style(self.flex(self.div()), |style| {
                 style.put(style.layout.align_items, CENTER);
@@ -261,7 +262,7 @@ impl Gpui {
             (Some(placeholder), []) => self.text(placeholder, 14.0, 0.0, PLACEHOLDER),
             (Some(_), picked) => {
                 let joined = picked.iter().map(|choice| choice.label).collect::<Vec<_>>().join(", ");
-                let mut texts = JOINED.lock().unwrap_or_else(|err| err.into_inner());
+                let mut texts = lock(&JOINED);
                 let joined = match texts.get(joined.as_str()) {
                     Some(&text) => text,
                     None => {

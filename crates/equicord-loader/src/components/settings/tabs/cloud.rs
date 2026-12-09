@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use crate::api::rest::{self, Response};
 use crate::api::settings_model::{self, Literal, TOGGLES};
 use crate::components::gpui::{Ask, Choice, Div, Gpui, SharedString};
+use crate::utils::sync::lock;
 use crate::{home, log, plugins};
 
 const AUTHENTICATED: &str = "cloud.authenticated";
@@ -139,7 +140,7 @@ fn usable(read: Option<Value>) -> Value {
 
 // False when the change did not reach the disk. The old file stays whole then.
 fn save(update: impl FnOnce(&mut Value)) -> bool {
-    let _file = FILE.lock().unwrap_or_else(|err| err.into_inner());
+    let _file = lock(&FILE);
     let mut state = state();
     update(&mut state);
     let written = super::store("cloud.json", &state);
@@ -212,7 +213,7 @@ impl Direction {
 static DIRECTION: Mutex<Option<Direction>> = Mutex::new(None);
 
 fn direction() -> Direction {
-    let mut direction = DIRECTION.lock().unwrap_or_else(|err| err.into_inner());
+    let mut direction = lock(&DIRECTION);
     *direction.get_or_insert_with(|| Direction::named(state()["direction"].as_str().unwrap_or_default()))
 }
 
@@ -315,7 +316,7 @@ fn me(next: impl FnOnce(String) + Send + 'static) {
     rest::send(r#"{"method":"GET","path":"/users/@me"}"#, move |result| match result {
         Ok(response) if response.status == 200 => match json(&response)["id"].as_str() {
             Some(id) => {
-                *USER.lock().unwrap_or_else(|err| err.into_inner()) = Some(id.to_owned());
+                *lock(&USER) = Some(id.to_owned());
                 next(id.to_owned())
             }
             None => report("Discord returned no user.".to_owned()),
@@ -453,7 +454,7 @@ fn enable(_: &'static str, on: bool) {
         ENABLING.store(false, Ordering::Release);
         return settings_model::set(AUTHENTICATED, false);
     }
-    let user = USER.lock().unwrap_or_else(|err| err.into_inner()).clone();
+    let user = lock(&USER).clone();
     if connected(&state(), &base(), user.as_deref()) {
         ARMED.store(false, Ordering::Relaxed);
         return settings_model::set(AUTHENTICATED, true);
@@ -482,7 +483,7 @@ fn change_url(url: &str) {
     SETUP.fetch_add(1, Ordering::AcqRel);
     settings_model::put(URL, Value::from(url));
     settings_model::set(AUTHENTICATED, false);
-    let user = USER.lock().unwrap_or_else(|err| err.into_inner()).clone();
+    let user = lock(&USER).clone();
     match user {
         Some(id) => forget(&id),
         None => me(|id| forget(&id)),
@@ -516,7 +517,7 @@ fn paste_url(_: &'static str) {
 }
 
 fn choose_direction(direction: &'static str) {
-    *DIRECTION.lock().unwrap_or_else(|err| err.into_inner()) = Some(Direction::named(direction));
+    *lock(&DIRECTION) = Some(Direction::named(direction));
     save(|state| state["direction"] = Value::from(direction));
 }
 
@@ -833,7 +834,7 @@ pub fn render(g: &Gpui) -> Div {
         Some(input) => g.child(row, input),
         None => {
             static SHOWN: Mutex<Option<(String, &'static str)>> = Mutex::new(None);
-            let mut shown = SHOWN.lock().unwrap_or_else(|err| err.into_inner());
+            let mut shown = lock(&SHOWN);
             if shown.as_ref().is_none_or(|(text, _)| *text != url) {
                 *shown = Some((url.clone(), String::leak(url.clone())));
             }

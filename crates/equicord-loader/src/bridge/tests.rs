@@ -3,21 +3,17 @@ use std::sync::mpsc::Receiver;
 use super::engine::Engine;
 use super::*;
 
-use crate::api::settings_model::tests::LOCK;
+use crate::api::settings_model::tests::Home;
 
 struct Rig {
     engine: Engine,
     tasks: Receiver<Task>,
-    home: std::path::PathBuf,
-    _lock: std::sync::MutexGuard<'static, ()>,
+    home: Home,
 }
 
 impl Rig {
     fn new() -> Rig {
-        let lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        let home = std::env::temp_dir().join(format!("eq-bridge-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::env::set_var("EQUICORD_HOME", &home);
+        let home = Home::new("bridge");
         STALLED.store(false, Ordering::Relaxed);
         let (sender, tasks) = channel();
         *TASKS.lock().unwrap() = Some(sender);
@@ -25,7 +21,6 @@ impl Rig {
             engine: Engine::new().unwrap(),
             tasks,
             home,
-            _lock: lock,
         }
     }
 
@@ -96,7 +91,6 @@ impl Drop for Rig {
                 plugins::unregister(plugin.name);
             }
         }
-        let _ = std::fs::remove_dir_all(&self.home);
     }
 }
 

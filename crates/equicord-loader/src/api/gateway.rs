@@ -211,17 +211,13 @@ mod tests {
     use serde_json::{json, Value};
     use std::sync::Mutex;
 
-    use crate::api::settings_model::tests::LOCK;
+    use crate::api::settings_model::tests::Home;
 
     const FRAME: &[u8] = br#"{"t":"TEST_EVENT","s":7,"op":0,"d":{"id":"123456789012345678","n":1}}"#;
 
     #[test]
     fn frames_nobody_listens_to_are_untouched() {
-        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var(
-            "EQUICORD_HOME",
-            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
-        );
+        let _home = Home::new("gateway");
         assert!(inbound(FRAME).is_none());
         let id = after(Owner::new(), "OTHER_EVENT", |_, _| {});
         assert!(inbound(FRAME).is_none());
@@ -232,11 +228,7 @@ mod tests {
 
     #[test]
     fn before_handlers_chain_and_after_sees_the_result() {
-        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var(
-            "EQUICORD_HOME",
-            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
-        );
+        let _home = Home::new("gateway");
         let seen = Arc::new(Mutex::new(String::new()));
         let out = seen.clone();
         let owner = Owner::new();
@@ -256,11 +248,7 @@ mod tests {
 
     #[test]
     fn dropped_events_keep_their_sequence() {
-        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var(
-            "EQUICORD_HOME",
-            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
-        );
+        let _home = Home::new("gateway");
         let id = before(Owner::new(), "TEST_EVENT", |_, _| Verdict::Drop);
         let dispatch = inbound(FRAME).unwrap();
         let frame: Value = serde_json::from_slice(dispatch.frame.as_ref().unwrap()).unwrap();
@@ -272,11 +260,7 @@ mod tests {
 
     #[test]
     fn an_owner_with_a_named_and_a_wildcard_entry_is_asked_once() {
-        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var(
-            "EQUICORD_HOME",
-            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
-        );
+        let _home = Home::new("gateway");
         let (mine, other) = (Owner::new(), Owner::new());
         let calls = Arc::new(Mutex::new(Vec::new()));
         let note = |name: &'static str| {

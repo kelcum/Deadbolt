@@ -70,7 +70,7 @@ static TAGS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 // Native text borrows its string for as long as Phoenix keeps the element.
 pub(super) fn intern(text: String) -> &'static str {
     static TEXTS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
-    let mut texts = TEXTS.lock().unwrap_or_else(|err| err.into_inner());
+    let mut texts = crate::utils::sync::lock(&TEXTS);
     let texts = texts.get_or_insert_default();
     match texts.get(text.as_str()) {
         Some(text) => text,
@@ -118,9 +118,9 @@ fn refuses(status: u16) -> bool {
 fn avatar(id: u64) -> Option<&'static str> {
     static AVATARS: Mutex<BTreeMap<u64, Avatar>> = Mutex::new(BTreeMap::new());
     fn settle(id: u64, avatar: Avatar) {
-        AVATARS.lock().unwrap_or_else(|err| err.into_inner()).insert(id, avatar);
+        crate::utils::sync::lock(&AVATARS).insert(id, avatar);
     }
-    let mut avatars = AVATARS.lock().unwrap_or_else(|err| err.into_inner());
+    let mut avatars = crate::utils::sync::lock(&AVATARS);
     if let Some(Avatar::Ready(path)) = avatars.get(&id) {
         return Some(path);
     }
@@ -161,7 +161,7 @@ fn avatar(id: u64) -> Option<&'static str> {
         let user = match result {
             Ok(response) if response.status == 200 => serde_json::from_str::<Value>(&response.text).unwrap_or_default(),
             Ok(response) if refuses(response.status) => {
-                REFUSED.lock().unwrap_or_else(|err| err.into_inner()).insert(id);
+                crate::utils::sync::lock(&REFUSED).insert(id);
                 Value::Null
             }
             failed => {
@@ -426,9 +426,9 @@ fn shown(plugin: &Plugin, enabled: bool, search: &str, status: &str, tags: &[&st
 }
 
 fn grid(g: &Gpui, mut page: Div, required: bool) -> Div {
-    let search = SEARCH.lock().unwrap_or_else(|err| err.into_inner()).clone();
-    let status = *STATUS.lock().unwrap_or_else(|err| err.into_inner());
-    let tags = TAGS.lock().unwrap_or_else(|err| err.into_inner()).clone();
+    let search = crate::utils::sync::lock(&SEARCH).clone();
+    let status = *crate::utils::sync::lock(&STATUS);
+    let tags = crate::utils::sync::lock(&TAGS).clone();
     let plugins: Vec<_> = plugins::all()
         .into_iter()
         .filter(|plugin| plugin.required == required && shown(plugin, plugin.enabled(), &search, status, &tags))
@@ -597,10 +597,7 @@ fn modal(g: &Gpui, name: &'static str) -> Div {
             match image {
                 Some(image) => {
                     let id = intern(format!("{name}-author-{}", author.id));
-                    let refused = REFUSED
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner())
-                        .contains(&author.id);
+                    let refused = crate::utils::sync::lock(&REFUSED).contains(&author.id);
                     let image = match (!refused)
                         .then(|| g.profile_button(|| g.div(), id, author.name, author.id))
                         .flatten()
@@ -664,14 +661,14 @@ pub fn render(g: &Gpui) -> Div {
     );
     let page = g.child(page, stats);
     let mut filters = g.child(g.stack(8.0), g.text("Filters", 16.0, 700.0, TEXT));
-    let search = SEARCH.lock().unwrap_or_else(|err| err.into_inner()).clone();
+    let search = crate::utils::sync::lock(&SEARCH).clone();
     if let Some(input) = g.text_input(
         || g.div(),
         "plugin-search",
         &search,
         "Search for a plugin...",
         |_, text| {
-            *SEARCH.lock().unwrap_or_else(|err| err.into_inner()) = text.to_owned();
+            *crate::utils::sync::lock(&SEARCH) = text.to_owned();
         },
     ) {
         filters = g.child(filters, input);
@@ -686,15 +683,15 @@ pub fn render(g: &Gpui) -> Div {
             icon: None,
         })
         .collect();
-    let status = *STATUS.lock().unwrap_or_else(|err| err.into_inner());
-    let picked = TAGS.lock().unwrap_or_else(|err| err.into_inner()).clone();
+    let status = *crate::utils::sync::lock(&STATUS);
+    let picked = crate::utils::sync::lock(&TAGS).clone();
     let controls = halves(
         g,
         g.select("plugin-status", statuses, status, false, |status| {
-            *STATUS.lock().unwrap_or_else(|err| err.into_inner()) = status;
+            *crate::utils::sync::lock(&STATUS) = status;
         }),
         g.select_many("plugin-tags", &tags, &picked, "Filter by Tags", |tag| {
-            let mut tags = TAGS.lock().unwrap_or_else(|err| err.into_inner());
+            let mut tags = crate::utils::sync::lock(&TAGS);
             match tags.iter().position(|&picked| picked == tag) {
                 Some(index) => {
                     tags.remove(index);

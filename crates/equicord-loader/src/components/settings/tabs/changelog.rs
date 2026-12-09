@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use super::plugins::intern;
 use crate::api::{notifications, rest};
 use crate::components::gpui::{Ask, Div, Gpui, SharedString};
+use crate::utils::sync::lock;
 use crate::{home, log, plugins};
 
 const REPO: &str = "Equicord/Equicord-2";
@@ -80,10 +81,6 @@ static CHANGES: Mutex<Changes> = Mutex::new(Changes {
 });
 static ARMED: AtomicBool = AtomicBool::new(false);
 
-fn lock() -> MutexGuard<'static, Changes> {
-    CHANGES.lock().unwrap_or_else(|err| err.into_inner())
-}
-
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -108,7 +105,7 @@ fn state() -> Value {
 fn save(update: impl FnOnce(&mut Value)) {
     // Held from the read of changelog.json to the end of its write.
     static FILE: Mutex<()> = Mutex::new(());
-    let _file = FILE.lock().unwrap_or_else(|err| err.into_inner());
+    let _file = lock(&FILE);
     let mut state = state();
     update(&mut state);
     if let Err(err) = super::store("changelog.json", &state) {
@@ -249,7 +246,7 @@ fn log_session(commits: &Value, plugins: &[&str], fetch: bool) {
         }
         state["knownPlugins"] = names();
     });
-    lock().history = history(&state());
+    lock(&CHANGES).history = history(&state());
 }
 
 // Logs the commits between the last seen build and this one, if they differ.
@@ -265,7 +262,7 @@ fn log_update(done: impl FnOnce(bool) + Send + 'static) {
         }
         let plugins = new_plugins(&state());
         log_session(&commits, &plugins, false);
-        let mut changes = lock();
+        let mut changes = lock(&CHANGES);
         changes.commits = entries(&commits);
         changes.plugins = plugins;
         drop(changes);
@@ -275,7 +272,7 @@ fn log_update(done: impl FnOnce(bool) + Send + 'static) {
 
 fn check() {
     if HASH.is_empty() {
-        let mut changes = lock();
+        let mut changes = lock(&CHANGES);
         changes.loading = false;
         changes.error = Some("This build has no commit hash.");
         return;
@@ -285,7 +282,7 @@ fn check() {
             Ok(commits) => commits,
             Err(err) => {
                 log(&format!("changelog: {err}"));
-                let mut changes = lock();
+                let mut changes = lock(&CHANGES);
                 changes.loading = false;
                 changes.error = Some(intern(err));
                 drop(changes);
@@ -294,14 +291,14 @@ fn check() {
         };
         let count = commits.as_array().map_or(0, Vec::len);
         let checked = state()["lastRepoCheck"] == commits[0]["hash"].as_str().unwrap_or(HASH);
-        let mut changes = lock();
+        let mut changes = lock(&CHANGES);
         changes.commits = entries(&commits);
         changes.checked = true;
         drop(changes);
         if !checked && count > 0 {
             let plugins = new_plugins(&state());
             log_session(&commits, &plugins, true);
-            let mut changes = lock();
+            let mut changes = lock(&CHANGES);
             changes.plugins = plugins;
             changes.loading = false;
             drop(changes);
@@ -309,7 +306,7 @@ fn check() {
             return notifications::show(intern(format!("Found {count} commit{plural} from repository")));
         }
         log_update(move |logged| {
-            lock().loading = false;
+            lock(&CHANGES).loading = false;
             notifications::show(match (checked, logged) {
                 (true, true) => return,
                 (true, false) => "Already up to date with repository",
@@ -321,7 +318,7 @@ fn check() {
 }
 
 fn fetch() {
-    let mut changes = lock();
+    let mut changes = lock(&CHANGES);
     if changes.loading {
         return;
     }
@@ -339,20 +336,20 @@ fn start() {
         });
     }
     let state = state();
-    let mut changes = lock();
+    let mut changes = lock(&CHANGES);
     changes.started = true;
     changes.loading = true;
     changes.plugins = new_plugins(&state);
     changes.history = history(&state);
     drop(changes);
     log_update(|logged| match logged {
-        true => lock().loading = false,
+        true => lock(&CHANGES).loading = false,
         false => check(),
     });
 }
 
 fn toggle_logs() {
-    let mut changes = lock();
+    let mut changes = lock(&CHANGES);
     changes.logs = !changes.logs;
 }
 
@@ -364,7 +361,7 @@ fn clear_all() {
             state.remove("lastSeen");
         }
     });
-    let mut changes = lock();
+    let mut changes = lock(&CHANGES);
     changes.history.clear();
     changes.logs = false;
     drop(changes);
@@ -384,7 +381,7 @@ fn clear_log(arg: &'static str) {
             history.retain(|log| log["id"] != id);
         }
     });
-    let mut changes = lock();
+    let mut changes = lock(&CHANGES);
     changes.history = history(&state());
     changes.expanded.remove(id);
     drop(changes);
@@ -392,7 +389,7 @@ fn clear_log(arg: &'static str) {
 }
 
 fn expand(id: &'static str) {
-    let mut changes = lock();
+    let mut changes = lock(&CHANGES);
     if !changes.expanded.remove(id) {
         changes.expanded.insert(id);
     }
@@ -403,10 +400,10 @@ fn link(url: &'static str) {
 }
 
 pub fn render(g: &Gpui) -> Div {
-    if !lock().started {
+    if !lock(&CHANGES).started {
         start();
     }
-    let changes = lock();
+    let changes = lock(&CHANGES);
     let heading = |title, text| g.text_block(&SharedString::new(title), &SharedString::new(text));
     let row = |justify: u8| {
         g.style(g.flex(g.div()), |style| {

@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use iced_x86::{Code, Decoder, DecoderOptions};
 
 use crate::utils::arm64::{self, Ins};
+use crate::utils::sync::lock;
 use crate::utils::sys;
 
 pub struct Image {
@@ -235,7 +236,7 @@ impl Image {
         } else {
             sections
         };
-        let mut indexes = INDEXES.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut indexes = lock(&INDEXES);
         indexes.retain(|(_, _, index)| index.strong_count() > 0);
         let index = match indexes.iter().find(|&&(at, len, _)| (at, len) == (base, size)) {
             Some((_, _, index)) => index.upgrade().unwrap_or_default(),
@@ -341,14 +342,14 @@ impl Image {
             }
         }
         let restored = known.len();
-        let mut answers = self.index.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut answers = lock(&self.index.answers);
         answers.known = known;
         answers.changed = false;
         Ok(restored)
     }
 
     pub fn snapshot(&self) -> Option<Vec<u8>> {
-        let mut answers = self.index.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut answers = lock(&self.index.answers);
         if !std::mem::take(&mut answers.changed) {
             return None;
         }
@@ -396,11 +397,7 @@ impl Image {
     }
 
     pub fn unsaved(&self) {
-        self.index
-            .answers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .changed = true;
+        lock(&self.index.answers).changed = true;
     }
 
     fn holds(&self, query: &Query, at: usize) -> bool {
@@ -445,7 +442,7 @@ impl Image {
     fn recall(&self, query: &Query) -> Option<Vec<usize>> {
         self.build?;
         let saved = {
-            let mut answers = self.index.answers.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut answers = lock(&self.index.answers);
             let answer = answers.known.get_mut(query)?;
             let left_out = !answer.used && !answer.saved;
             answer.used = true;
@@ -471,7 +468,7 @@ impl Image {
         {
             return;
         }
-        let mut answers = self.index.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut answers = lock(&self.index.answers);
         if answers.known.len() < ANSWERS_MAX || answers.known.contains_key(&query) {
             let hits = hits.iter().map(|&at| (at - self.base) as u32).collect();
             answers.known.insert(

@@ -13,9 +13,11 @@ use std::fmt;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
+use crate::utils::files;
 use crate::utils::image::Image;
+use crate::utils::sync::lock;
 
 const ABSENT: &str = "none";
 const BY_HAND: &str = " # by hand";
@@ -652,7 +654,7 @@ impl Pins {
     fn begin(target: Target, base: usize, scope: &'static str, run: Run) -> Pins {
         assert!(valid_name(scope), "{scope:?} is not a valid pin scope.");
         {
-            let mut opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut opened = lock(&OPENED);
             if let Some((_, other)) = opened
                 .iter()
                 .find(|(at, other)| *at == target.path && overlaps(scope, other))
@@ -760,17 +762,14 @@ impl Pins {
 
     fn write(&self) -> Vec<Change> {
         let path = &self.target.path;
-        let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        let _writing = lock(&WRITING);
         let mut file = match Snapshot::load(path) {
             Ok(snapshot) => snapshot,
             Err(PinError::NoFile { .. }) => Snapshot::default(),
             Err(error) => panic!("{}: {error}", path.display()),
         };
         let changes = merge(&mut file, self.scope, &self.found);
-        fs::create_dir_all(path.parent().expect("a pin file has a folder")).unwrap();
-        let temporary = path.with_extension("txt.tmp");
-        fs::write(&temporary, file.render(&self.target.header)).unwrap();
-        fs::rename(&temporary, path).unwrap();
+        files::replace(path, file.render(&self.target.header)).unwrap();
         changes
     }
 }

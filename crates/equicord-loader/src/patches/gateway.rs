@@ -2,10 +2,9 @@
 // is {ptr, len}, or {null, &Vec {cap, ptr, len}}. The slice form is only borrowed.
 
 use std::panic::catch_unwind;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::api::gateway;
-use crate::log;
 use crate::utils::arguments;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
@@ -14,7 +13,7 @@ type Handle = extern "C-unwind" fn(*mut u8, *mut u8, *const [usize; 2], u64, u8,
 const ARGUMENTS: usize = 6;
 
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
-static ETF_SEEN: AtomicBool = AtomicBool::new(false);
+static ETF_SEEN: crate::LogOnce = crate::LogOnce::new();
 
 // Phoenix panics may unwind through here.
 extern "C-unwind" fn detour(
@@ -42,8 +41,8 @@ extern "C-unwind" fn detour(
             std::slice::from_raw_parts(ptr as *const u8, len)
         }
     };
-    if bytes.first() == Some(&0x83) && !ETF_SEEN.swap(true, Ordering::Relaxed) {
-        log("gateway: this session uses ETF, plugins will not see its events");
+    if bytes.first() == Some(&0x83) {
+        ETF_SEEN.log(|| "gateway: this session uses ETF, plugins will not see its events".to_owned());
     }
     let Some(dispatch) = catch_unwind(|| gateway::inbound(bytes)).ok().flatten() else {
         return original(out, session, frame, now, compressed, events);

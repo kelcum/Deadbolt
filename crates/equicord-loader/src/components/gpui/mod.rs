@@ -132,7 +132,7 @@ static SWITCH_DISABLED: OnceLock<usize> = OnceLock::new();
 static ICONS: OnceLock<Vec<(String, u16)>> = OnceLock::new();
 static CLICK_APP: AtomicUsize = AtomicUsize::new(0);
 static IMAGE_APP: AtomicUsize = AtomicUsize::new(0);
-static IMAGE_SKIP_LOGGED: OnceLock<()> = OnceLock::new();
+static IMAGE_SKIP_LOGGED: crate::LogOnce = crate::LogOnce::new();
 
 pub use modal::with_window;
 
@@ -1183,9 +1183,7 @@ impl Gpui {
             RasterArg::App => IMAGE_APP.load(Ordering::Relaxed),
         };
         if fourth == 0 {
-            if IMAGE_SKIP_LOGGED.set(()).is_ok() {
-                crate::log("settings: images skipped, no app outside a native render");
-            }
+            IMAGE_SKIP_LOGGED.log(|| "settings: images skipped, no app outside a native render".to_owned());
             return layer;
         }
         let mut img = Svg([0; 0x600]);

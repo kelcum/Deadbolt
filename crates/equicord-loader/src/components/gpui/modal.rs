@@ -10,6 +10,7 @@ use super::locate::{abi, branch_target, call_target};
 use super::{anchor, direct_calls, Button, Callback, CallbackVtable, Div, Gpui, SharedString, BASICS, CONTROLS};
 use crate::utils::arguments::{self, Abi, Holding};
 use crate::utils::image::{choose, Image, Survivors};
+use crate::utils::sync::lock;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct EntityLookup {
@@ -607,7 +608,7 @@ unsafe extern "C" fn on_open_view(
     let Some(open) = api_slot(app, views.open) else {
         return;
     };
-    let weak = *WEAK.lock().unwrap_or_else(|err| err.into_inner());
+    let weak = *lock(&WEAK);
     // AnyView: the strong entity handle, our render fn, then the type name.
     let mut view = [0usize; 7];
     // SAFETY: upgrade writes an Option<AnyEntity>, a zero first word is None. The
@@ -644,10 +645,7 @@ unsafe extern "C" fn render_view(sret: *mut u8, view: *const u8, window: *mut c_
             lookup(_app as usize + entity.entities, generation, slot);
         }
     }
-    let (name, content) = SHOWN
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .unwrap_or(("", |g, _| g.div()));
+    let (name, content) = lock(&SHOWN).unwrap_or(("", |g, _| g.div()));
     let mut modal = ModalBuffer([0; 0x400]);
     let mut built = ModalBuffer([0; 0x400]);
     RENDER_APP.store(_app as usize, Ordering::Relaxed);
@@ -2230,7 +2228,7 @@ pub fn remember_workspace(view: *const u8, app: *mut c_void) {
         let read: extern "C" fn(*const u8, *mut c_void) -> *const u8 = transmute(entity_read.read);
         let handle = read(entity, app).add(entity_read.workspace);
         WORKSPACE.store(handle.cast::<u64>().read_unaligned(), Ordering::Relaxed);
-        *WEAK.lock().unwrap_or_else(|err| err.into_inner()) = handle.cast::<[u8; 0x20]>().read_unaligned();
+        *lock(&WEAK) = handle.cast::<[u8; 0x20]>().read_unaligned();
     }
 }
 
@@ -2320,7 +2318,7 @@ impl Gpui {
         if app == 0 || window == 0 {
             return None;
         }
-        let mut fields = FIELDS.lock().unwrap_or_else(|err| err.into_inner());
+        let mut fields = lock(&FIELDS);
         let mut changed = None;
         let mut out = Div([0; 0x88]);
         // SAFETY: the calls Discord's text input story makes, with the value set right

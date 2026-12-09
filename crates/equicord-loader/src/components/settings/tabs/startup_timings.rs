@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::components::gpui::{Div, Gpui, SharedString};
+use crate::utils::sync::lock;
 
 use super::plugins::intern;
 
@@ -256,7 +257,7 @@ fn columns(trace: &Trace, first: u64) -> [String; 4] {
 
 pub fn render(g: &Gpui) -> Div {
     static REPORT: Mutex<Option<Report>> = Mutex::new(None);
-    let mut shown = REPORT.lock().unwrap_or_else(|err| err.into_inner());
+    let mut shown = lock(&REPORT);
     if shown.is_none_or(|report| outdated(report.finished, report.read.elapsed())) {
         *shown = Some(report());
     }

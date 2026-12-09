@@ -16,6 +16,7 @@ use crate::log;
 
 use super::plugins::intern;
 use crate::patches::relaunch;
+use crate::utils::sync::lock;
 
 const REPO: &str = "Equicord/Equicord-2";
 const REPO_URL: &str = "https://github.com/Equicord/Equicord-2";
@@ -77,7 +78,7 @@ fn set(state: State) {
         State::Updated | State::Failed(_) => AUTO.swap(false, Ordering::Relaxed) && matches!(state, State::Updated),
         _ => false,
     };
-    *STATE.lock().unwrap_or_else(|err| err.into_inner()) = state;
+    *lock(&STATE) = state;
     if notify && settings_model::get("autoUpdateNotification") {
         notifications::show("Equicord has been updated!");
     }
@@ -225,7 +226,7 @@ fn may_check(state: &State) -> bool {
 }
 
 fn check() {
-    let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+    let mut state = lock(&STATE);
     if !may_check(&state) {
         return;
     }
@@ -316,7 +317,7 @@ fn check() {
 }
 
 fn update() {
-    let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+    let mut state = lock(&STATE);
     let State::Outdated(_, _, download) = &*state else {
         return;
     };
@@ -458,7 +459,7 @@ pub fn start() {
 }
 
 pub fn render(g: &Gpui) -> Div {
-    if matches!(*STATE.lock().unwrap_or_else(|err| err.into_inner()), State::Idle) {
+    if matches!(*lock(&STATE), State::Idle) {
         check();
     }
     let page = g.child(
@@ -524,7 +525,7 @@ pub fn render(g: &Gpui) -> Div {
         }),
     );
     let page = g.child(page, g.divider());
-    let state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+    let state = lock(&STATE);
     let status = match &*state {
         State::Idle | State::Checking => "Checking for updates...",
         State::UpToDate => "You're running the latest version of Equicord.",

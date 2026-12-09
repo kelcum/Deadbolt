@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::RwLock;
 
 use crate::components::gpui;
@@ -28,7 +28,7 @@ static ASSETS: [(&str, &[u8]); 8] = [
 static RUNTIME: RwLock<Vec<(&str, &[u8])>> = RwLock::new(Vec::new());
 static LOAD: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATE: AtomicUsize = AtomicUsize::new(0);
-static LOADED: AtomicBool = AtomicBool::new(false);
+static LOADED: crate::LogOnce = crate::LogOnce::new();
 
 #[repr(C)]
 struct Loaded {
@@ -44,8 +44,8 @@ unsafe extern "C-unwind" fn load(sret: *mut Loaded, path: *const u8, len: usize)
         if allocate == 0 || len != name.len() || unsafe { std::slice::from_raw_parts(path, len) } != name.as_bytes() {
             continue;
         }
-        if name == DONATIONS && !LOADED.swap(true, Ordering::Relaxed) {
-            crate::log("settings: donation artwork loaded");
+        if name == DONATIONS {
+            LOADED.log(|| "settings: donation artwork loaded".to_owned());
         }
         // SAFETY: the host owns the returned Vec and frees it with this allocator.
         unsafe {

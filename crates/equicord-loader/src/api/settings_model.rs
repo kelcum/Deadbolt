@@ -11,6 +11,8 @@ use std::sync::{Mutex, OnceLock, RwLock};
 use serde_json::Value;
 
 use crate::home;
+use crate::utils::files;
+use crate::utils::sync::lock;
 
 // The longest text a setting holds. Every save rewrites the whole file and the
 // settings UI copies each value on every render.
@@ -169,11 +171,11 @@ enum Disk {
 }
 
 fn disk() -> Disk {
-    *DISK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    *lock(&DISK)
 }
 
 fn mark(disk: Disk) {
-    *DISK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = disk;
+    *lock(&DISK) = disk;
 }
 
 fn dir() -> PathBuf {
@@ -232,11 +234,7 @@ fn save(text: &str) -> std::io::Result<()> {
             "the settings.json on disk was never read, so it is not replaced",
         ));
     }
-    let d = dir();
-    fs::create_dir_all(&d)?;
-    let tmp = d.join("settings.json.tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, d.join("settings.json"))
+    files::replace(&dir().join("settings.json"), text)
 }
 
 fn save_logged(text: &str) {
@@ -282,7 +280,7 @@ pub fn set(key: &str, value: bool) {
 // Storing the value a key already has does nothing, so a change handler that
 // writes its own setting back comes to rest.
 pub fn put(key: &str, value: Value) {
-    let writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let writer = lock(&WRITER);
     let Ok(mut values) = store().write() else { return };
     if values.get(key) == Some(&value) {
         return;
@@ -319,7 +317,7 @@ pub fn import<K: AsRef<str>>(json: &Value, keys: impl IntoIterator<Item = (K, Li
     let keys: Vec<(K, Literal)> = keys.into_iter().collect();
     let mut changed = Vec::new();
     let mut fitting = 0;
-    let writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let writer = lock(&WRITER);
     let mut values = store()
         .read()
         .map_err(|_| std::io::Error::other("the settings store is unusable"))?
@@ -394,11 +392,38 @@ pub(crate) mod tests {
     // Every test that uses the settings store shares the cached store and EQUICORD_HOME.
     pub(crate) static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    pub(crate) struct Home {
+        path: PathBuf,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Home {
+        pub(crate) fn new(tag: &str) -> Home {
+            let lock = lock(&LOCK);
+            let path = std::env::temp_dir().join(format!("eq-{tag}-test-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            std::env::set_var("EQUICORD_HOME", &path);
+            Home { path, _lock: lock }
+        }
+    }
+
+    impl std::ops::Deref for Home {
+        type Target = std::path::Path;
+
+        fn deref(&self) -> &std::path::Path {
+            &self.path
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
     #[test]
     fn import_reads_equicord_paths_and_export_round_trips() {
-        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        let _home = Home::new("settings");
 
         let json = serde_json::json!({
             "enableReactDevtools": true,
@@ -415,14 +440,11 @@ pub(crate) mod tests {
         assert!(exported.get("quickCss").is_none());
         assert_eq!(import(&exported, keys()).unwrap(), TOGGLES.len());
         assert_eq!(load()["enableReactDevtools"], true);
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn export_leaves_out_a_key_that_collides_with_another() {
-        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        let _home = Home::new("settings");
         let flag = Literal::Bool(true);
         let under = export([("plugins.Test.a", flag), ("plugins.Test.a.b", Literal::Text("x"))]);
         assert_eq!(
@@ -434,30 +456,23 @@ pub(crate) mod tests {
             over["settings"],
             serde_json::json!({ "plugins": { "Test": { "a": { "b": "x" } } } })
         );
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn an_import_that_cannot_be_saved_changes_nothing() {
-        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
-        let _ = fs::remove_dir_all(&tmp);
+        let _home = Home::new("settings");
         set("enableReactDevtools", false);
         fs::create_dir_all(dir().join("settings.json.tmp")).unwrap();
 
         let json = serde_json::json!({ "enableReactDevtools": true });
         assert!(import(&json, [("enableReactDevtools", Literal::Bool(false))]).is_err());
         assert!(!get("enableReactDevtools"));
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn an_import_announces_only_the_settings_it_changes() {
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        let _home = Home::new("settings");
         on_change(|key| {
             if key.starts_with("plugins.TestImport.") {
                 CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -482,28 +497,21 @@ pub(crate) mod tests {
             fs::metadata(dir().join("settings.json")).unwrap().modified().unwrap(),
             saved
         );
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn text_over_the_limit_is_not_a_setting_value() {
-        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        let _home = Home::new("settings");
         let keys = || [("plugins.Test.note", Literal::Text(""))];
         let long = serde_json::json!({ "plugins": { "Test": { "note": "x".repeat(TEXT_LIMIT + 1) } } });
         assert_eq!(import(&long, keys()).unwrap(), 0);
         let fits = serde_json::json!({ "plugins": { "Test": { "note": "x".repeat(TEXT_LIMIT) } } });
         assert_eq!(import(&fits, keys()).unwrap(), 1);
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn toggle_persists_and_reloads() {
-        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
-        let _ = fs::remove_dir_all(&tmp);
+        let _home = Home::new("settings");
 
         assert!(get("useQuickCss"));
         assert!(!toggle("useQuickCss"));
@@ -511,15 +519,11 @@ pub(crate) mod tests {
 
         // Re-parse from disk, independent of the cached store.
         assert_eq!(load()["useQuickCss"], false);
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn native_cfg_migrates_once_and_bad_json_is_kept() {
-        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
-        let _ = fs::remove_dir_all(&tmp);
+        let _home = Home::new("settings");
         fs::create_dir_all(dir()).unwrap();
 
         fs::write(dir().join("native.cfg"), "useQuickCss=0\nplugins.DevTools.enabled=1\n").unwrap();
@@ -541,17 +545,13 @@ pub(crate) mod tests {
         assert!(load().is_empty());
         assert_eq!(fs::read(dir().join("settings.json.bad")).unwrap(), utf16);
         mark(Disk::Known);
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[cfg(windows)]
     #[test]
     fn a_settings_file_that_cannot_be_read_is_not_replaced() {
         use std::os::windows::fs::OpenOptionsExt;
-        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
-        let _ = fs::remove_dir_all(&tmp);
+        let _home = Home::new("settings");
         fs::create_dir_all(dir()).unwrap();
         fs::write(dir().join("settings.json"), r#"{"keep":true}"#).unwrap();
 
@@ -579,15 +579,12 @@ pub(crate) mod tests {
             fs::read_to_string(dir().join("settings.json")).unwrap(),
             r#"{"other":1}"#
         );
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn storing_the_same_value_again_tells_nobody() {
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        let _home = Home::new("settings");
         on_change(|key| {
             if key == "plugins.Test.same" {
                 CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -598,14 +595,11 @@ pub(crate) mod tests {
         assert_eq!(CALLS.load(std::sync::atomic::Ordering::Relaxed), 1);
         put("plugins.Test.same", Value::from("b"));
         assert_eq!(CALLS.load(std::sync::atomic::Ordering::Relaxed), 2);
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn settings_reject_the_wrong_type() {
-        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        let _home = Home::new("settings");
         let setting = Setting {
             key: "plugins.Test.mode",
             label: "Mode",
@@ -630,6 +624,5 @@ pub(crate) mod tests {
         assert_eq!(setting.value(), 1);
         put(setting.key, Value::from("gone"));
         assert_eq!(setting.value(), "a");
-        let _ = fs::remove_dir_all(&tmp);
     }
 }

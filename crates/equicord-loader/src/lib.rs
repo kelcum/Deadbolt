@@ -327,6 +327,22 @@ pub(crate) fn log(message: &str) {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) struct LogOnce(std::sync::OnceLock<()>);
+
+#[cfg(any(windows, target_os = "linux"))]
+impl LogOnce {
+    pub(crate) const fn new() -> LogOnce {
+        LogOnce(std::sync::OnceLock::new())
+    }
+
+    pub(crate) fn log(&self, message: impl FnOnce() -> String) {
+        if self.0.set(()).is_ok() {
+            log(&message());
+        }
+    }
+}
+
 #[cfg(test)]
 mod panic_tests {
     #[test]

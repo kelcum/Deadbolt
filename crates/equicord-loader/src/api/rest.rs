@@ -63,10 +63,10 @@ mod native {
     use serde_json::Value;
 
     use super::{Done, Response};
-    use crate::log;
     use crate::utils::arguments::{self, Abi, Holding};
     use crate::utils::hook::Hook;
     use crate::utils::image::Image;
+    use crate::{log, LogOnce};
 
     const OPTIONS_WORDS: usize = 0x298 / 8;
     const SPAWN_ARGUMENTS: usize = 6;
@@ -284,8 +284,8 @@ mod native {
     static SPAWN_TRAMP: AtomicUsize = AtomicUsize::new(0);
     // Pointer to the shared client state Arc, kept alive by one strong count.
     static CORE: AtomicUsize = AtomicUsize::new(0);
-    static REFUSAL_LOGGED: OnceLock<()> = OnceLock::new();
-    static FIRST_ANSWER: OnceLock<()> = OnceLock::new();
+    static REFUSAL_LOGGED: LogOnce = LogOnce::new();
+    static FIRST_ANSWER: LogOnce = LogOnce::new();
 
     pub fn core() -> usize {
         CORE.load(Ordering::Acquire)
@@ -1189,16 +1189,14 @@ mod native {
             return 1;
         }
         let result = finish(native, request.layout, &mut out);
-        if FIRST_ANSWER.set(()).is_ok() {
-            log(&match &result {
-                Ok(response) => format!(
-                    "rest: first answer {} with {} bytes",
-                    response.status,
-                    response.text.len()
-                ),
-                Err(err) => format!("rest: first answer failed: {err}"),
-            });
-        }
+        FIRST_ANSWER.log(|| match &result {
+            Ok(response) => format!(
+                "rest: first answer {} with {} bytes",
+                response.status,
+                response.text.len()
+            ),
+            Err(err) => format!("rest: first answer failed: {err}"),
+        });
         drop_future(&mut request.future);
         settle(request.done.take(), result);
         0
@@ -1407,9 +1405,7 @@ mod native {
         let layout = match native.layout() {
             Ok(layout) => layout,
             Err(err) => {
-                if REFUSAL_LOGGED.set(()).is_ok() {
-                    log(&format!("rest: {err}"));
-                }
+                REFUSAL_LOGGED.log(|| format!("rest: {err}"));
                 return done(Err("RestAPI is not available on this Discord build".to_owned()));
             }
         };

@@ -15,6 +15,7 @@ use crate::api::settings_model::{Choice, Choices, Literal, Setting};
 use crate::api::{rest, settings_model};
 use crate::patches::declared;
 use crate::plugins::{self, Plugin};
+use crate::utils::files;
 use crate::utils::image::Image;
 use crate::{home, log};
 
@@ -272,12 +273,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     host.set(
         "writeStorage",
         Function::new(ctx.clone(), move |json: String| {
-            let path = storage_path(&owner);
-            let tmp = path.with_extension("json.tmp");
-            let written = std::fs::create_dir_all(home().join("plugins-data"))
-                .and_then(|()| std::fs::write(&tmp, json))
-                .and_then(|()| std::fs::rename(&tmp, &path));
-            if let Err(err) = written {
+            if let Err(err) = files::replace(&storage_path(&owner), json) {
                 log(&format!("{owner}: storage could not be saved: {err}"));
             }
         })?,

@@ -14,6 +14,7 @@ use crate::log;
 use crate::plugins::natives;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
+use crate::utils::sync::lock;
 
 static TOAST: AtomicUsize = AtomicUsize::new(0);
 static DEFER: AtomicUsize = AtomicUsize::new(0);
@@ -59,7 +60,7 @@ extern "C-unwind" fn detour(app: *mut c_void, effect: *mut c_void) {
 }
 
 extern "C-unwind" fn show_queued(_closure: *mut u8, app: *mut c_void) {
-    let texts = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|err| err.into_inner()));
+    let texts = std::mem::take(&mut *lock(&QUEUE));
     // SAFETY: the helper takes a target (tag 0 is every window), the app, a
     // SharedString it moves and the toast kind.
     let toast: extern "C-unwind" fn(*const [usize; 3], *mut c_void, *const SharedString, u8) =
@@ -67,7 +68,7 @@ extern "C-unwind" fn show_queued(_closure: *mut u8, app: *mut c_void) {
     for text in texts {
         toast(&[0; 3], app, &SharedString::new(text), 0);
     }
-    let tasks = std::mem::take(&mut *TASKS.lock().unwrap_or_else(|err| err.into_inner()));
+    let tasks = std::mem::take(&mut *lock(&TASKS));
     for task in tasks {
         task(app);
     }
@@ -87,7 +88,7 @@ pub fn on_app(task: fn(*mut c_void)) -> Result<(), AppRefusal> {
     if TRAMPOLINE.load(Ordering::Acquire) == 0 {
         return Err(AppRefusal::NotHooked);
     }
-    queue_task(&mut TASKS.lock().unwrap_or_else(|err| err.into_inner()), task)?;
+    queue_task(&mut lock(&TASKS), task)?;
     PENDING.store(true, Ordering::Release);
     Ok(())
 }
@@ -104,7 +105,7 @@ pub fn show(text: &'static str) {
     if TRAMPOLINE.load(Ordering::Acquire) == 0 {
         return log(&format!("notification: {text}"));
     }
-    QUEUE.lock().unwrap_or_else(|err| err.into_inner()).push(text);
+    lock(&QUEUE).push(text);
     PENDING.store(true, Ordering::Release);
 }
 
