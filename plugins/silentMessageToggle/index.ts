@@ -1,3 +1,5 @@
+import { MessageFlags } from "../shared/discord";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -40,6 +42,6 @@ definePlugin({
     onBeforeMessageSend(_, msg) {
         if (!settings.store.silent) return;
         if (settings.store.autoDisable) settings.store.silent = false;
-        msg.flags |= 4096;
+        msg.flags |= MessageFlags.SuppressNotifications;
     },
 });

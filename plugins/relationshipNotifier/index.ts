@@ -1,3 +1,5 @@
+import { ChannelType, RelationshipType } from "../shared/discord";
+
 const { OptionType, RestAPI, definePlugin, definePluginSettings, log, native, storage, users } = equicord;
 
 const settings = definePluginSettings({
@@ -60,6 +62,12 @@ function save() {
     if (me) storage.set(me, lists);
 }
 
+function gone(old: Record<string, string>, has: (id: string) => boolean, text: (name: string) => string) {
+    for (const [id, name] of Object.entries(old)) {
+        if (!has(id)) notify(text(name));
+    }
+}
+
 function groupName(group: Group) {
     return group.name || (group.recipients ?? []).map(r => r.username).join(", ");
 }
@@ -68,8 +76,8 @@ function track({ id, type, user }: Relationship) {
     const name = user?.username ?? lists.friends[id] ?? lists.requests[id] ?? users.get(id)?.username ?? id;
     delete lists.friends[id];
     delete lists.requests[id];
-    if (type === 1) lists.friends[id] = name;
-    if (type === 3) lists.requests[id] = name;
+    if (type === RelationshipType.Friend) lists.friends[id] = name;
+    if (type === RelationshipType.IncomingRequest) lists.requests[id] = name;
 }
 
 function leftGroup(id: string) {
@@ -91,7 +99,7 @@ async function syncAndRunChecks() {
         const old = storage.get<Lists | undefined>(me);
         lists = {
             guilds: Object.fromEntries(guilds.body.map((guild: { id: string; name: string; }) => [guild.id, guild.name])),
-            groups: Object.fromEntries(channels.body.filter((channel: Group) => channel.type === 3).map((group: Group) => [group.id, groupName(group)])),
+            groups: Object.fromEntries(channels.body.filter((channel: Group) => channel.type === ChannelType.GroupDm).map((group: Group) => [group.id, groupName(group)])),
             friends: {},
             requests: {},
         };
@@ -99,26 +107,12 @@ async function syncAndRunChecks() {
         save();
         if (!old || !settings.store.offlineRemovals) return;
 
-        if (settings.store.groups) {
-            for (const [id, name] of Object.entries(old.groups)) {
-                if (!(id in lists.groups)) notify(`You are no longer in the group ${name}.`);
-            }
-        }
-        if (settings.store.servers) {
-            for (const [id, name] of Object.entries(old.guilds)) {
-                if (!(id in lists.guilds)) notify(`You are no longer in the server ${name}.`);
-            }
-        }
-        if (settings.store.friends) {
-            for (const [id, name] of Object.entries(old.friends)) {
-                if (!(id in lists.friends)) notify(`You are no longer friends with ${name}.`);
-            }
-        }
+        if (settings.store.groups) gone(old.groups, id => id in lists.groups, name => `You are no longer in the group ${name}.`);
+        if (settings.store.servers) gone(old.guilds, id => id in lists.guilds, name => `You are no longer in the server ${name}.`);
+        if (settings.store.friends) gone(old.friends, id => id in lists.friends, name => `You are no longer friends with ${name}.`);
         if (settings.store.friendRequestCancels) {
-            const kept = new Set(relationships.body.filter((r: Relationship) => [1, 2, 3, 4].includes(r.type)).map((r: Relationship) => r.id));
-            for (const [id, name] of Object.entries(old.requests)) {
-                if (!kept.has(id)) notify(`Friend request from ${name} has been revoked.`);
-            }
+            const kept = new Set(relationships.body.filter((r: Relationship) => [RelationshipType.Friend, RelationshipType.Blocked, RelationshipType.IncomingRequest, RelationshipType.OutgoingRequest].includes(r.type)).map((r: Relationship) => r.id));
+            gone(old.requests, id => kept.has(id), name => `Friend request from ${name} has been revoked.`);
         }
     } catch (e) {
         log.warn(`could not load your servers, groups and friends: ${e instanceof Error ? e.message : e}`);
@@ -153,12 +147,12 @@ definePlugin({
             if (settings.store.servers) notify(`You were removed from the server ${name}.`);
         },
         CHANNEL_CREATE(channel: Group) {
-            if (channel.type !== 3) return;
+            if (channel.type !== ChannelType.GroupDm) return;
             lists.groups[channel.id] = groupName(channel);
             save();
         },
         CHANNEL_DELETE({ id, type }: Group) {
-            if (type === 3) leftGroup(id);
+            if (type === ChannelType.GroupDm) leftGroup(id);
         },
         CHANNEL_RECIPIENT_REMOVE({ channel_id, user }: { channel_id: string; user: { id: string; }; }) {
             if (user.id === me) leftGroup(channel_id);
@@ -177,8 +171,8 @@ definePlugin({
             delete lists.requests[id];
             save();
             if (name == null) return;
-            if (type === 1 && settings.store.friends) notify(`${name} removed you as a friend.`);
-            if (type === 3 && settings.store.friendRequestCancels) notify(`A friend request from ${name} has been removed.`);
+            if (type === RelationshipType.Friend && settings.store.friends) notify(`${name} removed you as a friend.`);
+            if (type === RelationshipType.IncomingRequest && settings.store.friendRequestCancels) notify(`A friend request from ${name} has been removed.`);
         },
     },
 });

@@ -21,7 +21,7 @@ Addresses move with every Phoenix build. Nothing in the loader is a fixed addres
 |---|---|
 | `crates/equicord-loader` | The mod. A `cdylib` named `equicord` (`equicord.dll`, `libequicord.so`, `libequicord.dylib`) that runs inside the Discord process. |
 | `crates/equicord-inject` | The launcher and installer. Starts Phoenix with the library, or installs it on Windows. |
-| `plugins/` | The built-in plugins in TypeScript, and `bundle.ts`, which bundles them into `dist/plugins`. |
+| `plugins/` | The built-in plugins in TypeScript, and `bundle.ts`, which bundles them into `dist/plugins`. `plugins/shared/` holds helpers for the built-in plugins. It has no `index.ts` and is bundled into each plugin that imports it. |
 | `tools/equicord-devkit` | A workbench for finding things in a Phoenix binary, as a GUI and as an MCP server. Its own workspace. |
 | `tools/equicord-images` | Fetches the newest Phoenix image of each platform and runs the locator tests against them. Its own workspace. |
 | `scripts/` | Platform helpers and notes. |

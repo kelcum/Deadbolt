@@ -1,3 +1,5 @@
+import { ids } from "../shared/text";
+
 const { OptionType, RestAPI, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -11,7 +13,7 @@ const settings = definePluginSettings({
 let self: string | undefined;
 
 function ignore(call: { channel_id: string; ringing?: string[]; }) {
-    const ignored = settings.store.permanentlyIgnoredUsers.split(",").map(id => id.trim());
+    const ignored = ids(settings.store.permanentlyIgnoredUsers);
     if (self && call.ringing?.includes(self) && ignored.includes(call.channel_id)) return { ...call, ringing: call.ringing.filter(id => id !== self) };
 }
 
