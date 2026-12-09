@@ -69,6 +69,7 @@ definePlugin({
 | Fetch an https URL without the token | `fetch` | `plugins/clearURLs` |
 | Keep data between starts | `equicord.storage` | `plugins/relationshipNotifier` |
 | Offer settings | `definePluginSettings` | `plugins/noTypingIndicators` |
+| Show a modal with fields, buttons and a log | `equicord.modal.open` | |
 | Add rows, checkboxes and submenus to the message, user, channel, thread, group DM and server right click menus | `contextMenus` in the manifest, or `equicord.contextMenu.add` | |
 | Add slash commands, with replies only you see | `commands` in the manifest, or `equicord.commands.register` | |
 | Add icon buttons to the chat input bar | `chatBarButton` in the manifest, or `equicord.chatBar.add` | `plugins/silentMessageToggle` |
@@ -115,6 +116,44 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 `renderGuild(guild)` works the same way for the guilds of the server list, with the guild from `equicord.stores`. Its answer is kept until `equicord.serverList.rerender` asks again, and a guild the state copy did not know yet is asked again a few seconds later.
 
 `equicord.gateway.dispatch(event, data)` makes Phoenix take in an event as if the gateway had sent it, only in this client, like a bot message only you see or a local edit. Phoenix takes it in on its gateway thread with the next frame or within half a second, whichever comes first. Nothing is sent to Discord for it. Plugins and the state copy see it like any other event. Only message, reaction, typing and presence events are taken.
+
+## Settings
+
+`definePluginSettings` takes Equicord's definitions, with the same keys and defaults, so a plugin's stored settings carry over from Equicord and back through import and export. `displayName`, `placeholder`, `restartNeeded`, `onChange` and `isValid` work as there. `hidden` and `disabled` can be functions, asked again each time one of the plugin's settings changes. `isValid` is asked before a value the user entered is saved, and a string it returns is shown under the setting.
+
+| `type` | Value | Shown as |
+|---|---|---|
+| `STRING`, `NUMBER`, `BOOLEAN`, `SELECT`, `SLIDER` | as in Equicord | a text input, a switch or buttons |
+| `BIGINT` | a bigint, stored as a decimal string | a text input |
+| `CUSTOM` | any JSON | nothing |
+| `TEXTAREA`, or `STRING` with `multiline` | a string | a text input, one line for now |
+| `COLOR` | `"#rrggbb"` or `""` | a swatch and a text input |
+| `KEYBIND` | a combo like `"ctrl+shift+k"` or `""` | a text input |
+| `LIST` | `string[]` | a text input per row, with Add and Remove |
+| `KEYVALUE` | `[string, string][]` | two text inputs per row, with Add and Remove |
+| `BUTTON` | none | a button with `label`, which calls `onClick` |
+| `INFO` | none | the `description`, in `color` when given |
+
+Changes inside a stored object or array, like `settings.store.words.push("x")`, are saved.
+
+Phoenix has no React, so `COMPONENT` does not exist. Most components in Equicord plugins are one of these:
+
+| The component | Use |
+|---|---|
+| A button that clears, resets or opens something | `BUTTON` |
+| An editor for a list of words, ids or rules | `LIST`, or `KEYVALUE` for pairs like find and replace |
+| A color picker | `COLOR` |
+| A keybind recorder | `KEYBIND` |
+| A note or a warning | `INFO` |
+| A text area | `TEXTAREA` |
+| Data the component kept with `setValue` | `CUSTOM`, edited from a `BUTTON` that opens `equicord.modal.open` |
+| A whole custom page | a `BUTTON` that opens `equicord.modal.open` |
+
+## Modals
+
+`equicord.modal.open({ title, body, buttons, onClose })` shows Phoenix's modal with the plugin's parts and returns `{ close(), update(options) }`. Parts are `string`, `textarea`, `color`, `keybind`, `list` and `keyvalue` fields with `value` and `onChange`, `button` and `info` as in settings, and `log`, lines of text in a box that scrolls back to the last line whenever the lines change. Buttons go under the body and close the modal after their `onClick` unless it returns `false`. `update` merges new options in and draws the modal again, which is how a log grows.
+
+Only one plugin modal shows at a time. Opening one closes the one before, and its `onClose` runs. Modals are Windows only for now.
 
 ## Context menus
 

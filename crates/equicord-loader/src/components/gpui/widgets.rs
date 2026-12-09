@@ -1,13 +1,13 @@
 use core::ffi::c_void;
 use core::mem::transmute;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use super::modal::RENDER_WINDOW;
 use super::{
-    allocate, intern, Align, AlignItems, CallbackVtable, Div, Gpui, StrAction, Variant, BUTTON_FOR_CALLBACK, DISMISS,
-    HOVER, OVERLAY,
+    allocate, intern, Align, AlignItems, CallbackVtable, Div, Gpui, Size, StrAction, Variant, BUTTON_FOR_CALLBACK,
+    DISMISS, HOVER, OVERLAY,
 };
 use crate::utils::sync::lock;
 
@@ -180,6 +180,47 @@ impl Gpui {
             style.put(style.layout.flex_shrink, 1u64);
         });
         self.child(self.child(notice, icon), content)
+    }
+
+    // A box at most height tall that scrolls its content, back to the end whenever version
+    // changes. key keeps the offset from one draw to the next. Without the scroll field it
+    // clips instead.
+    pub fn scroll_box(&self, content: Div, key: &'static str, height: f32, version: u64) -> Div {
+        static OFFSETS: Mutex<BTreeMap<&'static str, (usize, Option<u64>)>> = Mutex::new(BTreeMap::new());
+        let scroll = HOVER.get().and_then(|hover| hover.scroll).zip(OVERLAY.get());
+        let mut content = self.style(content, |style| {
+            style.px::<1>(style.layout.max_size + 8, height);
+            style.put(style.layout.overflow, [2u8, if scroll.is_some() { 3 } else { 2 }]);
+        });
+        let Some((field, overlay)) = scroll else {
+            return content;
+        };
+        // SAFETY: the offset is an Rc<RefCell<Point<Pixels>>> like the select's, with one strong
+        // count of our own so gpui never frees it, and one added for the Div that drops it.
+        unsafe {
+            let mut offsets = lock(&OFFSETS);
+            let (rc, seen) = offsets.entry(key).or_insert_with(|| {
+                let rc = allocate::<usize>(align_of::<usize>(), size_of::<[usize; 4]>());
+                rc.cast::<[usize; 4]>().write([1, 1, 0, 0]);
+                (rc as usize, None)
+            });
+            let rc = *rc as *mut usize;
+            if *seen != Some(version) {
+                // Layout clamps the offset to the content, so this is the end.
+                rc.cast::<u8>().add(0x18).cast::<[f32; 2]>().write([0.0, -1e9]);
+                *seen = Some(version);
+            }
+            rc.write(rc.read() + 1);
+            let interactivity = content.interactivity(overlay);
+            interactivity.add(field).cast::<*mut usize>().write_unaligned(rc);
+        }
+        content
+    }
+
+    // Like button_for, in Mana's medium size, as tall as a text input.
+    pub fn input_button(&self, parent: Div, arg: &'static str, label: &'static str, click: fn(&'static str)) -> Div {
+        let click = Some((StrAction::words(click as usize, arg), &BUTTON_FOR_CALLBACK));
+        self.native_button(parent, arg, label, Variant::Secondary, Size::Md, click, |_| {})
     }
 
     // A dropdown: the chosen option in a field, and the options below it while open.

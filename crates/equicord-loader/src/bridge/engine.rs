@@ -16,7 +16,9 @@ use crate::api::guild_badges;
 use crate::api::message_render::{self, Rendered};
 use crate::api::profiles::{self, Surface};
 use crate::api::settings_model::{Choice, Choices, Literal, Setting};
-use crate::api::{chat_bar, context_menu, keybinds, message_popover, notifications, rest, settings_model, stores};
+use crate::api::{
+    chat_bar, context_menu, keybinds, message_popover, notifications, plugin_ui, rest, settings_model, stores,
+};
 use crate::patches::declared;
 use crate::plugins::{self, Plugin};
 use crate::utils::files;
@@ -93,7 +95,7 @@ fn literal(value: &Value) -> Option<Literal> {
         Value::Bool(value) => Some(Literal::Bool(*value)),
         Value::Number(value) => value.as_f64().map(Literal::Number),
         Value::String(value) => Some(Literal::Text(leak(value))),
-        _ => None,
+        Value::Null | Value::Array(_) | Value::Object(_) => Some(Literal::Json(Box::leak(Box::new(value.clone())))),
     }
 }
 
@@ -103,6 +105,17 @@ fn settings(name: &str, defined: &Value) -> &'static [Setting] {
         let (Some(key), Some(default)) = (def["key"].as_str(), literal(&def["default"])) else {
             log(&format!("{name}: setting {} has no usable default", def["key"]));
             continue;
+        };
+        let kind = match plugin_ui::kind(def) {
+            Ok(kind) => kind,
+            Err(err) => {
+                log(&format!("{name}: setting {key} has an {err}"));
+                continue;
+            }
+        };
+        let default = match kind {
+            settings_model::Kind::Custom => Literal::Json(Box::leak(Box::new(def["default"].clone()))),
+            _ => default,
         };
         let list: Vec<Choice> = def["choices"]
             .as_array()
@@ -122,13 +135,16 @@ fn settings(name: &str, defined: &Value) -> &'static [Setting] {
         };
         out.push(Setting {
             key: leak(&plugins::setting_key(name, key)),
-            label: leak(def["label"].as_str().unwrap_or(key)),
+            label: leak(def["title"].as_str().unwrap_or(key)),
             description: leak(def["description"].as_str().unwrap_or("")),
             default,
             choices,
             restart_needed: def["restartNeeded"] == true,
             hidden: def["hidden"] == true,
             requires: None,
+            kind,
+            placeholder: leak(def["placeholder"].as_str().unwrap_or("")),
+            validated: def["validated"] == true,
         });
     }
     Vec::leak(out)
@@ -226,6 +242,29 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         let defined = serde_json::from_str(&json).unwrap_or_default();
         state.settings.borrow_mut().insert(owner.clone(), defined);
     });
+    let owner = name.to_owned();
+    set!("settingFlags", move |json: String| {
+        plugin_ui::set_flags(&owner, &serde_json::from_str(&json).unwrap_or_default());
+    });
+    let owner = name.to_owned();
+    set!("settingError", move |key: String, error: Option<String>| {
+        plugin_ui::set_error(&plugins::setting_key(&owner, &key), error);
+    });
+    let owner = name.to_owned();
+    set!("openModal", move |json: String| {
+        let spec = serde_json::from_str(&json).unwrap_or_default();
+        match plugin_ui::open(&owner, &spec) {
+            Ok(id) => json!({ "value": id }),
+            Err(error) => json!({ "error": error }),
+        }
+        .to_string()
+    });
+    let owner = name.to_owned();
+    set!("updateModal", move |id: u32, json: String| {
+        plugin_ui::update(&owner, id, &serde_json::from_str(&json).unwrap_or_default()).err()
+    });
+    let owner = name.to_owned();
+    set!("closeModal", move |id: u32| plugin_ui::close(&owner, id));
     let (owner, state) = (name.to_owned(), shared.clone());
     set!("subscribe", move |kind: String, event: String| {
         let Some(kind) = Kind::from_js(&kind) else {
@@ -722,6 +761,7 @@ impl Engine {
         }
         self.shared.timers.borrow_mut().retain(|_, owner| owner != name);
         context_menu::release(name);
+        plugin_ui::release(name);
         chat_bar::release(name);
         keybinds::release(name);
         message_popover::release(name);
@@ -847,11 +887,12 @@ impl Engine {
                         self.sync(index);
                     } else if let Some(setting) = plugin.settings.iter().find(|setting| setting.key == key) {
                         let name = setting.key.rsplit('.').next().unwrap_or_default();
-                        if self.loaded[index].running {
-                            self.call(index, TASK_LIMIT, |_, bridge| {
-                                bridge.get::<_, Function>("settingChanged")?.call::<_, ()>((name,))
-                            });
-                        }
+                        let running = self.loaded[index].running;
+                        self.call(index, TASK_LIMIT, |_, bridge| {
+                            bridge
+                                .get::<_, Function>("settingChanged")?
+                                .call::<_, ()>((name, running))
+                        });
                     }
                 }
             }
@@ -970,6 +1011,14 @@ impl Engine {
                         bridge
                             .get::<_, Function>("click")?
                             .call::<_, ()>((click.message.to_string(), click.key.as_str()))
+                    });
+                }
+            }
+            Task::Ui(ask) => {
+                let json = ask.json().to_string();
+                if let Some(index) = self.loaded.iter().position(|loaded| loaded.plugin.name == ask.plugin()) {
+                    self.call(index, TASK_LIMIT, |_, bridge| {
+                        bridge.get::<_, Function>("ui")?.call::<_, ()>((json.as_str(),))
                     });
                 }
             }

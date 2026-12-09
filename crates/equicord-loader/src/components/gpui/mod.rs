@@ -13,9 +13,9 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKin
 use locate::direct_calls;
 pub use locate::{abi, anchor, asset_loader, call_target, install, readiness, sidebar, SharedString, Sidebar};
 use locate::{Basics, Builders, RasterArg, Style, BASICS, PREPARED};
-pub use modal::{prepare_modals, remember_workspace, Ask};
 #[cfg(windows)]
-pub use modal::{redraw_view, ViewRefusal};
+pub use modal::{close_panel, open_panel, redraw_all, redraw_view, set_panel, ViewRefusal};
+pub use modal::{prepare_modals, remember_workspace, Ask};
 pub use widgets::Choice;
 
 #[repr(C, align(16))]
@@ -83,6 +83,7 @@ pub enum Size {
 #[repr(u8)]
 pub enum AlignItems {
     Center = 4,
+    Stretch = 6,
 }
 
 #[repr(u8)]

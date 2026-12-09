@@ -189,6 +189,16 @@ static WORKSPACE: AtomicU64 = AtomicU64::new(0);
 static WEAK: Mutex<[u8; 0x20]> = Mutex::new([0; 0x20]);
 static SHOWN: Mutex<Option<(&'static str, Content)>> = Mutex::new(None);
 const WORKSPACE_TYPE: &str = "discord_desktop_app_api::workspace::Workspace";
+#[cfg(windows)]
+pub type Panel = fn(&Gpui) -> (&'static str, Div);
+#[cfg(windows)]
+static PANEL: OnceLock<(Panel, fn())> = OnceLock::new();
+#[cfg(windows)]
+static PANEL_VIEW: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+static PANEL_OPEN: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+const DESKTOP_WORKSPACE_TYPE: &str = "discord_desktop_workspace::workspace::Workspace";
 
 static INFO_CALLBACK: CallbackVtable = CallbackVtable::new(on_info as *const c_void);
 static CLOSE_CALLBACK: CallbackVtable = CallbackVtable::new(on_close as *const c_void);
@@ -198,6 +208,8 @@ static OPEN_VIEW_CALLBACK: CallbackVtable = CallbackVtable::new(on_open_view as 
 static VIEW_CLOSE_CALLBACK: CallbackVtable = CallbackVtable::new(on_view_close as *const c_void);
 static CLOSE_VIEW_CALLBACK: CallbackVtable = CallbackVtable::new(on_close_view as *const c_void);
 static PROFILE_CALLBACK: CallbackVtable = CallbackVtable::new(on_profile as *const c_void);
+#[cfg(windows)]
+static PANEL_CLOSE_CALLBACK: CallbackVtable = CallbackVtable::new(on_panel_close as *const c_void);
 
 unsafe extern "C" fn on_info(action: *const StrAction, _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
     // SAFETY: our GPUI closure captures a content handler and the name it is called with, written by StrAction::words.
@@ -684,6 +696,145 @@ unsafe extern "C" fn on_close_view(
     let close: extern "C" fn(*mut c_void, *mut c_void) = unsafe { transmute(close) };
     close(workspace, app);
     MODAL_OPEN.store(false, Ordering::Relaxed);
+}
+
+#[cfg(windows)]
+pub fn set_panel(panel: Panel, closed: fn()) {
+    let _ = PANEL.set((panel, closed));
+}
+
+#[cfg(windows)]
+// The modal slots read only the weak account window Workspace at the start of the
+// app API Workspace, so a stand-in with that handle opens and closes like the real one.
+fn stand_in() -> Option<[u64; 0x40]> {
+    let handle = crate::api::actions::workspace()?;
+    let mut workspace = [0u64; 0x40];
+    workspace[..4].copy_from_slice(&handle);
+    Some(workspace)
+}
+
+#[cfg(windows)]
+fn notify(app: *mut c_void, view: u64) {
+    let Some(&(_, _, _, notify)) = super::DISMISS.get() else {
+        return;
+    };
+    // SAFETY: App::notify takes the app and the EntityId's two u32 halves.
+    unsafe {
+        let notify: extern "C" fn(*mut c_void, u32, u32) = transmute(notify);
+        notify(app, view as u32, (view >> 32) as u32);
+    }
+}
+
+#[cfg(windows)]
+pub fn open_panel() -> Result<(), ViewRefusal> {
+    if VIEWS.get().is_none() || entity_read().is_none() || PANEL.get().is_none() {
+        return Err(ViewRefusal::NotLocated);
+    }
+    if stand_in().is_none() {
+        return Err(ViewRefusal::NoWorkspace);
+    }
+    crate::api::notifications::on_app(|app| {
+        let (Some(views), Some(workspace)) = (VIEWS.get(), stand_in()) else {
+            return;
+        };
+        let Some(open) = api_slot(app, views.open) else {
+            return;
+        };
+        let mut view = [0usize; 7];
+        // SAFETY: upgrade writes an Option<AnyEntity>, a zero first word is None. The modal
+        // takes over the strong handle and drops it when it closes.
+        unsafe {
+            let upgrade: extern "C" fn(*mut usize, *const u64) = transmute(views.upgrade);
+            upgrade(view.as_mut_ptr(), workspace.as_ptr());
+            if view[0] == 0 {
+                return;
+            }
+            view[4] = render_panel as *const () as usize;
+            view[5] = DESKTOP_WORKSPACE_TYPE.as_ptr() as usize;
+            view[6] = DESKTOP_WORKSPACE_TYPE.len();
+            let open: extern "C" fn(*const u64, *const SharedString, *const usize, *mut c_void) = transmute(open);
+            open(
+                workspace.as_ptr(),
+                &SharedString::new("equicord-plugin-panel"),
+                view.as_ptr(),
+                app,
+            );
+        }
+        PANEL_OPEN.store(true, Ordering::Relaxed);
+    })
+    .map_err(queued)
+}
+
+#[cfg(windows)]
+pub fn close_panel() -> Result<(), ViewRefusal> {
+    crate::api::notifications::on_app(close_panel_now).map_err(queued)
+}
+
+#[cfg(windows)]
+fn close_panel_now(app: *mut c_void) {
+    if !PANEL_OPEN.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let (Some(close), Some(workspace)) = (VIEWS.get().and_then(|views| api_slot(app, views.close)), stand_in()) else {
+        return;
+    };
+    // SAFETY: the close slot takes an app API Workspace, of which it reads only the weak handle, and the app.
+    let close: extern "C" fn(*const u64, *mut c_void) = unsafe { transmute(close) };
+    close(workspace.as_ptr(), app);
+}
+
+#[cfg(windows)]
+pub fn redraw_all() -> Result<(), ViewRefusal> {
+    if !MODAL_OPEN.load(Ordering::Relaxed) && !PANEL_OPEN.load(Ordering::Relaxed) {
+        return Err(ViewRefusal::NotOpen);
+    }
+    crate::api::notifications::on_app(|app| {
+        for (open, view) in [(&MODAL_OPEN, &MODAL_VIEW), (&PANEL_OPEN, &PANEL_VIEW)] {
+            if open.load(Ordering::Relaxed) && view.load(Ordering::Relaxed) != 0 {
+                notify(app, view.load(Ordering::Relaxed));
+            }
+        }
+    })
+    .map_err(queued)
+}
+
+#[cfg(windows)]
+unsafe extern "C" fn render_panel(sret: *mut u8, view: *const u8, window: *mut c_void, app: *mut c_void) -> *mut u8 {
+    let views = VIEWS.get().unwrap();
+    if let Some(entity) = entity_read().map(|entity| entity.lookup) {
+        // SAFETY: as in render_view, the AnyView starts with its entity id.
+        unsafe {
+            let [generation, slot] = view.cast::<[u32; 2]>().read_unaligned();
+            PANEL_VIEW.store(u64::from(generation) | u64::from(slot) << 32, Ordering::Relaxed);
+            let lookup: extern "C" fn(usize, u32, u32) -> *const u8 = transmute(entity.function);
+            lookup(app as usize + entity.entities, generation, slot);
+        }
+    }
+    let (title, mut body) = match PANEL.get() {
+        Some(&(panel, _)) => with_window(app, window, || super::render_with_app(app, || panel(&Gpui))),
+        None => ("", Gpui.div()),
+    };
+    let mut modal = ModalBuffer([0; 0x400]);
+    let mut built = ModalBuffer([0; 0x400]);
+    // SAFETY: the Modal builders move their inputs; both buffers fit the Modal.
+    unsafe {
+        let new: extern "C" fn(*mut u8, *const SharedString) = transmute(views.modal_new);
+        new(modal.0.as_mut_ptr(), &SharedString::new(title));
+        Gpui.callback(modal.0.as_mut_ptr().add(views.on_close), [0; 3], &PANEL_CLOSE_CALLBACK);
+        let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(views.modal_child);
+        child(built.0.as_mut_ptr(), modal.0.as_mut_ptr(), body.0.as_mut_ptr());
+        let into_any: extern "C" fn(*mut u8, *mut u8) = transmute(views.modal_any);
+        into_any(sret, built.0.as_mut_ptr());
+    }
+    sret
+}
+
+#[cfg(windows)]
+unsafe extern "C" fn on_panel_close(_action: *const usize, _window: *mut c_void, app: *mut c_void) {
+    close_panel_now(app);
+    if let Some(&(_, closed)) = PANEL.get() {
+        closed();
+    }
 }
 
 // ASM: the host key thunk is `call reader; mov rcx, rax; add rsp; jmp leaf`, the leaf loads two Workspace fields and jumps to the rax:rdx key helper.
@@ -2283,6 +2434,8 @@ impl Gpui {
                     field.text = text.clone();
                     field.value = None;
                     changed = Some(text);
+                } else if field.text == value {
+                    field.value = Some(text);
                 } else if field.value.get_or_insert_with(|| value.to_owned()).as_str() != value {
                     // Changed elsewhere, like Reset. The editor only takes a value when created.
                     fields.remove(id);

@@ -510,6 +510,11 @@ pub fn guild() -> u64 {
     GUILD.load(Ordering::Relaxed)
 }
 
+pub fn workspace() -> Option<[u64; 4]> {
+    let handle = WORKSPACE.each_ref().map(|word| word.load(Ordering::Relaxed));
+    (handle[0] != 0).then_some(handle)
+}
+
 pub fn call(name: &str, args: &Value) -> Result<Value, String> {
     let id = |at: usize| {
         args[at]

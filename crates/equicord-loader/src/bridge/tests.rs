@@ -513,6 +513,198 @@ fn a_plugin_reads_and_writes_only_values_its_setting_accepts() {
 }
 
 #[test]
+fn new_setting_types_keep_their_defaults_and_save_changes_inside_values() {
+    use crate::api::settings_model::Kind;
+    let mut rig = Rig::new();
+    settings_model::put("plugins.TestTypes.big", json!("x"));
+    rig.load(
+        "TestTypes",
+        r##"
+        const { OptionType: T } = equicord;
+        const settings = equicord.definePluginSettings({
+            big: { type: T.BIGINT, default: 12345678901234567890n },
+            data: { type: T.CUSTOM, default: { seen: [] } },
+            words: { type: T.LIST, default: ["a"], placeholder: "Word" },
+            pairs: { type: T.KEYVALUE, valuePlaceholder: "Value" },
+            note: { type: T.STRING, multiline: true, displayName: "Long note" },
+            tint: { type: T.COLOR, default: "#5865f2" },
+            combo: { type: T.KEYBIND, default: "ctrl+k" },
+            run: { type: T.BUTTON, label: "Run", danger: true, onClick() { equicord.storage.set("clicked", this.store.combo) } },
+            hint: { type: T.INFO, description: "Careful.", color: "#f00" },
+        });
+        equicord.definePlugin({ settings, start() {
+            const read = { ...settings.store };
+            read.big = typeof read.big + " " + read.big;
+            settings.store.big = 7n;
+            settings.store.data.seen.push("x");
+            settings.store.words.push("b");
+            settings.store.pairs = [["k", "v"]];
+            equicord.storage.set("read", read);
+        } });
+        "##,
+    );
+    let plugin = plugins::named("TestTypes").unwrap();
+    let kinds: Vec<Kind> = plugin.settings.iter().map(|setting| setting.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            Kind::BigInt,
+            Kind::Custom,
+            Kind::List,
+            Kind::KeyValue {
+                value_placeholder: "Value"
+            },
+            Kind::Textarea,
+            Kind::Color,
+            Kind::Keybind,
+            Kind::Button {
+                label: "Run",
+                danger: true
+            },
+            Kind::Info { color: Some("#f00") },
+        ]
+    );
+    assert_eq!(
+        (plugin.settings[2].placeholder, plugin.settings[4].label),
+        ("Word", "Long note")
+    );
+    assert_eq!(
+        rig.storage("TestTypes")["read"],
+        json!({
+            "big": "bigint 12345678901234567890", "data": { "seen": [] }, "words": ["a"], "pairs": [],
+            "note": "", "tint": "#5865f2", "combo": "ctrl+k",
+        })
+    );
+    let value = |key: &str| settings_model::value(&format!("plugins.TestTypes.{key}"));
+    assert_eq!(value("big"), Some(json!("7")));
+    assert_eq!(value("data"), Some(json!({ "seen": ["x"] })));
+    assert_eq!(value("words"), Some(json!(["a", "b"])));
+    assert_eq!(value("pairs"), Some(json!([["k", "v"]])));
+    assert!(!plugins::setting_keys()
+        .iter()
+        .any(|(key, _)| key.ends_with(".run") || key.ends_with(".hint")));
+
+    rig.engine.handle(Task::Ui(plugin_ui::Ask::Click {
+        plugin: "TestTypes".to_owned(),
+        key: "plugins.TestTypes.run".to_owned(),
+    }));
+    assert_eq!(rig.storage("TestTypes")["clicked"], "ctrl+k");
+}
+
+#[test]
+fn hidden_and_disabled_functions_and_is_valid_answer_for_their_settings() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestChecks",
+        r#"
+        const { OptionType: T } = equicord;
+        const settings = equicord.definePluginSettings({
+            on: { type: T.BOOLEAN, default: false },
+            name: { type: T.STRING, hidden() { return !this.store.on }, isValid: v => v.length > 2 || "Too short." },
+            size: { type: T.NUMBER, disabled() { return !this.store.on }, isValid: v => v > 0 },
+        });
+        equicord.definePlugin({ settings });
+        "#,
+    );
+    let flags = |key: &str| plugin_ui::flags(&format!("plugins.TestChecks.{key}"));
+    assert!(flags("name").hidden && !flags("name").disabled);
+    assert!(flags("size").disabled && !flags("size").hidden);
+    assert!(plugins::named("TestChecks").unwrap().settings[1].validated);
+
+    settings_model::set("plugins.TestChecks.on", true);
+    rig.engine.handle(Task::Setting("plugins.TestChecks.on".to_owned()));
+    assert!(!flags("name").hidden && !flags("size").disabled);
+
+    let validate = |key: &str, value: Value| {
+        Task::Ui(plugin_ui::Ask::Validate {
+            plugin: "TestChecks".to_owned(),
+            key: format!("plugins.TestChecks.{key}"),
+            value,
+        })
+    };
+    rig.engine.handle(validate("name", json!("ab")));
+    assert_eq!(flags("name").error.as_deref(), Some("Too short."));
+    assert_eq!(settings_model::value("plugins.TestChecks.name"), None);
+    rig.engine.handle(validate("size", json!(0)));
+    assert_eq!(flags("size").error.as_deref(), Some("Invalid input provided"));
+    rig.engine.handle(validate("name", json!("abc")));
+    assert_eq!(flags("name").error, None);
+    assert_eq!(settings_model::value("plugins.TestChecks.name"), Some(json!("abc")));
+}
+
+#[test]
+fn a_plugin_modal_opens_updates_and_reports_changes_clicks_and_closing() {
+    use plugin_ui::{Ask, Part};
+    let mut rig = Rig::new();
+    plugin_ui::connect(|ask| {
+        send(Task::Ui(ask));
+    });
+    plugin_ui::connect_view(|_| Ok(()));
+    rig.load(
+        "TestModal",
+        r#"equicord.definePlugin({ start() {
+            const seen = [];
+            const save = () => equicord.storage.set("seen", seen);
+            const body = [
+                { type: "list", displayName: "Words", value: ["a"], onChange: v => { seen.push(v); save() } },
+                { type: "button", label: "Go", onClick: () => { seen.push("go"); save() } },
+                { type: "log", lines: ["one"] },
+            ];
+            const modal = equicord.modal.open({
+                title: "Log",
+                body,
+                buttons: [{ label: "Keep", onClick: () => false }, { label: "Done" }],
+                onClose: () => { seen.push("closed"); save() },
+            });
+            modal.update({ body: [body[0], body[1], { type: "log", lines: ["one", "two"] }] });
+            let error;
+            try { equicord.modal.open({ title: "Bad", body: [{ type: "video" }] }) } catch (e) { error = e.message }
+            equicord.storage.set("error", error);
+        } })"#,
+    );
+    assert_eq!(
+        rig.storage("TestModal")["error"],
+        "a modal can't show a part of type \"video\""
+    );
+    let modal = plugin_ui::modal().unwrap();
+    assert_eq!(
+        (modal.title.as_str(), modal.parts.len(), modal.buttons.len()),
+        ("Log", 3, 2)
+    );
+    assert_eq!(
+        modal.parts[2],
+        Part::Log {
+            lines: vec!["one".to_owned(), "two".to_owned()],
+            height: 300.0,
+        }
+    );
+
+    let (plugin, id) = ("TestModal".to_owned(), modal.id);
+    rig.engine.handle(Task::Ui(Ask::Part {
+        plugin: plugin.clone(),
+        id,
+        index: 0,
+        value: Some(json!(["b"])),
+    }));
+    rig.engine.handle(Task::Ui(Ask::Part {
+        plugin: plugin.clone(),
+        id,
+        index: 1,
+        value: None,
+    }));
+    rig.engine.handle(Task::Ui(Ask::Button {
+        plugin: plugin.clone(),
+        id,
+        index: 0,
+    }));
+    assert!(plugin_ui::modal().is_some());
+    rig.engine.handle(Task::Ui(Ask::Button { plugin, id, index: 1 }));
+    rig.pump();
+    assert!(plugin_ui::modal().is_none());
+    assert_eq!(rig.storage("TestModal")["seen"], json!([["b"], "go", "closed"]));
+}
+
+#[test]
 fn promises_timers_and_requests_settle() {
     let mut rig = Rig::new();
     rig.load(

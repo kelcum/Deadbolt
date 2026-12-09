@@ -480,25 +480,50 @@
     });
 
     const OptionType = Object.freeze({
-        STRING: "string", NUMBER: "number", BOOLEAN: "boolean", SELECT: "select", SLIDER: "slider",
+        STRING: "string", NUMBER: "number", BIGINT: "bigint", BOOLEAN: "boolean", SELECT: "select", SLIDER: "slider",
+        CUSTOM: "custom", TEXTAREA: "textarea", COLOR: "color", KEYBIND: "keybind", LIST: "list", KEYVALUE: "keyvalue",
+        BUTTON: "button", INFO: "info",
     });
+    const copy = value => value !== null && typeof value === "object" ? JSON.parse(JSON.stringify(value)) : value;
     const fallback = def => def.type === OptionType.SELECT
         ? def.default ?? (def.options.find(option => option.default) ?? def.options[0])?.value
-        : def.default ?? { string: "", number: 0, boolean: false, slider: 0 }[def.type];
+        : copy(def.default) ?? {
+            string: "", number: 0, bigint: 0n, boolean: false, slider: 0, textarea: "", color: "", keybind: "", list: [], keyvalue: [],
+        }[def.type];
+    const kindOf = def => def.type === OptionType.STRING && def.multiline ? OptionType.TEXTAREA : def.type;
+    const deep = (value, save) => value !== null && typeof value === "object"
+        ? new Proxy(value, {
+            get: (target, key) => deep(target[key], save),
+            set: (target, key, next) => {
+                target[key] = next;
+                save();
+                return true;
+            },
+            deleteProperty: (target, key) => {
+                delete target[key];
+                save();
+                return true;
+            },
+        })
+        : value;
 
     const definePluginSettings = def => {
         for (const [key, option] of Object.entries(def)) {
             if (!/^[A-Za-z_]\w*$/.test(key) || key === "enabled") throw new TypeError(`invalid setting name ${key}`);
             if (!Object.values(OptionType).includes(option.type)) throw new TypeError(`setting ${key} has an unknown type`);
             if (option.type === OptionType.SELECT && !option.options?.length) throw new TypeError(`setting ${key} has no options`);
+            if (option.type === OptionType.BUTTON && typeof option.onClick !== "function") throw new TypeError(`setting ${key} has no onClick`);
         }
         const store = new Proxy({}, {
             get: (_, key) => {
-                if (!Object.hasOwn(def, key)) return undefined;
-                const value = host.getSetting(key);
-                return value === undefined ? fallback(def[key]) : JSON.parse(value);
+                if (!Object.hasOwn(def, key) || [OptionType.BUTTON, OptionType.INFO].includes(def[key].type)) return undefined;
+                const stored = host.getSetting(key);
+                const value = stored === undefined ? fallback(def[key]) : JSON.parse(stored);
+                if (def[key].type === OptionType.BIGINT) return BigInt(value);
+                return deep(value, () => host.setSetting(key, JSON.stringify(value)));
             },
-            set: (_, key, value) => Object.hasOwn(def, key) && host.setSetting(key, JSON.stringify(value)),
+            set: (_, key, value) => Object.hasOwn(def, key)
+                && host.setSetting(key, JSON.stringify(def[key].type === OptionType.BIGINT ? String(value) : value)),
             has: (_, key) => Object.hasOwn(def, key),
             ownKeys: () => Reflect.ownKeys(def),
             getOwnPropertyDescriptor: (_, key) => Object.hasOwn(def, key)
@@ -511,20 +536,84 @@
     const definePlugin = definition => {
         if (plugin) throw new Error("definePlugin was already called");
         plugin = definition;
-        const settings = Object.entries(definition.settings?.def ?? {}).map(([key, def]) => ({
-            key,
-            label: key.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase()),
-            description: def.description ?? "",
-            default: fallback(def),
-            choices: def.type === OptionType.SLIDER
-                ? (def.markers ?? []).map(value => ({ label: String(value), value }))
-                : def.options?.map(({ label, value }) => ({ label, value })) ?? [],
-            marks: def.type === OptionType.SLIDER,
-            restartNeeded: !!def.restartNeeded,
-            hidden: !!def.hidden,
-        }));
+        const settings = Object.entries(definition.settings?.def ?? {}).map(([key, def]) => {
+            const title = def.displayName ?? key.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase());
+            return {
+                key,
+                type: kindOf(def),
+                title,
+                description: def.description ?? "",
+                default: def.type === OptionType.BIGINT ? String(fallback(def)) : fallback(def),
+                choices: def.type === OptionType.SLIDER
+                    ? (def.markers ?? []).map(value => ({ label: String(value), value }))
+                    : def.options?.map(({ label, value }) => ({ label, value })) ?? [],
+                marks: def.type === OptionType.SLIDER,
+                restartNeeded: !!def.restartNeeded,
+                hidden: def.hidden === true,
+                placeholder: def.placeholder ?? "",
+                valuePlaceholder: def.valuePlaceholder ?? "",
+                label: def.label ?? title,
+                danger: !!def.danger,
+                color: def.color,
+                validated: typeof def.isValid === "function",
+            };
+        });
         host.defineSettings(JSON.stringify(settings));
+        settingFlags();
     };
+    const settingFlags = () => {
+        const def = plugin?.settings?.def ?? {};
+        const flag = (key, value) => typeof value === "function" ? !!guard(key, () => value.call(plugin.settings)) : value === true;
+        const flags = {};
+        for (const [key, option] of Object.entries(def)) {
+            if (typeof option.hidden === "function" || option.disabled) {
+                flags[key] = { hidden: flag(key, option.hidden), disabled: flag(key, option.disabled) };
+            }
+        }
+        host.settingFlags(JSON.stringify(flags));
+    };
+
+    const modals = new Map();
+    const modalSpec = options => ({
+        title: String(options.title ?? ""),
+        body: (options.body ?? []).map(part => ({
+            type: kindOf(part),
+            title: part.displayName ?? "",
+            description: part.description ?? "",
+            placeholder: part.placeholder ?? "",
+            valuePlaceholder: part.valuePlaceholder ?? "",
+            label: part.label ?? "",
+            danger: !!part.danger,
+            color: part.color,
+            value: part.value,
+            disabled: !!part.disabled,
+            error: part.error,
+            lines: part.lines,
+            height: part.height,
+        })),
+        buttons: (options.buttons ?? []).map(button => ({ label: String(button.label ?? ""), danger: !!button.danger })),
+    });
+    const modal = Object.freeze({
+        open(options) {
+            const result = JSON.parse(host.openModal(JSON.stringify(modalSpec(options))));
+            if ("error" in result) throw new Error(result.error);
+            const id = result.value;
+            const entry = { options };
+            entry.handle = Object.freeze({
+                close() {
+                    if (modals.delete(id)) host.closeModal(id);
+                },
+                update(next) {
+                    if (!modals.has(id)) return;
+                    entry.options = { ...entry.options, ...next };
+                    const error = host.updateModal(id, JSON.stringify(modalSpec(entry.options)));
+                    if (error) throw new Error(error);
+                },
+            });
+            modals.set(id, entry);
+            return entry.handle;
+        },
+    });
 
     const STORE_METHODS = [
         "currentUser", "user", "guild", "guilds", "channel", "channels", "privateChannels", "dmChannelId", "member", "members",
@@ -1034,6 +1123,7 @@
             },
         }),
         stores: Object.freeze(stores),
+        modal,
         commands: Object.freeze({
             register: registerCommand,
             unregister: unregisterCommand,
@@ -1114,6 +1204,7 @@
             profileRendered.clear();
             commands.clear();
             commandSends = null;
+            modals.clear();
         },
         render(json) {
             const { message, channelId, guildId } = JSON.parse(json);
@@ -1263,9 +1354,38 @@
             if (response.ok) resolve(response);
             else reject(Object.assign(new Error(`request failed with status ${status}`), response));
         },
-        settingChanged(key) {
+        settingChanged(key, running) {
             const def = plugin?.settings?.def[key];
-            if (def?.onChange) guard(`onChange ${key}`, () => def.onChange(plugin.settings.store[key]));
+            if (running && def?.onChange) guard(`onChange ${key}`, () => def.onChange(plugin.settings.store[key]));
+            settingFlags();
+        },
+        ui(json) {
+            const event = JSON.parse(json);
+            const settings = plugin?.settings;
+            const option = settings?.def[event.key];
+            const entry = modals.get(event.id);
+            if (event.kind === "click" && typeof option?.onClick === "function") {
+                guard(`onClick ${event.key}`, () => option.onClick.call(settings));
+            } else if (event.kind === "validate" && typeof option?.isValid === "function") {
+                const value = option.type === OptionType.BIGINT ? BigInt(event.value) : event.value;
+                const answer = guard(`isValid ${event.key}`, () => option.isValid.call(settings, value));
+                if (answer === true) guard(`isValid ${event.key}`, () => settings.store[event.key] = value);
+                host.settingError(event.key, answer === true ? null : typeof answer === "string" ? answer : "Invalid input provided");
+            } else if (event.kind === "part" && entry) {
+                const part = entry.options.body?.[event.index];
+                if (event.value == null) guard("modal", () => part?.onClick?.());
+                else if (part) {
+                    part.value = event.value;
+                    guard("modal", () => part.onChange?.(event.value));
+                }
+            } else if (event.kind === "button" && entry) {
+                const button = entry.options.buttons?.[event.index];
+                if (guard("modal", () => button?.onClick?.()) === false) return;
+                entry.handle.close();
+                guard("modal", () => entry.options.onClose?.());
+            } else if (event.kind === "closed" && modals.delete(event.id)) {
+                guard("modal", () => entry.options.onClose?.());
+            }
         },
     };
 })

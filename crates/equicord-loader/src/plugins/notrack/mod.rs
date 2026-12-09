@@ -7,7 +7,7 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 
 use discord_types::shared::routes::SCIENCE_HOST;
 
-use crate::api::settings_model::{Choices, Literal, Setting, ANALYTICS};
+use crate::api::settings_model::{Choices, Kind, Literal, Setting, ANALYTICS};
 use crate::plugins::{Dev, Plugin};
 use crate::utils::hook::{Hook, HookFn, Trampoline};
 
@@ -68,6 +68,9 @@ pub static PLUGIN: Plugin = define_plugin! {
             restart_needed: false,
             hidden: false,
             requires: None,
+            kind: Kind::Plain,
+            placeholder: "",
+            validated: false,
         },
         Setting {
             key: BADGES,
@@ -78,6 +81,9 @@ pub static PLUGIN: Plugin = define_plugin! {
             restart_needed: false,
             hidden: false,
             requires: Some(ANALYTICS.key),
+            kind: Kind::Plain,
+            placeholder: "",
+            validated: false,
         },
     ],
 };

@@ -41,14 +41,84 @@ declare namespace Equicord {
 
     interface OptionBase<T> {
         description?: string;
+        /** Shown in place of the key, which is otherwise split at its capitals. */
+        displayName?: string;
+        placeholder?: string;
         restartNeeded?: boolean;
-        hidden?: boolean;
+        /** Functions are asked again whenever one of the plugin's settings changes. */
+        hidden?: boolean | ((this: Settings<any>) => boolean);
+        disabled?: boolean | ((this: Settings<any>) => boolean);
+        /** Asked before a value the user entered is saved. A string is shown as the error. */
+        isValid?(this: Settings<any>, value: T): boolean | string;
         onChange?(value: T): void;
     }
 
     interface StringOption extends OptionBase<string> {
         type: "string";
         default?: string;
+        /** The same as type "textarea". */
+        multiline?: boolean;
+    }
+
+    /** Stored as a decimal string, read as a bigint. */
+    interface BigIntOption extends OptionBase<bigint> {
+        type: "bigint";
+        default?: bigint;
+    }
+
+    /** Any JSON, kept and handed back but never shown. */
+    interface CustomOption extends OptionBase<any> {
+        type: "custom";
+        default?: Json;
+    }
+
+    /** One line on Phoenix for now. */
+    interface TextareaOption extends OptionBase<string> {
+        type: "textarea";
+        default?: string;
+    }
+
+    /** "#rrggbb", or "" for none. */
+    interface ColorOption extends OptionBase<string> {
+        type: "color";
+        default?: string;
+    }
+
+    /** A combo like "ctrl+shift+k": ctrl, alt, shift and meta in that order, then one key. "" for none. */
+    interface KeybindOption extends OptionBase<string> {
+        type: "keybind";
+        default?: string;
+    }
+
+    interface ListOption extends OptionBase<string[]> {
+        type: "list";
+        default?: string[];
+    }
+
+    interface KeyValueOption extends OptionBase<[string, string][]> {
+        type: "keyvalue";
+        default?: [string, string][];
+        valuePlaceholder?: string;
+    }
+
+    /** No value. label defaults to the display name. */
+    interface ButtonOption {
+        type: "button";
+        description?: string;
+        displayName?: string;
+        label?: string;
+        danger?: boolean;
+        hidden?: OptionBase<never>["hidden"];
+        disabled?: OptionBase<never>["disabled"];
+        onClick(this: Settings<any>): void;
+    }
+
+    /** No value. The description in a CSS hex color, or muted. */
+    interface InfoOption {
+        type: "info";
+        description: string;
+        color?: string;
+        hidden?: OptionBase<never>["hidden"];
     }
 
     interface NumberOption extends OptionBase<number> {
@@ -73,15 +143,59 @@ declare namespace Equicord {
         default?: number;
     }
 
-    type Option = StringOption | NumberOption | BooleanOption | SelectOption | SliderOption;
+    type Option =
+        | StringOption | NumberOption | BigIntOption | BooleanOption | SelectOption | SliderOption | CustomOption
+        | TextareaOption | ColorOption | KeybindOption | ListOption | KeyValueOption | ButtonOption | InfoOption;
     type Options = Record<string, Option>;
 
     type OptionValue<O extends Option> =
-        O extends StringOption ? string :
+        O extends StringOption | TextareaOption | ColorOption | KeybindOption ? string :
         O extends NumberOption | SliderOption ? number :
+        O extends BigIntOption ? bigint :
         O extends BooleanOption ? boolean :
         O extends { options: readonly { value: infer T; }[]; } ? T :
+        O extends ListOption ? string[] :
+        O extends KeyValueOption ? [string, string][] :
+        O extends CustomOption ? any :
+        O extends ButtonOption | InfoOption ? undefined :
         never;
+
+    interface ModalField<T> {
+        displayName?: string;
+        description?: string;
+        placeholder?: string;
+        value?: T;
+        disabled?: boolean;
+        /** Shown in red under the field. */
+        error?: string;
+        /** Gets each value the user enters. The modal keeps it, update() is not needed for it. */
+        onChange?(value: T): void;
+    }
+
+    type ModalPart =
+        | ModalField<string> & { type: "string" | "textarea" | "color" | "keybind"; }
+        | ModalField<string[]> & { type: "list"; }
+        | ModalField<[string, string][]> & { type: "keyvalue"; valuePlaceholder?: string; }
+        | { type: "button"; displayName?: string; description?: string; label: string; danger?: boolean; disabled?: boolean; onClick(): void; }
+        | { type: "info"; description: string; color?: string; }
+        /** Text in a box that scrolls, back to the last line whenever the lines change. The newest 500 lines are kept. height is 300 unless given (40 to 800). */
+        | { type: "log"; lines: string[]; height?: number; };
+
+    interface ModalOptions {
+        title: string;
+        /** At most 64 parts. */
+        body?: ModalPart[];
+        /** At most 4, under the body. A click closes the modal after onClick unless onClick returns false. */
+        buttons?: { label: string; danger?: boolean; onClick?(): void | boolean; }[];
+        /** Called once the modal is closed, by the user, a button, close() or another modal. */
+        onClose?(): void;
+    }
+
+    interface ModalHandle {
+        close(): void;
+        /** Merges options into the ones the modal was opened with and draws it again. */
+        update(options: Partial<ModalOptions>): void;
+    }
 
     interface Settings<D extends Options = Options> {
         readonly def: D;
@@ -630,9 +744,18 @@ declare const equicord: {
     readonly OptionType: {
         readonly STRING: "string";
         readonly NUMBER: "number";
+        readonly BIGINT: "bigint";
         readonly BOOLEAN: "boolean";
         readonly SELECT: "select";
         readonly SLIDER: "slider";
+        readonly CUSTOM: "custom";
+        readonly TEXTAREA: "textarea";
+        readonly COLOR: "color";
+        readonly KEYBIND: "keybind";
+        readonly LIST: "list";
+        readonly KEYVALUE: "keyvalue";
+        readonly BUTTON: "button";
+        readonly INFO: "info";
     };
     definePlugin(plugin: Equicord.Plugin): void;
     definePluginSettings<const D extends Equicord.Options>(def: D): Equicord.Settings<D>;
@@ -803,6 +926,11 @@ declare const equicord: {
         get(id: string): Equicord.User | undefined;
     };
     readonly stores: Equicord.Stores;
+    /** One plugin modal shows at a time, opening one closes the one before. Throws when the options are refused
+     * or Phoenix can't show it. Windows only for now. */
+    readonly modal: {
+        open(options: Equicord.ModalOptions): Equicord.ModalHandle;
+    };
     /** Commands of other plugins are not checked for clashes, the first plugin to answer a send wins. */
     readonly commands: {
         /** Throws when the plugin already has a command of that name. Returns a function that removes it. */

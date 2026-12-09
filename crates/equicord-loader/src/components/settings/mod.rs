@@ -470,8 +470,26 @@ pub fn install(image: &Image) -> Result<Installed, String> {
         return Err("sidebar icon table outside image".to_owned());
     }
     gpui::install(image, developer_mode)?;
-    if let Err(err) = gpui::prepare_modals(image, sidebar.render) {
-        crate::log(&format!("settings: plugin modals unavailable: {err}"));
+    match gpui::prepare_modals(image, sidebar.render) {
+        Err(err) => crate::log(&format!("settings: plugin modals unavailable: {err}")),
+        #[cfg(windows)]
+        Ok(()) => {
+            use crate::api::plugin_ui::{self, Shown};
+            gpui::set_panel(tabs::plugins::panel, plugin_ui::closed);
+            plugin_ui::connect_view(|shown| {
+                match shown {
+                    Shown::Redraw => gpui::redraw_all().or_else(|refused| match refused {
+                        gpui::ViewRefusal::NotOpen => Ok(()),
+                        refused => Err(refused),
+                    }),
+                    Shown::Open => gpui::open_panel(),
+                    Shown::Close => gpui::close_panel(),
+                }
+                .map_err(|refused| refused.describe().to_owned())
+            });
+        }
+        #[cfg(not(windows))]
+        Ok(()) => {}
     }
     arguments::forwards(image, sidebar.render, SECTION_ARGUMENTS)
         .map_err(|refusal| refusal.describe("section render"))?;

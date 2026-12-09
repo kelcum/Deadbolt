@@ -94,6 +94,7 @@ pub fn setting_keys() -> Vec<(String, Literal)> {
             plugin
                 .settings
                 .iter()
+                .filter(|setting| setting.stored())
                 .map(|setting| (setting.key.to_owned(), setting.default)),
         );
     }

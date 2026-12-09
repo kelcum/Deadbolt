@@ -12,8 +12,8 @@ use serde_json::{json, Value};
 use crate::api::gateway::Verdict;
 use crate::api::guild_badges;
 use crate::api::message_render::{self, Click, Shown};
-use crate::api::profiles;
 use crate::api::settings_model;
+use crate::api::{plugin_ui, profiles};
 use crate::patches::declared;
 use crate::plugins::{self, Dev};
 use crate::utils::image::Image;
@@ -61,6 +61,7 @@ pub enum Task {
         guild: u64,
         generation: u64,
     },
+    Ui(plugin_ui::Ask),
     // Unloads the plugin with this name, then loads the source if there is one.
     Reload {
         name: String,
@@ -378,6 +379,9 @@ pub fn start() {
     );
     guild_badges::connect(|guild, generation| {
         send(Task::Badge { guild, generation });
+    });
+    plugin_ui::connect(|ask| {
+        send(Task::Ui(ask));
     });
     settings_model::on_change(|key| {
         if key.starts_with("plugins.") {

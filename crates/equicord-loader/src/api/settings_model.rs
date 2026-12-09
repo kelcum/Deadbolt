@@ -24,6 +24,7 @@ pub enum Literal {
     Bool(bool),
     Number(f64),
     Text(&'static str),
+    Json(&'static Value),
 }
 
 impl Literal {
@@ -32,6 +33,7 @@ impl Literal {
             Literal::Bool(value) => Value::Bool(value),
             Literal::Number(value) => Value::from(value),
             Literal::Text(value) => Value::from(value),
+            Literal::Json(value) => value.clone(),
         }
     }
 
@@ -40,6 +42,7 @@ impl Literal {
             Literal::Bool(_) => value.is_boolean(),
             Literal::Number(_) => value.is_number(),
             Literal::Text(_) => value.as_str().is_some_and(|text| text.len() <= TEXT_LIMIT),
+            Literal::Json(_) => serde_json::to_string(value).is_ok_and(|text| text.len() <= TEXT_LIMIT),
         }
     }
 
@@ -48,7 +51,7 @@ impl Literal {
     pub fn is(self, value: &Value) -> bool {
         match self {
             Literal::Number(number) => value.as_f64() == Some(number),
-            Literal::Bool(_) | Literal::Text(_) => self.value() == *value,
+            Literal::Bool(_) | Literal::Text(_) | Literal::Json(_) => self.value() == *value,
         }
     }
 }
@@ -82,6 +85,22 @@ impl Choices {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum Kind {
+    Plain,
+    BigInt,
+    Textarea,
+    Color,
+    Keybind,
+    List,
+    // Rows of two strings: [["key", "value"], ...].
+    KeyValue { value_placeholder: &'static str },
+    Custom,
+    Button { label: &'static str, danger: bool },
+    Info { color: Option<&'static str> },
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Setting {
     pub key: &'static str,
@@ -93,6 +112,9 @@ pub struct Setting {
     pub restart_needed: bool,
     pub hidden: bool,
     pub requires: Option<&'static str>,
+    pub kind: Kind,
+    pub placeholder: &'static str,
+    pub validated: bool,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -104,11 +126,73 @@ impl Setting {
     }
 
     pub fn accepts(&self, value: &Value) -> bool {
-        match self.choices {
+        let fits = match self.kind {
+            Kind::Plain | Kind::Textarea | Kind::Color | Kind::Keybind | Kind::Custom => true,
+            Kind::BigInt => value.as_str().is_some_and(|text| big_int(text).is_some()),
+            Kind::List => value.as_array().is_some_and(|items| items.iter().all(Value::is_string)),
+            Kind::KeyValue { .. } => value.as_array().is_some_and(|rows| rows.iter().all(pair)),
+            Kind::Button { .. } | Kind::Info { .. } => false,
+        };
+        fits && match self.choices {
             Choices::Free | Choices::Marks(_) => self.default.accepts(value),
             Choices::Options(list) => list.iter().any(|choice| choice.value.is(value)),
         }
     }
+
+    pub fn stored(&self) -> bool {
+        !matches!(self.kind, Kind::Button { .. } | Kind::Info { .. })
+    }
+}
+
+fn pair(row: &Value) -> bool {
+    row.as_array()
+        .is_some_and(|pair| pair.len() == 2 && pair.iter().all(Value::is_string))
+}
+
+// "-12" for " -012 ", up to 40 digits.
+pub fn big_int(text: &str) -> Option<String> {
+    let text = text.trim();
+    let (sign, digits) = text.strip_prefix('-').map_or(("", text), |digits| ("-", digits));
+    if digits.is_empty() || digits.len() > 40 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    Some(match digits {
+        "" => "0".to_owned(),
+        _ => format!("{sign}{digits}"),
+    })
+}
+
+pub fn hex_color(text: &str) -> bool {
+    let hex = text.strip_prefix('#').unwrap_or(text);
+    matches!(hex.len(), 3 | 6) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+// "Shift + Ctrl + K" as "ctrl+shift+k".
+pub fn keybind(text: &str) -> Option<String> {
+    const MODIFIERS: [(&str, &[&str]); 4] = [
+        ("ctrl", &["ctrl", "control"]),
+        ("alt", &["alt", "option"]),
+        ("shift", &["shift"]),
+        ("meta", &["meta", "cmd", "command", "super", "win"]),
+    ];
+    let mut held = [false; 4];
+    let mut key = None;
+    for part in text.split('+').map(|part| part.trim().to_lowercase()) {
+        match MODIFIERS.iter().position(|(_, names)| names.contains(&part.as_str())) {
+            Some(at) => held[at] = true,
+            None if part.is_empty() || key.is_some() => return None,
+            None => key = Some(part),
+        }
+    }
+    let mut parts: Vec<&str> = MODIFIERS
+        .iter()
+        .zip(held)
+        .filter(|(_, held)| *held)
+        .map(|((name, _), _)| *name)
+        .collect();
+    parts.push(key.as_deref()?);
+    Some(parts.join("+"))
 }
 
 pub struct Toggle {
@@ -631,11 +715,70 @@ pub(crate) mod tests {
             restart_needed: false,
             hidden: false,
             requires: None,
+            kind: Kind::Plain,
+            placeholder: "",
+            validated: false,
         };
         assert_eq!(setting.value(), "a");
         put(setting.key, Value::from(1));
         assert_eq!(setting.value(), 1);
         put(setting.key, Value::from("gone"));
         assert_eq!(setting.value(), "a");
+    }
+
+    #[test]
+    fn each_kind_takes_only_its_own_shape_of_value() {
+        static NONE: Value = Value::Null;
+        static EMPTY: Value = Value::Array(Vec::new());
+        let setting = |kind, default| Setting {
+            key: "plugins.Test.kind",
+            label: "",
+            description: "",
+            default,
+            choices: Choices::Free,
+            restart_needed: false,
+            hidden: false,
+            requires: None,
+            kind,
+            placeholder: "",
+            validated: false,
+        };
+        let list = setting(Kind::List, Literal::Json(&EMPTY));
+        assert!(list.accepts(&serde_json::json!(["a", "b"])));
+        assert!(!list.accepts(&serde_json::json!(["a", 1])));
+        let pairs = setting(Kind::KeyValue { value_placeholder: "" }, Literal::Json(&EMPTY));
+        assert!(pairs.accepts(&serde_json::json!([["a", "b"]])));
+        assert!(!pairs.accepts(&serde_json::json!([["a"]])));
+        let big = setting(Kind::BigInt, Literal::Text("0"));
+        assert!(big.accepts(&Value::from("-12345678901234567890")));
+        assert!(!big.accepts(&Value::from("1e3")));
+        let custom = setting(Kind::Custom, Literal::Json(&NONE));
+        assert!(custom.accepts(&serde_json::json!({ "any": [1, "two"] })));
+        let button = setting(
+            Kind::Button {
+                label: "Go",
+                danger: false,
+            },
+            Literal::Json(&NONE),
+        );
+        assert!(!button.accepts(&Value::Null) && !button.stored() && custom.stored());
+    }
+
+    #[test]
+    fn big_ints_colors_and_keybinds_are_read_in_one_form() {
+        assert_eq!(big_int(" -0012 "), Some("-12".to_owned()));
+        assert_eq!(big_int("-0"), Some("0".to_owned()));
+        assert_eq!(
+            [big_int(""), big_int("-"), big_int("1.0"), big_int(&"9".repeat(41))],
+            [None, None, None, None]
+        );
+        assert!(hex_color("#5865F2") && hex_color("fff"));
+        assert!(!hex_color("#ffff") && !hex_color("#ggg"));
+        assert_eq!(keybind("K + Shift + Control"), Some("ctrl+shift+k".to_owned()));
+        assert_eq!(keybind("cmd+alt+F5"), Some("alt+meta+f5".to_owned()));
+        assert_eq!(
+            [keybind("ctrl+shift"), keybind("a+b"), keybind("ctrl++")],
+            [None, None, None]
+        );
     }
 }
