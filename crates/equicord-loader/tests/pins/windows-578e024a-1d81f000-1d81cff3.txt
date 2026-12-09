@@ -1,5 +1,6 @@
 # Locator pins for windows build 578e024a-1d81f000-1d81cff3.
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+# First written at unix time 1796698133.
 build_expiry.state = 0xb1efbb0
 declared.gate_skip.original.0 = 0x74
 declared.gate_skip.original.1 = 0x06

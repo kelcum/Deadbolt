@@ -14,6 +14,7 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::utils::files;
 use crate::utils::image::{from_le, Format, Image};
@@ -24,6 +25,7 @@ const BY_HAND: &str = " # by hand";
 const UPDATE: &str = "EQUICORD_UPDATE_PINS";
 const CI: &str = "CI";
 const UPDATE_COMMAND: &str = "EQUICORD_UPDATE_PINS=1 cargo test -p equicord-loader -- --test-threads=1";
+const FIRST_WRITTEN: &str = "First written at unix time ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Address(pub usize);
@@ -482,6 +484,7 @@ enum Change {
     Added { name: String, value: String },
     Changed { name: String, old: String, new: String },
     Dropped { name: String, old: String },
+    Removed { file: String },
 }
 
 impl fmt::Display for Change {
@@ -490,6 +493,7 @@ impl fmt::Display for Change {
             Change::Added { name, value } => write!(f, "added {name} = {value}"),
             Change::Changed { name, old, new } => write!(f, "changed {name} from {old} to {new}"),
             Change::Dropped { name, old } => write!(f, "dropped {name}, was {old}"),
+            Change::Removed { file } => write!(f, "removed {file}, two newer builds are pinned"),
         }
     }
 }
@@ -498,8 +502,19 @@ impl Change {
     fn name(&self) -> &str {
         match self {
             Change::Added { name, .. } | Change::Changed { name, .. } | Change::Dropped { name, .. } => name,
+            Change::Removed { file } => file,
         }
     }
+}
+
+fn first_written(path: &Path) -> Option<u64> {
+    fs::read_to_string(path).ok()?.lines().find_map(|line| {
+        line.strip_prefix("# ")?
+            .strip_prefix(FIRST_WRITTEN)?
+            .trim_end_matches(['\r', '.'])
+            .parse()
+            .ok()
+    })
 }
 
 fn merge(file: &mut Snapshot, scope: &str, found: &Snapshot) -> Vec<Change> {
@@ -713,13 +728,47 @@ impl Pins {
     fn write(&self) -> Vec<Change> {
         let path = &self.target.path;
         let _writing = lock(&WRITING);
-        let mut file = match Snapshot::load(path) {
-            Ok(snapshot) => snapshot,
-            Err(PinError::NoFile { .. }) => Snapshot::default(),
+        let (mut file, written) = match Snapshot::load(path) {
+            Ok(snapshot) => (snapshot, None),
+            Err(PinError::NoFile { .. }) => (
+                Snapshot::default(),
+                Some(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()),
+            ),
             Err(error) => panic!("{}: {error}", path.display()),
         };
-        let changes = merge(&mut file, self.scope, &self.found);
-        files::replace(path, file.render(&self.target.header)).unwrap();
+        let mut changes = merge(&mut file, self.scope, &self.found);
+        let header = match written.or_else(|| first_written(path)) {
+            Some(at) => format!("{}\n{FIRST_WRITTEN}{at}.", self.target.header),
+            None => self.target.header.clone(),
+        };
+        files::replace(path, file.render(&header)).unwrap();
+        let Some((platform, _)) = written
+            .and(path.file_name())
+            .and_then(OsStr::to_str)
+            .and_then(|name| name.split_once('-'))
+        else {
+            return changes;
+        };
+        let mut others: Vec<(Option<u64>, PathBuf)> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|other| {
+                other != path
+                    && other.extension().is_some_and(|extension| extension == "txt")
+                    && other
+                        .file_name()
+                        .and_then(OsStr::to_str)
+                        .is_some_and(|name| name.starts_with(&format!("{platform}-")))
+            })
+            .map(|other| (first_written(&other), other))
+            .collect();
+        others.sort_by(|one, other| other.cmp(one));
+        for (_, old) in others.into_iter().skip(1) {
+            fs::remove_file(&old).unwrap();
+            changes.push(Change::Removed {
+                file: old.file_name().unwrap().to_string_lossy().into_owned(),
+            });
+        }
         changes
     }
 }
@@ -935,6 +984,69 @@ a.items.1 = 0x20
             std::fs::read_to_string(path).unwrap(),
             "# A made-up build.\na.store = 0x10 # by hand\na.x = 0x2\n"
         );
+    }
+
+    #[test]
+    fn a_rewrite_keeps_the_time_the_file_was_first_written() {
+        let target = scratch("first_written", "# First written at unix time 5.\na.x = 0x1\n");
+        let path = target.path.clone();
+        let mut pins = Pins::begin(target, 0, "a", Run::Update);
+        pins.pin("x", Address(0x2));
+        drop(pins);
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "# A made-up build.\n# First written at unix time 5.\na.x = 0x2\n"
+        );
+    }
+
+    #[test]
+    fn a_new_build_removes_its_platforms_files_beyond_the_newest_two() {
+        let folder = std::env::temp_dir().join(format!("equicord-pins-{}-new-build", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        for (name, text) in [
+            ("windows-unmarked.txt", "a.x = 0x1\n"),
+            ("windows-older.txt", "# First written at unix time 100.\na.x = 0x1\n"),
+            ("windows-newer.txt", "# First written at unix time 200.\na.x = 0x1\n"),
+            ("linux-unmarked.txt", "a.x = 0x1\n"),
+        ] {
+            std::fs::write(folder.join(name), text).unwrap();
+        }
+        let target = Target {
+            path: folder.join("windows-new.txt"),
+            header: "A made-up build.".to_owned(),
+            label: "made-up build 1".to_owned(),
+            variable: "EQUICORD_TEST_PE",
+        };
+        let path = target.path.clone();
+        let mut pins = Pins::begin(target, 0, "a", Run::Update);
+        pins.pin("x", Address(0x1));
+        let changes = pins.write();
+        assert_eq!(
+            changes[1..],
+            [
+                Change::Removed {
+                    file: "windows-older.txt".to_owned()
+                },
+                Change::Removed {
+                    file: "windows-unmarked.txt".to_owned()
+                },
+            ]
+        );
+        assert_eq!(
+            changes[2].to_string(),
+            "removed windows-unmarked.txt, two newer builds are pinned"
+        );
+        drop(pins);
+        let mut left: Vec<String> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["linux-unmarked.txt", "windows-new.txt", "windows-newer.txt"]);
+        assert!(std::fs::read_to_string(path)
+            .unwrap()
+            .starts_with("# A made-up build.\n# First written at unix time "));
     }
 
     #[test]

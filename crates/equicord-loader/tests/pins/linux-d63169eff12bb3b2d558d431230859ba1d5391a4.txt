@@ -1,5 +1,6 @@
 # Locator pins for linux build d63169eff12bb3b2d558d431230859ba1d5391a4.
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+# First written at unix time 1796606832.
 build_expiry.state = 0x17c16190
 declared.gate_skip.original.0 = 0x75
 declared.gate_skip.original.count = 1
