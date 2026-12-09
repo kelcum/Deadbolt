@@ -598,14 +598,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_loaded_dll_is_replaced_and_its_leftover_kept_aside() {
-        use std::os::windows::ffi::OsStrExt;
         let dir = std::env::temp_dir().join(format!("eq-updater-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let live = dir.join("version.dll");
         let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
         fs::copy(system.join("version.dll"), &live).unwrap();
-        let name: Vec<u16> = live.as_os_str().encode_wide().chain([0]).collect();
+        let name = crate::utils::sys::wide(&live);
         // SAFETY: a copy of a system DLL with no side effects on load, freed below.
         let handle = unsafe { LoadLibraryW(name.as_ptr()) };
         assert!(!handle.is_null());

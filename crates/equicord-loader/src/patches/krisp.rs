@@ -5,10 +5,11 @@
 use std::collections::HashSet;
 use std::ffi::{c_void, OsString};
 use std::os::windows::ffi::OsStringExt;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::RwLock;
 
-use crate::utils::hook::Hook;
+use crate::utils::hook::{Hook, Trampoline};
+use crate::utils::sys;
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -36,8 +37,8 @@ type NtMapViewFn = unsafe extern "system" fn(
     u32,
 ) -> i32;
 
-static CS_TRAMP: AtomicUsize = AtomicUsize::new(0);
-static MV_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static CS_TRAMP: Trampoline<NtCreateSectionFn> = Trampoline::new();
+static MV_TRAMP: Trampoline<NtMapViewFn> = Trampoline::new();
 static DONE: AtomicBool = AtomicBool::new(false);
 static FLAGS_OFFSET: AtomicU64 = AtomicU64::new(0);
 static ORIGINAL_FLAGS: AtomicU32 = AtomicU32::new(0);
@@ -106,7 +107,8 @@ extern "system" fn create_section_detour(
     } else {
         protect
     };
-    let orig: NtCreateSectionFn = unsafe { std::mem::transmute(CS_TRAMP.load(Ordering::Acquire)) };
+    // SAFETY: set before the entry is patched.
+    let orig = unsafe { CS_TRAMP.original() };
     let status = unsafe {
         orig(
             section_handle,
@@ -168,7 +170,8 @@ extern "system" fn map_view_detour(
     } else {
         protect
     };
-    let orig: NtMapViewFn = unsafe { std::mem::transmute(MV_TRAMP.load(Ordering::Acquire)) };
+    // SAFETY: set before the entry is patched.
+    let orig = unsafe { MV_TRAMP.original() };
     let status = unsafe {
         orig(
             section,
@@ -208,7 +211,7 @@ pub fn install() -> String {
     FLAGS_OFFSET.store(off, Ordering::Relaxed);
     ORIGINAL_FLAGS.store(orig as u32, Ordering::Relaxed);
 
-    let nt: Vec<u16> = "ntdll.dll".encode_utf16().chain(std::iter::once(0)).collect();
+    let nt = sys::wide("ntdll.dll");
     // SAFETY: a null-terminated module name; ntdll is always loaded.
     let ntdll = unsafe { GetModuleHandleW(nt.as_ptr()) };
     if ntdll.is_null() {
@@ -221,8 +224,8 @@ pub fn install() -> String {
         return "krisp: section calls not found".to_owned();
     }
     // SAFETY: both have relocatable syscall-stub prologues; detours match their ABI.
-    let cs = unsafe { Hook::install(create, create_section_detour as *const () as usize, &CS_TRAMP) };
-    let mv = unsafe { Hook::install(map, map_view_detour as *const () as usize, &MV_TRAMP) };
+    let cs = unsafe { Hook::install(create, &CS_TRAMP, create_section_detour) };
+    let mv = unsafe { Hook::install(map, &MV_TRAMP, map_view_detour) };
     match (cs, mv) {
         (Ok(_), Ok(_)) => {
             format!("krisp: section-hash spoof installed (flags {orig:#06x} at {off:#x})")

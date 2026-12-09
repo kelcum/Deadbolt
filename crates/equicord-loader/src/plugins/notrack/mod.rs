@@ -3,11 +3,10 @@
 // Phoenix resolves hosts through the platform getaddrinfo: ws2_32 on Windows, libc on Linux.
 
 use std::ffi::{c_char, c_int, c_void, CStr};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::api::settings_model::{self, Choices, Literal, Setting, ANALYTICS};
 use crate::plugins::{Dev, Plugin};
-use crate::utils::hook::Hook;
+use crate::utils::hook::{Hook, HookFn, Trampoline};
 
 #[cfg(any(windows, target_os = "linux"))]
 pub mod events;
@@ -25,6 +24,9 @@ extern "C" {
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
 }
 
+#[cfg(not(windows))]
+const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
+
 #[cfg(windows)]
 const HOST_NOT_FOUND: c_int = 11001;
 #[cfg(not(windows))]
@@ -32,9 +34,13 @@ const HOST_NOT_FOUND: c_int = -2;
 
 const BADGES: &str = "plugins.NoTrack.allowBadgeTracking";
 
-static GAI_TRAMP: AtomicUsize = AtomicUsize::new(0);
+type GetAddrInfo = extern "C" fn(*const c_char, *const c_char, *const c_void, *mut *mut c_void) -> c_int;
 #[cfg(windows)]
-static GAIW_TRAMP: AtomicUsize = AtomicUsize::new(0);
+type GetAddrInfoW = extern "C" fn(*const u16, *const u16, *const c_void, *mut *mut c_void) -> c_int;
+
+static GAI_TRAMP: Trampoline<GetAddrInfo> = Trampoline::new();
+#[cfg(windows)]
+static GAIW_TRAMP: Trampoline<GetAddrInfoW> = Trampoline::new();
 
 #[cfg_attr(not(windows), allow(dead_code))]
 pub static PLUGIN: Plugin = define_plugin! {
@@ -96,8 +102,8 @@ extern "C" fn getaddrinfo_detour(
             return HOST_NOT_FOUND;
         }
     }
-    let orig: extern "C" fn(*const c_char, *const c_char, *const c_void, *mut *mut c_void) -> c_int =
-        unsafe { std::mem::transmute(GAI_TRAMP.load(Ordering::Acquire)) };
+    // SAFETY: set before the entry is patched.
+    let orig = unsafe { GAI_TRAMP.original() };
     orig(node, service, hints, result)
 }
 
@@ -124,22 +130,42 @@ extern "C" fn getaddrinfow_detour(
             return HOST_NOT_FOUND;
         }
     }
-    let orig: extern "C" fn(*const u16, *const u16, *const c_void, *mut *mut c_void) -> c_int =
-        unsafe { std::mem::transmute(GAIW_TRAMP.load(Ordering::Acquire)) };
+    // SAFETY: set before the entry is patched.
+    let orig = unsafe { GAIW_TRAMP.original() };
     orig(node, service, hints, result)
+}
+
+enum ExportRefusal {
+    NotFound,
+    Hook(String),
+}
+
+/// # Safety
+///
+/// `detour` has the ABI of the resolver export `name`.
+unsafe fn hook_export<F: HookFn>(
+    module: *mut c_void,
+    name: &CStr,
+    slot: &Trampoline<F>,
+    detour: F,
+) -> Result<Hook, ExportRefusal> {
+    // SAFETY: GetProcAddress for a known ws2_32 export.
+    #[cfg(windows)]
+    let target = unsafe { GetProcAddress(module, name.as_ptr().cast()) } as usize;
+    // SAFETY: dlsym with RTLD_DEFAULT for a known libc export.
+    #[cfg(not(windows))]
+    let target = unsafe { dlsym(module, name.as_ptr()) } as usize;
+    if target == 0 {
+        return Err(ExportRefusal::NotFound);
+    }
+    // SAFETY: the resolver export has a relocatable prologue; the detour matches its ABI.
+    unsafe { Hook::install(target, slot, detour) }.map_err(ExportRefusal::Hook)
 }
 
 pub fn install() -> String {
     #[cfg(windows)]
-    let hooks = [
-        (c"getaddrinfo", getaddrinfo_detour as *const () as usize, &GAI_TRAMP),
-        (c"GetAddrInfoW", getaddrinfow_detour as *const () as usize, &GAIW_TRAMP),
-    ];
-    #[cfg(not(windows))]
-    let hooks = [(c"getaddrinfo", getaddrinfo_detour as *const () as usize, &GAI_TRAMP)];
-    #[cfg(windows)]
     let module = {
-        let name: Vec<u16> = "ws2_32.dll".encode_utf16().chain(std::iter::once(0)).collect();
+        let name = crate::utils::sys::wide("ws2_32.dll");
         // SAFETY: a null-terminated module name; the host loads ws2_32 for its sockets.
         let module = unsafe { GetModuleHandleW(name.as_ptr()) };
         if module.is_null() {
@@ -147,28 +173,22 @@ pub fn install() -> String {
         }
         module
     };
+    #[cfg(not(windows))]
+    let module = RTLD_DEFAULT;
 
     let mut hooked = Vec::new();
-    for (i, (name, detour, slot)) in hooks.into_iter().enumerate() {
-        // SAFETY: GetProcAddress for a known ws2_32 export.
-        #[cfg(windows)]
-        let target = unsafe { GetProcAddress(module, name.as_ptr().cast()) } as usize;
-        // SAFETY: dlsym with RTLD_DEFAULT for a known libc export.
-        #[cfg(not(windows))]
-        let target = unsafe { dlsym(std::ptr::null_mut(), name.as_ptr()) } as usize;
-        let name = name.to_string_lossy();
-        if target == 0 {
-            if i == 0 {
-                return format!("notrack: {name} not found");
-            }
-            continue;
-        }
-        // SAFETY: the resolver export has a relocatable prologue; the detour matches its ABI.
-        match unsafe { Hook::install(target, detour, slot) } {
-            Ok(_) => hooked.push(name),
-            Err(err) if i == 0 => return format!("notrack: {name} hook failed: {err}"),
-            Err(err) => crate::log(&format!("notrack: {name} hook failed: {err}")),
-        }
+    // SAFETY: the detour has getaddrinfo's ABI.
+    match unsafe { hook_export(module, c"getaddrinfo", &GAI_TRAMP, getaddrinfo_detour) } {
+        Ok(_) => hooked.push("getaddrinfo"),
+        Err(ExportRefusal::Hook(err)) => return format!("notrack: getaddrinfo hook failed: {err}"),
+        Err(ExportRefusal::NotFound) => return "notrack: getaddrinfo not found".to_owned(),
+    }
+    // SAFETY: the detour has GetAddrInfoW's ABI.
+    #[cfg(windows)]
+    match unsafe { hook_export(module, c"GetAddrInfoW", &GAIW_TRAMP, getaddrinfow_detour) } {
+        Ok(_) => hooked.push("GetAddrInfoW"),
+        Err(ExportRefusal::Hook(err)) => crate::log(&format!("notrack: GetAddrInfoW hook failed: {err}")),
+        Err(ExportRefusal::NotFound) => {}
     }
     format!("notrack: telemetry DNS block installed ({})", hooked.join(", "))
 }

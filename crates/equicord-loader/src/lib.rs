@@ -234,9 +234,7 @@ fn first_loader_in_this_process() -> bool {
         fn GetLastError() -> u32;
     }
     const ERROR_ALREADY_EXISTS: u32 = 183;
-    let name: Vec<u16> = format!("Local\\Equicord-loader-{}\0", std::process::id())
-        .encode_utf16()
-        .collect();
+    let name = utils::sys::wide(format!("Local\\Equicord-loader-{}", std::process::id()));
     // SAFETY: the name is null-terminated, and the handle is kept open for the life of the process on purpose.
     unsafe {
         CreateMutexW(std::ptr::null(), 0, name.as_ptr());

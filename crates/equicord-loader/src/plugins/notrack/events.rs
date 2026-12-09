@@ -1,16 +1,17 @@
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{Code, Instruction, Mnemonic, Register};
 
 use super::BADGES;
 use crate::api::settings_model::{self, ANALYTICS};
 use crate::utils::arguments::{self, Abi, Holding};
-use crate::utils::hook::Hook;
+use crate::utils::hook::{Hook, Planned, Trampoline};
 use crate::utils::image::{choose, unique, Image, Survivors};
 
-static GATE_TRAMP: AtomicUsize = AtomicUsize::new(0);
-static TRACK_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static GATE_TRAMP: Trampoline<Gate> = Trampoline::new();
+static TRACK_TRAMP: Trampoline<Track> = Trampoline::new();
+static TRACK_WITH_SOURCE_TRAMP: Trampoline<TrackWithSource> = Trampoline::new();
+static TRACK_THIRTEEN_TRAMP: Trampoline<TrackThirteen> = Trampoline::new();
 
 thread_local! {
     static SKIP_NEXT: Cell<bool> = const { Cell::new(false) };
@@ -62,11 +63,11 @@ impl Tracker {
         }
     }
 
-    fn detour(self) -> usize {
+    fn planned(self, target: usize) -> Planned<'static> {
         match self {
-            Self::Nine => track_detour as *const () as usize,
-            Self::WithSource => track_with_source_detour as *const () as usize,
-            Self::Thirteen => track_thirteen_detour as *const () as usize,
+            Self::Nine => Planned::new(target, &TRACK_TRAMP, track_detour),
+            Self::WithSource => Planned::new(target, &TRACK_WITH_SOURCE_TRAMP, track_with_source_detour),
+            Self::Thirteen => Planned::new(target, &TRACK_THIRTEEN_TRAMP, track_thirteen_detour),
         }
     }
 }
@@ -122,7 +123,7 @@ extern "C-unwind" fn gate_detour(analytics: usize, name: *const u8, len: usize) 
         return true;
     }
     // SAFETY: set before the entry is patched.
-    let original: Gate = unsafe { std::mem::transmute(GATE_TRAMP.load(Ordering::Acquire)) };
+    let original = unsafe { GATE_TRAMP.original() };
     original(analytics, name, len)
 }
 
@@ -140,7 +141,7 @@ extern "C-unwind" fn track_detour(
 ) -> usize {
     skip_if_blocked(name, len, properties);
     // SAFETY: set before the entry is patched.
-    let original: Track = unsafe { std::mem::transmute(TRACK_TRAMP.load(Ordering::Acquire)) };
+    let original = unsafe { TRACK_TRAMP.original() };
     original(out, analytics, flag, name, len, properties, a, b, c)
 }
 
@@ -160,7 +161,7 @@ extern "C-unwind" fn track_with_source_detour(
 ) -> usize {
     skip_if_blocked(name, len, properties);
     // SAFETY: set before the entry is patched.
-    let original: TrackWithSource = unsafe { std::mem::transmute(TRACK_TRAMP.load(Ordering::Acquire)) };
+    let original = unsafe { TRACK_WITH_SOURCE_TRAMP.original() };
     original(out, analytics, flag, name, len, properties, a, b, c, source, source_len)
 }
 
@@ -182,7 +183,7 @@ extern "C-unwind" fn track_thirteen_detour(
 ) -> usize {
     skip_if_blocked(name, len, properties);
     // SAFETY: set before the entry is patched.
-    let original: TrackThirteen = unsafe { std::mem::transmute(TRACK_TRAMP.load(Ordering::Acquire)) };
+    let original = unsafe { TRACK_THIRTEEN_TRAMP.original() };
     original(out, analytics, flag, name, len, properties, a, b, c, d, e, f, g)
 }
 
@@ -303,12 +304,7 @@ pub fn install(image: &Image) -> String {
     };
     // SAFETY: both start functions with the ABIs above. The tracker's detour matches its argument count and it hands
     // its fourth argument, the event name, to the gate. Phoenix has not started yet.
-    match unsafe {
-        Hook::install_all(&[
-            (gate, gate_detour as *const () as usize, &GATE_TRAMP),
-            (track, tracker.detour(), &TRACK_TRAMP),
-        ])
-    } {
+    match unsafe { Hook::install_all(&[Planned::new(gate, &GATE_TRAMP, gate_detour), tracker.planned(track)]) } {
         Ok(()) => format!(
             "notrack: event gate hooked at {gate:#x}, tracker at {track:#x} with {} arguments",
             tracker.arguments()
@@ -321,6 +317,7 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use super::Tracker;
     use crate::utils::arguments::Abi;
+    use crate::utils::hook::Planned;
     use crate::utils::image::testing::{decoded, load};
     use crate::utils::pins::{Count, Pins};
 
@@ -413,14 +410,17 @@ mod tests {
         assert_eq!(Tracker::reading(10), None);
         assert_eq!(Tracker::reading(12), None);
         assert_eq!(Tracker::reading(4), None);
-        assert_eq!(Tracker::Nine.detour(), super::track_detour as *const () as usize);
         assert_eq!(
-            Tracker::WithSource.detour(),
-            super::track_with_source_detour as *const () as usize
+            Tracker::Nine.planned(0x1000),
+            Planned::new(0x1000, &super::TRACK_TRAMP, super::track_detour)
         );
         assert_eq!(
-            Tracker::Thirteen.detour(),
-            super::track_thirteen_detour as *const () as usize
+            Tracker::WithSource.planned(0x1000),
+            Planned::new(0x1000, &super::TRACK_WITH_SOURCE_TRAMP, super::track_with_source_detour)
+        );
+        assert_eq!(
+            Tracker::Thirteen.planned(0x1000),
+            Planned::new(0x1000, &super::TRACK_THIRTEEN_TRAMP, super::track_thirteen_detour)
         );
     }
 }

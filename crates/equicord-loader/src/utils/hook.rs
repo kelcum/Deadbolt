@@ -1,3 +1,4 @@
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(target_arch = "x86_64")]
@@ -23,22 +24,20 @@ fn abs_jmp(target: usize) -> [u8; JMP_LEN] {
 
 #[cfg(any(test, target_arch = "aarch64"))]
 mod aarch64 {
+    use crate::utils::arm64::signed;
+
     // ldr x16, #8; br x16; <abs addr>
     pub fn abs_jmp(target: u64) -> [u32; 4] {
         [0x5800_0050, 0xD61F_0200, target as u32, (target >> 32) as u32]
     }
 
-    fn sext(value: u32, bits: u32) -> i64 {
-        (i64::from(value) << (64 - bits)) >> (64 - bits)
-    }
-
     pub fn branch_target(word: u32, pc: u64) -> Option<u64> {
         let offset = if word & 0x7C00_0000 == 0x1400_0000 {
-            sext(word & 0x03FF_FFFF, 26)
+            signed(word & 0x03FF_FFFF, 26)
         } else if word & 0xFF00_0000 == 0x5400_0000 || word & 0x7E00_0000 == 0x3400_0000 {
-            sext((word >> 5) & 0x7FFFF, 19)
+            signed((word >> 5) & 0x7FFFF, 19)
         } else if word & 0x7E00_0000 == 0x3600_0000 {
-            sext((word >> 5) & 0x3FFF, 14)
+            signed((word >> 5) & 0x3FFF, 14)
         } else {
             return None;
         };
@@ -95,7 +94,7 @@ mod aarch64 {
                 });
                 out.extend(abs_jmp(target));
             } else if word & 0x1F00_0000 == 0x1000_0000 {
-                let imm = sext(((word >> 5) & 0x7FFFF) << 2 | (word >> 29) & 3, 21);
+                let imm = signed(((word >> 5) & 0x7FFFF) << 2 | (word >> 29) & 3, 21);
                 let value = if word >> 31 == 0 {
                     pc.wrapping_add(imm as u64)
                 } else {
@@ -108,7 +107,7 @@ mod aarch64 {
                     (value >> 32) as u32,
                 ]);
             } else if word & 0x3B00_0000 == 0x1800_0000 {
-                let addr = pc.wrapping_add((sext((word >> 5) & 0x7FFFF, 19) * 4) as u64);
+                let addr = pc.wrapping_add((signed((word >> 5) & 0x7FFFF, 19) * 4) as u64);
                 if (from..end).contains(&addr) {
                     return Err(format!("literal at {pc:#x} lies in the patched range"));
                 }
@@ -139,6 +138,105 @@ mod aarch64 {
     }
 }
 
+mod sealed {
+    pub trait Sealed {}
+}
+
+pub trait HookFn: Copy + sealed::Sealed {}
+
+macro_rules! hook_fn {
+    (@abi $abi:literal $($arg:ident)*) => {
+        impl<R, $($arg),*> sealed::Sealed for extern $abi fn($($arg),*) -> R {}
+        impl<R, $($arg),*> HookFn for extern $abi fn($($arg),*) -> R {}
+        impl<R, $($arg),*> sealed::Sealed for unsafe extern $abi fn($($arg),*) -> R {}
+        impl<R, $($arg),*> HookFn for unsafe extern $abi fn($($arg),*) -> R {}
+    };
+    () => {
+        hook_fn!(@abi "C");
+        hook_fn!(@abi "C-unwind");
+        hook_fn!(@abi "system");
+        #[cfg(target_arch = "x86_64")]
+        hook_fn!(@abi "sysv64");
+    };
+    ($first:ident $($arg:ident)*) => {
+        hook_fn!(@abi "C" $first $($arg)*);
+        hook_fn!(@abi "C-unwind" $first $($arg)*);
+        hook_fn!(@abi "system" $first $($arg)*);
+        #[cfg(target_arch = "x86_64")]
+        hook_fn!(@abi "sysv64" $first $($arg)*);
+        hook_fn!($($arg)*);
+    };
+}
+
+hook_fn!(A B C D E F G H I J K L M N);
+
+#[repr(transparent)]
+pub struct Trampoline<F>(AtomicUsize, PhantomData<F>);
+
+impl<F: HookFn> Trampoline<F> {
+    const POINTER_SIZED: () = assert!(
+        size_of::<F>() == size_of::<usize>(),
+        "a trampoline holds one function pointer"
+    );
+
+    pub const fn new() -> Trampoline<F> {
+        let () = Self::POINTER_SIZED;
+        Trampoline(AtomicUsize::new(0), PhantomData)
+    }
+
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn has_trampoline(&self) -> bool {
+        self.0.load(Ordering::Acquire) != 0
+    }
+
+    /// # Safety
+    ///
+    /// A hook was installed through this slot (in tests, `set` may fill it instead), so it holds code of type `F`.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub unsafe fn original(&self) -> F {
+        std::mem::transmute_copy(&self.0.load(Ordering::Acquire))
+    }
+
+    #[cfg(test)]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn set(&self, original: F) {
+        self.0.store(address_of(original), Ordering::Release);
+    }
+}
+
+fn address_of<F: HookFn>(function: F) -> usize {
+    let () = Trampoline::<F>::POINTER_SIZED;
+    // SAFETY: F is pointer sized, checked above.
+    unsafe { std::mem::transmute_copy(&function) }
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub struct Planned<'a> {
+    target: usize,
+    detour: usize,
+    slot: &'a AtomicUsize,
+}
+
+impl<'a> Planned<'a> {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn new<F: HookFn>(target: usize, slot: &'a Trampoline<F>, detour: F) -> Planned<'a> {
+        Planned {
+            target,
+            detour: address_of(detour),
+            slot: &slot.0,
+        }
+    }
+}
+
+#[cfg(test)]
+impl PartialEq for Planned<'_> {
+    fn eq(&self, other: &Planned) -> bool {
+        self.target == other.target && self.detour == other.detour && std::ptr::eq(self.slot, other.slot)
+    }
+}
+
 pub struct Hook {
     target: usize,
     stolen: Vec<u8>,
@@ -152,8 +250,12 @@ impl Hook {
     /// for the entry jump, and `detour` must share its ABI. `slot` is where the
     /// detour reads the trampoline, and it is set before the entry is patched.
     /// No other thread may be running `target`, and the kibibyte after it must be readable.
+    pub unsafe fn install<F: HookFn>(target: usize, slot: &Trampoline<F>, detour: F) -> Result<Hook, String> {
+        Hook::install_untyped(target, address_of(detour), &slot.0)
+    }
+
     #[cfg(target_arch = "x86_64")]
-    pub unsafe fn install(target: usize, detour: usize, slot: &AtomicUsize) -> Result<Hook, String> {
+    unsafe fn install_untyped(target: usize, detour: usize, slot: &AtomicUsize) -> Result<Hook, String> {
         let trampoline = sys::alloc_exec_near(target, TRAMPOLINE_CAP);
         if trampoline == 0 {
             return Err("trampoline allocation failed".to_owned());
@@ -234,7 +336,7 @@ impl Hook {
     /// instructions, and `detour` must share its ABI. `slot` is where the
     /// detour reads the trampoline, and it is set before the entry is patched.
     #[cfg(target_arch = "aarch64")]
-    pub unsafe fn install(target: usize, detour: usize, slot: &AtomicUsize) -> Result<Hook, String> {
+    unsafe fn install_untyped(target: usize, detour: usize, slot: &AtomicUsize) -> Result<Hook, String> {
         const PATCH_WORDS: usize = 4;
         const SCAN_WORDS: usize = 256;
         if target & 3 != 0 {
@@ -283,10 +385,10 @@ impl Hook {
     /// Every target and detour must meet `install`, and no other thread may run a target
     /// before this returns. An error names the position of the hook that failed.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
-    pub unsafe fn install_all(hooks: &[(usize, usize, &AtomicUsize)]) -> Result<(), (usize, String)> {
+    pub unsafe fn install_all(hooks: &[Planned]) -> Result<(), (usize, String)> {
         let mut installed: Vec<Hook> = Vec::new();
-        for (position, &(target, detour, slot)) in hooks.iter().enumerate() {
-            match Hook::install(target, detour, slot) {
+        for (position, &Planned { target, detour, slot }) in hooks.iter().enumerate() {
+            match Hook::install_untyped(target, detour, slot) {
                 Ok(hook) => installed.push(hook),
                 Err(err) => {
                     let kept = installed.iter().rev().filter(|hook| !hook.remove()).count();
@@ -339,8 +441,8 @@ pub fn self_test() -> String {
         }
         sys::write_code(stub, &STUB);
 
-        let slot = AtomicUsize::new(0);
-        let hook = match Hook::install(stub, selftest_detour as *const () as usize, &slot) {
+        let slot = Trampoline::new();
+        let hook = match Hook::install(stub, &slot, selftest_detour as extern "system" fn() -> u32) {
             Ok(hook) => hook,
             Err(err) => return format!("hook: self-test install failed: {err}"),
         };
@@ -365,7 +467,7 @@ pub fn self_test() -> String {
 mod tests {
     use super::aarch64::{abs_jmp, branch_into, relocate};
     #[cfg(target_arch = "x86_64")]
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use super::{Planned, Trampoline};
 
     #[cfg(target_arch = "x86_64")]
     #[test]
@@ -379,21 +481,20 @@ mod tests {
         const LOOPS_TO_EIGHT: [u8; 15] = [
             0x48, 0x83, 0xEC, 0x28, 0x48, 0x83, 0xFA, 0x1E, 0x75, 0xFE, 0x48, 0x83, 0xC4, 0x28, 0xC3,
         ];
-        static SLOTS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        static SLOTS: [Trampoline<extern "sysv64" fn() -> u32>; 2] = [Trampoline::new(), Trampoline::new()];
         // SAFETY: the code is ours, in memory allocated executable, and nothing else runs it.
         unsafe {
             let (inside, after) = (crate::utils::sys::alloc_exec(64), crate::utils::sys::alloc_exec(64));
             assert!(crate::utils::sys::write_code(inside, &LOOPS_TO_FOUR));
             assert!(crate::utils::sys::write_code(after, &LOOPS_TO_EIGHT));
-            let detour = detour as *const () as usize;
-            let refused = super::Hook::install(inside, detour, &SLOTS[0]).err().unwrap();
+            let refused = super::Hook::install(inside, &SLOTS[0], detour).err().unwrap();
             assert_eq!(
                 refused,
                 format!("branch at {:#x} targets the patched entry", inside + 8)
             );
             assert_eq!(std::slice::from_raw_parts(inside as *const u8, 15), &LOOPS_TO_FOUR);
-            assert_eq!(SLOTS[0].load(Ordering::Relaxed), 0);
-            let hook = super::Hook::install(after, detour, &SLOTS[1]).unwrap();
+            assert!(!SLOTS[0].has_trampoline());
+            let hook = super::Hook::install(after, &SLOTS[1], detour).unwrap();
             assert_ne!(std::slice::from_raw_parts(after as *const u8, 15), &LOOPS_TO_EIGHT);
             assert!(hook.remove());
         }
@@ -409,15 +510,17 @@ mod tests {
             0xB8, 0x34, 0x12, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xC3, 0x90,
         ];
         const TOO_SHORT: [u8; 6] = [0x6A, 0x01, 0x58, 0xC3, 0x31, 0xC0];
-        static SLOTS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        static SLOTS: [Trampoline<extern "sysv64" fn() -> u32>; 2] = [Trampoline::new(), Trampoline::new()];
         // SAFETY: the code is ours, in memory allocated executable, and nothing else runs it.
         unsafe {
             let (first, second) = (crate::utils::sys::alloc_exec(64), crate::utils::sys::alloc_exec(64));
             assert!(crate::utils::sys::write_code(first, &HOOKABLE));
             assert!(crate::utils::sys::write_code(second, &TOO_SHORT));
-            let detour = detour as *const () as usize;
-            let (position, err) =
-                super::Hook::install_all(&[(first, detour, &SLOTS[0]), (second, detour, &SLOTS[1])]).unwrap_err();
+            let (position, err) = super::Hook::install_all(&[
+                Planned::new(first, &SLOTS[0], detour),
+                Planned::new(second, &SLOTS[1], detour),
+            ])
+            .unwrap_err();
             assert_eq!(position, 1);
             assert!(err.starts_with(&format!("hook at {second:#x} failed")), "{err}");
             assert_eq!(std::slice::from_raw_parts(first as *const u8, 16), &HOOKABLE);
@@ -440,9 +543,9 @@ mod tests {
         unsafe {
             let code = crate::utils::sys::alloc_exec(64);
             assert!(crate::utils::sys::write_code(code, &CODE));
-            let slot = AtomicUsize::new(0);
-            let hook = super::Hook::install(code, detour as *const () as usize, &slot).unwrap();
-            assert_eq!(slot.load(Ordering::Acquire), hook.trampoline());
+            let slot = Trampoline::new();
+            let hook = super::Hook::install(code, &slot, detour as extern "sysv64" fn(u32) -> u32).unwrap();
+            assert_eq!(slot.original() as usize, hook.trampoline());
             assert_eq!(std::slice::from_raw_parts((code + 13) as *const u8, 6), &CODE[13..]);
             let hooked: extern "sysv64" fn(u32) -> u32 = std::mem::transmute(code);
             let original: extern "sysv64" fn(u32) -> u32 = std::mem::transmute(hook.trampoline());
@@ -454,8 +557,8 @@ mod tests {
                 short,
                 &[0x6A, 0x01, 0x58, 0xC3, 0x31, 0xC0]
             ));
-            assert!(super::Hook::install(short, detour as *const () as usize, &slot).is_err());
-            assert_eq!(slot.load(Ordering::Acquire), hook.trampoline());
+            assert!(super::Hook::install(short, &slot, detour).is_err());
+            assert_eq!(slot.original() as usize, hook.trampoline());
             assert_eq!(
                 std::slice::from_raw_parts(short as *const u8, 6),
                 &[0x6A, 0x01, 0x58, 0xC3, 0x31, 0xC0]

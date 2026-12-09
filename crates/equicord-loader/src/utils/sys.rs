@@ -34,28 +34,15 @@ mod imp {
         p as usize
     }
 
-    // Within +/-2GB of `near`, so a relocated rip-relative operand still reaches.
     pub fn alloc_exec_near(near: usize, size: usize) -> usize {
-        const GRAN: usize = 0x10000;
-        const RANGE: usize = 0x7000_0000;
-        let (lo, hi) = (near.saturating_sub(RANGE), near.saturating_add(RANGE));
-        for i in 0..(2 * RANGE / GRAN) {
-            for cand in [
-                (near & !(GRAN - 1)).wrapping_sub(i * GRAN),
-                ((near + GRAN - 1) & !(GRAN - 1)).wrapping_add(i * GRAN),
-            ] {
-                if cand < lo || cand > hi || cand == 0 {
-                    continue;
-                }
+        super::candidates_near(near)
+            .find_map(|cand| {
                 // SAFETY: fixed-address; VirtualAlloc returns null if already taken.
                 let p =
                     unsafe { VirtualAlloc(cand as *const c_void, size, MEM_COMMIT_RESERVE, PAGE_EXECUTE_READWRITE) };
-                if !p.is_null() {
-                    return p as usize;
-                }
-            }
-        }
-        alloc_exec(size)
+                (!p.is_null()).then_some(p as usize)
+            })
+            .unwrap_or_else(|| alloc_exec(size))
     }
 
     /// # Safety
@@ -284,20 +271,10 @@ mod imp {
         alloc_exec(size)
     }
 
-    // Within +/-2GB of `near`, so a relocated rip-relative operand still reaches.
     #[cfg(not(target_os = "macos"))]
     pub fn alloc_exec_near(near: usize, size: usize) -> usize {
-        const GRAN: usize = 0x10000;
-        const RANGE: usize = 0x7000_0000;
-        let (lo, hi) = (near.saturating_sub(RANGE), near.saturating_add(RANGE));
-        for i in 0..(2 * RANGE / GRAN) {
-            for cand in [
-                (near & !(GRAN - 1)).wrapping_sub(i * GRAN),
-                ((near + GRAN - 1) & !(GRAN - 1)).wrapping_add(i * GRAN),
-            ] {
-                if cand < lo || cand > hi || cand == 0 {
-                    continue;
-                }
+        super::candidates_near(near)
+            .find(|&cand| {
                 // SAFETY: NOREPLACE means the kernel never clobbers an existing
                 // mapping; a different return address means the slot was taken.
                 let p = unsafe {
@@ -310,16 +287,13 @@ mod imp {
                         0,
                     )
                 };
-                if p as usize == cand {
-                    return cand;
-                }
-                if p as isize != -1 {
+                if p as usize != cand && p as isize != -1 {
                     // SAFETY: unmapping the mapping we just created elsewhere.
                     unsafe { munmap(p, size) };
                 }
-            }
-        }
-        alloc_exec(size)
+                p as usize == cand
+            })
+            .unwrap_or_else(|| alloc_exec(size))
     }
 
     // x86 keeps I/D caches coherent, so no explicit flush after the write.
@@ -372,3 +346,49 @@ mod imp {
 }
 
 pub use imp::{alloc_exec, alloc_exec_near, host_image, write_code};
+
+// Within +/-2GB of `near`, so a relocated rip-relative operand still reaches.
+#[cfg(not(target_os = "macos"))]
+fn candidates_near(near: usize) -> impl Iterator<Item = usize> {
+    const GRAN: usize = 0x10000;
+    const RANGE: usize = 0x7000_0000;
+    let (lo, hi) = (near.saturating_sub(RANGE), near.saturating_add(RANGE));
+    (0..(2 * RANGE / GRAN))
+        .flat_map(move |i| {
+            [
+                (near & !(GRAN - 1)).wrapping_sub(i * GRAN),
+                ((near + GRAN - 1) & !(GRAN - 1)).wrapping_add(i * GRAN),
+            ]
+        })
+        .filter(move |&cand| lo <= cand && cand <= hi && cand != 0)
+}
+
+#[cfg(windows)]
+pub fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    text.as_ref().encode_wide().chain([0]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn near_candidates_alternate_down_and_up_and_skip_zero() {
+        use super::candidates_near;
+        assert_eq!(
+            candidates_near(0x1_0000_8000).take(4).collect::<Vec<_>>(),
+            [0x1_0000_0000, 0x1_0001_0000, 0xFFFF_0000, 0x1_0002_0000]
+        );
+        assert_eq!(candidates_near(0x8000).next(), Some(0x10000));
+        assert!(candidates_near(0x8000).all(|candidate| candidate != 0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wide_text_ends_in_one_nul_and_keeps_surrogate_pairs() {
+        use super::wide;
+        assert_eq!(wide(""), [0]);
+        assert_eq!(wide("aé😀"), [0x61, 0xE9, 0xD83D, 0xDE00, 0]);
+        assert_eq!(wide(std::path::Path::new(r"C:\x")), [0x43, 0x3A, 0x5C, 0x78, 0]);
+    }
+}

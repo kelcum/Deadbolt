@@ -118,7 +118,7 @@ fn local_flags(root: PathBuf, memory: &Db) -> Option<(u64, u8)> {
 
 #[cfg(windows)]
 pub fn download(url: &str) -> Option<Vec<u8>> {
-    let url: Vec<u16> = url.encode_utf16().chain([0]).collect();
+    let url = crate::utils::sys::wide(url);
     let mut path = [0u16; 1024];
     // SAFETY: URLMon fills the caller-owned UTF-16 path with its cached download.
     let result = unsafe {

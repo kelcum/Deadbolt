@@ -2,17 +2,16 @@
 // is {ptr, len}, or {null, &Vec {cap, ptr, len}}. The slice form is only borrowed.
 
 use std::panic::catch_unwind;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::api::gateway;
 use crate::utils::arguments;
-use crate::utils::hook::Hook;
+use crate::utils::hook::{Hook, Trampoline};
 use crate::utils::image::{unique, Image};
 
 type Handle = extern "C-unwind" fn(*mut u8, *mut u8, *const [usize; 2], u64, u8, *mut u8) -> *mut u8;
 const ARGUMENTS: usize = 6;
 
-static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+static TRAMPOLINE: Trampoline<Handle> = Trampoline::new();
 static ETF_SEEN: crate::LogOnce = crate::LogOnce::new();
 
 // Phoenix panics may unwind through here.
@@ -25,7 +24,7 @@ extern "C-unwind" fn detour(
     events: *mut u8,
 ) -> *mut u8 {
     // SAFETY: installed while the process is still starting, before any session exists.
-    let original: Handle = unsafe { std::mem::transmute(TRAMPOLINE.load(Ordering::Acquire)) };
+    let original = unsafe { TRAMPOLINE.original() };
     // SAFETY: both frame forms stay valid until the original returns.
     let bytes = unsafe {
         let [ptr, len] = *frame;
@@ -88,7 +87,7 @@ pub fn install(image: &Image) -> String {
         Err(error) => return error,
     };
     // SAFETY: target starts the frame handler and the detour matches its ABI.
-    match unsafe { Hook::install(target, detour as *const () as usize, &TRAMPOLINE) } {
+    match unsafe { Hook::install(target, &TRAMPOLINE, detour) } {
         Ok(_) => format!("gateway: hooked at {target:#x}"),
         Err(err) => format!("gateway: hook failed: {err}"),
     }

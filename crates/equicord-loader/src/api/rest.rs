@@ -64,7 +64,7 @@ mod native {
 
     use super::{Done, Response};
     use crate::utils::arguments::{self, Abi, Holding};
-    use crate::utils::hook::Hook;
+    use crate::utils::hook::{Hook, Trampoline};
     use crate::utils::image::{unique, Image};
     use crate::{log, LogOnce};
 
@@ -281,7 +281,7 @@ mod native {
 
     static NATIVE: OnceLock<Result<Native, String>> = OnceLock::new();
     static IMAGE: OnceLock<(usize, usize)> = OnceLock::new();
-    static SPAWN_TRAMP: AtomicUsize = AtomicUsize::new(0);
+    static SPAWN_TRAMP: Trampoline<SpawnWidest> = Trampoline::new();
     // Pointer to the shared client state Arc, kept alive by one strong count.
     static CORE: AtomicUsize = AtomicUsize::new(0);
     static REFUSAL_LOGGED: LogOnce = LogOnce::new();
@@ -913,6 +913,8 @@ mod native {
         })
     }
 
+    type SpawnWidest = extern "C-unwind" fn(*const usize, usize, usize, usize, usize, usize) -> usize;
+
     extern "C-unwind" fn spawn_detour(
         core: *const usize,
         flag: usize,
@@ -930,8 +932,7 @@ mod native {
         }
         // SAFETY: the trampoline is set before the entry is patched. Newer spawns take a sixth
         // stack argument, and where spawn takes five the extra slot is the caller's and goes unread.
-        let original: extern "C-unwind" fn(*const usize, usize, usize, usize, usize, usize) -> usize =
-            unsafe { std::mem::transmute(SPAWN_TRAMP.load(Ordering::Acquire)) };
+        let original = unsafe { SPAWN_TRAMP.original() };
         original(core, flag, data, vtable, fifth, sixth)
     }
 
@@ -948,7 +949,7 @@ mod native {
             Err(refusal) => return format!("rest: {}", refusal.describe("spawn")),
         }
         // SAFETY: the signature starts at spawn's entry and the detour matches its ABI.
-        match unsafe { Hook::install(spawn, spawn_detour as *const () as usize, &SPAWN_TRAMP) } {
+        match unsafe { Hook::install(spawn, &SPAWN_TRAMP, spawn_detour) } {
             Ok(_) => format!("rest: spawn hooked at {spawn:#x}"),
             Err(err) => format!("rest: spawn hook failed: {err}"),
         }
@@ -1303,7 +1304,8 @@ mod native {
     // ones Phoenix's typing.rs caller passes. CORE holds a strong count.
     unsafe fn spawn_future(native: &Native, data: usize, vtable: usize) {
         let core = &CORE;
-        let tramp = SPAWN_TRAMP.load(Ordering::Acquire);
+        // SAFETY: CORE is only set by the spawn detour, which runs through the trampoline.
+        let tramp = SPAWN_TRAMP.original();
         let handle = match native.spawn_args {
             SpawnArgs::LocationFifth => {
                 let spawn: extern "C-unwind" fn(*const AtomicUsize, usize, usize, usize, *const Location) -> usize =

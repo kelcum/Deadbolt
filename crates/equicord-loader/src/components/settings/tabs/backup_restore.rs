@@ -5,7 +5,7 @@ use std::io::Read;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStringExt;
 #[cfg(windows)]
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -85,7 +85,7 @@ static STATUS: Mutex<Option<&'static str>> = Mutex::new(None);
 #[cfg(windows)]
 fn pick(save: Option<&str>) -> Option<PathBuf> {
     let filter: Vec<u16> = "JSON\0*.json\0\0".encode_utf16().collect();
-    let extension: Vec<u16> = "json\0".encode_utf16().collect();
+    let extension = crate::utils::sys::wide("json");
     let mut file = [0u16; 1024];
     if let Some(kind) = save {
         let mut time = [0u16; 8];
@@ -103,7 +103,7 @@ fn pick(save: Option<&str>) -> Option<PathBuf> {
     let initial: Option<Vec<u16>> = std::env::var_os("APPDATA")
         .map(|dir| PathBuf::from(dir).join("Equicord").join("settings"))
         .filter(|dir| save.is_none() && dir.is_dir())
-        .map(|dir| dir.as_os_str().encode_wide().chain([0]).collect());
+        .map(crate::utils::sys::wide);
     // SAFETY: all-zero is a valid OPENFILENAMEW (null pointers, no flags).
     let mut dialog: OpenFileName = unsafe { std::mem::zeroed() };
     dialog.size = size_of::<OpenFileName>() as u32;

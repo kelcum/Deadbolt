@@ -75,7 +75,7 @@ pub enum Ins {
     Other,
 }
 
-fn signed(value: u32, bits: u32) -> i64 {
+pub fn signed(value: u32, bits: u32) -> i64 {
     ((value as i64) << (64 - bits)) >> (64 - bits)
 }
 

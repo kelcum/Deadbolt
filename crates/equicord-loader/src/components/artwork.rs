@@ -2,7 +2,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::RwLock;
 
 use crate::components::gpui;
-use crate::utils::hook::Hook;
+use crate::utils::hook::{Hook, Trampoline};
 use crate::utils::image::Image;
 
 pub const DONATIONS: &str = "equicord/settings/donations.svg";
@@ -26,7 +26,7 @@ static ASSETS: [(&str, &[u8]); 8] = [
 ];
 // Images fetched at run time, such as plugin author avatars.
 static RUNTIME: RwLock<Vec<(&str, &[u8])>> = RwLock::new(Vec::new());
-static LOAD: AtomicUsize = AtomicUsize::new(0);
+static LOAD: Trampoline<unsafe extern "C-unwind" fn(*mut Loaded, *const u8, usize) -> *mut Loaded> = Trampoline::new();
 static ALLOCATE: AtomicUsize = AtomicUsize::new(0);
 static LOADED: crate::LogOnce = crate::LogOnce::new();
 
@@ -61,9 +61,7 @@ unsafe extern "C-unwind" fn load(sret: *mut Loaded, path: *const u8, len: usize)
         return sret;
     }
     // SAFETY: the hook trampoline shares the asset loader's ABI.
-    let original: unsafe extern "C-unwind" fn(*mut Loaded, *const u8, usize) -> *mut Loaded =
-        unsafe { core::mem::transmute(LOAD.load(Ordering::Acquire)) };
-    unsafe { original(sret, path, len) }
+    unsafe { LOAD.original()(sret, path, len) }
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -80,7 +78,7 @@ pub fn install(image: &Image) -> String {
     };
     // SAFETY: this is the native asset loader, matched by bundle identity and call shape, and the host has no
     // thread running it yet.
-    match unsafe { Hook::install(loader, load as *const () as usize, &LOAD) } {
+    match unsafe { Hook::install(loader, &LOAD, load) } {
         Ok(_) => format!("artwork: asset loader hooked at {loader:#x}"),
         Err(err) => format!("artwork: asset loader not hooked: {err}"),
     }

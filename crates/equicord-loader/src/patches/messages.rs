@@ -14,18 +14,18 @@ use serde_json::{json, Value};
 use crate::api::gateway::{self, Verdict};
 use crate::api::rest;
 use crate::log;
-use crate::utils::hook::Hook;
+use crate::utils::hook::{Hook, Planned, Trampoline};
 use crate::utils::image::{choose, unique, Image, Survivors};
 
-static POLL: AtomicUsize = AtomicUsize::new(0);
-static CREATE: AtomicUsize = AtomicUsize::new(0);
+static POLL: Trampoline<Poll> = Trampoline::new();
+static CREATE: Trampoline<Create> = Trampoline::new();
 static CHANNEL: AtomicUsize = AtomicUsize::new(0);
-static OUTBOX: AtomicUsize = AtomicUsize::new(0);
-static FLAG: AtomicUsize = AtomicUsize::new(0);
+static OUTBOX: Trampoline<Lookup> = Trampoline::new();
+static FLAG: Trampoline<Lookup> = Trampoline::new();
 static SEND_FAIL: AtomicU8 = AtomicU8::new(0);
 static POST_CHANNEL: AtomicUsize = AtomicUsize::new(0);
 static POST_NONCE: AtomicUsize = AtomicUsize::new(0);
-static SEND_BYTES: AtomicUsize = AtomicUsize::new(0);
+static SEND_BYTES: Trampoline<AsmShim> = Trampoline::new();
 static BODY: AtomicUsize = AtomicUsize::new(0);
 static STATIC_BYTES: OnceLock<rest::StaticBytesVtable> = OnceLock::new();
 static LAYOUT: OnceLock<&'static rest::Layout> = OnceLock::new();
@@ -40,6 +40,7 @@ thread_local! {
 type Poll = extern "C-unwind" fn(usize, usize, usize) -> usize;
 type Create = extern "C-unwind" fn(usize, *const u8, usize, u64) -> usize;
 type Lookup = extern "C-unwind" fn(usize, usize) -> usize;
+type AsmShim = unsafe extern "C" fn();
 
 struct Restore(&'static LocalKey<Cell<usize>>, usize);
 
@@ -50,13 +51,15 @@ impl Drop for Restore {
 }
 
 extern "C-unwind" fn poll(out: usize, future: usize, cx: usize) -> usize {
-    let original: Poll = unsafe { std::mem::transmute(POLL.load(Ordering::Acquire)) };
+    // SAFETY: set before the entry is patched.
+    let original = unsafe { POLL.original() };
     let _restore = Restore(&FUTURE, FUTURE.replace(future));
     original(out, future, cx)
 }
 
 extern "C-unwind" fn create(out: usize, text: *const u8, len: usize, nonce: u64) -> usize {
-    let original: Create = unsafe { std::mem::transmute(CREATE.load(Ordering::Acquire)) };
+    // SAFETY: set before the entry is patched.
+    let original = unsafe { CREATE.original() };
     let future = FUTURE.get();
     if future == 0 {
         return original(out, text, len, nonce);
@@ -105,14 +108,16 @@ extern "C-unwind" fn create(out: usize, text: *const u8, len: usize, nonce: u64)
 }
 
 extern "C-unwind" fn post(future: usize, cx: usize) -> usize {
-    let original: Lookup = unsafe { std::mem::transmute(OUTBOX.load(Ordering::Acquire)) };
+    // SAFETY: set before the entry is patched.
+    let original = unsafe { OUTBOX.original() };
     let _restore = Restore(&POST, POST.replace(future));
     original(future, cx)
 }
 
 // Answering "send_fail_100" makes the outbox fail the POST with Phoenix's own error.
 extern "C-unwind" fn flag(client: usize, index: usize) -> usize {
-    let original: Lookup = unsafe { std::mem::transmute(FLAG.load(Ordering::Acquire)) };
+    // SAFETY: set before the entry is patched.
+    let original = unsafe { FLAG.original() };
     let future = POST.get();
     if future == 0 || index as u8 != SEND_FAIL.load(Ordering::Relaxed) {
         return original(client, index);
@@ -449,15 +454,15 @@ pub fn install(image: &Image) -> String {
     BODY.store(native.body, Ordering::Relaxed);
     let _ = STATIC_BYTES.set(native.static_bytes);
     let mut hooks = vec![
-        (create_at, create as *const () as usize, &CREATE),
-        (poll_at, poll as *const () as usize, &POLL),
-        (flag_at, flag as *const () as usize, &FLAG),
-        (post_at, post as *const () as usize, &OUTBOX),
+        Planned::new(create_at, &CREATE, create),
+        Planned::new(poll_at, &POLL, poll),
+        Planned::new(flag_at, &FLAG, flag),
+        Planned::new(post_at, &OUTBOX, post),
     ];
     let edits = native.layout();
     if let Ok(layout) = edits {
         let _ = LAYOUT.set(layout);
-        hooks.push((native.send_bytes, eq_send_bytes as *const () as usize, &SEND_BYTES));
+        hooks.push(Planned::new(native.send_bytes, &SEND_BYTES, eq_send_bytes));
     }
     // SAFETY: each target starts a function with the ABI of its detour, and this runs before Phoenix has a thread.
     if let Err((_, err)) = unsafe { Hook::install_all(&hooks) } {

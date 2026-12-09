@@ -12,13 +12,13 @@ use serde_json::Value;
 use crate::components::gpui::SharedString;
 use crate::log;
 use crate::plugins::natives;
-use crate::utils::hook::Hook;
+use crate::utils::hook::{Hook, Trampoline};
 use crate::utils::image::Image;
 use crate::utils::sync::lock;
 
 static TOAST: AtomicUsize = AtomicUsize::new(0);
 static DEFER: AtomicUsize = AtomicUsize::new(0);
-static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+static TRAMPOLINE: Trampoline<PushEffect> = Trampoline::new();
 static PENDING: AtomicBool = AtomicBool::new(false);
 static QUEUE: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 static TASKS: Mutex<Vec<fn(*mut c_void)>> = Mutex::new(Vec::new());
@@ -55,7 +55,7 @@ extern "C-unwind" fn detour(app: *mut c_void, effect: *mut c_void) {
         }
     }
     // SAFETY: set before the entry is patched.
-    let original: PushEffect = unsafe { transmute(TRAMPOLINE.load(Ordering::Acquire)) };
+    let original = unsafe { TRAMPOLINE.original() };
     original(app, effect);
 }
 
@@ -85,7 +85,7 @@ pub enum AppRefusal {
 
 // Runs task on the main thread with &mut App when effects next flush.
 pub fn on_app(task: fn(*mut c_void)) -> Result<(), AppRefusal> {
-    if TRAMPOLINE.load(Ordering::Acquire) == 0 {
+    if !TRAMPOLINE.has_trampoline() {
         return Err(AppRefusal::NotHooked);
     }
     queue_task(&mut lock(&TASKS), task)?;
@@ -102,7 +102,7 @@ fn queue_task(tasks: &mut Vec<fn(*mut c_void)>, task: fn(*mut c_void)) -> Result
 }
 
 pub fn show(text: &'static str) {
-    if TRAMPOLINE.load(Ordering::Acquire) == 0 {
+    if !TRAMPOLINE.has_trampoline() {
         return log(&format!("notification: {text}"));
     }
     lock(&QUEUE).push(text);
@@ -142,7 +142,7 @@ pub fn install(image: &Image) -> String {
     DEFER.store(defer, Ordering::Relaxed);
     // SAFETY: the target starts App::push_effect(&mut App, Effect), and the detour
     // matches its ABI.
-    match unsafe { Hook::install(push_effect, detour as *const () as usize, &TRAMPOLINE) } {
+    match unsafe { Hook::install(push_effect, &TRAMPOLINE, detour) } {
         Ok(_) => {
             natives::register("showToast", |args| {
                 let text = args[0].as_str().ok_or("expected a string")?;

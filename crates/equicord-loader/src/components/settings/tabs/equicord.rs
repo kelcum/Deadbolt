@@ -1,8 +1,6 @@
 #[cfg(windows)]
 use std::ffi::c_void;
 use std::ffi::OsStr;
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
 
 use crate::api::{recognition, settings_model};
 use crate::components::artwork;
@@ -29,7 +27,7 @@ extern "system" {
 
 #[cfg(windows)]
 pub(super) fn open(target: &OsStr) {
-    let target: Vec<u16> = target.encode_wide().chain([0]).collect();
+    let target = crate::utils::sys::wide(target);
     // ShellExecute can pump window messages. Keep it outside the GPUI callback.
     std::thread::spawn(move || {
         let empty = std::ptr::null();

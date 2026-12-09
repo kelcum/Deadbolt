@@ -3,11 +3,6 @@ use std::time::Duration;
 
 use crate::api::settings_model::{self, CTRL_Q};
 
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetCurrentProcessId() -> u32;
-}
-
 #[link(name = "user32")]
 extern "system" {
     fn GetAsyncKeyState(key: i32) -> i16;
@@ -30,8 +25,7 @@ pub fn install() {
                 // SAFETY: GetForegroundWindow may return null; GetWindowThreadProcessId tolerates it.
                 let thread = unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
                 // SAFETY: WM_QUIT is a thread message and carries no pointers.
-                if pid == unsafe { GetCurrentProcessId() } && unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) } == 0
-                {
+                if pid == std::process::id() && unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) } == 0 {
                     crate::log(&format!("ctrl+q: {}", std::io::Error::last_os_error()));
                 }
             }

@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::components::gpui;
 use crate::utils::arguments;
-use crate::utils::hook::Hook;
+use crate::utils::hook::{Hook, Planned, Trampoline};
 use crate::utils::image::Image;
 
 use crate::utils::sys;
@@ -21,13 +21,14 @@ const SECTION_ARGUMENTS: usize = 6;
 
 static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 static PAGE_AT: AtomicUsize = AtomicUsize::new(0);
-static SECTION_TRAMP: AtomicUsize = AtomicUsize::new(0);
-static LABEL_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static SECTION_TRAMP: Trampoline<unsafe extern "C" fn(usize, *mut u8, usize, usize, usize, usize) -> usize> =
+    Trampoline::new();
+static LABEL_TRAMP: Trampoline<extern "C" fn(*mut u8, u8) -> *mut u8> = Trampoline::new();
 static LABEL_CTOR: AtomicUsize = AtomicUsize::new(0);
-static NAV_TRAMP: AtomicUsize = AtomicUsize::new(0);
-static NORMALIZE_TRAMP: AtomicUsize = AtomicUsize::new(0);
-static PARENT_TRAMP: AtomicUsize = AtomicUsize::new(0);
-static PAGE_NAME_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static NAV_TRAMP: Trampoline<extern "C" fn(*mut u8, usize)> = Trampoline::new();
+static NORMALIZE_TRAMP: Trampoline<extern "C" fn(u32) -> u32> = Trampoline::new();
+static PARENT_TRAMP: Trampoline<extern "C" fn(u32) -> u32> = Trampoline::new();
+static PAGE_NAME_TRAMP: Trampoline<extern "C" fn(*const u8, usize) -> bool> = Trampoline::new();
 static WRITE_STR: AtomicUsize = AtomicUsize::new(0);
 
 const EQ_ID: &str = "DESKTOP_EQUICORD_SECTION";
@@ -105,8 +106,7 @@ extern "C" fn eq_label_detour(sret: *mut u8, page: u8) -> *mut u8 {
             ctor(sret, id.as_ptr(), id.len(), EQ_ID_HASH + index as u64, &text);
             sret
         } else {
-            let original: extern "C" fn(*mut u8, u8) -> *mut u8 = transmute(LABEL_TRAMP.load(Ordering::Relaxed));
-            original(sret, page)
+            LABEL_TRAMP.original()(sret, page)
         }
     }
 }
@@ -117,7 +117,7 @@ extern "C" fn eq_nav_detour(view: *mut u8, context: usize) {
     // SAFETY: the trampoline runs the original nav bridge with the same ABI, and
     // the settings locator found the active-page field it reads.
     unsafe {
-        let original: extern "C" fn(*mut u8, usize) = transmute(NAV_TRAMP.load(Ordering::Relaxed));
+        let original = NAV_TRAMP.original();
         let active = view.add(PAGE_AT.load(Ordering::Relaxed));
         let page = *active;
         if !(FIRST_PAGE..END_PAGE).contains(&page) {
@@ -136,7 +136,7 @@ extern "C" fn eq_normalize_detour(page: u32) -> u32 {
         return page & 0xff;
     }
     // SAFETY: the trampoline runs the original normalizer with the same ABI.
-    let original: extern "C" fn(u32) -> u32 = unsafe { transmute(NORMALIZE_TRAMP.load(Ordering::Relaxed)) };
+    let original = unsafe { NORMALIZE_TRAMP.original() };
     original(page)
 }
 
@@ -145,7 +145,7 @@ extern "C" fn eq_parent_detour(page: u32) -> u32 {
         return 0xff;
     }
     // SAFETY: the trampoline runs the original parent lookup with the same ABI.
-    let original: extern "C" fn(u32) -> u32 = unsafe { transmute(PARENT_TRAMP.load(Ordering::Relaxed)) };
+    let original = unsafe { PARENT_TRAMP.original() };
     original(page)
 }
 
@@ -159,8 +159,7 @@ extern "C" fn eq_page_name_detour(page: *const u8, formatter: usize) -> bool {
                 transmute(WRITE_STR.load(Ordering::Relaxed));
             return write_str(formatter, id.as_ptr(), id.len());
         }
-        let original: extern "C" fn(*const u8, usize) -> bool = transmute(PAGE_NAME_TRAMP.load(Ordering::Relaxed));
-        original(page, formatter)
+        PAGE_NAME_TRAMP.original()(page, formatter)
     }
 }
 
@@ -485,47 +484,29 @@ pub fn install(image: &Image) -> Result<Installed, String> {
     LABEL_CTOR.store(sidebar.label_ctor, Ordering::Relaxed);
     WRITE_STR.store(sidebar.write_str, Ordering::Relaxed);
 
-    let hooks: [(&str, usize, usize, &AtomicUsize); 6] = [
+    let hooks: [(&str, Planned); 6] = [
         (
             "section render",
-            sidebar.render,
-            eq_section_detour as *const () as usize,
-            &SECTION_TRAMP,
+            Planned::new(sidebar.render, &SECTION_TRAMP, eq_section_detour),
         ),
-        (
-            "label",
-            sidebar.label,
-            eq_label_detour as *const () as usize,
-            &LABEL_TRAMP,
-        ),
-        (
-            "nav bridge",
-            sidebar.nav,
-            eq_nav_detour as *const () as usize,
-            &NAV_TRAMP,
-        ),
+        ("label", Planned::new(sidebar.label, &LABEL_TRAMP, eq_label_detour)),
+        ("nav bridge", Planned::new(sidebar.nav, &NAV_TRAMP, eq_nav_detour)),
         (
             "page normalizer",
-            sidebar.normalize,
-            eq_normalize_detour as *const () as usize,
-            &NORMALIZE_TRAMP,
+            Planned::new(sidebar.normalize, &NORMALIZE_TRAMP, eq_normalize_detour),
         ),
         (
             "parent page",
-            sidebar.parent,
-            eq_parent_detour as *const () as usize,
-            &PARENT_TRAMP,
+            Planned::new(sidebar.parent, &PARENT_TRAMP, eq_parent_detour),
         ),
         (
             "page name",
-            sidebar.page_name,
-            eq_page_name_detour as *const () as usize,
-            &PAGE_NAME_TRAMP,
+            Planned::new(sidebar.page_name, &PAGE_NAME_TRAMP, eq_page_name_detour),
         ),
     ];
     // SAFETY: each located target starts a relocatable function with the detour's ABI, and this runs before
     // Phoenix has a thread.
-    unsafe { Hook::install_all(&hooks.map(|(_, target, detour, slot)| (target, detour, slot))) }
+    unsafe { Hook::install_all(&hooks.map(|(_, planned)| planned)) }
         .map_err(|(position, err)| format!("{} {err}", hooks[position].0))?;
 
     let status = install_section(image, &sidebar)
@@ -833,7 +814,7 @@ mod tests {
 
     #[test]
     fn navigation_preserves_the_page_and_context() {
-        NAV_TRAMP.store(native_nav as *const () as usize, Ordering::Relaxed);
+        NAV_TRAMP.set(native_nav);
         PAGE_AT.store(0x61f, Ordering::Relaxed);
         let mut view = [0; 0x620];
         for page in 0..=END_PAGE {
@@ -859,7 +840,7 @@ mod tests {
 
     #[test]
     fn native_sections_receive_all_original_arguments() {
-        SECTION_TRAMP.store(native_section as *const () as usize, Ordering::Relaxed);
+        SECTION_TRAMP.set(native_section);
         PAGE_AT.store(0x61f, Ordering::Relaxed);
         let mut view = [0; 0x620];
         view[0x61f] = 17;
@@ -885,7 +866,7 @@ mod tests {
     #[test]
     fn custom_pages_have_names() {
         WRITE_STR.store(native_write_str as *const () as usize, Ordering::Relaxed);
-        PAGE_NAME_TRAMP.store(native_page_name as *const () as usize, Ordering::Relaxed);
+        PAGE_NAME_TRAMP.set(native_page_name);
         for page in 0..=END_PAGE {
             let failed = eq_page_name_detour(&page, 0x1234);
             let expected = match PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize) {

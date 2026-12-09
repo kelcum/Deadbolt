@@ -3,16 +3,16 @@
 // keep working. The code sites are found from the DISCORD_DESKTOP_DEVTOOLS_OPEN
 // string and the devtools.rs column 17 panic Locations.
 
-use std::ffi::{c_void, OsStr};
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use iced_x86::{Code, Mnemonic, OpKind, Register};
 
 use crate::plugins::{Dev, Plugin};
-use crate::utils::hook::Hook;
+use crate::utils::hook::{Hook, Trampoline};
 use crate::utils::image::{choose, unique, Image, Survivors};
+use crate::utils::sys;
 
 pub static PLUGIN: Plugin = define_plugin! {
     name: "DevTools",
@@ -26,7 +26,6 @@ pub static PLUGIN: Plugin = define_plugin! {
 #[link(name = "kernel32")]
 extern "system" {
     fn SetEnvironmentVariableW(name: *const u16, value: *const u16) -> i32;
-    fn GetCurrentProcessId() -> u32;
 }
 
 #[link(name = "user32")]
@@ -37,7 +36,7 @@ extern "system" {
 }
 
 static PENDING: AtomicBool = AtomicBool::new(false);
-static BITS_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static BITS_TRAMP: Trampoline<extern "system" fn(*mut c_void) -> u64> = Trampoline::new();
 static RESOLVE: AtomicUsize = AtomicUsize::new(0);
 
 extern "system" fn bitfield_detour(settings: *mut c_void) -> u64 {
@@ -51,18 +50,16 @@ extern "system" fn bitfield_detour(settings: *mut c_void) -> u64 {
             unsafe { *record.add(5) ^= 1 };
         }
     }
-    let orig: extern "system" fn(*mut c_void) -> u64 =
-        unsafe { std::mem::transmute(BITS_TRAMP.load(Ordering::Relaxed)) };
+    // SAFETY: set before the entry is patched.
+    let orig = unsafe { BITS_TRAMP.original() };
     orig(settings)
 }
 
 fn foreground_is_ours() -> bool {
     let mut pid = 0u32;
     // SAFETY: GetForegroundWindow may return null; GetWindowThreadProcessId tolerates it.
-    unsafe {
-        GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
-        pid == GetCurrentProcessId()
-    }
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    pid == std::process::id()
 }
 
 // (render-gate je, bitfield getter, popout jne sites, record resolver)
@@ -152,11 +149,8 @@ fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), St
 }
 
 pub fn enable(image: &Image) -> String {
-    let name: Vec<u16> = OsStr::new("DISCORD_DESKTOP_DEVTOOLS_OPEN")
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let one: Vec<u16> = OsStr::new("1").encode_wide().chain(std::iter::once(0)).collect();
+    let name = sys::wide("DISCORD_DESKTOP_DEVTOOLS_OPEN");
+    let one = sys::wide("1");
     // SAFETY: two null-terminated UTF-16 strings.
     unsafe { SetEnvironmentVariableW(name.as_ptr(), one.as_ptr()) };
 
@@ -209,7 +203,7 @@ pub fn enable(image: &Image) -> String {
     RESOLVE.store(resolver, Ordering::Relaxed);
 
     // SAFETY: a wrapper over the settings getter; the detour matches its ABI.
-    if let Err(err) = unsafe { Hook::install(getter, bitfield_detour as *const () as usize, &BITS_TRAMP) } {
+    if let Err(err) = unsafe { Hook::install(getter, &BITS_TRAMP, bitfield_detour) } {
         return format!("{status}; getter hook failed: {err}");
     }
 
