@@ -585,6 +585,55 @@ fn natives_return_values_and_throw_errors() {
 }
 
 #[test]
+fn actions_check_their_arguments_and_say_when_phoenix_is_missing() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestActions",
+        r#"equicord.definePlugin({ start() {
+            const errors = [];
+            for (const run of [() => equicord.actions.openChannel("general"), () => equicord.actions.toggleSelfMute()]) {
+                try { run() } catch (e) { errors.push(e.message) }
+            }
+            equicord.storage.set("out", errors);
+        } })"#,
+    );
+    let expected = if cfg!(windows) {
+        json!([
+            "openChannel: argument 1 is not a Discord id",
+            "toggleSelfMute is not available, Phoenix was not searched"
+        ])
+    } else {
+        json!([
+            "openChannel is not available on this platform",
+            "toggleSelfMute is not available on this platform"
+        ])
+    };
+    assert_eq!(rig.storage("TestActions")["out"], expected);
+}
+
+#[test]
+fn channel_select_events_reach_their_handler_until_it_is_removed() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestChannelSelect",
+        r#"const seen = []; let remove; equicord.definePlugin({ start() {
+            remove = equicord.actions.onChannelSelect((channelId, messageId) => {
+                seen.push([channelId, messageId ?? null]);
+                equicord.storage.set("seen", seen);
+                if (seen.length === 2) remove();
+            });
+        } })"#,
+    );
+    rig.after("equicord:channelSelect", r#"{"channelId":"1","messageId":null}"#);
+    rig.after("equicord:channelSelect", r#"{"channelId":"2","messageId":"3"}"#);
+    rig.after("equicord:channelSelect", r#"{"channelId":"4","messageId":null}"#);
+    assert_eq!(
+        rig.storage("TestChannelSelect")["seen"],
+        json!([["1", null], ["2", "3"]])
+    );
+}
+
+#[test]
 fn after_handlers_see_every_event_they_asked_for() {
     let mut rig = Rig::new();
     rig.load(

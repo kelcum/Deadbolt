@@ -317,6 +317,21 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         }
         .to_string()
     });
+    set!("action", |name: String, args: String| {
+        let args: Value = serde_json::from_str(&args).unwrap_or_default();
+        #[cfg(windows)]
+        let result = crate::api::actions::call(&name, &args);
+        #[cfg(not(windows))]
+        let result: Result<Value, String> = {
+            drop(args);
+            Err(format!("{name} is not available on this platform"))
+        };
+        match result {
+            Ok(value) => json!({ "value": value }),
+            Err(error) => json!({ "error": error }),
+        }
+        .to_string()
+    });
     Ok(host)
 }
 

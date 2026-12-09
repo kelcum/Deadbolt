@@ -550,6 +550,12 @@
         };
     }
 
+    const action = (name, ...args) => {
+        const result = JSON.parse(host.action(name, JSON.stringify(args)));
+        if ("error" in result) throw new Error(result.error);
+        return result.value ?? undefined;
+    };
+
     const equicord = Object.freeze({
         name: manifest.name,
         manifest: Object.freeze(manifest),
@@ -603,6 +609,18 @@
             unreact: (channelId, messageId, emoji, userId = "@me") =>
                 request("DELETE")(reactionPath(channelId, messageId, emoji, userId)).then(() => undefined),
             fetch: (channelId, query = {}) => request("GET")({ url: messagePath(channelId), query }).then(body),
+        }),
+        actions: Object.freeze({
+            getChannelId: () => action("getChannelId"),
+            onChannelSelect: handler => listen("after")("equicord:channelSelect", data => handler(data.channelId, data.messageId ?? undefined)),
+            openChannel: (channelId, guildId) => action("openChannel", String(channelId), guildId == null ? null : String(guildId)),
+            jumpToMessage: (channelId, messageId, guildId) =>
+                action("jumpToMessage", String(channelId), String(messageId), guildId == null ? null : String(guildId)),
+            openDm: userId => action("openDm", String(userId)),
+            copyToClipboard: text => action("copyToClipboard", String(text)),
+            openUrl: url => action("openUrl", String(url)),
+            toggleSelfMute: () => action("toggleSelfMute"),
+            toggleSelfDeaf: () => action("toggleSelfDeaf"),
         }),
         users: Object.freeze({
             get(id) {

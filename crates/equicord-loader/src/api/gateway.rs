@@ -212,6 +212,16 @@ pub fn local_frames() -> Vec<Vec<u8>> {
         .collect()
 }
 
+// Runs the after handlers of an event Phoenix raises in process.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn emit(event: &str, data: &str) {
+    for handler in handlers(event) {
+        if let Handler::After(handler) = handler {
+            handler(event, data);
+        }
+    }
+}
+
 // Runs the before handlers on a JSON frame. None means nobody listens, so the
 // original frame goes through untouched.
 pub fn inbound(frame: &[u8]) -> Option<Dispatch> {

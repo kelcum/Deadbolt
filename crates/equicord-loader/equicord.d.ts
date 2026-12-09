@@ -393,6 +393,24 @@ declare const equicord: {
         unreact(channelId: string, messageId: string, emoji: string, userId?: string): Promise<void>;
         fetch(channelId: string, query?: Equicord.HistoryQuery): Promise<Equicord.RawMessage[]>;
     };
+    /** Phoenix's own navigation, voice toggles, clipboard and browser. An action runs on Phoenix's main thread
+     * shortly after the call, and throws when it is missing on this build. Windows only for now. */
+    readonly actions: {
+        /** The channel last opened in the main window, undefined until one is opened. */
+        getChannelId(): string | undefined;
+        /** Runs when a channel is opened. Returns a function that removes it. */
+        onChannelSelect(handler: (channelId: string, messageId?: string) => void): () => void;
+        /** Give the guild for a server channel, leave it out for a DM. */
+        openChannel(channelId: string, guildId?: string): void;
+        jumpToMessage(channelId: string, messageId: string, guildId?: string): void;
+        /** Opens the DM with a user, and creates it when there is none yet. */
+        openDm(userId: string): void;
+        copyToClipboard(text: string): void;
+        /** http and https URLs only, opened in the default browser without Discord's link warning. */
+        openUrl(url: string): void;
+        toggleSelfMute(): void;
+        toggleSelfDeaf(): void;
+    };
     /** Users Phoenix has cached or Equicord saw on the gateway, and the signed in user. Undefined for anyone else. */
     readonly users: {
         get(id: string): Equicord.User | undefined;
