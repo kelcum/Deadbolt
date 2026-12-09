@@ -4,11 +4,13 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
+use super::backup_restore::Scope;
+use super::{LINK, MUTED, RED, YELLOW};
 use crate::api::rest::{self, Response, RestError};
-use crate::api::settings_model::{self, Literal, TOGGLES};
-use crate::components::gpui::{Ask, Choice, Div, Gpui, SharedString};
+use crate::api::settings_model::{self, Literal};
+use crate::components::gpui::{intern, Access, Align, AlignItems, Ask, Choice, Div, Gpui, Size, Variant};
 use crate::utils::sync::lock;
-use crate::{home, log, plugins};
+use crate::{home, log};
 
 const AUTHENTICATED: &str = "cloud.authenticated";
 const SYNC: &str = "cloud.settingsSync";
@@ -58,17 +60,6 @@ const ERASE: Ask = Ask {
     action: erase,
 };
 
-// Mana button variants and size.
-const PRIMARY: u8 = 0;
-const DANGER: u8 = 2;
-const DANGER_SECONDARY: u8 = 3;
-const MEDIUM: u8 = 2;
-
-const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
-const BLUE: [f32; 4] = [0.6, 0.85, 0.62, 1.0];
-const YELLOW: [f32; 4] = [0.11, 0.9, 0.55, 1.0];
-const RED: [f32; 4] = [0.0, 0.8, 0.65, 1.0];
-
 static STATUS: Mutex<Option<&'static str>> = Mutex::new(None);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static ARMED: AtomicBool = AtomicBool::new(false);
@@ -86,8 +77,7 @@ static FILE: Mutex<()> = Mutex::new(());
 fn report(status: String) {
     log(&format!("cloud: {status}"));
     if let Ok(mut slot) = STATUS.lock() {
-        // Native text is borrowed for as long as Phoenix keeps the element.
-        *slot = Some(Box::leak(status.into_boxed_str()));
+        *slot = Some(intern(status));
     }
     ENABLING.store(false, Ordering::Release);
     BUSY.store(false, Ordering::Release);
@@ -248,14 +238,7 @@ fn escape(text: &str) -> String {
 }
 
 fn keys() -> impl Iterator<Item = (String, Literal)> {
-    TOGGLES
-        .iter()
-        .map(|t| (t.key.to_owned(), Literal::Bool(t.default)))
-        .chain(plugins::setting_keys())
-}
-
-fn json(response: &Response) -> Value {
-    serde_json::from_str(&response.text).unwrap_or_default()
+    super::backup_restore::keys(Scope::All)
 }
 
 #[derive(Debug, PartialEq)]
@@ -314,7 +297,7 @@ fn failure(response: &Value) -> Option<String> {
 
 fn me(next: impl FnOnce(String) + Send + 'static) {
     rest::send(r#"{"method":"GET","path":"/users/@me"}"#, move |result| match result {
-        Ok(response) if response.status == 200 => match json(&response)["id"].as_str() {
+        Ok(response) if response.status == 200 => match response.json()["id"].as_str() {
             Some(id) => {
                 *lock(&USER) = Some(id.to_owned());
                 next(id.to_owned())
@@ -356,7 +339,7 @@ fn call(method: &str, url: String, auth: String, body: Option<Value>, done: impl
     if let Some(body) = body {
         request["body"] = body;
     }
-    rest::external(&request, move |result| answer(result, |response| done(json(&response))));
+    rest::external(&request, move |result| answer(result, |response| done(response.json())));
 }
 
 // POST /v2/sync. A backend without it, like Vencord's, is marked v1 and fallback runs instead.
@@ -379,7 +362,7 @@ fn sync_v2(
             save(|state| state["versions"][&base] = Value::from("v1"));
             fallback(base, auth);
         }
-        result => answer(result, |response| done(json(&response))),
+        result => answer(result, |response| done(response.json())),
     });
 }
 
@@ -404,7 +387,7 @@ fn authorize() {
             let config = result
                 .ok()
                 .filter(|response| response.status == 200)
-                .map(|response| json(&response));
+                .map(|response| response.json());
             let config = config.unwrap_or_default();
             let (Some(client), Some(redirect)) = (config["clientId"].as_str(), config["redirectUri"].as_str()) else {
                 settings_model::set(AUTHENTICATED, false);
@@ -419,7 +402,7 @@ fn authorize() {
             let request = json!({ "method": "POST", "path": path, "body": body });
             rest::send(&request.to_string(), move |result| {
                 let location = match result {
-                    Ok(response) if response.status == 200 => json(&response)["location"].as_str().map(str::to_owned),
+                    Ok(response) if response.status == 200 => response.json()["location"].as_str().map(str::to_owned),
                     Ok(response) => return report(format!("Discord refused the authorization ({}).", response.status)),
                     Err(err) => return report(format!("Setup failed: {err}")),
                 };
@@ -428,7 +411,7 @@ fn authorize() {
                 };
                 let request = json!({ "method": "GET", "path": location, "headers": { "Accept": "application/json" } });
                 rest::external(&request, move |result| {
-                    let data = result.map(|response| json(&response)).unwrap_or_default();
+                    let data = result.map(|response| response.json()).unwrap_or_default();
                     let Some(secret) = data["secret"].as_str() else {
                         let reason = brief(data["error"].as_str().unwrap_or("no secret returned"));
                         return report(format!("Setup failed: {reason}."));
@@ -598,7 +581,7 @@ fn push_v1(base: String, auth: String) {
         });
         rest::external_raw(&request, body, |result| {
             answer(result, |response| {
-                if let Some(written) = json(&response)["written"].as_u64() {
+                if let Some(written) = response.json()["written"].as_u64() {
                     save(|state| state["written"] = Value::from(written));
                 }
                 report("Synchronized settings to the cloud.".to_owned());
@@ -756,12 +739,11 @@ pub fn render(g: &Gpui) -> Div {
     let sync = authenticated && sync_on;
     let url = url();
     let direction = direction();
-    let heading = |title, text| g.text_block(&SharedString::new(title), &SharedString::new(text));
-    let section = |page: Div, title, text| g.child(g.child(page, g.divider()), heading(title, text));
+    let section = |page: Div, title, text| g.child(g.child(page, g.divider()), g.text_block(title, text));
 
     let mut page = g.child(
         g.stack(16.0),
-        heading(
+        g.text_block(
             "Cloud Integration",
             "Equicord's cloud integration allows you to sync your settings across multiple devices and Discord installations. Your data is securely stored and can be easily restored at any time.",
         ),
@@ -778,10 +760,10 @@ pub fn render(g: &Gpui) -> Div {
             ),
         ],
         14.0,
-        BLUE,
+        LINK,
         link,
     );
-    page = g.child(page, g.notice("icons/CircleInformation.svg", BLUE, about));
+    page = g.child(page, g.notice("icons/CircleInformation.svg", LINK, about));
     if let Some(status) = status {
         page = g.child(page, g.text(status, 14.0, 0.0, MUTED));
     }
@@ -823,27 +805,22 @@ pub fn render(g: &Gpui) -> Div {
     page = g.child(page, g.select("cloud-backend", &backends, pick, false, choose_backend));
     let mut row = g.style(g.flex(g.div()), |style| {
         style.px::<2>(style.layout.gap, 8.0);
-        style.put(style.layout.align_items, 4u8);
+        style.align_items(AlignItems::Center);
     });
     let input = || {
         g.style(g.div(), |style| {
-            style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
+            style.grow();
         })
     };
     row = match g.text_input(input, URL, &url, "", edit_url) {
         Some(input) => g.child(row, input),
         None => {
-            static SHOWN: Mutex<Option<(String, &'static str)>> = Mutex::new(None);
-            let mut shown = lock(&SHOWN);
-            if shown.as_ref().is_none_or(|(text, _)| *text != url) {
-                *shown = Some((url.clone(), String::leak(url.clone())));
-            }
-            let text = g.style(g.text(shown.as_ref().unwrap().1, 14.0, 0.0, MUTED), |style| {
-                style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
+            let text = g.style(g.text(intern(url), 14.0, 0.0, MUTED), |style| {
+                style.grow();
             });
             let row = g.child(row, text);
             match g.can_paste() {
-                true => g.button_for(row, "cloud-url-paste", "Paste", 1, paste_url),
+                true => g.button_for(row, "cloud-url-paste", "Paste", Variant::Secondary, paste_url),
                 false => row,
             }
         }
@@ -851,8 +828,8 @@ pub fn render(g: &Gpui) -> Div {
     row = g.button_with(
         row,
         "Reauthorize",
-        PRIMARY,
-        MEDIUM,
+        Variant::Primary,
+        Size::Md,
         false,
         Some("icons/Refresh.svg"),
         !authenticated,
@@ -875,7 +852,11 @@ pub fn render(g: &Gpui) -> Div {
             "Enable Settings Sync",
             "When enabled, your settings can be synced to and from the cloud. Use the actions below to manually sync.",
             sync_on,
-            !authenticated,
+            if authenticated {
+                Access::Enabled
+            } else {
+                Access::Disabled
+            },
             settings_model::set,
         ),
     );
@@ -912,10 +893,19 @@ pub fn render(g: &Gpui) -> Div {
     ] {
         let cell = g.style(g.flex(g.div()), |style| {
             style.px::<1>(style.layout.flex_basis, 0.0);
-            style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
-            style.put(style.layout.justify_content, 4u8);
+            style.grow();
+            style.justify_content(Align::Center);
         });
-        let button = g.button_with(cell, label, PRIMARY, MEDIUM, true, Some(icon), !sync || !allowed, click);
+        let button = g.button_with(
+            cell,
+            label,
+            Variant::Primary,
+            Size::Md,
+            true,
+            Some(icon),
+            !sync || !allowed,
+            click,
+        );
         buttons = g.child(buttons, button);
     }
     page = g.child(page, buttons);
@@ -938,8 +928,8 @@ pub fn render(g: &Gpui) -> Div {
     let row = g.button_with(
         row,
         "Delete Cloud Settings",
-        DANGER,
-        MEDIUM,
+        Variant::Danger,
+        Size::Md,
         false,
         Some("icons/Trash.svg"),
         !sync,
@@ -950,8 +940,8 @@ pub fn render(g: &Gpui) -> Div {
         .confirm_button(
             || g.div(),
             "Delete Cloud Account",
-            DANGER_SECONDARY,
-            MEDIUM,
+            Variant::DangerSecondary,
+            Size::Md,
             skull,
             !authenticated,
             &ERASE,
@@ -964,8 +954,8 @@ pub fn render(g: &Gpui) -> Div {
             g.button_with(
                 g.div(),
                 label,
-                DANGER_SECONDARY,
-                MEDIUM,
+                Variant::DangerSecondary,
+                Size::Md,
                 false,
                 skull,
                 !authenticated,

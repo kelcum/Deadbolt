@@ -291,6 +291,19 @@ pub(crate) fn home() -> PathBuf {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn phoenix_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("DiscordPhoenix");
+    #[cfg(target_os = "linux")]
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?
+        .join("discord-phoenix");
+    Some(dir)
+}
+
 pub(crate) fn log(message: &str) {
     let dir = home();
     let _ = std::fs::create_dir_all(&dir);

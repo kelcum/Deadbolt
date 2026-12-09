@@ -6,8 +6,8 @@ use std::sync::{Mutex, OnceLock};
 
 use super::modal::RENDER_WINDOW;
 use super::{
-    CallbackVtable, Div, Gpui, Style, BASICS, BUTTON_FOR_CALLBACK, CONTROLS, DISMISS, HOVER, OVERLAY,
-    STYLE_REFINEMENT_SIZE,
+    allocate, intern, Align, AlignItems, CallbackVtable, Div, Gpui, StrAction, Variant, BUTTON_FOR_CALLBACK, DISMISS,
+    HOVER, OVERLAY,
 };
 use crate::utils::sync::lock;
 
@@ -23,9 +23,6 @@ const THUMB: [f32; 4] = [0.0, 0.0, 1.0, 0.25];
 const CHECK: &str = "icons/CheckmarkLargeBold.svg";
 const OPTION: f32 = 32.0;
 const LIST: f32 = 180.0;
-const CENTER: u8 = 4;
-const SPACE_BETWEEN: u8 = 6;
-const GROW: u64 = (0x3f80_0000 << 32) | 1;
 
 // Selects whose option list is open, by id.
 static OPEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
@@ -35,7 +32,6 @@ static TOGGLE_CALLBACK: CallbackVtable = CallbackVtable::new(on_toggle as *const
 // The Rc<RefCell<Point<Pixels>>> scroll offset of open lists. It keeps one strong count of
 // its own so gpui never frees it.
 static SCROLL: AtomicUsize = AtomicUsize::new(0);
-static JOINED: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 // The EntityId of the view that rendered the last open select.
 static VIEW: AtomicU64 = AtomicU64::new(0);
 
@@ -72,19 +68,13 @@ unsafe extern "C" fn on_dismiss(
 }
 
 unsafe extern "C" fn on_select(
-    action: *const [usize; 3],
+    action: *const StrAction,
     _event: *const c_void,
     _window: *mut c_void,
     app: *mut c_void,
 ) {
-    // SAFETY: our GPUI closure captures a choose handler (0 for the select itself) and its &'static str.
-    let (choose, arg) = unsafe {
-        let [choose, arg, len] = *action;
-        (
-            choose,
-            std::str::from_utf8_unchecked(std::slice::from_raw_parts(arg as *const u8, len)),
-        )
-    };
+    // SAFETY: our GPUI closure captures a choose handler (0 for the select itself) and its StrAction::words arg.
+    let (choose, arg) = unsafe { ((*action).call, (*action).arg()) };
     let mut open = lock(&OPEN);
     if choose == 0 {
         if !open.remove(arg) {
@@ -109,19 +99,13 @@ unsafe extern "C" fn on_select(
 }
 
 unsafe extern "C" fn on_toggle(
-    action: *const [usize; 3],
+    action: *const StrAction,
     _event: *const c_void,
     _window: *mut c_void,
     app: *mut c_void,
 ) {
-    // SAFETY: option buttons capture a fn(&'static str) and its &'static str.
-    let (toggle, arg): (fn(&'static str), &'static str) = unsafe {
-        let [toggle, arg, len] = *action;
-        (
-            transmute::<usize, fn(&'static str)>(toggle),
-            std::str::from_utf8_unchecked(std::slice::from_raw_parts(arg as *const u8, len)),
-        )
-    };
+    // SAFETY: option buttons capture a fn(&'static str) and its arg, written by StrAction::words.
+    let (toggle, arg) = unsafe { (transmute::<usize, fn(&'static str)>((*action).call), (*action).arg()) };
     toggle(arg);
     redraw(app);
 }
@@ -137,15 +121,14 @@ impl Gpui {
     // makes the button wider than any row, and content clips it.
     fn pressable(&self, content: Div, id: &'static str, action: [usize; 3], vtable: &'static CallbackVtable) -> Div {
         static WIDE: OnceLock<&'static str> = OnceLock::new();
-        let wide = WIDE.get_or_init(|| String::leak("\u{2003}".repeat(64)));
-        let button = self.any_button(self.flex(self.div()), id, wide, 1, action, vtable);
+        let wide = WIDE.get_or_init(|| intern("\u{2003}".repeat(64)));
+        let button = self.any_button(self.flex(self.div()), id, wide, Variant::Secondary, action, vtable);
         let layer = self.style(button, |style| {
-            style.put(style.layout.align_items, CENTER);
+            style.align_items(AlignItems::Center);
             style.put(style.layout.position, 1u8);
             style.px::<4>(style.layout.inset, 0.0);
             style.put(style.layout.overflow, [2u8; 2]);
-            style.put(style.layout.opacity, 1u32);
-            style.put(style.layout.opacity + 4, 0.0f32);
+            style.opacity(0.0);
         });
         let content = self.style(content, |style| style.put(style.layout.overflow, [2u8; 2]));
         self.child(content, layer)
@@ -165,7 +148,7 @@ impl Gpui {
             style.px::<1>(style.layout.gap, 4.0);
             style.px::<1>(style.layout.gap + 8, 2.0);
             style.px::<1>(style.layout.flex_basis, 0.0);
-            style.put(style.layout.flex_grow, GROW);
+            style.grow();
         });
         for &(text, arg) in parts {
             let Some(arg) = arg else {
@@ -175,7 +158,7 @@ impl Gpui {
                 continue;
             };
             let word = self.text(text, size, 0.0, link);
-            let action = [click as usize, arg.as_ptr() as usize, arg.len()];
+            let action = StrAction::words(click as usize, arg);
             flow = self.child(flow, self.pressable(word, arg, action, &BUTTON_FOR_CALLBACK));
         }
         flow
@@ -190,8 +173,7 @@ impl Gpui {
             style.px::<4>(style.layout.padding, 12.0);
             style.px::<4>(style.layout.corner_radii, 8.0);
             style.px::<4>(style.layout.border_widths, 1.0);
-            style.put(style.layout.border_color, 1u32);
-            style.put(style.layout.border_color + 4, [h, s, l, 0.6]);
+            style.some(style.layout.border_color, [h, s, l, 0.6]);
             style.background([h, s, l, 0.1]);
         });
         let icon = self.style(self.hover_icon(icon, 20.0, color, color), |style| {
@@ -237,15 +219,15 @@ impl Gpui {
         let open = !disabled && lock(&OPEN).contains(id);
         let row = |choice: Option<&Choice>, text: Div, height: f32| {
             let row = self.style(self.flex(self.div()), |style| {
-                style.put(style.layout.align_items, CENTER);
-                style.put(style.layout.justify_content, SPACE_BETWEEN);
+                style.align_items(AlignItems::Center);
+                style.justify_content(Align::SpaceBetween);
                 style.px::<1>(style.layout.size + 8, height);
                 style.px::<1>(style.layout.padding + 8, 12.0);
                 style.px::<1>(style.layout.padding + 24, 12.0);
                 style.px::<4>(style.layout.corner_radii, 4.0);
             });
             let mut label = self.style(self.flex(self.div()), |style| {
-                style.put(style.layout.align_items, CENTER);
+                style.align_items(AlignItems::Center);
                 style.px::<2>(style.layout.gap, 8.0);
             });
             if let Some(icon) = choice.and_then(|choice| choice.icon) {
@@ -261,16 +243,7 @@ impl Gpui {
         let text = match (placeholder, &current[..]) {
             (Some(placeholder), []) => self.text(placeholder, 14.0, 0.0, PLACEHOLDER),
             (Some(_), picked) => {
-                let joined = picked.iter().map(|choice| choice.label).collect::<Vec<_>>().join(", ");
-                let mut texts = lock(&JOINED);
-                let joined = match texts.get(joined.as_str()) {
-                    Some(&text) => text,
-                    None => {
-                        let text: &'static str = String::leak(joined);
-                        texts.insert(text);
-                        text
-                    }
-                };
+                let joined = intern(picked.iter().map(|choice| choice.label).collect::<Vec<_>>().join(", "));
                 self.text(joined, 14.0, 0.0, TEXT)
             }
             (None, picked) => self.text(picked.first().map_or("None", |choice| choice.label), 14.0, 0.0, TEXT),
@@ -285,17 +258,15 @@ impl Gpui {
         let field = self.style(field, |style| {
             style.px::<4>(style.layout.corner_radii, 8.0);
             style.px::<4>(style.layout.border_widths, 1.0);
-            style.put(style.layout.border_color, 1u32);
-            style.put(style.layout.border_color + 4, if open { BRAND } else { BORDER });
+            style.some(style.layout.border_color, if open { BRAND } else { BORDER });
             style.background(FIELD);
             if disabled {
-                style.put(style.layout.opacity, 1u32);
-                style.put(style.layout.opacity + 4, 0.5f32);
+                style.opacity(0.5);
             }
         });
         let field = match disabled {
             true => field,
-            false => self.pressable(field, id, [0, id.as_ptr() as usize, id.len()], &SELECT_CALLBACK),
+            false => self.pressable(field, id, StrAction::words(0, id), &SELECT_CALLBACK),
         };
         let mut select = self.child(self.stack(4.0), field);
         if !open {
@@ -315,14 +286,13 @@ impl Gpui {
             });
             if placeholder.is_some() {
                 let mut checkbox = self.style(self.flex(self.div()), |style| {
-                    style.put(style.layout.align_items, CENTER);
-                    style.put(style.layout.justify_content, CENTER);
+                    style.align_items(AlignItems::Center);
+                    style.justify_content(Align::Center);
                     style.put(style.layout.flex_shrink, 1u64);
                     style.px::<2>(style.layout.size, 18.0);
                     style.px::<4>(style.layout.corner_radii, 4.0);
                     style.px::<4>(style.layout.border_widths, 1.0);
-                    style.put(style.layout.border_color, 1u32);
-                    style.put(style.layout.border_color + 4, if picked { BRAND } else { PLACEHOLDER });
+                    style.some(style.layout.border_color, if picked { BRAND } else { PLACEHOLDER });
                     if picked {
                         style.background(BRAND);
                     }
@@ -334,44 +304,29 @@ impl Gpui {
             } else if picked {
                 option = self.child(option, self.hover_icon(CHECK, 16.0, TEXT, TEXT));
             }
-            if let (Some(&(default, offset, _, _)), Some(&(_, interactivity))) = (HOVER.get(), OVERLAY.get()) {
-                // SAFETY: the Div boxes its Interactivity, and gpui owns the Box<StyleRefinement> and
-                // frees it with the element.
+            if let (Some(hover), Some(overlay)) = (HOVER.get(), OVERLAY.get()) {
+                let refinement = self.hover_refinement(hover, |style| style.background(HIGHLIGHT));
+                // SAFETY: the Div boxes its Interactivity, and gpui frees the refinement with the element.
                 unsafe {
-                    let controls = &CONTROLS.get().unwrap().builders;
-                    let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
-                    let default: extern "C" fn(*mut u8) = transmute(default);
-                    let refinement = allocate(8, STYLE_REFINEMENT_SIZE);
-                    default(refinement);
-                    Style {
-                        ptr: refinement,
-                        layout: &controls.layout,
-                    }
-                    .background(HIGHLIGHT);
-                    let boxed = option
-                        .0
-                        .as_mut_ptr()
-                        .add(interactivity)
-                        .cast::<*mut u8>()
-                        .read_unaligned();
-                    boxed.add(offset).cast::<*mut u8>().write_unaligned(refinement);
+                    let boxed = option.interactivity(overlay);
+                    boxed.add(hover.style).cast::<*mut u8>().write_unaligned(refinement);
                 }
             }
             let vtable = match placeholder {
                 Some(_) => &TOGGLE_CALLBACK,
                 None => &SELECT_CALLBACK,
             };
-            let action = [choose as usize, choice.value.as_ptr() as usize, choice.value.len()];
+            let action = StrAction::words(choose as usize, choice.value);
             list = self.child(list, self.pressable(option, choice.value, action, vtable));
         }
-        let (Some(&(_, _, behaviour, scroll)), Some(&(deferred, interactivity))) = (HOVER.get(), OVERLAY.get()) else {
+        let (Some(hover), Some(overlay)) = (HOVER.get(), OVERLAY.get()) else {
             return self.child(select, list);
         };
         let occlude = |mut div: Div| {
             // SAFETY: the Div boxes its Interactivity at this offset, and 1 is HitboxBehavior::BlockMouse.
             unsafe {
-                let interactivity = div.0.as_mut_ptr().add(interactivity).cast::<*mut u8>().read_unaligned();
-                interactivity.add(behaviour).write(1);
+                let interactivity = div.interactivity(overlay);
+                interactivity.add(hover.behaviour).write(1);
             }
             div
         };
@@ -395,18 +350,11 @@ impl Gpui {
                         VIEW.store(views.add(depth - 1).read_unaligned(), Ordering::Relaxed);
                     }
                 }
-                let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
-                    transmute(CONTROLS.get().unwrap().builders.allocate);
-                let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+                let listener = allocate::<[usize; 3]>(align_of::<usize>(), size_of::<[usize; 3]>());
                 listener.write([0; 3]);
-                let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+                let boxed = allocate::<[usize; 2]>(align_of::<usize>(), size_of::<[usize; 2]>());
                 boxed.write([listener as usize, &DISMISS_CALLBACK as *const CallbackVtable as usize]);
-                let interactivity = list
-                    .0
-                    .as_mut_ptr()
-                    .add(interactivity)
-                    .cast::<*mut u8>()
-                    .read_unaligned();
+                let interactivity = list.interactivity(overlay);
                 interactivity
                     .add(mouse_down)
                     .cast::<[usize; 3]>()
@@ -414,7 +362,7 @@ impl Gpui {
             }
         }
         let mut thumb = None;
-        if let Some(field) = scroll {
+        if let Some(field) = hover.scroll {
             list = self.style(list, |style| {
                 style.px::<1>(style.layout.max_size + 8, LIST);
                 style.put(style.layout.overflow, [2u8, 3u8]);
@@ -425,19 +373,12 @@ impl Gpui {
             let offset = unsafe {
                 let mut rc = SCROLL.load(Ordering::Relaxed) as *mut usize;
                 if rc.is_null() {
-                    let allocate: extern "C" fn(usize, usize) -> *mut usize =
-                        transmute(CONTROLS.get().unwrap().builders.allocate);
-                    rc = allocate(align_of::<usize>(), size_of::<[usize; 4]>());
+                    rc = allocate::<usize>(align_of::<usize>(), size_of::<[usize; 4]>());
                     rc.cast::<[usize; 4]>().write([1, 1, 0, 0]);
                     SCROLL.store(rc as usize, Ordering::Relaxed);
                 }
                 rc.write(rc.read() + 1);
-                let interactivity = list
-                    .0
-                    .as_mut_ptr()
-                    .add(interactivity)
-                    .cast::<*mut u8>()
-                    .read_unaligned();
+                let interactivity = list.interactivity(overlay);
                 interactivity.add(field).cast::<*mut usize>().write_unaligned(rc);
                 rc.cast::<u8>().add(0x1c).cast::<f32>().read()
             };
@@ -469,14 +410,11 @@ impl Gpui {
         // SAFETY: Deferred is the child AnyElement and a priority, and its into_any moves it into
         // an AnyElement that the Div's children own.
         unsafe {
-            let into_any: extern "C" fn(*mut u64, *mut u64) = transmute(deferred);
-            let push: extern "C" fn(*mut u8, *mut u64) = transmute(BASICS.get().unwrap().push);
+            let into_any: extern "C" fn(*mut u64, *mut u64) = transmute(overlay.into_any);
             into_any(element.as_mut_ptr(), child.as_mut_ptr());
-            push(
-                select.0.as_mut_ptr().add(BASICS.get().unwrap().children),
-                element.as_mut_ptr(),
-            );
         }
+        // SAFETY: into_any just built the AnyElement in element, and the Div takes it over.
+        unsafe { self.push_element(&mut select, &mut element) };
         select
     }
 }

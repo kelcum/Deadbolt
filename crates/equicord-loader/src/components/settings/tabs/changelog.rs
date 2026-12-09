@@ -1,37 +1,17 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use super::plugins::intern;
+use super::github::{self, commit_url, short, HASH, REPO, REPO_URL};
+use super::{LINK, MUTED, RED, SURFACE, TEXT};
 use crate::api::{notifications, rest};
-use crate::components::gpui::{Ask, Div, Gpui, SharedString};
+use crate::components::gpui::{intern, Align, Ask, Div, Gpui, Size, Variant};
 use crate::utils::sync::lock;
 use crate::{home, log, plugins};
-
-const REPO: &str = "Equicord/Equicord-2";
-const REPO_URL: &str = "https://github.com/Equicord/Equicord-2";
-const HASH: &str = env!("EQUICORD_GIT_HASH");
-const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
-const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
-const LINK: [f32; 4] = [0.6, 0.85, 0.62, 1.0];
-const RED: [f32; 4] = [0.0, 0.8, 0.65, 1.0];
-
-// GPUI AlignItems / JustifyContent discriminants.
-const CENTER: u8 = 4;
-const SPACE_BETWEEN: u8 = 6;
-
-// Mana button variants and size.
-const PRIMARY: u8 = 0;
-const SECONDARY: u8 = 1;
-const DANGER: u8 = 2;
-const DANGER_SECONDARY: u8 = 3;
-const POSITIVE: u8 = 4;
-const SMALL: u8 = 1;
 
 const CLEAR: Ask = Ask {
     title: "Clear All Logs",
@@ -88,10 +68,6 @@ fn now() -> u64 {
         .as_millis() as u64
 }
 
-fn short(hash: &str) -> &str {
-    hash.get(..7).unwrap_or(hash)
-}
-
 // The last seen build, the last repository check, the plugins known at the last
 // version and the update logs. Kept out of settings.json so exports leave them out.
 fn state() -> Value {
@@ -121,7 +97,7 @@ fn entries(list: &Value) -> Vec<Commit> {
             let hash = entry["hash"].as_str().unwrap_or_default();
             Commit {
                 short: intern(short(hash).to_owned()),
-                url: intern(format!("https://github.com/{REPO}/commit/{hash}")),
+                url: intern(commit_url(hash)),
                 by: intern(format!("by {}", entry["author"].as_str().unwrap_or("Unknown"))),
                 message: intern(entry["message"].as_str().unwrap_or_default().to_owned()),
             }
@@ -183,7 +159,7 @@ fn compare(from: &str, to: &str, done: impl FnOnce(Result<Value, String>) + Send
     rest::external(&request, |result| {
         done(match result {
             Ok(response) if response.status == 200 => {
-                let json: Value = serde_json::from_str(&response.text).unwrap_or_default();
+                let json = response.json();
                 Ok(json["commits"]
                     .as_array()
                     .into_iter()
@@ -205,9 +181,8 @@ fn compare(from: &str, to: &str, done: impl FnOnce(Result<Value, String>) + Send
                     })
                     .collect())
             }
-            Ok(response) if response.status == 404 => Err("This build's commit is not on GitHub.".to_owned()),
-            Ok(response) => Err(format!("GitHub returned status {}.", response.status)),
-            Err(err) => Err(format!("Could not reach GitHub: {err}")),
+            Ok(response) if response.status == 404 => Err(github::NOT_ON_GITHUB.to_owned()),
+            other => Err(github::failure(&other)),
         })
     });
 }
@@ -404,14 +379,7 @@ pub fn render(g: &Gpui) -> Div {
         start();
     }
     let changes = lock(&CHANGES);
-    let heading = |title, text| g.text_block(&SharedString::new(title), &SharedString::new(text));
-    let row = |justify: u8| {
-        g.style(g.flex(g.div()), |style| {
-            style.px::<2>(style.layout.gap, 8.0);
-            style.put(style.layout.align_items, CENTER);
-            style.put(style.layout.justify_content, justify);
-        })
-    };
+    let row = |justify| super::plugins::row(g, 8.0, justify);
     let commit = |commit: &Commit, linked: bool| {
         let header = g.rich_text(
             &[(commit.short, linked.then_some(commit.url)), (commit.by, None)],
@@ -425,7 +393,7 @@ pub fn render(g: &Gpui) -> Div {
 
     let mut page = g.child(
         g.stack(16.0),
-        heading(
+        g.text_block(
             "Fetch Changes",
             "Check the repository for new commits, plugin updates, and code changes. This will compare your current version with the latest available and show you what's new.",
         ),
@@ -435,22 +403,52 @@ pub fn render(g: &Gpui) -> Div {
         (false, true) => "Repository Up to Date",
         (false, false) => "Fetch from Repository",
     };
-    let variant = if changes.checked { POSITIVE } else { PRIMARY };
-    let mut controls = g.button_with(row(0), label, variant, SMALL, false, None, changes.loading, fetch);
+    let variant = if changes.checked {
+        Variant::Positive
+    } else {
+        Variant::Primary
+    };
+    let mut controls = g.button_with(
+        row(Align::Start),
+        label,
+        variant,
+        Size::Sm,
+        false,
+        None,
+        changes.loading,
+        fetch,
+    );
     if !changes.history.is_empty() {
         let (label, variant) = match changes.logs {
-            true => ("Hide Logs", PRIMARY),
-            false => ("Show Logs", SECONDARY),
+            true => ("Hide Logs", Variant::Primary),
+            false => ("Show Logs", Variant::Secondary),
         };
-        controls = g.button_with(controls, label, variant, SMALL, false, None, false, toggle_logs);
+        controls = g.button_with(controls, label, variant, Size::Sm, false, None, false, toggle_logs);
         let clear = g
-            .confirm_button(|| g.div(), "Clear All Logs", DANGER, SMALL, None, false, &CLEAR)
+            .confirm_button(
+                || g.div(),
+                "Clear All Logs",
+                Variant::Danger,
+                Size::Sm,
+                None,
+                false,
+                &CLEAR,
+            )
             .unwrap_or_else(|| {
                 let label = match ARMED.load(Ordering::Relaxed) {
                     true => "Clear All",
                     false => "Clear All Logs",
                 };
-                g.button_with(g.div(), label, DANGER, SMALL, false, None, false, clear_armed)
+                g.button_with(
+                    g.div(),
+                    label,
+                    Variant::Danger,
+                    Size::Sm,
+                    false,
+                    None,
+                    false,
+                    clear_armed,
+                )
             });
         controls = g.child(controls, clear);
     }
@@ -468,18 +466,11 @@ pub fn render(g: &Gpui) -> Div {
         page = g.child(page, g.notice("icons/Warning.svg", RED, content));
     }
 
-    static BUILD: OnceLock<[&'static str; 2]> = OnceLock::new();
-    let [hash, url] = *BUILD.get_or_init(|| {
-        [
-            format!("({})", short(HASH)),
-            format!("https://github.com/{REPO}/commit/{HASH}"),
-        ]
-        .map(|text| &*Box::leak(text.into_boxed_str()))
-    });
+    let [hash, url] = github::build();
     page = g.child(page, g.divider());
     page = g.child(
         page,
-        heading(
+        g.text_block(
             "Repository",
             "This is the GitHub repository where Equicord fetches updates from.",
         ),
@@ -493,7 +484,7 @@ pub fn render(g: &Gpui) -> Div {
         page = g.child(page, g.divider());
         page = g.child(
             page,
-            heading(
+            g.text_block(
                 "Recent Changes",
                 "These are the new commits and plugin updates since your last version. You can see what features were added, bugs were fixed, and which plugins received updates.",
             ),
@@ -540,7 +531,7 @@ pub fn render(g: &Gpui) -> Div {
         page = g.child(page, g.divider());
         page = g.child(
             page,
-            heading(
+            g.text_block(
                 "Recent Changes",
                 "No commits available ahead of your current version. Click \"Fetch from Repository\" to check for new changes.",
             ),
@@ -553,7 +544,7 @@ pub fn render(g: &Gpui) -> Div {
         page = g.child(page, g.divider());
         page = g.child(
             page,
-            heading(
+            g.text_block(
                 intern(format!("Update Logs ({count} {unit})")),
                 "A history of your previous update sessions with their commit history and plugin changes. Click on a log to expand it and see the details.",
             ),
@@ -587,17 +578,17 @@ pub fn render(g: &Gpui) -> Div {
                 true => "icons/ChevronSmallUp.svg",
                 false => "icons/ChevronSmallDown.svg",
             };
-            let actions = g.child(row(0), g.hover_icon(chevron, 18.0, MUTED, MUTED));
+            let actions = g.child(row(Align::Start), g.hover_icon(chevron, 18.0, MUTED, MUTED));
             let actions = g.button_for(
                 actions,
                 intern(format!("{} clear", log.id)),
                 "Clear Log",
-                DANGER_SECONDARY,
+                Variant::DangerSecondary,
                 clear_log,
             );
             let mut card = g.child(
                 g.card(8.0, 12.0, SURFACE, true),
-                g.child(g.child(row(SPACE_BETWEEN), info), actions),
+                g.child(g.child(row(Align::SpaceBetween), info), actions),
             );
             if expanded {
                 for &name in &log.plugins {

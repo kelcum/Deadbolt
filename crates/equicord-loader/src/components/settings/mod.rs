@@ -19,7 +19,6 @@ const EQ_ID_HASH: u64 = 0x45717569636f7264;
 const EQ_SECTION_HASH: u64 = 0x53514569636f7264;
 const SECTION_ARGUMENTS: usize = 6;
 
-static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 static PAGE_AT: AtomicUsize = AtomicUsize::new(0);
 static SECTION_TRAMP: Trampoline<unsafe extern "C" fn(usize, *mut u8, usize, usize, usize, usize) -> usize> =
     Trampoline::new();
@@ -171,7 +170,7 @@ extern "C" fn eq_section_render(
     window: *mut core::ffi::c_void,
     cx: *const *mut core::ffi::c_void,
 ) -> *mut u8 {
-    let g = gpui::Gpui::new(IMAGE_BASE.load(Ordering::Relaxed));
+    let g = gpui::Gpui;
     // SAFETY: the settings locator found the active-page field used by the detour.
     let page = unsafe { *view.add(PAGE_AT.load(Ordering::Relaxed)) };
     // SAFETY: the section's context argument starts with the app pointer.
@@ -197,10 +196,7 @@ extern "C" fn eq_section_render(
         Some(&(name, "DESKTOP_EQUICORD_STARTUP_TIMINGS", _)) => {
             render_when_ready(&g, name, tabs::startup_timings::render)
         }
-        Some(&(name, ..)) => g.text_block(
-            &gpui::SharedString::new(name),
-            &gpui::SharedString::new("Not available yet."),
-        ),
+        Some(&(name, ..)) => g.text_block(name, "Not available yet."),
         _ => g.div(),
     });
     g.into_any(content, sret);
@@ -210,7 +206,7 @@ extern "C" fn eq_section_render(
 fn render_when_ready(g: &gpui::Gpui, title: &'static str, render: fn(&gpui::Gpui) -> gpui::Div) -> gpui::Div {
     match gpui::readiness() {
         Ok(()) => render(g),
-        Err(message) => g.text_block(&gpui::SharedString::new(title), &gpui::SharedString::new(message)),
+        Err(message) => g.text_block(title, message),
     }
 }
 
@@ -462,7 +458,6 @@ pub struct Installed {
 }
 
 pub fn install(image: &Image) -> Result<Installed, String> {
-    IMAGE_BASE.store(image.base, Ordering::Relaxed);
     let developer_mode = gpui::anchor(image, b"set-devmode")?;
     let sidebar = gpui::sidebar(image, developer_mode, &PAGE_LABELS.map(|(_, _, icon)| icon))?;
     if sidebar.last_native_page >= FIRST_PAGE {

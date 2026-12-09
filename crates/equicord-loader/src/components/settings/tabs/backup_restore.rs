@@ -9,9 +9,10 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use super::{MUTED, YELLOW};
 use crate::api::notifications;
 use crate::api::settings_model::{self, Literal, TOGGLES};
-use crate::components::gpui::{Div, Gpui, SharedString};
+use crate::components::gpui::{intern, Div, Gpui, Variant};
 use crate::log;
 use crate::plugins;
 
@@ -72,13 +73,6 @@ const OFN_PATHMUSTEXIST: u32 = 0x800;
 const OFN_FILEMUSTEXIST: u32 = 0x1000;
 #[cfg(windows)]
 const OFN_EXPLORER: u32 = 0x80000;
-
-const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
-const YELLOW: [f32; 4] = [0.11, 0.9, 0.55, 1.0];
-
-// Mana button variants.
-const PRIMARY: u8 = 0;
-const SECONDARY: u8 = 1;
 
 static STATUS: Mutex<Option<&'static str>> = Mutex::new(None);
 
@@ -170,8 +164,7 @@ fn pick(save: Option<&str>) -> Option<PathBuf> {
 
 fn report(status: String) -> &'static str {
     log(&format!("settings: {status}"));
-    // Native text is borrowed for as long as Phoenix keeps the element.
-    let status: &'static str = Box::leak(status.into_boxed_str());
+    let status = intern(status);
     if let Ok(mut slot) = STATUS.lock() {
         *slot = Some(status);
     }
@@ -184,12 +177,12 @@ pub(super) const IMPORT_LIMIT: u64 = 8 << 20;
 // The dialogs pump messages, so they run off the GPUI thread.
 // Plugins covers the plugin settings, All adds the top-level toggles.
 #[derive(Clone, Copy)]
-enum Scope {
+pub(super) enum Scope {
     All,
     Plugins,
 }
 
-fn keys(scope: Scope) -> impl Iterator<Item = (String, Literal)> {
+pub(super) fn keys(scope: Scope) -> impl Iterator<Item = (String, Literal)> {
     let toggles = match scope {
         Scope::All => TOGGLES.as_slice(),
         Scope::Plugins => &[],
@@ -269,7 +262,6 @@ fn export_settings(scope: Scope) {
 
 pub fn render(g: &Gpui) -> Div {
     let status = STATUS.lock().ok().and_then(|status| *status);
-    let heading = |title, text| g.text_block(&SharedString::new(title), &SharedString::new(text));
     let row = || {
         g.style(g.flex(g.div()), |style| {
             style.px::<2>(style.layout.gap, 8.0);
@@ -278,7 +270,7 @@ pub fn render(g: &Gpui) -> Div {
     };
     let mut page = g.child(
         g.stack(16.0),
-        heading(
+        g.text_block(
             "Backup & Restore",
             "Import and export your Equicord settings as a JSON file. This allows you to easily transfer your settings to another device, or recover them after reinstalling Equicord or Discord.",
         ),
@@ -293,11 +285,11 @@ pub fn render(g: &Gpui) -> Div {
         |_| {},
     );
     page = g.child(page, g.notice("icons/Warning.svg", YELLOW, warning));
-    page = g.child(page, heading("What's included in a backup", "• Plugin Settings"));
+    page = g.child(page, g.text_block("What's included in a backup", "• Plugin Settings"));
     page = g.child(page, g.divider());
     page = g.child(
         page,
-        heading(
+        g.text_block(
             "Import Settings",
             "Select a previously exported settings file to restore your configuration. This will replace all your current settings with the ones from the backup.",
         ),
@@ -306,17 +298,23 @@ pub fn render(g: &Gpui) -> Div {
         row(),
         "Import All Settings",
         "Import All Settings",
-        SECONDARY,
+        Variant::Secondary,
         import_all,
     );
     page = g.child(
         page,
-        g.button_for(import, "Import Plugins", "Import Plugins", PRIMARY, import_plugins),
+        g.button_for(
+            import,
+            "Import Plugins",
+            "Import Plugins",
+            Variant::Primary,
+            import_plugins,
+        ),
     );
     page = g.child(page, g.divider());
     page = g.child(
         page,
-        heading(
+        g.text_block(
             "Export Settings",
             "Download your current settings as a backup file. You can export everything at once, or choose to export only specific parts of your configuration.",
         ),
@@ -325,12 +323,18 @@ pub fn render(g: &Gpui) -> Div {
         row(),
         "Export All Settings",
         "Export All Settings",
-        SECONDARY,
+        Variant::Secondary,
         export_all,
     );
     page = g.child(
         page,
-        g.button_for(export, "Export Plugins", "Export Plugins", PRIMARY, export_plugins),
+        g.button_for(
+            export,
+            "Export Plugins",
+            "Export Plugins",
+            Variant::Primary,
+            export_plugins,
+        ),
     );
     if let Some(status) = status {
         page = g.child(page, g.text(status, 14.0, 0.0, MUTED));

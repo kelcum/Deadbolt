@@ -5,23 +5,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+use super::github::{self, short, HASH, REPO, REPO_URL};
+use super::{LINK, MUTED, TEXT};
 use crate::api::settings_model::{self, AUTO_UPDATE, AUTO_UPDATE_NOTIFICATION};
 use crate::api::{notifications, rest};
-use crate::components::gpui::{Div, Gpui, SharedString};
+use crate::components::gpui::{intern, Access, Div, Gpui, Variant};
 use crate::log;
-
-use super::plugins::intern;
 use crate::patches::relaunch;
 use crate::utils::sync::lock;
 
-const REPO: &str = "Equicord/Equicord-2";
-const REPO_URL: &str = "https://github.com/Equicord/Equicord-2";
-const HASH: &str = env!("EQUICORD_GIT_HASH");
 const SOURCE: &str = env!("EQUICORD_SOURCE_DIR");
 #[cfg(windows)]
 const ASSET: &str = "equicord.dll";
@@ -31,9 +28,6 @@ const ASSET: &str = "libequicord.so";
 const MAGIC: &[u8] = b"MZ";
 #[cfg(not(windows))]
 const MAGIC: &[u8] = b"\x7fELF";
-const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
-const LINK: [f32; 4] = [0.6, 0.85, 0.62, 1.0];
 
 type Commits = Vec<(&'static str, &'static str)>;
 
@@ -187,13 +181,10 @@ fn run(dir: &Path, argv: &[&str]) -> Result<String, &'static str> {
 }
 
 fn failure(result: Result<rest::Response, rest::RestError>) -> State {
-    State::Failed(match result {
-        Ok(response) => intern(format!("GitHub returned status {}.", response.status)),
-        Err(err) => {
-            log(&format!("updater: {err}"));
-            intern(format!("Could not reach GitHub: {err}"))
-        }
-    })
+    if let Err(err) = &result {
+        log(&format!("updater: {err}"));
+    }
+    State::Failed(intern(github::failure(&result)))
 }
 
 fn outdated(commits: Commits, download: Option<(String, usize)>) -> State {
@@ -267,7 +258,7 @@ fn check() {
     });
     rest::external(&request, |result| {
         let release: Value = match result {
-            Ok(response) if response.status == 200 => serde_json::from_str(&response.text).unwrap_or_default(),
+            Ok(response) if response.status == 200 => response.json(),
             Ok(response) if response.status == 404 => return finish(State::Failed("No release found on GitHub.")),
             other => return finish(failure(other)),
         };
@@ -291,7 +282,7 @@ fn check() {
         rest::external(&request, move |result| {
             finish(match result {
                 Ok(response) if response.status == 200 => {
-                    let json: Value = serde_json::from_str(&response.text).unwrap_or_default();
+                    let json = response.json();
                     let commits = json["commits"].as_array().into_iter().flatten().rev().map(|commit| {
                         let message = commit["commit"]["message"].as_str().unwrap_or_default();
                         let sha = commit["sha"].as_str().unwrap_or_default();
@@ -301,7 +292,7 @@ fn check() {
                             .unwrap_or("Unknown");
                         (
                             intern(message.lines().next().unwrap_or_default().to_owned()),
-                            intern(format!("{} by {author}", sha.get(..7).unwrap_or(sha))),
+                            intern(format!("{} by {author}", short(sha))),
                         )
                     });
                     match (json["ahead_by"].as_u64(), download) {
@@ -310,7 +301,7 @@ fn check() {
                         (_, download) => outdated(commits.collect(), download),
                     }
                 }
-                Ok(response) if response.status == 404 => State::Failed("This build's commit is not on GitHub."),
+                Ok(response) if response.status == 404 => State::Failed(github::NOT_ON_GITHUB),
                 other => failure(other),
             });
         });
@@ -466,8 +457,8 @@ pub fn render(g: &Gpui) -> Div {
     let page = g.child(
         g.stack(16.0),
         g.text_block(
-            &SharedString::new("Update Preferences"),
-            &SharedString::new("Control how Equicord keeps itself up to date. You can choose to update automatically in the background or be notified when new updates are available."),
+            "Update Preferences",
+            "Control how Equicord keeps itself up to date. You can choose to update automatically in the background or be notified when new updates are available.",
         ),
     );
     let page = g.child(
@@ -491,18 +482,11 @@ pub fn render(g: &Gpui) -> Div {
             AUTO_UPDATE_NOTIFICATION.label,
             "Receive a notification when Equicord finishes downloading an update in the background, so you know when to restart Discord.",
             AUTO_UPDATE_NOTIFICATION.get(),
-            !AUTO_UPDATE.get(),
+            if AUTO_UPDATE.get() { Access::Enabled } else { Access::Disabled },
             settings_model::set,
         ),
     );
-    static COMMIT: OnceLock<[&'static str; 2]> = OnceLock::new();
-    let [hash, commit] = *COMMIT.get_or_init(|| {
-        [
-            format!("({})", &HASH[..HASH.len().min(7)]),
-            format!("https://github.com/{REPO}/commit/{HASH}"),
-        ]
-        .map(|text| &*Box::leak(text.into_boxed_str()))
-    });
+    let [hash, commit] = github::build();
     let source = match cfg!(feature = "dev") {
         true => (SOURCE, None),
         false => (REPO, Some(REPO_URL)),
@@ -511,12 +495,12 @@ pub fn render(g: &Gpui) -> Div {
     let page = g.child(
         page,
         g.text_block(
-            &SharedString::new("Repository"),
-            &SharedString::new(if cfg!(feature = "dev") {
+            "Repository",
+            if cfg!(feature = "dev") {
                 "This is the source checkout Equicord rebuilds from."
             } else {
                 "This is the GitHub repository where Equicord fetches updates from."
-            }),
+            },
         ),
     );
     let page = g.child(
@@ -536,13 +520,10 @@ pub fn render(g: &Gpui) -> Div {
         State::Updated => "Successfully updated. Restart now to apply the changes?",
         State::Failed(message) => message,
     };
-    let page = g.child(
-        page,
-        g.text_block(&SharedString::new("Updates"), &SharedString::new(status)),
-    );
+    let page = g.child(page, g.text_block("Updates", status));
     let page = match &*state {
         State::Idle | State::Checking | State::Updating(_) => page,
-        State::Updated => g.child(page, g.button(g.div(), "Restart", 0, relaunch::request)),
+        State::Updated => g.child(page, g.button(g.div(), "Restart", Variant::Primary, relaunch::request)),
         State::Outdated(..) => g.child(
             page,
             g.action_row(

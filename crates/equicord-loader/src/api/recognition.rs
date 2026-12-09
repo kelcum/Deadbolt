@@ -142,23 +142,8 @@ pub fn download(url: &str) -> Option<Vec<u8>> {
 }
 
 pub fn start() {
-    #[cfg(windows)]
-    let root = {
-        let Some(root) = std::env::var_os("LOCALAPPDATA") else {
-            return;
-        };
-        PathBuf::from(root).join("DiscordPhoenix")
-    };
-    #[cfg(target_os = "linux")]
-    let root = {
-        let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        else {
-            return;
-        };
-        config.join("discord-phoenix")
+    let Some(root) = crate::phoenix_dir() else {
+        return;
     };
     let Some(memory) = Db::open(c":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) else {
         return;

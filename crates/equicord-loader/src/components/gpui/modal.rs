@@ -6,8 +6,11 @@ use std::sync::{Mutex, OnceLock};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 
-use super::locate::{abi, branch_target, call_target};
-use super::{anchor, direct_calls, Button, Callback, CallbackVtable, Div, Gpui, SharedString, BASICS, CONTROLS};
+use super::locate::{abi, branch_target, call_target, mov_imm32};
+use super::{
+    anchor, direct_calls, keep, Callback, CallbackVtable, Div, Gpui, SharedString, Size, StrAction, Variant, BASICS,
+    CONTROLS,
+};
 use crate::utils::arguments::{self, Abi, Holding};
 use crate::utils::image::{choose, Image, Survivors};
 use crate::utils::sync::lock;
@@ -93,7 +96,11 @@ static MODALS: OnceLock<Modals> = OnceLock::new();
 static CONFIRM: OnceLock<Confirm> = OnceLock::new();
 static VIEWS: OnceLock<Views> = OnceLock::new();
 // Mana Button tooltip text (Option<SharedString>) and position (Option<u8>) offsets.
-static TOOLTIP: OnceLock<(usize, usize)> = OnceLock::new();
+static TOOLTIP: OnceLock<Tooltip> = OnceLock::new();
+struct Tooltip {
+    text: usize,
+    position: usize,
+}
 // Phoenix's account window scope key fn: {app, entity id} -> (u64, u64) in rax:rdx.
 static SCOPE: OnceLock<usize> = OnceLock::new();
 // The profile card's View Full Profile: the app API slot that opens a user's full
@@ -191,16 +198,13 @@ static VIEW_CLOSE_CALLBACK: CallbackVtable = CallbackVtable::new(on_view_close a
 static CLOSE_VIEW_CALLBACK: CallbackVtable = CallbackVtable::new(on_close_view as *const c_void);
 static PROFILE_CALLBACK: CallbackVtable = CallbackVtable::new(on_profile as *const c_void);
 
-unsafe extern "C" fn on_info(action: *const [usize; 3], _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
-    // SAFETY: our GPUI closure captures a content handler and the &'static str it is called with.
-    let (title, message) = unsafe {
-        let [content, id, len] = *action;
-        let content: fn(&'static str) -> (&'static str, &'static str) = transmute(content);
-        content(std::str::from_utf8_unchecked(std::slice::from_raw_parts(
-            id as *const u8,
-            len,
-        )))
+unsafe extern "C" fn on_info(action: *const StrAction, _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
+    // SAFETY: our GPUI closure captures a content handler and the name it is called with, written by StrAction::words.
+    let (content, name) = unsafe {
+        let content: fn(&'static str) -> (&'static str, &'static str) = transmute((*action).call);
+        (content, (*action).arg())
     };
+    let (title, message) = content(name);
     let (Some(modals), id) = (MODALS.get(), WORKSPACE.load(Ordering::Relaxed)) else {
         return;
     };
@@ -648,11 +652,7 @@ unsafe extern "C" fn render_view(sret: *mut u8, view: *const u8, window: *mut c_
     let (name, content) = lock(&SHOWN).unwrap_or(("", |g, _| g.div()));
     let mut modal = ModalBuffer([0; 0x400]);
     let mut built = ModalBuffer([0; 0x400]);
-    RENDER_APP.store(_app as usize, Ordering::Relaxed);
-    RENDER_WINDOW.store(window as usize, Ordering::Relaxed);
-    let mut body = super::render_with_app(_app, || content(&Gpui, name));
-    RENDER_APP.store(0, Ordering::Relaxed);
-    RENDER_WINDOW.store(0, Ordering::Relaxed);
+    let mut body = with_window(_app, window, || super::render_with_app(_app, || content(&Gpui, name)));
     // SAFETY: the Modal builders move their inputs; both buffers fit the Modal.
     unsafe {
         let new: extern "C" fn(*mut u8, *const SharedString) = transmute(views.modal_new);
@@ -843,11 +843,7 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
     let into_any = *into_any;
     let copied_len = |setter: usize| {
         code(image, setter, 0x100).ok()?.windows(4).find_map(|copy| {
-            (copy[0].mnemonic() == Mnemonic::Mov
-                && copy[0].op0_register() == args32[2]
-                && copy[0].op1_kind() == OpKind::Immediate32
-                && copy[1..].iter().any(|ins| ins.mnemonic() == Mnemonic::Call))
-            .then(|| copy[0].immediate32() as usize)
+            mov_imm32(&copy[0], args32[2]).filter(|_| copy[1..].iter().any(|ins| ins.mnemonic() == Mnemonic::Call))
         })
     };
     let (flag, source, avatar_len) = setters
@@ -1055,7 +1051,7 @@ fn profile_slot(image: &Image, api: usize, wrapper: usize, args: [Register; 4]) 
 
 // Discord sets a tooltip on the devtools "Already subscribed" button with
 // tooltip_text then tooltip; their stores give the field offsets.
-fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
+fn prepare_tooltip(image: &Image) -> Result<Tooltip, String> {
     let (args, _) = abi(image);
     let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
     let calls = direct_calls(image, site, 0x70, false)?;
@@ -1077,7 +1073,7 @@ fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
         })
         .map(|ins| ins.memory_displacement64() as usize);
     match (text, position) {
-        (Some(text), Some(position)) => Ok((text, position)),
+        (Some(text), Some(position)) => Ok(Tooltip { text, position }),
         _ => Err("tooltip fields missing".to_owned()),
     }
 }
@@ -1119,12 +1115,7 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
         .ok_or("FieldState value field missing")?;
     let field_size = setter
         .iter()
-        .find(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_register() == Register::ECX
-                && ins.op1_kind() == OpKind::Immediate32
-        })
-        .map(|ins| ins.immediate32() as usize)
+        .find_map(|ins| mov_imm32(ins, Register::ECX))
         .ok_or("FieldState size missing")?;
     let (input_new, input_child) = match anchor(image, b"ti-helper") {
         // Discord's text input story: its three fields, the layout, TextInput::new, label,
@@ -1149,13 +1140,8 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
                 .flat_map(|name| image.lea_refs(name))
                 .filter_map(|site| image.function_start(site))
                 .filter(|&start| {
-                    code(image, start, 0x20).is_ok_and(|code| {
-                        code.iter().any(|ins| {
-                            ins.mnemonic() == Mnemonic::Mov
-                                && ins.op0_register() == args32[2]
-                                && ins.op1_kind() == OpKind::Immediate32
-                        })
-                    })
+                    code(image, start, 0x20)
+                        .is_ok_and(|code| code.iter().any(|ins| mov_imm32(ins, args32[2]).is_some()))
                 })
                 .collect();
             let [into_any] = into_any[..] else {
@@ -1204,10 +1190,7 @@ fn text_input_size(image: &Image, input_child: usize) -> Result<usize, String> {
         .ok_or("TextInput into AnyElement missing")?;
     code(image, into_any, 0x20)?
         .iter()
-        .find(|ins| {
-            ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == args32[2] && ins.op1_kind() == OpKind::Immediate32
-        })
-        .map(|ins| ins.immediate32() as usize)
+        .find_map(|ins| mov_imm32(ins, args32[2]))
         .ok_or_else(|| "TextInput size missing".to_owned())
 }
 
@@ -1220,12 +1203,7 @@ fn prepare_placeholder(image: &Image, inputs: &Inputs) -> Result<usize, String> 
     let moves_state = code(image, setter, 0x180)?
         .iter()
         .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
-        .any(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_register() == Register::ECX
-                && ins.op1_kind() == OpKind::Immediate32
-                && ins.immediate32() as usize == inputs.field_size
-        });
+        .any(|ins| copies(ins, inputs.field_size));
     match setter != inputs.field_value && moves_state {
         true => Ok(setter),
         false => Err("FieldState placeholder setter not found".to_owned()),
@@ -1307,12 +1285,8 @@ fn modal_into_any(image: &Image, args32: [Register; 4]) -> Result<(usize, usize)
             .ok_or("no call before the type name")?;
         body[..copy]
             .iter()
-            .find(|ins| {
-                ins.mnemonic() == Mnemonic::Mov
-                    && ins.op0_register() == args32[2]
-                    && ins.op1_kind() == OpKind::Immediate32
-            })
-            .map(|ins| (start, ins.immediate32() as usize))
+            .find_map(|ins| mov_imm32(ins, args32[2]))
+            .map(|size| (start, size))
             .ok_or_else(|| "no copy size before the first call".to_owned())
     })
     .named("Modal into AnyElement")
@@ -1336,10 +1310,7 @@ fn modal_methods(image: &Image, modal_size: usize) -> Result<Vec<usize>, String>
 }
 
 fn copies(ins: &Instruction, size: usize) -> bool {
-    ins.mnemonic() == Mnemonic::Mov
-        && ins.op0_register() == Register::ECX
-        && ins.op1_kind() == OpKind::Immediate32
-        && ins.immediate32() as usize == size
+    mov_imm32(ins, Register::ECX) == Some(size)
 }
 
 fn modal_child(
@@ -2127,45 +2098,23 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
     let modals = modals(image, settings_section)?;
     let api = modals.api;
     let api_callers = image.callers(api);
-    match confirm_body(image, &modals) {
-        Ok(confirm) => {
-            let _ = CONFIRM.set(confirm);
-        }
-        Err(err) => crate::log(&format!("settings: info modals unavailable: {err}")),
-    }
-    match prepare_scope(image) {
-        Ok(scope) => {
-            let _ = SCOPE.set(scope);
-        }
-        Err(err) => crate::log(&format!("settings: account scope unavailable: {err}")),
-    }
-    match prepare_avatars(image) {
-        Ok(avatars) => {
-            let _ = AVATARS.set(avatars);
-        }
-        Err(err) => crate::log(&format!("settings: native avatars unavailable: {err}")),
-    }
-    match prepare_profile(image, api, &api_callers) {
-        Ok(profile) => {
-            let _ = PROFILE.set(profile);
-        }
-        Err(err) => crate::log(&format!("settings: profiles unavailable: {err}")),
-    }
-    match prepare_tooltip(image) {
-        Ok(tooltip) => {
-            let _ = TOOLTIP.set(tooltip);
-        }
-        Err(err) => crate::log(&format!("settings: tooltips unavailable: {err}")),
-    }
+    keep(&CONFIRM, confirm_body(image, &modals), "info modals unavailable");
+    keep(&SCOPE, prepare_scope(image), "account scope unavailable");
+    keep(&AVATARS, prepare_avatars(image), "native avatars unavailable");
+    keep(
+        &PROFILE,
+        prepare_profile(image, api, &api_callers),
+        "profiles unavailable",
+    );
+    keep(&TOOLTIP, prepare_tooltip(image), "tooltips unavailable");
     match &modals.entity {
         Ok(entity) => match prepare_inputs(image, entity.lookup) {
             Ok(inputs) => {
-                match prepare_placeholder(image, &inputs) {
-                    Ok(placeholder) => {
-                        let _ = PLACEHOLDER.set(placeholder);
-                    }
-                    Err(err) => crate::log(&format!("settings: input placeholders unavailable: {err}")),
-                }
+                keep(
+                    &PLACEHOLDER,
+                    prepare_placeholder(image, &inputs),
+                    "input placeholders unavailable",
+                );
                 let _ = INPUTS.set(inputs);
             }
             Err(err) => crate::log(&format!("settings: text inputs unavailable: {err}")),
@@ -2176,12 +2125,7 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
         .get()
         .ok_or_else(|| "GPUI builders not located".to_owned())
         .and_then(|basics| prepare_views(image, api, &api_callers, basics.into_any));
-    match views {
-        Ok(views) => {
-            let _ = VIEWS.set(views);
-        }
-        Err(err) => crate::log(&format!("settings: view modals unavailable: {err}")),
-    }
+    keep(&VIEWS, views, "view modals unavailable");
     MODALS.set(modals).map_err(|_| "modals already prepared".to_owned())
 }
 
@@ -2194,12 +2138,10 @@ fn entity_read() -> Option<&'static EntityRead> {
 
 // For a settings page that uses text inputs, like our modal does.
 pub fn with_window<R>(app: *mut c_void, window: *mut c_void, render: impl FnOnce() -> R) -> R {
-    RENDER_APP.store(app as usize, Ordering::Relaxed);
-    RENDER_WINDOW.store(window as usize, Ordering::Relaxed);
-    let rendered = render();
-    RENDER_APP.store(0, Ordering::Relaxed);
-    RENDER_WINDOW.store(0, Ordering::Relaxed);
-    rendered
+    super::scoped(
+        &[(&RENDER_APP, app as usize), (&RENDER_WINDOW, window as usize)],
+        render,
+    )
 }
 
 pub fn remember_workspace(view: *const u8, app: *mut c_void) {
@@ -2245,7 +2187,7 @@ impl Gpui {
         if app == 0 || id == 0 {
             return Err(AvatarOutcome::OutsideRender);
         }
-        let basics = BASICS.get().unwrap();
+        let mut element = [0u64; 4];
         // SAFETY: the same calls Phoenix's user avatar helper makes, on our buffers. The
         // URL String comes from Phoenix and image_from_string consumes it.
         unsafe {
@@ -2276,14 +2218,13 @@ impl Gpui {
             avatar.0[avatars.size] = size;
             let set_source: extern "C" fn(*mut u8, *mut u8, usize) = transmute(avatars.source);
             set_source(built.0.as_mut_ptr(), avatar.0.as_mut_ptr(), source);
-            let mut element = [0u64; 4];
             let into_any: extern "C" fn(*mut u64, *mut u8) = transmute(avatars.into_any);
             into_any(element.as_mut_ptr(), built.0.as_mut_ptr());
-            let mut div = self.div();
-            let push: extern "C" fn(*mut u8, *mut u64) = transmute(basics.push);
-            push(div.0.as_mut_ptr().add(basics.children), element.as_mut_ptr());
-            Ok(div)
         }
+        let mut div = self.div();
+        // SAFETY: into_any just built the AnyElement in element, and the Div takes it over.
+        unsafe { self.push_element(&mut div, &mut element) };
+        Ok(div)
     }
 
     // A Mana text input showing value, or placeholder while empty. edited gets the text
@@ -2307,7 +2248,7 @@ impl Gpui {
         }
         let mut fields = lock(&FIELDS);
         let mut changed = None;
-        let mut out = Div([0; 0x88]);
+        let mut out = Div::EMPTY;
         // SAFETY: the calls Discord's text input story makes, with the value set right
         // after the FieldState is inserted. FieldState::new defers moving the value into
         // its editor, so it still shows. Nothing leases the entity during our render. The
@@ -2393,38 +2334,36 @@ impl Gpui {
         text: &'static str,
         user: u64,
     ) -> Option<Div> {
-        let &(tooltip, position) = TOOLTIP.get()?;
-        let controls = CONTROLS.get().unwrap();
-        let builders = &controls.builders;
+        let &Tooltip {
+            text: tooltip,
+            position,
+        } = TOOLTIP.get()?;
+        let builders = &CONTROLS.get().unwrap().builders;
         if tooltip + size_of::<SharedString>() > builders.button_size || position >= builders.button_size {
             return None;
         }
-        let mut button = Button([0; 0x400]);
-        let mut out = Div([0; 0x88]);
-        let label = SharedString::new("\u{2003}");
-        // SAFETY: prepared builders consume native button and div buffers. On a fresh
-        // button both tooltip fields are None, so writing them drops nothing.
-        unsafe {
-            let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
-            new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &label);
-            button
-                .0
-                .as_mut_ptr()
-                .add(tooltip)
-                .cast::<SharedString>()
-                .write_unaligned(SharedString::new(text));
-            button.0[position] = 0;
-            button.0[builders.button_variant] = 3;
-            button.0[controls.button_scale] = 1;
-            self.callback(
-                button.0.as_mut_ptr().add(builders.button_click),
-                [user as usize, 0, 0],
-                &PROFILE_CALLBACK,
-            );
-            let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
-            child(out.0.as_mut_ptr(), parent().0.as_mut_ptr(), button.0.as_mut_ptr());
-        }
-        Some(out)
+        let click = Some(([user as usize, 0, 0], &PROFILE_CALLBACK));
+        Some(self.native_button(
+            parent(),
+            id,
+            "\u{2003}",
+            Variant::DangerSecondary,
+            Size::Sm,
+            click,
+            |button| {
+                // SAFETY: on a fresh button both tooltip fields are None, so writing them drops nothing.
+                // The offsets were checked against the button size.
+                unsafe {
+                    button
+                        .0
+                        .as_mut_ptr()
+                        .add(tooltip)
+                        .cast::<SharedString>()
+                        .write_unaligned(SharedString::new(text));
+                }
+                button.0[position] = 0;
+            },
+        ))
     }
 
     // Opens Phoenix's modal with content(name) as its body.
@@ -2437,26 +2376,16 @@ impl Gpui {
     ) -> Option<Div> {
         VIEWS.get()?;
         entity_read()?;
-        let controls = CONTROLS.get().unwrap();
-        let builders = &controls.builders;
-        let mut button = Button([0; 0x400]);
-        let mut out = Div([0; 0x88]);
-        let text = SharedString::new("\u{2003}");
-        // SAFETY: prepared builders consume native button and div buffers.
-        unsafe {
-            let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
-            new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &text);
-            button.0[builders.button_variant] = 3;
-            button.0[controls.button_scale] = 1;
-            self.callback(
-                button.0.as_mut_ptr().add(builders.button_click),
-                [content as usize, name.as_ptr() as usize, name.len()],
-                &VIEW_CALLBACK,
-            );
-            let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
-            child(out.0.as_mut_ptr(), parent().0.as_mut_ptr(), button.0.as_mut_ptr());
-        }
-        Some(out)
+        let click = Some((StrAction::words(content as usize, name), &VIEW_CALLBACK));
+        Some(self.native_button(
+            parent(),
+            id,
+            "\u{2003}",
+            Variant::DangerSecondary,
+            Size::Sm,
+            click,
+            |_| {},
+        ))
     }
 
     // A button that asks with Phoenix's confirm modal before running ask.action.
@@ -2466,8 +2395,8 @@ impl Gpui {
         &self,
         parent: impl FnOnce() -> Div,
         label: &'static str,
-        variant: u8,
-        size: u8,
+        variant: Variant,
+        size: Size,
         icon: Option<&'static str>,
         disabled: bool,
         ask: &'static Ask,
@@ -2498,26 +2427,16 @@ impl Gpui {
     ) -> Option<Div> {
         CONFIRM.get()?;
         entity_read()?;
-        let controls = CONTROLS.get().unwrap();
-        let builders = &controls.builders;
-        let mut button = Button([0; 0x400]);
-        let mut out = Div([0; 0x88]);
-        let text = SharedString::new("\u{2003}");
-        // SAFETY: prepared builders consume native button and div buffers.
-        unsafe {
-            let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
-            new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &text);
-            button.0[builders.button_variant] = 3;
-            button.0[controls.button_scale] = 1;
-            self.callback(
-                button.0.as_mut_ptr().add(builders.button_click),
-                [content as usize, name.as_ptr() as usize, name.len()],
-                &INFO_CALLBACK,
-            );
-            let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
-            child(out.0.as_mut_ptr(), parent().0.as_mut_ptr(), button.0.as_mut_ptr());
-        }
-        Some(out)
+        let click = Some((StrAction::words(content as usize, name), &INFO_CALLBACK));
+        Some(self.native_button(
+            parent(),
+            id,
+            "\u{2003}",
+            Variant::DangerSecondary,
+            Size::Sm,
+            click,
+            |_| {},
+        ))
     }
 }
 
@@ -2550,7 +2469,7 @@ mod tests {
         pins.address("builder", m.builder);
         pins.pin("body_offset", Offset(m.body));
 
-        let (text, position) = prepare_tooltip(&image).unwrap_or_else(|refusal| refused("tooltip", refusal));
+        let Tooltip { text, position } = prepare_tooltip(&image).unwrap_or_else(|refusal| refused("tooltip", refusal));
         pins.pin("tooltip.text_offset", Offset(text));
         pins.pin("tooltip.position_offset", Offset(position));
 
@@ -2625,7 +2544,7 @@ mod tests {
     #[test]
     fn hides_the_settings_button_without_an_entity_read() {
         fn content(_: &Gpui, _: &'static str) -> Div {
-            Div([0; 0x88])
+            Div::EMPTY
         }
         VIEWS.get_or_init(|| Views {
             open: 0,
@@ -2638,7 +2557,7 @@ mod tests {
         });
         modals_without_an_entity_read();
         assert!(Gpui
-            .modal_button(|| Div([0; 0x88]), "settings", "Plugin", content)
+            .modal_button(|| Div::EMPTY, "settings", "Plugin", content)
             .is_none());
     }
 
@@ -2649,7 +2568,7 @@ mod tests {
         }
         CONFIRM.get_or_init(|| Confirm::Records { cancel_drop: 0 });
         modals_without_an_entity_read();
-        assert!(Gpui.info_button(|| Div([0; 0x88]), "info", "Plugin", content).is_none());
+        assert!(Gpui.info_button(|| Div::EMPTY, "info", "Plugin", content).is_none());
     }
 
     fn modals_without_an_entity_read() {

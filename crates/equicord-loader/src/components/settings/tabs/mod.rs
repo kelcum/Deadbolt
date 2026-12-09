@@ -2,9 +2,17 @@ pub mod backup_restore;
 pub mod changelog;
 pub mod cloud;
 pub mod equicord;
+mod github;
 pub mod plugins;
 pub mod startup_timings;
 pub mod updater;
+
+const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
+const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
+const LINK: [f32; 4] = [0.6, 0.85, 0.62, 1.0];
+const RED: [f32; 4] = [0.0, 0.8, 0.65, 1.0];
+const YELLOW: [f32; 4] = [0.11, 0.9, 0.55, 1.0];
 
 // Writes a tab's own state file under settings/, whole or not at all. The
 // caller holds its file's lock from its read to here.

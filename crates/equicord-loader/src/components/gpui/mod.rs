@@ -64,20 +64,80 @@ impl CallbackVtable {
     }
 }
 
+#[repr(u8)]
+pub enum Variant {
+    Primary = 0,
+    Secondary = 1,
+    Danger = 2,
+    DangerSecondary = 3,
+    Positive = 4,
+}
+
+#[repr(u8)]
+pub enum Size {
+    Sm = 1,
+    Md = 2,
+}
+
+#[repr(u8)]
+pub enum AlignItems {
+    Center = 4,
+}
+
+#[repr(u8)]
+pub enum Align {
+    Start = 0,
+    FlexEnd = 3,
+    Center = 4,
+    SpaceBetween = 6,
+    SpaceEvenly = 7,
+}
+
+#[derive(Clone, Copy)]
+pub enum Ink {
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy)]
+pub enum Access {
+    Enabled,
+    Disabled,
+}
+
+#[repr(C)]
+struct StrAction {
+    call: usize,
+    arg: *const u8,
+    len: usize,
+}
+
+impl StrAction {
+    fn words(call: usize, arg: &'static str) -> [usize; 3] {
+        [call, arg.as_ptr() as usize, arg.len()]
+    }
+
+    /// # Safety
+    ///
+    /// These words were written by `words`, which takes them from a `&'static str`.
+    unsafe fn arg(&self) -> &'static str {
+        std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.arg, self.len))
+    }
+}
+
 static SWITCH_CALLBACK: CallbackVtable = CallbackVtable::new(on_switch as *const c_void);
 static BUTTON_CALLBACK: CallbackVtable = CallbackVtable::new(on_button as *const c_void);
 static BUTTON_FOR_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_for as *const c_void);
 
-unsafe extern "C" fn on_switch(action: *const [usize; 3], checked: bool, _window: *mut c_void, _app: *mut c_void) {
-    // SAFETY: our GPUI closure captures a change handler and the &'static str id it is called with.
-    unsafe {
-        let [change, id, len] = *action;
-        let change: fn(&'static str, bool) = transmute(change);
-        change(
-            std::str::from_utf8_unchecked(std::slice::from_raw_parts(id as *const u8, len)),
-            checked,
-        );
-    }
+unsafe extern "C" fn on_switch(action: *const StrAction, checked: bool, _window: *mut c_void, _app: *mut c_void) {
+    // SAFETY: our GPUI closure captures a change handler and the id it is called with, written by StrAction::words.
+    let (change, id) = unsafe {
+        (
+            transmute::<usize, fn(&'static str, bool)>((*action).call),
+            (*action).arg(),
+        )
+    };
+    change(id, checked);
 }
 
 unsafe extern "C" fn on_button(action: *const usize, _event: *const c_void, _window: *mut c_void, _app: *mut c_void) {
@@ -87,22 +147,14 @@ unsafe extern "C" fn on_button(action: *const usize, _event: *const c_void, _win
 }
 
 unsafe extern "C" fn on_button_for(
-    action: *const [usize; 3],
+    action: *const StrAction,
     _event: *const c_void,
     _window: *mut c_void,
     app: *mut c_void,
 ) {
-    CLICK_APP.store(app as usize, Ordering::Relaxed);
-    // SAFETY: our GPUI closure captures a click handler and the &'static str it is called with.
-    unsafe {
-        let [click, arg, len] = *action;
-        let click: fn(&'static str) = transmute(click);
-        click(std::str::from_utf8_unchecked(std::slice::from_raw_parts(
-            arg as *const u8,
-            len,
-        )));
-    }
-    CLICK_APP.store(0, Ordering::Relaxed);
+    // SAFETY: our GPUI closure captures a click handler and the arg it is called with, written by StrAction::words.
+    let (click, arg) = unsafe { (transmute::<usize, fn(&'static str)>((*action).call), (*action).arg()) };
+    scoped(&[(&CLICK_APP, app as usize)], || click(arg));
 }
 
 struct Controls {
@@ -116,19 +168,39 @@ struct Controls {
 static CONTROLS: OnceLock<Controls> = OnceLock::new();
 // StyleRefinement::default and the Interactivity hover_style, hitbox behaviour and
 // scroll_offset offsets. See docs/re/hover.md and docs/re/select.md.
-static HOVER: OnceLock<(usize, usize, usize, Option<usize>)> = OnceLock::new();
+static HOVER: OnceLock<Hover> = OnceLock::new();
 // Deferred's into_any and the Div's Interactivity box offset. See docs/re/select.md.
-static OVERLAY: OnceLock<(usize, usize)> = OnceLock::new();
+static OVERLAY: OnceLock<Overlay> = OnceLock::new();
 // Interactivity mouse_down_listeners and element_id offsets, the Window rendered view stack
 // (ptr, len) offsets and App::notify. See docs/re/select.md.
 static DISMISS: OnceLock<(usize, usize, [usize; 2], usize)> = OnceLock::new();
 const STYLE_REFINEMENT_SIZE: usize = 0x280;
 // App's clipboard read, ClipboardItem::text and the drops of the item and the text.
-static CLIPBOARD: OnceLock<(usize, usize, [usize; 2], [usize; 2])> = OnceLock::new();
+static CLIPBOARD: OnceLock<Clipboard> = OnceLock::new();
 // Mana Button icon (Option<IconName> u16) and disabled offsets, Switch disabled offset,
 // and every IconName path with its id.
-static BUTTON_FIELDS: OnceLock<(usize, usize)> = OnceLock::new();
+static BUTTON_FIELDS: OnceLock<ButtonFields> = OnceLock::new();
 static SWITCH_DISABLED: OnceLock<usize> = OnceLock::new();
+struct Hover {
+    default: usize,
+    style: usize,
+    behaviour: usize,
+    scroll: Option<usize>,
+}
+struct Overlay {
+    into_any: usize,
+    interactivity: usize,
+}
+struct Clipboard {
+    read: usize,
+    text: usize,
+    item_drops: [usize; 2],
+    text_drops: [usize; 2],
+}
+struct ButtonFields {
+    icon: usize,
+    disabled: usize,
+}
 static ICONS: OnceLock<Vec<(String, u16)>> = OnceLock::new();
 static CLICK_APP: AtomicUsize = AtomicUsize::new(0);
 static IMAGE_APP: AtomicUsize = AtomicUsize::new(0);
@@ -137,13 +209,41 @@ static IMAGE_SKIP_LOGGED: crate::LogOnce = crate::LogOnce::new();
 pub use modal::with_window;
 
 pub fn render_with_app<R>(app: *mut c_void, render: impl FnOnce() -> R) -> R {
-    IMAGE_APP.store(app as usize, Ordering::Relaxed);
-    let rendered = render();
-    IMAGE_APP.store(0, Ordering::Relaxed);
-    rendered
+    scoped(&[(&IMAGE_APP, app as usize)], render)
 }
 
-fn prepare_clipboard(image: &Image) -> Result<(usize, usize, [usize; 2], [usize; 2]), String> {
+fn scoped<R>(values: &[(&AtomicUsize, usize)], run: impl FnOnce() -> R) -> R {
+    struct Clear<'a>(&'a [(&'a AtomicUsize, usize)]);
+    impl Drop for Clear<'_> {
+        fn drop(&mut self) {
+            for (cell, _) in self.0 {
+                cell.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+    for (cell, value) in values {
+        cell.store(*value, Ordering::Relaxed);
+    }
+    let _clear = Clear(values);
+    run()
+}
+
+// Native text borrows its string for as long as Phoenix keeps the element.
+pub fn intern(text: String) -> &'static str {
+    static TEXTS: std::sync::Mutex<Option<std::collections::HashSet<&'static str>>> = std::sync::Mutex::new(None);
+    let mut texts = crate::utils::sync::lock(&TEXTS);
+    let texts = texts.get_or_insert_default();
+    match texts.get(text.as_str()) {
+        Some(text) => text,
+        None => {
+            let text: &'static str = Box::leak(text.into_boxed_str());
+            texts.insert(text);
+            text
+        }
+    }
+}
+
+fn prepare_clipboard(image: &Image) -> Result<Clipboard, String> {
     let calls = |function: usize| -> Vec<usize> {
         image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
             direct_calls(image, start, end - start, false).unwrap_or_default()
@@ -262,10 +362,16 @@ fn prepare_clipboard(image: &Image) -> Result<(usize, usize, [usize; 2], [usize;
         })
         .chain(from_paste_error)
         .collect();
-    crate::utils::image::unique(found, "clipboard read")
+    let (read, text, item_drops, text_drops) = crate::utils::image::unique(found, "clipboard read")?;
+    Ok(Clipboard {
+        read,
+        text,
+        item_drops,
+        text_drops,
+    })
 }
 
-fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize, usize, Option<usize>), String> {
+fn prepare_hover(image: &Image, text_block: usize) -> Result<Hover, String> {
     let (_, args) = locate::abi(image);
     let calls = |function: usize| -> Vec<usize> {
         image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
@@ -285,12 +391,7 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize, usiz
             image
                 .decoder(start, end - start)?
                 .into_iter()
-                .any(|ins| {
-                    ins.mnemonic() == Mnemonic::Mov
-                        && ins.op0_register() == args[2]
-                        && ins.op1_kind() == OpKind::Immediate32
-                        && ins.immediate32() as usize == STYLE_REFINEMENT_SIZE
-                })
+                .any(|ins| locate::mov_imm32(&ins, args[2]) == Some(STYLE_REFINEMENT_SIZE))
                 .then_some(default)
         })
         .collect();
@@ -367,10 +468,15 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize, usiz
     if offset + 8 > size_of::<Svg>() {
         return Err("hover style outside the svg".to_owned());
     }
-    Ok((default, offset, behaviour, scroll))
+    Ok(Hover {
+        default,
+        style: offset,
+        behaviour,
+        scroll,
+    })
 }
 
-fn prepare_overlay(image: &Image, style_mut: usize) -> Result<(usize, usize), String> {
+fn prepare_overlay(image: &Image, style_mut: usize) -> Result<Overlay, String> {
     // Phoenix calls deferred() out of line once and boxes the result right after.
     let sites: Vec<usize> = image
         .locations_at_column(b"elements/deferred.rs", 27)
@@ -398,7 +504,10 @@ fn prepare_overlay(image: &Image, style_mut: usize) -> Result<(usize, usize), St
         .map(|ins| ins.memory_displacement64() as usize)
         .collect();
     match loads[..] {
-        [.., interactivity, _] if interactivity + 8 <= size_of::<Div>() => Ok((into_any, interactivity)),
+        [.., interactivity, _] if interactivity + 8 <= size_of::<Div>() => Ok(Overlay {
+            into_any,
+            interactivity,
+        }),
         _ => Err("Div style accessor changed".to_owned()),
     }
 }
@@ -553,7 +662,7 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
     Ok((mouse_down, element_id, views, notify))
 }
 
-fn prepare_button_fields(image: &Image, button_size: usize) -> Result<(usize, usize), String> {
+fn prepare_button_fields(image: &Image, button_size: usize) -> Result<ButtonFields, String> {
     let stack = |ins: &Instruction| matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP);
     // icon_button(id, IconName, label) right after a translated label: the sessions page's
     // log out button, and the Clear button (its English label sits right before its key).
@@ -630,7 +739,7 @@ fn prepare_button_fields(image: &Image, button_size: usize) -> Result<(usize, us
     if icon + 2 > button_size || disabled >= button_size {
         return Err("button icon or disabled field outside the button".to_owned());
     }
-    Ok((icon, disabled))
+    Ok(ButtonFields { icon, disabled })
 }
 
 // Switch::new clears the two flags after the checked byte with one word store; disabled is the first.
@@ -656,9 +765,21 @@ fn prepare_switch_disabled(image: &Image, switch_new: usize, switch_size: usize)
     Ok(disabled)
 }
 
+fn keep<T>(cell: &OnceLock<T>, found: Result<T, String>, off: &str) {
+    match found {
+        Ok(found) => {
+            let _ = cell.set(found);
+        }
+        Err(err) => crate::log(&format!("settings: {off}: {err}")),
+    }
+}
+
 pub fn prepare(image: &Image, developer_mode: usize) -> Result<(), String> {
     let result = prepare_controls(image, developer_mode);
-    let _ = PREPARED.set(result.is_ok());
+    let _ = PREPARED.set(match result {
+        Ok(()) => locate::Readiness::Ready,
+        Err(_) => locate::Readiness::Unavailable,
+    });
     result
 }
 
@@ -666,48 +787,37 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
     let basics = BASICS.get().ok_or("GPUI builders not located")?;
     let controls = controls(image, developer_mode, basics)?;
     artwork::ready(controls.builders.allocate);
-    match prepare_hover(image, basics.text_block) {
-        Ok(hover) => {
-            let _ = HOVER.set(hover);
-        }
-        Err(err) => crate::log(&format!("settings: hover styles unavailable: {err}")),
-    }
-    match prepare_overlay(image, basics.style_mut) {
-        Ok(overlay) => {
-            let _ = OVERLAY.set(overlay);
-        }
-        Err(err) => crate::log(&format!("settings: dropdown overlays off: {err}")),
-    }
-    match prepare_dismiss(image, basics.into_any) {
-        Ok(dismiss) => {
-            let _ = DISMISS.set(dismiss);
-        }
-        Err(err) => crate::log(&format!("settings: dropdown outside clicks and scrolling off: {err}")),
-    }
-    match prepare_clipboard(image) {
-        Ok(clipboard) => {
-            let _ = CLIPBOARD.set(clipboard);
-        }
-        Err(err) => crate::log(&format!("settings: clipboard unavailable: {err}")),
-    }
-    match prepare_button_fields(image, controls.builders.button_size) {
-        Ok(fields) => {
-            let _ = BUTTON_FIELDS.set(fields);
-        }
-        Err(err) => crate::log(&format!("settings: button icons and disabled buttons off: {err}")),
-    }
-    match prepare_switch_disabled(image, controls.builders.switch_new, controls.builders.switch_size) {
-        Ok(disabled) => {
-            let _ = SWITCH_DISABLED.set(disabled);
-        }
-        Err(err) => crate::log(&format!("settings: disabled switches unavailable: {err}")),
-    }
-    match locate::icon_names(image, "icons/Settings.svg") {
-        Ok(icons) => {
-            let _ = ICONS.set(icons);
-        }
-        Err(err) => crate::log(&format!("settings: native icon names unavailable: {err}")),
-    }
+    keep(
+        &HOVER,
+        prepare_hover(image, basics.text_block),
+        "hover styles unavailable",
+    );
+    keep(
+        &OVERLAY,
+        prepare_overlay(image, basics.style_mut),
+        "dropdown overlays off",
+    );
+    keep(
+        &DISMISS,
+        prepare_dismiss(image, basics.into_any),
+        "dropdown outside clicks and scrolling off",
+    );
+    keep(&CLIPBOARD, prepare_clipboard(image), "clipboard unavailable");
+    keep(
+        &BUTTON_FIELDS,
+        prepare_button_fields(image, controls.builders.button_size),
+        "button icons and disabled buttons off",
+    );
+    keep(
+        &SWITCH_DISABLED,
+        prepare_switch_disabled(image, controls.builders.switch_new, controls.builders.switch_size),
+        "disabled switches unavailable",
+    );
+    keep(
+        &ICONS,
+        locate::icon_names(image, "icons/Settings.svg"),
+        "native icon names unavailable",
+    );
     if let Err(err) = &controls.builders.svg {
         crate::log(&format!("settings: vector artwork off: {err}"));
     }
@@ -814,19 +924,35 @@ fn controls(image: &Image, developer_mode: usize, basics: &Basics) -> Result<Con
     })
 }
 
+impl Div {
+    const EMPTY: Div = Div([0; 0x88]);
+
+    unsafe fn interactivity(&mut self, overlay: &Overlay) -> *mut u8 {
+        // SAFETY: the caller's Div boxes its Interactivity at the located offset.
+        unsafe {
+            self.0
+                .as_mut_ptr()
+                .add(overlay.interactivity)
+                .cast::<*mut u8>()
+                .read_unaligned()
+        }
+    }
+}
+
+unsafe fn allocate<T>(align: usize, size: usize) -> *mut T {
+    // SAFETY: the located allocator takes an alignment and a size, as Phoenix's own callers pass them.
+    let allocate: extern "C" fn(usize, usize) -> *mut T =
+        unsafe { transmute(CONTROLS.get().unwrap().builders.allocate) };
+    allocate(align, size)
+}
+
 pub struct Gpui;
 
 impl Gpui {
-    pub fn new(_base: usize) -> Gpui {
-        Gpui
-    }
-
     fn callback(&self, target: *mut u8, action: [usize; 3], vtable: &'static CallbackVtable) {
-        let controls = &CONTROLS.get().unwrap().builders;
         // SAFETY: Phoenix allocates and later drops this Rc using its own allocator.
         unsafe {
-            let allocate: extern "C" fn(usize, usize) -> *mut Callback = transmute(controls.allocate);
-            let rc = allocate(align_of::<Callback>(), size_of::<Callback>());
+            let rc = allocate::<Callback>(align_of::<Callback>(), size_of::<Callback>());
             rc.write(Callback {
                 strong: 1,
                 weak: 1,
@@ -840,7 +966,7 @@ impl Gpui {
         }
     }
 
-    pub fn button(&self, parent: Div, label: &'static str, variant: u8, click: fn()) -> Div {
+    pub fn button(&self, parent: Div, label: &'static str, variant: Variant, click: fn()) -> Div {
         let id = if cfg!(windows) {
             label.trim()
         } else {
@@ -855,10 +981,10 @@ impl Gpui {
         parent: Div,
         arg: &'static str,
         label: &'static str,
-        variant: u8,
+        variant: Variant,
         click: fn(&'static str),
     ) -> Div {
-        let action = [click as usize, arg.as_ptr() as usize, arg.len()];
+        let action = StrAction::words(click as usize, arg);
         self.any_button(parent, arg, label, variant, action, &BUTTON_FOR_CALLBACK)
     }
 
@@ -868,7 +994,7 @@ impl Gpui {
 
     // Only inside a button_for click, which provides the app.
     pub fn clipboard_text(&self) -> Option<String> {
-        let &(read, text, item_drops, text_drops) = CLIPBOARD.get()?;
+        let clipboard = CLIPBOARD.get()?;
         let app = CLICK_APP.load(Ordering::Relaxed);
         if app == 0 {
             return None;
@@ -878,22 +1004,22 @@ impl Gpui {
         // None is a first word of usize::MAX. Phoenix's own drops free the item and text,
         // since only Phoenix's allocator can.
         unsafe {
-            let read: extern "C" fn(*mut [usize; 3], usize) = transmute(read);
+            let read: extern "C" fn(*mut [usize; 3], usize) = transmute(clipboard.read);
             read(&mut item, app);
             if item[0] == usize::MAX {
                 return None;
             }
-            let text: extern "C" fn(*mut [usize; 3], *const [usize; 3]) = transmute(text);
+            let text: extern "C" fn(*mut [usize; 3], *const [usize; 3]) = transmute(clipboard.text);
             text(&mut string, &item);
             let pasted = (string[0] != usize::MAX).then(|| {
                 let pasted =
                     String::from_utf8_lossy(std::slice::from_raw_parts(string[1] as *const u8, string[2])).into_owned();
-                for drop in text_drops {
+                for drop in clipboard.text_drops {
                     transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut string);
                 }
                 pasted
             });
-            for drop in item_drops {
+            for drop in clipboard.item_drops {
                 transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut item);
             }
             pasted
@@ -901,14 +1027,14 @@ impl Gpui {
     }
 
     // A Mana button with a leading icon (an IconName path such as "icons/Trash.svg").
-    // A disabled button never calls click. size is Mana's Xs 0, Sm 1 or Md 2, wide fills the parent.
+    // A disabled button never calls click. wide fills the parent.
     #[allow(clippy::too_many_arguments)]
     pub fn button_with(
         &self,
         parent: Div,
         label: &'static str,
-        variant: u8,
-        size: u8,
+        variant: Variant,
+        size: Size,
         wide: bool,
         icon: Option<&'static str>,
         disabled: bool,
@@ -934,21 +1060,21 @@ impl Gpui {
         parent: Div,
         id: &'static str,
         label: &'static str,
-        variant: u8,
+        variant: Variant,
         action: [usize; 3],
         vtable: &'static CallbackVtable,
     ) -> Div {
-        self.any_button_with(parent, id, label, variant, 1, false, None, false, action, vtable)
+        self.any_button_with(parent, id, label, variant, Size::Sm, false, None, false, action, vtable)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn any_button_with(
         &self,
-        mut parent: Div,
+        parent: Div,
         id: &'static str,
         label: &'static str,
-        variant: u8,
-        size: u8,
+        variant: Variant,
+        size: Size,
         wide: bool,
         icon: Option<&'static str>,
         disabled: bool,
@@ -956,46 +1082,63 @@ impl Gpui {
         vtable: &'static CallbackVtable,
     ) -> Div {
         let controls = CONTROLS.get().unwrap();
-        let builders = &controls.builders;
-        let mut button = Button([0; 0x400]);
-        let mut out = Div([0; 0x88]);
-        let text = SharedString::new(label);
+        let fields = BUTTON_FIELDS.get();
         let icon = icon.and_then(|path| ICONS.get()?.iter().find(|(name, _)| name == path).map(|&(_, id)| id));
-        // SAFETY: prepared builders consume native button and div buffers. The icon,
-        // disabled and full width offsets were checked against the button size.
-        unsafe {
-            let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
-            new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &text);
-            button.0[builders.button_variant] = variant;
-            button.0[controls.button_scale] = size;
+        let extra = |button: &mut Button| {
             if let (true, Some(at)) = (wide, controls.button_wide) {
                 button.0[at] = 1;
             }
-            if let (Some(icon), Some(&(at, _))) = (icon, BUTTON_FIELDS.get()) {
+            if let (Some(icon), Some(&ButtonFields { icon: at, .. })) = (icon, fields) {
                 button.0[at..at + 2].copy_from_slice(&icon.to_le_bytes());
             }
-            if let (true, Some(&(_, at))) = (disabled, BUTTON_FIELDS.get()) {
+            if let (true, Some(&ButtonFields { disabled: at, .. })) = (disabled, fields) {
                 button.0[at] = 1;
             }
-            if !disabled {
+        };
+        let click = (!disabled).then_some((action, vtable));
+        if disabled && fields.is_none() {
+            let dimmed = self.style(self.div(), |style| style.opacity(0.5));
+            return self.child(
+                parent,
+                self.native_button(dimmed, id, label, variant, size, click, extra),
+            );
+        }
+        self.native_button(parent, id, label, variant, size, click, extra)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn native_button(
+        &self,
+        mut parent: Div,
+        id: &'static str,
+        label: &'static str,
+        variant: Variant,
+        size: Size,
+        click: Option<([usize; 3], &'static CallbackVtable)>,
+        extra: impl FnOnce(&mut Button),
+    ) -> Div {
+        let controls = CONTROLS.get().unwrap();
+        let builders = &controls.builders;
+        let mut button = Button([0; 0x400]);
+        let mut out = Div::EMPTY;
+        // SAFETY: prepared builders consume native button and div buffers.
+        unsafe {
+            let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
+            new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &SharedString::new(label));
+            button.0[builders.button_variant] = variant as u8;
+            button.0[controls.button_scale] = size as u8;
+            extra(&mut button);
+            if let Some((action, vtable)) = click {
                 self.callback(button.0.as_mut_ptr().add(builders.button_click), action, vtable);
             }
             let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
-            if disabled && BUTTON_FIELDS.get().is_none() {
-                let mut dimmed = self.style(self.div(), |style| {
-                    style.put(style.layout.opacity, 1u32);
-                    style.put(style.layout.opacity + 4, 0.5f32);
-                });
-                child(out.0.as_mut_ptr(), dimmed.0.as_mut_ptr(), button.0.as_mut_ptr());
-                return self.child(parent, out);
-            }
             child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
         }
         out
     }
 
     pub fn flex(&self, mut div: Div) -> Div {
-        let mut out = Div([0; 0x88]);
+        let mut out = Div::EMPTY;
         // SAFETY: the native builder moves the div into the return buffer.
         unsafe {
             let flex: extern "C" fn(*mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_flex);
@@ -1036,7 +1179,7 @@ impl Gpui {
         });
         let root = self.style(self.stack(0.0), |style| {
             style.width(1.0);
-            style.put(style.layout.align_items, 4u8);
+            style.align_items(AlignItems::Center);
         });
         self.child(root, content)
     }
@@ -1057,6 +1200,33 @@ impl Gpui {
             style.px::<1>(style.layout.size + 8, 1.0);
             style.background([0.65, 0.05, 0.65, 0.18]);
         })
+    }
+
+    /// # Safety
+    ///
+    /// `element` holds an AnyElement that Phoenix's into_any built and nothing else owns.
+    unsafe fn push_element(&self, div: &mut Div, element: &mut [u64; 4]) {
+        let basics = BASICS.get().unwrap();
+        // SAFETY: the Div's children Vec takes the AnyElement over.
+        unsafe {
+            let push: extern "C" fn(*mut u8, *mut u64) = transmute(basics.push);
+            push(div.0.as_mut_ptr().add(basics.children), element.as_mut_ptr());
+        }
+    }
+
+    fn hover_refinement(&self, hover: &Hover, apply: impl FnOnce(&Style)) -> *mut u8 {
+        // SAFETY: StyleRefinement::default fills a block of its size from Phoenix's allocator. gpui owns
+        // the Box<StyleRefinement> once it is written into an element and frees it with that element.
+        unsafe {
+            let refinement = allocate::<u8>(8, STYLE_REFINEMENT_SIZE);
+            let default: extern "C" fn(*mut u8) = transmute(hover.default);
+            default(refinement);
+            apply(&Style {
+                ptr: refinement,
+                layout: &CONTROLS.get().unwrap().builders.layout,
+            });
+            refinement
+        }
     }
 
     fn svg_layer(&self, div: Div, asset: &'static str, layout: impl FnOnce(&Style)) -> Div {
@@ -1084,7 +1254,6 @@ impl Gpui {
             let new: extern "C" fn(*mut u8, *const u8) = transmute(svg.new);
             let path: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(svg.path);
             let into_any: extern "C" fn(*mut u64, *mut u8) = transmute(svg.into_any);
-            let push: extern "C" fn(*mut u8, *mut u64) = transmute(basics.push);
             new(initial.0.as_mut_ptr(), basics.location as *const u8);
             path(art.0.as_mut_ptr(), initial.0.as_mut_ptr(), asset.as_ptr(), asset.len());
             let ptr = art.0.as_ptr().add(svg.style_box).cast::<*mut u8>().read_unaligned();
@@ -1093,30 +1262,20 @@ impl Gpui {
                 layout: &controls.layout,
             };
             style.put(style.layout.position, 1u8);
-            style.put(style.layout.text_color, 1u32);
-            style.put(style.layout.text_color + 4, [0.0f32, 0.0, 1.0, 1.0]);
+            style.some(style.layout.text_color, [0.0f32, 0.0, 1.0, 1.0]);
             layout(&style);
-            if let (Some(color), Some(&(default, offset, _, _))) = (hover, HOVER.get()) {
-                // gpui owns the Box<StyleRefinement> and frees it with the element.
-                let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
-                let default: extern "C" fn(*mut u8) = transmute(default);
-                let refinement = allocate(8, STYLE_REFINEMENT_SIZE);
-                default(refinement);
-                let hover = Style {
-                    ptr: refinement,
-                    layout: &controls.layout,
-                };
-                hover.put(hover.layout.text_color, 1u32);
-                hover.put(hover.layout.text_color + 4, color);
+            if let (Some(color), Some(hover)) = (hover, HOVER.get()) {
+                let refinement = self.hover_refinement(hover, |style| style.some(style.layout.text_color, color));
                 art.0
                     .as_mut_ptr()
-                    .add(offset)
+                    .add(hover.style)
                     .cast::<*mut u8>()
                     .write_unaligned(refinement);
             }
             into_any(element.as_mut_ptr(), art.0.as_mut_ptr());
-            push(div.0.as_mut_ptr().add(basics.children), element.as_mut_ptr());
         }
+        // SAFETY: into_any just built the AnyElement in element, and the Div takes it over.
+        unsafe { self.push_element(&mut div, &mut element) };
         div
     }
 
@@ -1130,14 +1289,13 @@ impl Gpui {
             },
         );
         let card = self.svg_layer(card, pattern, |style| {
-            let percent = |fraction: f32| (u64::from(fraction.to_bits()) << 32) | 2;
             // GPUI fits SVGs inside their bounds. Extend the donation art into the clipped edges.
             if donations {
-                style.put(style.layout.inset, [percent(-0.05); 4]);
-                style.put(style.layout.size, [percent(1.1); 2]);
+                style.lengths::<4>(style.layout.inset, locate::Length::Percent(-0.05));
+                style.lengths::<2>(style.layout.size, locate::Length::Percent(1.1));
             } else {
                 style.px::<4>(style.layout.inset, 0.0);
-                style.put(style.layout.size, [percent(1.0); 2]);
+                style.lengths::<2>(style.layout.size, locate::Length::Percent(1.0));
             }
             style.put(style.layout.text_color + 4, [0.0f32, 0.0, 1.0, 0.70]);
         });
@@ -1172,7 +1330,7 @@ impl Gpui {
             return layer;
         }
         let mut img = Svg([0; 0x600]);
-        let mut out = Div([0; 0x88]);
+        let mut out = Div::EMPTY;
         // SAFETY: the decoded builders construct and consume the host Img. The last
         // argument is what the balance card passes there: its Location, or the App.
         unsafe {
@@ -1202,8 +1360,12 @@ impl Gpui {
         })
     }
 
-    pub fn card_text(&self, text: &'static str, size: f32, bold: bool, dark: bool) -> Div {
-        let color = [0.0, 0.0, if dark { 0.10 } else { 1.0 }, 1.0];
+    pub fn card_text(&self, text: &'static str, size: f32, bold: bool, ink: Ink) -> Div {
+        let lightness = match ink {
+            Ink::Light => 1.0,
+            Ink::Dark => 0.10,
+        };
+        let color = [0.0, 0.0, lightness, 1.0];
         let line = self.text(
             text,
             if cfg!(windows) { size } else { size + 3.0 },
@@ -1217,13 +1379,11 @@ impl Gpui {
         let mut line = self.style(self.div(), |style| {
             style.px::<1>(style.layout.font_size, size);
             if weight > 0.0 {
-                style.put(style.layout.font_weight, 1u32);
-                style.put(style.layout.font_weight + 4, weight);
+                style.some(style.layout.font_weight, weight);
             }
-            style.put(style.layout.text_color, 1u32);
-            style.put(style.layout.text_color + 4, color);
+            style.some(style.layout.text_color, color);
         });
-        let mut out = Div([0; 0x88]);
+        let mut out = Div::EMPTY;
         let mut child = SharedString::new(text);
         // SAFETY: the native builder appends the borrowed string element and moves the Div to out.
         unsafe {
@@ -1255,7 +1415,7 @@ impl Gpui {
                         style.px::<4>(style.layout.padding, 3.0);
                     } else {
                         style.px::<1>(style.layout.flex_basis, 0.0);
-                        style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
+                        style.grow();
                         style.px::<1>(style.layout.min_size, 200.0);
                     }
                 });
@@ -1266,7 +1426,7 @@ impl Gpui {
                     style.background(color);
                 });
             }
-            let button = self.button(cell, label, 1, click);
+            let button = self.button(cell, label, Variant::Secondary, click);
             if icon.is_empty() {
                 row = self.child(row, button);
                 continue;
@@ -1274,8 +1434,8 @@ impl Gpui {
             let layer = self.style(self.flex(self.div()), |style| {
                 style.put(style.layout.position, 1u8);
                 style.px::<4>(style.layout.inset, 0.0);
-                style.put(style.layout.align_items, 4u8);
-                style.put(style.layout.justify_content, 4u8);
+                style.align_items(AlignItems::Center);
+                style.justify_content(Align::Center);
             });
             let group = self.style(self.div(), |style| {
                 style.px::<1>(style.layout.size, label_width + icon_width);
@@ -1304,7 +1464,7 @@ impl Gpui {
         checked: bool,
         change: fn(&'static str, bool),
     ) -> Div {
-        self.switch_with(id, title, description, checked, false, change)
+        self.switch_with(id, title, description, checked, Access::Enabled, change)
     }
 
     // A disabled switch never calls change. Without the native flag it is dimmed instead.
@@ -1314,13 +1474,17 @@ impl Gpui {
         title: &'static str,
         description: &'static str,
         checked: bool,
-        disabled: bool,
+        access: Access,
         change: fn(&'static str, bool),
     ) -> Div {
+        let disabled = match access {
+            Access::Enabled => false,
+            Access::Disabled => true,
+        };
         let change: fn(&'static str, bool) = if disabled { |_, _| {} } else { change };
         let controls = CONTROLS.get().unwrap();
         let mut switch = Switch([0; 0x258]);
-        let mut out = Div([0; 0x88]);
+        let mut out = Div::EMPTY;
         let ptr = switch.0.as_mut_ptr();
         // SAFETY: the identified optional strings and callback are empty in Switch::new.
         unsafe {
@@ -1339,7 +1503,7 @@ impl Gpui {
             }
             self.callback(
                 ptr.add(controls.builders.switch_change),
-                [change as usize, id.as_ptr() as usize, id.len()],
+                StrAction::words(change as usize, id),
                 &SWITCH_CALLBACK,
             );
             let into_div: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(controls.builders.switch_into_div);
@@ -1348,15 +1512,12 @@ impl Gpui {
         if !disabled || SWITCH_DISABLED.get().is_some() {
             return out;
         }
-        self.style(out, |style| {
-            style.put(style.layout.opacity, 1u32);
-            style.put(style.layout.opacity + 4, 0.5f32);
-        })
+        self.style(out, |style| style.opacity(0.5))
     }
 
     pub fn div(&self) -> Div {
         let basics = BASICS.get().unwrap();
-        let mut d = Div([0u8; 0x88]);
+        let mut d = Div::EMPTY;
         // SAFETY: calling Discord's div_new with its native ABI.
         unsafe {
             let f: extern "C" fn(*mut u8, *const u8) -> *mut u8 = transmute(basics.div_new);
@@ -1366,7 +1527,7 @@ impl Gpui {
     }
 
     pub fn flex_col(&self, mut d: Div) -> Div {
-        let mut out = Div([0u8; 0x88]);
+        let mut out = Div::EMPTY;
         // SAFETY: div_flex_col(sret, self); copies the 0x88 handle self->sret.
         unsafe {
             let f: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(BASICS.get().unwrap().flex_col);
@@ -1375,12 +1536,12 @@ impl Gpui {
         out
     }
 
-    pub fn text_block(&self, title: &SharedString, subtitle: &SharedString) -> Div {
+    pub fn text_block(&self, title: &'static str, subtitle: &'static str) -> Div {
+        let (title, subtitle) = (SharedString::new(title), SharedString::new(subtitle));
         if !cfg!(windows) {
             let mut parent = self.flex_col(self.flex(self.div()));
-            for text in [title, subtitle] {
-                let mut out = Div([0; 0x88]);
-                let mut text = *text;
+            for mut text in [title, subtitle] {
+                let mut out = Div::EMPTY;
                 unsafe {
                     let add: extern "C" fn(*mut u8, *mut u8, *mut SharedString) =
                         transmute(BASICS.get().unwrap().div_child_text);
@@ -1390,18 +1551,18 @@ impl Gpui {
             }
             return parent;
         }
-        let mut out = Div([0u8; 0x88]);
+        let mut out = Div::EMPTY;
         // SAFETY: text_block(sret, *const SharedString, *const SharedString).
         unsafe {
             let f: extern "C" fn(*mut u8, *const SharedString, *const SharedString) -> *mut u8 =
                 transmute(BASICS.get().unwrap().text_block);
-            f(out.0.as_mut_ptr(), title, subtitle);
+            f(out.0.as_mut_ptr(), &title, &subtitle);
         }
         out
     }
 
     pub fn child(&self, mut parent: Div, mut child: Div) -> Div {
-        let mut out = Div([0u8; 0x88]);
+        let mut out = Div::EMPTY;
         // SAFETY: div_child_div(sret, self, child); child is converted and pushed
         // into self's children, then self is copied to sret.
         unsafe {
@@ -1455,12 +1616,12 @@ mod tests {
                 continue;
             };
             let basics = locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
-            let (default, style, behaviour, scroll) = prepare_hover(&image, basics.text_block).unwrap();
+            let hover = prepare_hover(&image, basics.text_block).unwrap();
             let mut pins = Pins::open(&image, "gpui.hover");
-            pins.address("default_style", default);
-            pins.pin("style_offset", Offset(style));
-            pins.pin("behaviour_offset", Offset(behaviour));
-            pins.pin("scroll_offset", scroll.map(Offset));
+            pins.address("default_style", hover.default);
+            pins.pin("style_offset", Offset(hover.style));
+            pins.pin("behaviour_offset", Offset(hover.behaviour));
+            pins.pin("scroll_offset", hover.scroll.map(Offset));
         }
     }
 
@@ -1518,10 +1679,10 @@ mod tests {
                 continue;
             };
             let basics = locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
-            let (into_any, interactivity) = prepare_overlay(&image, basics.style_mut).unwrap();
+            let overlay = prepare_overlay(&image, basics.style_mut).unwrap();
             let mut pins = Pins::open(&image, "gpui.overlay");
-            pins.address("deferred_into_any", into_any);
-            pins.pin("interactivity_offset", Offset(interactivity));
+            pins.address("deferred_into_any", overlay.into_any);
+            pins.pin("interactivity_offset", Offset(overlay.interactivity));
         }
     }
 
@@ -1531,12 +1692,12 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let (read, text, item_drops, text_drops) = prepare_clipboard(&image).unwrap();
+            let clipboard = prepare_clipboard(&image).unwrap();
             let mut pins = Pins::open(&image, "gpui.clipboard");
-            pins.address("read", read);
-            pins.address("text", text);
-            pins.addresses("item_drops", item_drops);
-            pins.addresses("text_drops", text_drops);
+            pins.address("read", clipboard.read);
+            pins.address("text", clipboard.text);
+            pins.addresses("item_drops", clipboard.item_drops);
+            pins.addresses("text_drops", clipboard.text_drops);
         }
     }
 
@@ -1567,12 +1728,12 @@ mod tests {
             let basics = locate::basics(&image, developer_mode).unwrap();
             let controls = controls(&image, developer_mode, &basics).unwrap();
             let builders = &controls.builders;
-            let (icon, button_disabled) = prepare_button_fields(&image, builders.button_size).unwrap();
+            let fields = prepare_button_fields(&image, builders.button_size).unwrap();
             let disabled = prepare_switch_disabled(&image, builders.switch_new, builders.switch_size).unwrap();
             let names = locate::icon_names(&image, "icons/Settings.svg").unwrap();
             let mut pins = Pins::open(&image, "gpui.fields");
-            pins.pin("button_icon_offset", Offset(icon));
-            pins.pin("button_disabled_offset", Offset(button_disabled));
+            pins.pin("button_icon_offset", Offset(fields.icon));
+            pins.pin("button_disabled_offset", Offset(fields.disabled));
             pins.pin("switch_disabled_offset", Offset(disabled));
             for (pin, path) in [
                 ("icons.refresh", "icons/Refresh.svg"),

@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 
 use crate::api::{recognition, settings_model};
 use crate::components::artwork;
-use crate::components::gpui::{Div, Gpui, SharedString};
+use crate::components::gpui::{Div, Gpui, Ink};
 use crate::patches::relaunch;
 use crate::{home, log};
 
@@ -75,7 +75,6 @@ fn contributors() {
 }
 
 pub fn render(g: &Gpui) -> Div {
-    let text = |title, description| g.text_block(&SharedString::new(title), &SharedString::new(description));
     let flags = recognition::flags();
     let equicord_donor = flags & recognition::EQUICORD_DONOR != 0;
     let vencord_donor = flags & recognition::VENCORD_DONOR != 0;
@@ -86,27 +85,25 @@ pub fn render(g: &Gpui) -> Div {
         (artwork::DONOR_EMOJI, [0.63, 0.07, 0.14, 1.0])
     };
     let support = g.recognition_card(artwork::DONATIONS, mascot, 148.0, color);
+    let ink = if vencord_donor { Ink::Dark } else { Ink::Light };
     let support = if donor {
         let description = match (equicord_donor, vencord_donor) {
             (true, true) => "Equicord and Vencord users can see your donor badges. Manage Equicord perks in its server or contact @vending.machine about your Vencord badge.",
             (false, true) => "All Vencord users can see your badge! You can manage your perks by messaging @vending.machine.",
             _ => "All Equicord users can see your badge! You can manage your perks by making a ticket in Equicord's server.",
         };
-        let support = g.child(support, g.card_text("Donations", 13.0, false, vencord_donor));
-        let support = g.child(
-            support,
-            g.card_text("Thank you for donating!", 16.0, true, vencord_donor),
-        );
-        g.child(support, g.card_text(description, 13.0, false, vencord_donor))
+        let support = g.child(support, g.card_text("Donations", 13.0, false, ink));
+        let support = g.child(support, g.card_text("Thank you for donating!", 16.0, true, ink));
+        g.child(support, g.card_text(description, 13.0, false, ink))
     } else {
-        let support = g.child(support, g.card_text("Support the Project", 16.0, true, false));
+        let support = g.child(support, g.card_text("Support the Project", 16.0, true, Ink::Light));
         g.child(
             support,
             g.card_text(
                 "Please consider supporting the development of Equicord by donating!",
                 13.0,
                 false,
-                false,
+                Ink::Light,
             ),
         )
     };
@@ -123,11 +120,11 @@ pub fn render(g: &Gpui) -> Div {
     );
 
     let actions = g.stack(10.0);
-    let actions = g.child(actions, text(
+    let actions = g.child(actions, g.text_block(
         "Quick Actions",
         "Common actions you might want to perform. These shortcuts give you quick access to frequently used features without navigating through menus.",
     ));
-    let action_card = g.card(0.0, 3.0, [0.65, 0.08, 0.52, 0.05], true);
+    let action_card = g.card(0.0, 3.0, super::SURFACE, true);
     let action_row = g.action_row(
         true,
         None,
@@ -150,7 +147,7 @@ pub fn render(g: &Gpui) -> Div {
     let actions = g.child(actions, g.child(action_card, action_row));
 
     let client = g.stack(16.0);
-    let client = g.child(client, text(
+    let client = g.child(client, g.text_block(
         "Client Settings",
         "Configure how Equicord behaves and integrates with Discord. These settings affect the Discord client's appearance and behavior.",
     ));
@@ -181,15 +178,15 @@ pub fn render(g: &Gpui) -> Div {
             138.0,
             [0.112, 0.74, 0.73, 1.0],
         );
-        let card = g.child(card, g.card_text("Contributions", 13.0, false, true));
-        let card = g.child(card, g.card_text("Thank you for contributing!", 16.0, true, true));
+        let card = g.child(card, g.card_text("Contributions", 13.0, false, Ink::Dark));
+        let card = g.child(card, g.card_text("Thank you for contributing!", 16.0, true, Ink::Dark));
         let card = g.child(
             card,
             g.card_text(
                 "Since you've contributed to Equicord, you have a contributor badge.",
                 13.0,
                 false,
-                true,
+                Ink::Dark,
             ),
         );
         let card = g.child(

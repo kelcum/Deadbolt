@@ -1,6 +1,6 @@
 #[cfg(windows)]
 use std::collections::BTreeMap;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -23,16 +23,7 @@ const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
 const ICON: [f32; 4] = [0.0, 0.0, 0.73, 1.0];
 
 // GPUI AlignItems / JustifyContent discriminants.
-const START: u8 = 0;
-const FLEX_END: u8 = 3;
-const CENTER: u8 = 4;
-const SPACE_BETWEEN: u8 = 6;
-const SPACE_EVENLY: u8 = 7;
-
-// Mana button variants.
-const PRIMARY: u8 = 0;
-const SECONDARY: u8 = 1;
-const DANGER: u8 = 2;
+use crate::components::gpui::{Align, AlignItems, Variant};
 
 const SHOW_ALL: &str = "show-all";
 const SHOW_ENABLED: &str = "show-enabled";
@@ -65,22 +56,28 @@ const STATUSES: [Choice; 4] = [
 static RESTART: AtomicBool = AtomicBool::new(false);
 static SEARCH: Mutex<String> = Mutex::new(String::new());
 static STATUS: Mutex<&'static str> = Mutex::new(SHOW_ALL);
-static TAGS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
-// Native text borrows its string for as long as Phoenix keeps the element.
-pub(super) fn intern(text: String) -> &'static str {
-    static TEXTS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
-    let mut texts = crate::utils::sync::lock(&TEXTS);
-    let texts = texts.get_or_insert_default();
-    match texts.get(text.as_str()) {
-        Some(text) => text,
-        None => {
-            let text: &'static str = Box::leak(text.into_boxed_str());
-            texts.insert(text);
-            text
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Status {
+    All,
+    Enabled,
+    Disabled,
+    UserPlugins,
+}
+
+impl Status {
+    fn named(value: &str) -> Self {
+        match value {
+            SHOW_ENABLED => Self::Enabled,
+            SHOW_DISABLED => Self::Disabled,
+            SHOW_USERPLUGINS => Self::UserPlugins,
+            _ => Self::All,
         }
     }
 }
+static TAGS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+use crate::components::gpui::intern;
 
 // Users whose profile Discord refuses, so Phoenix's profile view would show only the ID.
 static REFUSED: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
@@ -159,7 +156,7 @@ fn avatar(id: u64) -> Option<&'static str> {
     rest::send(&request, move |result| {
         // Discord refuses profiles of users you share no server with; those get the default avatar.
         let user = match result {
-            Ok(response) if response.status == 200 => serde_json::from_str::<Value>(&response.text).unwrap_or_default(),
+            Ok(response) if response.status == 200 => response.json(),
             Ok(response) if refuses(response.status) => {
                 crate::utils::sync::lock(&REFUSED).insert(id);
                 Value::Null
@@ -185,13 +182,12 @@ fn avatar(_id: u64) -> Option<&'static str> {
 // It is wider than the icon, so center it to keep its tooltip over the icon.
 fn overlay(g: &Gpui, button: Div, icon: Div) -> Div {
     let button = g.style(g.flex(button), |style| {
-        style.put(style.layout.align_items, CENTER);
-        style.put(style.layout.justify_content, CENTER);
+        style.align_items(AlignItems::Center);
+        style.justify_content(Align::Center);
         style.put(style.layout.position, 1u8);
         style.px::<4>(style.layout.inset, 0.0);
         style.put(style.layout.overflow, [2u8; 2]);
-        style.put(style.layout.opacity, 1u32);
-        style.put(style.layout.opacity + 4, 0.0f32);
+        style.opacity(0.0);
     });
     let area = g.style(g.div(), |style| style.px::<2>(style.layout.size, 20.0));
     g.child(g.child(area, button), icon)
@@ -309,11 +305,11 @@ fn info(name: &'static str) -> (&'static str, &'static str) {
     (name, intern(message))
 }
 
-fn row(g: &Gpui, gap: f32, justify: u8) -> Div {
+pub(super) fn row(g: &Gpui, gap: f32, justify: Align) -> Div {
     g.style(g.flex(g.div()), |style| {
         style.px::<2>(style.layout.gap, gap);
-        style.put(style.layout.align_items, CENTER);
-        style.put(style.layout.justify_content, justify);
+        style.align_items(AlignItems::Center);
+        style.justify_content(justify);
     })
 }
 
@@ -330,7 +326,7 @@ pub(super) fn halves(g: &Gpui, left: Div, right: Div) -> Div {
 }
 
 fn stat(g: &Gpui, label: &'static str, value: &'static str) -> Div {
-    let section = g.style(g.stack(4.0), |style| style.put(style.layout.align_items, CENTER));
+    let section = g.style(g.stack(4.0), |style| style.align_items(AlignItems::Center));
     g.child(
         g.child(section, g.text(label, 14.0, 600.0, TEXT)),
         g.text(value, 20.0, 700.0, TEXT),
@@ -338,7 +334,7 @@ fn stat(g: &Gpui, label: &'static str, value: &'static str) -> Div {
 }
 
 fn tile(g: &Gpui, sections: &[(&'static str, &'static str)]) -> Div {
-    let mut content = row(g, 10.0, SPACE_EVENLY);
+    let mut content = row(g, 10.0, Align::SpaceEvenly);
     for (i, &(label, value)) in sections.iter().enumerate() {
         if i > 0 {
             let divider = g.style(g.div(), |style| {
@@ -380,10 +376,10 @@ pub(super) fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
     };
     // The switch keeps empty room on its left, so the icon moves toward it instead.
     let icon = g.style(icon, |style| style.px::<1>(style.layout.inset + 24, 7.0));
-    let controls = g.child(row(g, 0.0, START), icon);
+    let controls = g.child(row(g, 0.0, Align::Start), icon);
     let change: fn(&'static str, bool) = if plugin.required { |_, _| {} } else { set };
     let controls = g.child(controls, g.switch_row(plugin.name, "", "", plugin.enabled(), change));
-    let header = g.style(row(g, 8.0, SPACE_BETWEEN), |style| {
+    let header = g.style(row(g, 8.0, Align::SpaceBetween), |style| {
         style.px::<1>(style.layout.size + 8, 24.0)
     });
     let header = g.child(g.child(header, g.text(plugin.name, 16.0, 700.0, TEXT)), controls);
@@ -397,17 +393,16 @@ pub(super) fn card(g: &Gpui, plugin: &'static Plugin) -> Div {
         return card;
     }
     g.style(card, |style| {
-        style.put(style.layout.opacity, 1u32);
-        style.put(style.layout.opacity + 4, 0.6f32);
+        style.opacity(0.6);
     })
 }
 
-fn shown(plugin: &Plugin, enabled: bool, search: &str, status: &str, tags: &[&str]) -> bool {
+fn shown(plugin: &Plugin, enabled: bool, search: &str, status: Status, tags: &[&str]) -> bool {
     let state = match status {
-        SHOW_ENABLED => enabled,
-        SHOW_DISABLED => !enabled,
-        SHOW_USERPLUGINS => plugin.userplugin,
-        _ => true,
+        Status::All => true,
+        Status::Enabled => enabled,
+        Status::Disabled => !enabled,
+        Status::UserPlugins => plugin.userplugin,
     };
     if !state || tags.iter().any(|tag| !plugin.tags.contains(tag)) {
         return false;
@@ -425,7 +420,7 @@ fn shown(plugin: &Plugin, enabled: bool, search: &str, status: &str, tags: &[&st
 
 fn grid(g: &Gpui, mut page: Div, required: bool) -> Div {
     let search = crate::utils::sync::lock(&SEARCH).clone();
-    let status = *crate::utils::sync::lock(&STATUS);
+    let status = Status::named(*crate::utils::sync::lock(&STATUS));
     let tags = crate::utils::sync::lock(&TAGS).clone();
     let plugins: Vec<_> = plugins::all()
         .into_iter()
@@ -451,7 +446,12 @@ fn management(g: &Gpui, enabled: usize) -> Div {
         );
         return g.child(
             card,
-            g.button(row(g, 0.0, START), "Restart", PRIMARY, relaunch::request),
+            g.button(
+                row(g, 0.0, Align::Start),
+                "Restart",
+                Variant::Primary,
+                relaunch::request,
+            ),
         );
     }
     let card = g.child(card, g.text("Plugin Management", 16.0, 700.0, TEXT));
@@ -478,7 +478,12 @@ fn management(g: &Gpui, enabled: usize) -> Div {
     }
     g.child(
         card,
-        g.button(row(g, 0.0, FLEX_END), "Disable All Plugins", DANGER, disable_all),
+        g.button(
+            row(g, 0.0, Align::FlexEnd),
+            "Disable All Plugins",
+            Variant::Danger,
+            disable_all,
+        ),
     )
 }
 
@@ -509,17 +514,20 @@ fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
             return switch;
         }
         return g.style(switch, |style| {
-            style.put(style.layout.opacity, 1u32);
-            style.put(style.layout.opacity + 4, 0.6f32);
+            style.opacity(0.6);
         });
     }
     let mut content = g.child(g.stack(8.0), g.text(setting.label, 16.0, 600.0, TEXT));
     if !setting.description.is_empty() {
         content = g.child(content, g.text(setting.description, 14.0, 0.0, MUTED));
     }
-    let mut controls = row(g, 8.0, START);
+    let mut controls = row(g, 8.0, Align::Start);
     for (index, choice) in setting.choices.list().iter().enumerate() {
-        let variant = if choice.value.is(&value) { PRIMARY } else { SECONDARY };
+        let variant = if choice.value.is(&value) {
+            Variant::Primary
+        } else {
+            Variant::Secondary
+        };
         let arg = intern(format!("{} {index}", setting.key));
         controls = g.child(controls, g.button_for(g.div(), arg, choice.label, variant, choose));
     }
@@ -534,13 +542,13 @@ fn setting_row(g: &Gpui, setting: &'static Setting) -> Div {
                 g.div(),
                 intern(format!("{} {action}", setting.key)),
                 label,
-                SECONDARY,
+                Variant::Secondary,
                 click,
             )
         };
         let input = || {
             g.style(g.div(), |style| {
-                style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
+                style.grow();
             })
         };
         if let Some(input) = g.text_input(input, setting.key, value.as_str().unwrap_or(&text), "", edit) {
@@ -580,34 +588,37 @@ fn modal(g: &Gpui, name: &'static str) -> Div {
             plugin
                 .tags
                 .iter()
-                .fold(row(g, 6.0, START), |tags, tag| g.child(tags, chip(g, tag))),
+                .fold(row(g, 6.0, Align::Start), |tags, tag| g.child(tags, chip(g, tag))),
         );
     }
     let mut body = g.child(g.stack(16.0), about);
     if !plugin.authors.is_empty() {
-        let avatars = plugin.authors.iter().fold(row(g, 2.0, START), |avatars, author| {
-            let image = (author.id != 0)
-                .then(|| {
-                    g.native_avatar(author.id, author.name, 1)
-                        .or_else(|| avatar(author.id).map(|path| g.rounded_image(path, 20.0)))
-                })
-                .flatten();
-            match image {
-                Some(image) => {
-                    let id = intern(format!("{name}-author-{}", author.id));
-                    let refused = crate::utils::sync::lock(&REFUSED).contains(&author.id);
-                    let image = match (!refused)
-                        .then(|| g.profile_button(|| g.div(), id, author.name, author.id))
-                        .flatten()
-                    {
-                        Some(button) => overlay(g, button, image),
-                        None => image,
-                    };
-                    g.child(avatars, image)
+        let avatars = plugin
+            .authors
+            .iter()
+            .fold(row(g, 2.0, Align::Start), |avatars, author| {
+                let image = (author.id != 0)
+                    .then(|| {
+                        g.native_avatar(author.id, author.name, 1)
+                            .or_else(|| avatar(author.id).map(|path| g.rounded_image(path, 20.0)))
+                    })
+                    .flatten();
+                match image {
+                    Some(image) => {
+                        let id = intern(format!("{name}-author-{}", author.id));
+                        let refused = crate::utils::sync::lock(&REFUSED).contains(&author.id);
+                        let image = match (!refused)
+                            .then(|| g.profile_button(|| g.div(), id, author.name, author.id))
+                            .flatten()
+                        {
+                            Some(button) => overlay(g, button, image),
+                            None => image,
+                        };
+                        g.child(avatars, image)
+                    }
+                    None => avatars,
                 }
-                None => avatars,
-            }
-        });
+            });
         body = g.child(
             body,
             g.child(g.child(g.stack(6.0), g.text("Authors", 16.0, 700.0, TEXT)), avatars),
@@ -628,10 +639,10 @@ fn modal(g: &Gpui, name: &'static str) -> Div {
         settings = g.child(settings, setting_row(g, setting));
     }
     let reset = g.button_for(
-        row(g, 0.0, START),
+        row(g, 0.0, Align::Start),
         intern(format!("{name} defaults")),
         "Reset",
-        DANGER,
+        Variant::Danger,
         reset_all,
     );
     g.child(g.child(body, settings), reset)
@@ -742,10 +753,10 @@ mod tests {
     #[test]
     fn search_matches_name_acronym_and_description() {
         for search in ["", "better", "Better Folders", "bf", "SIDEBAR", "server folders"] {
-            assert!(shown(&PLUGIN, true, search, SHOW_ALL, &[]), "{search}");
+            assert!(shown(&PLUGIN, true, search, Status::All, &[]), "{search}");
         }
         for search in ["bfx", "folders better", "Servers"] {
-            assert!(!shown(&PLUGIN, true, search, SHOW_ALL, &[]), "{search}");
+            assert!(!shown(&PLUGIN, true, search, Status::All, &[]), "{search}");
         }
     }
 
@@ -755,16 +766,21 @@ mod tests {
             userplugin: true,
             ..PLUGIN
         };
-        assert!(shown(&PLUGIN, true, "", SHOW_ENABLED, &[]));
-        assert!(!shown(&PLUGIN, false, "", SHOW_ENABLED, &[]));
-        assert!(shown(&PLUGIN, false, "", SHOW_DISABLED, &[]));
-        assert!(!shown(&PLUGIN, true, "", SHOW_DISABLED, &[]));
-        assert!(!shown(&PLUGIN, true, "", SHOW_USERPLUGINS, &[]));
-        assert!(shown(&user, false, "", SHOW_USERPLUGINS, &[]));
-        assert!(shown(&PLUGIN, true, "", SHOW_ALL, &["Servers"]));
-        assert!(shown(&PLUGIN, true, "", SHOW_ALL, &["Servers", "Organisation"]));
-        assert!(!shown(&PLUGIN, true, "", SHOW_ALL, &["Chat"]));
-        assert!(!shown(&PLUGIN, true, "", SHOW_ALL, &["Servers", "Chat"]));
-        assert!(!shown(&PLUGIN, true, "zzz", SHOW_ALL, &["Servers"]));
+        assert!(shown(&PLUGIN, true, "", Status::Enabled, &[]));
+        assert!(!shown(&PLUGIN, false, "", Status::Enabled, &[]));
+        assert!(shown(&PLUGIN, false, "", Status::Disabled, &[]));
+        assert!(!shown(&PLUGIN, true, "", Status::Disabled, &[]));
+        assert!(!shown(&PLUGIN, true, "", Status::UserPlugins, &[]));
+        assert!(shown(&user, false, "", Status::UserPlugins, &[]));
+        assert!(shown(&PLUGIN, true, "", Status::All, &["Servers"]));
+        assert!(shown(&PLUGIN, true, "", Status::All, &["Servers", "Organisation"]));
+        assert!(!shown(&PLUGIN, true, "", Status::All, &["Chat"]));
+        assert!(!shown(&PLUGIN, true, "", Status::All, &["Servers", "Chat"]));
+        assert!(!shown(&PLUGIN, true, "zzz", Status::All, &["Servers"]));
+        use Status::{All, Disabled, Enabled, UserPlugins};
+        assert_eq!(
+            STATUSES.map(|choice| Status::named(choice.value)),
+            [All, Enabled, Disabled, UserPlugins]
+        );
     }
 }

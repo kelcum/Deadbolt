@@ -14,6 +14,12 @@ pub struct Response {
     pub bytes: Vec<u8>,
 }
 
+impl Response {
+    pub fn json(&self) -> Value {
+        serde_json::from_str(&self.text).unwrap_or_default()
+    }
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 pub enum RestError {
     NotAnApiPath,
