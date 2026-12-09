@@ -5,7 +5,7 @@
 // Phoenix sees them. See docs/re/chat-buttons.md.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use iced_x86::{Code, Instruction, Register};
 
@@ -19,24 +19,7 @@ const BAR_TEMPLATE: &[u8] = b"\x04bar-\xc0";
 const MESSAGES_MSG: &[u8] = b"discord_desktop_app_api::ui::message_row::MessagesMsg";
 // Phoenix's actions are 0 to about 16.
 const FIRST_ACTION: u8 = 0xe0;
-const KEYS: [&str; SLOTS as usize] = [
-    "equicord-0",
-    "equicord-1",
-    "equicord-2",
-    "equicord-3",
-    "equicord-4",
-    "equicord-5",
-    "equicord-6",
-    "equicord-7",
-    "equicord-8",
-    "equicord-9",
-    "equicord-10",
-    "equicord-11",
-    "equicord-12",
-    "equicord-13",
-    "equicord-14",
-    "equicord-15",
-];
+static KEYS: LazyLock<Vec<String>> = LazyLock::new(|| (0..SLOTS).map(|slot| format!("equicord-{slot}")).collect());
 
 static MORE: Trampoline<More> = Trampoline::new();
 static HANDLER: Trampoline<Handler> = Trampoline::new();
@@ -272,7 +255,7 @@ extern "C-unwind" fn more_detour(row: usize, shown: usize, context: usize, fourt
                 let Some(icon) = gpui::icon(&button.icon) else {
                     continue;
                 };
-                let key = KEYS[usize::from(button.slot)];
+                let key = &KEYS[usize::from(button.slot)];
                 let mut label = SharedString::new(button.label);
                 let made = bar_button(
                     context,
