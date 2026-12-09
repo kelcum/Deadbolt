@@ -1,0 +1,8 @@
+# Locator pins for macos build 1cc20b1c717f374ea42668d86f6e5de6.
+# Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+# First written at unix time 1796792878.
+context_menus.builders.channel = 0x20e1cd4
+context_menus.builders.guild = 0x433c110
+context_menus.builders.guild_click = 0x212d1ec
+context_menus.builders.message = 0x3c61b40
+context_menus.builders.user = 0xc480b8

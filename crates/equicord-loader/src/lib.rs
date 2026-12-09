@@ -104,6 +104,8 @@ fn on_attach() {
     status.push(on_host(host.as_ref(), "notifications", api::notifications::install));
     #[cfg(windows)]
     status.push(on_host(host.as_ref(), "messages", patches::messages::install));
+    #[cfg(windows)]
+    status.push(on_host(host.as_ref(), "context menus", patches::context_menus::install));
     #[cfg(any(windows, target_os = "linux"))]
     status.push(on_host(host.as_ref(), "notrack", plugins::notrack::events::install));
     // Install the sidebar before Phoenix can open settings.

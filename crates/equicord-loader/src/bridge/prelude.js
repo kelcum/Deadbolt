@@ -540,6 +540,22 @@
     const messagePath = (channelId, messageId) => `/channels/${channelId}/messages` + (messageId === undefined ? "" : `/${messageId}`);
     const reactionPath = (channelId, messageId, emoji, user) => `${messagePath(channelId, messageId)}/reactions/${encodeURIComponent(emoji)}/${user}`;
     const body = response => response.body;
+    const menuItems = new Map();
+    let menuClicks = null;
+    const contextMenu = Object.freeze({
+        add(menu, item) {
+            if (typeof item?.label !== "string" || typeof item.onClick !== "function") {
+                throw new TypeError("a menu item needs a label and an onClick function");
+            }
+            const result = JSON.parse(host.addMenuItem(String(menu), item.label, !!item.danger));
+            if ("error" in result) throw new Error(result.error);
+            menuItems.set(result.value, item.onClick);
+            menuClicks ??= listen("after")("equicord:contextMenu", ({ id, context }) => menuItems.get(id)?.(context));
+            return () => {
+                if (menuItems.delete(result.value)) host.removeMenuItem(result.value);
+            };
+        },
+    });
 
     const native = {};
     for (const name of host.natives()) {
@@ -576,6 +592,7 @@
             get: request("GET"), post: request("POST"), put: request("PUT"), patch: request("PATCH"), del: request("DELETE"),
         }),
         native: Object.freeze(native),
+        contextMenu,
         messages: Object.freeze({
             onBeforeSend: handler => listen("before")("equicord:send", message => {
                 if (handler(message.channelId, message)?.cancel) return false;
@@ -655,6 +672,9 @@
             }
             if (plugin.onBeforeMessageSend) equicord.messages.onBeforeSend(plugin.onBeforeMessageSend.bind(plugin));
             if (plugin.onBeforeMessageEdit) equicord.messages.onBeforeEdit(plugin.onBeforeMessageEdit.bind(plugin));
+            for (const [menu, items] of Object.entries(plugin.contextMenus ?? {})) {
+                for (const item of items) contextMenu.add(menu, { ...item, onClick: item.onClick?.bind(plugin) });
+            }
             const result = plugin.start?.();
             if (result instanceof Promise) result.catch(error => log.error("start:", error));
         },
@@ -666,6 +686,8 @@
             }
             for (const id of timers.keys()) host.clearTimer(id);
             timers.clear();
+            menuItems.clear();
+            menuClicks = null;
         },
         before(event, json) {
             let value = JSON.parse(json);

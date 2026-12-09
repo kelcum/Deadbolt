@@ -66,12 +66,13 @@ definePlugin({
 | Fetch an https URL without the token | `fetch` | `plugins/clearURLs` |
 | Keep data between starts | `equicord.storage` | `plugins/relationshipNotifier` |
 | Offer settings | `definePluginSettings` | `plugins/noTypingIndicators` |
+| Add rows to the message, user, channel and server right click menus | `contextMenus` in the manifest, or `equicord.contextMenu.add` | |
 | Call into Rust | `equicord.native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 
 Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
+Not all of it works everywhere yet. The engine and `equicord.stores` run on Windows and Linux. The message hooks, context menus, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, toasts and the typing hook are Windows only for now.
 
-Three things to keep in mind:
 
 - The data of a gateway event is Discord's raw payload, not the shape the web client's stores use.
 - A handler that runs before Phoenix goes on has to answer at once. A promise is ignored, and after 100 ms the data goes through unchanged.

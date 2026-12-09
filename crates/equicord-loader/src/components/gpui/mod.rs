@@ -946,6 +946,11 @@ unsafe fn allocate<T>(align: usize, size: usize) -> *mut T {
     allocate(align, size)
 }
 
+#[cfg(windows)]
+pub fn allocator() -> Option<usize> {
+    CONTROLS.get().map(|controls| controls.builders.allocate)
+}
+
 pub struct Gpui;
 
 impl Gpui {

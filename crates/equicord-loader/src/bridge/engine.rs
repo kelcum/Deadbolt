@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use super::{Source, Task};
 use crate::api::gateway::{self, Verdict};
 use crate::api::settings_model::{Choice, Choices, Literal, Setting};
-use crate::api::{rest, settings_model, stores};
+use crate::api::{context_menu, rest, settings_model, stores};
 use crate::patches::declared;
 use crate::plugins::{self, Plugin};
 use crate::utils::files;
@@ -308,6 +308,19 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         }
         .to_string()
     });
+    let owner = name.to_owned();
+    set!("addMenuItem", move |menu: String, label: String, danger: bool| {
+        let added = context_menu::Menu::parse(&menu)
+            .ok_or_else(|| format!("unknown menu {menu}"))
+            .and_then(|menu| context_menu::add(&owner, menu, &label, danger));
+        match added {
+            Ok(id) => json!({ "value": id }),
+            Err(error) => json!({ "error": error }),
+        }
+        .to_string()
+    });
+    let owner = name.to_owned();
+    set!("removeMenuItem", move |id: u32| context_menu::remove(&owner, id));
     set!("natives", plugins::natives::names);
     set!("callNative", |name: String, args: String| {
         let args = serde_json::from_str(&args).unwrap_or_default();
@@ -531,6 +544,7 @@ impl Engine {
             unsubscribe(&self.shared, name, kind, &event);
         }
         self.shared.timers.borrow_mut().retain(|_, owner| owner != name);
+        context_menu::release(name);
     }
 
     fn stop(&mut self, index: usize) {

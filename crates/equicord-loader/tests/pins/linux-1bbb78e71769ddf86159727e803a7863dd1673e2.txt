@@ -1,0 +1,19 @@
+# Locator pins for linux build 1bbb78e71769ddf86159727e803a7863dd1673e2.
+# Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+# First written at unix time 1796792868.
+context_menus.builders.channel = 0xd571f12
+context_menus.builders.guild = 0x1013af7d
+context_menus.builders.guild_click = 0xd543fcd
+context_menus.builders.message = 0xf752846
+context_menus.builders.user = 0xb78e221
+context_menus.rows.leyline_danger_offset = 0x481
+context_menus.rows.leyline_push = 0x10133a85
+context_menus.rows.leyline_row_new = 0x121845f0
+context_menus.rows.leyline_row_size = 0x488
+context_menus.rows.mana_danger_offset = none
+context_menus.rows.mana_push = 0xf6fc425
+context_menus.rows.mana_row_new = 0x119d460b
+context_menus.rows.mana_row_size = 0x210
+context_menus.rows.message_channel_offset = 0x80
+context_menus.rows.message_id_offset = 0x88
+context_menus.rows.message_record_offset = 0x70

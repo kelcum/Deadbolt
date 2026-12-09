@@ -112,6 +112,24 @@ declare namespace Equicord {
         onBeforeMessageSend?(channelId: string, message: Equicord.OutgoingMessage): void | Equicord.Cancel;
         /** Runs before a message edit is saved. Change message.content to rewrite it, return { cancel: true } to stop it. */
         onBeforeMessageEdit?(channelId: string, messageId: string, message: Equicord.EditedMessage): void | Equicord.Cancel;
+        /** Rows added to Discord's right click menus while the plugin runs. */
+        contextMenus?: { [M in keyof MenuContexts]?: MenuItem<MenuContexts[M]>[]; };
+    }
+
+    /** What each menu was opened on. An id Phoenix did not give the menu is null. */
+    interface MenuContexts {
+        message: { messageId: string | null; channelId: string | null; authorId?: string | null; content?: string; };
+        user: { userId: string | null; guildId: string | null; channelId: string | null; };
+        channel: { channelId: string | null; };
+        guild: { guildId: string | null; };
+    }
+
+    interface MenuItem<C> {
+        /** Up to 100 characters. */
+        label: string;
+        /** Draws the row red. */
+        danger?: boolean;
+        onClick(context: C): void | Promise<void>;
     }
 
     interface OutgoingMessage {
@@ -412,6 +430,12 @@ declare const equicord: {
         toggleSelfDeaf(): void;
     };
     /** Users Phoenix has cached or Equicord saw on the gateway, and the signed in user. Undefined for anyone else. */
+    /** Appends rows to the end of a menu, after a separator. At most 32 per menu. Returns a function that removes the row.
+     * Rows are removed when the plugin stops. Windows only for now. */
+    readonly contextMenu: {
+        add<M extends keyof Equicord.MenuContexts>(menu: M, item: Equicord.MenuItem<Equicord.MenuContexts[M]>): () => void;
+    };
+    /** Users Phoenix has cached, and the signed in user. Undefined for anyone else. */
     readonly users: {
         get(id: string): Equicord.User | undefined;
     };

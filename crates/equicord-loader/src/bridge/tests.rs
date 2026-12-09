@@ -649,6 +649,48 @@ fn after_handlers_see_every_event_they_asked_for() {
 }
 
 #[test]
+fn menu_rows_reach_their_plugin_on_click_and_leave_when_it_stops() {
+    use crate::api::context_menu::{self, Menu};
+    let mut rig = Rig::new();
+    rig.load(
+        "TestMenus",
+        r#"equicord.definePlugin({
+            contextMenus: { message: [{ label: "Menu test quote", onClick(ctx) { equicord.storage.set("message", ctx) } }] },
+            start() {
+                equicord.contextMenu.add("user", { label: "Menu test profile", danger: true, onClick: ctx => equicord.storage.set("user", ctx) });
+                equicord.contextMenu.add("user", { label: "Menu test removed", onClick() {} })();
+                let error;
+                try { equicord.contextMenu.add("textarea", { label: "x", onClick() {} }) } catch (e) { error = e.message }
+                equicord.storage.set("error", error);
+            },
+        })"#,
+    );
+    let row = |menu, label: &str| context_menu::items(menu).into_iter().find(|item| item.label == label);
+    let message = row(Menu::Message, "Menu test quote").unwrap();
+    let user = row(Menu::User, "Menu test profile").unwrap();
+    assert!(user.danger && !message.danger);
+    assert!(row(Menu::User, "Menu test removed").is_none());
+    assert_eq!(rig.storage("TestMenus")["error"], "unknown menu textarea");
+
+    context_menu::clicked(message.id, json!({ "messageId": "2", "channelId": "1" }));
+    context_menu::clicked(
+        user.id,
+        json!({ "userId": "390884143749136386", "guildId": null, "channelId": null }),
+    );
+    rig.pump();
+    assert_eq!(
+        rig.storage("TestMenus")["message"],
+        json!({ "messageId": "2", "channelId": "1" })
+    );
+    assert_eq!(rig.storage("TestMenus")["user"]["userId"], "390884143749136386");
+
+    settings_model::set("plugins.TestMenus.enabled", false);
+    rig.engine.handle(Task::Setting("plugins.TestMenus.enabled".to_owned()));
+    assert!(row(Menu::Message, "Menu test quote").is_none());
+    assert!(row(Menu::User, "Menu test profile").is_none());
+}
+
+#[test]
 fn a_dropped_engine_takes_its_gateway_handlers_with_it() {
     const FRAME: &[u8] = br#"{"t":"TEST_LEFTOVER","s":1,"op":0,"d":{}}"#;
     let mut rig = Rig::new();

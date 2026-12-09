@@ -1,4 +1,6 @@
 #[cfg(windows)]
+pub mod context_menus;
+#[cfg(windows)]
 pub mod ctrl_q;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod declared;
