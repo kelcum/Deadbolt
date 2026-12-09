@@ -706,7 +706,7 @@ fn prepare_scope(image: &Image) -> Result<usize, String> {
                     && ins.memory_base() == args[0]
                     && ins.memory_index() == Register::None
                     && ins.memory_displacement64() == at
-                    && ins.memory_size() == MemorySize::UInt64
+                    && matches!(ins.memory_size(), MemorySize::UInt64 | MemorySize::UInt32)
             }
         };
         let head: Vec<_> = code(image, lookup, 0x20)?
@@ -1713,10 +1713,10 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
         .collect();
     let update = choose(updates, Survivors::Agree, Ok).named("settings update_entity")?;
 
-    // Reset Voice and Video Settings builds a confirm body, then hands it to
-    // the app API's confirm modal slot from its wrapper.
-    let body_key = b"RESET_VOICE_SETTINGS_BODY";
-    let resets: Vec<usize> = image
+    // Clear Verification (Reset Voice and Video Settings on SharedString builds) builds a
+    // confirm body, then hands it to the app API's confirm modal slot from its wrapper.
+    let body_key = b"E2EE_CLEAR_VERIFICATION_CONFIRM_SUBTITLE";
+    let sites: Vec<usize> = image
         .string_refs(b"RESET_VOICE_AND_VIDEO_SETTINGS")
         .into_iter()
         .chain(
@@ -1728,10 +1728,10 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
                 .flat_map(|record| image.lea_refs(record)),
         )
         .collect();
-    let [reset] = resets[..] else {
-        return Err(format!("reset voice settings not unique ({} matches)", resets.len()));
+    let [site] = sites[..] else {
+        return Err(format!("confirm modal anchor not unique ({} matches)", sites.len()));
     };
-    let (builder, wrapper, api, confirm, body) = direct_calls(image, reset, 0x100, false)?
+    let (builder, wrapper, api, confirm, body) = direct_calls(image, site, 0x100, false)?
         .into_iter()
         .find_map(|opener| {
             let calls = direct_calls(image, opener, 0x80, false).ok()?;
