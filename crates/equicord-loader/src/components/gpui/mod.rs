@@ -1282,6 +1282,7 @@ impl Gpui {
     /// # Safety
     ///
     /// `refinement` points to a live GPUI StyleRefinement the caller may change.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub unsafe fn refine(&self, refinement: *mut u8, apply: impl FnOnce(Style)) {
         apply(Style {
             ptr: refinement,

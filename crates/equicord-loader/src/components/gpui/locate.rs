@@ -281,6 +281,7 @@ pub struct Layout {
     pub flex_basis: usize,
     pub flex_grow: usize,
     pub flex_shrink: usize,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub display: usize,
 }
 
