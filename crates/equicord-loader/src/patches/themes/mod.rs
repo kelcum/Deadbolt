@@ -14,6 +14,7 @@ use core::mem::transmute;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -41,6 +42,7 @@ struct Engine {
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 static STATE: Mutex<State> = Mutex::new(State::new());
+static DIRTY: AtomicBool = AtomicBool::new(true);
 static TOO_MANY_FILES: crate::LogOnce = crate::LogOnce::new();
 static QUEUE_FULL: crate::LogOnce = crate::LogOnce::new();
 
@@ -52,6 +54,8 @@ enum Check {
 }
 
 struct State {
+    listed: Vec<Listed>,
+    quick: Option<Listed>,
     layers: BTreeMap<String, Overrides>,
     quick_layer: Option<Overrides>,
     pending: Option<(Colors, usize)>,
@@ -65,6 +69,8 @@ struct State {
 impl State {
     const fn new() -> State {
         State {
+            listed: Vec::new(),
+            quick: None,
             layers: BTreeMap::new(),
             quick_layer: None,
             pending: None,
@@ -125,12 +131,45 @@ impl Status {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub file: String,
+    pub name: String,
+    pub author: String,
+    pub description: String,
+    pub summary: String,
+}
+
+#[derive(Debug)]
+enum Unread {
+    Css(css::Refusal),
+    Io(String),
+}
+
+impl Unread {
+    fn describe(&self) -> String {
+        match self {
+            Unread::Css(refusal) => refusal.describe(),
+            Unread::Io(err) => format!("This file could not be read: {err}."),
+        }
+    }
+}
+
 pub fn folder() -> PathBuf {
     crate::home().join("themes")
 }
 
 pub fn quick_css() -> PathBuf {
     crate::home().join("settings").join(QUICK_CSS_FILE)
+}
+
+pub fn listed() -> (Vec<Listed>, Option<Listed>) {
+    let state = lock(&STATE);
+    (state.listed.clone(), state.quick.clone())
+}
+
+pub fn status() -> Status {
+    lock(&STATE).status.clone()
 }
 
 pub fn enabled() -> Vec<String> {
@@ -149,6 +188,19 @@ pub fn enabled() -> Vec<String> {
         .unwrap_or_default()
 }
 
+pub fn set_enabled(file: &'static str, on: bool) {
+    let mut files = enabled();
+    files.retain(|other| other != file);
+    if on && file_name_fits(file) {
+        files.push(file.to_owned());
+    }
+    settings_model::put(ENABLED_KEY, Value::from(files));
+}
+
+pub fn reload() {
+    DIRTY.store(true, Ordering::Release);
+}
+
 fn file_name_fits(file: &str) -> bool {
     file.len() <= MOST_FILE_NAME
         && !file.contains(['/', '\\'])
@@ -157,17 +209,68 @@ fn file_name_fits(file: &str) -> bool {
         && file[file.len() - 4..].eq_ignore_ascii_case(".css")
 }
 
-fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
+fn summary(counts: &css::Counts) -> String {
+    let plural = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
+    let mut parts = vec![
+        plural(counts.applied, "color applied", "colors applied"),
+        plural(
+            counts.unknown,
+            "name is not a Phoenix token",
+            "names are not Phoenix tokens",
+        ),
+        plural(counts.ignored_rules, "rule ignored", "rules ignored"),
+    ];
+    for (count, one, many) in [
+        (counts.not_colors, "value is not a color", "values are not colors"),
+        (counts.missing, "var() points nowhere", "var() calls point nowhere"),
+        (counts.cycles, "var() loops", "var() calls loop"),
+        (counts.too_deep, "var() chain is too deep", "var() chains are too deep"),
+        (
+            counts.ignored_declarations,
+            "declaration ignored",
+            "declarations ignored",
+        ),
+    ] {
+        if count > 0 {
+            parts.push(plural(count, one, many));
+        }
+    }
+    format!("{}.", parts.join(", "))
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>, Unread> {
+    let file = std::fs::File::open(path).map_err(|err| Unread::Io(err.to_string()))?;
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(css::MOST_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
+    file.take(css::MOST_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| Unread::Io(err.to_string()))?;
     Ok(bytes)
 }
 
-fn load(path: &Path, file: &str, tokens: &Tokens) -> Option<Overrides> {
-    let bytes = read_file(path).ok()?;
-    css::parse(&bytes, file, tokens).ok().map(|parsed| parsed.overrides)
+fn load(path: &Path, file: &str, tokens: &Tokens) -> (Listed, Option<Overrides>) {
+    let parsed = read_file(path).and_then(|bytes| css::parse(&bytes, file, tokens).map_err(Unread::Css));
+    match parsed {
+        Ok(parsed) => (
+            Listed {
+                file: file.to_owned(),
+                name: parsed.header.name,
+                author: parsed.header.author,
+                description: parsed.header.description,
+                summary: summary(&parsed.counts),
+            },
+            Some(parsed.overrides),
+        ),
+        Err(unread) => (
+            Listed {
+                file: file.to_owned(),
+                name: file.to_owned(),
+                author: String::new(),
+                description: String::new(),
+                summary: unread.describe(),
+            },
+            None,
+        ),
+    }
 }
 
 fn theme_files() -> Vec<String> {
@@ -212,16 +315,26 @@ fn signature() -> Vec<(String, u64, Option<SystemTime>)> {
 }
 
 fn refresh(engine: &Engine) {
+    let files = theme_files();
+    let mut listed = Vec::with_capacity(files.len());
     let mut layers: BTreeMap<String, Overrides> = BTreeMap::new();
-    for file in theme_files() {
-        if let Some(overrides) = load(&folder().join(&file), &file, &engine.tokens) {
+    for file in files {
+        let (card, overrides) = load(&folder().join(&file), &file, &engine.tokens);
+        listed.push(card);
+        if let Some(overrides) = overrides {
             layers.insert(file, overrides);
         }
     }
-    let quick = load(&quick_css(), QUICK_CSS_FILE, &engine.tokens);
+    let quick = quick_css()
+        .is_file()
+        .then(|| load(&quick_css(), QUICK_CSS_FILE, &engine.tokens));
     let mut state = lock(&STATE);
+    state.listed = listed;
     state.layers = layers;
-    state.quick_layer = quick;
+    (state.quick, state.quick_layer) = match quick {
+        Some((card, overrides)) => (Some(card), overrides),
+        None => (None, None),
+    };
     let decided = rebuild(&mut state, &engine.originals, &enabled(), QUICK_CSS.get());
     drop(state);
     queue(decided);
@@ -320,7 +433,8 @@ fn watch(engine: &'static Engine) {
     let mut seen = None;
     loop {
         let now = signature();
-        if seen.as_ref() != Some(&now) {
+        let dirty = DIRTY.swap(false, Ordering::AcqRel);
+        if dirty || seen.as_ref() != Some(&now) {
             refresh(engine);
             seen = Some(now);
         }
@@ -959,6 +1073,37 @@ mod tests {
         ] {
             assert!(!file_name_fits(file), "{file}");
         }
+    }
+
+    #[test]
+    fn a_summary_names_every_count_that_is_not_zero() {
+        let counts = css::Counts {
+            applied: 12,
+            unknown: 1,
+            ignored_rules: 40,
+            missing: 2,
+            ..css::Counts::default()
+        };
+        assert_eq!(
+            summary(&counts),
+            "12 colors applied, 1 name is not a Phoenix token, 40 rules ignored, 2 var() calls point nowhere."
+        );
+        assert_eq!(
+            summary(&css::Counts::default()),
+            "0 colors applied, 0 names are not Phoenix tokens, 0 rules ignored."
+        );
+    }
+
+    #[test]
+    fn a_switch_appends_its_theme_last_and_takes_it_out_again() {
+        let _home = crate::api::settings_model::tests::Home::new("themes-switch");
+        set_enabled("b.css", true);
+        set_enabled("a.css", true);
+        set_enabled("b.css", true);
+        assert_eq!(enabled(), ["a.css", "b.css"]);
+        set_enabled("a.css", false);
+        set_enabled("../x.css", true);
+        assert_eq!(enabled(), ["b.css"]);
     }
 
     #[test]

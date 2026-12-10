@@ -5,6 +5,7 @@ pub mod equicord;
 mod github;
 pub mod plugins;
 pub mod startup_timings;
+pub mod themes;
 pub mod updater;
 
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];

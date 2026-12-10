@@ -17,6 +17,19 @@ pub enum Refusal {
     TooManyDeclarations,
 }
 
+impl Refusal {
+    pub fn describe(&self) -> String {
+        match self {
+            Refusal::TooLarge => format!("This file is over {} KiB, the most a theme can be.", MOST_BYTES / 1024),
+            Refusal::NotText => "This file is not UTF-8 text.".to_owned(),
+            Refusal::HeaderTooLong(bytes) => {
+                format!("The /** */ header is {bytes} bytes long, and it can be at most {MOST_HEADER}.")
+            }
+            Refusal::TooManyDeclarations => format!("This file sets more than {MOST_DECLARATIONS} variables."),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     pub name: String,
@@ -670,6 +683,10 @@ mod tests {
         let big = vec![b' '; MOST_BYTES + 1];
         let refused = parse(&big, "made-up.css", &tokens).unwrap_err();
         assert_eq!(refused, Refusal::TooLarge);
+        assert_eq!(
+            refused.describe(),
+            "This file is over 1024 KiB, the most a theme can be."
+        );
         assert!(parse(&big[1..], "made-up.css", &tokens).is_ok());
     }
 

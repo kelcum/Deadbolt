@@ -31,7 +31,7 @@ pub(super) fn open(target: &OsStr) {
     // ShellExecute can pump window messages. Keep it outside the GPUI callback.
     std::thread::spawn(move || {
         let empty = std::ptr::null();
-        // SAFETY: target remains a null-terminated folder or HTTPS URL through the call.
+        // SAFETY: target is a null-terminated UTF-16 string the closure owns, so it stays valid through the call.
         let result = unsafe { ShellExecuteW(std::ptr::null_mut(), empty, target.as_ptr(), empty, empty, 1) };
         if result <= 32 {
             log(&format!("settings: opening target failed ({result})"));
