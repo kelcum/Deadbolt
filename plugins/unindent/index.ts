@@ -1,14 +1,27 @@
 const { definePlugin } = equicord;
 
-function unindent(message: { content: string; }) {
-    message.content = message.content.replace(/```(.|\n)*?```/g, block => {
+function unindentContent(content: string): string {
+    if (!content.includes("```")) return content;
+    return content.replace(/```(.|\n)*?```/g, block => {
         const lines = block.split("\n");
         if (lines.length < 2) return block;
         const suffix = lines[lines.length - 1] === "```" ? lines.pop()! : "";
-        const code = lines.slice(1).join("\n").replace(/\t/g, "    ");
+        const rawCode = lines.slice(1).join("\n");
+        const code = rawCode.replace(/\t/g, "    ");
         const indent = code.match(/^ *(?=\S)/gm)?.reduce((min, spaces) => Math.min(min, spaces.length), Infinity) ?? 0;
+        if (!indent && !rawCode.includes("\t")) return block;
         return `${lines[0]}\n${indent ? code.replace(new RegExp(`^ {${indent}}`, "gm"), "") : code}\n${suffix}`;
     });
+}
+
+function unindent(message: { content: string; }) {
+    message.content = unindentContent(message.content);
+}
+
+function unindentIncoming(message: Record<string, any>) {
+    if (typeof message?.content !== "string" || !message.content.includes("```")) return;
+    const next = unindentContent(message.content);
+    if (next !== message.content) return { ...message, content: next };
 }
 
 definePlugin({
@@ -16,6 +29,10 @@ definePlugin({
     description: "Trims leading indentation from codeblocks",
     authors: [{ name: "V", id: "343383572805058560" }],
     tags: ["Chat", "Utility"],
+    gatewayBefore: {
+        MESSAGE_CREATE: unindentIncoming,
+        MESSAGE_UPDATE: unindentIncoming,
+    },
     onBeforeMessageSend(_, message) {
         unindent(message);
     },

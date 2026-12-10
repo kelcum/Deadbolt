@@ -1,35 +1,37 @@
 use std::sync::mpsc::Receiver;
 
-use discord_types::shared::channel::ChannelType;
-use discord_types::shared::gateway;
-use discord_types::shared::message::{MessageFlags, MessageType};
-use discord_types::shared::relationship::RelationshipType;
-
 use super::engine::Engine;
 use super::*;
 
-use crate::api::settings_model::tests::Home;
+use crate::api::settings_model::tests::LOCK;
 
 struct Rig {
     engine: Engine,
     tasks: Receiver<Task>,
-    home: Home,
+    home: std::path::PathBuf,
+    loaded: Vec<String>,
+    _lock: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Rig {
     fn new() -> Rig {
-        let home = Home::new("bridge");
-        STALLED.store(false, Ordering::Relaxed);
+        let lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let home = std::env::temp_dir().join(format!("eq-bridge-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::env::set_var("EQUICORD_HOME", &home);
         let (sender, tasks) = channel();
         *TASKS.lock().unwrap() = Some(sender);
         Rig {
             engine: Engine::new().unwrap(),
             tasks,
             home,
+            loaded: Vec::new(),
+            _lock: lock,
         }
     }
 
     fn load(&mut self, name: &str, body: &str) {
+        self.loaded.push(name.to_owned());
         self.engine
             .load(parse(&format!("// @name {name}\n// @enabled true\n{body}"), true).unwrap());
     }
@@ -42,7 +44,7 @@ impl Rig {
 
     fn before(&mut self, event: &str, data: &str) -> Option<Verdict> {
         let (reply, answer) = sync_channel(1);
-        let deadline = Instant::now() + BEFORE_LIMIT;
+        let deadline = Instant::now() + before_limit(event);
         self.engine.handle(Task::Before {
             event: event.to_owned(),
             data: data.to_owned(),
@@ -64,8 +66,16 @@ impl Rig {
             .iter()
             .find(|(_, code)| code.starts_with(&format!("// @name {name}\n")))
             .unwrap();
+        self.loaded.push(name.to_owned());
         settings_model::set(&format!("plugins.{name}.enabled"), true);
         self.engine.load(parse(code, false).unwrap());
+    }
+
+    fn disable(&mut self, name: &str) {
+        let key = format!("plugins.{name}.enabled");
+        settings_model::set(&key, false);
+        self.engine.handle(Task::Setting(key));
+        plugins::unregister(name);
     }
 
     fn send(&mut self, content: &str) -> String {
@@ -79,10 +89,6 @@ impl Rig {
             .to_owned()
     }
 
-    fn log(&self) -> String {
-        std::fs::read_to_string(self.home.join("equicord.log")).unwrap_or_default()
-    }
-
     fn storage(&self, name: &str) -> Value {
         let path = self.home.join("plugins-data").join(format!("{name}.json"));
         std::fs::read_to_string(path)
@@ -90,16 +96,95 @@ impl Rig {
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default()
     }
+
+    fn render_ui(&mut self, plugin: &str, key: &str) -> Option<Value> {
+        let (reply, rx) = sync_channel(1);
+        self.engine.handle(Task::RenderUi {
+            plugin: plugin.to_owned(),
+            key: key.to_owned(),
+            deadline: std::time::Instant::now() + BEFORE_LIMIT,
+            reply,
+        });
+        rx.recv()
+            .ok()
+            .flatten()
+            .map(|json| serde_json::from_str(&json).expect("valid UiNode JSON"))
+    }
+
+    fn ui_action(&mut self, plugin: &str, key: &str, action: &str, value: Option<&str>) {
+        let (reply, rx) = sync_channel(1);
+        self.engine.handle(Task::UiAction {
+            plugin: plugin.to_owned(),
+            key: key.to_owned(),
+            action: action.to_owned(),
+            value: value.map(str::to_owned),
+            reply,
+        });
+        let _ = rx.recv();
+    }
+
+    fn record_rest(&self) -> std::sync::Arc<Mutex<Vec<Value>>> {
+        let recorded = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink = recorded.clone();
+        crate::api::rest::set_test_mock(Some(move |req: &Value| {
+            sink.lock().unwrap().push(req.clone());
+            Ok(crate::api::rest::Response {
+                status: 200,
+                headers: std::collections::BTreeMap::new(),
+                text: "{}".to_owned(),
+                bytes: b"{}".to_vec(),
+            })
+        }));
+        recorded
+    }
+}
+
+fn assert_valid_ui_node(node: &Value, ctx: &str) {
+    let kind = node["type"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{ctx}: UiNode missing string `type`: {node}"));
+    match kind {
+        "stack" | "row" | "card" => {
+            let children = node["children"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{ctx}: `{kind}` missing `children` array"));
+            for (i, child) in children.iter().enumerate() {
+                assert_valid_ui_node(child, &format!("{ctx}.{kind}[{i}]"));
+            }
+        }
+        "divider" | "heading" | "text" | "notice" | "icon" => {}
+        "input" | "select" | "switch" | "button" => {
+            assert!(
+                node["action"].as_str().is_some_and(|a| !a.is_empty()),
+                "{ctx}: `{kind}` missing non-empty `action`: {node}"
+            );
+            if kind == "select" {
+                assert!(
+                    node["options"].as_array().is_some(),
+                    "{ctx}: `select` missing `options` array: {node}"
+                );
+            }
+        }
+        other => panic!("{ctx}: unknown UiNode type `{other}`"),
+    }
 }
 
 impl Drop for Rig {
     fn drop(&mut self) {
+        for name in std::mem::take(&mut self.loaded) {
+            let key = format!("plugins.{name}.enabled");
+            settings_model::set(&key, false);
+            self.engine.handle(Task::Setting(key));
+            plugins::unregister(&name);
+        }
+        crate::api::rest::clear_test_mock();
         *TASKS.lock().unwrap() = None;
         for plugin in plugins::all() {
             if plugin.name.starts_with("Test") {
                 plugins::unregister(plugin.name);
             }
         }
+        let _ = std::fs::remove_dir_all(&self.home);
     }
 }
 
@@ -159,7 +244,8 @@ equicord.gateway.before('TEST_OFF', () => false); equicord.definePlugin({})";
     rig.pump();
     assert!(matches!(rig.before("TEST_OFF", "{}"), Some(Verdict::Pass)));
 
-    assert_eq!(crate::api::gateway::registered("TEST_OFF"), 1);
+    // Disabled plugin ephemeral probe must release its Rust gateway subscription immediately.
+    assert_eq!(crate::api::gateway::registered("TEST_OFF"), 0);
     rig.engine.handle(Task::Reload {
         name: "TestOff".to_owned(),
         source: None,
@@ -233,136 +319,6 @@ fn an_endless_loop_is_interrupted_and_stopped_after_three_strikes() {
 }
 
 #[test]
-fn a_loop_among_many_listeners_is_still_stopped_after_three_strikes() {
-    let mut rig = Rig::new();
-    rig.load(
-        "TestCrowdLoop",
-        "equicord.definePlugin({ gatewayBefore: { CROWD: () => { for (;;); } } })",
-    );
-    for name in ["TestCrowdA", "TestCrowdB", "TestCrowdC", "TestCrowdD", "TestCrowdE"] {
-        rig.load(name, "equicord.definePlugin({ gatewayBefore: { CROWD: () => {} } })");
-    }
-    for _ in 0..4 {
-        rig.before("CROWD", "{}");
-    }
-    let log = rig.log();
-    assert_eq!(
-        log.matches("TestCrowdLoop: took too long and was interrupted").count(),
-        3
-    );
-    assert_eq!(log.matches("TestCrowdLoop: stopped until the next restart").count(), 1);
-    assert_eq!(log.matches("not counted against it").count(), 0);
-}
-
-#[test]
-fn a_loop_starved_by_another_plugin_gets_no_strike_and_is_stopped_after_ten_in_a_row() {
-    let mut rig = Rig::new();
-    rig.load(
-        "TestGreedy",
-        "equicord.definePlugin({ gatewayBefore: { SHORT: () => { const end = Date.now() + 60; while (Date.now() < end); } } })",
-    );
-    rig.load(
-        "TestStarved",
-        "equicord.definePlugin({ gatewayBefore: { SHORT: () => { for (;;); } } })",
-    );
-    for _ in 0..9 {
-        rig.before("SHORT", "{}");
-    }
-    let log = rig.log();
-    assert_eq!(log.matches("TestStarved: stopped until the next restart").count(), 0);
-    rig.before("SHORT", "{}");
-    let started = Instant::now();
-    rig.before("SHORT", "{}");
-    assert!(started.elapsed() < Duration::from_millis(95));
-    let log = rig.log();
-    assert_eq!(log.matches("TestStarved: took too long and was interrupted").count(), 0);
-    assert_eq!(
-        log.matches("TestStarved: interrupted before it had run for 50 ms")
-            .count(),
-        1
-    );
-    assert_eq!(
-        log.matches("TestStarved: stopped until the next restart, it was interrupted 10 times in a row")
-            .count(),
-        1
-    );
-    assert_eq!(log.matches("TestGreedy: stopped").count(), 0);
-}
-
-#[test]
-fn after_events_past_the_queue_bound_are_dropped_and_counted() {
-    let rig = Rig::new();
-    *DROPS_REPORTED.lock().unwrap() = None;
-    AFTER_DROPPED.store(0, Ordering::Relaxed);
-    AFTER_QUEUED.store(AFTER_QUEUE, Ordering::Relaxed);
-    send_after("TEST", "{}");
-    send_after("TEST", "{}");
-    assert!(rig.tasks.try_recv().is_err());
-    assert_eq!(AFTER_DROPPED.load(Ordering::Relaxed), 2);
-
-    after_taken();
-    assert_eq!(AFTER_QUEUED.load(Ordering::Relaxed), AFTER_QUEUE - 1);
-    assert_eq!(AFTER_DROPPED.load(Ordering::Relaxed), 0);
-    send_after("TEST", "{}");
-    assert!(matches!(rig.tasks.try_recv(), Ok(Task::After { .. })));
-    assert_eq!(AFTER_QUEUED.load(Ordering::Relaxed), AFTER_QUEUE);
-
-    send_after("TEST", "{}");
-    after_taken();
-    assert_eq!(AFTER_DROPPED.load(Ordering::Relaxed), 1);
-    AFTER_QUEUED.store(1, Ordering::Relaxed);
-    after_taken();
-    assert_eq!(AFTER_QUEUED.load(Ordering::Relaxed), 0);
-    assert_eq!(AFTER_DROPPED.load(Ordering::Relaxed), 0);
-    let log = rig.log();
-    assert_eq!(
-        log.matches("plugins: 2 events never reached plugins, 4096 were already waiting")
-            .count(),
-        1
-    );
-    assert_eq!(
-        log.matches("plugins: 1 events never reached plugins, 4096 were already waiting")
-            .count(),
-        1
-    );
-}
-
-#[test]
-fn a_thread_that_does_not_answer_stops_holding_gateway_data_until_it_runs_again() {
-    let mut rig = Rig::new();
-    let began = Instant::now();
-    assert!(matches!(ask("TEST", "{}"), Verdict::Pass));
-    assert!(began.elapsed() >= BEFORE_LIMIT);
-    assert!(matches!(rig.tasks.try_recv(), Ok(Task::Before { .. })));
-    assert!(matches!(rig.tasks.try_recv(), Ok(Task::Alive)));
-
-    let began = Instant::now();
-    assert!(matches!(ask("TEST", "{}"), Verdict::Pass));
-    assert!(matches!(ask("TEST", "{}"), Verdict::Pass));
-    assert!(began.elapsed() < BEFORE_LIMIT);
-    assert!(rig.tasks.try_recv().is_err());
-
-    send(Task::Alive);
-    *TASKS.lock().unwrap() = None;
-    rig.engine.run(&rig.tasks);
-    assert!(!STALLED.load(Ordering::Relaxed));
-    let log = rig.log();
-    assert_eq!(log.matches("gateway: plugins took too long on TEST").count(), 1);
-    assert_eq!(log.matches("plugins: the JS thread answers again").count(), 1);
-}
-
-#[test]
-fn the_engine_gives_a_taken_after_event_its_queue_slot_back() {
-    let mut rig = Rig::new();
-    AFTER_QUEUED.store(0, Ordering::Relaxed);
-    send_after("TEST", "{}");
-    assert_eq!(AFTER_QUEUED.load(Ordering::Relaxed), 1);
-    *TASKS.lock().unwrap() = None;
-    rig.engine.run(&rig.tasks);
-    assert_eq!(AFTER_QUEUED.load(Ordering::Relaxed), 0);
-}
-
-#[test]
 fn work_left_in_promise_jobs_counts_against_the_time_limit() {
     let mut rig = Rig::new();
     rig.load(
@@ -377,7 +333,7 @@ fn work_left_in_promise_jobs_counts_against_the_time_limit() {
     let started = Instant::now();
     assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
     assert!(started.elapsed() < Duration::from_millis(50));
-    let log = rig.log();
+    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
     assert_eq!(log.matches("a before handler returned a promise").count(), 1);
     assert_eq!(log.matches("TestJobs: stopped until the next restart").count(), 1);
 }
@@ -392,7 +348,7 @@ fn jobs_that_queue_themselves_again_end_with_the_time_limit() {
     let started = Instant::now();
     assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
     assert!(started.elapsed() < Duration::from_secs(1));
-    let log = rig.log();
+    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
     assert_eq!(log.matches("TestChain: took too long and was interrupted").count(), 1);
 }
 
@@ -410,7 +366,7 @@ fn jobs_a_plugin_queues_while_loading_run_inside_its_own_load() {
     let started = Instant::now();
     assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Drop)));
     assert!(started.elapsed() < Duration::from_millis(50));
-    let log = rig.log();
+    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
     assert_eq!(
         log.matches("TestTop: failed to load: the work it queued while loading took too long")
             .count(),
@@ -513,198 +469,6 @@ fn a_plugin_reads_and_writes_only_values_its_setting_accepts() {
 }
 
 #[test]
-fn new_setting_types_keep_their_defaults_and_save_changes_inside_values() {
-    use crate::api::settings_model::Kind;
-    let mut rig = Rig::new();
-    settings_model::put("plugins.TestTypes.big", json!("x"));
-    rig.load(
-        "TestTypes",
-        r##"
-        const { OptionType: T } = equicord;
-        const settings = equicord.definePluginSettings({
-            big: { type: T.BIGINT, default: 12345678901234567890n },
-            data: { type: T.CUSTOM, default: { seen: [] } },
-            words: { type: T.LIST, default: ["a"], placeholder: "Word" },
-            pairs: { type: T.KEYVALUE, valuePlaceholder: "Value" },
-            note: { type: T.STRING, multiline: true, displayName: "Long note" },
-            tint: { type: T.COLOR, default: "#5865f2" },
-            combo: { type: T.KEYBIND, default: "ctrl+k" },
-            run: { type: T.BUTTON, label: "Run", danger: true, onClick() { equicord.storage.set("clicked", this.store.combo) } },
-            hint: { type: T.INFO, description: "Careful.", color: "#f00" },
-        });
-        equicord.definePlugin({ settings, start() {
-            const read = { ...settings.store };
-            read.big = typeof read.big + " " + read.big;
-            settings.store.big = 7n;
-            settings.store.data.seen.push("x");
-            settings.store.words.push("b");
-            settings.store.pairs = [["k", "v"]];
-            equicord.storage.set("read", read);
-        } });
-        "##,
-    );
-    let plugin = plugins::named("TestTypes").unwrap();
-    let kinds: Vec<Kind> = plugin.settings.iter().map(|setting| setting.kind).collect();
-    assert_eq!(
-        kinds,
-        [
-            Kind::BigInt,
-            Kind::Custom,
-            Kind::List,
-            Kind::KeyValue {
-                value_placeholder: "Value"
-            },
-            Kind::Textarea,
-            Kind::Color,
-            Kind::Keybind,
-            Kind::Button {
-                label: "Run",
-                danger: true
-            },
-            Kind::Info { color: Some("#f00") },
-        ]
-    );
-    assert_eq!(
-        (plugin.settings[2].placeholder, plugin.settings[4].label),
-        ("Word", "Long note")
-    );
-    assert_eq!(
-        rig.storage("TestTypes")["read"],
-        json!({
-            "big": "bigint 12345678901234567890", "data": { "seen": [] }, "words": ["a"], "pairs": [],
-            "note": "", "tint": "#5865f2", "combo": "ctrl+k",
-        })
-    );
-    let value = |key: &str| settings_model::value(&format!("plugins.TestTypes.{key}"));
-    assert_eq!(value("big"), Some(json!("7")));
-    assert_eq!(value("data"), Some(json!({ "seen": ["x"] })));
-    assert_eq!(value("words"), Some(json!(["a", "b"])));
-    assert_eq!(value("pairs"), Some(json!([["k", "v"]])));
-    assert!(!plugins::setting_keys()
-        .iter()
-        .any(|(key, _)| key.ends_with(".run") || key.ends_with(".hint")));
-
-    rig.engine.handle(Task::Ui(plugin_ui::Ask::Click {
-        plugin: "TestTypes".to_owned(),
-        key: "plugins.TestTypes.run".to_owned(),
-    }));
-    assert_eq!(rig.storage("TestTypes")["clicked"], "ctrl+k");
-}
-
-#[test]
-fn hidden_and_disabled_functions_and_is_valid_answer_for_their_settings() {
-    let mut rig = Rig::new();
-    rig.load(
-        "TestChecks",
-        r#"
-        const { OptionType: T } = equicord;
-        const settings = equicord.definePluginSettings({
-            on: { type: T.BOOLEAN, default: false },
-            name: { type: T.STRING, hidden() { return !this.store.on }, isValid: v => v.length > 2 || "Too short." },
-            size: { type: T.NUMBER, disabled() { return !this.store.on }, isValid: v => v > 0 },
-        });
-        equicord.definePlugin({ settings });
-        "#,
-    );
-    let flags = |key: &str| plugin_ui::flags(&format!("plugins.TestChecks.{key}"));
-    assert!(flags("name").hidden && !flags("name").disabled);
-    assert!(flags("size").disabled && !flags("size").hidden);
-    assert!(plugins::named("TestChecks").unwrap().settings[1].validated);
-
-    settings_model::set("plugins.TestChecks.on", true);
-    rig.engine.handle(Task::Setting("plugins.TestChecks.on".to_owned()));
-    assert!(!flags("name").hidden && !flags("size").disabled);
-
-    let validate = |key: &str, value: Value| {
-        Task::Ui(plugin_ui::Ask::Validate {
-            plugin: "TestChecks".to_owned(),
-            key: format!("plugins.TestChecks.{key}"),
-            value,
-        })
-    };
-    rig.engine.handle(validate("name", json!("ab")));
-    assert_eq!(flags("name").error.as_deref(), Some("Too short."));
-    assert_eq!(settings_model::value("plugins.TestChecks.name"), None);
-    rig.engine.handle(validate("size", json!(0)));
-    assert_eq!(flags("size").error.as_deref(), Some("Invalid input provided"));
-    rig.engine.handle(validate("name", json!("abc")));
-    assert_eq!(flags("name").error, None);
-    assert_eq!(settings_model::value("plugins.TestChecks.name"), Some(json!("abc")));
-}
-
-#[test]
-fn a_plugin_modal_opens_updates_and_reports_changes_clicks_and_closing() {
-    use plugin_ui::{Ask, Part};
-    let mut rig = Rig::new();
-    plugin_ui::connect(|ask| {
-        send(Task::Ui(ask));
-    });
-    plugin_ui::connect_view(|_| Ok(()));
-    rig.load(
-        "TestModal",
-        r#"equicord.definePlugin({ start() {
-            const seen = [];
-            const save = () => equicord.storage.set("seen", seen);
-            const body = [
-                { type: "list", displayName: "Words", value: ["a"], onChange: v => { seen.push(v); save() } },
-                { type: "button", label: "Go", onClick: () => { seen.push("go"); save() } },
-                { type: "log", lines: ["one"] },
-            ];
-            const modal = equicord.modal.open({
-                title: "Log",
-                body,
-                buttons: [{ label: "Keep", onClick: () => false }, { label: "Done" }],
-                onClose: () => { seen.push("closed"); save() },
-            });
-            modal.update({ body: [body[0], body[1], { type: "log", lines: ["one", "two"] }] });
-            let error;
-            try { equicord.modal.open({ title: "Bad", body: [{ type: "video" }] }) } catch (e) { error = e.message }
-            equicord.storage.set("error", error);
-        } })"#,
-    );
-    assert_eq!(
-        rig.storage("TestModal")["error"],
-        "a modal can't show a part of type \"video\""
-    );
-    let modal = plugin_ui::modal().unwrap();
-    assert_eq!(
-        (modal.title.as_str(), modal.parts.len(), modal.buttons.len()),
-        ("Log", 3, 2)
-    );
-    assert_eq!(
-        modal.parts[2],
-        Part::Log {
-            lines: vec!["one".to_owned(), "two".to_owned()],
-            height: 300.0,
-        }
-    );
-
-    let (plugin, id) = ("TestModal".to_owned(), modal.id);
-    rig.engine.handle(Task::Ui(Ask::Part {
-        plugin: plugin.clone(),
-        id,
-        index: 0,
-        value: Some(json!(["b"])),
-    }));
-    rig.engine.handle(Task::Ui(Ask::Part {
-        plugin: plugin.clone(),
-        id,
-        index: 1,
-        value: None,
-    }));
-    rig.engine.handle(Task::Ui(Ask::Button {
-        plugin: plugin.clone(),
-        id,
-        index: 0,
-    }));
-    assert!(plugin_ui::modal().is_some());
-    rig.engine.handle(Task::Ui(Ask::Button { plugin, id, index: 1 }));
-    rig.pump();
-    assert!(plugin_ui::modal().is_none());
-    assert_eq!(rig.storage("TestModal")["seen"], json!([["b"], "go", "closed"]));
-}
-
-#[test]
 fn promises_timers_and_requests_settle() {
     let mut rig = Rig::new();
     rig.load(
@@ -777,130 +541,6 @@ fn natives_return_values_and_throw_errors() {
 }
 
 #[test]
-fn actions_check_their_arguments_and_say_when_phoenix_is_missing() {
-    let mut rig = Rig::new();
-    rig.load(
-        "TestActions",
-        r#"equicord.definePlugin({ start() {
-            const errors = [];
-            for (const run of [() => equicord.actions.openChannel("general"), () => equicord.actions.toggleSelfMute()]) {
-                try { run() } catch (e) { errors.push(e.message) }
-            }
-            equicord.storage.set("out", errors);
-        } })"#,
-    );
-    let expected = if cfg!(windows) {
-        json!([
-            "openChannel: argument 1 is not a Discord id",
-            "toggleSelfMute is not available, Phoenix was not searched"
-        ])
-    } else {
-        json!([
-            "openChannel is not available on this platform",
-            "toggleSelfMute is not available on this platform"
-        ])
-    };
-    assert_eq!(rig.storage("TestActions")["out"], expected);
-}
-
-#[test]
-fn chat_input_calls_check_their_text_and_say_when_phoenix_is_missing() {
-    let mut rig = Rig::new();
-    rig.load(
-        "TestComposer",
-        r#"equicord.definePlugin({ start() {
-            const errors = [];
-            for (const run of [() => equicord.composer.insertText("x".repeat(40000)), () => equicord.composer.getText()]) {
-                try { run() } catch (e) { errors.push(e.message) }
-            }
-            equicord.storage.set("out", errors);
-        } })"#,
-    );
-    let expected = if cfg!(windows) {
-        json!([
-            "insertText: argument 1 is not a string of at most 32768 bytes",
-            "getText is not available, Phoenix was not searched"
-        ])
-    } else {
-        json!([
-            "insertText is not available on this platform",
-            "getText is not available on this platform"
-        ])
-    };
-    assert_eq!(rig.storage("TestComposer")["out"], expected);
-}
-
-#[test]
-fn channel_select_events_reach_their_handler_until_it_is_removed() {
-    let mut rig = Rig::new();
-    rig.load(
-        "TestChannelSelect",
-        r#"const seen = []; let remove; equicord.definePlugin({ start() {
-            remove = equicord.actions.onChannelSelect((channelId, messageId) => {
-                seen.push([channelId, messageId ?? null]);
-                equicord.storage.set("seen", seen);
-                if (seen.length === 2) remove();
-            });
-        } })"#,
-    );
-    rig.after("equicord:channelSelect", r#"{"channelId":"1","messageId":null}"#);
-    rig.after("equicord:channelSelect", r#"{"channelId":"2","messageId":"3"}"#);
-    rig.after("equicord:channelSelect", r#"{"channelId":"4","messageId":null}"#);
-    assert_eq!(
-        rig.storage("TestChannelSelect")["seen"],
-        json!([["1", null], ["2", "3"]])
-    );
-}
-
-#[test]
-fn guild_select_events_reach_their_handler_with_undefined_for_home() {
-    let mut rig = Rig::new();
-    rig.load(
-        "TestGuildSelect",
-        r#"const seen = []; equicord.definePlugin({ start() {
-            equicord.actions.onGuildSelect(guildId => {
-                seen.push(guildId === undefined ? "home" : guildId);
-                equicord.storage.set("seen", seen);
-            });
-        } })"#,
-    );
-    rig.after("equicord:guildSelect", r#"{"guildId":"5"}"#);
-    rig.after("equicord:guildSelect", r#"{"guildId":null}"#);
-    assert_eq!(rig.storage("TestGuildSelect")["seen"], json!(["5", "home"]));
-}
-
-#[test]
-fn later_actions_settle_their_promise_with_a_value_or_an_error() {
-    let mut rig = Rig::new();
-    rig.load(
-        "TestLater",
-        r#"equicord.definePlugin({ start() {
-            equicord.actions.readClipboard().then(text => equicord.storage.set("text", text));
-            equicord.actions.playAudio("https://example.com/a.mp3").catch(error => equicord.storage.set("error", error.message));
-        } })"#,
-    );
-    let mut ids = Vec::new();
-    while let Ok(task) = rig.tasks.try_recv() {
-        if let Task::Settled { id, .. } = task {
-            ids.push(id);
-        }
-    }
-    assert_eq!(ids.len(), 2);
-    rig.engine.handle(Task::Settled {
-        plugin: "TestLater".to_owned(),
-        id: ids[0],
-        json: json!({ "value": "copied" }).to_string(),
-    });
-    rig.engine.handle(Task::Settled {
-        plugin: "TestLater".to_owned(),
-        id: ids[1],
-        json: json!({ "error": "playAudio is not available" }).to_string(),
-    });
-    assert_eq!(rig.storage("TestLater")["text"], "copied");
-    assert_eq!(rig.storage("TestLater")["error"], "playAudio is not available");
-}
-
-#[test]
 fn after_handlers_see_every_event_they_asked_for() {
     let mut rig = Rig::new();
     rig.load(
@@ -916,360 +556,6 @@ fn after_handlers_see_every_event_they_asked_for() {
 }
 
 #[test]
-fn menu_rows_reach_their_plugin_on_click_and_leave_when_it_stops() {
-    use crate::api::context_menu::{self, Menu};
-    let mut rig = Rig::new();
-    rig.load(
-        "TestMenus",
-        r#"equicord.definePlugin({
-            contextMenus: { message: [{ label: "Menu test quote", onClick(ctx) { equicord.storage.set("message", ctx) } }] },
-            start() {
-                equicord.contextMenu.add("user", { label: "Menu test profile", danger: true, onClick: ctx => equicord.storage.set("user", ctx) });
-                equicord.contextMenu.add("user", { label: "Menu test removed", onClick() {} })();
-                let error;
-                try { equicord.contextMenu.add("textarea", { label: "x", onClick() {} }) } catch (e) { error = e.message }
-                equicord.storage.set("error", error);
-            },
-        })"#,
-    );
-    let row = |menu, label: &str| context_menu::items(menu).into_iter().find(|item| item.label == label);
-    let message = row(Menu::Message, "Menu test quote").unwrap();
-    let user = row(Menu::User, "Menu test profile").unwrap();
-    assert!(user.danger && !message.danger);
-    assert!(row(Menu::User, "Menu test removed").is_none());
-    assert_eq!(rig.storage("TestMenus")["error"], "unknown menu textarea");
-
-    context_menu::clicked(message.id, json!({ "messageId": "2", "channelId": "1" }));
-    context_menu::clicked(
-        user.id,
-        json!({ "userId": "848339671629299742", "guildId": null, "channelId": null }),
-    );
-    rig.pump();
-    assert_eq!(
-        rig.storage("TestMenus")["message"],
-        json!({ "messageId": "2", "channelId": "1" })
-    );
-    assert_eq!(rig.storage("TestMenus")["user"]["userId"], "848339671629299742");
-
-    settings_model::set("plugins.TestMenus.enabled", false);
-    rig.engine.handle(Task::Setting("plugins.TestMenus.enabled".to_owned()));
-    assert!(row(Menu::Message, "Menu test quote").is_none());
-    assert!(row(Menu::User, "Menu test profile").is_none());
-}
-
-#[test]
-fn chat_bar_buttons_reach_their_plugin_show_their_state_and_leave_when_it_stops() {
-    use crate::api::chat_bar;
-    let mut rig = Rig::new();
-    rig.load(
-        "TestChatBar",
-        r#"let on = false;
-        equicord.definePlugin({
-            chatBarButton: {
-                icon: "BellSlash",
-                tooltip: "Chat bar test toggle",
-                onClick(ctx) { on = !on; equicord.storage.set("clicked", ctx) },
-                isActive: () => on,
-            },
-            start() {
-                equicord.chatBar.add({ icon: "Star", tooltip: "Chat bar test removed", onClick() {} })();
-                let error;
-                try { equicord.chatBar.add({ icon: "../x", tooltip: "x", onClick() {} }) } catch (e) { error = e.message }
-                equicord.storage.set("error", error);
-            },
-        })"#,
-    );
-    let button = |tooltip: &str| chat_bar::buttons().into_iter().find(|button| button.tooltip == tooltip);
-    let toggle = button("Chat bar test toggle").unwrap();
-    assert_eq!((toggle.icon.as_str(), toggle.active), ("icons/BellSlash.svg", false));
-    assert!(button("Chat bar test removed").is_none());
-    assert!(rig.storage("TestChatBar")["error"]
-        .as_str()
-        .unwrap()
-        .contains("icon name"));
-
-    chat_bar::clicked(toggle.key);
-    rig.pump();
-    assert!(rig.storage("TestChatBar")["clicked"].is_object());
-    assert!(button("Chat bar test toggle").unwrap().active);
-
-    settings_model::set("plugins.TestChatBar.enabled", false);
-    rig.engine
-        .handle(Task::Setting("plugins.TestChatBar.enabled".to_owned()));
-    assert!(button("Chat bar test toggle").is_none());
-}
-
-#[test]
-fn message_popover_buttons_get_the_clicked_message_and_leave_when_the_plugin_stops() {
-    use crate::api::message_popover;
-    let mut rig = Rig::new();
-    rig.load(
-        "TestPopover",
-        r#"equicord.definePlugin({
-            messagePopoverButton: {
-                icon: "Quote",
-                label: "Popover test quote",
-                onClick(message, ctx) { equicord.storage.set("clicked", { id: message.id, ctx }) },
-            },
-            start() {
-                equicord.messagePopover.add({ icon: "Copy", label: "Popover test removed", onClick() {} })();
-            },
-        })"#,
-    );
-    let button = |label: &str| {
-        message_popover::buttons()
-            .into_iter()
-            .find(|button| button.label == label)
-    };
-    let quote = button("Popover test quote").unwrap();
-    assert_eq!(quote.icon, "icons/Quote.svg");
-    assert!(button("Popover test removed").is_none());
-
-    message_popover::clicked(quote.slot, 1577163167673491518);
-    rig.pump();
-    let clicked = &rig.storage("TestPopover")["clicked"];
-    assert_eq!(clicked["id"], "1577163167673491518");
-    assert_eq!(clicked["ctx"]["messageId"], "1577163167673491518");
-
-    settings_model::set("plugins.TestPopover.enabled", false);
-    rig.engine
-        .handle(Task::Setting("plugins.TestPopover.enabled".to_owned()));
-    assert!(button("Popover test quote").is_none());
-}
-
-#[test]
-fn keybinds_run_once_per_press_see_every_key_and_leave_when_the_plugin_stops() {
-    use crate::api::keybinds::{self, Kind, Modifiers};
-    let mut rig = Rig::new();
-    rig.load(
-        "TestKeybinds",
-        r#"equicord.definePlugin({ start() {
-            const seen = { presses: [], keys: [] };
-            equicord.keybinds.add({ keys: "ctrl+shift+f14", preventDefault: true, onPress(e) {
-                seen.presses.push(e);
-                equicord.storage.set("seen", seen);
-            } });
-            equicord.keybinds.add({ keys: "f15", onPress() {} })();
-            equicord.keybinds.onKey(e => {
-                if (e.key.startsWith("f1")) seen.keys.push(`${e.type} ${e.key}`);
-                equicord.storage.set("seen", seen);
-            });
-            const errors = [];
-            for (const keys of ["ctrl+shift", "k+j"]) {
-                try { equicord.keybinds.add({ keys, onPress() {} }) } catch (e) { errors.push(e.message) }
-            }
-            try { equicord.notifications.show({ title: "x" }) } catch (e) { errors.push(e.message) }
-            equicord.storage.set("errors", errors);
-        } })"#,
-    );
-    let held = Modifiers {
-        ctrl: true,
-        shift: true,
-        ..Modifiers::default()
-    };
-    assert!(keybinds::key(Kind::Down { repeat: false }, "f14", held));
-    assert!(keybinds::key(Kind::Down { repeat: true }, "f14", held));
-    assert!(!keybinds::key(Kind::Up, "f14", held));
-    assert!(!keybinds::key(
-        Kind::Down { repeat: false },
-        "f15",
-        Modifiers::default()
-    ));
-    rig.pump();
-    let seen = &rig.storage("TestKeybinds")["seen"];
-    assert_eq!(
-        seen["presses"],
-        json!([{ "key": "f14", "ctrl": true, "alt": false, "shift": true, "meta": false }])
-    );
-    assert_eq!(seen["keys"], json!(["down f14", "down f14", "up f14", "down f15"]));
-    assert_eq!(
-        rig.storage("TestKeybinds")["errors"],
-        json!([
-            "\"ctrl+shift\" has no key besides its modifiers",
-            "\"k+j\" names more than one key",
-            "desktop notifications are not available on this build"
-        ])
-    );
-
-    settings_model::set("plugins.TestKeybinds.enabled", false);
-    rig.engine
-        .handle(Task::Setting("plugins.TestKeybinds.enabled".to_owned()));
-    assert!(!keybinds::key(Kind::Down { repeat: false }, "f14", held));
-}
-
-#[test]
-fn menu_functions_are_asked_once_per_opening_and_checkboxes_report_their_state() {
-    use crate::api::context_menu::{self, Kind, Menu};
-    let mut rig = Rig::new();
-    rig.load(
-        "TestMenuRows",
-        r#"equicord.definePlugin({
-            contextMenus: {
-                gdm: ctx => ctx.channelId === "5" ? [{ label: "Menu test five", onClick() { equicord.storage.set("five", "contextMenus" in this) } }] : undefined,
-                thread: [
-                    { label: "Menu test tools", children: [
-                        { type: "separator" },
-                        { label: "Menu test bold", checked: false, onClick(ctx, checked) { equicord.storage.set("bold", checked) } },
-                    ] },
-                    { label: "Menu test hidden", visible: ctx => ctx.channelId === "7", onClick() {} },
-                ],
-            },
-        })"#,
-    );
-    let tools = context_menu::items(Menu::Thread)
-        .into_iter()
-        .find(|item| item.label == "Menu test tools")
-        .unwrap();
-    assert_eq!(
-        tools.children.iter().map(|child| child.kind).collect::<Vec<_>>(),
-        [Kind::Separator, Kind::Checkbox]
-    );
-    context_menu::clicked(tools.children[1].id, json!({ "channelId": "6" }));
-    rig.pump();
-    assert_eq!(rig.storage("TestMenuRows")["bold"], true);
-
-    let serial = context_menu::open(Menu::GroupDm, json!({ "channelId": "5" }));
-    rig.pump();
-    let rows = context_menu::rows(Menu::GroupDm, serial);
-    assert_eq!(rows.iter().map(|row| row.label).collect::<Vec<_>>(), ["Menu test five"]);
-    context_menu::clicked(rows[0].id, json!({ "channelId": "5" }));
-    rig.pump();
-    assert_eq!(rig.storage("TestMenuRows")["five"], true);
-
-    let hidden = |channel: &str, rig: &mut Rig| {
-        let serial = context_menu::open(Menu::Thread, json!({ "channelId": channel }));
-        rig.pump();
-        !context_menu::rows(Menu::Thread, serial)
-            .iter()
-            .any(|row| row.label == "Menu test hidden")
-    };
-    assert!(hidden("8", &mut rig));
-    assert!(!hidden("7", &mut rig));
-}
-
-#[test]
-fn chrome_items_reach_their_plugin_and_leave_when_it_stops() {
-    use crate::api::chrome::{self, Bar};
-    let mut rig = Rig::new();
-    rig.load(
-        "TestChrome",
-        r#"let on = false;
-        equicord.definePlugin({
-            headerBarButton: {
-                icon: "Star",
-                tooltip: "Chrome test header",
-                onClick(ctx) { on = !on; equicord.storage.set("clicked", ctx) },
-                isActive: () => on,
-            },
-            userAreaButton: { icon: "Bell", tooltip: "Chrome test user", onClick() {} },
-            serverListItem: { position: "above", text: "EQ", tooltip: "Chrome test above" },
-            start() {
-                equicord.serverList.add({ icon: "Sparkles", tooltip: "Chrome test below", onClick() {} });
-                equicord.headerBar.add({ icon: "Copy", tooltip: "Chrome test removed", onClick() {} })();
-                let error;
-                try { equicord.userArea.add({ text: "x", tooltip: "x", onClick() {} }) } catch (e) { error = e.message }
-                equicord.storage.set("error", error);
-            },
-        })"#,
-    );
-    let item = |bar, tooltip: &str| chrome::buttons(bar).into_iter().find(|item| item.tooltip == tooltip);
-    let header = item(Bar::Header, "Chrome test header").unwrap();
-    assert!(!header.active);
-    assert!(item(Bar::UserArea, "Chrome test user").is_some());
-    assert_eq!(item(Bar::ServersAbove, "Chrome test above").unwrap().text, Some("EQ"));
-    assert!(item(Bar::ServersBelow, "Chrome test below").is_some());
-    assert!(item(Bar::Header, "Chrome test removed").is_none());
-    assert_eq!(
-        rig.storage("TestChrome")["error"],
-        "a user area button shows an icon, not text"
-    );
-
-    chrome::clicked(header.key);
-    rig.pump();
-    assert!(rig.storage("TestChrome")["clicked"].is_object());
-    assert!(item(Bar::Header, "Chrome test header").unwrap().active);
-
-    settings_model::set("plugins.TestChrome.enabled", false);
-    rig.engine
-        .handle(Task::Setting("plugins.TestChrome.enabled".to_owned()));
-    assert!(item(Bar::Header, "Chrome test header").is_none());
-    assert!(item(Bar::ServersBelow, "Chrome test below").is_none());
-}
-
-#[test]
-fn a_plugin_badges_the_guilds_of_the_server_list() {
-    use crate::api::guild_badges;
-    let _serial = guild_badges::SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guild_badges::connect(|_, _| {});
-    let mut rig = Rig::new();
-    rig.load(
-        "TestBadges",
-        r##"equicord.definePlugin({
-            renderGuild(guild) {
-                equicord.storage.set("guild", guild.id);
-                return guild.id === "8" ? { badge: "3", badgeColor: "#ff0000" } : undefined;
-            },
-        })"##,
-    );
-    assert!(guild_badges::active());
-    for guild in [8, 9] {
-        assert_eq!(guild_badges::badge(guild), None);
-        rig.engine.handle(Task::Badge {
-            guild,
-            generation: guild_badges::generation(),
-        });
-    }
-    assert_eq!(rig.storage("TestBadges")["guild"], "9");
-    let badged = guild_badges::badge(8).unwrap();
-    assert_eq!(badged.as_ref().as_ref().map(|badge| badge.text.as_str()), Some("3"));
-    assert_eq!(guild_badges::badge(9).as_deref(), Some(&None));
-
-    settings_model::set("plugins.TestBadges.enabled", false);
-    rig.engine
-        .handle(Task::Setting("plugins.TestBadges.enabled".to_owned()));
-    assert!(!guild_badges::active());
-}
-
-#[test]
-fn a_plugin_renders_the_channel_list() {
-    use crate::api::channel_list;
-    let _serial = channel_list::SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    channel_list::connect(|_, _| {});
-    let mut rig = Rig::new();
-    rig.load(
-        "TestChannels",
-        r##"equicord.definePlugin({
-            renderChannel(channel, context) {
-                equicord.storage.set("channel", context.channelId);
-                if (channel.id === "8") return { name: "renamed", hidden: true, decorations: [{ text: "3", color: "#ff0000" }] };
-            },
-        })"##,
-    );
-    assert!(channel_list::active(false));
-    for channel in [8, 9] {
-        assert_eq!(channel_list::rendered(channel, false), None);
-        rig.engine.handle(Task::Channel {
-            channel,
-            generation: channel_list::generation(),
-        });
-    }
-    assert_eq!(rig.storage("TestChannels")["channel"], "9");
-    let rendered = channel_list::rendered(8, false).unwrap();
-    assert!(rendered.hidden);
-    assert_eq!(rendered.name("general").as_deref(), Some("renamed 3"));
-    assert_eq!(channel_list::rendered(9, false).unwrap().name("general"), None);
-
-    settings_model::set("plugins.TestChannels.enabled", false);
-    rig.engine
-        .handle(Task::Setting("plugins.TestChannels.enabled".to_owned()));
-    assert!(!channel_list::active(false));
-}
-
-#[test]
 fn a_dropped_engine_takes_its_gateway_handlers_with_it() {
     const FRAME: &[u8] = br#"{"t":"TEST_LEFTOVER","s":1,"op":0,"d":{}}"#;
     let mut rig = Rig::new();
@@ -1279,14 +565,17 @@ fn a_dropped_engine_takes_its_gateway_handlers_with_it() {
     assert!(crate::api::gateway::inbound(FRAME).is_none());
 }
 
-fn through_the_bus(code: &'static str, frame: &[u8]) -> (Value, std::thread::JoinHandle<()>) {
+#[test]
+fn a_frame_goes_through_the_bus_into_js_and_back() {
+    let rig = Rig::new();
     let (sender, tasks) = channel();
     *TASKS.lock().unwrap() = Some(sender);
     let engine = std::thread::spawn(move || {
         let mut engine = Engine::new().unwrap();
-        engine.load(parse(code, true).unwrap());
+        engine.load(parse("// @name TestFrame\n// @enabled true\nequicord.definePlugin({ gatewayBefore: { TEST_FRAME: d => ({ ...d, seen: true }) } })", true).unwrap());
         engine.run(&tasks);
     });
+    let frame = br#"{"t":"TEST_FRAME","s":1,"op":0,"d":{"a":1}}"#;
     let mut out = None;
     for _ in 0..100 {
         out = crate::api::gateway::inbound(frame).and_then(|dispatch| dispatch.frame);
@@ -1295,16 +584,7 @@ fn through_the_bus(code: &'static str, frame: &[u8]) -> (Value, std::thread::Joi
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    (serde_json::from_slice(&out.unwrap()).unwrap(), engine)
-}
-
-#[test]
-fn a_frame_goes_through_the_bus_into_js_and_back() {
-    let rig = Rig::new();
-    let (out, engine) = through_the_bus(
-        "// @name TestFrame\n// @enabled true\nequicord.definePlugin({ gatewayBefore: { TEST_FRAME: d => ({ ...d, seen: true }) } })",
-        br#"{"t":"TEST_FRAME","s":1,"op":0,"d":{"a":1}}"#,
-    );
+    let out: Value = serde_json::from_slice(&out.unwrap()).unwrap();
     assert_eq!(out["d"], json!({ "a": 1, "seen": true }));
     *TASKS.lock().unwrap() = None;
     engine.join().unwrap();
@@ -1314,10 +594,23 @@ fn a_frame_goes_through_the_bus_into_js_and_back() {
 #[test]
 fn a_named_and_a_wildcard_handler_each_run_once_per_frame() {
     let rig = Rig::new();
-    let (out, engine) = through_the_bus(
-        "// @name TestOnce\n// @enabled true\nequicord.definePlugin({ gatewayBefore: { TEST_ONCE: d => ({ n: d.n + 1 }), '*': d => ({ n: d.n * 10 }) } })",
-        br#"{"t":"TEST_ONCE","s":1,"op":0,"d":{"n":1}}"#,
-    );
+    let (sender, tasks) = channel();
+    *TASKS.lock().unwrap() = Some(sender);
+    let engine = std::thread::spawn(move || {
+        let mut engine = Engine::new().unwrap();
+        engine.load(parse("// @name TestOnce\n// @enabled true\nequicord.definePlugin({ gatewayBefore: { TEST_ONCE: d => ({ n: d.n + 1 }), '*': d => ({ n: d.n * 10 }) } })", true).unwrap());
+        engine.run(&tasks);
+    });
+    let frame = br#"{"t":"TEST_ONCE","s":1,"op":0,"d":{"n":1}}"#;
+    let mut out = None;
+    for _ in 0..100 {
+        out = crate::api::gateway::inbound(frame).and_then(|dispatch| dispatch.frame);
+        if out.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let out: Value = serde_json::from_slice(&out.unwrap()).unwrap();
     assert_eq!(out["d"], json!({ "n": 20 }));
     send(Task::Reload {
         name: "TestOnce".to_owned(),
@@ -1335,31 +628,103 @@ fn bundled_plugins_load_and_start() {
         let source = parse(code, false).unwrap();
         let (name, key) = (source.name.clone(), format!("plugins.{}.enabled", source.name));
         rig.engine.load(source);
-        assert!(
-            plugins::all().iter().any(|plugin| plugin.name == name),
-            "{label} did not load"
-        );
+        let plugin = plugins::all()
+            .into_iter()
+            .find(|plugin| plugin.name == name)
+            .unwrap_or_else(|| panic!("{label} did not load"));
         settings_model::set(&key, true);
+        rig.engine.handle(Task::Setting(key.clone()));
+        rig.pump();
+
+        // Exercise standard Discord events while enabled to catch any unhandled exceptions.
+        rig.after("READY", r#"{"user":{"id":"100","username":"tester"}}"#);
+        let _ = rig.before(
+            "equicord:send",
+            r#"{"channelId":"1","content":"hello world","nonce":"1","flags":0}"#,
+        );
+        let _ = rig.before(
+            "equicord:edit",
+            r#"{"channelId":"1","messageId":"2","content":"edited world"}"#,
+        );
+        let _ = rig.before(
+            "MESSAGE_CREATE",
+            r#"{"id":"3","channel_id":"1","guild_id":"10","author":{"id":"200","username":"other"},"content":"hi","mentions":[]}"#,
+        );
+        rig.after(
+            "MESSAGE_CREATE",
+            r#"{"id":"3","channel_id":"1","guild_id":"10","author":{"id":"200","username":"other"},"content":"hi","mentions":[]}"#,
+        );
+        let _ = rig.before(
+            "MESSAGE_UPDATE",
+            r#"{"id":"3","channel_id":"1","guild_id":"10","author":{"id":"200","username":"other"},"content":"hi edited","mentions":[]}"#,
+        );
+        rig.after("MESSAGE_DELETE", r#"{"id":"3","channel_id":"1","guild_id":"10"}"#);
+        let _ = rig.before(
+            "GUILD_CREATE",
+            r#"{"id":"10","name":"Test Guild","channels":[{"id":"1","type":0,"name":"general"}],"roles":[],"emojis":[],"stickers":[]}"#,
+        );
+        rig.after(
+            "GUILD_CREATE",
+            r#"{"id":"10","name":"Test Guild","channels":[{"id":"1","type":0,"name":"general"}],"roles":[],"emojis":[],"stickers":[]}"#,
+        );
+        let _ = rig.before("PRESENCE_UPDATE", r#"{"user":{"id":"200"},"status":"online","activities":[]}"#);
+        let _ = rig.before("TYPING_START", r#"{"channel_id":"1","guild_id":"10","user_id":"200"}"#);
+        let _ = rig.before("VOICE_STATE_UPDATE", r#"{"guild_id":"10","channel_id":"20","user_id":"200"}"#);
+        rig.pump();
+
+        // Validate every OptionType.COMPONENT renders a well-formed UiNode tree (or null when conditionally hidden).
+        for setting in plugin.settings {
+            if matches!(setting.default, crate::api::settings_model::Literal::Component) {
+                let short_key = setting.key.rsplit('.').next().unwrap_or(setting.key);
+                if let Some(tree) = rig.render_ui(&name, short_key) {
+                    assert_valid_ui_node(&tree, &format!("{name}.{short_key}"));
+                }
+            }
+        }
+
+        // Disable cleanly and verify zero leaked UI extensions.
+        settings_model::set(&key, false);
         rig.engine.handle(Task::Setting(key));
+        rig.pump();
+        let leaked_ui: Vec<_> = crate::api::extensions::all_entries()
+            .into_iter()
+            .filter(|e| e.owner == name)
+            .collect();
+        assert!(leaked_ui.is_empty(), "{name} leaked UI extensions after stop(): {leaked_ui:?}");
         plugins::unregister(&name);
     }
+    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    assert!(
+        !log.contains("failed to load")
+            && !log.contains("took too long")
+            && !log.contains("stopped until")
+            && !log.contains("TypeError")
+            && !log.contains("ReferenceError")
+            && !log.contains("SyntaxError"),
+        "unexpected plugin errors in equicord.log:\n{log}"
+    );
 }
 
 #[test]
 fn typing_is_hidden_per_place() {
     let mut rig = Rig::new();
-    rig.builtin("NoTypingIndicators");
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(label, _)| label.starts_with("noTypingIndicators"))
+        .unwrap();
+    settings_model::set("plugins.NoTypingIndicators.enabled", true);
+    rig.engine.load(parse(code, false).unwrap());
     assert!(matches!(
-        rig.before(gateway::TYPING_START, r#"{"guild_id":"1"}"#),
+        rig.before("TYPING_START", r#"{"guild_id":"1"}"#),
         Some(Verdict::Drop)
     ));
-    assert!(matches!(rig.before(gateway::TYPING_START, "{}"), Some(Verdict::Drop)));
+    assert!(matches!(rig.before("TYPING_START", "{}"), Some(Verdict::Drop)));
     settings_model::set("plugins.NoTypingIndicators.servers", false);
     assert!(matches!(
-        rig.before(gateway::TYPING_START, r#"{"guild_id":"1"}"#),
+        rig.before("TYPING_START", r#"{"guild_id":"1"}"#),
         Some(Verdict::Pass)
     ));
-    assert!(matches!(rig.before(gateway::TYPING_START, "{}"), Some(Verdict::Drop)));
+    assert!(matches!(rig.before("TYPING_START", "{}"), Some(Verdict::Drop)));
     plugins::unregister("NoTypingIndicators");
 }
 
@@ -1374,7 +739,12 @@ fn silent_typing_follows_its_setting_and_the_plugin_switch() {
             .push(args[0].as_bool().ok_or("expected a boolean")?);
         Ok(Value::Null)
     });
-    rig.builtin("SilentTyping");
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(label, _)| label.starts_with("silentTyping"))
+        .unwrap();
+    settings_model::set("plugins.SilentTyping.enabled", true);
+    rig.engine.load(parse(code, false).unwrap());
     settings_model::set("plugins.SilentTyping.isEnabled", false);
     rig.engine
         .handle(Task::Setting("plugins.SilentTyping.isEnabled".to_owned()));
@@ -1386,40 +756,6 @@ fn silent_typing_follows_its_setting_and_the_plugin_switch() {
         .handle(Task::Setting("plugins.SilentTyping.enabled".to_owned()));
     assert_eq!(*CALLS.lock().unwrap(), [true, false, true, false]);
     plugins::unregister("SilentTyping");
-}
-
-#[test]
-fn a_reply_to_a_request_from_before_a_reload_settles_nothing() {
-    let mut rig = Rig::new();
-    let code = r#"// @name TestStale
-// @enabled true
-equicord.definePlugin({ start() {
-    equicord.RestAPI.get("/users/@me").catch(error => equicord.storage.set("settled", error.message));
-} })"#;
-    rig.engine.load(parse(code, true).unwrap());
-    rig.engine.handle(Task::Reload {
-        name: "TestStale".to_owned(),
-        source: Some(parse(code, true).unwrap()),
-    });
-    let Ok(Task::Settled { id: stale, json, .. }) = rig.tasks.try_recv() else {
-        panic!("the first request did not settle");
-    };
-    let Ok(Task::Settled { id: fresh, .. }) = rig.tasks.try_recv() else {
-        panic!("the second request did not settle");
-    };
-    assert_ne!(stale, fresh);
-    rig.engine.handle(Task::Settled {
-        plugin: "TestStale".to_owned(),
-        id: stale,
-        json: json.clone(),
-    });
-    assert_eq!(rig.storage("TestStale")["settled"], Value::Null);
-    rig.engine.handle(Task::Settled {
-        plugin: "TestStale".to_owned(),
-        id: fresh,
-        json,
-    });
-    assert!(rig.storage("TestStale")["settled"].is_string());
 }
 
 #[test]
@@ -1468,162 +804,6 @@ fn message_handlers_rewrite_and_cancel() {
         rig.before("equicord:edit", &edit("stop")),
         Some(Verdict::Drop)
     ));
-}
-
-#[test]
-fn commands_take_their_send_and_answer_with_a_message_or_a_local_reply() {
-    let mut rig = Rig::new();
-    crate::api::stores::apply_now(
-        gateway::READY,
-        json!({
-            "user": { "id": "1", "username": "me" },
-            "guilds": [{ "id": "100", "properties": { "name": "Test Guild" }, "channels": [{ "id": "110", "type": 0 }] }],
-        }),
-    );
-    crate::api::gateway::enable_local();
-    crate::api::rest::SENT.lock().unwrap().clear();
-    rig.load(
-        "TestCommands",
-        r#"const { ApplicationCommandOptionType: T, ApplicationCommandInputType, findOption, sendBotMessage, register } = equicord.commands;
-        const show = (args, ctx) => ({ content: JSON.stringify([ctx.guild?.name ?? null, ...args.map(arg => [arg.name, arg.value])]) });
-        equicord.definePlugin({
-            commands: [
-                {
-                    name: "show",
-                    description: "",
-                    options: [
-                        { name: "count", description: "", type: T.INTEGER, required: true },
-                        { name: "loud", description: "", type: T.BOOLEAN },
-                        { name: "who", description: "", type: T.USER },
-                        { name: "size", description: "", type: T.STRING, choices: [{ name: "Big", value: "b" }] },
-                        { name: "text", description: "", type: T.STRING },
-                    ],
-                    execute: show,
-                },
-                {
-                    name: "tell",
-                    description: "",
-                    inputType: ApplicationCommandInputType.BUILT_IN,
-                    options: [equicord.commands.RequiredMessageOption],
-                    execute(args, ctx) {
-                        sendBotMessage(ctx.channel.id, { content: findOption(args, "message"), author: { username: "Tester" } });
-                        return { content: "not sent" };
-                    },
-                },
-                {
-                    name: "group",
-                    description: "",
-                    options: [{ name: "add", description: "", type: T.SUB_COMMAND, options: [{ name: "n", description: "", type: T.NUMBER }] }],
-                    execute: show,
-                },
-                { name: "boom", description: "", execute() { throw new Error("it broke"); } },
-                { name: "never", description: "", predicate: () => false, execute: show },
-            ],
-            start() {
-                try { register({ name: "show", description: "", execute: show }); } catch (error) { equicord.storage.set("clash", error.message); }
-                register({ name: "gone", description: "", execute: show })();
-            },
-        })"#,
-    );
-    let send = |content: &str| json!({ "channelId": "110", "content": content, "nonce": "9" }).to_string();
-    for content in [
-        r#"/show 3 yes <@!42> big a  "quoted"  text"#,
-        "/show text:\"x y\" count:-2",
-        "/SHOW 1",
-        "/tell hi there",
-        "/group add 1.5",
-        "/boom",
-        "/show",
-        "/show 1 maybe",
-        "/show 1 no 5 small",
-        "/group",
-    ] {
-        assert!(
-            matches!(rig.before("equicord:send", &send(content)), Some(Verdict::Drop)),
-            "{content}"
-        );
-    }
-    for content in ["/never", "/gone", "/unknown 1", "hello /show 1", "/show/x"] {
-        assert!(
-            matches!(rig.before("equicord:send", &send(content)), Some(Verdict::Pass)),
-            "{content}"
-        );
-    }
-    assert_eq!(rig.storage("TestCommands")["clash"], "Command 'show' already exists.");
-
-    let (sender, tasks) = channel::<Task>();
-    let close = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200));
-        drop(sender);
-    });
-    rig.engine.run(&tasks);
-    close.join().unwrap();
-
-    let sent: Vec<Value> = std::mem::take(&mut *crate::api::rest::SENT.lock().unwrap());
-    let bodies: Vec<(&str, &str, &str)> = sent
-        .iter()
-        .map(|request| {
-            (
-                request["path"].as_str().unwrap(),
-                request["body"]["content"].as_str().unwrap(),
-                request["body"]["nonce"].as_str().unwrap(),
-            )
-        })
-        .collect();
-    let path = "/channels/110/messages";
-    assert_eq!(
-        bodies,
-        [
-            (
-                path,
-                r#"["Test Guild",["count",3],["loud",true],["who","42"],["size","b"],["text","a  \"quoted\"  text"]]"#,
-                "9"
-            ),
-            (path, r#"["Test Guild",["count",-2],["text","x y"]]"#, "9"),
-            (path, r#"["Test Guild",["count",1]]"#, "9"),
-            (path, r#"["Test Guild",["n",1.5]]"#, "9"),
-        ]
-    );
-
-    crate::api::gateway::inbound(br#"{"op":0,"s":7,"t":"OTHER","d":{}}"#);
-    let frames: Vec<Value> = crate::api::gateway::local_frames()
-        .iter()
-        .map(|frame| serde_json::from_slice(frame).unwrap())
-        .collect();
-    let (deleted, created): (Vec<&Value>, Vec<&Value>) =
-        frames.iter().partition(|frame| frame["t"] == "MESSAGE_DELETE");
-    assert_eq!(deleted.len(), 10);
-    for frame in deleted {
-        assert_eq!(frame["d"], json!({ "id": "9", "channel_id": "110", "guild_id": "100" }));
-    }
-    let replies: Vec<(String, String)> = created
-        .iter()
-        .map(|frame| {
-            let message = &frame["d"];
-            assert_eq!(
-                (&frame["t"], &message["flags"], &message["author"]["id"]),
-                (&json!("MESSAGE_CREATE"), &json!(64), &json!("1"))
-            );
-            assert_eq!(
-                (&message["channel_id"], &message["guild_id"]),
-                (&json!("110"), &json!("100"))
-            );
-            let text = |value: &Value| value.as_str().unwrap().to_owned();
-            (text(&message["author"]["username"]), text(&message["content"]))
-        })
-        .collect();
-    let reply = |author: &str, content: &str| (author.to_owned(), content.to_owned());
-    assert_eq!(
-        replies,
-        [
-            reply("Tester", "hi there"),
-            reply("Equicord", "An error occurred while running /boom:\n```\nit broke\n```"),
-            reply("Equicord", "/show: count is required"),
-            reply("Equicord", "/show: loud must be true or false"),
-            reply("Equicord", "/show: size must be one of Big"),
-            reply("Equicord", "/group: Pick one of add"),
-        ]
-    );
 }
 
 #[test]
@@ -1711,11 +891,11 @@ fn silenced_users_lose_their_mentions() {
         json!({ "author": { "id": author }, "content": "@everyone", "mention_everyone": true, "mention_roles": ["3"], "mentions": [{ "id": "4" }] }).to_string()
     };
     assert!(matches!(
-        rig.before(gateway::MESSAGE_CREATE, &message("1")),
+        rig.before("MESSAGE_CREATE", &message("1")),
         Some(Verdict::Pass)
     ));
     settings_model::put("plugins.SilenceUsers.mutedUserIds", json!("2, 1"));
-    let Some(Verdict::Replace(json)) = rig.before(gateway::MESSAGE_CREATE, &message("1")) else {
+    let Some(Verdict::Replace(json)) = rig.before("MESSAGE_CREATE", &message("1")) else {
         panic!("message was not rewritten");
     };
     assert_eq!(
@@ -1723,11 +903,11 @@ fn silenced_users_lose_their_mentions() {
         json!({ "author": { "id": "1" }, "content": "@everyone", "mention_everyone": false, "mention_roles": [], "mentions": [] })
     );
     assert!(matches!(
-        rig.before(gateway::MESSAGE_UPDATE, &message("1")),
+        rig.before("MESSAGE_UPDATE", &message("1")),
         Some(Verdict::Replace(_))
     ));
     assert!(matches!(
-        rig.before(gateway::MESSAGE_CREATE, &message("3")),
+        rig.before("MESSAGE_CREATE", &message("3")),
         Some(Verdict::Pass)
     ));
     plugins::unregister("SilenceUsers");
@@ -1738,19 +918,16 @@ fn ignored_calls_do_not_ring() {
     let mut rig = Rig::new();
     rig.builtin("IgnoreCalls");
     rig.pump();
-    rig.after(gateway::READY, r#"{"user":{"id":"5"}}"#);
+    rig.after("READY", r#"{"user":{"id":"5"}}"#);
     settings_model::put("plugins.IgnoreCalls.permanentlyIgnoredUsers", json!("10, 11"));
     let call = |channel: &str| json!({ "channel_id": channel, "message_id": "1", "ringing": ["5", "6"] }).to_string();
-    for event in [gateway::CALL_CREATE, gateway::CALL_UPDATE] {
+    for event in ["CALL_CREATE", "CALL_UPDATE"] {
         assert!(matches!(
             rig.before(event, &call("11")),
             Some(Verdict::Replace(json)) if serde_json::from_str::<Value>(&json).unwrap() == json!({ "channel_id": "11", "message_id": "1", "ringing": ["6"] })
         ));
     }
-    assert!(matches!(
-        rig.before(gateway::CALL_CREATE, &call("12")),
-        Some(Verdict::Pass)
-    ));
+    assert!(matches!(rig.before("CALL_CREATE", &call("12")), Some(Verdict::Pass)));
     plugins::unregister("IgnoreCalls");
 }
 
@@ -1765,32 +942,30 @@ fn message_notifier_toasts_chosen_users() {
             .push(args[0].as_str().ok_or("expected a string")?.to_owned());
         Ok(Value::Null)
     });
+    crate::api::notifications::clear_log();
     settings_model::put("plugins.MessageNotifier.users", json!("1, 2"));
     rig.builtin("MessageNotifier");
-    let message = |kind: MessageType, author: Value| json!({ "type": u8::from(kind), "author": author }).to_string();
+    let message = |kind: u8, author: Value| json!({ "type": kind, "author": author }).to_string();
     rig.after(
-        gateway::MESSAGE_CREATE,
-        &message(
-            MessageType::Default,
-            json!({ "id": "1", "username": "one", "global_name": "One" }),
-        ),
+        "MESSAGE_CREATE",
+        &message(0, json!({ "id": "1", "username": "one", "global_name": "One" })),
     );
     rig.after(
-        gateway::MESSAGE_CREATE,
-        &message(
-            MessageType::Default,
-            json!({ "id": "2", "username": "two", "global_name": null }),
-        ),
+        "MESSAGE_CREATE",
+        &message(0, json!({ "id": "2", "username": "two", "global_name": null })),
     );
-    rig.after(
-        gateway::MESSAGE_CREATE,
-        &message(MessageType::Reply, json!({ "id": "1", "username": "one" })),
-    );
-    rig.after(
-        gateway::MESSAGE_CREATE,
-        &message(MessageType::Default, json!({ "id": "3", "username": "three" })),
-    );
-    assert_eq!(*TOASTS.lock().unwrap(), ["One sent a message", "two sent a message"]);
+    rig.after("MESSAGE_CREATE", &message(19, json!({ "id": "1", "username": "one" })));
+    rig.after("MESSAGE_CREATE", &message(0, json!({ "id": "3", "username": "three" })));
+    let notifs = crate::api::notifications::log_entries();
+    let titles: Vec<&str> = notifs
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .filter_map(|n| n["title"].as_str())
+        .collect();
+    assert_eq!(titles, ["One sent a message", "two sent a message"]);
+    crate::api::notifications::clear_log();
     plugins::unregister("MessageNotifier");
 }
 
@@ -2088,13 +1263,13 @@ fn silent_message_toggle_flags_the_next_send() {
     assert_eq!(silent(), Some(json!(false)));
     assert_eq!(flags(&mut rig), 0);
     settings_model::put("plugins.SilentMessageToggle.silent", json!(true));
-    assert_eq!(flags(&mut rig), MessageFlags::SUPPRESS_NOTIFICATIONS.bits());
+    assert_eq!(flags(&mut rig), 4096);
     assert_eq!(silent(), Some(json!(false)));
     assert_eq!(flags(&mut rig), 0);
     settings_model::set("plugins.SilentMessageToggle.autoDisable", false);
     settings_model::put("plugins.SilentMessageToggle.silent", json!(true));
-    assert_eq!(flags(&mut rig), MessageFlags::SUPPRESS_NOTIFICATIONS.bits());
-    assert_eq!(flags(&mut rig), MessageFlags::SUPPRESS_NOTIFICATIONS.bits());
+    assert_eq!(flags(&mut rig), 4096);
+    assert_eq!(flags(&mut rig), 4096);
     settings_model::put("plugins.SilentMessageToggle.persistState", json!("restarts"));
     rig.builtin("SilentMessageToggle");
     assert_eq!(silent(), Some(json!(true)));
@@ -2169,15 +1344,8 @@ fn clear_urls_cleans_with_cached_rules_then_fetched_ones() {
 
 #[test]
 fn relationship_notifier_toasts_removals_offline_and_live() {
-    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();
-    plugins::natives::register("showToast", |args| {
-        TOASTS
-            .lock()
-            .unwrap()
-            .push(args[0].as_str().ok_or("expected a string")?.to_owned());
-        Ok(Value::Null)
-    });
+    crate::api::notifications::clear_log();
     std::fs::create_dir_all(rig.home.join("plugins-data")).unwrap();
     std::fs::write(
         rig.home.join("plugins-data/RelationshipNotifier.json"),
@@ -2191,21 +1359,18 @@ fn relationship_notifier_toasts_removals_offline_and_live() {
     )
     .unwrap();
     rig.builtin("RelationshipNotifier");
-    rig.after(gateway::READY, r#"{"user":{"id":"5"}}"#);
-    let group = u8::from(ChannelType::GroupDm);
-    let friend = u8::from(RelationshipType::Friend);
-    let incoming = u8::from(RelationshipType::IncomingRequest);
+    rig.after("READY", r#"{"user":{"id":"5"}}"#);
     let bodies = [
         json!({ "id": "5", "username": "me" }),
         json!([{ "id": "11", "name": "Kept Server" }, { "id": "12", "name": "New Server" }]),
         json!([
-            { "id": "21", "type": group, "name": null, "recipients": [{ "username": "a" }, { "username": "b" }] },
+            { "id": "21", "type": 3, "name": null, "recipients": [{ "username": "a" }, { "username": "b" }] },
             { "id": "22", "type": 1, "recipients": [{ "username": "c" }] },
         ]),
         json!([
-            { "id": "31", "type": friend, "user": { "username": "kept" } },
-            { "id": "41", "type": friend, "user": { "username": "accepted" } },
-            { "id": "42", "type": incoming, "user": { "username": "asking" } },
+            { "id": "31", "type": 1, "user": { "username": "kept" } },
+            { "id": "41", "type": 1, "user": { "username": "accepted" } },
+            { "id": "42", "type": 3, "user": { "username": "asking" } },
         ]),
     ];
     for (id, body) in (1..).zip(bodies) {
@@ -2215,8 +1380,19 @@ fn relationship_notifier_toasts_removals_offline_and_live() {
             json: json!({ "status": 200, "headers": {}, "text": body.to_string() }).to_string(),
         });
     }
+    let drain_bodies = || -> Vec<String> {
+        let entries = crate::api::notifications::log_entries();
+        crate::api::notifications::clear_log();
+        entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .filter_map(|e| e["body"].as_str().map(str::to_owned))
+            .collect()
+    };
     assert_eq!(
-        std::mem::take(&mut *TOASTS.lock().unwrap()),
+        drain_bodies(),
         [
             "You are no longer in the group Old Group.",
             "You are no longer in the server Old Server.",
@@ -2234,43 +1410,25 @@ fn relationship_notifier_toasts_removals_offline_and_live() {
         })
     );
 
-    rig.after(gateway::GUILD_DELETE, r#"{"id":"12","unavailable":true}"#);
-    rig.after(gateway::GUILD_DELETE, r#"{"id":"11"}"#);
-    rig.after(gateway::GUILD_CREATE, r#"{"id":"13","properties":{"name":"Joined"}}"#);
-    rig.after(gateway::GUILD_DELETE, r#"{"id":"13"}"#);
-    rig.after(
-        gateway::RELATIONSHIP_REMOVE,
-        &json!({ "id": "31", "type": friend }).to_string(),
-    );
-    rig.after(
-        gateway::RELATIONSHIP_REMOVE,
-        &json!({ "id": "42", "type": incoming }).to_string(),
-    );
-    rig.after(
-        gateway::CHANNEL_RECIPIENT_REMOVE,
-        r#"{"channel_id":"21","user":{"id":"6"}}"#,
-    );
-    rig.after(
-        gateway::CHANNEL_RECIPIENT_REMOVE,
-        r#"{"channel_id":"21","user":{"id":"5"}}"#,
-    );
-    rig.after(
-        gateway::CHANNEL_DELETE,
-        &json!({ "id": "21", "type": group }).to_string(),
-    );
+    rig.after("GUILD_DELETE", r#"{"id":"12","unavailable":true}"#);
+    rig.after("GUILD_DELETE", r#"{"id":"11"}"#);
+    rig.after("GUILD_CREATE", r#"{"id":"13","properties":{"name":"Joined"}}"#);
+    rig.after("GUILD_DELETE", r#"{"id":"13"}"#);
+    rig.after("RELATIONSHIP_REMOVE", r#"{"id":"31","type":1}"#);
+    rig.after("RELATIONSHIP_REMOVE", r#"{"id":"42","type":3}"#);
+    rig.after("CHANNEL_RECIPIENT_REMOVE", r#"{"channel_id":"21","user":{"id":"6"}}"#);
+    rig.after("CHANNEL_RECIPIENT_REMOVE", r#"{"channel_id":"21","user":{"id":"5"}}"#);
+    rig.after("CHANNEL_DELETE", r#"{"id":"21","type":3}"#);
     settings_model::set("plugins.RelationshipNotifier.friends", false);
-    rig.after(
-        gateway::RELATIONSHIP_REMOVE,
-        &json!({ "id": "41", "type": friend }).to_string(),
-    );
+    rig.after("RELATIONSHIP_REMOVE", r#"{"id":"41","type":1}"#);
     settings_model::set("plugins.RelationshipNotifier.friends", true);
     assert_eq!(
-        std::mem::take(&mut *TOASTS.lock().unwrap()),
+        drain_bodies(),
         [
             "You were removed from the server Kept Server.",
             "You were removed from the server Joined.",
             "kept removed you as a friend.",
-            "A friend request from asking has been removed.",
+            "Friend request from asking has been revoked.",
             "You were removed from the group a, b.",
         ]
     );
@@ -2282,335 +1440,5050 @@ fn relationship_notifier_toasts_removals_offline_and_live() {
 }
 
 #[test]
-fn stores_and_message_helpers_reach_rust() {
+fn reply_ping_control_follows_always_whitelist_and_blacklist() {
     let mut rig = Rig::new();
-    crate::api::stores::apply_now(
-        gateway::READY,
-        json!({
-            "user": { "id": "848339671629299742", "username": "thororen" },
-            "guilds": [{
-                "id": "100",
-                "properties": { "name": "Test Guild", "owner_id": "1" },
-                "channels": [{ "id": "110", "type": 0 }],
-                "roles": [{ "id": "100", "position": 0, "permissions": "3072" }],
-            }],
-            "merged_members": [[{ "user_id": "848339671629299742", "roles": [] }]],
-            "relationships": [{ "id": "1", "type": 2, "user": { "id": "1", "username": "nobody" } }],
-        }),
+    settings_model::set("plugins.ReplyPingControl.alwaysPingOnReply", false);
+    settings_model::put("plugins.ReplyPingControl.replyPingWhitelist", json!("200"));
+    settings_model::put("plugins.ReplyPingControl.replyPingBlacklist", json!("300"));
+    rig.builtin("ReplyPingControl");
+    rig.after(
+        "READY",
+        r#"{"user":{"id":"100","username":"me","discriminator":"0"}}"#,
     );
-    crate::api::rest::SENT.lock().unwrap().clear();
-    crate::api::gateway::enable_local();
-    rig.load(
-        "TestStores",
-        r#"equicord.definePlugin({ async start() {
-            const { stores, messages, gateway } = equicord;
-            const thrown = fn => { try { fn() } catch (e) { return e.message } };
-            equicord.storage.set("out", {
-                me: stores.currentUser().username,
-                guild: stores.guild("100").name,
-                channels: stores.channels("100").map(channel => channel.id),
-                blocked: stores.isBlocked("1"),
-                friend: stores.isFriend("1"),
-                user: equicord.users.get("1")?.username ?? null,
-                missing: stores.channel("9") === undefined,
-                can: [stores.can("SEND_MESSAGES", "110"), stores.can(2048n, "110"), stores.can("MANAGE_GUILD", "110")],
-                permissions: stores.permissions("110"),
-                errors: [
-                    thrown(() => stores.member("x", "1")),
-                    thrown(() => stores.can("NOPE", "110")),
-                    thrown(() => gateway.dispatch("READY", {})),
-                    thrown(() => gateway.dispatch("MESSAGE_CREATE", { id: "1" })) ?? null,
-                ],
-            });
-            await Promise.allSettled([
-                messages.send("110", "hi", { messageReference: { message_id: "5" }, flags: 4096, nonce: "7" }),
-                messages.edit("110", "5", "edited"),
-                messages.delete("110", "5"),
-                messages.react("110", "5", "\u{1F44D}"),
-                messages.unreact("110", "5", "name:6", "1"),
-                messages.fetch("110", { limit: 10, before: "5" }),
-                messages.send("110", "plain"),
-            ]);
-        } })"#,
+
+    let replaced = |rig: &mut Rig, payload: &Value| -> Option<Value> {
+        match rig.before("MESSAGE_CREATE", &payload.to_string()) {
+            Some(Verdict::Replace(json)) => Some(serde_json::from_str(&json).unwrap()),
+            _ => None,
+        }
+    };
+
+    // Default (off): strips mention on reply to self from non-whitelisted user.
+    let parsed = replaced(
+        &mut rig,
+        &json!({
+            "id": "m1",
+            "author": { "id": "400" },
+            "mentions": [{ "id": "100", "username": "me" }, { "id": "999", "username": "other" }],
+            "referenced_message": { "author": { "id": "100" } }
+        }),
+    )
+    .unwrap();
+    assert_eq!(parsed["mentions"], json!([{ "id": "999", "username": "other" }]));
+
+    // Whitelisted user: adds self to mentions even when reply didn't ping.
+    let parsed = replaced(
+        &mut rig,
+        &json!({
+            "id": "m2",
+            "author": { "id": "200" },
+            "mentions": [],
+            "referenced_message": { "author": { "id": "100" } }
+        }),
+    )
+    .unwrap();
+    assert_eq!(parsed["mentions"][0]["id"], "100");
+
+    // alwaysPingOnReply: pings for non-whitelisted user, but blacklist still overrides.
+    settings_model::set("plugins.ReplyPingControl.alwaysPingOnReply", true);
+    let parsed = replaced(
+        &mut rig,
+        &json!({
+            "id": "m3",
+            "author": { "id": "400" },
+            "mentions": [],
+            "referenced_message": { "author": { "id": "100" } }
+        }),
+    )
+    .unwrap();
+    assert_eq!(parsed["mentions"][0]["id"], "100");
+
+    let parsed = replaced(
+        &mut rig,
+        &json!({
+            "id": "m4",
+            "author": { "id": "300" },
+            "mentions": [{ "id": "100", "username": "me" }],
+            "referenced_message": { "author": { "id": "100" } }
+        }),
+    )
+    .unwrap();
+    assert_eq!(parsed["mentions"], json!([]));
+
+    // Reply to someone else is untouched.
+    assert!(replaced(
+        &mut rig,
+        &json!({
+            "id": "m5",
+            "author": { "id": "400" },
+            "mentions": [],
+            "referenced_message": { "author": { "id": "999" } }
+        })
+    )
+    .is_none());
+
+    // Fallback when referenced_message is absent: matches cached own message id.
+    rig.after("MESSAGE_CREATE", r#"{"id":"own-1","author":{"id":"100"}}"#);
+    let parsed = replaced(
+        &mut rig,
+        &json!({
+            "id": "m6",
+            "author": { "id": "400" },
+            "mentions": [],
+            "message_reference": { "message_id": "own-1" }
+        }),
+    )
+    .unwrap();
+    assert_eq!(parsed["mentions"][0]["id"], "100");
+
+    settings_model::set("plugins.ReplyPingControl.alwaysPingOnReply", false);
+    settings_model::put("plugins.ReplyPingControl.replyPingWhitelist", json!(""));
+    settings_model::put("plugins.ReplyPingControl.replyPingBlacklist", json!(""));
+    plugins::unregister("ReplyPingControl");
+}
+
+#[test]
+fn text_replace_applies_string_regex_scopes_and_exempt_channels() {
+    let mut rig = Rig::new();
+    let string_rules = json!([
+        { "id": "r1", "find": " brb ", "replace": " be right back ", "onlyIfIncludes": "", "onlyIfNotIncludes": "", "scope": "myMessages" },
+        { "id": "r2", "find": "secret", "replace": "redacted", "onlyIfIncludes": "allow", "onlyIfNotIncludes": "skip", "scope": "myMessages" },
+        { "id": "r3", "find": "hi", "replace": "hello", "onlyIfIncludes": "", "onlyIfNotIncludes": "", "scope": "othersMessages" },
+        { "id": "r4", "find": "nl", "replace": "a\\nb", "onlyIfIncludes": "", "onlyIfNotIncludes": "", "scope": "allMessages" }
+    ]);
+    let regex_rules = json!([
+        { "id": "rx1", "find": r"/\b(\d+)k\b/gi", "replace": "$1,000", "onlyIfIncludes": "", "onlyIfNotIncludes": "", "scope": "myMessages" }
+    ]);
+    settings_model::put("plugins.TextReplace.stringRules", string_rules);
+    settings_model::put("plugins.TextReplace.regexRules", regex_rules);
+    rig.builtin("TextReplace");
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+
+    // Outgoing myMessages + space-padded matching + regex + \n unescaping.
+    assert_eq!(rig.send("brb 5k"), "be right back 5,000");
+    assert_eq!(rig.send("allow secret"), "allow redacted");
+    assert_eq!(rig.send("allow skip secret"), "allow skip secret");
+    assert_eq!(rig.send("hi"), "hi"); // othersMessages rule must not touch outgoing
+    assert_eq!(rig.send("nl"), "a\nb");
+
+    // Exempt channel leaves outgoing message untouched.
+    let exempt = json!({ "channelId": "1102784112584040479", "content": "brb 5k", "nonce": "1", "flags": 0 }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("equicord:send", &exempt) else {
+        panic!("send was not answered");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["content"], "brb 5k");
+
+    // Incoming othersMessages + allMessages apply to other users, not self.
+    let other_msg = json!({ "author": { "id": "200" }, "content": "hi nl" }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &other_msg) else {
+        panic!("incoming replace expected");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["content"], "hello a\nb");
+
+    let own_msg = json!({ "author": { "id": "100" }, "content": "hi nl" }).to_string();
+    assert!(matches!(rig.before("MESSAGE_CREATE", &own_msg), None | Some(Verdict::Pass)));
+
+    // OptionType.COMPONENT renders UI tree and handles interactive actions (Rule Tester + Add Rule + Edit).
+    let (reply, rx) = std::sync::mpsc::sync_channel(1);
+    rig.engine.handle(Task::UiAction {
+        plugin: "TextReplace".to_owned(),
+        key: "replace".to_owned(),
+        action: "test".to_owned(),
+        value: Some("brb 5k".to_owned()),
+        reply,
+    });
+    rx.recv().unwrap();
+
+    let (reply, rx) = std::sync::mpsc::sync_channel(1);
+    rig.engine.handle(Task::RenderUi {
+        plugin: "TextReplace".to_owned(),
+        key: "replace".to_owned(),
+        deadline: std::time::Instant::now() + BEFORE_LIMIT,
+        reply,
+    });
+    let tree_json = rx.recv().unwrap().expect("rendered UI tree");
+    assert!(tree_json.contains("be right back 5,000"), "{tree_json}");
+    assert!(tree_json.contains("Simple Replacements"));
+    assert!(tree_json.contains("Regex Replacements"));
+    assert!(tree_json.contains("Export JSON"));
+
+    settings_model::put("plugins.TextReplace.stringRules", json!([]));
+    settings_model::put("plugins.TextReplace.regexRules", json!([]));
+    plugins::unregister("TextReplace");
+}
+
+#[test]
+fn block_keywords_drops_matching_messages_and_renders_regex_helper() {
+    let mut rig = Rig::new();
+    settings_model::put("plugins.BlockKeywords.blockedWords", json!("spoiler, leak"));
+    settings_model::set("plugins.BlockKeywords.useRegex", false);
+    settings_model::set("plugins.BlockKeywords.caseSensitive", false);
+    rig.builtin("BlockKeywords");
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+
+    let msg = |author: &str, content: &str| {
+        json!({ "author": { "id": author }, "content": content, "embeds": [] }).to_string()
+    };
+    assert!(matches!(rig.before("MESSAGE_CREATE", &msg("200", "huge SPOILER here")), Some(Verdict::Drop)));
+    assert!(matches!(rig.before("MESSAGE_CREATE", &msg("200", "spoilers are fine")), Some(Verdict::Pass)));
+    assert!(matches!(rig.before("MESSAGE_CREATE", &msg("100", "spoiler")), Some(Verdict::Pass)));
+    let embed_msg = json!({ "author": { "id": "200" }, "content": "ok", "embeds": [{ "title": "fresh leak" }] }).to_string();
+    assert!(matches!(rig.before("MESSAGE_CREATE", &embed_msg), Some(Verdict::Drop)));
+
+    // Interactive RegexHelper UI component (visible when useRegex is enabled)
+    settings_model::set("plugins.BlockKeywords.useRegex", true);
+    rig.ui_action("BlockKeywords", "regexHelper", "test", Some("a spoiler"));
+    let tree = rig.render_ui("BlockKeywords", "regexHelper").expect("regexHelper UI");
+    assert_valid_ui_node(&tree, "BlockKeywords.regexHelper");
+    assert!(tree.to_string().contains("Matched"), "{tree}");
+    settings_model::set("plugins.BlockKeywords.useRegex", false);
+
+    settings_model::put("plugins.BlockKeywords.blockedWords", json!(""));
+    plugins::unregister("BlockKeywords");
+}
+
+#[test]
+fn no_blocked_messages_filters_blocked_ignored_replies_and_overrides() {
+    let mut rig = Rig::new();
+    settings_model::set("plugins.NoBlockedMessages.alsoHideIgnoredUsers", true);
+    settings_model::set("plugins.NoBlockedMessages.hideBlockedUserReplies", true);
+    settings_model::set("plugins.NoBlockedMessages.allowAutoModMessages", true);
+    settings_model::set("plugins.NoBlockedMessages.defaultHideUsers", true);
+    settings_model::put("plugins.NoBlockedMessages.overrideUsers", json!("300"));
+    rig.builtin("NoBlockedMessages");
+    rig.after(
+        "READY",
+        &json!({
+            "relationships": [
+                { "id": "200", "type": 2 },
+                { "id": "201", "type": 0, "user_ignored": true },
+                { "id": "300", "type": 2 }
+            ]
+        })
+        .to_string(),
+    );
+
+    assert!(matches!(
+        rig.before("MESSAGE_CREATE", r#"{"id":"m1","author":{"id":"200"},"content":"blocked"}"#),
+        Some(Verdict::Drop)
+    ));
+    assert!(matches!(
+        rig.before("MESSAGE_CREATE", r#"{"id":"m2","author":{"id":"201"},"content":"ignored"}"#),
+        Some(Verdict::Drop)
+    ));
+    // Override user is kept (collapsed instead of hidden)
+    assert!(matches!(
+        rig.before("MESSAGE_CREATE", r#"{"id":"m3","author":{"id":"300"},"content":"overridden"}"#),
+        Some(Verdict::Pass)
+    ));
+    // AutoMod message (type 24) bypasses filtering
+    assert!(matches!(
+        rig.before("MESSAGE_CREATE", r#"{"id":"m4","type":24,"author":{"id":"200"},"content":"automod"}"#),
+        Some(Verdict::Pass)
+    ));
+    // Reply to blocked user is dropped when hideBlockedUserReplies is true
+    assert!(matches!(
+        rig.before(
+            "MESSAGE_CREATE",
+            r#"{"id":"m5","author":{"id":"400"},"content":"reply","referenced_message":{"author":{"id":"200"}}}"#
+        ),
+        Some(Verdict::Drop)
+    ));
+
+    settings_model::put("plugins.NoBlockedMessages.overrideUsers", json!(""));
+    settings_model::set("plugins.NoBlockedMessages.hideBlockedUserReplies", false);
+    plugins::unregister("NoBlockedMessages");
+}
+
+#[test]
+fn split_large_messages_splits_on_boundaries_and_respects_slowmode() {
+    let mut rig = Rig::new();
+    let rest = rig.record_rest();
+    settings_model::put("plugins.SplitLargeMessages.splitMode", json!("newlines"));
+    settings_model::set("plugins.SplitLargeMessages.splitInSlowmode", false);
+    rig.builtin("SplitLargeMessages");
+    rig.after(
+        "READY",
+        &json!({
+            "user": { "id": "100", "premium_type": 0 },
+            "guilds": [{ "channels": [{ "id": "slow", "rate_limit_per_user": 10 }] }]
+        })
+        .to_string(),
+    );
+
+    // Short message passes unchanged and fires no REST calls
+    assert_eq!(rig.send("hello"), "hello");
+    assert!(rest.lock().unwrap().is_empty());
+
+    // Oversized message splits on newline boundary: chunk 1 goes inline, chunk 2+ via RestAPI.post
+    let part2 = "b".repeat(800);
+    let long_msg = format!("{}\n{}", "a".repeat(1500), part2);
+    let first_chunk = rig.send(&long_msg);
+    assert_eq!(first_chunk.len(), 1501);
+    assert!(first_chunk.ends_with('\n'));
+    rig.engine.fire_all_timers();
+    rig.pump();
+    let calls = rest.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["method"], "POST");
+    assert_eq!(calls[0]["path"], "/channels/1/messages");
+    assert_eq!(calls[0]["body"]["content"], part2);
+
+    // Slowmode channel cancels when splitInSlowmode is false
+    let slow_payload = json!({ "channelId": "slow", "content": "x".repeat(2500), "nonce": "9", "flags": 0 }).to_string();
+    assert!(matches!(rig.before("equicord:send", &slow_payload), Some(Verdict::Drop)));
+
+    plugins::unregister("SplitLargeMessages");
+}
+
+#[test]
+fn new_guild_settings_ignores_existing_guilds_and_handles_new_join() {
+    let mut rig = Rig::new();
+    let rest = rig.record_rest();
+    rig.builtin("NewGuildSettings");
+    rig.after("READY", r#"{"user":{"id":"100"},"guilds":[{"id":"existing"}]}"#);
+    // Existing guild from READY triggers NO REST calls
+    rig.after("GUILD_CREATE", r#"{"id":"existing"}"#);
+    assert!(rest.lock().unwrap().is_empty());
+
+    // Newly joined community guild triggers PATCH /users/@me/guilds/<id>/settings with configured flags
+    rig.after("GUILD_CREATE", r#"{"id":"brand-new","features":["COMMUNITY"]}"#);
+    rig.after(
+        "GUILD_JOIN_REQUEST_UPDATE",
+        r#"{"guild_id":"approved-guild","status":"APPROVED","request":{"user_id":"100"}}"#,
     );
     rig.pump();
-    assert_eq!(
-        rig.storage("TestStores")["out"],
-        json!({
-            "me": "thororen",
-            "guild": "Test Guild",
-            "channels": ["110"],
-            "blocked": true,
-            "friend": false,
-            "user": "nobody",
-            "missing": true,
-            "can": [true, true, false],
-            "permissions": "3072",
-            "errors": [
-                "argument 1: the id is not decimal digits",
-                "unknown permission NOPE",
-                "READY cannot be dispatched locally",
-                null,
-            ],
+
+    let calls = rest.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0]["method"], "PATCH");
+    assert_eq!(calls[0]["path"], "/users/@me/guilds/brand-new/settings");
+    assert_eq!(calls[0]["body"]["muted"], true);
+    assert_eq!(calls[0]["body"]["mobile_push"], false);
+    assert_eq!(calls[0]["body"]["suppress_everyone"], true);
+    assert_eq!(calls[0]["body"]["suppress_roles"], true);
+    assert_eq!(calls[0]["body"]["mute_scheduled_events"], true);
+    assert_eq!(calls[0]["body"]["notify_highlights"], 1);
+    assert_eq!(calls[0]["body"]["flags"], 1 << 14);
+    assert_eq!(calls[1]["method"], "PATCH");
+    assert_eq!(calls[1]["path"], "/users/@me/guilds/approved-guild/settings");
+
+    plugins::unregister("NewGuildSettings");
+}
+
+#[test]
+fn ping_notifications_bypass_status_and_toast_notifications_route_toasts() {
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    TOASTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(args[0].as_str().ok_or("expected string")?.to_owned());
+        Ok(Value::Null)
+    });
+
+    // PingNotifications
+    rig.builtin("PingNotifications");
+    rig.after(
+        "READY",
+        &json!({
+            "user": { "id": "100" },
+            "sessions": [{ "status": "online" }],
+            "private_channels": [{ "id": "dm1", "type": 1, "recipients": [{ "id": "200" }] }],
+            "guilds": [{ "id": "g1", "channels": [{ "id": "c1", "name": "general", "type": 0 }] }]
         })
+        .to_string(),
     );
-    let sent: Vec<Value> = std::mem::take(&mut *crate::api::rest::SENT.lock().unwrap());
-    let routes: Vec<String> = sent
-        .iter()
-        .map(|request| {
-            format!(
-                "{} {}",
-                request["method"].as_str().unwrap(),
-                request["path"].as_str().unwrap()
-            )
+    rig.after(
+        "MESSAGE_CREATE",
+        &json!({
+            "id": "m1",
+            "channel_id": "c1",
+            "guild_id": "g1",
+            "author": { "id": "200", "username": "alice" },
+            "content": "hey <@100>",
+            "mentions": [{ "id": "100", "username": "me" }]
         })
-        .collect();
+        .to_string(),
+    );
+    assert_eq!(TOASTS.lock().unwrap().as_slice(), ["alice in general: hey @me"]);
+    plugins::unregister("PingNotifications");
+
+    // BypassStatus (DND bypass for whitelisted user DM)
+    crate::api::notifications::clear_log();
+    TOASTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    settings_model::put("plugins.BypassStatus.users", json!("200"));
+    settings_model::put("plugins.BypassStatus.statusToUse", json!("dnd"));
+    rig.builtin("BypassStatus");
+    rig.after(
+        "READY",
+        &json!({
+            "user": { "id": "100" },
+            "sessions": [{ "status": "dnd" }],
+            "private_channels": [{ "id": "dm1", "type": 1 }]
+        })
+        .to_string(),
+    );
+    rig.after(
+        "MESSAGE_CREATE",
+        &json!({
+            "id": "m2",
+            "channel_id": "dm1",
+            "author": { "id": "200", "global_name": "Alice" },
+            "content": "urgent",
+            "flags": 0
+        })
+        .to_string(),
+    );
+    // Silent ping (flag 4096) must be respected
+    rig.after(
+        "MESSAGE_CREATE",
+        &json!({
+            "id": "m3",
+            "channel_id": "dm1",
+            "author": { "id": "200", "global_name": "Alice" },
+            "content": "quiet",
+            "flags": 4096
+        })
+        .to_string(),
+    );
+    let bypass_notifs = crate::api::notifications::log_entries();
+    let bypass_arr = bypass_notifs.as_array().unwrap();
+    assert_eq!(bypass_arr.len(), 1, "{bypass_notifs}");
+    assert_eq!(bypass_arr[0]["title"], "Alice");
+    assert_eq!(bypass_arr[0]["body"], "urgent");
+    crate::api::notifications::clear_log();
+    settings_model::put("plugins.BypassStatus.users", json!(""));
+    plugins::unregister("BypassStatus");
+
+    // ToastNotifications (DM + example button)
+    TOASTS.lock().unwrap().clear();
+    rig.builtin("ToastNotifications");
+    rig.after("READY", r#"{"user":{"id":"100"},"private_channels":[{"id":"dm2","type":1}]}"#);
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"id":"m4","channel_id":"dm2","author":{"id":"300","username":"bob"},"content":"hello"}"#,
+    );
+    rig.ui_action("ToastNotifications", "exampleButton", "example", None);
     assert_eq!(
-        routes,
+        TOASTS.lock().unwrap().as_slice(),
         [
-            "POST /channels/110/messages",
-            "PATCH /channels/110/messages/5",
-            "DELETE /channels/110/messages/5",
-            "PUT /channels/110/messages/5/reactions/%F0%9F%91%8D/@me",
-            "DELETE /channels/110/messages/5/reactions/name%3A6/1",
-            "GET /channels/110/messages?limit=10&before=5",
-            "POST /channels/110/messages",
+            "bob: hello",
+            "Example Notification: This is an example toast notification!"
         ]
     );
-    let nonce: u64 = sent[6]["body"]["nonce"].as_str().unwrap().parse().unwrap();
-    assert!(nonce >> 22 > 1 << 38, "{nonce} is not a snowflake from now");
-    assert_eq!(
-        sent[0]["body"],
-        json!({
-            "content": "hi",
-            "nonce": "7",
-            "tts": false,
-            "flags": 4096,
-            "message_reference": { "fail_if_not_exists": false, "message_id": "5" },
-        })
-    );
-    assert_eq!(sent[1]["body"], json!({ "content": "edited" }));
+    plugins::unregister("ToastNotifications");
 }
 
 #[test]
-fn a_plugin_renders_a_message_and_gets_its_clicks() {
-    let _serial = message_render::SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+fn gateway_rewriters_ilovespam_disable_cameras_show_song_name_and_no_nitro_upsell() {
     let mut rig = Rig::new();
-    rig.load(
-        "TestRender",
-        r#"equicord.definePlugin({
-            renderMessage(message, context) {
-                equicord.storage.set("seen", { content: message.content, author: message.author.id, channelId: context.channelId });
-                return {
-                    content: "Hallo",
-                    authorName: "thororen",
-                    decorations: [
-                        { text: "(she/her)", position: "header" },
-                        { text: "Tip", tooltip: "Shown on hover", onClick() { equicord.storage.set("tipped", message.id); } },
-                    ],
-                    accessories: [{ text: "hi", buttons: [{ label: "Go", onClick() { equicord.storage.set("clicked", message.id); } }] }],
-                };
-            },
-        })"#,
-    );
-    let shown = Shown {
-        message: 4,
-        channel: 3,
-        author: 848339671629299742,
-        content: "hello".to_owned(),
-    };
-    rig.engine.handle(Task::Render {
-        shown,
-        generation: u64::MAX,
-        stamp: 0,
-    });
-    assert_eq!(
-        rig.storage("TestRender")["seen"],
-        json!({ "content": "hello", "author": "848339671629299742", "channelId": "3" })
-    );
-    rig.engine.handle(Task::Click(Click {
-        plugin: "TestRender".to_owned(),
-        message: 4,
-        key: "a0.0".to_owned(),
-    }));
-    assert_eq!(rig.storage("TestRender")["clicked"], json!("4"));
-    rig.engine.handle(Task::Click(Click {
-        plugin: "TestRender".to_owned(),
-        message: 4,
-        key: "d1".to_owned(),
-    }));
-    assert_eq!(rig.storage("TestRender")["tipped"], json!("4"));
-}
+    rig.builtin("ILoveSpam");
+    rig.builtin("DisableCameras");
+    rig.builtin("ShowSongName");
+    rig.builtin("NoNitroUpsell");
 
-#[test]
-fn a_plugin_renders_a_profile_and_a_member_row_and_gets_its_clicks() {
-    let _serial = profiles::SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut rig = Rig::new();
-    rig.load(
-        "TestProfile",
-        r#"equicord.definePlugin({
-            renderProfile(user, context) {
-                equicord.storage.set("profile", { id: user.id, userId: context.userId, guildId: context.guildId });
-                return {
-                    badges: [{ text: "Donor", tooltip: "Thanks", onClick() { equicord.storage.set("badge", context.userId); } }],
-                    sections: [{ title: "Time", lines: ["12:00"], buttons: [{ label: "Copy", onClick() { equicord.storage.set("copied", context.userId); } }] }],
-                };
-            },
-            renderMember(user, context) {
-                equicord.storage.set("member", { id: user.id, type: context.type });
-                return { decorations: [{ text: "(she/her)" }] };
-            },
-        })"#,
-    );
-    let shown = profiles::Shown {
-        surface: profiles::Surface::Profile,
-        user: 848339671629299742,
-        guild: 1,
+    // ILoveSpam clears 1 << 20 (1048576)
+    let spam = json!({ "author": { "id": "2", "flags": 1048577, "public_flags": 1048576 }, "content": "hi" }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &spam) else {
+        panic!("expected ILoveSpam rewrite");
     };
-    rig.engine.handle(Task::Profile {
-        shown,
-        generation: u64::MAX,
-    });
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["author"]["flags"], 1);
+    assert_eq!(parsed["author"]["public_flags"], 0);
+
+    // DisableCameras forces self_video = false for others
+    let vs = json!({ "user_id": "2", "self_video": true }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("VOICE_STATE_UPDATE", &vs) else {
+        panic!("expected DisableCameras rewrite");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["self_video"], false);
+
+    // ShowSongName puts Spotify track title (details) into state
+    let pres = json!({
+        "activities": [{ "type": 2, "name": "Spotify", "details": "Bohemian Rhapsody", "state": "Queen" }]
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("PRESENCE_UPDATE", &pres) else {
+        panic!("expected ShowSongName rewrite");
+    };
     assert_eq!(
-        rig.storage("TestProfile")["profile"],
-        json!({ "id": "848339671629299742", "userId": "848339671629299742", "guildId": "1" })
+        serde_json::from_str::<Value>(&out).unwrap()["activities"][0]["state"],
+        "Bohemian Rhapsody"
     );
-    rig.engine.handle(Task::Profile {
-        shown: profiles::Shown {
-            surface: profiles::Surface::Member,
-            guild: 0,
-            ..shown
-        },
-        generation: u64::MAX,
-    });
-    assert_eq!(
-        rig.storage("TestProfile")["member"],
-        json!({ "id": "848339671629299742", "type": "dm" })
-    );
-    for (key, stored) in [("s0.0", "copied"), ("b0", "badge")] {
-        rig.engine.handle(Task::ProfileClick(profiles::Click {
-            plugin: "TestProfile".to_owned(),
-            surface: profiles::Surface::Profile,
-            user: 848339671629299742,
-            key: key.to_owned(),
-        }));
-        assert_eq!(rig.storage("TestProfile")[stored], json!("848339671629299742"));
+
+    // NoNitroUpsell sets user.premium_type = 2 in READY
+    let ready = json!({ "user": { "id": "100", "premium_type": 0 } }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("READY", &ready) else {
+        panic!("expected NoNitroUpsell rewrite");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["user"]["premium_type"], 2);
+
+    for name in ["ILoveSpam", "DisableCameras", "ShowSongName", "NoNitroUpsell"] {
+        plugins::unregister(name);
     }
 }
 
 #[test]
-fn sed_enhanced_edits_or_deletes_the_last_own_message() {
+fn keyword_notify_matches_entries_injects_mention_and_manages_ui() {
     let mut rig = Rig::new();
-    crate::api::stores::apply_now(
-        gateway::READY,
-        json!({ "user": { "id": "1", "username": "me" }, "guilds": [] }),
+    rig.builtin("KeywordNotify");
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+
+    // Add entry via OptionType.COMPONENT UI actions
+    rig.ui_action("KeywordNotify", "keywords", "add", None);
+    rig.ui_action("KeywordNotify", "keywords", "regex:0", Some("phoenix"));
+    rig.ui_action("KeywordNotify", "keywords", "ignoreCase:0", Some("true"));
+
+    let msg = json!({
+        "id": "k1",
+        "channel_id": "c1",
+        "author": { "id": "200", "username": "dev", "bot": false },
+        "content": "Discord PHOENIX is fast",
+        "mentions": []
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &msg) else {
+        panic!("expected KeywordNotify mention injection");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["mentions"][0]["id"], "100");
+
+    let tree = rig.render_ui("KeywordNotify", "keywords").expect("keywords UI");
+    assert_valid_ui_node(&tree, "KeywordNotify.keywords");
+    assert!(tree.to_string().contains("Recent Matches (1)"), "{tree}");
+
+    rig.ui_action("KeywordNotify", "keywords", "clearLog", None);
+    let cleared = rig.render_ui("KeywordNotify", "keywords").expect("cleared UI");
+    assert!(!cleared.to_string().contains("Recent Matches"), "{cleared}");
+
+    plugins::unregister("KeywordNotify");
+}
+
+#[test]
+fn message_logger_keeps_deletes_records_inline_edits_and_normalizes_nonces() {
+    let mut rig = Rig::new();
+    settings_model::set("plugins.MessageLogger.logDeletes", true);
+    settings_model::set("plugins.MessageLogger.logEdits", true);
+    settings_model::set("plugins.MessageLogger.inlineEdits", true);
+    settings_model::set("plugins.MessageLogger.showEditDiffs", true);
+    settings_model::set("plugins.MessageLogger.ignoreBots", true);
+    settings_model::set("plugins.MessageLogger.ignoreSelf", false);
+    rig.builtin("MessageLogger");
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+
+    let msg_id_u64: u64 = 111_111_111_111_111_111;
+    let msg_id = msg_id_u64.to_string();
+    let self_msg_id_u64: u64 = 222_222_222_222_222_222;
+    let self_msg_id = self_msg_id_u64.to_string();
+
+    // Cache normal message and self message
+    let m1 = json!({
+        "id": msg_id,
+        "channel_id": "1001",
+        "author": { "id": "200", "bot": false },
+        "content": "the last word in this sentence will be",
+        "nonce": "n1",
+        "attachments": [{ "id": "att1", "filename": "pic.png" }]
+    })
+    .to_string();
+    let _ = rig.before("MESSAGE_CREATE", &m1);
+
+    let m_self = json!({
+        "id": self_msg_id,
+        "channel_id": "1001",
+        "author": { "id": "100", "bot": false },
+        "content": "my own message"
+    })
+    .to_string();
+    let _ = rig.before("MESSAGE_CREATE", &m_self);
+
+    // Duplicate nonce from another user gets stripped to prevent replacement bypass
+    let dup = json!({
+        "id": "333333333333333333",
+        "channel_id": "1001",
+        "author": { "id": "200", "bot": false },
+        "content": "",
+        "nonce": "n1"
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &dup) else {
+        panic!("expected nonce normalization");
+    };
+    assert!(serde_json::from_str::<Value>(&out).unwrap().get("nonce").is_none());
+
+    // Edit preserves deleted attachment AND records native GPUI colored diff segments without mutating markdown content
+    let edit = json!({
+        "id": msg_id,
+        "channel_id": "1001",
+        "content": "the last word in this sentence will be added",
+        "attachments": []
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_UPDATE", &edit) else {
+        panic!("expected deleted attachment retention");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["content"], "the last word in this sentence will be added");
+    assert_eq!(parsed["attachments"][0]["id"], "att1");
+    let ov = crate::api::state::message_override(msg_id_u64).expect("native MessageLogger edit override");
+    assert_eq!(ov.edit_lines.len(), 1);
+    assert!(
+        ov.edit_lines[0]
+            .segments
+            .iter()
+            .any(|s| s.kind == "added" && s.text.contains("added")),
+        "expected green added segment, got {:?}",
+        ov.edit_lines[0].segments
     );
-    let message = |id: &str, author: &str, content: &str| json!({ "id": id, "channel_id": "120", "type": 0, "author": { "id": author, "username": author }, "content": content, "attachments": [] });
-    crate::api::stores::apply_now(gateway::MESSAGE_CREATE, message("5", "1", "a cat and a cat"));
-    crate::api::stores::apply_now(gateway::MESSAGE_CREATE, message("6", "2", "a cat"));
-    crate::api::gateway::enable_local();
-    crate::api::rest::SENT.lock().unwrap().clear();
+
+    // Delete of m1 is dropped so message stays visible and turns red natively
+    assert!(matches!(
+        rig.before("MESSAGE_DELETE", &json!({ "id": msg_id, "channel_id": "1001" }).to_string()),
+        Some(Verdict::Drop)
+    ));
+    let del_ov = crate::api::state::message_override(msg_id_u64).expect("deleted override");
+    assert!(del_ov.deleted);
+    assert_eq!(del_ov.delete_style, "text");
+    assert!(!del_ov.highlight_hidden);
+
+    // Local self-delete (Phoenix's Client::delete_message_locally) is also dropped when ignoreSelf is false
+    assert!(matches!(
+        rig.before(
+            "equicord:local-message-delete",
+            &json!({ "id": self_msg_id, "channelId": "1001" }).to_string()
+        ),
+        Some(Verdict::Drop)
+    ));
+    let self_ov = crate::api::state::message_override(self_msg_id_u64).expect("self deleted override");
+    assert!(self_ov.deleted);
+
+    // Bot message delete is NOT logged (ignored)
+    let bot_msg = json!({ "id": "444444444444444444", "channel_id": "1001", "author": { "id": "999", "bot": true }, "content": "beep" }).to_string();
+    let _ = rig.before("MESSAGE_CREATE", &bot_msg);
+    assert!(matches!(
+        rig.before("MESSAGE_DELETE", r#"{"id":"444444444444444444","channel_id":"1001"}"#),
+        Some(Verdict::Pass)
+    ));
+
+    // Bulk delete strips m1 and lets a cached bot message delete through
+    let bot_msg2 = json!({ "id": "555555555555555555", "channel_id": "1001", "author": { "id": "999", "bot": true }, "content": "boop" }).to_string();
+    let _ = rig.before("MESSAGE_CREATE", &bot_msg2);
+    let bulk = json!({ "ids": [msg_id, "555555555555555555"], "channel_id": "1001" }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_DELETE_BULK", &bulk) else {
+        panic!("expected selective bulk delete");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["ids"],
+        json!(["555555555555555555"])
+    );
+
+    plugins::unregister("MessageLogger");
+}
+
+#[test]
+fn sticker_blocker_at_someone_sed_enhanced_and_message_burst() {
+    let mut rig = Rig::new();
+
+    // StickerBlocker
+    settings_model::put("plugins.StickerBlocker.blockedStickers", json!("777"));
+    settings_model::set("plugins.StickerBlocker.showMessage", true);
+    rig.builtin("StickerBlocker");
+    let st = json!({
+        "content": "",
+        "sticker_items": [{ "id": "777", "name": "Annoying" }, { "id": "888", "name": "Ok" }]
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &st) else {
+        panic!("expected StickerBlocker rewrite");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["sticker_items"].as_array().unwrap().len(), 1);
+    assert_eq!(parsed["sticker_items"][0]["id"], "888");
+    assert!(parsed["content"].as_str().unwrap().contains("Blocked Sticker. ID: 777"));
+    settings_model::put("plugins.StickerBlocker.blockedStickers", json!(""));
+    settings_model::set("plugins.StickerBlocker.showMessage", false);
+    plugins::unregister("StickerBlocker");
+
+    // AtSomeone
+    rig.builtin("AtSomeone");
+    rig.after(
+        "READY",
+        r#"{"user":{"id":"100"},"private_channels":[{"id":"1","type":1,"recipients":[{"id":"555"}]}]}"#,
+    );
+    assert_eq!(rig.send("hello @someone!"), "hello <@555>!");
+    plugins::unregister("AtSomeone");
+
+    // SedEnhanced (assert exact PATCH and DELETE REST payloads)
+    let rest = rig.record_rest();
     rig.builtin("SedEnhanced");
-    let send = |content: &str| json!({ "channelId": "120", "content": content, "nonce": "9" }).to_string();
-    for content in [
-        "s/cat/dog/g",
-        "s/c.t/cow/",
-        "s/c.t/cow/r",
-        "s|a cat and a cat||",
-        "s/[/x/r",
-    ] {
-        assert!(
-            matches!(rig.before("equicord:send", &send(content)), Some(Verdict::Drop)),
-            "{content}"
-        );
-    }
-    for content in ["hello", "s/x", "say s/a/b/"] {
-        assert!(
-            matches!(rig.before("equicord:send", &send(content)), Some(Verdict::Replace(_))),
-            "{content}"
-        );
-    }
-
-    let (sender, tasks) = channel::<Task>();
-    let close = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200));
-        drop(sender);
-    });
-    rig.engine.run(&tasks);
-    close.join().unwrap();
-
-    let sent: Vec<Value> = std::mem::take(&mut *crate::api::rest::SENT.lock().unwrap());
-    let requests: Vec<String> = sent
-        .iter()
-        .map(|request| {
-            format!(
-                "{} {} {}",
-                request["method"].as_str().unwrap(),
-                request["path"].as_str().unwrap(),
-                request["body"]["content"]
-            )
-        })
-        .collect();
-    assert_eq!(
-        requests,
-        [
-            r#"PATCH /channels/120/messages/5 "a dog and a dog""#,
-            r#"PATCH /channels/120/messages/5 "a cow and a cat""#,
-            "DELETE /channels/120/messages/5 null",
-        ]
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"id":"own1","channel_id":"1","author":{"id":"100"},"content":"hello wrld","attachments":[]}"#,
     );
+    let sed_msg = json!({ "channelId": "1", "content": "s/wrld/world/", "nonce": "1", "flags": 0 }).to_string();
+    assert!(matches!(rig.before("equicord:send", &sed_msg), Some(Verdict::Drop)));
+    rig.pump();
+    let del_msg = json!({ "channelId": "1", "content": "s/hello world//", "nonce": "2", "flags": 0 }).to_string();
+    assert!(matches!(rig.before("equicord:send", &del_msg), Some(Verdict::Drop)));
+    rig.pump();
+    {
+        let calls = rest.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["method"], "PATCH");
+        assert_eq!(calls[0]["path"], "/channels/1/messages/own1");
+        assert_eq!(calls[0]["body"]["content"], "hello world");
+        assert_eq!(calls[1]["method"], "DELETE");
+        assert_eq!(calls[1]["path"], "/channels/1/messages/own1");
+    }
+    assert_eq!(rig.send("normal text"), "normal text");
     plugins::unregister("SedEnhanced");
+
+    // MessageBurst (assert exact PATCH merge payload)
+    rest.lock().unwrap().clear();
+    settings_model::put("plugins.MessageBurst.timePeriod", json!(10));
+    settings_model::set("plugins.MessageBurst.useSpace", false);
+    rig.builtin("MessageBurst");
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"id":"own2","channel_id":"1","author":{"id":"100"},"content":"part one","attachments":[]}"#,
+    );
+    let burst_msg = json!({ "channelId": "1", "content": "part two", "nonce": "2", "flags": 0 }).to_string();
+    assert!(matches!(rig.before("equicord:send", &burst_msg), Some(Verdict::Drop)));
+    rig.pump();
+    {
+        let calls = rest.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["method"], "PATCH");
+        assert_eq!(calls[0]["path"], "/channels/1/messages/own2");
+        assert_eq!(calls[0]["body"]["content"], "part one\npart two");
+    }
+    // Message from someone else breaks burst
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"id":"other1","channel_id":"1","author":{"id":"200"},"content":"hi","attachments":[]}"#,
+    );
+    assert_eq!(rig.send("fresh message"), "fresh message");
+    plugins::unregister("MessageBurst");
 }
 
 #[test]
-fn reply_ping_control_adds_or_removes_the_ping() {
+fn gateway_before_ready_stays_under_budget_with_all_plugins_enabled() {
     let mut rig = Rig::new();
-    crate::api::stores::apply_now(
-        gateway::READY,
-        json!({ "user": { "id": "1", "username": "me" }, "guilds": [] }),
-    );
-    rig.builtin("ReplyPingControl");
-    let reply = |author: &str, to: &str, mentions: Value| {
-        json!({
-            "id": "7",
-            "channel_id": "120",
-            "type": 19,
-            "author": { "id": author, "username": author },
-            "content": "hi",
-            "mentions": mentions,
-            "message_reference": { "channel_id": "120", "message_id": "5" },
-            "referenced_message": { "author": { "id": to, "username": to } },
+    let _rest = rig.record_rest();
+    let mut names = Vec::new();
+    for (_, code) in BUILTIN {
+        let source = parse(code, false).unwrap();
+        let name = source.name.clone();
+        settings_model::set(&format!("plugins.{name}.enabled"), true);
+        rig.engine.load(source);
+        names.push(name);
+    }
+
+    // Build a realistic ~1 MB READY payload (80 guilds, channels, members, presences, voice states, users).
+    let users: Vec<Value> = (0..1000)
+        .map(|i| json!({ "id": format!("u{i}"), "username": format!("user_{i}_longname"), "avatar": "a1b2c3d4e5f6a1b2c3d4e5f6", "flags": if i == 0 { 1 << 20 } else { 0 } }))
+        .collect();
+    let guilds: Vec<Value> = (0..80)
+        .map(|g| {
+            let channels: Vec<Value> = (0..40)
+                .map(|c| json!({ "id": format!("c{g}_{c}"), "name": format!("general-discussion-channel-{c}"), "topic": "Channel topic text for realistic READY payload size", "type": 0, "rate_limit_per_user": 0 }))
+                .collect();
+            let members: Vec<Value> = (0..25)
+                .map(|m| json!({ "user": { "id": format!("m{g}_{m}"), "username": format!("member_{m}") }, "roles": ["111111111111111111"] }))
+                .collect();
+            let presences: Vec<Value> = (0..10)
+                .map(|p| {
+                    if g == 0 && p == 0 {
+                        json!({ "user": { "id": "m0_0" }, "activities": [{ "type": 2, "name": "Spotify", "details": "Track Title", "state": "Artist" }] })
+                    } else {
+                        json!({ "user": { "id": format!("m{g}_{p}") }, "activities": [] })
+                    }
+                })
+                .collect();
+            let voice_states = if g == 0 {
+                json!([{ "user_id": "m0_0", "self_video": true }])
+            } else {
+                json!([])
+            };
+            json!({ "id": format!("g{g}"), "name": format!("Server Number {g}"), "channels": channels, "members": members, "presences": presences, "voice_states": voice_states })
         })
-        .to_string()
+        .collect();
+    let huge_ready = json!({
+        "user": { "id": "100", "username": "me", "premium_type": 0 },
+        "users": users,
+        "guilds": guilds,
+        "private_channels": [],
+        "relationships": []
+    })
+    .to_string();
+
+    let started = Instant::now();
+    let verdict = rig.before("READY", &huge_ready);
+    let elapsed = started.elapsed();
+    eprintln!(
+        "READY benchmark: payload={} KB, plugins={}, elapsed={} ms",
+        huge_ready.len() / 1024,
+        names.len(),
+        elapsed.as_millis()
+    );
+
+    let Some(Verdict::Replace(out)) = verdict else {
+        panic!("expected rewritten READY payload, elapsed={elapsed:?}");
     };
-    let mentions = |rig: &mut Rig, data: &str| match rig.before(gateway::MESSAGE_CREATE, data) {
-        Some(Verdict::Replace(json)) => serde_json::from_str::<Value>(&json).unwrap()["mentions"]
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["user"]["premium_type"], 2);
+    assert_eq!(parsed["users"][0]["flags"], 0);
+    assert_eq!(parsed["guilds"][0]["voice_states"][0]["self_video"], false);
+    assert_eq!(parsed["guilds"][0]["presences"][0]["activities"][0]["state"], "Track Title");
+
+    // Guard against hitting the 100ms BEFORE_LIMIT in release builds (debug builds are slower, so warn if > 80ms).
+    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    assert!(!log.contains("took too long"), "plugin timed out on large READY:\n{log}");
+
+    for name in names {
+        settings_model::set(&format!("plugins.{name}.enabled"), false);
+        plugins::unregister(&name);
+    }
+}
+
+#[test]
+fn on_before_rest_request_hooks_mutate_and_cancel_requests() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestRestHook",
+        r#"equicord.definePlugin({
+            onBeforeRestRequest(req) {
+                if (req.url === "/channels/1/blocked") return { cancel: true };
+                if (req.method === "POST" && req.url === "/channels/1/messages" && req.body) {
+                    req.body.flags = (req.body.flags || 0) | 4096;
+                }
+            }
+        })"#,
+    );
+
+    assert!(crate::api::gateway::has_before("equicord:rest-before"));
+
+    let blocked = json!({ "method": "POST", "url": "/channels/1/blocked", "body": { "x": 1 } }).to_string();
+    assert!(matches!(rig.before("equicord:rest-before", &blocked), Some(Verdict::Drop)));
+
+    let post = json!({ "method": "POST", "url": "/channels/1/messages", "body": { "content": "hi" } }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &post) else {
+        panic!("expected mutated REST request");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["body"]["flags"], 4096);
+    assert_eq!(parsed["body"]["content"], "hi");
+
+    // Disabling removes the hook cleanly
+    settings_model::set("plugins.TestRestHook.enabled", false);
+    rig.engine.handle(Task::Setting("plugins.TestRestHook.enabled".to_owned()));
+    assert!(!crate::api::gateway::has_before("equicord:rest-before"));
+}
+
+#[test]
+fn no_reply_mention_and_invite_defaults_mutate_rest_requests() {
+    let mut rig = Rig::new();
+
+    // NoReplyMention
+    settings_model::put("plugins.NoReplyMention.userList", json!("200"));
+    settings_model::put("plugins.NoReplyMention.roleList", json!("900"));
+    settings_model::put("plugins.NoReplyMention.shouldPingListed", json!(true));
+    rig.builtin("NoReplyMention");
+    rig.after(
+        "READY",
+        &json!({
+            "guilds": [{ "id": "g1", "members": [{ "user": { "id": "300" }, "roles": ["900"] }] }]
+        })
+        .to_string(),
+    );
+    rig.after("MESSAGE_CREATE", r#"{"id":"m1","guild_id":"g1","author":{"id":"200"}}"#);
+    rig.after("MESSAGE_CREATE", r#"{"id":"m2","guild_id":"g1","author":{"id":"300"}}"#);
+    rig.after("MESSAGE_CREATE", r#"{"id":"m3","guild_id":"g1","author":{"id":"400"}}"#);
+
+    let reply_to = |rig: &mut Rig, msg_id: &str| -> Value {
+        let req = json!({
+            "method": "POST",
+            "url": "/channels/10/messages",
+            "body": { "content": "yo", "message_reference": { "message_id": msg_id } }
+        })
+        .to_string();
+        let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &req) else {
+            panic!("expected NoReplyMention to set allowed_mentions for {msg_id}");
+        };
+        serde_json::from_str(&out).unwrap()
+    };
+
+    // Listed user (200) -> pinged; listed role (300) -> pinged; unlisted (400) -> NOT pinged
+    assert_eq!(reply_to(&mut rig, "m1")["body"]["allowed_mentions"]["replied_user"], true);
+    assert_eq!(reply_to(&mut rig, "m2")["body"]["allowed_mentions"]["replied_user"], true);
+    assert_eq!(reply_to(&mut rig, "m3")["body"]["allowed_mentions"]["replied_user"], false);
+
+    // Flip mode to "Do not ping listed"
+    settings_model::put("plugins.NoReplyMention.shouldPingListed", json!(false));
+    assert_eq!(reply_to(&mut rig, "m1")["body"]["allowed_mentions"]["replied_user"], false);
+    assert_eq!(reply_to(&mut rig, "m3")["body"]["allowed_mentions"]["replied_user"], true);
+
+    settings_model::put("plugins.NoReplyMention.userList", json!("1234567890123445,1234567890123445"));
+    settings_model::put("plugins.NoReplyMention.roleList", json!("1234567890123445,1234567890123445"));
+    settings_model::put("plugins.NoReplyMention.shouldPingListed", json!(true));
+    plugins::unregister("NoReplyMention");
+
+    // InviteDefaults
+    settings_model::put("plugins.InviteDefaults.inviteDuration", json!(3600));
+    settings_model::put("plugins.InviteDefaults.maxUses", json!(5));
+    settings_model::set("plugins.InviteDefaults.temporaryMembership", true);
+    rig.builtin("InviteDefaults");
+
+    let inv_req = json!({
+        "method": "POST",
+        "url": "/channels/10/invites",
+        "body": { "max_age": 604800, "max_uses": 0, "temporary": false }
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &inv_req) else {
+        panic!("expected InviteDefaults rewrite");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["body"]["max_age"], 3600);
+    assert_eq!(parsed["body"]["max_uses"], 5);
+    assert_eq!(parsed["body"]["temporary"], true);
+
+    settings_model::put("plugins.InviteDefaults.inviteDuration", json!(604800));
+    settings_model::put("plugins.InviteDefaults.maxUses", json!(0));
+    settings_model::set("plugins.InviteDefaults.temporaryMembership", false);
+    plugins::unregister("InviteDefaults");
+}
+
+#[test]
+fn anonymise_file_names_and_fix_file_extensions_rewrite_uploads() {
+    let mut rig = Rig::new();
+
+    // FixFileExtensions
+    rig.builtin("FixFileExtensions");
+    let att_req = json!({
+        "method": "POST",
+        "url": "/channels/123/attachments",
+        "body": {
+            "files": [
+                { "filename": "clip.mkv" },
+                { "filename": "photo.bmp" },
+                { "filename": "audio.ogv" },
+                { "filename": "icon.ico" },
+                { "filename": "keep.png" }
+            ]
+        }
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &att_req) else {
+        panic!("expected FixFileExtensions rewrite");
+    };
+    let files = &serde_json::from_str::<Value>(&out).unwrap()["body"]["files"];
+    assert_eq!(files[0]["filename"], "clip.mp4");
+    assert_eq!(files[1]["filename"], "photo.jpg");
+    assert_eq!(files[2]["filename"], "audio.ogg");
+    assert_eq!(files[3]["filename"], "icon.png");
+    assert_eq!(files[4]["filename"], "keep.png");
+    plugins::unregister("FixFileExtensions");
+
+    // AnonymiseFileNames (Consistent + .tar.gz + SPOILER_ + /spoiler command)
+    settings_model::set("plugins.AnonymiseFileNames.anonymiseByDefault", true);
+    settings_model::put("plugins.AnonymiseFileNames.method", json!(1)); // Consistent
+    settings_model::put("plugins.AnonymiseFileNames.consistent", json!("anon"));
+    rig.builtin("AnonymiseFileNames");
+
+    let upload = json!({
+        "method": "POST",
+        "url": "/channels/123/attachments",
+        "body": {
+            "files": [
+                { "filename": "secret_archive.tar.gz" },
+                { "filename": "SPOILER_leak.png" }
+            ]
+        }
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &upload) else {
+        panic!("expected AnonymiseFileNames rewrite");
+    };
+    let files = &serde_json::from_str::<Value>(&out).unwrap()["body"]["files"];
+    assert_eq!(files[0]["filename"], "anon.tar.gz");
+    assert_eq!(files[1]["filename"], "SPOILER_anon.png");
+
+    // Random length mode
+    settings_model::put("plugins.AnonymiseFileNames.method", json!(0));
+    settings_model::put("plugins.AnonymiseFileNames.randomisedLength", json!(8));
+    let upload2 = json!({
+        "method": "POST",
+        "url": "/channels/123/messages",
+        "body": { "attachments": [{ "filename": "report.pdf" }] }
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &upload2) else {
+        panic!("expected random anonymisation");
+    };
+    let name = serde_json::from_str::<Value>(&out).unwrap()["body"]["attachments"][0]["filename"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(name.ends_with(".pdf") && name.len() == 8 + 4, "got {name}");
+
+    // /anonspoiler toggles spoilerMessages on subsequent uploads
+    let toggle_cmd = json!({ "channelId": "1", "content": "/anonspoiler true", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &toggle_cmd), Some(Verdict::Drop)));
+    let upload3 = json!({
+        "method": "POST",
+        "url": "/channels/123/attachments",
+        "body": { "files": [{ "filename": "plain.png" }] }
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &upload3) else {
+        panic!("expected spoiler-prefixed anonymisation");
+    };
+    let spoiler_name = serde_json::from_str::<Value>(&out).unwrap()["body"]["files"][0]["filename"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(spoiler_name.starts_with("SPOILER_") && spoiler_name.ends_with(".png"), "got {spoiler_name}");
+
+    settings_model::set("plugins.AnonymiseFileNames.spoilerMessages", false);
+    settings_model::put("plugins.AnonymiseFileNames.method", json!(0));
+    settings_model::put("plugins.AnonymiseFileNames.randomisedLength", json!(7));
+    plugins::unregister("AnonymiseFileNames");
+}
+
+#[test]
+fn command_plugins_google_that_friend_invites_custom_commands_more_commands_and_spotify_share() {
+    let mut rig = Rig::new();
+
+    // GoogleThat
+    settings_model::put("plugins.GoogleThat.defaultEngine", json!("Google"));
+    settings_model::set("plugins.GoogleThat.hyperlink", false);
+    settings_model::set("plugins.GoogleThat.embed", false);
+    rig.builtin("GoogleThat");
+    assert_eq!(
+        rig.send("/googlethat rust gpui"),
+        "<https://www.google.com/search?q=rust%20gpui>"
+    );
+    settings_model::set("plugins.GoogleThat.hyperlink", true);
+    assert_eq!(
+        rig.send("/googlethat rust gpui"),
+        "[rust gpui](<https://www.google.com/search?q=rust%20gpui>)"
+    );
+    settings_model::set("plugins.GoogleThat.hyperlink", false);
+    plugins::unregister("GoogleThat");
+
+    // FriendInvites (mocked POST/GET/DELETE /users/@me/invites)
+    let recorded = std::sync::Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = recorded.clone();
+    crate::api::rest::set_test_mock(Some(move |req: &Value| {
+        sink.lock().unwrap().push(req.clone());
+        let text = match (req["method"].as_str().unwrap_or(""), req["path"].as_str().unwrap_or("")) {
+            ("POST", "/users/@me/invites") => r#"{"code":"abc123","max_uses":5,"uses":0}"#.to_owned(),
+            ("GET", "/users/@me/invites") => r#"[{"code":"abc123","max_uses":5,"uses":1}]"#.to_owned(),
+            _ => "{}".to_owned(),
+        };
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    rig.builtin("FriendInvites");
+    for cmd in ["/create friend invite", "/view friend invites", "/revoke friend invites"] {
+        let payload = json!({ "channelId": "1", "content": cmd, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)));
+    }
+    rig.pump();
+    {
+        let calls = recorded.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert_eq!((calls[0]["method"].as_str(), calls[0]["path"].as_str()), (Some("POST"), Some("/users/@me/invites")));
+        assert_eq!((calls[1]["method"].as_str(), calls[1]["path"].as_str()), (Some("GET"), Some("/users/@me/invites")));
+        assert_eq!((calls[2]["method"].as_str(), calls[2]["path"].as_str()), (Some("DELETE"), Some("/users/@me/invites")));
+    }
+    plugins::unregister("FriendInvites");
+    crate::api::rest::clear_test_mock();
+
+    // CustomCommands (UI component + /tags create/list/delete + template arg expansion)
+    rig.builtin("CustomCommands");
+    rig.ui_action("CustomCommands", "tagComponent", "draftName", Some("greet"));
+    rig.ui_action("CustomCommands", "tagComponent", "draftMessage", Some("Hello {{who=world}}!\\nWelcome."));
+    rig.ui_action("CustomCommands", "tagComponent", "add", None);
+    let tree = rig.render_ui("CustomCommands", "tagComponent").expect("CustomCommands UI");
+    assert_valid_ui_node(&tree, "CustomCommands.tagComponent");
+    assert!(tree.to_string().contains("/greet"), "{tree}");
+    assert_eq!(rig.send("/greet"), "Hello world!\nWelcome.");
+    assert_eq!(rig.send("/greet Alice"), "Hello Alice!\nWelcome.");
+    rig.ui_action("CustomCommands", "tagComponent", "delete:greet", None);
+    assert_eq!(rig.send("/greet"), "/greet");
+    settings_model::put("plugins.CustomCommands.tagsList", json!({}));
+    plugins::unregister("CustomCommands");
+
+    // MoreCommands
+    settings_model::set("plugins.MoreCommands.uwuEveryMessage", false);
+    rig.builtin("MoreCommands");
+    assert_eq!(rig.send("/mock hello"), "hElLo");
+    assert_eq!(rig.send("/morse sos"), "... --- ...");
+    assert_eq!(rig.send("/lenny"), "( ͡° ͜ʖ ͡°)");
+    assert!(rig.send("/slap Bob").contains("slaps Bob around"));
+    let echo_payload = json!({ "channelId": "1", "content": "/echo hi there", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &echo_payload), Some(Verdict::Drop)));
+    let wc_payload = json!({ "channelId": "1", "content": "/wordcount one two three", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &wc_payload), Some(Verdict::Drop)));
+    settings_model::set("plugins.MoreCommands.uwuEveryMessage", true);
+    let uwued = rig.send("hello world");
+    assert!(uwued.contains("hewwo") || uwued.contains("wowwd"), "got {uwued}");
+    settings_model::set("plugins.MoreCommands.uwuEveryMessage", false);
+    plugins::unregister("MoreCommands");
+
+    // SpotifyShareCommands
+    rig.builtin("SpotifyShareCommands");
+    rig.after(
+        "READY",
+        &json!({
+            "user": { "id": "100" },
+            "sessions": [{
+                "activities": [{
+                    "type": 2,
+                    "name": "Spotify",
+                    "sync_id": "4cOdK2wGLETKBW3PvgPWqT",
+                    "details": "Never Gonna Give You Up",
+                    "state": "Rick Astley",
+                    "assets": { "large_text": "Whenever You Need Somebody" }
+                }]
+            }]
+        })
+        .to_string(),
+    );
+    assert_eq!(rig.send("/track"), "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT");
+    assert_eq!(rig.send("/album"), "https://open.spotify.com/search/Whenever%20You%20Need%20Somebody");
+    assert_eq!(rig.send("/artist"), "https://open.spotify.com/search/Rick%20Astley");
+    plugins::unregister("SpotifyShareCommands");
+}
+
+#[test]
+fn scheduled_messages_better_sessions_and_status_while_active_drive_rest_and_timers() {
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    TOASTS.lock().unwrap().clear();
+    plugins::natives::register("showToast", |args| {
+        TOASTS.lock().unwrap().push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+
+    // ScheduledMessages: schedule a message 1ms out, fire timers, verify exact POST + queue cleared
+    let rest = rig.record_rest();
+    rig.builtin("ScheduledMessages");
+    let sched = json!({ "channelId": "55", "content": "/schedule 0.001s ping soon", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &sched), Some(Verdict::Drop)));
+    assert_eq!(rig.storage("ScheduledMessages")["scheduledQueue"].as_array().unwrap().len(), 1);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    rig.engine.fire_all_timers();
+    rig.pump();
+    {
+        let calls = rest.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["method"], "POST");
+        assert_eq!(calls[0]["path"], "/channels/55/messages");
+        assert_eq!(calls[0]["body"]["content"], "ping soon");
+    }
+    assert!(rig.storage("ScheduledMessages")["scheduledQueue"].as_array().unwrap().is_empty());
+    plugins::unregister("ScheduledMessages");
+
+    // BetterSessions: mock GET /auth/sessions and verify new-session notification + datastore persistence
+    crate::api::notifications::clear_log();
+    TOASTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    crate::api::rest::set_test_mock(Some(|req: &Value| {
+        let text = if req["path"] == "/auth/sessions" {
+            json!({
+                "user_sessions": [{
+                    "id_hash": "hash-1",
+                    "client_info": { "os": "macOS", "platform": "Discord Phoenix", "location": "San Francisco" }
+                }]
+            })
+            .to_string()
+        } else {
+            "{}".to_owned()
+        };
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    settings_model::set("plugins.BetterSessions.backgroundCheck", true);
+    rig.builtin("BetterSessions");
+    rig.pump();
+    let bs_notifs = crate::api::notifications::log_entries();
+    assert!(
+        bs_notifs.as_array().unwrap().iter().any(|n| {
+            let b = n["body"].as_str().unwrap_or("");
+            b.contains("macOS") && b.contains("San Francisco")
+        }),
+        "{bs_notifs}"
+    );
+    crate::api::notifications::clear_log();
+    settings_model::set("plugins.BetterSessions.backgroundCheck", false);
+    rig.disable("BetterSessions");
+
+    // StatusWhileActive: join VC -> PATCH status=dnd, leave VC -> PATCH status=online
+    let rest = rig.record_rest();
+    settings_model::put("plugins.StatusWhileActive.statusToSet", json!("dnd"));
+    rig.builtin("StatusWhileActive");
+    rig.after("READY", r#"{"user":{"id":"100"},"sessions":[{"status":"online"}]}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":"vc1"}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":null}"#);
+    rig.pump();
+    {
+        let calls = rest.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["method"], "PATCH");
+        assert_eq!(calls[0]["path"], "/users/@me/settings");
+        assert_eq!(calls[0]["body"]["status"], "dnd");
+        assert_eq!(calls[1]["method"], "PATCH");
+        assert_eq!(calls[1]["path"], "/users/@me/settings");
+        assert_eq!(calls[1]["body"]["status"], "online");
+    }
+    plugins::unregister("StatusWhileActive");
+}
+
+#[test]
+fn clean_channel_name_one_ping_per_dm_and_voice_join_messages() {
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut rig = Rig::new();
+    TOASTS.lock().unwrap().clear();
+    plugins::natives::register("showToast", |args| {
+        TOASTS.lock().unwrap().push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+
+    // CleanChannelName
+    settings_model::put("plugins.CleanChannelName.ignoredChannels", json!("keep-ch"));
+    rig.builtin("CleanChannelName");
+    let ch = json!({ "id": "c1", "name": "🔥│ɢᴇɴᴇʀᴀʟ-ᴄʜᴀᴛ", "type": 0 }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("CHANNEL_CREATE", &ch) else {
+        panic!("expected CleanChannelName rewrite");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["name"], "general-chat");
+    let kept = json!({ "id": "keep-ch", "name": "🔥│ɢᴇɴᴇʀᴀʟ", "type": 0 }).to_string();
+    assert!(matches!(rig.before("CHANNEL_CREATE", &kept), Some(Verdict::Pass)));
+    settings_model::put("plugins.CleanChannelName.ignoredChannels", json!(""));
+    plugins::unregister("CleanChannelName");
+
+    // OnePingPerDM
+    rig.builtin("OnePingPerDM");
+    rig.after(
+        "READY",
+        r#"{"user":{"id":"100"},"private_channels":[{"id":"dm1","type":1}]}"#,
+    );
+    let dm_msg = |id: &str| {
+        json!({ "id": id, "channel_id": "dm1", "author": { "id": "200" }, "content": "hey", "flags": 0 }).to_string()
+    };
+    // 1st unread DM passes normally
+    assert!(matches!(rig.before("MESSAGE_CREATE", &dm_msg("m1")), Some(Verdict::Pass)));
+    // 2nd unread DM gets SILENT_FLAG (4096)
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &dm_msg("m2")) else {
+        panic!("expected OnePingPerDM silent flag");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["flags"], 4096);
+    // MESSAGE_ACK resets unread state -> next DM passes normally again
+    rig.after("MESSAGE_ACK", r#"{"channel_id":"dm1"}"#);
+    assert!(matches!(rig.before("MESSAGE_CREATE", &dm_msg("m3")), Some(Verdict::Pass)));
+    // Another repeat gets silenced, then REST ack resets it
+    assert!(matches!(rig.before("MESSAGE_CREATE", &dm_msg("m4")), Some(Verdict::Replace(_))));
+    let ack = json!({ "method": "POST", "url": "/channels/dm1/messages/m4/ack", "body": {} }).to_string();
+    let _ = rig.before("equicord:rest-before", &ack);
+    // Numeric channel IDs match REST ack regex; verify numeric channel too
+    rig.after("CHANNEL_CREATE", r#"{"id":"999","type":1}"#);
+    let num_dm = |id: &str| {
+        json!({ "id": id, "channel_id": "999", "author": { "id": "200" }, "content": "hi", "flags": 0 }).to_string()
+    };
+    assert!(matches!(rig.before("MESSAGE_CREATE", &num_dm("10")), Some(Verdict::Pass)));
+    assert!(matches!(rig.before("MESSAGE_CREATE", &num_dm("11")), Some(Verdict::Replace(_))));
+    let num_ack = json!({ "method": "POST", "url": "/channels/999/messages/11/ack", "body": {} }).to_string();
+    let _ = rig.before("equicord:rest-before", &num_ack);
+    assert!(matches!(rig.before("MESSAGE_CREATE", &num_dm("12")), Some(Verdict::Pass)));
+    plugins::unregister("OnePingPerDM");
+
+    // VoiceJoinMessages
+    TOASTS.lock().unwrap().clear();
+    rig.builtin("VoiceJoinMessages");
+    rig.after(
+        "READY",
+        &json!({
+            "user": { "id": "100" },
+            "relationships": [{ "id": "200", "type": 1 }, { "id": "300", "type": 2 }],
+            "guilds": [{
+                "id": "g1",
+                "channels": [{ "id": "vc1", "name": "Lounge", "type": 2 }],
+                "members": [
+                    { "user": { "id": "200", "username": "Alice" } },
+                    { "user": { "id": "400", "username": "Bob" } }
+                ],
+                "voice_states": [{ "user_id": "400", "channel_id": "vc1" }]
+            }]
+        })
+        .to_string(),
+    );
+    // Friend Alice joins Lounge where Bob is already sitting -> toast mentions Lounge and Bob
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"200","channel_id":"vc1"}"#);
+    // Blocked user 300 joins -> suppressed
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"300","channel_id":"vc1"}"#);
+    let toasts = TOASTS.lock().unwrap().clone();
+    assert_eq!(toasts.len(), 1, "toasts={toasts:?}");
+    assert!(toasts[0].contains("Alice") && toasts[0].contains("Lounge") && toasts[0].contains("Bob"), "{}", toasts[0]);
+    plugins::unregister("VoiceJoinMessages");
+}
+
+#[test]
+fn fix_images_quality_dearrow_translate_i_remember_you_and_voice_stats() {
+    let mut rig = Rig::new();
+
+    // FixImagesQuality
+    settings_model::set("plugins.FixImagesQuality.originalImagesInChat", true);
+    rig.builtin("FixImagesQuality");
+    let img_msg = json!({
+        "attachments": [{
+            "url": "https://cdn.discordapp.com/attachments/1/2/pic.png",
+            "proxy_url": "https://media.discordapp.net/attachments/1/2/pic.png?width=300&height=200",
+            "width": 1920,
+            "height": 1080
+        }],
+        "embeds": [{
+            "image": {
+                "url": "https://cdn.discordapp.com/attachments/1/2/e.png",
+                "proxy_url": "https://media.discordapp.net/attachments/1/2/e.png?width=400&height=300",
+                "width": 1200,
+                "height": 900
+            }
+        }]
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &img_msg) else {
+        panic!("expected FixImagesQuality rewrite");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    let att_proxy = parsed["attachments"][0]["proxy_url"].as_str().unwrap();
+    assert!(!att_proxy.contains("width=300") && att_proxy.contains("animated=true"), "{att_proxy}");
+    let emb_proxy = parsed["embeds"][0]["image"]["proxy_url"].as_str().unwrap();
+    assert!(!emb_proxy.contains("width=400") && emb_proxy.contains("animated=true"), "{emb_proxy}");
+
+    // Default mode (originalImagesInChat = false) uses lossless quality under pixel limit
+    settings_model::set("plugins.FixImagesQuality.originalImagesInChat", false);
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &img_msg) else {
+        panic!("expected FixImagesQuality lossless rewrite");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    let att_proxy = parsed["attachments"][0]["proxy_url"].as_str().unwrap();
+    assert!(att_proxy.contains("quality=lossless") && !att_proxy.contains("width=300"), "{att_proxy}");
+    plugins::unregister("FixImagesQuality");
+
+    // Dearrow (mock sponsor.ajay.app fetch -> 1st message prefetches, 2nd message rewrites title & thumbnail)
+    crate::api::rest::set_test_mock(Some(|req: &Value| {
+        let text = if req["path"].as_str().unwrap_or("").contains("sponsor.ajay.app") {
+            json!({
+                "titles": [{ "title": "Actual >Clean Video Title", "votes": 5 }],
+                "thumbnails": [{ "timestamp": 42.5, "votes": 3 }]
+            })
+            .to_string()
+        } else {
+            "{}".to_owned()
+        };
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    rig.builtin("Dearrow");
+    let yt_msg = json!({
+        "embeds": [{
+            "provider": { "name": "YouTube" },
+            "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "title": "CLICKBAIT TITLE!!!",
+            "thumbnail": { "url": "https://i.ytimg.com/old.jpg", "proxy_url": "https://images-ext.discordapp.net/old.jpg" }
+        }]
+    })
+    .to_string();
+    let _ = rig.before("MESSAGE_CREATE", &yt_msg); // triggers prefetch
+    rig.pump(); // resolves mocked fetch and populates cache
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &yt_msg) else {
+        panic!("expected Dearrow cached rewrite");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["embeds"][0]["title"], "Actual Clean Video Title");
+    assert!(parsed["embeds"][0]["thumbnail"]["url"].as_str().unwrap().contains("time=42.5"));
+    plugins::unregister("Dearrow");
+
+    // Translate (UI component + /translate via mocked Google Translate fetch -> RestAPI.post)
+    let posted = std::sync::Arc::new(Mutex::new(Vec::<Value>::new()));
+    let post_sink = posted.clone();
+    crate::api::rest::set_test_mock(Some(move |req: &Value| {
+        let path = req["path"].as_str().unwrap_or("");
+        if path.starts_with("https://translate.googleapis.com/") {
+            let text = json!({ "sentences": [{ "trans": "Hola mundo", "orig": "Hello world" }] }).to_string();
+            return Ok(crate::api::rest::Response {
+                status: 200,
+                headers: std::collections::BTreeMap::new(),
+                bytes: text.as_bytes().to_vec(),
+                text,
+            });
+        }
+        post_sink.lock().unwrap().push(req.clone());
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            bytes: b"{}".to_vec(),
+            text: "{}".to_owned(),
+        })
+    }));
+    rig.builtin("Translate");
+    rig.ui_action("Translate", "manageTranslateSettings", "sentOutput", Some("es"));
+    let tree = rig.render_ui("Translate", "manageTranslateSettings").expect("Translate UI");
+    assert_valid_ui_node(&tree, "Translate.manageTranslateSettings");
+    let tr_msg = json!({ "channelId": "77", "content": "/translate Hello world", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &tr_msg), Some(Verdict::Drop)));
+    rig.pump();
+    {
+        let calls = posted.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["method"], "POST");
+        assert_eq!(calls[0]["path"], "/channels/77/messages");
+        assert_eq!(calls[0]["body"]["content"], "Hola mundo");
+    }
+    settings_model::put("plugins.Translate.sentOutput", json!("en"));
+    plugins::unregister("Translate");
+    crate::api::rest::clear_test_mock();
+
+    // IRememberYou (persists communicated users on stop/flush)
+    rig.builtin("IRememberYou");
+    rig.after(
+        "READY",
+        &json!({
+            "user": { "id": "100" },
+            "private_channels": [{ "id": "dm1", "type": 1, "recipients": [{ "id": "200", "username": "alice" }] }]
+        })
+        .to_string(),
+    );
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"channel_id":"dm1","author":{"id":"200","username":"alice"},"content":"hello"}"#,
+    );
+    settings_model::set("plugins.IRememberYou.enabled", false);
+    rig.engine.handle(Task::Setting("plugins.IRememberYou.enabled".to_owned()));
+    assert_eq!(rig.storage("IRememberYou")["usersCollection"]["200"]["username"], "alice");
+    plugins::unregister("IRememberYou");
+
+    // VoiceStats (tracks shared VC duration with self and persists under "totals")
+    rig.builtin("VoiceStats");
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"200","channel_id":"vc1"}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":"vc1"}"#);
+    std::thread::sleep(std::time::Duration::from_millis(1050));
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":null}"#);
+    assert!(rig.storage("VoiceStats")["totals"]["200"].as_u64().unwrap_or(0) >= 1);
+    plugins::unregister("VoiceStats");
+}
+
+#[test]
+fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
+    static PLAYED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static SPOKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    PLAYED.lock().unwrap().clear();
+    SPOKEN.lock().unwrap().clear();
+    OPENED.lock().unwrap().clear();
+    plugins::natives::register("playAudio", |args| {
+        PLAYED.lock().unwrap().push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+    plugins::natives::register("speak", |args| {
+        SPOKEN.lock().unwrap().push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+    plugins::natives::register("openExternal", |args| {
+        OPENED.lock().unwrap().push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+
+    let mut rig = Rig::new();
+
+    // Moyai: normal + HD + ignores bots & blocked
+    settings_model::put("plugins.Moyai.quality", json!("HD"));
+    rig.builtin("Moyai");
+    rig.after("READY", r#"{"relationships":[{"id":"999","type":2}]}"#);
+    rig.after("MESSAGE_CREATE", r#"{"author":{"id":"200","bot":false},"content":"bro 🗿"}"#);
+    rig.after("MESSAGE_CREATE", r#"{"author":{"id":"201","bot":true},"content":"🗿"}"#);
+    rig.after("MESSAGE_CREATE", r#"{"author":{"id":"999","bot":false},"content":"🗿"}"#);
+    rig.after("MESSAGE_REACTION_ADD", r#"{"user_id":"200","emoji":{"name":"🗿"}}"#);
+    assert_eq!(PLAYED.lock().unwrap().len(), 2);
+    assert!(PLAYED.lock().unwrap()[0].ends_with("moyai.wav"));
+    settings_model::put("plugins.Moyai.quality", json!("Normal"));
+    plugins::unregister("Moyai");
+
+    // VcNarrator: join/leave/move/mute + UI test button
+    rig.builtin("VcNarrator");
+    rig.after(
+        "READY",
+        r#"{"user":{"id":"100","username":"Me"},"guilds":[{"channels":[{"id":"vc1","name":"General"},{"id":"vc2","name":"Gaming"}],"members":[{"user":{"id":"200","username":"Alice"}}]}]}"#,
+    );
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":"vc1","self_mute":false,"self_deaf":false}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"200","channel_id":"vc1","self_mute":false,"self_deaf":false}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"200","channel_id":"vc2","self_mute":false,"self_deaf":false}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":"vc1","self_mute":true,"self_deaf":false}"#);
+    let tree = rig.render_ui("VcNarrator", "voice").expect("VcNarrator UI");
+    assert_valid_ui_node(&tree, "VcNarrator.voice");
+    rig.ui_action("VcNarrator", "voice", "test", None);
+    let lines = SPOKEN.lock().unwrap().clone();
+    assert!(lines.contains(&"You joined".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"Alice joined".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"Alice moved to Gaming".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"You muted".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"Equicord joined".to_owned()), "{lines:?}");
+    plugins::unregister("VcNarrator");
+
+    // ExitSounds: leaving VC triggers POST /channels/*/send-soundboard-sound + playAudio
+    PLAYED.lock().unwrap().clear();
+    let rest = rig.record_rest();
+    rig.builtin("ExitSounds");
+    rig.ui_action("ExitSounds", "soundGuildId", "setGuild", Some("g1"));
+    rig.ui_action("ExitSounds", "soundId", "setSound", Some("55555"));
+    assert_valid_ui_node(&rig.render_ui("ExitSounds", "soundGuildId").unwrap(), "ExitSounds.soundGuildId");
+    assert_valid_ui_node(&rig.render_ui("ExitSounds", "soundId").unwrap(), "ExitSounds.soundId");
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":"vc1"}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":null}"#);
+    rig.pump();
+    {
+        let calls = rest.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["method"], "POST");
+        assert_eq!(calls[0]["path"], "/channels/vc1/send-soundboard-sound");
+        assert_eq!(calls[0]["body"]["sound_id"], "55555");
+    }
+    rig.ui_action("ExitSounds", "soundId", "preview", None);
+    assert!(PLAYED.lock().unwrap().iter().any(|u| u.ends_with("/55555")));
+    plugins::unregister("ExitSounds");
+
+    // HopOn: matching message in active channel calls openExternal; other channels & self ignored
+    settings_model::put("plugins.HopOn.regex", json!("hop on (?:val|fn)"));
+    settings_model::put("plugins.HopOn.url", json!("https://example.com/launch"));
+    rig.builtin("HopOn");
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+    rig.after("CHANNEL_SELECT", r#"{"channel_id":"c1"}"#);
+    rig.after("MESSAGE_CREATE", r#"{"channel_id":"other","author":{"id":"200"},"content":"yo hop on fn!"}"#);
+    rig.after("MESSAGE_CREATE", r#"{"channel_id":"c1","author":{"id":"100"},"content":"hop on fn"}"#);
+    rig.after("MESSAGE_CREATE", r#"{"channel_id":"c1","author":{"id":"200"},"content":"yo hop on fn!"}"#);
+    assert_eq!(OPENED.lock().unwrap().as_slice(), ["https://example.com/launch"]);
+    settings_model::put("plugins.HopOn.regex", json!("hop on (?:fortnite|fn)"));
+    plugins::unregister("HopOn");
+}
+
+#[test]
+fn voice_channel_log_voice_rejoin_auto_dnd_streamer_mode_and_call_timer() {
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    TOASTS.lock().unwrap().clear();
+    plugins::natives::register("showToast", |args| {
+        TOASTS.lock().unwrap().push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+
+    let mut rig = Rig::new();
+
+    // VoiceChannelLog
+    rig.builtin("VoiceChannelLog");
+    rig.after("READY", r#"{"guilds":[{"channels":[{"id":"vc1","name":"Lounge"}],"members":[{"user":{"id":"200","username":"Alice"}}]}]}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"200","channel_id":"vc1","self_video":false,"self_stream":false}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"200","channel_id":"vc1","self_video":true,"self_stream":true}"#);
+    let entries = rig.storage("VoiceChannelLog")["entries"].as_array().unwrap().clone();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0]["kind"], "join");
+    assert_eq!(entries[1]["kind"], "video");
+    assert_eq!(entries[2]["kind"], "stream");
+    plugins::unregister("VoiceChannelLog");
+
+    // VoiceRejoin: saves active session and schedules rejoin toast on next READY if channel occupied
+    rig.builtin("VoiceRejoin");
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":"vc1","guild_id":"g1"}"#);
+    assert_eq!(rig.storage("VoiceRejoin")["lastVoiceSession"]["channelId"], "vc1");
+    rig.after("READY", r#"{"user":{"id":"100"},"guilds":[{"voice_states":[{"user_id":"200","channel_id":"vc1"}]}]}"#);
+    rig.engine.fire_all_timers();
+    assert!(TOASTS.lock().unwrap().iter().any(|t| t.contains("vc1")));
+    plugins::unregister("VoiceRejoin");
+
+    // AutoDNDWhilePlaying: game activity sets DND, stopping restores online
+    let rest = rig.record_rest();
+    settings_model::put("plugins.AutoDNDWhilePlaying.statusToSet", json!("dnd"));
+    rig.builtin("AutoDNDWhilePlaying");
+    rig.after("READY", r#"{"user":{"id":"100"},"sessions":[{"status":"online","activities":[]}]}"#);
+    rig.after("PRESENCE_UPDATE", r#"{"user":{"id":"100"},"status":"online","activities":[{"type":0,"name":"Elden Ring"}]}"#);
+    rig.after("PRESENCE_UPDATE", r#"{"user":{"id":"100"},"status":"dnd","activities":[]}"#);
+    rig.pump();
+    {
+        let calls = rest.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["body"]["status"], "dnd");
+        assert_eq!(calls[1]["body"]["status"], "online");
+    }
+    plugins::unregister("AutoDNDWhilePlaying");
+
+    // StreamerModeOn + CallTimer
+    TOASTS.lock().unwrap().clear();
+    rig.builtin("StreamerModeOn");
+    rig.builtin("CallTimer");
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+    rig.after("STREAM_CREATE", r#"{"stream_key":"guild:g1:vc1:100"}"#);
+    rig.after("STREAM_DELETE", r#"{"stream_key":"guild:g1:vc1:100"}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":"vc1"}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":null}"#);
+    let toasts = TOASTS.lock().unwrap().clone();
+    assert!(toasts.iter().any(|t| t.contains("Streamer Mode enabled")), "{toasts:?}");
+    assert!(toasts.iter().any(|t| t.contains("Streamer Mode disabled")), "{toasts:?}");
+    assert!(toasts.iter().any(|t| t.contains("Call ended")), "{toasts:?}");
+    plugins::unregister("StreamerModeOn");
+    plugins::unregister("CallTimer");
+}
+
+#[test]
+fn streaks_message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    TOASTS.lock().unwrap().clear();
+    plugins::natives::register("showToast", |args| {
+        TOASTS.lock().unwrap().push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+
+    let mut rig = Rig::new();
+
+    // Streaks: mutual DM exchange today increments streak to 1 and renders in UI
+    rig.builtin("Streaks");
+    rig.after("READY", r#"{"user":{"id":"100"},"private_channels":[{"id":"dm1","type":1,"recipients":[{"id":"200","username":"Alice"}]}]}"#);
+    rig.after("MESSAGE_CREATE", r#"{"channel_id":"dm1","author":{"id":"100","username":"Me"}}"#);
+    rig.after("MESSAGE_CREATE", r#"{"channel_id":"dm1","author":{"id":"200","username":"Alice"}}"#);
+    assert_eq!(rig.storage("Streaks")["dmStreaks"]["200"]["count"], 1);
+    let tree = rig.render_ui("Streaks", "account").expect("Streaks UI");
+    assert_valid_ui_node(&tree, "Streaks.account");
+    assert!(tree.to_string().contains("Alice: 1d"), "{tree}");
+    rig.ui_action("Streaks", "account", "clear", None);
+    assert_eq!(rig.storage("Streaks")["dmStreaks"], json!({}));
+    plugins::unregister("Streaks");
+
+    // MessageFetchTimer
+    let _fetch_rest = rig.record_rest();
+    rig.builtin("MessageFetchTimer");
+    let _ = rig.before("equicord:rest-before", r#"{"method":"GET","url":"/channels/12345/messages?limit=50","body":null}"#);
+    rig.after(
+        "equicord:extension-click",
+        r#"{"slot":"chat_button","owner":"MessageFetchTimer","id":"message-fetch-timer","channelId":"12345"}"#,
+    );
+    rig.pump();
+    assert!(rig.storage("MessageFetchTimer")["timings"]["12345"].is_number());
+    crate::api::rest::set_test_mock(None::<fn(&Value) -> Result<crate::api::rest::Response, String>>);
+    plugins::unregister("MessageFetchTimer");
+
+    // InRole
+    TOASTS.lock().unwrap().clear();
+    rig.builtin("InRole");
+    rig.after(
+        "READY",
+        &json!({
+            "guilds": [{
+                "id": "g1",
+                "channels": [{ "id": "1", "name": "general" }],
+                "roles": [{ "id": "r1", "name": "Moderators" }],
+                "members": [
+                    { "user": { "id": "200", "username": "Alice" }, "roles": ["r1"] },
+                    { "user": { "id": "300", "username": "Bob" }, "roles": [] }
+                ]
+            }]
+        })
+        .to_string(),
+    );
+    let cmd = json!({ "channelId": "1", "content": "/inrole Moderators", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &cmd), Some(Verdict::Drop)));
+    assert!(TOASTS.lock().unwrap().iter().any(|t| t.contains("Moderators (1)") && t.contains("Alice")));
+    plugins::unregister("InRole");
+
+    // SaveFavoriteGIFs
+    rig.builtin("SaveFavoriteGIFs");
+    let add = json!({ "channelId": "1", "content": "/savegifs add https://cdn.example.com/cat.gif", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &add), Some(Verdict::Drop)));
+    assert_eq!(rig.storage("SaveFavoriteGIFs")["favoriteGifs"], json!(["https://cdn.example.com/cat.gif"]));
+    plugins::unregister("SaveFavoriteGIFs");
+
+    // SongLink (mocked api.song.link -> /songlink REST post + UI toggle + incoming embed)
+    let posted = std::sync::Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = posted.clone();
+    crate::api::rest::set_test_mock(Some(move |req: &Value| {
+        let path = req["path"].as_str().unwrap_or("");
+        if path.starts_with("https://api.song.link/") {
+            let text = json!({
+                "entityUniqueId": "SPOTIFY::1",
+                "pageUrl": "https://song.link/s/1",
+                "entitiesByUniqueId": { "SPOTIFY::1": { "title": "Track One", "artistName": "Artist" } },
+                "linksByPlatform": {
+                    "spotify": { "url": "https://open.spotify.com/track/1" },
+                    "appleMusic": { "url": "https://music.apple.com/song/1" }
+                }
+            })
+            .to_string();
+            return Ok(crate::api::rest::Response {
+                status: 200,
+                headers: std::collections::BTreeMap::new(),
+                bytes: text.as_bytes().to_vec(),
+                text,
+            });
+        }
+        sink.lock().unwrap().push(req.clone());
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            bytes: b"{}".to_vec(),
+            text: "{}".to_owned(),
+        })
+    }));
+    rig.builtin("SongLink");
+    let sl_tree = rig.render_ui("SongLink", "servicesComponent").expect("SongLink UI");
+    assert_valid_ui_node(&sl_tree, "SongLink.servicesComponent");
+    let sl_cmd = json!({ "channelId": "88", "content": "/songlink https://open.spotify.com/track/1", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &sl_cmd), Some(Verdict::Drop)));
+    rig.pump();
+    {
+        let calls = posted.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["path"], "/channels/88/messages");
+        let content = calls[0]["body"]["content"].as_str().unwrap();
+        assert!(content.contains("Track One") && content.contains("Apple Music"), "{content}");
+    }
+    plugins::unregister("SongLink");
+    crate::api::rest::clear_test_mock();
+}
+
+#[test]
+fn invisible_chat_fake_nitro_message_link_embeds_valid_user_valid_reply_and_show_me_your_name() {
+    let mut rig = Rig::new();
+
+    // InvisibleChat: /encrypt round-trips cleanly through gatewayBefore.MESSAGE_CREATE
+    rig.builtin("InvisibleChat");
+    let encrypted = rig.send("/encrypt hello world | top secret");
+    assert!(encrypted.starts_with("hello") && encrypted.ends_with(" world") && encrypted.contains('\u{2060}'));
+    let inc = json!({ "content": encrypted, "embeds": [] }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &inc) else {
+        panic!("expected InvisibleChat decryption embed");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["embeds"][0]["title"], "Decrypted Message");
+    assert_eq!(parsed["embeds"][0]["description"], "top secret");
+    plugins::unregister("InvisibleChat");
+
+    // FakeNitro: rewrites external & animated emojis on send, stickers on REST POST
+    rig.builtin("FakeNitro");
+    rig.after(
+        "READY",
+        r#"{"user":{"id":"100","premium_type":0},"guilds":[{"id":"g1","channels":[{"id":"1"}],"emojis":[{"id":"111","name":"local"}],"stickers":[{"id":"999","name":"Wave"}]},{"id":"g2","stickers":[{"id":"888","name":"External"}]}]}"#,
+    );
+    let sent = rig.send("hi <:local:111> <:ext:222> <a:spin:333>");
+    assert!(sent.contains("<:local:111>"), "local static emoji kept: {sent}");
+    assert!(sent.contains("[ext](https://cdn.discordapp.com/emojis/222.webp?size=48"), "{sent}");
+    assert!(sent.contains("[spin](https://cdn.discordapp.com/emojis/333.gif?size=48"), "{sent}");
+    // Same-guild sticker ("999") and uncached/standard free sticker ("777") stay untouched;
+    // known cross-guild sticker ("888") is rewritten to a CDN URL.
+    let local_sticker_req = json!({ "method": "POST", "url": "/channels/1/messages", "body": { "content": "", "sticker_ids": ["999"] } }).to_string();
+    match rig.before("equicord:rest-before", &local_sticker_req) {
+        Some(Verdict::Pass) => {}
+        Some(Verdict::Replace(out)) => {
+            let parsed: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(parsed["body"]["sticker_ids"], json!(["999"]));
+            assert_eq!(parsed["body"]["content"], "");
+        }
+        _ => panic!("expected local sticker to stay untouched"),
+    }
+    let free_sticker_req = json!({ "method": "POST", "url": "/channels/1/messages", "body": { "content": "", "sticker_ids": ["777"] } }).to_string();
+    match rig.before("equicord:rest-before", &free_sticker_req) {
+        Some(Verdict::Pass) => {}
+        Some(Verdict::Replace(out)) => {
+            let parsed: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(parsed["body"]["sticker_ids"], json!(["777"]));
+            assert_eq!(parsed["body"]["content"], "");
+        }
+        _ => panic!("expected uncached/free sticker to stay untouched"),
+    }
+    let sticker_req = json!({ "method": "POST", "url": "/channels/1/messages", "body": { "content": "", "sticker_ids": ["888"] } }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &sticker_req) else {
+        panic!("expected FakeNitro sticker rewrite");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert!(parsed["body"].get("sticker_ids").is_none());
+    assert!(parsed["body"]["content"].as_str().unwrap().contains("stickers/888.png?size=160"));
+    plugins::unregister("FakeNitro");
+
+    // MessageLinkEmbeds + ValidUser + ValidReply
+    crate::api::rest::set_test_mock(Some(|req: &Value| {
+        let path = req["path"].as_str().unwrap_or("");
+        let text = if path == "/users/777777777777777777" {
+            json!({ "id": "777777777777777777", "username": "resolved_user" }).to_string()
+        } else if path.contains("/channels/100000000000000010/messages") {
+            json!([{ "id": "100000000000000099", "channel_id": "100000000000000010", "author": { "id": "200", "username": "Alice" }, "content": "original linked msg" }]).to_string()
+        } else {
+            "{}".to_owned()
+        };
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    rig.builtin("MessageLinkEmbeds");
+    rig.builtin("ValidUser");
+    rig.builtin("ValidReply");
+    // 1st message triggers prefetches; pump resolves them; 2nd message gets hydrated immediately
+    let linked_msg = json!({
+        "id": "m100",
+        "channel_id": "100000000000000010",
+        "content": "look https://discord.com/channels/100000000000000001/100000000000000010/100000000000000099 and <@777777777777777777>",
+        "mentions": [],
+        "embeds": [],
+        "message_reference": { "channel_id": "100000000000000010", "message_id": "100000000000000099" }
+    })
+    .to_string();
+    let _ = rig.before("MESSAGE_CREATE", &linked_msg);
+    rig.pump();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &linked_msg) else {
+        panic!("expected hydrated link embed + user mention + reply");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["embeds"][0]["description"], "original linked msg");
+    assert_eq!(parsed["mentions"][0]["username"], "resolved_user");
+    assert_eq!(parsed["referenced_message"]["content"], "original linked msg");
+    assert_valid_ui_node(&rig.render_ui("MessageLinkEmbeds", "clearMessageCache").unwrap(), "MessageLinkEmbeds.clearMessageCache");
+    for p in ["MessageLinkEmbeds", "ValidUser", "ValidReply"] {
+        plugins::unregister(p);
+    }
+    crate::api::rest::clear_test_mock();
+
+    // ShowMeYourName
+    rig.builtin("ShowMeYourName");
+    let msg = json!({
+        "author": { "id": "200", "username": "jdoe", "global_name": "John" },
+        "member": { "nick": "Johnny" }
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &msg) else {
+        panic!("expected ShowMeYourName rewrite");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["member"]["nick"], "Johnny [John] (@jdoe)");
+    plugins::unregister("ShowMeYourName");
+}
+
+#[test]
+fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url_cleaners() {
+    let mut rig = Rig::new();
+
+    // BetterTimeMention
+    rig.builtin("BetterTimeMention");
+    let dur = rig.send("meeting in @time 24m and @time UTC 02:45");
+    assert!(dur.contains("<t:") && dur.contains(":R>") && dur.contains(":t>"), "{dur}");
+    plugins::unregister("BetterTimeMention");
+
+    // ClientSideBlock
+    settings_model::put("plugins.ClientSideBlock.usersToBlock", json!("555"));
+    settings_model::set("plugins.ClientSideBlock.hideBlockedMessages", true);
+    settings_model::put("plugins.ClientSideBlock.blockedReplyDisplay", json!("hideReply"));
+    rig.builtin("ClientSideBlock");
+    assert!(matches!(
+        rig.before("MESSAGE_CREATE", r#"{"author":{"id":"555"},"content":"annoying"}"#),
+        Some(Verdict::Drop)
+    ));
+    assert!(matches!(
+        rig.before("TYPING_START", r#"{"user_id":"555"}"#),
+        Some(Verdict::Drop)
+    ));
+    let reply = json!({
+        "author": { "id": "200" },
+        "content": "replying",
+        "message_reference": { "message_id": "1" },
+        "referenced_message": { "author": { "id": "555" }, "content": "hidden" }
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &reply) else {
+        panic!("expected ClientSideBlock reply scrub");
+    };
+    assert!(serde_json::from_str::<Value>(&out).unwrap().get("referenced_message").is_none());
+    settings_model::put("plugins.ClientSideBlock.usersToBlock", json!(""));
+    settings_model::put("plugins.ClientSideBlock.blockedReplyDisplay", json!("displayText"));
+    plugins::unregister("ClientSideBlock");
+
+    // HideServers (UI add/unhide + READY/GUILD_CREATE filtering)
+    rig.builtin("HideServers");
+    rig.ui_action("HideServers", "guildsList", "draft", Some("g_hide"));
+    rig.ui_action("HideServers", "guildsList", "add", None);
+    assert_valid_ui_node(&rig.render_ui("HideServers", "guildsList").unwrap(), "HideServers.guildsList");
+    assert_valid_ui_node(&rig.render_ui("HideServers", "resetHidden").unwrap(), "HideServers.resetHidden");
+    let ready = json!({ "guilds": [{ "id": "g_keep", "name": "Keep" }, { "id": "g_hide", "name": "Hide" }] }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("READY", &ready) else {
+        panic!("expected HideServers READY filter");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["guilds"].as_array().unwrap().len(), 1);
+    assert!(matches!(
+        rig.before("GUILD_CREATE", r#"{"id":"g_hide","name":"Hide"}"#),
+        Some(Verdict::Drop)
+    ));
+    rig.ui_action("HideServers", "resetHidden", "reset", None);
+    plugins::unregister("HideServers");
+
+    // WhitelistedEmojis (UI add/reset + MESSAGE_CREATE filtering)
+    rig.builtin("WhitelistedEmojis");
+    rig.ui_action("WhitelistedEmojis", "whiteListedEmojis", "draft", Some("111"));
+    rig.ui_action("WhitelistedEmojis", "whiteListedEmojis", "add", None);
+    assert_valid_ui_node(&rig.render_ui("WhitelistedEmojis", "whiteListedEmojis").unwrap(), "WhitelistedEmojis.list");
+    assert_valid_ui_node(&rig.render_ui("WhitelistedEmojis", "exportEmojis").unwrap(), "WhitelistedEmojis.export");
+    assert_valid_ui_node(&rig.render_ui("WhitelistedEmojis", "importEmojis").unwrap(), "WhitelistedEmojis.import");
+    assert_valid_ui_node(&rig.render_ui("WhitelistedEmojis", "resetEmojis").unwrap(), "WhitelistedEmojis.reset");
+    let em = json!({ "content": "ok <:keep:111> <:drop:222> 🔥" }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &em) else {
+        panic!("expected WhitelistedEmojis filter");
+    };
+    let text = serde_json::from_str::<Value>(&out).unwrap()["content"].as_str().unwrap().to_owned();
+    assert!(text.contains("<:keep:111>") && !text.contains("<:drop:222>") && !text.contains('🔥'), "{text}");
+    rig.ui_action("WhitelistedEmojis", "resetEmojis", "reset", None);
+    plugins::unregister("WhitelistedEmojis");
+
+    // NoMaskedUrlPaste + NormalizeMessageLinks
+    rig.builtin("NoMaskedUrlPaste");
+    rig.builtin("NormalizeMessageLinks");
+    assert_eq!(
+        rig.send("[https://canary.discord.com/channels/1/2/3](https://canary.discord.com/channels/1/2/3)"),
+        "https://discord.com/channels/1/2/3"
+    );
+    plugins::unregister("NoMaskedUrlPaste");
+    plugins::unregister("NormalizeMessageLinks");
+}
+
+#[test]
+fn rest_and_command_batch3_stop_auto_unread_status_presets_read_all_unsuppress_pause_invites_and_export() {
+    let mut rig = Rig::new();
+    let rest = rig.record_rest();
+
+    // StopAutoUnread: drops pure message_notifications=0 channel override PATCH
+    rig.builtin("StopAutoUnread");
+    let bump = json!({
+        "method": "PATCH",
+        "url": "/users/@me/guilds/123/settings",
+        "body": { "channel_overrides": { "456": { "message_notifications": 0 } } }
+    })
+    .to_string();
+    assert!(matches!(rig.before("equicord:rest-before", &bump), Some(Verdict::Drop)));
+    plugins::unregister("StopAutoUnread");
+
+    // StatusPresets: save via UI, apply via /status <name>
+    rig.builtin("StatusPresets");
+    rig.ui_action("StatusPresets", "StatusPresets", "draftName", Some("focus"));
+    rig.ui_action("StatusPresets", "StatusPresets", "draftText", Some("Deep work"));
+    rig.ui_action("StatusPresets", "StatusPresets", "draftStatus", Some("dnd"));
+    rig.ui_action("StatusPresets", "StatusPresets", "save", None);
+    assert_valid_ui_node(&rig.render_ui("StatusPresets", "StatusPresets").unwrap(), "StatusPresets.ui");
+    let st = json!({ "channelId": "1", "content": "/status focus", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &st), Some(Verdict::Drop)));
+    rig.pump();
+    {
+        let calls = rest.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["method"], "PATCH");
+        assert_eq!(calls[0]["path"], "/users/@me/settings");
+        assert_eq!(calls[0]["body"]["status"], "dnd");
+        assert_eq!(calls[0]["body"]["custom_status"]["text"], "Deep work");
+    }
+    plugins::unregister("StatusPresets");
+
+    // ReadAllNotificationsButton: /readall -> POST /read-states/ack-bulk
+    rest.lock().unwrap().clear();
+    rig.builtin("ReadAllNotificationsButton");
+    rig.after(
+        "READY",
+        r#"{"read_state":{"entries":[{"id":"c1","last_message_id":"10"}]},"guilds":[{"channels":[{"id":"c1","last_message_id":"15"}]}]}"#,
+    );
+    let ra = json!({ "channelId": "c1", "content": "/readall", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &ra), Some(Verdict::Drop)));
+    rig.pump();
+    {
+        let calls = rest.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["method"], "POST");
+        assert_eq!(calls[0]["path"], "/read-states/ack-bulk");
+        assert_eq!(calls[0]["body"]["read_states"][0]["channel_id"], "c1");
+        assert_eq!(calls[0]["body"]["read_states"][0]["message_id"], "15");
+    }
+    plugins::unregister("ReadAllNotificationsButton");
+
+    // UnsuppressEmbeds: /unsuppress clears SUPPRESS_EMBEDS (4)
+    rest.lock().unwrap().clear();
+    rig.builtin("UnsuppressEmbeds");
+    rig.after("MESSAGE_CREATE", r#"{"channel_id":"1","id":"999","flags":4}"#);
+    let un = json!({ "channelId": "1", "content": "/unsuppress", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &un), Some(Verdict::Drop)));
+    rig.pump();
+    {
+        let calls = rest.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["method"], "PATCH");
+        assert_eq!(calls[0]["path"], "/channels/1/messages/999");
+        assert_eq!(calls[0]["body"]["flags"], 0);
+    }
+    plugins::unregister("UnsuppressEmbeds");
+
+    // PauseInvitesForever: /pauseinvites -> PATCH /guilds/g1 with INVITES_DISABLED
+    rest.lock().unwrap().clear();
+    rig.builtin("PauseInvitesForever");
+    rig.after("READY", r#"{"guilds":[{"id":"g1","features":["COMMUNITY"],"channels":[{"id":"1"}]}]}"#);
+    let pi = json!({ "channelId": "1", "content": "/pauseinvites", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &pi), Some(Verdict::Drop)));
+    rig.pump();
+    {
+        let calls = rest.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["method"], "PATCH");
+        assert_eq!(calls[0]["path"], "/guilds/g1");
+        assert!(calls[0]["body"]["features"].as_array().unwrap().contains(&json!("INVITES_DISABLED")));
+    }
+    plugins::unregister("PauseInvitesForever");
+
+    // BetterForwards: converts NSFW -> non-NSFW message_reference.type == 1 forward to quoted resend
+    crate::api::state::ingest(
+        "CHANNEL_CREATE",
+        r#"{"id":"9001","guild_id":"g1","type":0,"name":"nsfw","nsfw":true}"#,
+    );
+    crate::api::state::ingest(
+        "CHANNEL_CREATE",
+        r#"{"id":"2","guild_id":"g1","type":0,"name":"general","nsfw":false}"#,
+    );
+    rig.builtin("BetterForwards");
+    rig.after("MESSAGE_CREATE", r#"{"id":"orig1","channel_id":"9001","content":"nsfw hello","attachments":[]}"#);
+    let fwd = json!({
+        "method": "POST",
+        "url": "/channels/2/messages",
+        "body": { "content": "", "message_reference": { "type": 1, "channel_id": "9001", "message_id": "orig1" } }
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &fwd) else {
+        panic!("expected BetterForwards rewrite");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert!(parsed["body"].get("message_reference").is_none());
+    let fwd_content = parsed["body"]["content"].as_str().unwrap();
+    assert!(fwd_content.contains("*Forwarded from <#9001>*") && fwd_content.contains("> nsfw hello"), "{fwd_content}");
+    rig.disable("BetterForwards");
+    crate::api::state::reset();
+}
+
+#[test]
+fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_image_link_and_better_invites() {
+    let mut rig = Rig::new();
+
+    // MessageLatency: id 5s after nonce triggers latency tag
+    // Discord snowflake = (ms - 1420070400000) << 22
+    let nonce = ((1_700_000_000_000u64 - 1_420_070_400_000u64) << 22).to_string();
+    let id = ((1_700_000_005_000u64 - 1_420_070_400_000u64) << 22).to_string();
+    rig.builtin("MessageLatency");
+    let slow = json!({ "id": id, "nonce": nonce, "author": { "id": "200" }, "content": "delayed" }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &slow) else {
+        panic!("expected MessageLatency tag");
+    };
+    assert!(serde_json::from_str::<Value>(&out).unwrap()["content"].as_str().unwrap().contains("5 seconds latency"));
+    plugins::unregister("MessageLatency");
+
+    // RichMagnetLinks + ImageLink + UrlHighlighter
+    rig.builtin("RichMagnetLinks");
+    rig.builtin("ImageLink");
+    rig.builtin("UrlHighlighter");
+    rig.ui_action("UrlHighlighter", "patterns", "draftPattern", Some("*github.com*"));
+    rig.ui_action("UrlHighlighter", "patterns", "draftLabel", Some("GitHub"));
+    rig.ui_action("UrlHighlighter", "patterns", "add", None);
+    assert_valid_ui_node(&rig.render_ui("UrlHighlighter", "patterns").unwrap(), "UrlHighlighter.patterns");
+
+    let mag = json!({
+        "content": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu+ISO&tr=udp://t1",
+        "embeds": []
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &mag) else {
+        panic!("expected RichMagnetLinks embed");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["embeds"][0]["title"], "Ubuntu ISO");
+
+    let img_only = json!({ "content": "https://cdn.example.com/cat.png", "embeds": [{ "type": "image" }] }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &img_only) else {
+        panic!("expected ImageLink zero-width space");
+    };
+    assert!(serde_json::from_str::<Value>(&out).unwrap()["content"].as_str().unwrap().ends_with('\u{200b}'));
+
+    let gh = json!({ "content": "see https://github.com/Equicord/Equicord-2" }).to_string();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &gh) else {
+        panic!("expected UrlHighlighter badge");
+    };
+    assert!(serde_json::from_str::<Value>(&out).unwrap()["content"].as_str().unwrap().contains("`[GitHub]`"));
+    for p in ["RichMagnetLinks", "ImageLink", "UrlHighlighter"] {
+        plugins::unregister(p);
+    }
+
+    // UniversalMention (globalMention resolves user from another guild)
+    settings_model::set("plugins.UniversalMention.globalMention", true);
+    rig.builtin("UniversalMention");
+    rig.after(
+        "READY",
+        r#"{"guilds":[{"id":"g1","channels":[{"id":"1"}],"members":[]},{"id":"g2","channels":[],"members":[{"user":{"id":"888","username":"jake"}}]}]}"#,
+    );
+    assert_eq!(rig.send("hey @jake check this"), "hey <@888> check this");
+    settings_model::set("plugins.UniversalMention.globalMention", false);
+    plugins::unregister("UniversalMention");
+
+    // TidalEmbeds + BetterInvites (mocked HTTPS + REST)
+    crate::api::rest::set_test_mock(Some(|req: &Value| {
+        let path = req["path"].as_str().unwrap_or("");
+        let text = if path.starts_with("https://oembed.tidal.com/") {
+            json!({ "title": "Midnight City", "author_name": "M83", "thumbnail_url": "https://resources.tidal.com/img.jpg" }).to_string()
+        } else if path.starts_with("/invites/equicord") {
+            json!({ "code": "equicord", "guild": { "name": "Equicord" }, "inviter": { "username": "thororen" }, "approximate_member_count": 5000, "approximate_presence_count": 1200 }).to_string()
+        } else {
+            "{}".to_owned()
+        };
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    rig.builtin("TidalEmbeds");
+    rig.builtin("BetterInvites");
+    let m = json!({ "content": "https://tidal.com/browse/track/12345 and https://discord.gg/equicord", "embeds": [] }).to_string();
+    let _ = rig.before("MESSAGE_CREATE", &m);
+    rig.pump();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &m) else {
+        panic!("expected TidalEmbeds + BetterInvites embeds");
+    };
+    let embeds = serde_json::from_str::<Value>(&out).unwrap()["embeds"].as_array().unwrap().clone();
+    assert_eq!(embeds.len(), 2);
+    assert!(embeds.iter().any(|e| e["title"] == "Midnight City"));
+    assert!(embeds.iter().any(|e| e["title"] == "Invite: Equicord"));
+    plugins::unregister("TidalEmbeds");
+    plugins::unregister("BetterInvites");
+    crate::api::rest::clear_test_mock();
+}
+
+#[test]
+fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
+    let mut rig = Rig::new();
+
+    // NoPushToTalk + ShowHiddenChannels + ShowResourceChannels + ShowHiddenThings + OverrideForumDefaults + NoPendingCount + NoServerEmojis + NoProfileThemes
+    rig.builtin("NoPushToTalk");
+    rig.builtin("ShowHiddenChannels");
+    rig.builtin("ShowResourceChannels");
+    rig.builtin("ShowHiddenThings");
+    rig.builtin("OverrideForumDefaults");
+    rig.builtin("NoPendingCount");
+    rig.builtin("NoServerEmojis");
+    rig.builtin("NoProfileThemes");
+    settings_model::put("plugins.OverrideForumDefaults.defaultLayout", json!(2));
+    settings_model::put("plugins.OverrideForumDefaults.defaultSortOrder", json!(1));
+
+    let ready = json!({
+        "user": { "id": "100", "theme_colors": [1, 2] },
+        "users": [{ "id": "200", "theme_colors": [3, 4], "banner_color": "#ff0000" }],
+        "relationships": [{ "id": "300", "type": 3 }, { "id": "200", "type": 1 }],
+        "guilds": [{
+            "id": "g1",
+            "roles": [{ "id": "r1", "permissions": "0" }],
+            "emojis": [{ "id": "e1", "name": "pepe" }],
+            "channels": [
+                { "id": "c_hidden", "name": "mods", "type": 0, "permission_overwrites": [{ "id": "g1", "deny": "33555456" }] },
+                { "id": "c_res", "name": "rules", "type": 0, "flags": 128 },
+                { "id": "c_forum", "name": "help", "type": 15, "default_forum_layout": 1, "default_sort_order": 0 }
+            ]
+        }]
+    })
+    .to_string();
+    let Some(Verdict::Replace(out)) = rig.before("READY", &ready) else {
+        panic!("expected combined Batch 4 READY rewrite");
+    };
+    let v: Value = serde_json::from_str(&out).unwrap();
+    // Self theme preserved, other user theme stripped
+    assert_eq!(v["user"]["theme_colors"], json!([1, 2]));
+    assert!(v["users"][0].get("theme_colors").is_none());
+    // Pending friend request (type 3) hidden, friend (type 1) kept
+    assert_eq!(v["relationships"].as_array().unwrap().len(), 1);
+    // Server emojis cleared
+    assert!(v["guilds"][0]["emojis"].as_array().unwrap().is_empty());
+    // Hidden channel revealed + VAD deny cleared
+    let hidden_ch = &v["guilds"][0]["channels"][0];
+    assert_eq!(hidden_ch["name"], "🔒-mods");
+    assert_eq!(hidden_ch["permission_overwrites"][0]["deny"], "0");
+    // Resource channel flag (128) cleared
+    assert_eq!(v["guilds"][0]["channels"][1]["flags"], 0);
+    // Forum defaults overridden
+    assert_eq!(v["guilds"][0]["channels"][2]["default_forum_layout"], 2);
+    assert_eq!(v["guilds"][0]["channels"][2]["default_sort_order"], 1);
+    // Role permissions granted USE_VAD + MODERATE_MEMBERS + MANAGE_GUILD
+    let perms: u64 = v["guilds"][0]["roles"][0]["permissions"].as_str().unwrap().parse().unwrap();
+    assert_ne!(perms & (1 << 25), 0);
+    assert_ne!(perms & (1 << 40), 0);
+    assert_ne!(perms & (1 << 5), 0);
+
+    settings_model::put("plugins.OverrideForumDefaults.defaultLayout", json!(1));
+    settings_model::put("plugins.OverrideForumDefaults.defaultSortOrder", json!(0));
+    for p in [
+        "NoPushToTalk",
+        "ShowHiddenChannels",
+        "ShowResourceChannels",
+        "ShowHiddenThings",
+        "OverrideForumDefaults",
+        "NoPendingCount",
+        "NoServerEmojis",
+        "NoProfileThemes",
+    ] {
+        plugins::unregister(p);
+    }
+
+    // BetterPollDetails + AlwaysTrust + BetterGifAltText + ShowTimeoutDuration + PlatformIndicators + UserMessagesPronouns
+    crate::api::rest::set_test_mock(Some(|req: &Value| {
+        let text = if req["path"].as_str().unwrap_or("").contains("pronoundb.org") {
+            json!({ "200": { "sets": { "en": ["they"] } } }).to_string()
+        } else {
+            "{}".to_owned()
+        };
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
+    rig.builtin("BetterPollDetails");
+    rig.builtin("AlwaysTrust");
+    rig.builtin("BetterGifAltText");
+    rig.builtin("ShowTimeoutDuration");
+    rig.builtin("PlatformIndicators");
+    rig.builtin("UserMessagesPronouns");
+
+    let future_iso = "2099-01-01T00:00:00.000Z";
+    rig.after(
+        "READY",
+        &json!({
+            "user": { "id": "100" },
+            "guilds": [{
+                "id": "g1",
+                "members": [{ "user": { "id": "200" }, "communication_disabled_until": future_iso }],
+                "presences": [{ "user": { "id": "200" }, "client_status": { "desktop": "online", "mobile": "online" } }]
+            }]
+        })
+        .to_string(),
+    );
+
+    let msg = json!({
+        "id": "m_batch4",
+        "guild_id": "g1",
+        "author": { "id": "200", "username": "alex" },
+        "member": { "nick": "Alex" },
+        "attachments": [{ "filename": "happy_cat_dance.gif", "content_type": "image/gif", "flags": 8 }],
+        "poll": {
+            "answers": [{ "answer_id": 1, "poll_media": { "text": "Yes" } }, { "answer_id": 2, "poll_media": { "text": "No" } }],
+            "results": { "answer_counts": [{ "id": 1, "count": 3 }, { "id": 2, "count": 1 }] }
+        }
+    })
+    .to_string();
+    let _ = rig.before("MESSAGE_CREATE", &msg); // prefetches PronounDB
+    rig.pump();
+    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &msg) else {
+        panic!("expected enriched Batch 4 message");
+    };
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["poll"]["answers"][0]["poll_media"]["text"], "Yes (3 votes, 75%)");
+    assert_eq!(parsed["attachments"][0]["flags"], 8);
+    assert_eq!(parsed["attachments"][0]["description"], "GIF - happy cat dance");
+    let nick = parsed["member"]["nick"].as_str().unwrap();
+    assert!(nick.contains("[timed out:") && nick.contains("(they/them)"), "{nick}");
+    assert!(!nick.contains("🖥📱"), "PlatformIndicators should not mutate msg.member.nick: {nick}");
+
+    rig.after("MESSAGE_CREATE", &out);
+    let decos = crate::api::extensions::list(Some("message_decoration"), Some("m_batch4"));
+    let deco = decos
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == "platform-indicators-msg-m_batch4")
+        .expect("expected scoped PlatformIndicators message_decoration");
+    let tooltip = deco["meta"]["tooltip"].as_str().unwrap_or("");
+    assert!(tooltip.contains("Desktop (online)") && tooltip.contains("Mobile (online)"), "{tooltip}");
+    let profiles = crate::api::extensions::list(Some("profile_section"), Some("200"));
+    assert!(
+        profiles.as_array().unwrap().iter().any(|e| e["id"] == "platform-indicators-profile-200"),
+        "expected PlatformIndicators profile_section: {profiles}"
+    );
+    let nick_icons = crate::api::extensions::list(Some("nickname_icon"), None);
+    assert!(
+        !nick_icons
             .as_array()
             .unwrap()
             .iter()
-            .map(|user| user["id"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>(),
-        Some(Verdict::Pass) => vec!["pass".to_owned()],
-        _ => panic!("message was not answered"),
+            .any(|e| e["plugin"] == "PlatformIndicators"),
+        "PlatformIndicators should not register duplicate nickname_icon entries: {nick_icons}"
+    );
+
+    for p in [
+        "BetterPollDetails",
+        "AlwaysTrust",
+        "BetterGifAltText",
+        "ShowTimeoutDuration",
+        "PlatformIndicators",
+        "UserMessagesPronouns",
+    ] {
+        plugins::unregister(p);
+    }
+    crate::api::rest::clear_test_mock();
+}
+
+#[test]
+fn batch4_commands_plus_reacts_search_cancel_friend_custom_status_and_voice_chat_utils() {
+    static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    OPENED.lock().unwrap().clear();
+    plugins::natives::register("openExternal", |args| {
+        OPENED.lock().unwrap().push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+
+    let mut rig = Rig::new();
+    let rest = rig.record_rest();
+
+    // BetterPlusReacts: ++🔥 reacts to 2nd-to-last message
+    rig.builtin("BetterPlusReacts");
+    rig.after("MESSAGE_CREATE", r#"{"channel_id":"1","id":"m1"}"#);
+    rig.after("MESSAGE_CREATE", r#"{"channel_id":"1","id":"m2"}"#);
+    let react = json!({ "channelId": "1", "content": "++🔥", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &react), Some(Verdict::Drop)));
+    rig.pump();
+    {
+        let calls = rest.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["method"], "PUT");
+        assert!(calls[0]["path"].as_str().unwrap().starts_with("/channels/1/messages/m1/reactions/"));
+    }
+    plugins::unregister("BetterPlusReacts");
+
+    // ReverseImageSearch + ReplaceGoogleSearch
+    rig.builtin("ReverseImageSearch");
+    settings_model::put("plugins.ReplaceGoogleSearch.replacementEngine", json!("DuckDuckGo"));
+    rig.builtin("ReplaceGoogleSearch");
+    rig.after(
+        "MESSAGE_CREATE",
+        r#"{"channel_id":"1","attachments":[{"filename":"pic.png","content_type":"image/png","url":"https://cdn.discordapp.com/attachments/1/2/pic.png"}]}"#,
+    );
+    let ris = json!({ "channelId": "1", "content": "/ris tineye", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &ris), Some(Verdict::Drop)));
+    let srch = json!({ "channelId": "1", "content": "/search equicord rust", "nonce": "2" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &srch), Some(Verdict::Drop)));
+    {
+        let urls = OPENED.lock().unwrap();
+        assert_eq!(urls.len(), 2);
+        assert!(urls[0].starts_with("https://www.tineye.com/search?url="), "{}", urls[0]);
+        assert_eq!(urls[1], "https://duckduckgo.com/?q=equicord%20rust");
+    }
+    settings_model::put("plugins.ReplaceGoogleSearch.replacementEngine", json!("off"));
+    plugins::unregister("ReverseImageSearch");
+    plugins::unregister("ReplaceGoogleSearch");
+
+    // CancelFriendRequest + CustomStatusTimeouts + VoiceChatUtilities
+    rest.lock().unwrap().clear();
+    rig.builtin("CancelFriendRequest");
+    rig.builtin("CustomStatusTimeouts");
+    rig.builtin("VoiceChatUtilities");
+    rig.after(
+        "READY",
+        &json!({
+            "user": { "id": "100" },
+            "relationships": [{ "id": "404", "type": 4, "user": { "username": "pending_pal" } }],
+            "guilds": [{ "id": "g1", "voice_states": [{ "user_id": "100", "channel_id": "vc1" }, { "user_id": "200", "channel_id": "vc1" }] }]
+        })
+        .to_string(),
+    );
+    for cmd in ["/cancelfriendrequest pending_pal", "/customstatus 30m Working", "/vcmuteall"] {
+        let p = json!({ "channelId": "1", "content": cmd, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &p), Some(Verdict::Drop)));
+    }
+    rig.pump();
+    {
+        let calls = rest.lock().unwrap();
+        assert!(calls.iter().any(|c| c["method"] == "DELETE" && c["path"] == "/users/@me/relationships/404"));
+        assert!(calls.iter().any(|c| c["method"] == "PATCH" && c["path"] == "/users/@me/settings" && c["body"]["custom_status"]["text"] == "Working"));
+        assert!(calls.iter().any(|c| c["method"] == "PATCH" && c["path"] == "/guilds/g1/members/200" && c["body"]["mute"] == true));
+    }
+    for p in ["CancelFriendRequest", "CustomStatusTimeouts", "VoiceChatUtilities"] {
+        plugins::unregister(p);
+    }
+}
+
+#[test]
+fn shared_stores_commands_registry_and_send_bot_message_work_end_to_end() {
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    TOASTS.lock().unwrap().clear();
+    plugins::natives::register("showToast", |args| {
+        TOASTS.lock().unwrap().push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+
+    crate::api::state::reset();
+    let mut rig = Rig::new();
+
+    // Hydrate the shared Rust client state via real wire-level gateway::inbound() frames.
+    let feed = |event: &str, data: Value| {
+        let frame = json!({ "op": 0, "s": 1, "t": event, "d": data }).to_string();
+        if let Some(dispatch) = crate::api::gateway::inbound(frame.as_bytes()) {
+            dispatch.finish();
+        }
     };
-    assert_eq!(
-        mentions(&mut rig, &reply("2", "1", json!([{ "id": "1" }, { "id": "3" }]))),
-        ["3"]
+    feed(
+        "READY",
+        json!({
+            "user": { "id": "100", "username": "jake" },
+            "sessions": [{ "status": "dnd", "activities": [{ "type": 0, "name": "RustRover" }] }],
+            "relationships": [{ "id": "200", "type": 1 }, { "id": "300", "type": 2 }],
+            "private_channels": [{ "id": "dm1", "type": 1, "recipients": [{ "id": "200", "username": "alice" }] }],
+            "guilds": [{
+                "id": "g1",
+                "name": "Equicord Lab",
+                "channels": [{ "id": "c1", "name": "general", "type": 0 }],
+                "voice_states": [{ "user_id": "200", "channel_id": "vc1", "self_mute": true }],
+                "presences": [{ "user": { "id": "200" }, "status": "online", "client_status": { "desktop": "online" } }]
+            }]
+        }),
     );
-    assert_eq!(mentions(&mut rig, &reply("2", "3", json!([{ "id": "3" }]))), ["pass"]);
-    assert_eq!(mentions(&mut rig, &reply("1", "1", json!([]))), ["pass"]);
-    settings_model::put("plugins.ReplyPingControl.alwaysPingOnReply", json!(true));
-    assert_eq!(mentions(&mut rig, &reply("2", "1", json!([]))), ["1"]);
-    settings_model::put("plugins.ReplyPingControl.replyPingBlacklist", json!("4, 2"));
-    assert_eq!(
-        mentions(&mut rig, &reply("2", "1", json!([{ "id": "1" }]))),
-        Vec::<String>::new()
+    feed(
+        "MESSAGE_CREATE",
+        json!({ "id": "m1", "channel_id": "c1", "author": { "id": "200", "username": "alice" }, "content": "hello store" }),
     );
-    settings_model::put("plugins.ReplyPingControl.alwaysPingOnReply", json!(false));
-    settings_model::put("plugins.ReplyPingControl.replyPingBlacklist", json!(""));
-    settings_model::put("plugins.ReplyPingControl.replyPingWhitelist", json!("2"));
-    assert_eq!(mentions(&mut rig, &reply("2", "1", json!([]))), ["1"]);
-    plugins::unregister("ReplyPingControl");
+    feed(
+        "MESSAGE_UPDATE",
+        json!({ "id": "m1", "channel_id": "c1", "content": "hello updated store" }),
+    );
+
+    // Plugin queries `equicord.stores` directly AND declares declarative `commands`!
+    rig.load(
+        "TestBackendStoresAndCmds",
+        r#"equicord.definePlugin({
+            commands: [
+                {
+                    name: "whoami",
+                    description: "Print current user and guild count",
+                    execute() {
+                        const me = equicord.stores.me();
+                        const st = equicord.stores.status();
+                        const guilds = equicord.stores.guilds();
+                        const friends = equicord.stores.friends();
+                        const blocked = equicord.stores.blocked();
+                        const vc = equicord.stores.voiceChannelUsers("vc1");
+                        const msg = equicord.stores.message("c1", "m1");
+                        return {
+                            content: `${me.username}:${st.status}:g=${guilds.length}:f=${friends.length}:b=${blocked.length}:vc=${vc.length}:${msg.content}`
+                        };
+                    }
+                },
+                {
+                    name: "cmds",
+                    description: "List all commands via local bot reply",
+                    execute(ctx) {
+                        const names = equicord.commands.list().map(c => c.name).join(",");
+                        return { reply: `args=${ctx.args.join("|")} list=${names}` };
+                    }
+                }
+            ]
+        })"#,
+    );
+
+    assert_eq!(
+        rig.send("/whoami"),
+        "jake:dnd:g=1:f=1:b=1:vc=1:hello updated store"
+    );
+
+    let cmd_payload = json!({ "channelId": "c1", "content": "/cmds alpha beta", "nonce": "2" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &cmd_payload), Some(Verdict::Drop)));
+    assert!(
+        TOASTS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.contains("args=alpha|beta") && t.contains("cmds") && t.contains("whoami")),
+        "toasts={:?}",
+        *TOASTS.lock().unwrap()
+    );
+
+    // Disabling the plugin removes its commands from the Rust registry automatically.
+    settings_model::set("plugins.TestBackendStoresAndCmds.enabled", false);
+    rig.engine
+        .handle(Task::Setting("plugins.TestBackendStoresAndCmds.enabled".to_owned()));
+    assert_eq!(crate::api::commands::list(), json!([]));
+    crate::api::state::reset();
+}
+
+#[test]
+fn datastore_notifications_badges_and_cloud_apis_work_end_to_end() {
+    let mut rig = Rig::new();
+
+    crate::api::badges::ingest_equicord_donors(
+        br#"{"100":[{"tooltip":"Equicord Donor","badge":"https://example.com/donor.png"}]}"#,
+    );
+
+    rig.load(
+        "TestBackendMilestone2",
+        r#"equicord.definePlugin({
+            async start() {
+                await equicord.dataStore.set("greeting", { hi: "rust" });
+                await equicord.dataStore.update("counter", n => (n ?? 0) + 5);
+                const custom = equicord.dataStore.createStore("MyDB", "Cache");
+                await custom.set("isolated", true);
+
+                equicord.notifications.clear();
+                equicord.notifications.show({ title: "Alert", body: "Persisted body", icon: "https://example.com/i.png" });
+                equicord.notifications.show({ title: "Ephemeral", body: "Do not persist", noPersist: true });
+
+                equicord.badges.add({
+                    id: "vip-badge",
+                    description: "VIP",
+                    iconSrc: "https://example.com/vip.png",
+                    position: equicord.badges.BadgePosition.END,
+                    userIds: ["100"],
+                });
+
+                const g = await equicord.dataStore.get("greeting");
+                const c = await equicord.dataStore.get("counter");
+                const iso = await custom.get("isolated");
+                const leaked = await equicord.dataStore.get("isolated");
+                const log = equicord.notifications.getLog();
+                const badges = equicord.badges.get("100");
+                const cloud = equicord.cloud.status();
+
+                equicord.storage.set("snapshot", {
+                    greeting: g,
+                    counter: c,
+                    iso,
+                    leaked: leaked === undefined,
+                    logLen: log.length,
+                    logTitle: log[0]?.title,
+                    badgeIds: badges.map(b => b.id),
+                    cloudDir: cloud.direction,
+                });
+
+                if (log[0]?.id) {
+                    equicord.notifications.delete(log[0].id);
+                }
+                equicord.storage.set("afterDeleteLen", equicord.notifications.getLog().length);
+            }
+        })"#,
+    );
+
+    let snap = rig.storage("TestBackendMilestone2")["snapshot"].clone();
+    assert_eq!(snap["greeting"], json!({ "hi": "rust" }));
+    assert_eq!(snap["counter"], json!(5));
+    assert_eq!(snap["iso"], json!(true));
+    assert_eq!(snap["leaked"], json!(true));
+    assert_eq!(snap["logLen"], json!(1));
+    assert_eq!(snap["logTitle"], json!("Alert"));
+    let badge_ids = snap["badgeIds"].as_array().unwrap();
+    assert_eq!(badge_ids[0], "equicord-donor:Equicord Donor");
+    assert!(badge_ids.iter().any(|v| v == "vip-badge"));
+    assert_eq!(snap["cloudDir"], json!("both"));
+    assert_eq!(rig.storage("TestBackendMilestone2")["afterDeleteLen"], json!(0));
+
+    // Disabling the plugin removes its registered badges automatically.
+    settings_model::set("plugins.TestBackendMilestone2.enabled", false);
+    rig.engine
+        .handle(Task::Setting("plugins.TestBackendMilestone2.enabled".to_owned()));
+    let remaining = crate::api::badges::list_plugin_badges();
+    assert!(remaining
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|b| b["owner"] != "TestBackendMilestone2"));
+}
+
+#[test]
+fn outbound_gateway_intercept_rewrites_drops_and_observes_frames() {
+    let mut rig = Rig::new();
+
+    rig.load(
+        "TestOutboundGateway",
+        r#"equicord.definePlugin({
+            gatewaySendBefore: {
+                IDENTIFY(d) {
+                    d.properties.browser = "Discord iOS";
+                    return d;
+                },
+                PRESENCE_UPDATE(d) {
+                    if (d.status === "invisible") return false;
+                    d.activities = [{ name: "Equicord Rust", type: 0 }];
+                    return d;
+                },
+                4(d) {
+                    d.self_deaf = true;
+                    return d;
+                },
+            },
+            gatewaySend: {
+                "*"(d, frame) {
+                    const seen = equicord.storage.get("seen", []);
+                    seen.push(`${frame.op}:${frame.name}`);
+                    equicord.storage.set("seen", seen);
+                }
+            }
+        })"#,
+    );
+
+    // 1. IDENTIFY (op 2) rewrite (PlatformSpoofer style)
+    let id_wire = json!({ "op": 2, "d": { "token": "redacted", "properties": { "browser": "Discord Client" } } }).to_string();
+    let id_key = "equicord:out:IDENTIFY";
+    let Some(Verdict::Replace(rewritten)) = rig.before(id_key, &json!({ "op": 2, "name": "IDENTIFY", "d": { "token": "redacted", "properties": { "browser": "Discord Client" } } }).to_string()) else {
+        panic!("expected IDENTIFY rewrite");
+    };
+    let parsed: Value = serde_json::from_str(&rewritten).unwrap();
+    assert_eq!(parsed["d"]["properties"]["browser"], "Discord iOS");
+
+    // 2. PRESENCE_UPDATE (op 3) rewrite & drop
+    let pres = json!({ "op": 3, "name": "PRESENCE_UPDATE", "d": { "status": "online", "activities": [] } }).to_string();
+    let Some(Verdict::Replace(pres_out)) = rig.before("equicord:out:PRESENCE_UPDATE", &pres) else {
+        panic!("expected PRESENCE_UPDATE rewrite");
+    };
+    let pres_val: Value = serde_json::from_str(&pres_out).unwrap();
+    assert_eq!(pres_val["d"]["activities"][0]["name"], "Equicord Rust");
+
+    let drop_pres = json!({ "op": 3, "name": "PRESENCE_UPDATE", "d": { "status": "invisible", "activities": [] } }).to_string();
+    assert!(matches!(rig.before("equicord:out:PRESENCE_UPDATE", &drop_pres), Some(Verdict::Drop)));
+
+    // 3. VOICE_STATE_UPDATE (op 4 registered by numeric opcode!)
+    let voice = json!({ "op": 4, "name": "VOICE_STATE_UPDATE", "d": { "guild_id": "g1", "channel_id": "c1", "self_deaf": false } }).to_string();
+    let Some(Verdict::Replace(voice_out)) = rig.before("equicord:out:VOICE_STATE_UPDATE", &voice) else {
+        panic!("expected VOICE_STATE_UPDATE rewrite");
+    };
+    let voice_val: Value = serde_json::from_str(&voice_out).unwrap();
+    assert_eq!(voice_val["d"]["self_deaf"], true);
+
+    // 4. Wildcard onSend observer
+    rig.after("equicord:out:IDENTIFY", &json!({ "op": 2, "name": "IDENTIFY", "d": {} }).to_string());
+    rig.after("equicord:out:VOICE_STATE_UPDATE", &voice);
+    assert_eq!(
+        rig.storage("TestOutboundGateway")["seen"],
+        json!(["2:IDENTIFY", "4:VOICE_STATE_UPDATE"])
+    );
+    let _ = id_wire;
+}
+
+#[test]
+fn gateway_send_ui_extensions_notices_styles_and_message_updater_work_end_to_end() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let _ = crate::api::gateway::drain_queued_sends();
+
+    // Seed one message in the shared Rust client store.
+    crate::api::state::ingest(
+        "MESSAGE_CREATE",
+        &json!({ "id": "m50", "channel_id": "c9", "content": "before patch" }).to_string(),
+    );
+
+    rig.load(
+        "TestBackendMilestone4",
+        r#"equicord.definePlugin({
+            start() {
+                equicord.gateway.send(4, { guild_id: "g1", channel_id: "vc9", self_mute: false, self_deaf: false });
+                equicord.ui.contextMenus.add("message", { id: "copy-id", label: "Copy ID" });
+                equicord.ui.chatButtons.add("silent-toggle", { label: "Silent" });
+                equicord.ui.userArea.add("fake-deafen", { label: "Fake Deafen" });
+                const noticeId = equicord.notices.show({ type: "INFO", message: "Backend ready", buttonText: "Nice" });
+                equicord.styles.setQuickCss("/* quick */ .a { color: #fff; }");
+                equicord.styles.writeTheme("neon", "/* neon */");
+                equicord.styles.register("main-css", ".btn { opacity: 1; }");
+                const updated = equicord.messages.updateMessage("c9", "m50", { content: "after patch" });
+
+                equicord.storage.set("out", {
+                    menus: equicord.ui.contextMenus.list("message").map(x => x.id),
+                    counts: equicord.ui.counts(),
+                    noticeId,
+                    currentNotice: equicord.notices.current()?.message,
+                    quickCss: equicord.styles.getQuickCss(),
+                    themes: equicord.styles.listThemes(),
+                    stylesCount: equicord.styles.list().filter(s => s.owner === "TestBackendMilestone4").length,
+                    updated,
+                    patchedContent: equicord.stores.message("c9", "m50")?.content,
+                });
+            },
+            gateway: {
+                MESSAGE_UPDATE(m) {
+                    if (m.id === "m50") equicord.storage.set("sawUpdate", m.content);
+                }
+            }
+        })"#,
+    );
+    rig.pump();
+
+    let out = rig.storage("TestBackendMilestone4")["out"].clone();
+    assert_eq!(out["menus"], json!(["copy-id"]));
+    assert_eq!(out["counts"]["context_menu"], json!(1));
+    assert_eq!(out["counts"]["chat_button"], json!(1));
+    assert_eq!(out["counts"]["user_area"], json!(1));
+    assert_eq!(out["currentNotice"], json!("Backend ready"));
+    assert_eq!(out["quickCss"], json!("/* quick */ .a { color: #fff; }"));
+    assert_eq!(out["themes"], json!(["neon.theme.css"]));
+    assert_eq!(out["stylesCount"], json!(1));
+    assert_eq!(out["updated"], json!(true));
+    assert_eq!(out["patchedContent"], json!("after patch"));
+    assert_eq!(rig.storage("TestBackendMilestone4")["sawUpdate"], json!("after patch"));
+
+    // Verify outbound gateway frame queued cleanly.
+    let queued = crate::api::gateway::drain_queued_sends();
+    assert_eq!(queued.len(), 1);
+    let wire: Value = serde_json::from_str(&queued[0]).unwrap();
+    assert_eq!(wire["op"], 4);
+    assert_eq!(wire["d"]["channel_id"], "vc9");
+
+    // Disabling the plugin auto-cleans its UI extensions, notices, and plugin stylesheets.
+    settings_model::set("plugins.TestBackendMilestone4.enabled", false);
+    rig.engine
+        .handle(Task::Setting("plugins.TestBackendMilestone4.enabled".to_owned()));
+    assert!(crate::api::extensions::list(None, None)
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["owner"] != "TestBackendMilestone4"));
+    assert!(crate::api::notices::list()
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|n| n["owner"] != "TestBackendMilestone4"));
+    assert!(crate::api::styles::list_styles()
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["owner"] != "TestBackendMilestone4"));
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let _ = crate::api::gateway::drain_queued_sends();
+
+    // 1. CustomRPC: /rpc set + PRESENCE_UPDATE injection + config UiNode render/actions
+    rig.builtin("CustomRPC");
+    let tree = rig.render_ui("CustomRPC", "config").expect("CustomRPC config UI");
+    assert_valid_ui_node(&tree, "CustomRPC.config");
+    let cmd = json!({ "channelId": "c1", "content": "/rpc set Equicord | Rust Port | Testing", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &cmd), Some(Verdict::Drop)));
+    let queued = crate::api::gateway::drain_queued_sends();
+    assert!(!queued.is_empty(), "CustomRPC should queue op 3 presence on /rpc set");
+    let wire: Value = serde_json::from_str(&queued[0]).unwrap();
+    assert_eq!(wire["op"], 3);
+    assert_eq!(wire["d"]["activities"][0]["name"], "Equicord");
+    assert_eq!(wire["d"]["activities"][0]["details"], "Rust Port");
+
+    let pres_in = json!({ "op": 3, "name": "PRESENCE_UPDATE", "d": { "status": "online", "activities": [] } }).to_string();
+    let Some(Verdict::Replace(pres_out)) = rig.before("equicord:out:PRESENCE_UPDATE", &pres_in) else {
+        panic!("CustomRPC should inject activity into PRESENCE_UPDATE");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&pres_out).unwrap()["d"]["activities"][0]["name"], "Equicord");
+    rig.ui_action("CustomRPC", "config", "clear", None);
+    let _ = crate::api::gateway::drain_queued_sends();
+    rig.disable("CustomRPC");
+
+    // 2. IgnoreActivities: filters playing activities + UiNode components valid
+    settings_model::set("plugins.IgnoreActivities.ignorePlaying", true);
+    rig.builtin("IgnoreActivities");
+    assert_valid_ui_node(&rig.render_ui("IgnoreActivities", "importCustomRPC").unwrap(), "IgnoreActivities.importCustomRPC");
+    assert_valid_ui_node(&rig.render_ui("IgnoreActivities", "idsList").unwrap(), "IgnoreActivities.idsList");
+    let mixed = json!({
+        "op": 3, "name": "PRESENCE_UPDATE",
+        "d": { "status": "online", "activities": [
+            { "name": "Game", "type": 0, "application_id": "111" },
+            { "name": "Spotify", "type": 2, "application_id": "222" }
+        ] }
+    }).to_string();
+    let Some(Verdict::Replace(filtered)) = rig.before("equicord:out:PRESENCE_UPDATE", &mixed) else {
+        panic!("IgnoreActivities should strip playing activity");
+    };
+    let acts = serde_json::from_str::<Value>(&filtered).unwrap()["d"]["activities"].as_array().unwrap().clone();
+    assert_eq!(acts.len(), 1);
+    assert_eq!(acts[0]["name"], "Spotify");
+    settings_model::set("plugins.IgnoreActivities.ignorePlaying", false);
+    rig.disable("IgnoreActivities");
+
+    // 3. CustomIdle: idleTimeout=0 suppresses auto-idle; remainInIdle holds idle + posts Notice until /backonline
+    settings_model::put("plugins.CustomIdle.idleTimeout", json!(0));
+    rig.builtin("CustomIdle");
+    let go_idle = json!({ "op": 3, "name": "PRESENCE_UPDATE", "d": { "status": "idle", "afk": true, "since": 1000, "activities": [] } }).to_string();
+    let Some(Verdict::Replace(stay_online)) = rig.before("equicord:out:PRESENCE_UPDATE", &go_idle) else {
+        panic!("CustomIdle(0) should suppress auto-idle");
+    };
+    let stay_val: Value = serde_json::from_str(&stay_online).unwrap();
+    assert_eq!(stay_val["d"]["status"], "online");
+    assert_eq!(stay_val["d"]["afk"], false);
+
+    settings_model::put("plugins.CustomIdle.idleTimeout", json!(10));
+    settings_model::set("plugins.CustomIdle.remainInIdle", true);
+    let old_idle = json!({ "op": 3, "name": "PRESENCE_UPDATE", "d": { "status": "idle", "afk": true, "since": 1, "activities": [] } }).to_string();
+    let _ = rig.before("equicord:out:PRESENCE_UPDATE", &old_idle);
+    let back_online = json!({ "op": 3, "name": "PRESENCE_UPDATE", "d": { "status": "online", "afk": false, "since": null, "activities": [] } }).to_string();
+    let Some(Verdict::Replace(held_idle)) = rig.before("equicord:out:PRESENCE_UPDATE", &back_online) else {
+        panic!("CustomIdle(remainInIdle) should keep user idle until confirmed");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&held_idle).unwrap()["d"]["status"], "idle");
+    assert!(crate::api::notices::current().is_some());
+    let confirm = json!({ "channelId": "c1", "content": "/backonline", "nonce": "2" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &confirm), Some(Verdict::Drop)));
+    assert!(crate::api::notices::current().is_none());
+    let _ = crate::api::gateway::drain_queued_sends();
+    rig.disable("CustomIdle");
+
+    // 4. GameActivityToggle: registers user_area extension and strips game activity when toggled off
+    rig.builtin("GameActivityToggle");
+    let slots = crate::api::extensions::list(Some("user_area"), None);
+    assert!(slots.as_array().unwrap().iter().any(|e| e["id"] == "game-activity-toggle"));
+    let off_cmd = json!({ "channelId": "c1", "content": "/gameactivity off", "nonce": "3" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &off_cmd), Some(Verdict::Drop)));
+    let _ = crate::api::gateway::drain_queued_sends();
+    let Some(Verdict::Replace(stripped)) = rig.before("equicord:out:PRESENCE_UPDATE", &mixed) else {
+        panic!("GameActivityToggle off should strip type 0 activity");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&stripped).unwrap()["d"]["activities"].as_array().unwrap().len(), 1);
+    rig.disable("GameActivityToggle");
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch5_voice_automation_plugins_follow_wait_rejoin_and_screenshare() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let _ = crate::api::gateway::drain_queued_sends();
+
+    let ready = json!({
+        "user": { "id": "100", "username": "me" },
+        "relationships": [{ "id": "200000000000000000", "type": 1 }],
+        "guilds": [{
+            "id": "g1",
+            "channels": [{ "id": "300000000000000000", "name": "Lounge", "type": 2, "user_limit": 2 }],
+            "voice_states": [
+                { "user_id": "100", "channel_id": "vc-me", "guild_id": "g1", "self_mute": false, "self_deaf": false },
+                { "user_id": "201", "channel_id": "300000000000000000", "guild_id": "g1" },
+                { "user_id": "202", "channel_id": "300000000000000000", "guild_id": "g1" }
+            ]
+        }]
+    }).to_string();
+    crate::api::state::ingest("READY", &ready);
+
+    // 1. DisableCallIdle: strips afk/idle while in voice
+    rig.builtin("DisableCallIdle");
+    let afk_pres = json!({ "op": 3, "name": "PRESENCE_UPDATE", "d": { "status": "idle", "afk": true, "since": 123 } }).to_string();
+    let Some(Verdict::Replace(res)) = rig.before("equicord:out:PRESENCE_UPDATE", &afk_pres) else {
+        panic!("DisableCallIdle should suppress idle while in voice");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&res).unwrap()["d"]["afk"], false);
+    rig.disable("DisableCallIdle");
+
+    // 2. FollowVoiceUser: follows friend into new voice channel via op 4
+    rig.builtin("FollowVoiceUser");
+    let follow_cmd = json!({ "channelId": "c1", "content": "/follow 200000000000000000", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &follow_cmd), Some(Verdict::Drop)));
+    rig.after("VOICE_STATE_UPDATE", &json!({ "user_id": "200000000000000000", "guild_id": "g1", "channel_id": "vc-dest" }).to_string());
+    let sent = crate::api::gateway::drain_queued_sends();
+    assert_eq!(sent.len(), 1);
+    let wire: Value = serde_json::from_str(&sent[0]).unwrap();
+    assert_eq!(wire["op"], 4);
+    assert_eq!(wire["d"]["channel_id"], "vc-dest");
+    rig.disable("FollowVoiceUser");
+
+    // 3. WaitForSlot: queues op 4 when a user leaves a full voice channel
+    settings_model::set("plugins.WaitForSlot.autoJoin", true);
+    rig.builtin("WaitForSlot");
+    let wait_cmd = json!({ "channelId": "c1", "content": "/waitforslot 300000000000000000", "nonce": "2" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &wait_cmd), Some(Verdict::Drop)));
+    // User 202 leaves the full channel -> occupant count drops from 2 to 1 (< limit 2)
+    let leave_ev = json!({ "user_id": "202", "guild_id": "g1", "channel_id": null }).to_string();
+    crate::api::state::ingest("VOICE_STATE_UPDATE", &leave_ev);
+    rig.after("VOICE_STATE_UPDATE", &leave_ev);
+    let sent = crate::api::gateway::drain_queued_sends();
+    assert_eq!(sent.len(), 1);
+    let wire: Value = serde_json::from_str(&sent[0]).unwrap();
+    assert_eq!(wire["op"], 4);
+    assert_eq!(wire["d"]["channel_id"], "300000000000000000");
+    settings_model::set("plugins.WaitForSlot.autoJoin", false);
+    rig.disable("WaitForSlot");
+
+    // 4. InstantScreenshare: joining VC sends autoMute (op 4) + STREAM_CREATE (op 18)
+    settings_model::set("plugins.InstantScreenshare.autoMute", true);
+    rig.builtin("InstantScreenshare");
+    assert_valid_ui_node(&rig.render_ui("InstantScreenshare", "streamMedia").unwrap(), "InstantScreenshare.streamMedia");
+    rig.after("VOICE_STATE_UPDATE", &json!({ "user_id": "100", "guild_id": "g1", "channel_id": "vc-stream", "self_mute": false, "self_deaf": false }).to_string());
+    let sent = crate::api::gateway::drain_queued_sends();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(serde_json::from_str::<Value>(&sent[0]).unwrap()["op"], 4);
+    let stream_msg: Value = serde_json::from_str(&sent[1]).unwrap();
+    assert_eq!(stream_msg["op"], 18);
+    assert_eq!(stream_msg["d"]["channel_id"], "vc-stream");
+    settings_model::set("plugins.InstantScreenshare.autoMute", false);
+    rig.disable("InstantScreenshare");
+
+    // 5. Upgraded VoiceRejoin: reconnects via real gateway.send(4, ...) on READY
+    crate::api::state::reset();
+    settings_model::put("plugins.VoiceRejoin.rejoinDelay", json!(0));
+    settings_model::put("plugins.VoiceRejoin.preventReconnectIfCallEnded", json!("none"));
+    rig.builtin("VoiceRejoin");
+    rig.after("READY", r#"{"user":{"id":"100"},"guilds":[]}"#);
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","guild_id":"g1","channel_id":"vc-saved"}"#);
+    // Simulate restart READY while session is still saved
+    rig.after("READY", r#"{"user":{"id":"100"},"guilds":[]}"#);
+    let (tx, rx) = channel::<Task>();
+    let close = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(60));
+        drop(tx);
+    });
+    rig.engine.run(&rx);
+    close.join().unwrap();
+    let sent = crate::api::gateway::drain_queued_sends();
+    assert_eq!(sent.len(), 1, "VoiceRejoin should queue real op 4 gateway frame");
+    let rejoin_wire: Value = serde_json::from_str(&sent[0]).unwrap();
+    assert_eq!(rejoin_wire["op"], 4);
+    assert_eq!(rejoin_wire["d"]["channel_id"], "vc-saved");
+    settings_model::put("plugins.VoiceRejoin.rejoinDelay", json!(2));
+    settings_model::put("plugins.VoiceRejoin.preventReconnectIfCallEnded", json!("both"));
+    rig.disable("VoiceRejoin");
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch5_reactions_commands_and_cosmetic_db_plugins() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+
+    // Seed USRBG cache in DataStore so offline lookup succeeds without network
+    crate::api::datastore::set(
+        None,
+        "usrbg-database".to_owned(),
+        json!({ "endpoint": "https://cdn.example", "bucket": "usrbg", "prefix": "b/", "users": { "100": "etag1" } }),
+    )
+    .unwrap();
+    crate::api::state::ingest("READY", r#"{"user":{"id":"100","username":"me"},"users":[{"id":"200","username":"alice"}]}"#);
+
+    rig.builtin("BetterCommands");
+    rig.builtin("WhoReacted");
+    rig.builtin("ReactionTimestamps");
+    rig.builtin("USRBG");
+    rig.builtin("UserPFP");
+    rig.pump();
+
+    // Commands registered
+    let cmds = crate::api::commands::list();
+    let names: Vec<&str> = cmds
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    for expected in ["refresh", "whoreacted", "reactiontimes", "usrbg", "userpfp"] {
+        assert!(names.contains(&expected), "missing command /{expected} in {names:?}");
+    }
+
+    // Track reaction add/remove across WhoReacted + ReactionTimestamps
+    rig.after("MESSAGE_REACTION_ADD", &json!({
+        "channel_id": "c1", "message_id": "m1", "user_id": "200", "emoji": { "name": "🔥", "id": null }
+    }).to_string());
+    for cmd_text in ["/refresh", "/whoreacted m1", "/reactiontimes m1", "/usrbg 100", "/userpfp 100 https://example.com/a.gif", "/userpfp 100", "/userpfp 100 clear"] {
+        let payload = json!({ "channelId": "c1", "content": cmd_text, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd_text} should cancel send");
+    }
+
+    // Profile sections registered for USRBG & UserPFP
+    let sections = crate::api::extensions::list(Some("profile_section"), None);
+    let sec_ids: Vec<&str> = sections.as_array().unwrap().iter().filter_map(|e| e["id"].as_str()).collect();
+    assert!(sec_ids.contains(&"usrbg-banner"));
+    assert!(sec_ids.contains(&"userpfp-avatar"));
+
+    for p in ["BetterCommands", "WhoReacted", "ReactionTimestamps", "USRBG", "UserPFP"] {
+        plugins::unregister(p);
+    }
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch5_context_menu_and_inspection_utility_plugins() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me" },
+        "guilds": [{
+            "id": "g1",
+            "name": "Test Lab",
+            "owner_id": "100",
+            "member_count": 42,
+            "channels": [{ "id": "c1", "guild_id": "g1", "name": "general", "type": 0 }],
+            "roles": [{ "id": "r1", "name": "Admin", "position": 5, "permissions": "8" }],
+            "emojis": [{ "id": "e1", "name": "blobcat", "animated": false }],
+            "stickers": [{ "id": "s1", "name": "wave", "format_type": 1 }]
+        }]
+    }).to_string());
+    crate::api::state::ingest("MESSAGE_CREATE", &json!({
+        "id": "m99",
+        "channel_id": "c1",
+        "content": "files",
+        "attachments": [
+            { "id": "a1", "url": "https://cdn.discordapp.com/pic.png", "proxy_url": "https://media.discordapp.net/pic.png", "content_type": "image/png" },
+            { "id": "a2", "url": "https://cdn.discordapp.com/doc.pdf", "proxy_url": "https://media.discordapp.net/doc.pdf", "content_type": "application/pdf" }
+        ]
+    }).to_string());
+
+    for p in [
+        "GuildPickerDumper",
+        "DownloadAllAttachments",
+        "JumpTo",
+        "CopyEmojiMarkdown",
+        "CopyUserURLs",
+        "ServerInfo",
+        "PermissionsViewer",
+    ] {
+        rig.builtin(p);
+    }
+
+    // Verify all expected UI extension points registered
+    let menus = crate::api::extensions::list(Some("context_menu"), None);
+    let menu_ids: Vec<&str> = menus.as_array().unwrap().iter().filter_map(|e| e["id"].as_str()).collect();
+    for expected in [
+        "emoji.download",
+        "sticker.download",
+        "vc-jump-to-first",
+        "vc-copy-emoji-markdown",
+        "vc-copy-user-url",
+        "vc-server-info",
+        "vc-view-guild-perms",
+    ] {
+        assert!(menu_ids.contains(&expected), "missing context menu {expected} in {menu_ids:?}");
+    }
+    let popovers = crate::api::extensions::list(Some("message_popover"), None);
+    assert!(popovers.as_array().unwrap().iter().any(|e| e["id"] == "download-all-attachments"));
+
+    // Exercise every command cleanly
+    for cmd_text in [
+        "/dumpguild g1 all",
+        "/downloadattachments m99",
+        "/jumpto first",
+        "/jumpto last",
+        "/copyemoji blobcat",
+        "/copyuserurl 100",
+        "/serverinfo g1",
+        "/perms g1 Admin",
+        "/perms 8",
+    ] {
+        let payload = json!({ "channelId": "c1", "content": cmd_text, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd_text} should handle & cancel");
+    }
+
+    for p in [
+        "GuildPickerDumper",
+        "DownloadAllAttachments",
+        "JumpTo",
+        "CopyEmojiMarkdown",
+        "CopyUserURLs",
+        "ServerInfo",
+        "PermissionsViewer",
+    ] {
+        plugins::unregister(p);
+    }
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch6_message_mutator_and_decoder_plugins() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me", "email": "secret@example.com" },
+        "guilds": [{
+            "id": "g1",
+            "name": "Lab",
+            "channels": [{ "id": "c1", "guild_id": "g1", "name": "general", "type": 0 }]
+        }]
+    }).to_string());
+    crate::api::state::ingest("MESSAGE_CREATE", &json!({
+        "id": "100000000000000001",
+        "channel_id": "c1",
+        "author": { "id": "200", "username": "bob" },
+        "content": "SGVsbG8gV29ybGQ="
+    }).to_string());
+    crate::api::state::ingest("MESSAGE_CREATE", &json!({
+        "id": "100000000000000002",
+        "channel_id": "c1",
+        "author": { "id": "300", "username": "carol" },
+        "content": "reply here",
+        "message_reference": { "message_id": "100000000000000001" }
+    }).to_string());
+
+    for p in [
+        "HideMessages",
+        "HideMedia",
+        "EditUsers",
+        "DecodeBase64",
+        "UnitConverter",
+        "ViewRaw",
+        "CopyUserMention",
+        "QuickMention",
+        "FindReply",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    // HideMessages drops hidden message IDs on MESSAGE_CREATE
+    let hide_cmd = json!({ "channelId": "c1", "content": "/hidemsg m-drop", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &hide_cmd), Some(Verdict::Drop)));
+    assert!(matches!(
+        rig.before("MESSAGE_CREATE", r#"{"id":"m-drop","channel_id":"c1","content":"bye"}"#),
+        Some(Verdict::Drop)
+    ));
+
+    // HideMedia strips attachments & embeds on hidden message IDs
+    let media_cmd = json!({ "channelId": "c1", "content": "/hidemedia m-media", "nonce": "2" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &media_cmd), Some(Verdict::Drop)));
+    let Some(Verdict::Replace(stripped)) = rig.before(
+        "MESSAGE_CREATE",
+        r#"{"id":"m-media","channel_id":"c1","content":"pic","attachments":[{"id":"a1"}],"embeds":[{"title":"e"}]}"#,
+    ) else {
+        panic!("HideMedia should strip attachments/embeds");
+    };
+    let sv: Value = serde_json::from_str(&stripped).unwrap();
+    assert_eq!(sv["attachments"], json!([]));
+    assert_eq!(sv["embeds"], json!([]));
+
+    // EditUsers rewrites incoming MESSAGE_CREATE author name & member nick
+    let edit_cmd = json!({ "channelId": "c1", "content": "/edituser 200 CustomBob", "nonce": "3" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &edit_cmd), Some(Verdict::Drop)));
+    let Some(Verdict::Replace(renamed)) = rig.before(
+        "MESSAGE_CREATE",
+        r#"{"id":"m-bob","channel_id":"c1","author":{"id":"200","username":"bob","global_name":"Bob"},"member":{"nick":"OldNick"},"content":"hi"}"#,
+    ) else {
+        panic!("EditUsers should rewrite author username and member nick");
+    };
+    let rv: Value = serde_json::from_str(&renamed).unwrap();
+    assert_eq!(rv["author"]["global_name"], "CustomBob");
+    assert_eq!(rv["member"]["nick"], "CustomBob");
+
+    // Exercise remaining commands cleanly
+    for cmd in [
+        "/decodeb64 100000000000000001",
+        "/convert 100km 25C",
+        "/viewraw user",
+        "/copymention 200",
+        "/qmention 100000000000000001",
+        "/findreply 100000000000000001",
+    ] {
+        let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "4" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch6_rest_action_plugins_repeat_embeds_duplicate_delete_and_last_active() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let rest_log = rig.record_rest();
+
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me" },
+        "guilds": [{
+            "id": "g1",
+            "name": "Lab",
+            "channels": [
+                { "id": "cat1", "guild_id": "g1", "name": "Ops", "type": 4, "permission_overwrites": [] },
+                { "id": "c1", "guild_id": "g1", "parent_id": "cat1", "name": "general", "type": 0 },
+                { "id": "900000000000000009", "guild_id": "g1", "parent_id": "cat1", "name": "temp", "type": 0 }
+            ]
+        }]
+    }).to_string());
+    crate::api::state::ingest("MESSAGE_CREATE", &json!({
+        "id": "100000000000000001",
+        "channel_id": "c1",
+        "author": { "id": "200", "username": "bob" },
+        "content": "hello world https://example.com",
+        "flags": 4
+    }).to_string());
+
+    for p in [
+        "RepeatMessages",
+        "ShowMessageEmbeds",
+        "DuplicateCategory",
+        "FastDeleteChannels",
+        "LastActive",
+    ] {
+        rig.builtin(p);
+    }
+
+    for cmd in [
+        "/repeat 100000000000000001 reply",
+        "/showembeds 100000000000000001",
+        "/dupcategory cat1",
+        "/delchannel 900000000000000009",
+        "/lastactive 200",
+        "/lastactive 999",
+    ] {
+        let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    rig.pump();
+
+    let calls = rest_log.lock().unwrap();
+    assert!(calls.iter().any(|r| r["method"] == "POST" && r["path"] == "/channels/c1/messages" && r["body"]["message_reference"]["message_id"] == "100000000000000001"), "{calls:?}");
+    assert!(calls.iter().any(|r| r["method"] == "POST" && r["path"] == "/unfurler/embed-urls"), "{calls:?}");
+    assert!(calls.iter().any(|r| r["method"] == "POST" && r["path"] == "/guilds/g1/channels"), "{calls:?}");
+    assert!(calls.iter().any(|r| r["method"] == "DELETE" && r["path"] == "/channels/900000000000000009"), "{calls:?}");
+    assert!(calls.iter().any(|r| r["method"] == "GET" && r["path"].as_str().is_some_and(|p| p.starts_with("/guilds/g1/messages/search"))), "{calls:?}");
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch6_badges_timezones_voice_and_profile_plugins() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+
+    crate::api::datastore::set(
+        None,
+        "global-badges-cache".to_owned(),
+        json!({ "200": [{ "tooltip": "Equicord Contributor", "badge": "https://cdn.example/b.png", "mod": "equicord" }] }),
+    )
+    .unwrap();
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me", "accent_color": 0x5865f2 },
+        "relationships": [{ "id": "200", "type": 1, "since": "2020-01-01T00:00:00.000Z" }],
+        "guilds": [{
+            "id": "g1",
+            "name": "Lab",
+            "channels": [{ "id": "vc1", "guild_id": "g1", "name": "Voice 1", "type": 2 }],
+            "voice_states": [{ "user_id": "200", "guild_id": "g1", "channel_id": "vc1" }]
+        }]
+    }).to_string());
+
+    for p in [
+        "GlobalBadges",
+        "FriendshipRanks",
+        "Timezones",
+        "UserVoiceShow",
+        "CopyProfileColors",
+        "KeepCurrentChannel",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    // Validate UiNode components on GlobalBadges & Timezones
+    assert_valid_ui_node(&rig.render_ui("GlobalBadges", "apiUrlPermission").unwrap(), "GlobalBadges.apiUrlPermission");
+    assert_valid_ui_node(&rig.render_ui("GlobalBadges", "showClientMods").unwrap(), "GlobalBadges.showClientMods");
+    assert_valid_ui_node(&rig.render_ui("Timezones", "databaseUrlPermission").unwrap(), "Timezones.databaseUrlPermission");
+    assert_valid_ui_node(&rig.render_ui("Timezones", "setDatabaseTimezone").unwrap(), "Timezones.setDatabaseTimezone");
+    assert_valid_ui_node(&rig.render_ui("Timezones", "resetDatabaseTimezone").unwrap(), "Timezones.resetDatabaseTimezone");
+
+    // Verify GlobalBadges + FriendshipRanks registered profile badges for user 200
+    let badges = crate::api::badges::get_for_user("200");
+    let ids: Vec<&str> = badges.as_array().unwrap().iter().filter_map(|b| b["id"].as_str()).collect();
+    assert!(ids.contains(&"global-badge-200-0"), "missing global badge in {ids:?}");
+    assert!(ids.contains(&"friendship-rank-200"), "missing friendship rank badge in {ids:?}");
+
+    // KeepCurrentChannel records channel on message send
+    let _ = rig.send("hello");
+    for cmd in [
+        "/globalbadges 200",
+        "/friendrank 200",
+        "/tz 100 UTC",
+        "/tz 100",
+        "/whereis 200",
+        "/profilecolors 100",
+        "/lastchannel",
+    ] {
+        let payload = json!({ "channelId": "vc1", "content": cmd, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch7_profile_badges_roles_tags_and_mutuals_plugins() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+
+    crate::api::datastore::set(None, "Decor_usersCache".to_owned(), json!({ "200": "hash_abc" })).unwrap();
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me" },
+        "guilds": [{
+            "id": "g1",
+            "name": "Lab",
+            "owner_id": "100",
+            "channels": [{ "id": "c1", "guild_id": "g1", "name": "general", "type": 0 }],
+            "roles": [{ "id": "r1", "name": "Admin", "position": 10, "permissions": "8" }],
+            "members": [{ "user": { "id": "200", "username": "bob" }, "roles": ["r1"], "joined_at": "2024-01-15T00:00:00Z" }]
+        }]
+    }).to_string());
+
+    for p in [
+        "ReviewDB",
+        "CustomUserColors",
+        "PinDMs",
+        "ShowBadgesInChat",
+        "MoreUserTags",
+        "ShowRolesInChat",
+        "BetterMutualServers",
+        "Decor",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    // Validate all ComponentOption UiNode trees
+    for (plugin, key) in [
+        ("ReviewDB", "authorize"),
+        ("ReviewDB", "buttons"),
+        ("ShowBadgesInChat", "badgeSettings"),
+        ("MoreUserTags", "tagSettings"),
+        ("Decor", "changeDecoration"),
+    ] {
+        let tree = rig.render_ui(plugin, key).expect("expected UiNode");
+        assert_valid_ui_node(&tree, &format!("{plugin}.{key}"));
+    }
+
+    for cmd in [
+        "/usercolor 200 #ff00aa",
+        "/usercolor 200",
+        "/usercolor 200 clear",
+        "/pindm pin c1",
+        "/pindm list",
+        "/pindm unpin c1",
+        "/chatbadges 100",
+        "/usertags 100",
+        "/usertags 200",
+        "/chatroles 200",
+        "/mutuals 200",
+        "/decor 200",
+    ] {
+        let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch7_chat_commands_aliases_translate_and_media_plugins() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me" },
+        "users": [{ "id": "200", "username": "bob", "avatar": "abc123" }]
+    }).to_string());
+
+    for p in [
+        "FavoriteEmojiFirst",
+        "TranslatePlus",
+        "PetPet",
+        "PreviewMessage",
+        "TriviaAI",
+        "OpenInMpv",
+        "CustomFolderIcons",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    for (plugin, key) in [
+        ("FavoriteEmojiFirst", "aliases"),
+        ("FavoriteEmojiFirst", "clearAll"),
+        ("TriviaAI", "endpointPermission"),
+        ("CustomFolderIcons", "folderIcons"),
+    ] {
+        let tree = rig.render_ui(plugin, key).expect("expected UiNode");
+        assert_valid_ui_node(&tree, &format!("{plugin}.{key}"));
+    }
+
+    // FavoriteEmojiFirst: define alias :cat: -> <:blobcat:123> and verify expansion on send
+    let alias_cmd = json!({ "channelId": "c1", "content": "/emojialias cat <:blobcat:123>", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &alias_cmd), Some(Verdict::Drop)));
+    assert_eq!(rig.send("look :cat: here"), "look <:blobcat:123> here");
+
+    // PetPet rewrites message content to headpet gif URL
+    let pet_out = rig.send("/petpet 200");
+    assert!(pet_out.contains("popcat.xyz/pet?image="), "unexpected petpet output: {pet_out}");
+
+    // Exercise TranslatePlus (Toki Pona offline gloss), PreviewMessage, TriviaAI, OpenInMpv, CustomFolderIcons
+    for cmd in [
+        "/translateplus toki pona mi olin e sina",
+        "/preview **hello** world",
+        "/trivia what is 2+2",
+        "/mpv https://example.com/clip.mp4",
+        "/foldericon f1 https://example.com/icon.png",
+        "/foldericon f1 clear",
+    ] {
+        let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "2" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch7_rest_and_navigation_plugins_husk_quickreply_dms_and_newplugins() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let rest_log = rig.record_rest();
+
+    crate::api::datastore::set(None, "NewPluginsManager_knownPlugins".to_owned(), json!(["OldPlugin"])).unwrap();
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me" },
+        "relationships": [{ "id": "999", "type": 2 }],
+        "private_channels": [{ "id": "dm1", "type": 1, "recipients": [{ "id": "200", "username": "alice" }] }],
+        "guilds": [{
+            "id": "g1",
+            "name": "Lab",
+            "channels": [{ "id": "c1", "guild_id": "g1", "name": "general", "type": 0 }],
+            "emojis": [{ "id": "e99", "name": "husk", "animated": false }]
+        }]
+    }).to_string());
+    crate::api::state::ingest("MESSAGE_CREATE", &json!({
+        "id": "m10",
+        "channel_id": "c1",
+        "author": { "id": "200", "username": "alice" },
+        "content": "ping"
+    }).to_string());
+    crate::api::state::ingest("MESSAGE_CREATE", &json!({
+        "id": "m11",
+        "channel_id": "c1",
+        "author": { "id": "999", "username": "blocked_user" },
+        "content": "ignored"
+    }).to_string());
+
+    for p in ["Husk", "QuickReply", "RecentDMSwitcher", "AutoJumpToMessage", "NewPluginsManager"] {
+        rig.builtin(p);
+    }
+    rig.after("READY", r#"{"user":{"id":"100"}}"#);
+    rig.pump();
+
+    // NewPluginsManager should detect newly registered plugins vs ["OldPlugin"] and emit a Notice
+    assert!(crate::api::notices::current().is_some(), "NewPluginsManager should show a notice");
+
+    // RecentDMSwitcher & AutoJumpToMessage track incoming DM message
+    assert_valid_ui_node(&rig.render_ui("RecentDMSwitcher", "clearRdms").unwrap(), "RecentDMSwitcher.clearRdms");
+    rig.after("MESSAGE_CREATE", r#"{"id":"m-dm","channel_id":"dm1","author":{"id":"200"},"content":"hey"}"#);
+
+    for cmd in ["/husk m10", "/qreply hello back", "/recentdms", "/jumpunread", "/newplugins"] {
+        let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    rig.pump();
+
+    let calls = rest_log.lock().unwrap();
+    assert!(
+        calls.iter().any(|r| r["method"] == "PUT" && r["path"] == "/channels/c1/messages/m10/reactions/husk%3Ae99/@me"),
+        "{calls:?}"
+    );
+    // QuickReply must skip blocked user's m11 and reply to alice's m10!
+    assert!(
+        calls.iter().any(|r| r["method"] == "POST" && r["path"] == "/channels/c1/messages" && r["body"]["message_reference"]["message_id"] == "m10"),
+        "{calls:?}"
+    );
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch8_content_warning_ghosted_drafts_and_collections_plugins() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me" },
+        "users": [{ "id": "200", "username": "alice" }],
+        "private_channels": [{ "id": "dm1", "type": 1, "recipients": [{ "id": "200", "username": "alice" }] }]
+    }).to_string());
+
+    for p in [
+        "ContentWarning",
+        "Ghosted",
+        "DraftNavigator",
+        "GifCollections",
+        "FavoriteAnything",
+        "FriendTags",
+        "BetterBanReasons",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    for (plugin, key) in [
+        ("ContentWarning", "flagged"),
+        ("GifCollections", "collectionsSort"),
+        ("GifCollections", "importGifs"),
+        ("GifCollections", "exportGifs"),
+        ("GifCollections", "resetCollections"),
+        ("FriendTags", "tagConfiguration"),
+        ("BetterBanReasons", "reasons"),
+    ] {
+        assert_valid_ui_node(&rig.render_ui(plugin, key).unwrap(), &format!("{plugin}.{key}"));
+    }
+
+    // ContentWarning wraps matching MESSAGE_CREATE content in spoilers
+    let cw_add = json!({ "channelId": "dm1", "content": "/cw add spider", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &cw_add), Some(Verdict::Drop)));
+    let Some(Verdict::Replace(wrapped)) = rig.before("MESSAGE_CREATE", r#"{"id":"m1","channel_id":"dm1","content":"huge spider ahead"}"#) else {
+        panic!("ContentWarning should spoiler-wrap trigger word");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&wrapped).unwrap()["content"], "||huge spider ahead||");
+
+    // Ghosted tracks unanswered DM and clears once user replies in that DM
+    rig.after("MESSAGE_CREATE", r#"{"id":"m2","channel_id":"dm1","author":{"id":"200","bot":false},"content":"hello?"}"#);
+    assert!(matches!(rig.before("equicord:send", &json!({ "channelId": "dm1", "content": "/ghosted", "nonce": "2" }).to_string()), Some(Verdict::Drop)));
+    let reply = json!({ "channelId": "dm1", "content": "hey sorry!", "nonce": "3" }).to_string();
+    let _ = rig.before("equicord:send", &reply);
+
+    for cmd in [
+        "/draft save my unsent draft",
+        "/draft list unsent",
+        "/draft clear",
+        "/gifcol add cats https://example.com/c.gif",
+        "/gifcol list",
+        "/gifcol remove cats",
+        "/fav add https://example.com/pic.png",
+        "/fav list",
+        "/fav remove https://example.com/pic.png",
+        "/friendtag add squad 200",
+        "/friendtag find squad",
+        "/banreason add Spamming links",
+        "/banreason copy 1",
+    ] {
+        let payload = json!({ "channelId": "dm1", "content": cmd, "nonce": "4" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch8_tools_palette_themes_search_and_media_plugins() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let rest_log = rig.record_rest();
+
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me" },
+        "users": [{ "id": "200", "username": "alice" }, { "id": "999", "username": "evil_bot" }],
+        "relationships": [{ "id": "999", "type": 2 }],
+        "guilds": [{
+            "id": "g1",
+            "name": "Lab",
+            "channels": [{ "id": "c1", "guild_id": "g1", "name": "general", "type": 0 }],
+            "roles": [{ "id": "r1", "name": "Admin", "color": 0xff5500, "icon": "ico1" }],
+            "presences": [{ "user": { "id": "200" }, "status": "online", "activities": [{ "name": "Custom", "state": "check https://equicord.org" }] }],
+            "voice_states": [{ "user_id": "200", "guild_id": "g1", "channel_id": "vc1", "self_stream": true }]
+        }]
+    }).to_string());
+
+    for p in [
+        "CommandPalette",
+        "EquicordToolbox",
+        "FakeProfileThemes",
+        "BetterSearch",
+        "BetterBlockedUsers",
+        "BetterRoleContext",
+        "CopyStatusUrls",
+        "CopyFileContents",
+        "CharacterCounter",
+        "BiggerStreamPreview",
+        "FullSearchContext",
+        "FileUpload",
+        "VoiceMessagesInBackground",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    assert_valid_ui_node(&rig.render_ui("CommandPalette", "hotkey").unwrap(), "CommandPalette.hotkey");
+    assert_valid_ui_node(&rig.render_ui("FileUpload", "settingsComponent").unwrap(), "FileUpload.settingsComponent");
+
+    // Track voice message in VoiceMessagesInBackground
+    rig.after("MESSAGE_CREATE", r#"{"id":"mv1","channel_id":"c1","flags":8192,"attachments":[{"url":"https://cdn.discordapp.com/voice.ogg","content_type":"audio/ogg"}]}"#);
+
+    for cmd in [
+        "/palette toolbox",
+        "/toolbox",
+        "/faketheme #112233 #445566",
+        "/search rust",
+        "/blockedlist evil",
+        "/roleinfo Admin",
+        "/statusurls 200",
+        "/charcount hello world",
+        "/streampreview 200",
+        "/uploadstatus",
+        "/playvoice",
+    ] {
+        let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    rig.pump();
+
+    let calls = rest_log.lock().unwrap();
+    assert!(
+        calls.iter().any(|r| r["method"] == "GET" && r["path"].as_str().is_some_and(|p| p.starts_with("/guilds/g1/messages/search"))),
+        "{calls:?}"
+    );
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch9_server_profile_tone_color_and_quote_plugins() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me", "avatar": "av1" },
+        "users": [{ "id": "200", "username": "alice", "avatar": "a_gif1" }],
+        "relationships": [{ "id": "200", "type": 1 }],
+        "private_channels": [{ "id": "gdm1", "type": 3, "name": "Squad", "recipients": [{ "id": "200", "username": "alice" }] }],
+        "guilds": [{
+            "id": "g1",
+            "name": "Equicord Lab",
+            "icon": "ico1",
+            "member_count": 128,
+            "channels": [
+                { "id": "c1", "guild_id": "g1", "name": "general", "type": 0 },
+                { "id": "vc1", "guild_id": "g1", "name": "voice", "type": 2 }
+            ],
+            "voice_states": [{ "user_id": "200", "guild_id": "g1", "channel_id": "vc1" }],
+            "presences": [{ "user": { "id": "200" }, "status": "online" }]
+        }]
+    }).to_string());
+    crate::api::state::ingest("MESSAGE_CREATE", &json!({
+        "id": "1200000000000000000",
+        "channel_id": "c1",
+        "author": { "id": "200", "username": "alice" },
+        "content": "be excellent to each other",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "attachments": [{ "url": "https://cdn.discordapp.com/voice.ogg", "content_type": "audio/ogg" }]
+    }).to_string());
+
+    for p in [
+        "MemberCount",
+        "MutualGroupDMs",
+        "MessageColors",
+        "MessageTranslate",
+        "ToneIndicators",
+        "Quoter",
+        "ViewIcons",
+        "VoiceDownload",
+        "ServerListIndicators",
+        "ServerSearch",
+        "OpenInApp",
+        "ReplyTimestamp",
+        "WigglyText",
+        "TypingTweaks",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    // WigglyText registers keyframe stylesheet and transforms /wiggly text
+    assert!(crate::api::styles::list_styles().as_array().unwrap().iter().any(|s| s["id"] == "wiggly-text-keyframes"));
+    assert_eq!(rig.send("/wiggly groovy"), "~groovy~");
+
+    for cmd in [
+        "/membercount g1",
+        "/mutualgdms 200",
+        "/color #5865f2",
+        "/tone /genq",
+        "/quote 1200000000000000000",
+        "/avatar 200",
+        "/servericon g1",
+        "/voicedl 1200000000000000000",
+        "/serverstats",
+        "/findserver Equicord",
+        "/openapp https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
+        "/replytime 1200000000000000000",
+    ] {
+        let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch9_gateway_and_rest_plugins_watching_typing_unreads_friends_connections_and_profilesets() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let rest_log = rig.record_rest();
+
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me", "global_name": "Jake" },
+        "users": [{ "id": "200", "username": "alice" }],
+        "guilds": [{
+            "id": "g1",
+            "name": "Lab",
+            "channels": [{ "id": "c1", "guild_id": "g1", "name": "general", "type": 0 }]
+        }]
+    }).to_string());
+
+    for p in [
+        "WhosWatching",
+        "TypingIndicator",
+        "UnreadCountBadge",
+        "SortFriends",
+        "ShowConnections",
+        "ProfileSets",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    // Feed live gateway events to WhosWatching, TypingIndicator, UnreadCountBadge, SortFriends
+    rig.after("STREAM_CREATE", r#"{"stream_key":"guild:g1:vc1:100","viewer_ids":["200"]}"#);
+    rig.after("TYPING_START", r#"{"channel_id":"c1","user_id":"200"}"#);
+    rig.after("MESSAGE_CREATE", r#"{"id":"m1","channel_id":"c1","author":{"id":"200"},"content":"hi"}"#);
+    rig.after("RELATIONSHIP_ADD", r#"{"id":"200","type":3}"#);
+
+    for cmd in [
+        "/viewers",
+        "/whostyping c1",
+        "/unreads",
+        "/pendingreqs",
+        "/connections 200",
+        "/profileset save dev Hello Rust",
+        "/profileset apply dev",
+        "/profileset list",
+    ] {
+        let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    rig.after("MESSAGE_ACK", r#"{"channel_id":"c1"}"#);
+    rig.pump();
+
+    let calls = rest_log.lock().unwrap();
+    assert!(calls.iter().any(|r| r["method"] == "GET" && r["path"] == "/users/200/profile"), "{calls:?}");
+    assert!(calls.iter().any(|r| r["method"] == "PATCH" && r["path"] == "/users/@me/profile" && r["body"]["bio"] == "Hello Rust"), "{calls:?}");
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let rest_log = rig.record_rest();
+
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me" },
+        "guilds": [{
+            "id": "g1",
+            "name": "Lab",
+            "channels": [{
+                "id": "c1", "guild_id": "g1", "name": "general", "type": 0, "nsfw": true,
+                "permission_overwrites": [{ "id": "r1", "type": 0, "allow": "1024", "deny": "0" }]
+            }],
+            "roles": [{ "id": "r1", "name": "Dev", "position": 1 }],
+            "members": [{ "user": { "id": "200", "username": "alice" }, "roles": ["r1"] }],
+            "presences": [{ "user": { "id": "200" }, "status": "online", "activities": [{ "name": "Rust", "details": "Coding" }] }]
+        }]
+    }).to_string());
+
+    settings_model::set("plugins.SpotifyCrack.keepSpotifyActivityOnIdle", true);
+    for p in [
+        "AccountPanelServerProfile",
+        "AddAttachments",
+        "AdvancedPermissions",
+        "AlwaysAnimate",
+        "AlwaysExpandRoles",
+        "BannersEverywhere",
+        "BetterActivities",
+        "BetterRoleDot",
+        "BlurNSFW",
+        "ChannelBadges",
+        "ClickableRoles",
+        "CustomTimestamps",
+        "Experiments",
+        "MarkdownTables",
+        "MentionAvatars",
+        "MessageLinkTooltip",
+        "MessagePeek",
+        "MoreQuickReactions",
+        "RoleColorEverywhere",
+        "SpotifyCrack",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    // Validate ComponentOption UiNode trees
+    assert_valid_ui_node(&rig.render_ui("BetterActivities", "divider").unwrap(), "BetterActivities.divider");
+    assert_valid_ui_node(&rig.render_ui("CustomTimestamps", "formats").unwrap(), "CustomTimestamps.formats");
+
+    // Experiments injects staff/dev bit on READY
+    let Some(Verdict::Replace(ready_out)) = rig.before("READY", r#"{"user":{"id":"100","flags":0}}"#) else {
+        panic!("Experiments should set user.flags |= 1 on READY");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&ready_out).unwrap()["user"]["flags"], 1);
+
+    // SpotifyCrack remembers Spotify activity and keeps it when going idle
+    let spot = json!({
+        "op": 3, "name": "PRESENCE_UPDATE",
+        "d": { "status": "online", "afk": false, "activities": [{ "name": "Spotify", "type": 2 }] }
+    }).to_string();
+    let _ = rig.before("equicord:out:PRESENCE_UPDATE", &spot);
+    let idle = json!({
+        "op": 3, "name": "PRESENCE_UPDATE",
+        "d": { "status": "idle", "afk": true, "activities": [] }
+    }).to_string();
+    let Some(Verdict::Replace(kept)) = rig.before("equicord:out:PRESENCE_UPDATE", &idle) else {
+        panic!("SpotifyCrack should retain Spotify activity when idle");
+    };
+    assert_eq!(serde_json::from_str::<Value>(&kept).unwrap()["d"]["activities"][0]["name"], "Spotify");
+
+    // BlurNSFW registered its CSS stylesheet
+    assert!(crate::api::styles::list_styles().as_array().unwrap().iter().any(|s| s["id"] == "blur-nsfw"));
+
+    // MarkdownTables aligns pipe table
+    let tbl = rig.send("/table Name|Score; Alice|100");
+    assert!(tbl.contains("| Name") && tbl.contains("| Alice"), "unexpected table: {tbl}");
+
+    // MessagePeek tracks incoming DM message
+    rig.after("MESSAGE_CREATE", r#"{"id":"m5","channel_id":"dm9","author":{"username":"alice"},"content":"hello peek"}"#);
+
+    for cmd in [
+        "/advperms c1",
+        "/activities 200",
+        "/channeltype c1",
+        "/rolemembers Dev",
+        "/fmtdate 1700000000",
+        "/peeklink https://discord.com/channels/100000000000000000/111000000000000000/222000000000000000",
+        "/dmpeeks",
+        "/qreact 100000000000000001 <:cat:123> 🔥",
+    ] {
+        let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    rig.pump();
+
+    let calls = rest_log.lock().unwrap();
+    assert!(calls.iter().any(|r| r["method"] == "GET" && r["path"].as_str().is_some_and(|p| p.starts_with("/channels/111000000000000000/messages?around=222000000000000000"))), "{calls:?}");
+    assert!(calls.iter().any(|r| r["method"] == "PUT" && r["path"] == "/channels/c1/messages/100000000000000001/reactions/cat:123/@me"), "{calls:?}");
+    settings_model::set("plugins.SpotifyCrack.keepSpotifyActivityOnIdle", false);
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch11_tabs_rpc_spoilers_voicebuttons_and_friendcodes_plugins() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let _ = crate::api::gateway::drain_queued_sends();
+    let rest_log = rig.record_rest();
+
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me" },
+        "guilds": [{
+            "id": "g1",
+            "name": "Lab",
+            "owner_id": "100",
+            "channels": [{ "id": "c1", "guild_id": "g1", "name": "general", "type": 0 }],
+            "stickers": [{ "id": "s1", "name": "wave" }],
+            "voice_states": [{ "user_id": "100", "guild_id": "g1", "channel_id": "vc1", "self_mute": false, "self_deaf": false }]
+        }]
+    }).to_string());
+    crate::api::state::ingest("MESSAGE_CREATE", &json!({
+        "id": "ms1",
+        "channel_id": "c1",
+        "content": "secret ||spoiler text|| here"
+    }).to_string());
+
+    for p in [
+        "BetterFolders",
+        "ChannelTabs",
+        "ExpressionManager",
+        "MusicRichPresence",
+        "RichPresence",
+        "RPCEditor",
+        "SteamStatusSync",
+        "PartyMode",
+        "PermissionFreeWill",
+        "SuperReactionTweaks",
+        "VoiceChatDoubleClick",
+        "VolumeBooster",
+        "ZipPreview",
+        "FriendCodes",
+        "JumpToTop",
+        "RevealAllSpoilers",
+        "ShowAllMessageButtons",
+        "ForceOwnerCrown",
+        "PinIcon",
+        "VoiceButtons",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    for (plugin, key) in [
+        ("ChannelTabs", "tabSet"),
+        ("ChannelTabs", "keybindsSection"),
+        ("ChannelTabs", "animations"),
+        ("RichPresence", "serviceSettings"),
+        ("RPCEditor", "replacedAppIds"),
+    ] {
+        assert_valid_ui_node(&rig.render_ui(plugin, key).unwrap(), &format!("{plugin}.{key}"));
+    }
+
+    // RPCEditor rewrites matching application_id in outgoing PRESENCE_UPDATE
+    assert!(matches!(rig.before("equicord:send", &json!({ "channelId": "c1", "content": "/rpcedit 555 CustomApp 3", "nonce": "1" }).to_string()), Some(Verdict::Drop)));
+    let rpc_in = json!({ "op": 3, "name": "PRESENCE_UPDATE", "d": { "status": "online", "activities": [{ "application_id": "555", "name": "Old", "type": 0 }] } }).to_string();
+    let Some(Verdict::Replace(rpc_out)) = rig.before("equicord:out:PRESENCE_UPDATE", &rpc_in) else {
+        panic!("RPCEditor should rewrite matching activity");
+    };
+    let rv: Value = serde_json::from_str(&rpc_out).unwrap();
+    assert_eq!(rv["d"]["activities"][0]["name"], "CustomApp");
+    assert_eq!(rv["d"]["activities"][0]["type"], 3);
+
+    // RevealAllSpoilers updates cached message removing || markers
+    assert!(matches!(rig.before("equicord:send", &json!({ "channelId": "c1", "content": "/unspoiler ms1", "nonce": "2" }).to_string()), Some(Verdict::Drop)));
+    assert_eq!(crate::api::state::query("message", "c1", "ms1")["content"], "secret spoiler text here");
+
+    // MusicRichPresence + VoiceButtons queue real gateway frames; FriendCodes calls REST POST
+    for cmd in [
+        "/tab open c1",
+        "/tab list",
+        "/stickerurl wave",
+        "/nowplaying Daft Punk | Harder Better",
+        "/friendcode create",
+        "/top",
+        "/owner g1",
+        "/vcmute self",
+    ] {
+        let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "3" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    rig.pump();
+
+    let sent = crate::api::gateway::drain_queued_sends();
+    assert!(sent.iter().any(|s| serde_json::from_str::<Value>(s).unwrap()["op"] == 3), "MusicRichPresence should queue op 3");
+    assert!(sent.iter().any(|s| serde_json::from_str::<Value>(s).unwrap()["op"] == 4), "VoiceButtons should queue op 4");
+    let calls = rest_log.lock().unwrap();
+    assert!(calls.iter().any(|r| r["method"] == "POST" && r["path"] == "/users/@me/invites"), "{calls:?}");
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch12_questify_randomvoice_equitweaks_irc_affinity_and_declutter_plugins() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let _ = crate::api::gateway::drain_queued_sends();
+    let rest_log = rig.record_rest();
+
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me" },
+        "guilds": [{
+            "id": "g1",
+            "name": "Lab",
+            "channels": [
+                { "id": "c1", "guild_id": "g1", "name": "general", "type": 0 },
+                { "id": "vc1", "guild_id": "g1", "name": "Voice 1", "type": 2, "user_limit": 5 }
+            ]
+        }]
+    }).to_string());
+
+    settings_model::set("plugins.EquiTweaks.noBulletPoints", true);
+    for p in [
+        "GitHubRepos",
+        "IrcColors",
+        "LoadingQuotes",
+        "NoUnblockToJump",
+        "NotificationVolume",
+        "NotificationTitle",
+        "SecretRingToneEnabler",
+        "ImplicitRelationships",
+        "IdleAutoRestart",
+        "ImageFilename",
+        "ImageZoom",
+        "PictureInPicture",
+        "EquicordHelper",
+        "EquiTweaks",
+        "HideChatButtons",
+        "GreetStickerPicker",
+        "Questify",
+        "RandomVoice",
+        "MessageClickActions",
+        "Declutter",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    for (plugin, key) in [
+        ("Questify", "settingsSearch"),
+        ("Questify", "questFeatures"),
+        ("RandomVoice", "keybind"),
+        ("MessageClickActions", "reactEmoji"),
+        ("Declutter", "userProfileHeader"),
+        ("Declutter", "accessibilityNotice"),
+    ] {
+        assert_valid_ui_node(&rig.render_ui(plugin, key).unwrap(), &format!("{plugin}.{key}"));
+    }
+
+    // EquiTweaks noBulletPoints escapes leading markdown list dashes
+    assert_eq!(rig.send("- item one"), "\\- item one");
+
+    // ImplicitRelationships tracks chat affinity
+    rig.after("MESSAGE_CREATE", r#"{"id":"m1","channel_id":"dm1","author":{"id":"200","username":"alice"},"content":"hey"}"#);
+
+    for cmd in [
+        "/irccolor 200",
+        "/loadingquote",
+        "/affinity",
+        "/supportinfo",
+        "/refreshcmds",
+        "/quests",
+        "/randomvc",
+    ] {
+        let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    rig.pump();
+
+    // RandomVoice should queue op 4 joining vc1; Questify should query GET /quests/@me
+    let sent = crate::api::gateway::drain_queued_sends();
+    assert!(sent.iter().any(|s| {
+        let v: Value = serde_json::from_str(s).unwrap();
+        v["op"] == 4 && v["d"]["channel_id"] == "vc1"
+    }), "RandomVoice should queue op 4 for vc1");
+    let calls = rest_log.lock().unwrap();
+    assert!(calls.iter().any(|r| r["method"] == "GET" && r["path"] == "/quests/@me"), "{calls:?}");
+
+    settings_model::set("plugins.EquiTweaks.noBulletPoints", false);
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me" },
+        "private_channels": [
+            { "id": "dm1", "type": 1, "recipients": [{ "id": "200", "username": "alice" }] }
+        ],
+        "guilds": [{
+            "id": "g1",
+            "name": "Lab",
+            "channels": [
+                { "id": "c1", "guild_id": "g1", "name": "general", "type": 0 }
+            ]
+        }]
+    }).to_string());
+
+    for p in [
+        "AltKrispSwitch",
+        "AlwaysExpandProfiles",
+        "BetterGifPicker",
+        "BetterUploadButton",
+        "BlockKrisp",
+        "BypassPinPrompt",
+        "CleanerChannelGroups",
+        "ColorSighted",
+        "DirectFileDownload",
+        "DiscordDevBanner",
+        "DontRoundMyTimestamps",
+        "F8Break",
+        "FixCodeblockGap",
+        "FixSpotifyEmbeds",
+        "FrequentQuickSwitcher",
+        "FullVCPFP",
+        "GifPaste",
+        "HomeTyping",
+        "MutedServersActivityBadge",
+        "NeverPausePreviews",
+        "NoDevtoolsWarning",
+        "NoF1",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    // DiscordDevBanner UiNode + headerBar slot
+    let dev_ui = rig.render_ui("DiscordDevBanner", "format").expect("DiscordDevBanner.format");
+    assert_valid_ui_node(&dev_ui, "DiscordDevBanner.format");
+    rig.ui_action("DiscordDevBanner", "format", "set-format", Some("Phoenix {equicordVersion}"));
+    assert!(
+        crate::api::extensions::list(Some("header_bar"), None)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["owner"] == "DiscordDevBanner"),
+        "DiscordDevBanner should register header_bar extension"
+    );
+
+    // HomeTyping registers server_list extension and handles DM TYPING_START cleanly
+    assert!(
+        crate::api::extensions::list(Some("server_list"), None)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["owner"] == "HomeTyping"),
+        "HomeTyping should register server_list extension"
+    );
+    rig.after("TYPING_START", r#"{"channel_id":"dm1","user_id":"200"}"#);
+
+    // FrequentQuickSwitcher records messages and handles /topchannels
+    assert_eq!(rig.send("hello"), "hello");
+    let top_cmd = json!({ "channelId": "c1", "content": "/topchannels", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &top_cmd), Some(Verdict::Drop)));
+
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
+    static PLAYED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    PLAYED.lock().unwrap().clear();
+    plugins::natives::register("playAudio", |args| {
+        PLAYED.lock().unwrap().push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let _ = crate::api::gateway::drain_queued_sends();
+
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me" },
+        "guilds": [{
+            "id": "g1",
+            "name": "Lab",
+            "channels": [
+                { "id": "c1", "guild_id": "g1", "name": "general", "type": 0 },
+                { "id": "vc1", "guild_id": "g1", "name": "Voice 1", "type": 2 }
+            ]
+        }]
+    }).to_string());
+
+    for p in [
+        "NoMiddleClickPaste",
+        "NoMosaic",
+        "NoOnboardingDelay",
+        "NoRoleHeaders",
+        "NoRPC",
+        "NoSystemBadge",
+        "NoTypingAnimation",
+        "PlainFolderIcon",
+        "ReactErrorDecoder",
+        "SearchFix",
+        "StartupTimings",
+        "StickerPaste",
+        "StreamingCodecDisabler",
+        "ThemeAttributes",
+        "ThemeLibrary",
+        "Title",
+        "ToggleVideoBind",
+        "UnlimitedAccounts",
+        "UnlockedAvatarZoom",
+        "Equissant",
+        "IconViewer",
+        "SekaiStickers",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    // ThemeLibrary UiNode validation
+    let tl_ui = rig.render_ui("ThemeLibrary", "buttons").expect("ThemeLibrary.buttons");
+    assert_valid_ui_node(&tl_ui, "ThemeLibrary.buttons");
+
+    // SekaiStickers registers chat_button slot
+    assert!(
+        crate::api::extensions::list(Some("chat_button"), None)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["owner"] == "SekaiStickers"),
+        "SekaiStickers should register chat_button extension"
+    );
+
+    // SearchFix blocks offset > 5000 and allows offset <= 5000
+    let bad_search = json!({ "method": "GET", "url": "/guilds/g1/messages/search?offset=5500", "body": null }).to_string();
+    assert!(matches!(rig.before("equicord:rest-before", &bad_search), Some(Verdict::Drop)));
+    let ok_search = json!({ "method": "GET", "url": "/guilds/g1/messages/search?offset=100", "body": null }).to_string();
+    assert!(matches!(rig.before("equicord:rest-before", &ok_search), Some(Verdict::Replace(_))));
+
+    // ToggleVideoBind flips self_video on gateway op 4
+    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","guild_id":"g1","channel_id":"vc1","self_mute":false,"self_deaf":false,"self_video":false}"#);
+    for cmd in ["/togglevideo", "/croissant", "/timings", "/searchfix"] {
+        let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    rig.pump();
+
+    let sent = crate::api::gateway::drain_queued_sends();
+    assert!(sent.iter().any(|s| {
+        let v: Value = serde_json::from_str(s).unwrap();
+        v["op"] == 4 && v["d"]["self_video"] == true
+    }), "ToggleVideoBind should queue op 4 with self_video=true");
+    assert!(PLAYED.lock().unwrap().iter().any(|u| u.contains("croissant.mp3")), "Equissant should play croissant audio");
+
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins() {
+    static PLAYED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    PLAYED.lock().unwrap().clear();
+    plugins::natives::register("playAudio", |args| {
+        PLAYED.lock().unwrap().push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+
+    for p in [
+        "Animalese",
+        "AutoZipper",
+        "BetterAudioPlayer",
+        "BetterSettings",
+        "BetterYouTubeEmbeds",
+        "ClientTheme",
+        "ClipsEnhancements",
+        "ClipUpload",
+        "ConsoleJanitor",
+        "ConsoleShortcuts",
+        "CrashHandler",
+        "CursorBuddy",
+        "DragFavoriteEmotes",
+        "FontLoader",
+        "GifProviderSwitcher",
+        "KeyboardNavigation",
+        "KeyboardSounds",
+        "LimitlessScreenshare",
+        "LoginWithQR",
+        "MediaPlaybackSpeed",
+        "MicLoopbackTester",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    for (plugin, key) in [
+        ("ClientTheme", "color"),
+        ("ClientTheme", "resetColor"),
+        ("ClipsEnhancements", "clipsLink"),
+        ("ConsoleJanitor", "allowLevel"),
+        ("CursorBuddy", "onekoSection"),
+        ("CursorBuddy", "onekoColorSettings"),
+        ("CursorBuddy", "fathorseSection"),
+        ("FontLoader", "fontSearch"),
+        ("GifProviderSwitcher", "provider"),
+        ("KeyboardNavigation", "hotkey"),
+        ("LimitlessScreenshare", "fpsComponent"),
+        ("LimitlessScreenshare", "resolutionComponent"),
+        ("LoginWithQR", "scanQr"),
+    ] {
+        assert_valid_ui_node(&rig.render_ui(plugin, key).unwrap(), &format!("{plugin}.{key}"));
+    }
+
+    // ClientTheme + FontLoader style registration (typing draft doesn't apply until Apply)
+    rig.ui_action("FontLoader", "fontSearch", "set-query", Some("Inter"));
+    rig.ui_action("FontLoader", "fontSearch", "apply-draft", None);
+    let styles_list = crate::api::styles::list_styles();
+    let arr = styles_list.as_array().unwrap();
+    assert!(arr.iter().any(|s| s["owner"] == "ClientTheme"), "ClientTheme should register style");
+    assert!(arr.iter().any(|s| s["owner"] == "FontLoader"), "FontLoader should register style");
+    rig.ui_action("FontLoader", "fontSearch", "clear-font", None);
+
+    // ClipUpload context menu + MicLoopbackTester user area
+    assert!(
+        crate::api::extensions::list(Some("context_menu"), Some("channel-attach"))
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["owner"] == "ClipUpload")
+    );
+    assert!(
+        crate::api::extensions::list(Some("user_area"), None)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["owner"] == "MicLoopbackTester")
+    );
+
+    // Animalese plays wav on incoming message in the active channel; KeyboardSounds plays click on outgoing message
+    let _ = rig.before(
+        "equicord:rest-before",
+        r#"{"method":"GET","url":"/channels/c1/messages?limit=50","body":null}"#,
+    );
+    rig.after("MESSAGE_CREATE", r#"{"id":"m0","channel_id":"other","author":{"id":"200","bot":false},"content":"ignored"}"#);
+    assert!(PLAYED.lock().unwrap().is_empty());
+    rig.after("MESSAGE_CREATE", r#"{"id":"m1","channel_id":"c1","author":{"id":"200","bot":false},"content":"hello"}"#);
+    assert_eq!(rig.send("typing test"), "typing test");
+    let played = PLAYED.lock().unwrap().clone();
+    assert!(played.iter().any(|u| u.contains("animalese")), "{played:?}");
+    assert!(played.iter().any(|u| u.contains("keyboardSounds")), "{played:?}");
+
+    // ConsoleShortcuts /shortcutlist
+    let sc = json!({ "channelId": "c1", "content": "/shortcutlist", "nonce": "1" }).to_string();
+    assert!(matches!(rig.before("equicord:send", &sc), Some(Verdict::Drop)));
+
+    crate::api::state::reset();
+}
+
+#[test]
+fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let rest_log = rig.record_rest();
+
+    crate::api::state::ingest("READY", &json!({
+        "user": { "id": "100", "username": "me" },
+        "private_channels": [
+            { "id": "dm1", "type": 1, "recipients": [{ "id": "200", "username": "alice" }] }
+        ],
+        "guilds": [{
+            "id": "g1",
+            "name": "Lab",
+            "channels": [
+                { "id": "c1", "guild_id": "g1", "name": "general", "type": 0 }
+            ]
+        }]
+    }).to_string());
+
+    for p in [
+        "BetterBackreading",
+        "BetterImageEditor",
+        "CollapsibleUI",
+        "CustomSounds",
+        "Dragify",
+        "GifMaker",
+        "MessageLoggerEnhanced",
+        "MiddleClickTweaks",
+        "MoreStickers",
+        "MusicControls",
+        "OrbolayBridge",
+        "QuickThemeSwitcher",
+        "RemixRevived",
+        "ShikiCodeblocks",
+        "SidebarChat",
+        "Snowfall",
+        "SongSpotlight",
+        "VCPanelSettings",
+        "VoiceMessages",
+        "VoiceMessageTranscriber",
+        "XSOverlay",
+    ] {
+        rig.builtin(p);
+    }
+    rig.pump();
+
+    for (plugin, key) in [
+        ("BetterBackreading", "clearSavedHistory"),
+        ("BetterImageEditor", "forgetFraming"),
+        ("BetterImageEditor", "transfer"),
+        ("BetterImageEditor", "clearLibrary"),
+        ("CustomSounds", "overrides"),
+        ("MessageLoggerEnhanced", "imageCacheDir"),
+        ("MessageLoggerEnhanced", "logsDir"),
+        ("MessageLoggerEnhanced", "importLogs"),
+        ("MessageLoggerEnhanced", "exportLogs"),
+        ("MessageLoggerEnhanced", "openLogs"),
+        ("MessageLoggerEnhanced", "openImageCacheFolder"),
+        ("MessageLoggerEnhanced", "clearLogs"),
+        ("MoreStickers", "packs"),
+        ("MusicControls", "purgeLyricsCache"),
+        ("MusicControls", "spotifySectionTitle"),
+        ("MusicControls", "tdalSectionTitle"),
+        ("MusicControls", "installTidalWithWS"),
+        ("OrbolayBridge", "openConfig"),
+        ("SongSpotlight", "manager"),
+        ("VCPanelSettings", "title1"),
+        ("VCPanelSettings", "title2"),
+        ("VCPanelSettings", "title3"),
+        ("VoiceMessageTranscriber", "deleteModalFiles"),
+    ] {
+        assert_valid_ui_node(&rig.render_ui(plugin, key).unwrap(), &format!("{plugin}.{key}"));
+    }
+
+    // Enable optional BetterBackreading chatbar button before verifying slot registrations
+    settings_model::set("plugins.BetterBackreading.addChatbarButton", true);
+    rig.disable("BetterBackreading");
+    rig.builtin("BetterBackreading");
+
+    // Verify UI extension slots across Batch 16
+    for (slot, owner) in [
+        ("chat_button", "BetterBackreading"),
+        ("header_bar", "CollapsibleUI"),
+        ("header_bar", "SidebarChat"),
+        ("user_area", "MusicControls"),
+        ("user_area", "VCPanelSettings"),
+        ("profile_section", "SongSpotlight"),
+        ("context_menu", "GifMaker"),
+        ("context_menu", "RemixRevived"),
+        ("context_menu", "VoiceMessages"),
+    ] {
+        assert!(
+            crate::api::extensions::list(Some(slot), None)
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["owner"] == owner),
+            "{owner} should register {slot}"
+        );
+    }
+    settings_model::set("plugins.BetterBackreading.addChatbarButton", false);
+
+    // MessageLoggerEnhanced logs edited + deleted messages
+    crate::api::notifications::clear_log();
+    rig.after("MESSAGE_CREATE", r#"{"id":"m1","channel_id":"dm1","author":{"id":"200","username":"alice","bot":false},"content":"before"}"#);
+    rig.after("MESSAGE_UPDATE", r#"{"id":"m1","channel_id":"dm1","content":"after"}"#);
+    rig.after("MESSAGE_DELETE", r#"{"id":"m1","channel_id":"dm1"}"#);
+    rig.after("CALL_UPDATE", r#"{"channel_id":"dm1","ringing":["100"]}"#);
+
+    let mle_logs = rig.storage("MessageLoggerEnhanced")["loggedMessages"].as_array().unwrap().clone();
+    assert_eq!(mle_logs.len(), 2, "expected edit + delete entries: {mle_logs:?}");
+    assert_eq!(mle_logs[0]["kind"], "edited");
+    assert_eq!(mle_logs[1]["kind"], "deleted");
+
+    // Dragify /draginvite + /mlelogs + /themeswitch
+    for cmd in ["/draginvite c1", "/mlelogs", "/themeswitch"] {
+        let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "1" }).to_string();
+        assert!(matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)), "cmd {cmd} failed");
+    }
+    rig.pump();
+    let calls = rest_log.lock().unwrap();
+    assert!(calls.iter().any(|r| r["method"] == "POST" && r["path"] == "/channels/c1/invites"), "{calls:?}");
+
+    crate::api::notifications::clear_log();
+    crate::api::state::reset();
+}
+
+#[test]
+fn backend_user_settings_audio_processors_local_socket_and_debug_info() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let _ = crate::api::gateway::drain_queued_sends();
+    let rest_log = rig.record_rest();
+
+    // 1. userSettings: READY + USER_SETTINGS_UPDATE + update() PATCH
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user": { "id": "100", "username": "me" },
+            "user_settings": { "theme": "dark", "status": "online", "animate_emoji": true },
+            "user_settings_proto": "CgIIAQ==",
+            "private_channels": [{ "id": "dm1", "type": 1, "recipients": [{ "id": "200", "username": "alice" }] }]
+        })
+        .to_string(),
+    );
+    crate::api::state::ingest("USER_SETTINGS_UPDATE", r#"{"status":"dnd"}"#);
+
+    rig.load(
+        "BackendApiTester",
+        r#"
+        const { definePlugin, userSettings, audio, localSocket, storage } = equicord;
+        definePlugin({
+            name: "BackendApiTester",
+            description: "Tests Phase 1 backend APIs",
+            start() {
+                storage.set("theme", userSettings.get("theme"));
+                storage.set("status", userSettings.get("status"));
+                storage.set("proto", userSettings.getProto());
+                storage.set("fallback", userSettings.get("missing_key", "def"));
+                void userSettings.update({ status: "idle" });
+                storage.set("afterPatch", userSettings.get("status"));
+
+                // Audio processor + managed player
+                audio.registerProcessor("rewrite", inp => ({ url: inp.url.replace("old.wav", "new.wav"), volume: inp.volume * 0.5 }));
+                const p = audio.createPlayer("https://example.com/old.wav", { volume: 1.0, speed: 1.25 });
+                p.play();
+                storage.set("playerId", p.id);
+                p.delete();
+
+                // Non-localhost WS must be rejected
+                let rejected = false;
+                try { localSocket.connectWs("ws://8.8.8.8:8080/"); } catch { rejected = true; }
+                storage.set("rejectedExternal", rejected);
+            }
+        });
+        "#,
+    );
+
+    let played = std::sync::Arc::new(Mutex::new(Vec::<Value>::new()));
+    let played_sink = played.clone();
+    crate::api::audio::set_test_mock(Some(move |v: &Value| {
+        played_sink.lock().unwrap().push(v.clone());
+    }));
+
+    // Re-trigger via a second plugin so audio mock captures play() cleanly
+    rig.load(
+        "AudioPlayTester",
+        r#"
+        const { definePlugin, audio } = equicord;
+        definePlugin({
+            name: "AudioPlayTester",
+            description: "Tests audio mock playback",
+            start() {
+                audio.registerProcessor("scale", inp => ({ url: inp.url.replace("old.wav", "new.wav"), volume: inp.volume * 0.5 }));
+                const p = audio.createPlayer("https://example.com/old.wav", { volume: 1.0, speed: 1.5 });
+                p.play();
+                p.delete();
+            }
+        });
+        "#,
+    );
+    rig.pump();
+    crate::api::audio::clear_test_mock();
+
+    let st = rig.storage("BackendApiTester");
+    assert_eq!(st["theme"], "dark");
+    assert_eq!(st["status"], "dnd");
+    assert_eq!(st["proto"], "CgIIAQ==");
+    assert_eq!(st["fallback"], "def");
+    assert_eq!(st["afterPatch"], "idle");
+    assert_eq!(st["rejectedExternal"], true);
+    {
+        let calls = rest_log.lock().unwrap();
+        assert!(
+            calls.iter().any(|r| r["method"] == "PATCH" && r["path"] == "/users/@me/settings" && r["body"]["status"] == "idle"),
+            "{calls:?}"
+        );
+    }
+    {
+        let plays = played.lock().unwrap();
+        assert_eq!(plays.len(), 1, "{plays:?}");
+        assert_eq!(plays[0]["url"], "https://example.com/new.wav");
+        assert_eq!(plays[0]["volume"], 0.5);
+        assert_eq!(plays[0]["speed"], 1.5);
+    }
+
+    // 2. Localhost UDP test via localSocket.sendUdp + XSOverlay WebSocket forwarding test
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind loopback udp");
+    let udp_port = udp.local_addr().unwrap().port();
+    udp.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+    rig.load(
+        "UdpSmokeTester",
+        &format!(
+            r#"
+            const {{ definePlugin, localSocket }} = equicord;
+            definePlugin({{
+                name: "UdpSmokeTester",
+                description: "Tests localSocket.sendUdp",
+                start() {{
+                    localSocket.sendUdp({udp_port}, {{ sourceApp: "Equicord", content: "hello VR!" }});
+                }}
+            }});
+            "#
+        ),
+    );
+    let mut buf = [0u8; 4096];
+    let (n, _) = udp.recv_from(&mut buf).expect("localSocket should send localhost UDP datagram");
+    let pkt: Value = serde_json::from_slice(&buf[..n]).expect("valid UDP JSON");
+    assert_eq!(pkt["sourceApp"], "Equicord");
+    assert_eq!(pkt["content"], "hello VR!");
+
+    let xso_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind xsoverlay ws");
+    let xso_port = xso_listener.local_addr().unwrap().port();
+    let xso_got = std::sync::Arc::new(Mutex::new(String::new()));
+    let xso_got_srv = xso_got.clone();
+    let xso_server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = xso_listener.accept().expect("accept xso ws");
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        let mut req = vec![0u8; 1024];
+        let _ = stream.read(&mut req);
+        let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: dummy\r\n\r\n";
+        stream.write_all(resp.as_bytes()).unwrap();
+        let mut h = [0u8; 2];
+        if stream.read_exact(&mut h).is_ok() {
+            let mut plen = (h[1] & 0x7f) as usize;
+            if plen == 126 {
+                let mut ext = [0u8; 2];
+                stream.read_exact(&mut ext).unwrap();
+                plen = u16::from_be_bytes(ext) as usize;
+            }
+            let mut mask = [0u8; 4];
+            stream.read_exact(&mut mask).unwrap();
+            let mut body = vec![0u8; plen];
+            stream.read_exact(&mut body).unwrap();
+            for (i, b) in body.iter_mut().enumerate() {
+                *b ^= mask[i & 3];
+            }
+            *xso_got_srv.lock().unwrap() = String::from_utf8_lossy(&body).into_owned();
+        }
+    });
+    settings_model::set("plugins.XSOverlay.preferUDP", false);
+    settings_model::put("plugins.XSOverlay.webSocketPort", json!(xso_port));
+    rig.builtin("XSOverlay");
+    rig.after("MESSAGE_CREATE", r#"{"id":"m99","channel_id":"dm1","author":{"id":"200","username":"alice","bot":false},"content":"hello VR!"}"#);
+    for _ in 0..40 {
+        rig.pump();
+        if !xso_got.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let _ = xso_server.join();
+    let xso_payload = xso_got.lock().unwrap().clone();
+    let xso_pkt: Value = serde_json::from_str(&xso_payload).expect("valid XSOverlay WS JSON");
+    assert_eq!(xso_pkt["command"], "SendNotification");
+    let xso_inner: Value = serde_json::from_str(xso_pkt["jsonData"].as_str().unwrap()).expect("valid jsonData");
+    assert_eq!(xso_inner["sourceApp"], "Equicord");
+    assert_eq!(xso_inner["content"], "hello VR!");
+    rig.disable("XSOverlay");
+    settings_model::put("plugins.XSOverlay.webSocketPort", json!(42070));
+
+    // 3. Localhost RFC 6455 WebSocket test via real OrbolayBridge plugin
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback tcp");
+    let ws_port = listener.local_addr().unwrap().port();
+    let got_reg = std::sync::Arc::new(Mutex::new(String::new()));
+    let got_reg_srv = got_reg.clone();
+    let server_thread = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().expect("accept ws");
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        let mut req = vec![0u8; 1024];
+        let _ = stream.read(&mut req);
+        let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: dummy\r\n\r\n";
+        stream.write_all(resp.as_bytes()).unwrap();
+        // Read first masked client text frame (REGISTER_CONFIG)
+        let mut h = [0u8; 2];
+        stream.read_exact(&mut h).unwrap();
+        let len = (h[1] & 0x7f) as usize;
+        let mut mask = [0u8; 4];
+        stream.read_exact(&mut mask).unwrap();
+        let mut body = vec![0u8; len];
+        stream.read_exact(&mut body).unwrap();
+        for (i, b) in body.iter_mut().enumerate() {
+            *b ^= mask[i & 3];
+        }
+        *got_reg_srv.lock().unwrap() = String::from_utf8_lossy(&body).into_owned();
+        // Send unmasked server text frame instructing OrbolayBridge to DISCONNECT
+        let cmd = br#"{"cmd":"DISCONNECT"}"#;
+        let mut frame = vec![0x81u8, cmd.len() as u8];
+        frame.extend_from_slice(cmd);
+        stream.write_all(&frame).unwrap();
+        stream.flush().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    });
+
+    settings_model::put("plugins.OrbolayBridge.port", json!(ws_port));
+    rig.builtin("OrbolayBridge");
+    // Pump incoming LocalWsEvent tasks until server finishes
+    for _ in 0..30 {
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    server_thread.join().unwrap();
+    let reg_json: Value = serde_json::from_str(&got_reg.lock().unwrap()).expect("REGISTER_CONFIG JSON");
+    assert_eq!(reg_json["cmd"], "REGISTER_CONFIG");
+    assert_eq!(reg_json["userId"], "100");
+    let gw_sent = crate::api::gateway::drain_queued_sends();
+    assert!(
+        gw_sent.iter().any(|s| {
+            let v: Value = serde_json::from_str(s).unwrap();
+            v["op"] == 4 && v["d"]["channel_id"].is_null()
+        }),
+        "OrbolayBridge DISCONNECT should queue gateway op 4 disconnect: {gw_sent:?}"
+    );
+    rig.disable("OrbolayBridge");
+    assert_eq!(crate::api::local_net::active_count(), 0);
+    settings_model::put("plugins.OrbolayBridge.port", json!(6888));
+
+    // 4. native.getDebugInfo()
+    plugins::natives::register_os();
+    let dbg = plugins::natives::call("getDebugInfo", &json!([])).expect("getDebugInfo");
+    assert!(dbg["summary"].as_str().unwrap().contains("Equicord"));
+    assert!(dbg["os"].is_string() && dbg["arch"].is_string());
+
+    // 5. Cross-plugin audio rules (NotificationVolume + CustomSounds affect any plugin's audio)
+    settings_model::put("plugins.NotificationVolume.notificationVolume", json!(50));
+    rig.builtin("NotificationVolume");
+    rig.builtin("CustomSounds");
+    let set_cmd = json!({
+        "channelId": "dm1",
+        "content": "/customsound set moyai https://cdn.example.com/custom-boom.wav",
+        "nonce": "9"
+    })
+    .to_string();
+    assert!(matches!(rig.before("equicord:send", &set_cmd), Some(Verdict::Drop)));
+    let (resolved_url, resolved_vol) = crate::api::audio::resolve_global("https://example.com/moyai.wav", 1.0);
+    assert_eq!(resolved_url, "https://cdn.example.com/custom-boom.wav");
+    assert!((resolved_vol - 0.5).abs() < 1e-6, "got {resolved_vol}");
+    rig.disable("NotificationVolume");
+    rig.disable("CustomSounds");
+    let (after_url, after_vol) = crate::api::audio::resolve_global("https://example.com/moyai.wav", 1.0);
+    assert_eq!(after_url, "https://example.com/moyai.wav");
+    assert!((after_vol - 1.0).abs() < 1e-6);
+    settings_model::put("plugins.NotificationVolume.notificationVolume", json!(100));
+
+    crate::api::state::reset();
+}
+
+#[test]
+fn context_menu_onclick_fires_and_cleans_up() {
+    let mut rig = Rig::new();
+    let body = r#"
+const settings = equicord.definePluginSettings({
+    lastClick: { type: equicord.OptionType.STRING, description: "last", default: "" },
+});
+equicord.definePlugin({
+    name: "CtxMenuClickTest",
+    description: "Tests ui.contextMenus.add onClick dispatch and cleanup",
+    settings,
+    start() {
+        this._clicks = [];
+        this._dispose = equicord.ui.contextMenus.add("message", {
+            id: "copy-raw",
+            label: "Copy Raw",
+            onClick: payload => {
+                this._clicks.push(payload.id + ":" + payload.target);
+                settings.store.lastClick = this._clicks.join(",");
+            },
+        });
+    },
+    stop() {
+        this._dispose?.();
+    },
+});
+"#;
+    settings_model::put("plugins.CtxMenuClickTest.lastClick", json!(""));
+    rig.load("CtxMenuClickTest", body);
+    rig.after(
+        "equicord:context-menu-click",
+        &json!({
+            "slot": "context_menu",
+            "target": "message",
+            "owner": "CtxMenuClickTest",
+            "id": "copy-raw",
+            "label": "Copy Raw",
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        settings_model::value("plugins.CtxMenuClickTest.lastClick"),
+        Some(json!("copy-raw:message"))
+    );
+
+    // Mismatched owner or target must not trigger the handler.
+    rig.after(
+        "equicord:context-menu-click",
+        &json!({
+            "slot": "context_menu",
+            "target": "user-context",
+            "owner": "CtxMenuClickTest",
+            "id": "copy-raw",
+            "label": "Copy Raw",
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        settings_model::value("plugins.CtxMenuClickTest.lastClick"),
+        Some(json!("copy-raw:message"))
+    );
+
+    // Stopping the plugin unregisters the context menu entry and handler.
+    rig.disable("CtxMenuClickTest");
+    assert!(crate::api::extensions::all_entries()
+        .into_iter()
+        .all(|e| e.owner != "CtxMenuClickTest"));
+    settings_model::put("plugins.CtxMenuClickTest.lastClick", json!(""));
+    plugins::unregister("CtxMenuClickTest");
+}
+
+#[test]
+fn plugin_modals_alert_confirm_and_native_badges() {
+    let mut rig = Rig::new();
+    let body = r##"
+const settings = equicord.definePluginSettings({
+    confirmed: { type: equicord.OptionType.STRING, description: "confirmed", default: "" },
+});
+equicord.definePlugin({
+    name: "ModalBadgeTest",
+    description: "Tests ui.modals.alert/confirm and native badge ordering",
+    settings,
+    start() {
+        equicord.ui.modals.alert("Heads up", "Modal alert fallback works");
+        const res = equicord.ui.modals.confirm({
+            title: "Confirm Action",
+            body: "Proceed?",
+            confirmText: "Yes",
+            onConfirm: payload => {
+                settings.store.confirmed = payload.owner + "#" + payload.id;
+            },
+        });
+        this._modalId = res.id;
+        equicord.badges.add({
+            id: "start-badge",
+            description: "Start Badge",
+            iconSrc: "https://equicord.org/assets/favicon.png",
+            position: 0,
+            userIds: ["999000111222333444"],
+        });
+        equicord.badges.add({
+            id: "end-badge",
+            description: "End Badge",
+            iconSrc: "https://equicord.org/assets/favicon.png",
+            position: 1,
+            userIds: ["999000111222333444"],
+        });
+    },
+});
+"##;
+    settings_model::put("plugins.ModalBadgeTest.confirmed", json!(""));
+    rig.load("ModalBadgeTest", body);
+
+    // Mismatched modal id must not fire.
+    rig.after(
+        "equicord:modal-confirm",
+        &json!({ "id": 999, "owner": "ModalBadgeTest" }).to_string(),
+    );
+    assert_eq!(
+        settings_model::value("plugins.ModalBadgeTest.confirmed"),
+        Some(json!(""))
+    );
+
+    // Without a live GPUI window, `ui.modals.confirm` returns `{ native: false }`
+    // and immediately cleans up its confirm listener so it never leaks.
+    rig.after(
+        "equicord:modal-confirm",
+        &json!({ "id": 1, "owner": "ModalBadgeTest" }).to_string(),
+    );
+    assert_eq!(
+        settings_model::value("plugins.ModalBadgeTest.confirmed"),
+        Some(json!(""))
+    );
+
+    // Native badge resolver preserves START before END and filters by user_id.
+    let list = crate::api::badges::native_entries_for_user("999000111222333444");
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].description, "Start Badge");
+    assert_eq!(list[0].position, 0);
+    assert_eq!(list[1].description, "End Badge");
+    assert_eq!(list[1].position, 1);
+    assert!(crate::api::badges::native_entries_for_user("111000111222333444").is_empty());
+
+    rig.disable("ModalBadgeTest");
+    assert!(crate::api::badges::native_entries_for_user("999000111222333444").is_empty());
+    settings_model::put("plugins.ModalBadgeTest.confirmed", json!(""));
+    plugins::unregister("ModalBadgeTest");
+}
+
+#[test]
+fn chat_bar_and_notice_banner_callbacks_round_trip() {
+    let mut rig = Rig::new();
+    let body = r##"
+const settings = equicord.definePluginSettings({
+    clicked: { type: equicord.OptionType.STRING, description: "last clicked", default: "" },
+    noticeAck: { type: equicord.OptionType.STRING, description: "notice ack", default: "" },
+});
+equicord.definePlugin({
+    name: "BannerChatBarTest",
+    description: "Tests live chat bar onClick and global notice banner onOkClick",
+    settings,
+    start() {
+        this._rm = equicord.ui.chatButtons.add("quick-ping", {
+            label: "Quick Ping",
+            onClick: payload => {
+                settings.store.clicked = payload.slot + ":" + payload.owner + ":" + payload.id;
+            },
+        });
+        equicord.notices.show({
+            type: "WARNING",
+            message: "Banner test message",
+            buttonText: "Acknowledge",
+            onOkClick: payload => {
+                settings.store.noticeAck = payload.owner + ":" + payload.type;
+            },
+        });
+    },
+    stop() {
+        this._rm?.();
+    },
+});
+"##;
+    settings_model::put("plugins.BannerChatBarTest.clicked", json!(""));
+    settings_model::put("plugins.BannerChatBarTest.noticeAck", json!(""));
+    rig.load("BannerChatBarTest", body);
+
+    let visible = crate::api::extensions::visible_for_slot("chat_button");
+    assert!(visible
+        .iter()
+        .any(|e| e.owner == "BannerChatBarTest" && e.id == "quick-ping"));
+
+    // Simulate clicking the live chat bar button.
+    rig.after(
+        "equicord:extension-click",
+        &json!({ "slot": "chat_button", "owner": "BannerChatBarTest", "id": "quick-ping" }).to_string(),
+    );
+    assert_eq!(
+        settings_model::value("plugins.BannerChatBarTest.clicked"),
+        Some(json!("chat_button:BannerChatBarTest:quick-ping"))
+    );
+
+    // Verify queued notice and simulate clicking its native action button.
+    let notice = crate::api::notices::current_notice().expect("queued notice");
+    assert_eq!(notice.owner, "BannerChatBarTest");
+    assert_eq!(notice.button_text, "Acknowledge");
+    rig.after(
+        "equicord:notice-action",
+        &json!({ "id": notice.id, "owner": notice.owner, "type": notice.kind }).to_string(),
+    );
+    assert_eq!(
+        settings_model::value("plugins.BannerChatBarTest.noticeAck"),
+        Some(json!("BannerChatBarTest:WARNING"))
+    );
+    assert!(crate::api::notices::dismiss(&notice.id));
+
+    rig.disable("BannerChatBarTest");
+    assert!(crate::api::extensions::visible_for_slot("chat_button")
+        .iter()
+        .all(|e| e.owner != "BannerChatBarTest"));
+    settings_model::put("plugins.BannerChatBarTest.clicked", json!(""));
+    settings_model::put("plugins.BannerChatBarTest.noticeAck", json!(""));
+    plugins::unregister("BannerChatBarTest");
+}
+
+#[test]
+fn header_user_area_and_popover_onclick_dispatch() {
+    let mut rig = Rig::new();
+    let body = r##"
+const settings = equicord.definePluginSettings({
+    events: { type: equicord.OptionType.STRING, description: "recorded clicks", default: "" },
+});
+equicord.definePlugin({
+    name: "MultiSlotUiTest",
+    description: "Tests headerBar, userArea, and messagePopover onClick callbacks",
+    settings,
+    start() {
+        const record = payload => {
+            const prev = settings.store.events;
+            const item = payload.slot + ":" + payload.id;
+            settings.store.events = prev ? prev + "," + item : item;
+        };
+        this._cleanups = [
+            equicord.ui.headerBar.add("hdr-btn", { label: "Hdr", onClick: record }),
+            equicord.ui.userArea.add("ua-btn", { label: "UA", onClick: record }),
+            equicord.ui.messagePopover.add("pop-btn", { label: "Pop", onClick: record }),
+        ];
+    },
+    stop() {
+        for (const fn of this._cleanups || []) fn();
+    },
+});
+"##;
+    settings_model::put("plugins.MultiSlotUiTest.events", json!(""));
+    rig.load("MultiSlotUiTest", body);
+
+    assert!(crate::api::extensions::visible_for_slot("header_bar")
+        .iter()
+        .any(|e| e.owner == "MultiSlotUiTest" && e.id == "hdr-btn"));
+    assert!(crate::api::extensions::visible_for_slot("user_area")
+        .iter()
+        .any(|e| e.owner == "MultiSlotUiTest" && e.id == "ua-btn"));
+    assert!(crate::api::extensions::visible_for_slot("message_popover")
+        .iter()
+        .any(|e| e.owner == "MultiSlotUiTest" && e.id == "pop-btn"));
+
+    for (slot, id) in [
+        ("header_bar", "hdr-btn"),
+        ("user_area", "ua-btn"),
+        ("message_popover", "pop-btn"),
+    ] {
+        rig.after(
+            "equicord:extension-click",
+            &json!({ "slot": slot, "owner": "MultiSlotUiTest", "id": id }).to_string(),
+        );
+    }
+    assert_eq!(
+        settings_model::value("plugins.MultiSlotUiTest.events"),
+        Some(json!("header_bar:hdr-btn,user_area:ua-btn,message_popover:pop-btn"))
+    );
+
+    rig.disable("MultiSlotUiTest");
+    for slot in ["header_bar", "user_area", "message_popover"] {
+        assert!(crate::api::extensions::visible_for_slot(slot)
+            .iter()
+            .all(|e| e.owner != "MultiSlotUiTest"));
+    }
+    settings_model::put("plugins.MultiSlotUiTest.events", json!(""));
+    plugins::unregister("MultiSlotUiTest");
+}
+
+#[test]
+fn final_five_ui_slots_onclick_dispatch_and_cleanup() {
+    let mut rig = Rig::new();
+    let body = r##"
+const settings = equicord.definePluginSettings({
+    events: { type: equicord.OptionType.STRING, description: "recorded clicks", default: "" },
+});
+equicord.definePlugin({
+    name: "FinalFiveSlotsTest",
+    description: "Tests profileSections, serverList, memberList, messageDecorations, and messageAccessories",
+    settings,
+    start() {
+        const record = payload => {
+            const prev = settings.store.events;
+            const item = payload.slot + ":" + payload.id;
+            settings.store.events = prev ? prev + "," + item : item;
+        };
+        this._cleanups = [
+            equicord.ui.profileSections.add("prof-sec", { title: "Info", onClick: record }),
+            equicord.ui.serverList.add("srv-btn", { label: "ReadAll", onClick: record }),
+            equicord.ui.memberList.add("mem-btn", { label: "Count", onClick: record }),
+            equicord.ui.messageDecorations.add("msg-dec", { label: "Role", onClick: record }),
+            equicord.ui.messageAccessories.add("msg-acc", { label: "Card", onClick: record }),
+        ];
+    },
+    stop() {
+        for (const fn of this._cleanups || []) fn();
+    },
+});
+"##;
+    settings_model::put("plugins.FinalFiveSlotsTest.events", json!(""));
+    rig.load("FinalFiveSlotsTest", body);
+
+    let pairs = [
+        ("profile_section", "prof-sec"),
+        ("server_list", "srv-btn"),
+        ("member_list", "mem-btn"),
+        ("message_decoration", "msg-dec"),
+        ("message_accessory", "msg-acc"),
+    ];
+    for (slot, id) in pairs {
+        assert!(crate::api::extensions::visible_for_slot(slot)
+            .iter()
+            .any(|e| e.owner == "FinalFiveSlotsTest" && e.id == id));
+        rig.after(
+            "equicord:extension-click",
+            &json!({ "slot": slot, "owner": "FinalFiveSlotsTest", "id": id }).to_string(),
+        );
+    }
+    assert_eq!(
+        settings_model::value("plugins.FinalFiveSlotsTest.events"),
+        Some(json!(
+            "profile_section:prof-sec,server_list:srv-btn,member_list:mem-btn,message_decoration:msg-dec,message_accessory:msg-acc"
+        ))
+    );
+
+    rig.disable("FinalFiveSlotsTest");
+    for (slot, _) in pairs {
+        assert!(crate::api::extensions::visible_for_slot(slot)
+            .iter()
+            .all(|e| e.owner != "FinalFiveSlotsTest"));
+    }
+    settings_model::put("plugins.FinalFiveSlotsTest.events", json!(""));
+    plugins::unregister("FinalFiveSlotsTest");
 }

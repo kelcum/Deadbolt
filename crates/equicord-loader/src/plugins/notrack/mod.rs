@@ -2,16 +2,13 @@
 // before a socket opens. Only dedicated analytics subdomains, never the shared API host.
 // Phoenix resolves hosts through the platform getaddrinfo: ws2_32 on Windows, libc on Linux.
 
-use std::borrow::Cow;
 use std::ffi::{c_char, c_int, c_void, CStr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use discord_types::shared::routes::SCIENCE_HOST;
-
-use crate::api::settings_model::{Choices, Kind, Literal, Setting, ANALYTICS};
+use crate::api::settings_model::{self, Choices, Literal, Setting, ANALYTICS};
 use crate::plugins::{Dev, Plugin};
-use crate::utils::hook::{Hook, HookFn, Trampoline};
+use crate::utils::hook::Hook;
 
-#[cfg(any(windows, target_os = "linux"))]
 pub mod events;
 
 #[cfg(windows)]
@@ -27,23 +24,23 @@ extern "C" {
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
 }
 
-#[cfg(not(windows))]
-const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
-
 #[cfg(windows)]
 const HOST_NOT_FOUND: c_int = 11001;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+const HOST_NOT_FOUND: c_int = 8;
+#[cfg(all(not(windows), not(target_os = "macos")))]
 const HOST_NOT_FOUND: c_int = -2;
+
+#[cfg(target_os = "macos")]
+const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+#[cfg(all(not(windows), not(target_os = "macos")))]
+const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
 
 const BADGES: &str = "plugins.NoTrack.allowBadgeTracking";
 
-type GetAddrInfo = extern "C" fn(*const c_char, *const c_char, *const c_void, *mut *mut c_void) -> c_int;
+static GAI_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(windows)]
-type GetAddrInfoW = extern "C" fn(*const u16, *const u16, *const c_void, *mut *mut c_void) -> c_int;
-
-static GAI_TRAMP: Trampoline<GetAddrInfo> = Trampoline::new();
-#[cfg(windows)]
-static GAIW_TRAMP: Trampoline<GetAddrInfoW> = Trampoline::new();
+static GAIW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg_attr(not(windows), allow(dead_code))]
 pub static PLUGIN: Plugin = define_plugin! {
@@ -68,9 +65,6 @@ pub static PLUGIN: Plugin = define_plugin! {
             restart_needed: false,
             hidden: false,
             requires: None,
-            kind: Kind::Plain,
-            placeholder: "",
-            validated: false,
         },
         Setting {
             key: BADGES,
@@ -81,9 +75,6 @@ pub static PLUGIN: Plugin = define_plugin! {
             restart_needed: false,
             hidden: false,
             requires: Some(ANALYTICS.key),
-            kind: Kind::Plain,
-            placeholder: "",
-            validated: false,
         },
     ],
 };
@@ -91,19 +82,7 @@ pub static PLUGIN: Plugin = define_plugin! {
 fn is_analytics_host(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     let under = |root: &str| host == root || host.ends_with(&[".", root].concat());
-    under("sentry.io") || under("vibeyard.tools") || host == SCIENCE_HOST
-}
-
-/// # Safety
-///
-/// `result` is null or a valid out pointer.
-unsafe fn block_if_analytics<'a>(host: impl FnOnce() -> Cow<'a, str>, result: *mut *mut c_void) -> bool {
-    let blocked = ANALYTICS.get() && is_analytics_host(&host());
-    if blocked && !result.is_null() {
-        // SAFETY: result is non-null and the caller vouches it is a valid out pointer.
-        unsafe { *result = std::ptr::null_mut() };
-    }
-    blocked
+    under("sentry.io") || under("vibeyard.tools") || host == "science.discord.com"
 }
 
 extern "C" fn getaddrinfo_detour(
@@ -112,15 +91,19 @@ extern "C" fn getaddrinfo_detour(
     hints: *const c_void,
     result: *mut *mut c_void,
 ) -> c_int {
-    // SAFETY: set before the entry is patched.
-    let orig = unsafe { GAI_TRAMP.original() };
-    if node.is_null() {
-        return orig(node, service, hints, result);
+    if !node.is_null() && settings_model::get(ANALYTICS.key) {
+        // SAFETY: getaddrinfo's node name is a NUL-terminated C string when non-null.
+        let host = unsafe { CStr::from_ptr(node) }.to_string_lossy();
+        if is_analytics_host(&host) {
+            if !result.is_null() {
+                // SAFETY: the result is a valid out pointer per the getaddrinfo contract.
+                unsafe { *result = std::ptr::null_mut() };
+            }
+            return HOST_NOT_FOUND;
+        }
     }
-    // SAFETY: getaddrinfo's node name is a NUL-terminated C string when non-null, and its result a valid out pointer.
-    if unsafe { block_if_analytics(|| CStr::from_ptr(node).to_string_lossy(), result) } {
-        return HOST_NOT_FOUND;
-    }
+    let orig: extern "C" fn(*const c_char, *const c_char, *const c_void, *mut *mut c_void) -> c_int =
+        unsafe { std::mem::transmute(GAI_TRAMP.load(Ordering::Acquire)) };
     orig(node, service, hints, result)
 }
 
@@ -131,60 +114,38 @@ extern "C" fn getaddrinfow_detour(
     hints: *const c_void,
     result: *mut *mut c_void,
 ) -> c_int {
-    // SAFETY: set before the entry is patched.
-    let orig = unsafe { GAIW_TRAMP.original() };
-    if node.is_null() {
-        return orig(node, service, hints, result);
-    }
-    let host = || {
+    if !node.is_null() && settings_model::get(ANALYTICS.key) {
         let mut len = 0usize;
         // SAFETY: a NUL-terminated wide string per the GetAddrInfoW contract.
         while unsafe { *node.add(len) } != 0 {
             len += 1;
         }
         // SAFETY: len counts the code units up to the terminator.
-        Cow::Owned(String::from_utf16_lossy(unsafe {
-            std::slice::from_raw_parts(node, len)
-        }))
-    };
-    // SAFETY: node is non-null here, and ppResult is a valid out pointer per the GetAddrInfoW contract.
-    if unsafe { block_if_analytics(host, result) } {
-        return HOST_NOT_FOUND;
+        let host = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(node, len) });
+        if is_analytics_host(&host) {
+            if !result.is_null() {
+                // SAFETY: ppResult is a valid out pointer per the GetAddrInfoW contract.
+                unsafe { *result = std::ptr::null_mut() };
+            }
+            return HOST_NOT_FOUND;
+        }
     }
+    let orig: extern "C" fn(*const u16, *const u16, *const c_void, *mut *mut c_void) -> c_int =
+        unsafe { std::mem::transmute(GAIW_TRAMP.load(Ordering::Acquire)) };
     orig(node, service, hints, result)
-}
-
-enum ExportRefusal {
-    NotFound,
-    Hook(String),
-}
-
-/// # Safety
-///
-/// `detour` has the ABI of the resolver export `name`.
-unsafe fn hook_export<F: HookFn>(
-    module: *mut c_void,
-    name: &CStr,
-    slot: &Trampoline<F>,
-    detour: F,
-) -> Result<Hook, ExportRefusal> {
-    // SAFETY: GetProcAddress for a known ws2_32 export.
-    #[cfg(windows)]
-    let target = unsafe { GetProcAddress(module, name.as_ptr().cast()) } as usize;
-    // SAFETY: dlsym with RTLD_DEFAULT for a known libc export.
-    #[cfg(not(windows))]
-    let target = unsafe { dlsym(module, name.as_ptr()) } as usize;
-    if target == 0 {
-        return Err(ExportRefusal::NotFound);
-    }
-    // SAFETY: the resolver export has a relocatable prologue; the detour matches its ABI.
-    unsafe { Hook::install(target, slot, detour) }.map_err(ExportRefusal::Hook)
 }
 
 pub fn install() -> String {
     #[cfg(windows)]
+    let hooks = [
+        (c"getaddrinfo", getaddrinfo_detour as *const () as usize, &GAI_TRAMP),
+        (c"GetAddrInfoW", getaddrinfow_detour as *const () as usize, &GAIW_TRAMP),
+    ];
+    #[cfg(not(windows))]
+    let hooks = [(c"getaddrinfo", getaddrinfo_detour as *const () as usize, &GAI_TRAMP)];
+    #[cfg(windows)]
     let module = {
-        let name = crate::utils::sys::wide("ws2_32.dll");
+        let name: Vec<u16> = "ws2_32.dll".encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: a null-terminated module name; the host loads ws2_32 for its sockets.
         let module = unsafe { GetModuleHandleW(name.as_ptr()) };
         if module.is_null() {
@@ -192,22 +153,28 @@ pub fn install() -> String {
         }
         module
     };
-    #[cfg(not(windows))]
-    let module = RTLD_DEFAULT;
 
     let mut hooked = Vec::new();
-    // SAFETY: the detour has getaddrinfo's ABI.
-    match unsafe { hook_export(module, c"getaddrinfo", &GAI_TRAMP, getaddrinfo_detour) } {
-        Ok(_) => hooked.push("getaddrinfo"),
-        Err(ExportRefusal::Hook(err)) => return format!("notrack: getaddrinfo hook failed: {err}"),
-        Err(ExportRefusal::NotFound) => return "notrack: getaddrinfo not found".to_owned(),
-    }
-    // SAFETY: the detour has GetAddrInfoW's ABI.
-    #[cfg(windows)]
-    match unsafe { hook_export(module, c"GetAddrInfoW", &GAIW_TRAMP, getaddrinfow_detour) } {
-        Ok(_) => hooked.push("GetAddrInfoW"),
-        Err(ExportRefusal::Hook(err)) => crate::log(&format!("notrack: GetAddrInfoW hook failed: {err}")),
-        Err(ExportRefusal::NotFound) => {}
+    for (i, (name, detour, slot)) in hooks.into_iter().enumerate() {
+        // SAFETY: GetProcAddress for a known ws2_32 export.
+        #[cfg(windows)]
+        let target = unsafe { GetProcAddress(module, name.as_ptr().cast()) } as usize;
+        // SAFETY: dlsym with RTLD_DEFAULT for a known libc export.
+        #[cfg(not(windows))]
+        let target = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) } as usize;
+        let name = name.to_string_lossy();
+        if target == 0 {
+            if i == 0 {
+                return format!("notrack: {name} not found");
+            }
+            continue;
+        }
+        // SAFETY: the resolver export has a relocatable prologue; the detour matches its ABI.
+        match unsafe { Hook::install(target, detour, slot) } {
+            Ok(_) => hooked.push(name),
+            Err(err) if i == 0 => return format!("notrack: {name} hook failed: {err}"),
+            Err(err) => crate::log(&format!("notrack: {name} hook failed: {err}")),
+        }
     }
     format!("notrack: telemetry DNS block installed ({})", hooked.join(", "))
 }

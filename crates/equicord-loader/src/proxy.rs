@@ -51,7 +51,7 @@ macro_rules! forward {
 }
 
 forward!(GetFileVersionInfoA(a: *const u8, b: u32, c: u32, d: *mut c_void) -> i32);
-forward!(GetFileVersionInfoByHandle(a: u32, b: *mut c_void, c: u32, d: *mut c_void) -> i32);
+forward!(GetFileVersionInfoByHandle(a: u32, b: *mut c_void, c: *mut *mut c_void, d: *mut u32) -> i32);
 forward!(GetFileVersionInfoExA(a: u32, b: *const u8, c: u32, d: u32, e: *mut c_void) -> i32);
 forward!(GetFileVersionInfoExW(a: u32, b: *const u16, c: u32, d: u32, e: *mut c_void) -> i32);
 forward!(GetFileVersionInfoSizeA(a: *const u8, b: *mut u32) -> u32);

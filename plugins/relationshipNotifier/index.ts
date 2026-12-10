@@ -1,8 +1,11 @@
-import { ChannelType, RelationshipType, Route, type GatewayGuild, type GuildDelete, type RecipientChange, type Relationship, type RemovedRelationship, type WireChannel } from "../shared/discord";
-
-const { OptionType, RestAPI, definePlugin, definePluginSettings, log, native, storage, users } = equicord;
+const { OptionType, RestAPI, definePlugin, definePluginSettings, log, notifications, notices, storage, users } = equicord;
 
 const settings = definePluginSettings({
+    notices: {
+        type: OptionType.BOOLEAN,
+        description: "Also show a notice at the top of your screen when removed (use this if you don't want to miss any notifications).",
+        default: false,
+    },
     offlineRemovals: {
         type: OptionType.BOOLEAN,
         description: "Notify you when starting discord if you were removed while offline.",
@@ -37,25 +40,42 @@ type Lists = {
     requests: Record<string, string>;
 };
 
+interface Relationship {
+    id: string;
+    type: number;
+    user?: { username: string; };
+}
+
+interface Group {
+    id: string;
+    type: number;
+    name?: string | null;
+    icon?: string | null;
+    recipients?: { username: string; }[];
+}
+
 let me: string | undefined;
 let lists: Lists = { guilds: {}, groups: {}, friends: {}, requests: {} };
+const guildIcons = new Map<string, string>();
+const groupIcons = new Map<string, string>();
 let checking = false;
+let active = false;
+let initialCheck: number | undefined;
+const selfRemoved = new Set<string>();
+const selfRemovedTimers = new Map<string, number>();
 
-function notify(text: string) {
-    native.showToast?.(text);
+function notify(text: string, userId?: string, iconUrl?: string) {
+    const user = userId && users.get(userId);
+    const icon = iconUrl ?? (user && user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : undefined);
+    notifications.show({ title: "Relationship Notifier", body: text, icon });
+    if (settings.store.notices) notices.show({ type: "warning", message: text });
 }
 
 function save() {
     if (me) storage.set(me, lists);
 }
 
-function gone(old: Record<string, string>, has: (id: string) => boolean, text: (name: string) => string) {
-    for (const [id, name] of Object.entries(old)) {
-        if (!has(id)) notify(text(name));
-    }
-}
-
-function groupName(group: WireChannel) {
+function groupName(group: Group) {
     return group.name || (group.recipients ?? []).map(r => r.username).join(", ");
 }
 
@@ -63,33 +83,50 @@ function track({ id, type, user }: Relationship) {
     const name = user?.username ?? lists.friends[id] ?? lists.requests[id] ?? users.get(id)?.username ?? id;
     delete lists.friends[id];
     delete lists.requests[id];
-    if (type === RelationshipType.Friend) lists.friends[id] = name;
-    if (type === RelationshipType.IncomingRequest) lists.requests[id] = name;
+    if (type === 1) lists.friends[id] = name;
+    if (type === 3) lists.requests[id] = name;
+}
+
+function consumeSelfRemoved(id: string): boolean {
+    const timer = selfRemovedTimers.get(id);
+    if (timer !== undefined) {
+        clearTimeout(timer);
+        selfRemovedTimers.delete(id);
+    }
+    return selfRemoved.delete(id);
 }
 
 function leftGroup(id: string) {
     const name = lists.groups[id];
     if (name == null) return;
+    const icon = groupIcons.get(id);
     delete lists.groups[id];
+    groupIcons.delete(id);
     save();
-    if (settings.store.groups) notify(`You were removed from the group ${name}.`);
+    if (!consumeSelfRemoved(id) && settings.store.groups) notify(`You were removed from the group ${name}.`, undefined, icon);
 }
 
 async function syncAndRunChecks() {
-    if (checking) return;
+    if (checking || !active) return;
     checking = true;
     try {
-        const [user, guilds, channels, relationships] = await Promise.all([
-            RestAPI.get(Route.CurrentUser),
-            RestAPI.get(Route.CurrentUserGuilds),
-            RestAPI.get(Route.CurrentUserChannels),
-            RestAPI.get(Route.CurrentUserRelationships),
-        ]);
-        me = user.body.id;
+        const [user, guilds, channels, relationships] = await Promise.all(
+            ["/users/@me", "/users/@me/guilds", "/users/@me/channels", "/users/@me/relationships"].map(url => RestAPI.get(url)),
+        );
+        if (!active) return;
+        me = user.body.id as string;
         const old = storage.get<Lists | undefined>(me);
+        guildIcons.clear();
+        groupIcons.clear();
+        for (const g of guilds.body as Array<{ id: string; icon?: string | null; }>) {
+            if (g.icon) guildIcons.set(g.id, `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png`);
+        }
+        for (const ch of channels.body as Group[]) {
+            if (ch.type === 3 && ch.icon) groupIcons.set(ch.id, `https://cdn.discordapp.com/channel-icons/${ch.id}/${ch.icon}.png`);
+        }
         lists = {
-            guilds: Object.fromEntries(guilds.body.map(guild => [guild.id, guild.name])),
-            groups: Object.fromEntries(channels.body.filter(channel => channel.type === ChannelType.GroupDm).map(group => [group.id, groupName(group)])),
+            guilds: Object.fromEntries(guilds.body.map((guild: { id: string; name: string; }) => [guild.id, guild.name])),
+            groups: Object.fromEntries(channels.body.filter((channel: Group) => channel.type === 3).map((group: Group) => [group.id, groupName(group)])),
             friends: {},
             requests: {},
         };
@@ -97,12 +134,26 @@ async function syncAndRunChecks() {
         save();
         if (!old || !settings.store.offlineRemovals) return;
 
-        if (settings.store.groups) gone(old.groups, id => id in lists.groups, name => `You are no longer in the group ${name}.`);
-        if (settings.store.servers) gone(old.guilds, id => id in lists.guilds, name => `You are no longer in the server ${name}.`);
-        if (settings.store.friends) gone(old.friends, id => id in lists.friends, name => `You are no longer friends with ${name}.`);
+        if (settings.store.groups) {
+            for (const [id, name] of Object.entries(old.groups)) {
+                if (!(id in lists.groups)) notify(`You are no longer in the group ${name}.`);
+            }
+        }
+        if (settings.store.servers) {
+            for (const [id, name] of Object.entries(old.guilds)) {
+                if (!(id in lists.guilds)) notify(`You are no longer in the server ${name}.`);
+            }
+        }
+        if (settings.store.friends) {
+            for (const [id, name] of Object.entries(old.friends)) {
+                if (!(id in lists.friends)) notify(`You are no longer friends with ${name}.`, id);
+            }
+        }
         if (settings.store.friendRequestCancels) {
-            const kept = new Set(relationships.body.filter(r => [RelationshipType.Friend, RelationshipType.Blocked, RelationshipType.IncomingRequest, RelationshipType.OutgoingRequest].includes(r.type)).map(r => r.id));
-            gone(old.requests, id => kept.has(id), name => `Friend request from ${name} has been revoked.`);
+            const kept = new Set(relationships.body.filter((r: Relationship) => [1, 2, 3, 4].includes(r.type)).map((r: Relationship) => r.id));
+            for (const [id, name] of Object.entries(old.requests)) {
+                if (!kept.has(id)) notify(`Friend request from ${name} has been revoked.`, id);
+            }
         }
     } catch (e) {
         log.warn(`could not load your servers, groups and friends: ${e instanceof Error ? e.message : e}`);
@@ -118,33 +169,77 @@ definePlugin({
     tags: ["Friends", "Notifications"],
     settings,
     start() {
-        if (!native.showToast) log.warn("not supported on this Discord build");
-        setTimeout(syncAndRunChecks, 5000);
+        active = true;
+        initialCheck = setTimeout(syncAndRunChecks, 5000);
+    },
+    stop() {
+        active = false;
+        checking = false;
+        clearTimeout(initialCheck);
+        initialCheck = undefined;
+        for (const timer of selfRemovedTimers.values()) clearTimeout(timer);
+        selfRemovedTimers.clear();
+        selfRemoved.clear();
+        guildIcons.clear();
+        groupIcons.clear();
+        me = undefined;
+        lists = { guilds: {}, groups: {}, friends: {}, requests: {} };
+    },
+    onBeforeRestRequest(request) {
+        if (request.method !== "DELETE") return;
+        const match = /(?:^|\/api\/v\d+)\/(?:users\/@me\/(?:relationships|guilds)|channels)\/(\d+)(?:\?|$)/.exec(request.url);
+        const id = match?.[1];
+        if (!id) return;
+        selfRemoved.add(id);
+        const prev = selfRemovedTimers.get(id);
+        if (prev !== undefined) clearTimeout(prev);
+        selfRemovedTimers.set(id, setTimeout(() => {
+            selfRemoved.delete(id);
+            selfRemovedTimers.delete(id);
+        }, 10000));
     },
     gateway: {
         READY: syncAndRunChecks,
-        GUILD_CREATE(guild: GatewayGuild) {
+        GUILD_CREATE(guild: { id: string; name?: string; icon?: string | null; properties?: { name: string; icon?: string | null; }; unavailable?: boolean; }) {
             const name = guild.properties?.name ?? guild.name;
             if (guild.unavailable || !name) return;
             lists.guilds[guild.id] = name;
+            const icon = guild.properties?.icon ?? guild.icon;
+            if (icon) guildIcons.set(guild.id, `https://cdn.discordapp.com/icons/${guild.id}/${icon}.png`);
             save();
         },
-        GUILD_DELETE({ id, unavailable }: GuildDelete) {
+        GUILD_UPDATE(guild: { id: string; name?: string; icon?: string | null; }) {
+            if (!guild?.id || !guild.name || !(guild.id in lists.guilds)) return;
+            lists.guilds[guild.id] = guild.name;
+            if (guild.icon) guildIcons.set(guild.id, `https://cdn.discordapp.com/icons/${guild.id}/${guild.icon}.png`);
+            save();
+        },
+        GUILD_DELETE({ id, unavailable }: { id: string; unavailable?: boolean; }) {
             const name = lists.guilds[id];
             if (unavailable || name == null) return;
+            const icon = guildIcons.get(id);
             delete lists.guilds[id];
+            guildIcons.delete(id);
             save();
-            if (settings.store.servers) notify(`You were removed from the server ${name}.`);
+            if (!consumeSelfRemoved(id) && settings.store.servers) notify(`You were removed from the server ${name}.`, undefined, icon);
         },
-        CHANNEL_CREATE(channel: WireChannel) {
-            if (channel.type !== ChannelType.GroupDm) return;
+        CHANNEL_CREATE(channel: Group) {
+            if (channel.type !== 3) return;
             lists.groups[channel.id] = groupName(channel);
+            if (channel.icon) groupIcons.set(channel.id, `https://cdn.discordapp.com/channel-icons/${channel.id}/${channel.icon}.png`);
             save();
         },
-        CHANNEL_DELETE({ id, type }: WireChannel) {
-            if (type === ChannelType.GroupDm) leftGroup(id);
+        CHANNEL_UPDATE(channel: Group) {
+            if (channel.type !== 3 || !(channel.id in lists.groups)) return;
+            const updated = groupName(channel);
+            if (updated) lists.groups[channel.id] = updated;
+            if (channel.icon) groupIcons.set(channel.id, `https://cdn.discordapp.com/channel-icons/${channel.id}/${channel.icon}.png`);
+            save();
         },
-        CHANNEL_RECIPIENT_REMOVE({ channel_id, user }: RecipientChange) {
+        CHANNEL_DELETE({ id, type }: Group) {
+            if (type === 3) leftGroup(id);
+        },
+        CHANNEL_RECIPIENT_REMOVE({ channel_id, user }: { channel_id: string; user: { id: string; }; }) {
             if (user.id === me) leftGroup(channel_id);
         },
         RELATIONSHIP_ADD(relationship: Relationship) {
@@ -155,14 +250,16 @@ definePlugin({
             track(relationship);
             save();
         },
-        RELATIONSHIP_REMOVE({ id, type }: RemovedRelationship) {
+        RELATIONSHIP_REMOVE({ id, type }: Relationship) {
+            const wasFriend = Object.hasOwn(lists.friends, id);
+            const wasIncoming = Object.hasOwn(lists.requests, id);
             const name = lists.friends[id] ?? lists.requests[id] ?? users.get(id)?.username;
             delete lists.friends[id];
             delete lists.requests[id];
             save();
-            if (name == null) return;
-            if (type === RelationshipType.Friend && settings.store.friends) notify(`${name} removed you as a friend.`);
-            if (type === RelationshipType.IncomingRequest && settings.store.friendRequestCancels) notify(`A friend request from ${name} has been removed.`);
+            if (consumeSelfRemoved(id) || name == null) return;
+            if ((type === 1 || wasFriend) && settings.store.friends) notify(`${name} removed you as a friend.`, id);
+            else if ((type === 3 || wasIncoming) && settings.store.friendRequestCancels) notify(`Friend request from ${name} has been revoked.`, id);
         },
     },
 });

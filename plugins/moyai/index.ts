@@ -1,10 +1,58 @@
-import type { Emoji, Message, MessageReactionAdd, VoiceChannelEffectSend } from "../shared/discord";
-
-const { OptionType, definePlugin, definePluginSettings, actions, stores } = equicord;
+const { OptionType, definePlugin, definePluginSettings, native, stores } = equicord;
 
 const MOYAI = "🗿";
 const MOYAI_URL = "https://github.com/Equicord/Equibored/raw/main/sounds/moyai/moyai.mp3";
 const MOYAI_URL_HD = "https://github.com/Equicord/Equibored/raw/main/sounds/moyai/moyai.wav";
+const MOYAI_NAME_RE = /moy?ai/i;
+const CUSTOM_MOYAI_RE = /<a?:\w*moy?ai\w*:\d{17,20}>/gi;
+
+const blockedUsers = new Set<string>();
+const customMoyaiIds = new Set<string>();
+const pendingTimers = new Set<number>();
+
+function isBlockedUser(userId: string | undefined): boolean {
+    if (!userId) return false;
+    if (blockedUsers.has(userId)) return true;
+    const rel = stores.relationship(userId);
+    return rel?.type === 2;
+}
+
+function isMoyaiEmoji(emoji: { name?: string; id?: string } | null | undefined): boolean {
+    if (!emoji) return false;
+    if (emoji.name === MOYAI) return true;
+    if (typeof emoji.name === "string" && MOYAI_NAME_RE.test(emoji.name)) return true;
+    if (typeof emoji.id === "string" && customMoyaiIds.has(emoji.id)) return true;
+    return false;
+}
+
+function boom(): void {
+    const url = settings.store.quality === "HD" ? MOYAI_URL_HD : MOYAI_URL;
+    const parsed = Number(settings.store.volume);
+    const vol = Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : 0.5;
+    native.playAudio?.(url, vol);
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+    let count = 0;
+    let idx = 0;
+    while ((idx = haystack.indexOf(needle, idx)) !== -1) {
+        count++;
+        idx += needle.length;
+    }
+    return count;
+}
+
+function getMoyaiCount(content: string): number {
+    let hits = countOccurrences(content, MOYAI);
+    const customMatches = content.match(CUSTOM_MOYAI_RE);
+    if (customMatches) hits += customMatches.length;
+    return Math.min(hits, 10);
+}
+
+function clearTimers(): void {
+    for (const id of pendingTimers) clearTimeout(id);
+    pendingTimers.clear();
+}
 
 const settings = definePluginSettings({
     volume: {
@@ -18,100 +66,140 @@ const settings = definePluginSettings({
         type: OptionType.SELECT,
         options: [
             { label: "Normal", value: "Normal", default: true },
-            { label: "HD", value: "HD" }
+            { label: "HD", value: "HD" },
         ],
+    },
+    triggerWhenUnfocused: {
+        description: "Trigger the 🗿 even when the window is unfocused",
+        type: OptionType.BOOLEAN,
+        default: true,
     },
     ignoreBots: {
         description: "Ignore bots",
         type: OptionType.BOOLEAN,
-        default: true
+        default: true,
     },
     ignoreBlocked: {
         description: "Ignore blocked users",
         type: OptionType.BOOLEAN,
-        default: true
-    }
+        default: true,
+    },
 });
 
 definePlugin({
     name: "Moyai",
+    description: "Plays a 🗿 sound effect whenever a moyai emoji is sent, reacted, or used as a voice effect in your current channel.",
     authors: [
         { name: "Megumin", id: "545581357812678656" },
         { name: "Nuckyz", id: "235834946571337729" },
     ],
-    description: "Plays a 🗿 sound effect whenever a moyai emoji is sent, reacted, or used as a voice effect in your current channel.",
     tags: ["Fun"],
     settings,
 
+    start() {
+        blockedUsers.clear();
+        customMoyaiIds.clear();
+        for (const rel of stores.blocked()) {
+            const id = rel?.id ?? rel?.user?.id;
+            if (typeof id === "string") blockedUsers.add(id);
+        }
+        for (const g of stores.guilds()) {
+            if (!Array.isArray(g?.emojis)) continue;
+            for (const e of g.emojis) {
+                if (typeof e?.id === "string" && typeof e?.name === "string" && MOYAI_NAME_RE.test(e.name)) {
+                    customMoyaiIds.add(e.id);
+                }
+            }
+        }
+    },
+
+    stop() {
+        clearTimers();
+        blockedUsers.clear();
+        customMoyaiIds.clear();
+    },
+
     gateway: {
-        async MESSAGE_CREATE(message: Message) {
-            if (settings.store.ignoreBots && message.author.bot) return;
-            if (settings.store.ignoreBlocked && stores.isBlocked(message.author.id)) return;
-            if (!message.content) return;
-            if (message.channel_id !== actions.getChannelId()) return;
-
-            const moyaiCount = getMoyaiCount(message.content);
-
-            for (let i = 0; i < moyaiCount; i++) {
-                boom();
-                await new Promise(resolve => setTimeout(resolve, 300));
+        READY(data: { relationships?: { id?: string; type?: number; user?: { id?: string } }[]; guilds?: { emojis?: { id?: string; name?: string }[] }[] }) {
+            blockedUsers.clear();
+            customMoyaiIds.clear();
+            if (Array.isArray(data?.relationships)) {
+                for (const r of data.relationships) {
+                    const id = r?.id ?? r?.user?.id;
+                    if (r?.type === 2 && typeof id === "string") blockedUsers.add(id);
+                }
+            }
+            if (Array.isArray(data?.guilds)) {
+                for (const g of data.guilds) {
+                    if (!Array.isArray(g?.emojis)) continue;
+                    for (const e of g.emojis) {
+                        if (typeof e?.id === "string" && typeof e?.name === "string" && MOYAI_NAME_RE.test(e.name)) {
+                            customMoyaiIds.add(e.id);
+                        }
+                    }
+                }
             }
         },
-
-        MESSAGE_REACTION_ADD({ channel_id, user_id, message_author_id, emoji }: MessageReactionAdd) {
-            if (settings.store.ignoreBots && stores.user(user_id)?.bot) return;
-            if (settings.store.ignoreBlocked && message_author_id && stores.isBlocked(message_author_id)) return;
-            if (channel_id !== actions.getChannelId()) return;
-
-            if (!isMoyai(emoji)) return;
-
-            boom();
+        RELATIONSHIP_ADD(r: { id?: string; type?: number; user?: { id?: string } }) {
+            const id = r?.id ?? r?.user?.id;
+            if (typeof id === "string") {
+                if (r.type === 2) blockedUsers.add(id);
+                else blockedUsers.delete(id);
+            }
         },
-
-        VOICE_CHANNEL_EFFECT_SEND({ emoji }: VoiceChannelEffectSend) {
-            if (!emoji?.name) return;
-            if (!isMoyai(emoji)) return;
-
-            boom();
-        }
-    }
+        RELATIONSHIP_UPDATE(r: { id?: string; type?: number; user?: { id?: string } }) {
+            const id = r?.id ?? r?.user?.id;
+            if (typeof id === "string") {
+                if (r.type === 2) blockedUsers.add(id);
+                else blockedUsers.delete(id);
+            }
+        },
+        RELATIONSHIP_REMOVE(r: { id?: string; user?: { id?: string } }) {
+            const id = r?.id ?? r?.user?.id;
+            if (typeof id === "string") blockedUsers.delete(id);
+        },
+        GUILD_CREATE(g: { emojis?: { id?: string; name?: string }[] }) {
+            if (!Array.isArray(g?.emojis)) return;
+            for (const e of g.emojis) {
+                if (typeof e?.id === "string" && typeof e?.name === "string" && MOYAI_NAME_RE.test(e.name)) {
+                    customMoyaiIds.add(e.id);
+                }
+            }
+        },
+        GUILD_EMOJIS_UPDATE(data: { emojis?: { id?: string; name?: string }[] }) {
+            if (!Array.isArray(data?.emojis)) return;
+            for (const e of data.emojis) {
+                if (typeof e?.id === "string" && typeof e?.name === "string" && MOYAI_NAME_RE.test(e.name)) {
+                    customMoyaiIds.add(e.id);
+                }
+            }
+        },
+        MESSAGE_CREATE(msg: { author?: { id?: string; bot?: boolean }; content?: string }) {
+            if (settings.store.ignoreBots && msg?.author?.bot) return;
+            if (settings.store.ignoreBlocked && isBlockedUser(msg?.author?.id)) return;
+            const content = typeof msg?.content === "string" ? msg.content : "";
+            if (!content) return;
+            const hits = getMoyaiCount(content);
+            for (let i = 0; i < hits; i++) {
+                if (i === 0) {
+                    boom();
+                } else {
+                    const timerId = setTimeout(() => {
+                        pendingTimers.delete(timerId);
+                        boom();
+                    }, i * 300);
+                    pendingTimers.add(timerId);
+                }
+            }
+        },
+        MESSAGE_REACTION_ADD(data: { user_id?: string; message_author_id?: string; emoji?: { name?: string; id?: string } }) {
+            if (settings.store.ignoreBots && data?.user_id && stores.user(data.user_id)?.bot) return;
+            if (settings.store.ignoreBlocked && (isBlockedUser(data?.user_id) || isBlockedUser(data?.message_author_id))) return;
+            if (isMoyaiEmoji(data?.emoji)) boom();
+        },
+        VOICE_CHANNEL_EFFECT_SEND(data: { user_id?: string; emoji?: { name?: string; id?: string } }) {
+            if (settings.store.ignoreBlocked && isBlockedUser(data?.user_id)) return;
+            if (isMoyaiEmoji(data?.emoji)) boom();
+        },
+    },
 });
-
-function isMoyai(emoji: Emoji) {
-    const name = emoji.name?.toLowerCase() ?? "";
-    return name === MOYAI || name.includes("moyai") || name.includes("moai");
-}
-
-function countOccurrences(sourceString: string, subString: string) {
-    let i = 0;
-    let lastIdx = 0;
-    while ((lastIdx = sourceString.indexOf(subString, lastIdx) + 1) !== 0)
-        i++;
-
-    return i;
-}
-
-function countMatches(sourceString: string, pattern: RegExp) {
-    if (!pattern.global)
-        throw new Error("pattern must be global");
-
-    let i = 0;
-    while (pattern.test(sourceString))
-        i++;
-
-    return i;
-}
-
-const customMoyaiRe = /<a?:\w*moy?ai\w*:\d{17,20}>/gi;
-
-function getMoyaiCount(message: string) {
-    const count = countOccurrences(message, MOYAI)
-        + countMatches(message, customMoyaiRe);
-
-    return Math.min(count, 10);
-}
-
-function boom() {
-    actions.playAudio(settings.store.quality === "HD" ? MOYAI_URL_HD : MOYAI_URL, settings.store.volume)
-        .catch(error => equicord.log.error("Could not play the sound:", error));
-}

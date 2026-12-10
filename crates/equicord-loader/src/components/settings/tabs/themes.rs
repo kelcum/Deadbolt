@@ -1,451 +1,589 @@
+// Native GPUI Themes & QuickCSS Settings tab matching original Equicord's ThemesTab:
+// Local Themes (.theme.css / .css with header metadata), Built-in Presets, Online Themes
+// (themeLinks), QuickCSS editor/controls, and Plugin Stylesheets.
+
 use std::ffi::OsStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use serde_json::Value;
+use super::plugins::{halves, intern};
+use crate::api::{notifications, settings_model, styles};
+use crate::components::gpui::{Div, Gpui, SharedString};
+use crate::plugins::natives;
 
-use super::equicord::open;
-use super::plugins::{halves, row};
-use super::{LINK, MUTED, RED, SURFACE, TEXT, YELLOW};
-use crate::api::settings_model::{self, ONLINE_THEMES};
-use crate::components::artwork;
-use crate::components::gpui::{intern, Access, Align, Choice, Div, Gpui, Size, Variant};
-use crate::log;
-use crate::patches::themes::{self, Listed, Source};
-use crate::utils::sync::lock;
+const DEFAULT_SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
+const DEFAULT_TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+const DEFAULT_MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
 
-const SHOW_ALL: &str = "show-all";
-const SHOW_ONLINE: &str = "show-online";
-const SHOW_LOCAL: &str = "show-local";
-const SHOW_ENABLED: &str = "show-enabled";
-const SHOW_DISABLED: &str = "show-disabled";
-const PLACEHOLDER: &str = "https://example.com/theme.css";
+const START: u8 = 0;
+const CENTER: u8 = 4;
+const SPACE_BETWEEN: u8 = 6;
 
-const FILTERS: [Choice; 5] = [
-    Choice {
-        label: "Show All",
-        value: SHOW_ALL,
-        icon: None,
-    },
-    Choice {
-        label: "Online Themes",
-        value: SHOW_ONLINE,
-        icon: None,
-    },
-    Choice {
-        label: "Local Themes",
-        value: SHOW_LOCAL,
-        icon: None,
-    },
-    Choice {
-        label: "Enabled",
-        value: SHOW_ENABLED,
-        icon: None,
-    },
-    Choice {
-        label: "Disabled",
-        value: SHOW_DISABLED,
-        icon: None,
-    },
-];
+const PRIMARY: u8 = 0;
+const SECONDARY: u8 = 1;
+const DANGER: u8 = 2;
+const SMALL: u8 = 1;
 
-static SEARCH: Mutex<String> = Mutex::new(String::new());
-static FILTER: Mutex<&'static str> = Mutex::new(SHOW_ALL);
-static THEME_LINK: Mutex<String> = Mutex::new(String::new());
-static ADDING: Mutex<Adding> = Mutex::new(Adding::Idle);
+static NEW_LINK: Mutex<String> = Mutex::new(String::new());
+static QUICK_CSS_DRAFT: Mutex<Option<String>> = Mutex::new(None);
+static QUICK_CSS_REV: AtomicU64 = AtomicU64::new(u64::MAX);
+static ARMED_DELETE: Mutex<Option<String>> = Mutex::new(None);
+static RENDER_CACHE: Mutex<Option<(u64, styles::ThemePalette, Vec<styles::ThemeMeta>)>> = Mutex::new(None);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Adding {
-    Idle,
-    Checking,
-    Failed(String),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Filter {
-    All,
-    Online,
-    Local,
-    Enabled,
-    Disabled,
-}
-
-impl Filter {
-    fn named(value: &str) -> Self {
-        match value {
-            SHOW_ONLINE => Self::Online,
-            SHOW_LOCAL => Self::Local,
-            SHOW_ENABLED => Self::Enabled,
-            SHOW_DISABLED => Self::Disabled,
-            _ => Self::All,
+fn cached_theme_state() -> (styles::ThemePalette, Vec<styles::ThemeMeta>) {
+    let rev = styles::theme_revision();
+    let mut cache = RENDER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_rev, ref palette, ref metas)) = *cache {
+        if cached_rev == rev {
+            return (palette.clone(), metas.clone());
         }
     }
+    let palette = styles::active_palette();
+    let metas = styles::list_theme_metas();
+    *cache = Some((rev, palette.clone(), metas.clone()));
+    (palette, metas)
 }
 
-fn shown(theme: &Listed, enabled: bool, search: &str, filter: Filter) -> bool {
-    let kept = match filter {
-        Filter::All => true,
-        Filter::Online => theme.source == Source::Online,
-        Filter::Local => theme.source == Source::Local,
-        Filter::Enabled => enabled,
-        Filter::Disabled => !enabled,
-    };
-    kept && (search.trim().is_empty() || theme.name.to_lowercase().contains(&search.to_lowercase()))
+fn reload_themes(_: &'static str) {
+    styles::reload_themes();
+    *RENDER_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    QUICK_CSS_REV.store(u64::MAX, Ordering::Relaxed);
+    notifications::show_with_kind("Reloaded themes & QuickCSS.", 1);
 }
 
-fn open_folder() {
-    let folder = themes::folder();
-    match std::fs::create_dir_all(&folder) {
-        Ok(()) => open(folder.as_os_str()),
-        Err(error) => log(&format!("themes: the themes folder could not be made: {error}")),
+fn open_themes_folder(_: &'static str) {
+    let dir = styles::themes_dir_path();
+    let _ = std::fs::create_dir_all(&dir);
+    super::equicord::open(dir.as_os_str());
+}
+
+fn open_quick_css_file(_: &'static str) {
+    let path = styles::quick_css_file_path();
+    if !path.exists() {
+        let _ = styles::set_quick_css(
+            "/* Equicord QuickCSS — CSS variables like --background-primary and --brand-500 apply live. */\n:root {\n}\n",
+        );
     }
+    super::equicord::open(path.as_os_str());
 }
 
-fn edit_quick_css() {
-    let path = themes::quick_css();
-    let made = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map(drop)
+fn sync_online(_: &'static str) {
+    styles::sync_online_themes_async();
+    notifications::show_with_kind("Syncing online themes in background...", 1);
+}
+
+fn disable_all(_: &'static str) {
+    styles::disable_all_themes();
+    notifications::show_with_kind("Disabled all local themes.", 1);
+}
+
+fn toggle_quick_css(_: &'static str, enabled: bool) {
+    settings_model::set("useQuickCss", enabled);
+}
+
+fn edit_quick_css(_: &'static str, text: &str) {
+    *QUICK_CSS_DRAFT.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_owned());
+    let _ = styles::set_quick_css(text);
+    QUICK_CSS_REV.store(styles::theme_revision(), Ordering::Relaxed);
+}
+
+fn paste_quick_css(_: &'static str) {
+    let text = Gpui.clipboard_text().or_else(|| {
+        natives::call("readClipboard", &serde_json::json!([]))
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
     });
-    match made {
-        Ok(()) => open(path.as_os_str()),
-        Err(error) => log(&format!("themes: quickCss.css could not be made: {error}")),
-    }
-}
-
-fn link(url: &'static str) {
-    open(OsStr::new(url));
-}
-
-fn add() {
-    let theme_link = lock(&THEME_LINK).trim().to_owned();
-    let mut adding = lock(&ADDING);
-    if theme_link.is_empty() || *adding == Adding::Checking {
+    let Some(css) = text.filter(|s| !s.trim().is_empty()) else {
+        notifications::show_with_kind("Clipboard is empty.", 2);
         return;
-    }
-    *adding = Adding::Checking;
-    drop(adding);
-    themes::add_link(theme_link, |result| {
-        *lock(&ADDING) = match result {
-            Ok(()) => {
-                lock(&THEME_LINK).clear();
-                Adding::Idle
-            }
-            Err(why) => Adding::Failed(why),
-        };
-    });
-}
-
-fn remove(arg: &'static str) {
-    if let Some(theme_link) = arg.strip_prefix("remove ") {
-        themes::remove_link(theme_link);
-    }
-}
-
-fn card(g: &Gpui, theme: &Listed, enabled: bool, online: bool) -> Div {
-    let id = intern(theme.file.clone());
-    let mut controls = row(g, 0.0, Align::Start);
-    let switch = match theme.source {
-        Source::Local => g.switch_row(id, "", "", enabled, themes::set_enabled),
-        Source::Online => {
-            controls = g.icon_button(
-                controls,
-                intern(format!("remove {}", theme.file)),
-                "icons/Trash.svg",
-                "Delete",
-                false,
-                remove,
-            );
-            let access = if online { Access::Enabled } else { Access::Disabled };
-            g.switch_with(id, "", "", enabled, access, themes::set_link_enabled)
+    };
+    match styles::set_quick_css(&css) {
+        Ok(()) => {
+            *QUICK_CSS_DRAFT.lock().unwrap_or_else(|e| e.into_inner()) = Some(css);
+            settings_model::set("useQuickCss", true);
+            QUICK_CSS_REV.store(styles::theme_revision(), Ordering::Relaxed);
+            notifications::show_with_kind("Applied QuickCSS from clipboard!", 1);
         }
-    };
-    let controls = g.child(controls, switch);
-    let author = if theme.author.is_empty() {
-        "Unknown"
-    } else {
-        &theme.author
-    };
-    let title = g.child(g.stack(2.0), g.text(intern(theme.name.clone()), 16.0, 700.0, TEXT));
-    let title = g.child(title, g.text(intern(format!("by {author}")), 13.0, 0.0, MUTED));
-    let header = g.child(g.child(row(g, 8.0, Align::SpaceBetween), title), controls);
-    let description = if theme.description.is_empty() {
-        &theme.summary
-    } else {
-        &theme.description
-    };
-    let note = g.style(g.text(intern(description.clone()), 13.0, 0.0, MUTED), |style| {
-        style.px::<1>(style.layout.line_height, 16.25);
-        style.px::<1>(style.layout.size + 8, 34.0);
-        style.put(style.layout.overflow, [2u8; 2]); // Hidden in both axes.
-    });
-    let icon = match theme.source {
-        Source::Local => artwork::FOLDER,
-        Source::Online => "icons/GlobeEarth.svg",
-    };
-    let footer = g.style(row(g, 6.0, Align::Start), |style| {
-        style.px::<1>(style.layout.size + 8, 18.0)
-    });
-    let mut footer = g.child(footer, g.hover_icon(icon, 16.0, MUTED, MUTED));
-    let mut parts = Vec::new();
-    if (theme.website.starts_with("https://") || theme.website.starts_with("http://"))
-        && !theme.website.contains(char::is_control)
-    {
-        parts.push(("Website", Some(intern(theme.website.clone()))));
+        Err(e) => notifications::show_with_kind(intern(format!("QuickCSS error: {e}")), 3),
     }
-    let invite = theme.invite.rsplit('/').next().unwrap_or_default();
-    if !invite.is_empty() && invite.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        if !parts.is_empty() {
-            parts.push(("\u{2022}", None));
-        }
-        parts.push(("Discord Server", Some(intern(format!("https://discord.gg/{invite}")))));
-    }
-    if !parts.is_empty() {
-        footer = g.child(footer, g.rich_text(&parts, 13.0, LINK, link));
-    }
-    g.child(g.child(g.child(g.card(6.0, 12.0, SURFACE, true), header), note), footer)
 }
 
-fn grid(g: &Gpui, mut page: Div, listed: &[Listed], on: impl Fn(&Listed) -> bool, online: bool) -> Div {
-    if themes::status() == themes::Status::Starting {
-        return g.child(page, g.text("Loading themes...", 14.0, 0.0, MUTED));
+fn clear_quick_css(_: &'static str) {
+    if styles::set_quick_css("").is_ok() {
+        *QUICK_CSS_DRAFT.lock().unwrap_or_else(|e| e.into_inner()) = Some(String::new());
+        QUICK_CSS_REV.store(styles::theme_revision(), Ordering::Relaxed);
+        notifications::show_with_kind("Cleared QuickCSS.", 1);
     }
-    let search = lock(&SEARCH).clone();
-    let filter = Filter::named(*lock(&FILTER));
-    let cards: Vec<Div> = listed
-        .iter()
-        .filter(|theme| shown(theme, on(theme), &search, filter))
-        .map(|theme| card(g, theme, on(theme), online))
+}
+
+fn install_preset_click(id: &'static str) {
+    match styles::install_preset(id) {
+        Ok(file) => notifications::show_with_kind(intern(format!("Installed & enabled {file}!")), 1),
+        Err(e) => notifications::show_with_kind(intern(format!("Preset failed: {e}")), 3),
+    }
+}
+
+fn strip_prefix_token(token: &'static str) -> &'static str {
+    token.split_once('\x1f').map_or(token, |(_, rest)| rest)
+}
+
+fn toggle_local_theme(token: &'static str, enabled: bool) {
+    styles::set_theme_enabled(strip_prefix_token(token), enabled);
+}
+
+fn open_theme_file(token: &'static str) {
+    let path = styles::themes_dir_path().join(strip_prefix_token(token));
+    super::equicord::open(path.as_os_str());
+}
+
+fn open_theme_source(token: &'static str) {
+    let url = token
+        .splitn(3, '\x1f')
+        .nth(2)
+        .unwrap_or_else(|| strip_prefix_token(token));
+    super::equicord::open(OsStr::new(url));
+}
+
+fn delete_local_theme(token: &'static str) {
+    let file = strip_prefix_token(token);
+    let mut armed = ARMED_DELETE.lock().unwrap_or_else(|e| e.into_inner());
+    if armed.as_deref() == Some(file) {
+        *armed = None;
+        drop(armed);
+        match styles::delete_theme(file) {
+            Ok(()) => notifications::show_with_kind(intern(format!("Deleted theme {file}")), 1),
+            Err(e) => notifications::show_with_kind(intern(format!("Delete failed: {e}")), 3),
+        }
+    } else {
+        *armed = Some(file.to_owned());
+    }
+}
+
+fn paste_local_theme(_: &'static str) {
+    let text = Gpui.clipboard_text().or_else(|| {
+        natives::call("readClipboard", &serde_json::json!([]))
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+    });
+    let Some(css) = text.filter(|s| !s.trim().is_empty()) else {
+        notifications::show_with_kind("Clipboard is empty.", 2);
+        return;
+    };
+    let meta = styles::parse_theme_meta("pasted.theme.css", &css);
+    let safe: String = meta
+        .name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
         .collect();
-    if cards.is_empty() {
-        let empty = if listed.is_empty() {
-            "No themes installed yet. Add theme files to your themes folder or add an online theme above to get started."
-        } else {
-            "No themes match your search or filter criteria."
-        };
-        return g.child(page, g.text(empty, 14.0, 0.0, MUTED));
+    let base = safe.trim_matches('-');
+    let name = if base.is_empty() { "pasted" } else { base };
+    match styles::write_theme(name, &css) {
+        Ok(()) => {
+            let file = format!("{name}.theme.css");
+            styles::set_theme_enabled(&file, true);
+            notifications::show_with_kind(intern(format!("Saved & enabled {file}!")), 1);
+        }
+        Err(e) => notifications::show_with_kind(intern(format!("Could not save theme: {e}")), 3),
     }
-    let mut cards = cards.into_iter();
-    while let Some(left) = cards.next() {
-        let right = cards.next().unwrap_or_else(|| g.div());
-        page = g.child(page, halves(g, left, right));
+}
+
+fn edit_new_link(_: &'static str, text: &str) {
+    *NEW_LINK.lock().unwrap_or_else(|e| e.into_inner()) = text.to_owned();
+}
+
+fn add_link_from_input(_: &'static str) {
+    let raw = NEW_LINK.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match styles::add_theme_link(&raw) {
+        Ok(url) => {
+            NEW_LINK.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            styles::sync_online_themes_async();
+            notifications::show_with_kind(intern(format!("Added online theme: {url}")), 1);
+        }
+        Err(e) => notifications::show_with_kind(intern(e), 2),
     }
-    page
+}
+
+fn paste_online_link(_: &'static str) {
+    let text = Gpui.clipboard_text().or_else(|| {
+        natives::call("readClipboard", &serde_json::json!([]))
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+    });
+    let Some(url) = text else {
+        notifications::show_with_kind("Clipboard is empty.", 2);
+        return;
+    };
+    match styles::add_theme_link(&url) {
+        Ok(clean) => {
+            styles::sync_online_themes_async();
+            notifications::show_with_kind(intern(format!("Added & syncing {clean}")), 1);
+        }
+        Err(e) => notifications::show_with_kind(intern(e), 2),
+    }
+}
+
+fn remove_online_link(token: &'static str) {
+    styles::remove_theme_link(strip_prefix_token(token));
+    notifications::show_with_kind("Removed online theme link.", 1);
+}
+
+fn toggle_plugin_style(token: &'static str, enabled: bool) {
+    if let Some((owner, id)) = token.split_once('\x1f') {
+        let _ = styles::set_style_enabled(owner, id, enabled);
+    }
+}
+
+fn format_byte_size(len: usize) -> &'static str {
+    if len == 0 {
+        "0 B"
+    } else if len < 100 {
+        "< 100 B"
+    } else if len < 1024 {
+        match len / 100 {
+            1 => "~100 B",
+            2 => "~200 B",
+            3 => "~300 B",
+            4 => "~400 B",
+            5 => "~500 B",
+            6 => "~600 B",
+            7 => "~700 B",
+            8 => "~800 B",
+            9 => "~900 B",
+            _ => "~1 KB",
+        }
+    } else if len < 1024 * 1024 {
+        intern(format!("{} KB", len.div_ceil(1024)))
+    } else {
+        intern(format!("{:.1} MB", len as f64 / (1024.0 * 1024.0)))
+    }
+}
+
+fn row(g: &Gpui, gap: f32, justify: u8) -> Div {
+    g.style(g.flex(g.div()), |style| {
+        style.px::<2>(style.layout.gap, gap);
+        style.put(style.layout.align_items, CENTER);
+        style.put(style.layout.justify_content, justify);
+    })
+}
+
+fn swatch_dot(g: &Gpui, color: [f32; 4]) -> Div {
+    g.style(g.div(), |style| {
+        style.px::<2>(style.layout.size, 14.0);
+        style.px::<4>(style.layout.corner_radii, 7.0);
+        style.background(color);
+        style.border();
+    })
+}
+
+fn local_theme_card(g: &Gpui, meta: &styles::ThemeMeta, surface: [f32; 4], text: [f32; 4], muted: [f32; 4]) -> Div {
+    let toggle_id = intern(format!("th-toggle\x1f{}", meta.file));
+    let open_id = intern(format!("th-open\x1f{}", meta.file));
+    let del_id = intern(format!("th-del\x1f{}", meta.file));
+    let title = if meta.version.is_empty() {
+        intern(meta.name.clone())
+    } else {
+        intern(format!("{} v{}", meta.name, meta.version))
+    };
+    let byline = intern(format!("by {} • {}", meta.author, meta.file));
+    let desc = intern(meta.description.clone());
+
+    let header = row(g, 8.0, SPACE_BETWEEN);
+    let header = g.child(header, g.text(title, 15.0, 700.0, text));
+    let header = g.child(
+        header,
+        g.switch_row(toggle_id, "", "", meta.enabled, toggle_local_theme),
+    );
+
+    let armed = ARMED_DELETE.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(meta.file.as_str());
+    let del_label = if armed { "Confirm Delete" } else { "Delete" };
+    let mut actions = row(g, 6.0, START);
+    actions = g.child(
+        actions,
+        g.button_for_with(g.div(), open_id, "Open File", SECONDARY, SMALL, false, open_theme_file),
+    );
+    if meta.source.starts_with("https://") {
+        let src_id = intern(format!("th-src\x1f{}\x1f{}", meta.file, meta.source));
+        actions = g.child(
+            actions,
+            g.button_for_with(g.div(), src_id, "Source", SECONDARY, SMALL, false, open_theme_source),
+        );
+    }
+    actions = g.child(
+        actions,
+        g.button_for_with(g.div(), del_id, del_label, DANGER, SMALL, false, delete_local_theme),
+    );
+
+    let card = g.card(6.0, 12.0, surface, true);
+    let card = g.child(card, header);
+    let card = g.child(card, g.text(byline, 12.0, 0.0, muted));
+    let card = g.child(card, g.text(desc, 13.0, 0.0, muted));
+    g.child(card, actions)
 }
 
 pub fn render(g: &Gpui) -> Div {
-    let listed = themes::listed();
-    let enabled = themes::enabled();
-    let enabled_links = themes::enabled_links();
-    let online = ONLINE_THEMES.get();
-    let on = |theme: &Listed| match theme.source {
-        Source::Local => enabled.contains(&theme.file),
-        Source::Online => enabled_links.contains(&theme.file),
+    let (palette, local_metas) = cached_theme_state();
+    let surface = DEFAULT_SURFACE;
+    let text = DEFAULT_TEXT;
+    let muted = DEFAULT_MUTED;
+
+    let enabled_count = local_metas.iter().filter(|m| m.enabled).count();
+    let links = styles::theme_links();
+    let quick_enabled = settings_model::get("useQuickCss");
+    let cur_rev = styles::theme_revision();
+    let quick_css = {
+        let mut draft = QUICK_CSS_DRAFT.lock().unwrap_or_else(|e| e.into_inner());
+        if draft.is_none() || QUICK_CSS_REV.load(Ordering::Relaxed) != cur_rev {
+            let fresh = styles::get_quick_css();
+            *draft = Some(fresh.clone());
+            QUICK_CSS_REV.store(cur_rev, Ordering::Relaxed);
+            fresh
+        } else {
+            draft.clone().unwrap_or_default()
+        }
     };
+
+    // 1. Header & Quick Actions
     let mut page = g.stack(16.0);
-    let status = themes::status();
-    let warning = match status {
-        themes::Status::Off(_) => Some(RED),
-        themes::Status::Waiting { .. } => Some(YELLOW),
-        themes::Status::Starting | themes::Status::Original | themes::Status::Applied { .. } => None,
-    };
-    if let Some(color) = warning {
-        let text = g.rich_text(&[(intern(status.describe()), None)], 14.0, TEXT, link);
-        page = g.child(page, g.notice("icons/Warning.svg", color, text));
-    }
     page = g.child(
         page,
         g.text_block(
-            "Theme Management",
-            "Customize Discord's appearance with themes. Add local .css files or load themes directly from URLs.",
-        ),
-    );
-    page = g.child(
-        page,
-        g.text_block(
-            "Quick Actions",
-            "Shortcuts for managing your themes. Open your themes folder to add new themes, use QuickCSS for quick style tweaks, or reload themes after making changes.",
-        ),
-    );
-    let actions = g.action_row(
-        true,
-        None,
-        &[
-            (
-                "\u{2003}\u{2002}Open Themes Folder",
-                artwork::FOLDER,
-                124.0,
-                open_folder,
+            &SharedString::new("Themes & QuickCSS"),
+            &SharedString::new(
+                "Manage local .theme.css files, online HTTPS theme links, built-in presets, and live QuickCSS variables.",
             ),
-            (
-                "\u{2003}\u{2002}Load missing Themes",
-                artwork::RESTART,
-                126.0,
-                themes::reload,
-            ),
-            (
-                "\u{2003}\u{2002}Edit QuickCSS",
-                artwork::PAINTBRUSH,
-                88.0,
-                edit_quick_css,
-            ),
-        ],
-    );
-    page = g.child(page, g.child(g.card(0.0, 3.0, SURFACE, true), actions));
-    page = g.child(page, g.divider());
-    page = g.child(
-        page,
-        g.text_block(
-            "Online Themes",
-            "Load themes directly from URLs instead of local files. Online themes auto-update when the source changes, so you always have the latest version without manual downloads.",
         ),
     );
-    page = g.child(
-        page,
-        g.switch_row(
-            ONLINE_THEMES.key,
-            ONLINE_THEMES.label,
-            "Toggle online theme loading. When disabled, all online themes will be turned off and you won't be able to add new ones.",
-            online,
-            |key, on| {
-                settings_model::set(key, on);
-                if !on {
-                    settings_model::put(themes::ENABLED_LINKS_KEY, Value::Array(Vec::new()));
-                }
-            },
-        ),
-    );
-    page = g.child(page, g.divider());
-    let about = g.rich_text(
-        &[
-            ("Looking for themes? Search on", None),
-            ("GitHub.", Some("https://github.com/search?q=discord+theme")),
-        ],
-        14.0,
-        LINK,
-        link,
-    );
-    page = g.child(page, g.notice("icons/CircleInformation.svg", LINK, about));
-    let grow = || {
-        g.style(g.div(), |style| {
-            style.grow();
-            if !online {
-                style.opacity(0.5);
-            }
-        })
-    };
-    let typed = lock(&THEME_LINK).clone();
-    let mut line = row(g, 8.0, Align::Start);
-    if let Some(input) = g.text_input(grow, "theme-link", &typed, PLACEHOLDER, |_, text| {
-        *lock(&THEME_LINK) = text.to_owned();
-        let mut adding = lock(&ADDING);
-        if *adding != Adding::Checking {
-            *adding = Adding::Idle;
-        }
-    }) {
-        line = g.child(line, input);
-    }
-    let adding = lock(&ADDING).clone();
-    let disabled = !online || adding == Adding::Checking || lock(&THEME_LINK).trim().is_empty();
-    line = g.button_with(line, "Add", Variant::Primary, Size::Md, false, None, disabled, add);
-    page = g.child(page, line);
-    match adding {
-        Adding::Idle => {}
-        Adding::Checking => page = g.child(page, g.text("Checking...", 14.0, 0.0, MUTED)),
-        Adding::Failed(why) => page = g.child(page, g.text(intern(format!("Error: {why}")), 14.0, 0.0, RED)),
-    }
-    page = g.child(page, g.divider());
-    page = g.child(
-        page,
-        g.text_block(
-            "Installed Themes",
-            "Manage your themes here. Local themes load from your themes folder, online themes from URLs.",
-        ),
-    );
-    let total = listed.len();
-    let local = listed.iter().filter(|theme| theme.source == Source::Local).count();
-    let count = format!(
-        "{total} theme{} installed ({local} local, {} online) \u{b7} {} enabled",
-        if total == 1 { "" } else { "s" },
-        total - local,
-        listed.iter().filter(|theme| on(theme)).count()
-    );
-    page = g.child(page, g.text(intern(count), 14.0, 0.0, MUTED));
-    let search = lock(&SEARCH).clone();
-    let mut filters = row(g, 8.0, Align::Start);
-    if let Some(input) = g.text_input(
-        || g.style(g.div(), |style| style.grow()),
-        "theme-search",
-        &search,
-        "Search for a theme...",
-        |_, text| {
-            *lock(&SEARCH) = text.to_owned();
-        },
-    ) {
-        filters = g.child(filters, input);
-    }
-    let select = g.select("theme-filter", &FILTERS, *lock(&FILTER), false, |filter| {
-        *lock(&FILTER) = filter;
+
+    let summary_line = intern(format!(
+        "{enabled_count}/{} local theme(s) active • {} online link(s) • QuickCSS {} • {} active CSS variable(s)",
+        local_metas.len(),
+        links.len(),
+        if quick_enabled { "ON" } else { "OFF" },
+        palette.vars.len(),
+    ));
+    let mut quick_actions = g.style(row(g, 8.0, START), |style| {
+        style.put(style.layout.flex_wrap, 1u8);
     });
-    let select = g.child(
-        g.style(g.div(), |style| {
-            style.px::<1>(style.layout.size, 150.0);
-            style.put(style.layout.flex_shrink, 1u64);
-        }),
-        g.style(select, |style| style.width(1.0)),
+    quick_actions = g.child(
+        quick_actions,
+        g.button_for_with(g.div(), "th-open-dir", "Open Themes Folder", PRIMARY, SMALL, false, open_themes_folder),
     );
-    page = g.child(page, g.child(filters, select));
-    g.center(grid(g, page, &listed, on, online))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn theme(source: Source) -> Listed {
-        Listed {
-            file: "rose.css".to_owned(),
-            name: "Rose Petal".to_owned(),
-            author: "thororen".to_owned(),
-            description: "Dark with pink accents.".to_owned(),
-            website: String::new(),
-            invite: String::new(),
-            summary: "3 colors applied, 0 names are not Phoenix tokens, 0 rules ignored.".to_owned(),
-            source,
-        }
-    }
-
-    #[test]
-    fn search_matches_the_theme_name_only() {
-        for search in ["", " ", "rose", "PETAL", "e p"] {
-            assert!(shown(&theme(Source::Local), true, search, Filter::All), "{search}");
-        }
-        for search in ["thororen", "pink", "rose.css", "petal rose"] {
-            assert!(!shown(&theme(Source::Local), true, search, Filter::All), "{search}");
-        }
-    }
-
-    #[test]
-    fn the_filter_follows_the_switch_and_where_the_theme_comes_from() {
-        assert!(shown(&theme(Source::Local), true, "", Filter::Enabled));
-        assert!(!shown(&theme(Source::Local), false, "", Filter::Enabled));
-        assert!(shown(&theme(Source::Local), false, "", Filter::Disabled));
-        assert!(!shown(&theme(Source::Local), true, "", Filter::Disabled));
-        assert!(shown(&theme(Source::Online), true, "", Filter::Online));
-        assert!(!shown(&theme(Source::Local), true, "", Filter::Online));
-        assert!(shown(&theme(Source::Local), true, "", Filter::Local));
-        assert!(!shown(&theme(Source::Online), true, "", Filter::Local));
-        assert_eq!(
-            FILTERS.map(|choice| Filter::named(choice.value)),
-            [
-                Filter::All,
-                Filter::Online,
-                Filter::Local,
-                Filter::Enabled,
-                Filter::Disabled
-            ]
+    quick_actions = g.child(
+        quick_actions,
+        g.button_for_with(g.div(), "th-open-qcss", "Edit QuickCSS File", SECONDARY, SMALL, false, open_quick_css_file),
+    );
+    quick_actions = g.child(
+        quick_actions,
+        g.button_for_with(g.div(), "th-reload", "Reload Themes", SECONDARY, SMALL, false, reload_themes),
+    );
+    quick_actions = g.child(
+        quick_actions,
+        g.button_for_with(g.div(), "th-paste-local", "Paste Theme", SECONDARY, SMALL, false, paste_local_theme),
+    );
+    if !links.is_empty() {
+        quick_actions = g.child(
+            quick_actions,
+            g.button_for_with(g.div(), "th-sync", "Sync Online Themes", SECONDARY, SMALL, false, sync_online),
         );
     }
+    if enabled_count > 0 {
+        quick_actions = g.child(
+            quick_actions,
+            g.button_for_with(g.div(), "th-disable-all", "Disable All Themes", DANGER, SMALL, false, disable_all),
+        );
+    }
+
+    let mut overview_card = g.card(8.0, 14.0, surface, true);
+    let mut title_row = row(g, 8.0, START);
+    title_row = g.child(title_row, g.text("Active Theme Status", 15.0, 700.0, text));
+    for swatch in [palette.surface, palette.accent, palette.text, palette.muted].into_iter().flatten() {
+        title_row = g.child(title_row, swatch_dot(g, swatch));
+    }
+    overview_card = g.child(overview_card, title_row);
+    overview_card = g.child(overview_card, g.text(summary_line, 13.0, 0.0, muted));
+    overview_card = g.child(overview_card, quick_actions);
+    page = g.child(page, overview_card);
+
+    // 2. QuickCSS Card
+    let mut qcss_card = g.card(8.0, 14.0, surface, true);
+    qcss_card = g.child(
+        qcss_card,
+        g.switch_row(
+            "useQuickCss",
+            "Enable QuickCSS",
+            "Apply custom CSS rules and variables from settings/quickCss.css.",
+            quick_enabled,
+            toggle_quick_css,
+        ),
+    );
+    let qcss_holder = || {
+        g.style(g.div(), |style| {
+            style.width(1.0);
+        })
+    };
+    if let Some(input) = g.text_input(
+        qcss_holder,
+        "eq-quick-css-input",
+        &quick_css,
+        ":root { --background-primary: #111218; --brand-500: #5865f2; }",
+        edit_quick_css,
+    ) {
+        qcss_card = g.child(qcss_card, input);
+    }
+    let mut qcss_btns = row(g, 8.0, START);
+    qcss_btns = g.child(
+        qcss_btns,
+        g.button_for_with(g.div(), "th-paste-qcss", "Paste QuickCSS", SECONDARY, SMALL, false, paste_quick_css),
+    );
+    qcss_btns = g.child(
+        qcss_btns,
+        g.button_for_with(g.div(), "th-clear-qcss", "Clear QuickCSS", DANGER, SMALL, quick_css.is_empty(), clear_quick_css),
+    );
+    qcss_btns = g.child(
+        qcss_btns,
+        g.text(format_byte_size(quick_css.len()), 12.0, 0.0, muted),
+    );
+    qcss_card = g.child(qcss_card, qcss_btns);
+    page = g.child(page, qcss_card);
+
+    // 3. Built-in Theme Presets
+    let mut presets_card = g.card(8.0, 14.0, surface, true);
+    presets_card = g.child(presets_card, g.text("Built-in Theme Presets", 15.0, 700.0, text));
+    presets_card = g.child(
+        presets_card,
+        g.text(
+            "One-click install and enable popular themes directly into your themes folder.",
+            13.0,
+            0.0,
+            muted,
+        ),
+    );
+    let mut preset_row = g.style(row(g, 8.0, START), |style| {
+        style.put(style.layout.flex_wrap, 1u8);
+    });
+    for preset in &styles::PRESETS {
+        let file = format!("{}.theme.css", preset.id);
+        let active = styles::is_theme_enabled(&file);
+        let variant = if active { PRIMARY } else { SECONDARY };
+        let label = if active {
+            intern(format!("✓ {}", preset.name))
+        } else {
+            preset.name
+        };
+        let mut pill = row(g, 4.0, START);
+        pill = g.child(pill, swatch_dot(g, preset.swatch));
+        pill = g.child(
+            pill,
+            g.button_for_with(g.div(), preset.id, label, variant, SMALL, false, install_preset_click),
+        );
+        preset_row = g.child(preset_row, pill);
+    }
+    presets_card = g.child(presets_card, preset_row);
+    page = g.child(page, presets_card);
+
+    // 4. Local Themes Grid
+    page = g.child(
+        page,
+        g.text(intern(format!("Local Themes ({})", local_metas.len())), 16.0, 700.0, text),
+    );
+    if local_metas.is_empty() {
+        page = g.child(
+            page,
+            g.text(
+                "No local .css themes installed yet. Drop .theme.css files in the Themes folder or pick a preset above.",
+                13.0,
+                0.0,
+                muted,
+            ),
+        );
+    } else {
+        for pair in local_metas.chunks(2) {
+            let left = local_theme_card(g, &pair[0], surface, text, muted);
+            let right = pair
+                .get(1)
+                .map_or_else(|| g.div(), |m| local_theme_card(g, m, surface, text, muted));
+            page = g.child(page, halves(g, left, right));
+        }
+    }
+
+    // 5. Online Themes (themeLinks)
+    let mut online_card = g.card(8.0, 14.0, surface, true);
+    online_card = g.child(
+        online_card,
+        g.text(intern(format!("Online Themes ({})", links.len())), 15.0, 700.0, text),
+    );
+    online_card = g.child(
+        online_card,
+        g.text(
+            "Add HTTPS URLs to raw .css theme files (one URL at a time). Cached locally for fast startup.",
+            13.0,
+            0.0,
+            muted,
+        ),
+    );
+    let link_draft = NEW_LINK.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut add_row = row(g, 8.0, START);
+    let input_holder = || {
+        g.style(g.div(), |style| {
+            style.flex_grow(1.0);
+        })
+    };
+    if let Some(input) = g.text_input(
+        input_holder,
+        "eq-theme-link-input",
+        &link_draft,
+        "https://raw.githubusercontent.com/.../theme.css",
+        edit_new_link,
+    ) {
+        add_row = g.child(add_row, input);
+    }
+    add_row = g.child(
+        add_row,
+        g.button_for_with(g.div(), "th-add-link", "Add Link", PRIMARY, SMALL, link_draft.trim().is_empty(), add_link_from_input),
+    );
+    add_row = g.child(
+        add_row,
+        g.button_for_with(g.div(), "th-paste-link", "Paste URL", SECONDARY, SMALL, false, paste_online_link),
+    );
+    online_card = g.child(online_card, add_row);
+
+    for url in &links {
+        let status = match styles::cached_online_theme_mem_len(url) {
+            Some(len) => format!("Cached ({len} B)"),
+            None => "Pending sync".to_owned(),
+        };
+        let rm_id = intern(format!("th-rm-link\x1f{url}"));
+        let mut entry = row(g, 8.0, SPACE_BETWEEN);
+        entry = g.child(entry, g.text(intern(format!("{url} — {status}")), 12.0, 0.0, muted));
+        entry = g.child(
+            entry,
+            g.button_for_with(g.div(), rm_id, "Remove", DANGER, SMALL, false, remove_online_link),
+        );
+        online_card = g.child(online_card, entry);
+    }
+    page = g.child(page, online_card);
+
+    // 6. Plugin Stylesheets
+    let plugin_styles_val = styles::list_styles();
+    let plugin_styles = plugin_styles_val.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if !plugin_styles.is_empty() {
+        let mut ps_card = g.card(8.0, 14.0, surface, true);
+        ps_card = g.child(
+            ps_card,
+            g.text(intern(format!("Plugin Stylesheets ({})", plugin_styles.len())), 15.0, 700.0, text),
+        );
+        for st in plugin_styles.iter().take(12) {
+            let owner = st["owner"].as_str().unwrap_or("Plugin");
+            let id = st["id"].as_str().unwrap_or("style");
+            let enabled = st["enabled"].as_bool().unwrap_or(true);
+            let len = st["css"].as_str().map_or(0, str::len);
+            let token = intern(format!("{owner}\x1f{id}"));
+            let title = intern(format!("{owner} — {id}"));
+            let desc = format_byte_size(len);
+            ps_card = g.child(ps_card, g.switch_row(token, title, desc, enabled, toggle_plugin_style));
+        }
+        page = g.child(page, ps_card);
+    }
+
+    g.center(page)
 }

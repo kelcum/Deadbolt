@@ -4,10 +4,13 @@
     const handlers = { before: new Map(), after: new Map() };
     const timers = new Map();
     const requests = new Map();
-    const rendered = new Map();
-    let renderWarned = false;
-    const profileRendered = new Map();
-    let profileWarned = false;
+    const localWsCallbacks = new Map();
+    const contextMenuHandlers = new Map();
+    const extensionHandlers = new Map();
+    const modalConfirmHandlers = new Map();
+    const noticeCallbacks = new Map();
+    const audioProcessors = new Map();
+    let nextModalId = 1;
     let plugin = null;
 
     const format = value => {
@@ -63,17 +66,81 @@
         host.request(id, JSON.stringify({ method, path, body, headers }));
     });
 
+    const _b64Table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const bytesToBase64 = bytes => {
+        let out = "";
+        for (let i = 0; i < bytes.length; i += 3) {
+            const b0 = bytes[i];
+            const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+            const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+            const n = (b0 << 16) | (b1 << 8) | b2;
+            out += _b64Table[(n >> 18) & 63] + _b64Table[(n >> 12) & 63]
+                + (i + 1 < bytes.length ? _b64Table[(n >> 6) & 63] : "=")
+                + (i + 2 < bytes.length ? _b64Table[n & 63] : "=");
+        }
+        return out;
+    };
+    const base64ToBytes = str => {
+        const clean = String(str).replace(/[^A-Za-z0-9+/=_-]/g, "");
+        const out = [];
+        let buf = 0, bits = 0;
+        for (let i = 0; i < clean.length; i++) {
+            const c = clean[i];
+            if (c === "=") break;
+            const idx = c === "-" ? 62 : c === "_" ? 63 : _b64Table.indexOf(c);
+            if (idx < 0) continue;
+            buf = (buf << 6) | idx;
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                out.push((buf >> bits) & 255);
+            }
+        }
+        return new Uint8Array(out);
+    };
+
+    const isAllowedFetchUrl = url =>
+        /^https:\/\/[^/?#\\]/.test(url)
+        || /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(url);
+
     const fetch = (input, init = {}) => new Promise((resolve, reject) => {
         const url = String(input);
-        if (!/^https:\/\/[^/?#\\]/.test(url)) throw new TypeError("fetch only reaches https:// URLs");
+        if (!isAllowedFetchUrl(url)) throw new TypeError("fetch only reaches https:// or localhost http:// URLs");
         const { method = "GET", headers = {}, body } = init;
-        if (body != null && typeof body !== "string") throw new TypeError("body must be a string");
+        const reqHeaders = headers && typeof headers === "object" ? { ...headers } : {};
+        const hasContentType = Object.keys(reqHeaders).some(k => k.toLowerCase() === "content-type");
+        let payloadBody = null;
+        let bodyBase64 = null;
+        if (body != null) {
+            if (typeof body === "string") {
+                payloadBody = body;
+                if (!hasContentType) reqHeaders["Content-Type"] = "text/plain;charset=UTF-8";
+            } else if (body instanceof ArrayBuffer) {
+                bodyBase64 = bytesToBase64(new Uint8Array(body));
+            } else if (ArrayBuffer.isView(body)) {
+                bodyBase64 = bytesToBase64(new Uint8Array(body.buffer, body.byteOffset, body.byteLength));
+            } else if (typeof body.append === "function" && typeof body.entries === "function" && typeof body.toString === "function") {
+                payloadBody = body.toString();
+                if (!hasContentType) reqHeaders["Content-Type"] = "application/x-www-form-urlencoded;charset=UTF-8";
+            } else {
+                throw new TypeError("body must be a string");
+            }
+        }
         const id = host.requestId();
         requests.set(id, { resolve, reject, url });
-        host.fetch(id, JSON.stringify({ method: String(method).toUpperCase(), path: url, headers, body: body ?? null }));
+        host.fetch(id, JSON.stringify({
+            method: String(method).toUpperCase(),
+            path: url,
+            headers: reqHeaders,
+            body: payloadBody,
+            ...(bodyBase64 !== null ? { bodyBase64 } : {}),
+        }));
     });
 
-    const wellFormed = text => String(text).replace(/[\uD800-\uDFFF]/gu, String.fromCharCode(0xfffd));
+    let urlApis = null;
+    const getUrlApis = () => {
+        if (urlApis) return urlApis;
+        const wellFormed = text => String(text).replace(/[\uD800-\uDFFF]/gu, String.fromCharCode(0xfffd));
     const hex = code => "%" + code.toString(16).toUpperCase().padStart(2, "0");
     const escape = (text, extra) => wellFormed(text)
         .replace(new RegExp(`[^\\x21-\\x7e]|[${extra}]`, "gu"), c => c.length === 1 && c < "\x80" ? hex(c.charCodeAt(0)) : encodeURIComponent(c));
@@ -369,6 +436,14 @@
             return this.href;
         }
     }
+        urlApis = { URL, URLSearchParams };
+        return urlApis;
+    };
+
+    let codecApis = null;
+    const getCodecApis = () => {
+        if (codecApis) return codecApis;
+        const wellFormed = text => String(text).replace(/[\uD800-\uDFFF]/gu, String.fromCharCode(0xfffd));
 
     class TextEncoder {
         get encoding() {
@@ -450,6 +525,9 @@
         }
         return out;
     };
+        codecApis = { TextEncoder, TextDecoder, atob, btoa };
+        return codecApis;
+    };
 
     const schedule = repeat => (fn, delay, ...args) => {
         if (typeof fn !== "function") throw new TypeError("expected a function");
@@ -463,7 +541,18 @@
     };
 
     let data = null;
-    const loadData = () => data ??= JSON.parse(host.readStorage() ?? "{}");
+    const loadData = () => {
+        if (data !== null) return data;
+        const raw = host.readStorage();
+        if (!raw) return data = {};
+        try {
+            const parsed = JSON.parse(raw);
+            data = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+        } catch {
+            data = {};
+        }
+        return data;
+    };
     const storage = Object.freeze({
         get(key, fallback) {
             const values = loadData();
@@ -480,50 +569,42 @@
     });
 
     const OptionType = Object.freeze({
-        STRING: "string", NUMBER: "number", BIGINT: "bigint", BOOLEAN: "boolean", SELECT: "select", SLIDER: "slider",
-        CUSTOM: "custom", TEXTAREA: "textarea", COLOR: "color", KEYBIND: "keybind", LIST: "list", KEYVALUE: "keyvalue",
-        BUTTON: "button", INFO: "info",
+        STRING: "string", NUMBER: "number", BIGINT: "bigint", BOOLEAN: "boolean", SELECT: "select", SLIDER: "slider", CUSTOM: "custom", COMPONENT: "component",
     });
-    const copy = value => value !== null && typeof value === "object" ? JSON.parse(JSON.stringify(value)) : value;
-    const fallback = def => def.type === OptionType.SELECT
-        ? def.default ?? (def.options.find(option => option.default) ?? def.options[0])?.value
-        : copy(def.default) ?? {
-            string: "", number: 0, bigint: 0n, boolean: false, slider: 0, textarea: "", color: "", keybind: "", list: [], keyvalue: [],
-        }[def.type];
-    const kindOf = def => def.type === OptionType.STRING && def.multiline ? OptionType.TEXTAREA : def.type;
-    const deep = (value, save) => value !== null && typeof value === "object"
-        ? new Proxy(value, {
-            get: (target, key) => deep(target[key], save),
-            set: (target, key, next) => {
-                target[key] = next;
-                save();
-                return true;
-            },
-            deleteProperty: (target, key) => {
-                delete target[key];
-                save();
-                return true;
-            },
-        })
-        : value;
+    const fallback = def => {
+        if (def.type === OptionType.SELECT) {
+            return def.default ?? (def.options.find(option => option.default) ?? def.options[0])?.value;
+        }
+        if (def.type === OptionType.CUSTOM) return def.default ?? null;
+        if (def.type === OptionType.COMPONENT) return null;
+        if (def.type === OptionType.BIGINT) return def.default !== undefined ? String(def.default) : "0";
+        return def.default ?? { string: "", number: 0, boolean: false, slider: 0 }[def.type];
+    };
 
     const definePluginSettings = def => {
         for (const [key, option] of Object.entries(def)) {
             if (!/^[A-Za-z_]\w*$/.test(key) || key === "enabled") throw new TypeError(`invalid setting name ${key}`);
             if (!Object.values(OptionType).includes(option.type)) throw new TypeError(`setting ${key} has an unknown type`);
             if (option.type === OptionType.SELECT && !option.options?.length) throw new TypeError(`setting ${key} has no options`);
-            if (option.type === OptionType.BUTTON && typeof option.onClick !== "function") throw new TypeError(`setting ${key} has no onClick`);
         }
         const store = new Proxy({}, {
             get: (_, key) => {
-                if (!Object.hasOwn(def, key) || [OptionType.BUTTON, OptionType.INFO].includes(def[key].type)) return undefined;
-                const stored = host.getSetting(key);
-                const value = stored === undefined ? fallback(def[key]) : JSON.parse(stored);
-                if (def[key].type === OptionType.BIGINT) return BigInt(value);
-                return deep(value, () => host.setSetting(key, JSON.stringify(value)));
+                if (!Object.hasOwn(def, key)) return undefined;
+                const value = host.getSetting(key);
+                return value === undefined ? fallback(def[key]) : JSON.parse(value);
             },
-            set: (_, key, value) => Object.hasOwn(def, key)
-                && host.setSetting(key, JSON.stringify(def[key].type === OptionType.BIGINT ? String(value) : value)),
+            set: (_, key, value) => {
+                if (!Object.hasOwn(def, key)) return false;
+                const normalized = typeof value === "bigint" ? String(value) : value;
+                let encoded;
+                try {
+                    encoded = JSON.stringify(normalized);
+                } catch {
+                    return false;
+                }
+                if (encoded === undefined) return false;
+                return host.setSetting(key, encoded);
+            },
             has: (_, key) => Object.hasOwn(def, key),
             ownKeys: () => Reflect.ownKeys(def),
             getOwnPropertyDescriptor: (_, key) => Object.hasOwn(def, key)
@@ -536,308 +617,22 @@
     const definePlugin = definition => {
         if (plugin) throw new Error("definePlugin was already called");
         plugin = definition;
-        const settings = Object.entries(definition.settings?.def ?? {}).map(([key, def]) => {
-            const title = def.displayName ?? key.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase());
-            return {
-                key,
-                type: kindOf(def),
-                title,
-                description: def.description ?? "",
-                default: def.type === OptionType.BIGINT ? String(fallback(def)) : fallback(def),
-                choices: def.type === OptionType.SLIDER
-                    ? (def.markers ?? []).map(value => ({ label: String(value), value }))
-                    : def.options?.map(({ label, value }) => ({ label, value })) ?? [],
-                marks: def.type === OptionType.SLIDER,
-                restartNeeded: !!def.restartNeeded,
-                hidden: def.hidden === true,
-                placeholder: def.placeholder ?? "",
-                valuePlaceholder: def.valuePlaceholder ?? "",
-                label: def.label ?? title,
-                danger: !!def.danger,
-                color: def.color,
-                validated: typeof def.isValid === "function",
-            };
-        });
+        const settings = Object.entries(definition.settings?.def ?? {}).map(([key, def]) => ({
+            key,
+            label: key.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase()),
+            description: def.description ?? "",
+            default: fallback(def),
+            choices: def.type === OptionType.SLIDER
+                ? (def.markers ?? []).map(value => ({ label: String(value), value }))
+                : def.options?.map(({ label, value }) => ({ label, value })) ?? [],
+            marks: def.type === OptionType.SLIDER,
+            custom: def.type === OptionType.CUSTOM,
+            component: def.type === OptionType.COMPONENT,
+            restartNeeded: !!def.restartNeeded,
+            hidden: typeof def.hidden === "function" ? !!def.hidden() : !!def.hidden,
+        }));
         host.defineSettings(JSON.stringify(settings));
-        settingFlags();
     };
-    const settingFlags = () => {
-        const def = plugin?.settings?.def ?? {};
-        const flag = (key, value) => typeof value === "function" ? !!guard(key, () => value.call(plugin.settings)) : value === true;
-        const flags = {};
-        for (const [key, option] of Object.entries(def)) {
-            if (typeof option.hidden === "function" || option.disabled) {
-                flags[key] = { hidden: flag(key, option.hidden), disabled: flag(key, option.disabled) };
-            }
-        }
-        host.settingFlags(JSON.stringify(flags));
-    };
-
-    const modals = new Map();
-    const modalSpec = options => ({
-        title: String(options.title ?? ""),
-        size: options.size,
-        body: (options.body ?? []).map(part => ({
-            type: kindOf(part),
-            title: part.displayName ?? "",
-            description: part.description ?? "",
-            placeholder: part.placeholder ?? "",
-            valuePlaceholder: part.valuePlaceholder ?? "",
-            label: part.label ?? "",
-            danger: !!part.danger,
-            color: part.color,
-            value: part.value,
-            disabled: !!part.disabled,
-            error: part.error,
-            lines: part.lines,
-            height: part.height,
-        })),
-        buttons: (options.buttons ?? []).map(button => ({ label: String(button.label ?? ""), danger: !!button.danger })),
-    });
-    const modal = Object.freeze({
-        open(options) {
-            const result = JSON.parse(host.openModal(JSON.stringify(modalSpec(options))));
-            if ("error" in result) throw new Error(result.error);
-            const id = result.value;
-            const entry = { options };
-            entry.handle = Object.freeze({
-                close() {
-                    if (modals.delete(id)) host.closeModal(id);
-                },
-                update(next) {
-                    if (!modals.has(id)) return;
-                    entry.options = { ...entry.options, ...next };
-                    const error = host.updateModal(id, JSON.stringify(modalSpec(entry.options)));
-                    if (error) throw new Error(error);
-                },
-            });
-            modals.set(id, entry);
-            return entry.handle;
-        },
-    });
-
-    const STORE_METHODS = [
-        "currentUser", "user", "guild", "guilds", "channel", "channels", "privateChannels", "dmChannelId", "member", "members",
-        "role", "roles", "relationship", "relationships", "isFriend", "isBlocked", "presence", "voiceState", "voiceStates",
-        "guildVoiceStates", "messages", "message", "typingUsers", "guildSettings", "isGuildMuted", "isChannelMuted", "isMuted",
-        "readState", "hasUnread", "permissions", "guildPermissions", "can",
-    ];
-    const stores = Object.fromEntries(STORE_METHODS.map(method => [method, (...args) => {
-        const plain = args.map(arg => typeof arg === "bigint" ? String(arg) : arg);
-        const result = JSON.parse(host.queryStore(method, JSON.stringify(plain)));
-        if ("error" in result) throw new Error(result.error);
-        return result.value ?? undefined;
-    }]));
-
-    const DISCORD_EPOCH = 1420070400000n;
-    let lastSnowflake = 0n;
-    const snowflake = () => {
-        const now = BigInt(Date.now()) - DISCORD_EPOCH << 22n;
-        lastSnowflake = now > lastSnowflake ? now : lastSnowflake + 1n;
-        return String(lastSnowflake);
-    };
-    const messagePath = (channelId, messageId) => `/channels/${channelId}/messages` + (messageId === undefined ? "" : `/${messageId}`);
-    const reactionPath = (channelId, messageId, emoji, user) => `${messagePath(channelId, messageId)}/reactions/${encodeURIComponent(emoji)}/${user}`;
-    const body = response => response.body;
-    const menuItems = new Map();
-    const menuAnswered = new Map();
-    const menuProviders = new Map();
-    let menuClicks = null;
-    let menuOpens = null;
-    const shownIn = (item, context) => typeof item?.visible !== "function" || !!item.visible.call(plugin, context);
-    const menuChildren = (item, context) => item.type === "separator" ? [] : (item.children ?? []).filter(child => shownIn(child, context));
-    const menuSpec = (item, context) => {
-        if (item?.type === "separator") return { kind: "separator" };
-        if (typeof item?.label !== "string") throw new TypeError("a menu item needs a label");
-        const checked = typeof item.checked === "function" ? item.checked.call(plugin, context) : item.checked;
-        return {
-            label: item.label,
-            kind: item.type === "radio" ? "radio" : checked !== undefined ? "checkbox" : "action",
-            danger: !!item.danger,
-            checked: !!checked,
-            group: item.group === undefined ? undefined : String(item.group),
-            children: menuChildren(item, context).map(child => menuSpec(child, context)),
-        };
-    };
-    // In the order Rust hands out the ids: each row, then its children.
-    const menuNodes = (item, context) => [item, ...menuChildren(item, context).flatMap(child => menuNodes(child, context))];
-    const decides = item => typeof item?.visible === "function" || typeof item?.checked === "function" || (item?.children ?? []).some(decides);
-    const onMenuOpen = ({ menu, serial, context }) => {
-        const rows = [];
-        for (const provider of menuProviders.get(menu) ?? []) {
-            const given = guard("contextMenu", () => provider.call(plugin, context));
-            if (given instanceof Promise) log.warn("a context menu function returned a promise, its rows are ignored");
-            else for (const item of [given ?? []].flat()) if (shownIn(item, context)) rows.push(item);
-        }
-        const specs = guard("contextMenu", () => rows.map(item => menuSpec(item, context))) ?? [];
-        const result = JSON.parse(host.answerMenu(serial, JSON.stringify(specs)));
-        if ("error" in result) return log.error("contextMenu:", result.error);
-        const nodes = rows.flatMap(item => menuNodes(item, context));
-        result.value.forEach((id, index) => menuAnswered.set(id, nodes[index]));
-        while (menuAnswered.size > 1024) menuAnswered.delete(menuAnswered.keys().next().value);
-    };
-    const onMenuClick = ({ id, context, checked }) => {
-        const node = menuItems.get(id) ?? menuAnswered.get(id);
-        return node?.onClick?.call(plugin, context, checked ?? undefined);
-    };
-    const contextMenu = Object.freeze({
-        add(menu, item) {
-            menu = String(menu);
-            menuClicks ??= listen("after")("equicord:contextMenu", onMenuClick);
-            if (typeof item === "function" || decides(item)) {
-                const provider = typeof item === "function" ? item : () => [item];
-                const error = host.provideMenu(menu, true);
-                if (error) throw new Error(error);
-                if (!menuProviders.has(menu)) menuProviders.set(menu, new Set());
-                menuProviders.get(menu).add(provider);
-                menuOpens ??= listen("after")("equicord:contextMenuOpen", onMenuOpen);
-                return () => {
-                    if (menuProviders.get(menu)?.delete(provider)) host.provideMenu(menu, false);
-                };
-            }
-            const result = JSON.parse(host.addMenuItem(menu, JSON.stringify(menuSpec(item))));
-            if ("error" in result) throw new Error(result.error);
-            menuNodes(item).forEach((node, index) => menuItems.set(result.value[index], node));
-            return () => {
-                if (!menuItems.has(result.value[0])) return;
-                for (const id of result.value) menuItems.delete(id);
-                host.removeMenuItem(result.value[0]);
-            };
-        },
-    });
-
-    const chatBarButtons = new Map();
-    let chatBarClicks = null;
-    const showActive = (id, button) => host.setChatBarActive(id, !!guard("isActive", () => button.isActive?.()));
-    const chatBar = Object.freeze({
-        add(button) {
-            if (typeof button?.icon !== "string" || typeof button.tooltip !== "string" || typeof button.onClick !== "function") {
-                throw new TypeError("a chat bar button needs an icon, a tooltip and an onClick function");
-            }
-            const result = JSON.parse(host.addChatBarButton(button.icon, button.tooltip));
-            if ("error" in result) throw new Error(result.error);
-            chatBarButtons.set(result.value, button);
-            showActive(result.value, button);
-            chatBarClicks ??= listen("after")("equicord:chatBar", async ({ id }) => {
-                const clicked = chatBarButtons.get(id);
-                if (!clicked) return;
-                const channelId = JSON.parse(host.action("getChannelId", "[]")).value ?? undefined;
-                await guard("chat bar button", () => clicked.onClick({ channelId }));
-                chatBar.refresh();
-            });
-            return () => {
-                if (chatBarButtons.delete(result.value)) host.removeChatBarButton(result.value);
-            };
-        },
-        refresh() {
-            for (const [id, button] of chatBarButtons) showActive(id, button);
-        },
-    });
-
-    const popoverButtons = new Map();
-    let popoverClicks = null;
-    const messagePopover = Object.freeze({
-        add(button) {
-            if (typeof button?.icon !== "string" || typeof button.label !== "string" || typeof button.onClick !== "function") {
-                throw new TypeError("a message popover button needs an icon, a label and an onClick function");
-            }
-            const result = JSON.parse(host.addPopoverButton(button.icon, button.label));
-            if ("error" in result) throw new Error(result.error);
-            popoverButtons.set(result.value, button);
-            popoverClicks ??= listen("after")("equicord:messagePopover", ({ id, messageId }) => {
-                const clicked = popoverButtons.get(id);
-                if (!clicked) return;
-                const channelId = JSON.parse(host.action("getChannelId", "[]")).value ?? undefined;
-                const message = (channelId && guard("stores", () => stores.message(channelId, messageId))) || { id: messageId, channel_id: channelId };
-                guard("message popover button", () => clicked.onClick(message, { channelId, messageId }));
-            });
-            return () => {
-                if (popoverButtons.delete(result.value)) host.removePopoverButton(result.value);
-            };
-        },
-    });
-
-    const chromeItems = new Map();
-    let chromeClicks = null;
-    const chromeActive = (id, item) => host.setChromeActive(id, !!guard("isActive", () => item.isActive?.()));
-    const refreshChrome = (...bars) => {
-        for (const [id, { bar, item }] of chromeItems) if (bars.includes(bar)) chromeActive(id, item);
-    };
-    const addChrome = (bar, item, what) => {
-        const icon = typeof item?.icon === "string" ? item.icon : undefined;
-        const text = typeof item?.text === "string" ? item.text : undefined;
-        if (typeof item?.tooltip !== "string" || (icon ?? text) === undefined) throw new TypeError(`${what} needs a tooltip and an icon`);
-        const result = JSON.parse(host.addChromeItem(bar, icon, text, item.tooltip));
-        if ("error" in result) throw new Error(result.error);
-        chromeItems.set(result.value, { bar, item });
-        chromeActive(result.value, item);
-        chromeClicks ??= listen("after")("equicord:chrome", async ({ id }) => {
-            const clicked = chromeItems.get(id);
-            if (typeof clicked?.item.onClick !== "function") return;
-            const current = name => JSON.parse(host.action(name, "[]")).value ?? undefined;
-            await guard(what, () => clicked.item.onClick({ channelId: current("getChannelId"), guildId: current("getGuildId") }));
-            refreshChrome(clicked.bar);
-        });
-        return () => {
-            if (chromeItems.delete(result.value)) host.removeChromeItem(result.value);
-        };
-    };
-    const headerBar = Object.freeze({
-        add: button => addChrome("header", button, "a header bar button"),
-        refresh: () => refreshChrome("header"),
-    });
-    const userArea = Object.freeze({
-        add: button => addChrome("userArea", button, "a user area button"),
-        refresh: () => refreshChrome("userArea"),
-    });
-    const serverList = Object.freeze({
-        add: item => addChrome(item?.position === "above" ? "above" : "below", item, "a server list item"),
-        refresh: () => refreshChrome("above", "below"),
-        rerender: guildId => host.rebadge(guildId == null ? undefined : String(guildId)),
-    });
-
-    const keybinds = new Map();
-    let keybindPresses = null;
-    const keybindsApi = Object.freeze({
-        add({ keys, onPress, preventDefault = false } = {}) {
-            if (typeof keys !== "string" || typeof onPress !== "function") {
-                throw new TypeError("a keybind needs keys like \"ctrl+shift+k\" and an onPress function");
-            }
-            const result = JSON.parse(host.addKeybind(keys, !!preventDefault));
-            if ("error" in result) throw new Error(result.error);
-            keybinds.set(result.value, onPress);
-            keybindPresses ??= listen("after")("equicord:keybind", ({ id, ...context }) => {
-                const pressed = keybinds.get(id);
-                if (pressed) guard("keybind", () => pressed.call(plugin, context));
-            });
-            return () => {
-                if (keybinds.delete(result.value)) host.removeKeybind(result.value);
-            };
-        },
-        onKey: handler => listen("after")("equicord:key", handler),
-        modifiers: () => JSON.parse(host.keyModifiers()),
-    });
-
-    const notificationClicks = new Map();
-    let notificationClickers = null;
-    const notifications = Object.freeze({
-        show({ title, body = "", icon, onClick } = {}) {
-            const result = JSON.parse(host.showNotification(String(title ?? ""), String(body), icon == null ? undefined : String(icon)));
-            if ("error" in result) throw new Error(result.error);
-            if (typeof onClick !== "function") return;
-            notificationClicks.set(result.value, onClick);
-            while (notificationClicks.size > 256) notificationClicks.delete(notificationClicks.keys().next().value);
-            notificationClickers ??= listen("after")("equicord:notificationClick", ({ id }) => {
-                const clicked = notificationClicks.get(id);
-                notificationClicks.delete(id);
-                if (clicked) guard("notification click", () => clicked.call(plugin));
-            });
-        },
-        toast(text) {
-            if (!native.showToast) throw new Error("toasts are not available on this build");
-            native.showToast(String(text));
-        },
-    });
 
     const native = {};
     for (const name of host.natives()) {
@@ -848,179 +643,150 @@
         };
     }
 
-    const action = (name, ...args) => {
-        const result = JSON.parse(host.action(name, JSON.stringify(args)));
-        if ("error" in result) throw new Error(result.error);
-        return result.value ?? undefined;
+    const queryStore = (op, a = "", b = "") => {
+        const raw = host.storeQuery(String(op), String(a ?? ""), String(b ?? ""));
+        const parsed = raw ? JSON.parse(raw) : null;
+        return parsed === null ? undefined : parsed;
     };
-    const actionLater = (name, ...args) => new Promise((resolve, reject) => {
-        const id = host.requestId();
-        requests.set(id, { resolve, reject, action: true });
-        host.actionLater(id, name, JSON.stringify(args));
+
+    const stores = Object.freeze({
+        me: () => queryStore("me"),
+        status: () => queryStore("status") ?? { status: "online", activities: [] },
+        user: id => queryStore("user", String(id)),
+        guild: id => queryStore("guild", String(id)),
+        guilds: () => queryStore("guilds") ?? [],
+        channel: id => queryStore("channel", String(id)),
+        channels: guildId => queryStore("channels", guildId ? String(guildId) : "") ?? [],
+        activeChannelId: () => queryStore("activeChannelId") ?? null,
+        relationship: userId => queryStore("relationship", String(userId)),
+        friends: () => queryStore("relationships", "1") ?? [],
+        blocked: () => queryStore("relationships", "2") ?? [],
+        voiceState: userId => queryStore("voiceState", String(userId)),
+        voiceChannelUsers: channelId => queryStore("voiceChannelUsers", String(channelId)) ?? [],
+        presence: userId => queryStore("presence", String(userId)),
+        messages: (channelId, limit = 50) => queryStore("messages", String(channelId), String(limit)) ?? [],
+        message: (channelId, messageId) => queryStore("message", String(channelId), String(messageId)),
     });
 
-    const ApplicationCommandOptionType = Object.freeze({
-        SUB_COMMAND: 1, SUB_COMMAND_GROUP: 2, STRING: 3, INTEGER: 4, BOOLEAN: 5, USER: 6, CHANNEL: 7, ROLE: 8,
-        MENTIONABLE: 9, NUMBER: 10, ATTACHMENT: 11,
-    });
-    const ApplicationCommandInputType = Object.freeze({ BUILT_IN: 0, BUILT_IN_TEXT: 1, BUILT_IN_INTEGRATION: 2, BOT: 3, PLACEHOLDER: 4 });
-    const Opt = ApplicationCommandOptionType;
-    const commands = new Map();
-    let commandSends = null;
-
-    const sendBotMessage = (channelId, message = {}) => {
-        const guildId = stores.channel(String(channelId))?.guild_id;
-        const full = {
-            id: snowflake(),
-            channel_id: String(channelId),
-            ...guildId && { guild_id: guildId },
-            type: 0,
-            content: "",
-            flags: 64,
-            timestamp: new Date().toISOString(),
-            edited_timestamp: null,
-            tts: false,
-            mention_everyone: false,
-            mentions: [],
-            mention_roles: [],
-            attachments: [],
-            embeds: [],
-            components: [],
-            pinned: false,
-            ...message,
-            author: { id: "1", username: "Equicord", discriminator: "0000", global_name: null, avatar: null, bot: true, ...message.author },
-        };
-        equicord.gateway.dispatch("MESSAGE_CREATE", full);
-        return full;
-    };
-
-    const findOption = (args, name, fallbackValue) => args.find(arg => arg.name === name)?.value ?? fallbackValue;
-
-    const ids = {
-        [Opt.USER]: /^(?:<@!?(\d+)>|(\d+))$/,
-        [Opt.CHANNEL]: /^(?:<#(\d+)>|(\d+))$/,
-        [Opt.ROLE]: /^(?:<@&(\d+)>|(\d+))$/,
-        [Opt.MENTIONABLE]: /^(?:<@[!&]?(\d+)>|(\d+))$/,
-    };
-    const BOOLEANS = { true: true, yes: true, on: true, 1: true, false: false, no: false, off: false, 0: false };
-    const convert = (option, raw) => {
-        const choice = option.choices?.length && option.choices.find(choice => String(choice.value) === raw
-            || [choice.name, choice.label, choice.displayName].some(name => name?.toLowerCase() === raw.toLowerCase()));
-        if (choice) return choice.value;
-        if (option.choices?.length) {
-            throw new Error(`${option.name} must be one of ${option.choices.map(choice => choice.name ?? choice.label ?? choice.value).join(", ")}`);
+    const sendBotMessage = (_channelId, opts) => {
+        const title = typeof opts === "string" ? "" : (opts?.title ?? "");
+        let body = typeof opts === "string" ? opts : (opts?.content ?? "");
+        if (!body && opts && Array.isArray(opts.embeds) && opts.embeds.length > 0) {
+            const e = opts.embeds[0];
+            const parts = [e?.title, e?.description].filter(Boolean);
+            body = parts.join(" — ");
         }
-        switch (option.type) {
-            case Opt.INTEGER:
-                if (!/^-?\d+$/.test(raw)) throw new Error(`${option.name} must be a whole number`);
-                return Number(raw);
-            case Opt.NUMBER:
-                if (raw === "" || !Number.isFinite(Number(raw))) throw new Error(`${option.name} must be a number`);
-                return Number(raw);
-            case Opt.BOOLEAN:
-                if (!Object.hasOwn(BOOLEANS, raw.toLowerCase())) throw new Error(`${option.name} must be true or false`);
-                return BOOLEANS[raw.toLowerCase()];
-            case Opt.USER:
-            case Opt.CHANNEL:
-            case Opt.ROLE:
-            case Opt.MENTIONABLE: {
-                const match = ids[option.type].exec(raw);
-                if (!match) throw new Error(`${option.name} must be a mention or an id`);
-                return match[1] ?? match[2];
-            }
-            case Opt.ATTACHMENT:
-                throw new Error(`${option.name} needs a file, which a typed command cannot carry`);
-            default:
-                return raw;
-        }
-    };
-    const unquote = raw => /^"(?:[^"\\]|\\.)*"$/s.test(raw) ? raw.slice(1, -1).replace(/\\(.)/gs, "$1") : raw;
-
-    const parseArguments = (options = [], text) => {
-        const tokens = [...text.matchAll(/(?:([\p{L}\p{N}_-]+):)?(?:"(?:[^"\\]|\\.)*"|\S+)/gsu)].map(match => {
-            const named = match[1] !== undefined && options.find(option => option.name === match[1].toLowerCase());
-            return named
-                ? { option: named, raw: unquote(match[0].slice(match[1].length + 1)) }
-                : { start: match.index, end: match.index + match[0].length, raw: unquote(match[0]) };
-        });
-        const values = new Map(tokens.filter(token => token.option).map(token => [token.option, token.raw]));
-        const positional = tokens.filter(token => !token.option);
-        const open = options.filter(option => !values.has(option));
-        open.forEach((option, index) => {
-            if (!positional.length) return;
-            const last = index === open.length - 1;
-            if (last && option.type === Opt.STRING && positional.length > 1) {
-                const tail = text.slice(positional[0].start, positional.at(-1).end);
-                values.set(option, tokens.some(token => token.option) ? positional.map(token => token.raw).join(" ") : tail);
-                positional.length = 0;
-            } else values.set(option, positional.shift().raw);
-        });
-        if (positional.length) throw new Error(`Unexpected ${positional[0].raw}`);
-        const missing = options.find(option => option.required && !values.has(option));
-        if (missing) throw new Error(`${missing.name} is required`);
-        return options.filter(option => values.has(option)).map(option => ({
-            type: option.type, name: option.name, value: convert(option, values.get(option)), focused: undefined, options: [],
-        }));
+        const text = title && body ? `${title}: ${body}` : (body || title);
+        if (text) native.showToast?.(text);
     };
 
-    const runCommand = async (command, text, ctx, nonce) => {
-        const guildId = ctx.channel.guild_id;
-        // Phoenix keys the failed local echo of the cancelled send by its nonce.
-        guard(`/${command.name}`, () => equicord.gateway.dispatch("MESSAGE_DELETE", { id: nonce, channel_id: ctx.channel.id, ...guildId && { guild_id: guildId } }));
-        let target = command;
-        let args;
-        try {
-            if (command.options?.[0]?.type === Opt.SUB_COMMAND) {
-                const name = /^\S*/.exec(text)[0].toLowerCase();
-                const sub = command.options.find(option => option.name === name);
-                if (!sub) throw new Error(`Pick one of ${command.options.map(option => option.name).join(", ")}`);
-                target = { ...command, ...sub, execute: sub.execute ?? command.execute };
-                text = text.slice(name.length).trimStart();
-            }
-            args = parseArguments(target.options, text);
-        } catch (error) {
-            return sendBotMessage(ctx.channel.id, { content: `/${command.name}: ${error.message}` });
+    const registeredCommands = new Map();
+    const registerCommand = cmd => {
+        if (!cmd || typeof cmd.name !== "string" || typeof cmd.execute !== "function") {
+            throw new TypeError("command requires name and execute");
         }
-        try {
-            const result = await target.execute(args, ctx);
-            if ((command.inputType ?? ApplicationCommandInputType.BUILT_IN_TEXT) === ApplicationCommandInputType.BUILT_IN_TEXT && result?.content) {
-                await equicord.messages.send(ctx.channel.id, result.content, { nonce });
+        const key = cmd.name.trim().replace(/^\/+/, "").toLowerCase();
+        if (!key) throw new TypeError("command name must not be empty");
+        registeredCommands.get(key)?.();
+        const desc = typeof cmd.description === "string" ? cmd.description : "";
+        const usage = typeof cmd.usage === "string" ? cmd.usage : `/${key}`;
+        host.registerCommand(key, desc, usage);
+
+        const unsub = listen("before")("equicord:send", message => {
+            const raw = typeof message?.content === "string" ? message.content.trim() : "";
+            if (!raw.startsWith("/")) return message;
+            const prefix = `/${key}`;
+            const lower = raw.toLowerCase();
+            if (lower !== prefix && !lower.startsWith(`${prefix} `) && !lower.startsWith(`${prefix}\n`)) {
+                return message;
             }
-        } catch (error) {
-            log.error(`/${command.name}:`, error);
-            sendBotMessage(ctx.channel.id, {
-                content: `An error occurred while running /${command.name}:\n\`\`\`\n${error instanceof Error ? error.message : String(error)}\n\`\`\``,
+            const rawArgs = raw.slice(prefix.length).trim();
+            const args = rawArgs ? rawArgs.split(/\s+/) : [];
+            const res = cmd.execute({
+                channelId: message.channelId,
+                content: raw,
+                rawArgs,
+                args,
+                message,
             });
-        }
+            if (res && typeof res.then === "function") {
+                Promise.resolve(res).then(resolved => {
+                    if (!resolved || typeof resolved !== "object") return;
+                    if (typeof resolved.reply === "string") {
+                        sendBotMessage(message.channelId, { content: resolved.reply });
+                    } else if (typeof resolved.content === "string" && message.channelId) {
+                        void request("POST")({
+                            url: `/channels/${encodeURIComponent(message.channelId)}/messages`,
+                            body: { content: resolved.content },
+                        }).catch(err => log.error(String(err)));
+                    }
+                }).catch(err => log.error(String(err)));
+                return false;
+            }
+            if (res && typeof res === "object") {
+                if (typeof res.content === "string") {
+                    message.content = res.content;
+                    return message;
+                }
+                if (typeof res.reply === "string") {
+                    sendBotMessage(message.channelId, { content: res.reply });
+                    return false;
+                }
+                if (res.cancel === false) return message;
+            }
+            return false;
+        });
+
+        const cleanup = () => {
+            unsub();
+            if (registeredCommands.get(key) === cleanup) {
+                registeredCommands.delete(key);
+                host.unregisterCommand(key);
+            }
+        };
+        registeredCommands.set(key, cleanup);
+        return cleanup;
     };
 
-    const onCommandSend = message => {
-        const match = /^\/([^\s/]+)(?:\s+([\s\S]*))?$/u.exec(message.content);
-        const command = match && commands.get(match[1].toLowerCase());
-        if (!command) return;
-        const channel = stores.channel(message.channelId) ?? { id: message.channelId };
-        const ctx = { channel, guild: channel.guild_id ? stores.guild(channel.guild_id) : undefined };
-        if (command.predicate && !guard(`/${command.name} predicate`, () => command.predicate(ctx))) return;
-        setTimeout(runCommand, 0, command, (match[2] ?? "").trim(), ctx, message.nonce);
-        return false;
+    const commands = Object.freeze({
+        register: registerCommand,
+        list: () => JSON.parse(host.listCommands() || "[]"),
+    });
+
+    const OUTBOUND_OP_NAMES = {
+        1: "HEARTBEAT",
+        2: "IDENTIFY",
+        3: "PRESENCE_UPDATE",
+        4: "VOICE_STATE_UPDATE",
+        5: "VOICE_SERVER_PING",
+        6: "RESUME",
+        8: "REQUEST_GUILD_MEMBERS",
+        13: "CALL_CONNECT",
+        14: "LAZY_REQUEST",
+        18: "STREAM_CREATE",
+        19: "STREAM_DELETE",
+        20: "STREAM_WATCH",
+        21: "STREAM_PING",
+        22: "STREAM_SET_PAUSED",
+        28: "REQUEST_FORUM_UNREADS",
+        30: "REMOTE_COMMAND",
+        31: "REQUEST_SOUNDBOARD_SOUNDS",
+        34: "REQUEST_LAST_MESSAGES",
+        35: "SEARCH_RECENT_MEMBERS",
+        37: "GUILD_SUBSCRIPTIONS_BULK",
+        38: "GUILD_CHANNELS_RESYNC",
+        39: "REQUEST_CHANNEL_MEMBER_COUNT",
+        41: "UPDATE_TIME_SPENT_SESSION_ID",
     };
 
-    const registerCommand = command => {
-        if (typeof command?.name !== "string" || !/^[-_\p{L}\p{N}]{1,32}$/u.test(command.name) || command.name !== command.name.toLowerCase()) {
-            throw new TypeError("a command name is 1 to 32 lowercase letters, digits, - or _");
-        }
-        if (typeof command.execute !== "function" && !command.options?.every(option => option.type === Opt.SUB_COMMAND && option.execute)) {
-            throw new TypeError(`command ${command.name} needs an execute function`);
-        }
-        if (command.options?.[0]?.type === Opt.SUB_COMMAND && !command.options.every(option => option.type === Opt.SUB_COMMAND)) {
-            throw new TypeError("When specifying sub-command options, all options must be sub-commands.");
-        }
-        if (commands.has(command.name)) throw new Error(`Command '${command.name}' already exists.`);
-        commands.set(command.name, command);
-        commandSends ??= listen("before")("equicord:send", onCommandSend);
-        return () => commands.get(command.name) === command && unregisterCommand(command.name);
+    const outboundKey = opOrName => {
+        if (opOrName === "*" || opOrName === undefined || opOrName === null) return "equicord:out:*";
+        if (typeof opOrName === "number") return `equicord:out:${OUTBOUND_OP_NAMES[opOrName] ?? "UNKNOWN"}`;
+        const str = String(opOrName).trim();
+        if (str === "*") return "equicord:out:*";
+        if (/^\d+$/.test(str)) return `equicord:out:${OUTBOUND_OP_NAMES[Number(str)] ?? "UNKNOWN"}`;
+        return `equicord:out:${str.toUpperCase()}`;
     };
-    const unregisterCommand = name => commands.delete(name);
 
     const equicord = Object.freeze({
         name: manifest.name,
@@ -1030,29 +796,36 @@
         definePluginSettings,
         log,
         storage,
+        stores,
+        commands,
         gateway: Object.freeze({
             before: listen("before"),
             on: listen("after"),
-            dispatch(event, data) {
-                const error = host.dispatch(String(event), JSON.stringify(data));
-                if (error) throw new Error(error);
+            beforeSend: (opOrName, handler) => listen("before")(outboundKey(opOrName), frame => {
+                const res = handler(frame.d, frame);
+                if (res === false) return false;
+                if (res !== undefined) {
+                    return { ...frame, d: res };
+                }
+                return frame;
+            }),
+            onSend: (opOrName, handler) => listen("after")(outboundKey(opOrName), frame => {
+                handler(frame.d, frame);
+            }),
+            send(op, d = null) {
+                const res = JSON.parse(host.sendGateway(Number(op) | 0, JSON.stringify(d === undefined ? null : d)));
+                if (res.error !== undefined) throw new Error(res.error);
             },
         }),
         RestAPI: Object.freeze({
             get: request("GET"), post: request("POST"), put: request("PUT"), patch: request("PATCH"), del: request("DELETE"),
+            onBeforeRequest: handler => listen("before")("equicord:rest-before", req => {
+                const res = handler(req);
+                if (res === false || res?.cancel) return false;
+                return req;
+            }),
         }),
         native: Object.freeze(native),
-        contextMenu,
-        chatBar,
-        messagePopover,
-        headerBar,
-        userArea,
-        serverList,
-        channelList: Object.freeze({
-            rerender: channelId => host.rerenderChannels(channelId == null ? undefined : String(channelId)),
-        }),
-        keybinds: keybindsApi,
-        notifications,
         messages: Object.freeze({
             onBeforeSend: handler => listen("before")("equicord:send", message => {
                 if (handler(message.channelId, message)?.cancel) return false;
@@ -1062,67 +835,9 @@
                 if (handler(message.channelId, message.messageId, message)?.cancel) return false;
                 return message;
             }),
-            send(channelId, content, options = {}) {
-                const { messageReference, allowedMentions, flags, stickerIds, nonce, tts } = options;
-                return request("POST")({
-                    url: messagePath(channelId),
-                    body: {
-                        content,
-                        nonce: nonce ?? snowflake(),
-                        tts: !!tts,
-                        flags,
-                        sticker_ids: stickerIds,
-                        allowed_mentions: allowedMentions,
-                        message_reference: messageReference && { fail_if_not_exists: false, ...messageReference },
-                    },
-                }).then(body);
-            },
-            edit: (channelId, messageId, edit) => request("PATCH")({
-                url: messagePath(channelId, messageId),
-                body: typeof edit === "string" ? { content: edit } : edit,
-            }).then(body),
-            delete: (channelId, messageId) => request("DELETE")(messagePath(channelId, messageId)).then(() => undefined),
-            react: (channelId, messageId, emoji) => request("PUT")(reactionPath(channelId, messageId, emoji, "@me")).then(() => undefined),
-            unreact: (channelId, messageId, emoji, userId = "@me") =>
-                request("DELETE")(reactionPath(channelId, messageId, emoji, userId)).then(() => undefined),
-            fetch: (channelId, query = {}) => request("GET")({ url: messagePath(channelId), query }).then(body),
-            rerender(messageId) {
-                host.rerender(messageId === undefined ? undefined : String(messageId));
-            },
-        }),
-        actions: Object.freeze({
-            getChannelId: () => action("getChannelId"),
-            onChannelSelect: handler => listen("after")("equicord:channelSelect", data => handler(data.channelId, data.messageId ?? undefined)),
-            openChannel: (channelId, guildId) => action("openChannel", String(channelId), guildId == null ? null : String(guildId)),
-            jumpToMessage: (channelId, messageId, guildId) =>
-                action("jumpToMessage", String(channelId), String(messageId), guildId == null ? null : String(guildId)),
-            openDm: userId => action("openDm", String(userId)),
-            copyToClipboard: text => action("copyToClipboard", String(text)),
-            openUrl: url => action("openUrl", String(url)),
-            toggleSelfMute: () => action("toggleSelfMute"),
-            toggleSelfDeaf: () => action("toggleSelfDeaf"),
-            getGuildId: () => action("getGuildId"),
-            onGuildSelect: handler => listen("after")("equicord:guildSelect", data => handler(data.guildId ?? undefined)),
-            getVoiceChannelId: () => action("getVoiceChannelId"),
-            joinVoiceChannel: channelId => action("joinVoiceChannel", String(channelId)),
-            leaveVoiceChannel: () => action("leaveVoiceChannel"),
-            setStatus: (status, expiresInMs) => action("setStatus", String(status), expiresInMs ?? null),
-            setCustomStatus: (text, { emoji, clearAfter } = {}) =>
-                action("setCustomStatus", String(text), emoji == null || typeof emoji === "string" ? emoji ?? null : { id: String(emoji.id), name: String(emoji.name ?? "") }, clearAfter ?? null),
-            soundNames: () => action("soundNames"),
-            playSound: name => action("playSound", String(name)),
-            playAudio: (source, volume = 1) =>
-                actionLater("playAudio", typeof source === "string" ? source : Array.from(source instanceof ArrayBuffer ? new Uint8Array(source) : source), Number(volume)),
-            readClipboard: () => actionLater("readClipboard"),
-        }),
-        composer: Object.freeze({
-            getText: () => action("getText"),
-            setText: text => action("setText", String(text)),
-            insertText: text => action("insertText", String(text)),
-        }),
-        profiles: Object.freeze({
-            rerender(userId) {
-                host.rerenderProfiles(userId === undefined ? undefined : String(userId));
+            sendBotMessage,
+            updateMessage(channelId, messageId, patch = {}) {
+                return Boolean(host.updateMessage(String(channelId), String(messageId), JSON.stringify(patch ?? {})));
             },
         }),
         users: Object.freeze({
@@ -1131,21 +846,753 @@
                 return user ? JSON.parse(user) : undefined;
             },
         }),
-        stores: Object.freeze(stores),
-        modal,
-        commands: Object.freeze({
-            register: registerCommand,
-            unregister: unregisterCommand,
-            sendBotMessage,
-            findOption,
-            ApplicationCommandOptionType,
-            ApplicationCommandInputType,
-            OptionalMessageOption: Object.freeze({ name: "message", description: "Your message", type: Opt.STRING, required: false }),
-            RequiredMessageOption: Object.freeze({ name: "message", description: "Your message", type: Opt.STRING, required: true }),
+        files: Object.freeze({
+            pickJson() {
+                return new Promise((resolve, reject) => {
+                    const id = host.requestId();
+                    requests.set(id, { resolve, reject, file: "pick" });
+                    host.pickFile(id);
+                });
+            },
+            saveJson(defaultName, content) {
+                return new Promise((resolve, reject) => {
+                    const id = host.requestId();
+                    requests.set(id, { resolve, reject, file: "save" });
+                    host.saveFile(id, String(defaultName), String(content));
+                });
+            },
+        }),
+        dataStore: (() => {
+            const callStore = (storeName, op, payload) => {
+                const res = JSON.parse(host.dataStoreOp(storeName, op, JSON.stringify(payload ?? {})));
+                if (res.error !== undefined) throw new Error(res.error);
+                return res.value;
+            };
+            const makeApi = (storeName = null) => Object.freeze({
+                async get(key) {
+                    const res = callStore(storeName, "get", { key: String(key) });
+                    return res.found ? res.value : undefined;
+                },
+                async set(key, value) {
+                    callStore(storeName, "set", { key: String(key), value: value === undefined ? null : value });
+                },
+                async getMany(keys) {
+                    const arr = callStore(storeName, "getMany", { keys: Array.from(keys, String) });
+                    return arr.map(v => (v === null ? undefined : v));
+                },
+                async setMany(entries) {
+                    callStore(storeName, "setMany", {
+                        entries: Array.from(entries, ([k, v]) => [String(k), v === undefined ? null : v]),
+                    });
+                },
+                async update(key, updater) {
+                    const res = callStore(storeName, "get", { key: String(key) });
+                    const next = await updater(res.found ? res.value : undefined);
+                    callStore(storeName, "set", { key: String(key), value: next === undefined ? null : next });
+                },
+                async del(key) {
+                    callStore(storeName, "del", { key: String(key) });
+                },
+                async delMany(keys) {
+                    callStore(storeName, "delMany", { keys: Array.from(keys, String) });
+                },
+                async clear() {
+                    callStore(storeName, "clear", {});
+                },
+                async keys() {
+                    return callStore(storeName, "keys", {});
+                },
+                async values() {
+                    return callStore(storeName, "values", {});
+                },
+                async entries() {
+                    return callStore(storeName, "entries", {});
+                },
+            });
+            const def = makeApi(null);
+            return Object.freeze({
+                ...def,
+                createStore(dbName, storeName) {
+                    return makeApi(`${String(dbName)}__${String(storeName)}`);
+                },
+            });
+        })(),
+        notifications: Object.freeze({
+            show(data) {
+                const payload = typeof data === "string"
+                    ? { title: "Equicord", body: data }
+                    : {
+                        title: String(data?.title ?? ""),
+                        body: String(data?.body ?? ""),
+                        icon: data?.icon ? String(data.icon) : undefined,
+                        image: data?.image ? String(data.image) : undefined,
+                        color: data?.color ? String(data.color) : undefined,
+                        noPersist: Boolean(data?.noPersist),
+                    };
+                host.notificationOp("show", JSON.stringify(payload));
+            },
+            getLog() {
+                return JSON.parse(host.notificationOp("log", "{}"));
+            },
+            delete(id) {
+                return Boolean(JSON.parse(host.notificationOp("delete", JSON.stringify({ id: String(id) }))));
+            },
+            clear() {
+                host.notificationOp("clear", "{}");
+            },
+        }),
+        badges: Object.freeze({
+            BadgePosition: Object.freeze({ START: 0, END: 1 }),
+            add(badge) {
+                const res = JSON.parse(host.badgeOp("add", JSON.stringify(badge ?? {})));
+                if (res.error !== undefined) throw new Error(res.error);
+                return () => {
+                    host.badgeOp("remove", JSON.stringify({ id: String(badge.id) }));
+                };
+            },
+            remove(id) {
+                const res = JSON.parse(host.badgeOp("remove", JSON.stringify({ id: String(id) })));
+                return Boolean(res.ok);
+            },
+            get(userId) {
+                return JSON.parse(host.badgeOp("get", JSON.stringify({ userId: String(userId) })));
+            },
+            list() {
+                return JSON.parse(host.badgeOp("list", "{}"));
+            },
+        }),
+        cloud: Object.freeze({
+            status() {
+                return JSON.parse(host.cloudOp("status"));
+            },
+            push() {
+                host.cloudOp("push");
+            },
+            pull() {
+                host.cloudOp("pull");
+            },
+        }),
+        ui: (() => {
+            const enrichClick = payload => {
+                if (!payload || typeof payload !== "object") return payload;
+                const ev = { ...payload };
+                if (ev.channelId && !ev.guildId) {
+                    const ch = stores.channel(ev.channelId);
+                    if (ch && ch.guild_id) ev.guildId = ch.guild_id;
+                }
+                if (ev.channelId && ev.messageId && !ev.userId) {
+                    const msg = stores.message(ev.channelId, ev.messageId);
+                    if (msg && msg.author && msg.author.id) ev.userId = msg.author.id;
+                }
+                return ev;
+            };
+            const makeSlot = slot => Object.freeze({
+                add(id, meta = {}, target = "") {
+                    const itemId = String(id);
+                    const tgt = String(target ?? "");
+                    const key = `${slot}\0${tgt}\0${itemId}`;
+                    const res = JSON.parse(host.extensionOp("register", JSON.stringify({
+                        slot,
+                        target: tgt,
+                        id: itemId,
+                        meta: meta ?? {},
+                    })));
+                    if (res.error !== undefined) throw new Error(res.error);
+                    const prev = extensionHandlers.get(key);
+                    if (prev) {
+                        prev();
+                        extensionHandlers.delete(key);
+                    }
+                    const unsubs = [];
+                    if (typeof meta?.onClick === "function") {
+                        const handler = meta.onClick;
+                        unsubs.push(listen("after")("equicord:extension-click", payload => {
+                            if (!payload) return;
+                            if (payload.slot !== slot || payload.owner !== manifest.name || payload.id !== itemId) return;
+                            const eventTarget = payload.target || payload.messageId || payload.userId || payload.channelId || payload.guildId;
+                            if (tgt && eventTarget && String(eventTarget) !== String(tgt)) return;
+                            guard(`ui:${slot}:${itemId}`, () => handler(enrichClick(payload)));
+                        }));
+                    }
+                    if (typeof meta?.onContextMenu === "function") {
+                        const handler = meta.onContextMenu;
+                        unsubs.push(listen("after")("equicord:extension-context", payload => {
+                            if (!payload) return;
+                            if (payload.slot !== slot || payload.owner !== manifest.name || payload.id !== itemId) return;
+                            const eventTarget = payload.target || payload.messageId || payload.userId || payload.channelId || payload.guildId;
+                            if (tgt && eventTarget && String(eventTarget) !== String(tgt)) return;
+                            guard(`ui-ctx:${slot}:${itemId}`, () => handler(enrichClick(payload)));
+                        }));
+                    }
+                    if (typeof meta?.onAction === "function") {
+                        const handler = meta.onAction;
+                        unsubs.push(listen("after")("equicord:extension-action", payload => {
+                            if (!payload) return;
+                            if (payload.slot !== slot || payload.owner !== manifest.name || payload.id !== itemId) return;
+                            const eventTarget = payload.target || payload.messageId || payload.userId || payload.channelId || payload.guildId;
+                            if (tgt && eventTarget && String(eventTarget) !== String(tgt)) return;
+                            guard(`ui-act:${slot}:${itemId}`, () => handler(enrichClick(payload)));
+                        }));
+                    }
+                    if (unsubs.length > 0) {
+                        extensionHandlers.set(key, () => {
+                            for (const fn of unsubs) fn();
+                        });
+                    }
+                    return () => {
+                        const unsub = extensionHandlers.get(key);
+                        if (unsub) {
+                            unsub();
+                            extensionHandlers.delete(key);
+                        }
+                        host.extensionOp("unregister", JSON.stringify({ slot, target: tgt, id: itemId }));
+                    };
+                },
+                update(id, patch = {}, target = "") {
+                    const itemId = String(id);
+                    const tgt = String(target ?? "");
+                    const res = JSON.parse(host.extensionOp("update", JSON.stringify({
+                        slot,
+                        target: tgt,
+                        id: itemId,
+                        patch: patch ?? {},
+                    })));
+                    return Boolean(res.ok);
+                },
+                remove(id, target = "") {
+                    const itemId = String(id);
+                    const tgt = String(target ?? "");
+                    const key = `${slot}\0${tgt}\0${itemId}`;
+                    const unsub = extensionHandlers.get(key);
+                    if (unsub) {
+                        unsub();
+                        extensionHandlers.delete(key);
+                    }
+                    const res = JSON.parse(host.extensionOp("unregister", JSON.stringify({
+                        slot,
+                        target: tgt,
+                        id: itemId,
+                    })));
+                    return Boolean(res.ok);
+                },
+                list(target = "") {
+                    return JSON.parse(host.extensionOp("list", JSON.stringify({ slot, target: String(target ?? "") })));
+                },
+            });
+            const bindContextMenu = (key, target, itemId, parentHandler, childHandlers) => {
+                const prev = contextMenuHandlers.get(key);
+                if (prev?.unsub) prev.unsub();
+                let unsub = null;
+                if (parentHandler || childHandlers.size > 0) {
+                    unsub = listen("after")("equicord:context-menu-click", payload => {
+                        if (!payload || payload.owner !== manifest.name) return;
+                        if (target && payload.target && payload.target !== target) return;
+                        if (payload.id === itemId && parentHandler) {
+                            guard(`contextMenu:${itemId}`, () => parentHandler(enrichClick(payload)));
+                            return;
+                        }
+                        const childFn = childHandlers.get(payload.id);
+                        if (childFn) {
+                            guard(`contextMenu:${payload.id}`, () => childFn(enrichClick(payload)));
+                        }
+                    });
+                }
+                if (unsub || parentHandler || childHandlers.size > 0) {
+                    contextMenuHandlers.set(key, { parentHandler, childHandlers, unsub });
+                } else {
+                    contextMenuHandlers.delete(key);
+                }
+            };
+            return Object.freeze({
+                contextMenus: Object.freeze({
+                    add(navId, item) {
+                        const target = String(navId);
+                        const id = String(item?.id ?? `${target}-${Math.random().toString(36).slice(2, 8)}`);
+                        const key = `${target}\0${id}`;
+                        const childHandlers = new Map();
+                        const sanitizeItem = raw => {
+                            if (!raw || typeof raw !== "object") return {};
+                            const out = { ...raw };
+                            delete out.onClick;
+                            if (Array.isArray(raw.children)) {
+                                out.children = raw.children.map(ch => {
+                                    if (!ch || typeof ch !== "object") return ch;
+                                    const copy = { ...ch };
+                                    if (typeof ch.onClick === "function") {
+                                        const cid = String(ch.id ?? ch.label ?? "");
+                                        if (cid) childHandlers.set(cid, ch.onClick);
+                                    }
+                                    delete copy.onClick;
+                                    return copy;
+                                });
+                            }
+                            return out;
+                        };
+                        const res = JSON.parse(host.extensionOp("register", JSON.stringify({
+                            slot: "context_menu",
+                            target,
+                            id,
+                            meta: sanitizeItem(item),
+                        })));
+                        if (res.error !== undefined) throw new Error(res.error);
+                        const parentHandler = typeof item?.onClick === "function" ? item.onClick : null;
+                        bindContextMenu(key, target, id, parentHandler, childHandlers);
+                        return () => {
+                            const entry = contextMenuHandlers.get(key);
+                            if (entry) {
+                                entry.unsub?.();
+                                contextMenuHandlers.delete(key);
+                            }
+                            host.extensionOp("unregister", JSON.stringify({ slot: "context_menu", target, id }));
+                        };
+                    },
+                    update(navId, id, patch = {}) {
+                        const target = String(navId);
+                        const itemId = String(id);
+                        const key = `${target}\0${itemId}`;
+                        const clean = patch && typeof patch === "object" ? { ...patch } : {};
+                        const prev = contextMenuHandlers.get(key);
+                        let parentHandler = prev?.parentHandler ?? null;
+                        let childHandlers = prev?.childHandlers ?? new Map();
+                        let rebind = false;
+                        if (patch && typeof patch === "object" && Object.hasOwn(patch, "onClick")) {
+                            parentHandler = typeof patch.onClick === "function" ? patch.onClick : null;
+                            rebind = true;
+                        }
+                        delete clean.onClick;
+                        if (Array.isArray(clean.children)) {
+                            childHandlers = new Map();
+                            clean.children = clean.children.map(ch => {
+                                if (!ch || typeof ch !== "object") return ch;
+                                const copy = { ...ch };
+                                if (typeof ch.onClick === "function") {
+                                    const cid = String(ch.id ?? ch.label ?? "");
+                                    if (cid) childHandlers.set(cid, ch.onClick);
+                                }
+                                delete copy.onClick;
+                                return copy;
+                            });
+                            rebind = true;
+                        }
+                        const res = JSON.parse(host.extensionOp("update", JSON.stringify({
+                            slot: "context_menu",
+                            target,
+                            id: itemId,
+                            patch: clean,
+                        })));
+                        if (res.ok && rebind) {
+                            bindContextMenu(key, target, itemId, parentHandler, childHandlers);
+                        }
+                        return Boolean(res.ok);
+                    },
+                    remove(navId, id) {
+                        const target = String(navId);
+                        const itemId = String(id);
+                        const key = `${target}\0${itemId}`;
+                        const entry = contextMenuHandlers.get(key);
+                        if (entry) {
+                            entry.unsub?.();
+                            contextMenuHandlers.delete(key);
+                        }
+                        const res = JSON.parse(host.extensionOp("unregister", JSON.stringify({
+                            slot: "context_menu",
+                            target,
+                            id: itemId,
+                        })));
+                        return Boolean(res.ok);
+                    },
+                    list(navId = "") {
+                        return JSON.parse(host.extensionOp("list", JSON.stringify({
+                            slot: "context_menu",
+                            target: String(navId ?? ""),
+                        })));
+                    },
+                }),
+                messageDecorations: makeSlot("message_decoration"),
+                messageAccessories: makeSlot("message_accessory"),
+                messagePopover: makeSlot("message_popover"),
+                chatButtons: makeSlot("chat_button"),
+                userArea: makeSlot("user_area"),
+                headerBar: makeSlot("header_bar"),
+                memberList: makeSlot("member_list"),
+                serverList: makeSlot("server_list"),
+                nicknameIcons: makeSlot("nickname_icon"),
+                profileSections: makeSlot("profile_section"),
+                modals: Object.freeze({
+                    alert(title, body = "") {
+                        const opts = typeof title === "object" && title !== null ? title : { title: String(title ?? ""), body: String(body ?? "") };
+                        const res = JSON.parse(host.modalOp("alert", JSON.stringify({
+                            title: String(opts.title ?? "Equicord"),
+                            body: String(opts.body ?? opts.message ?? ""),
+                        })));
+                        return Boolean(res.ok);
+                    },
+                    confirm(opts) {
+                        const o = typeof opts === "string" ? { title: manifest.name, body: opts } : (opts ?? {});
+                        const id = nextModalId++;
+                        let cleanup = null;
+                        if (typeof o.onConfirm === "function") {
+                            const handler = o.onConfirm;
+                            let unsubConfirm = null;
+                            let unsubClose = null;
+                            cleanup = () => {
+                                unsubConfirm?.();
+                                unsubClose?.();
+                                unsubConfirm = null;
+                                unsubClose = null;
+                                modalConfirmHandlers.delete(id);
+                            };
+                            unsubConfirm = listen("after")("equicord:modal-confirm", payload => {
+                                if (!payload || payload.owner !== manifest.name || payload.id !== id) return;
+                                cleanup();
+                                guard(`modal:${id}`, () => handler(payload));
+                            });
+                            unsubClose = listen("after")("equicord:modal-close", payload => {
+                                if (!payload || payload.owner !== manifest.name || payload.id !== id) return;
+                                cleanup();
+                            });
+                            modalConfirmHandlers.set(id, cleanup);
+                        }
+                        const res = JSON.parse(host.modalOp("confirm", JSON.stringify({
+                            id,
+                            title: String(o.title ?? manifest.name),
+                            body: String(o.body ?? o.message ?? ""),
+                            confirmText: o.confirmText ? String(o.confirmText) : "Confirm",
+                        })));
+                        if (!res?.native) cleanup?.();
+                        return { id, native: Boolean(res?.native) };
+                    },
+                    open(opts) {
+                        const o = typeof opts === "string" ? { title: manifest.name, body: opts } : (opts ?? {});
+                        if (o.body && typeof o.body === "object") {
+                            const id = nextModalId++;
+                            let unsubAction = null;
+                            let unsubClose = null;
+                            const cleanup = () => {
+                                unsubAction?.();
+                                unsubClose?.();
+                                unsubAction = null;
+                                unsubClose = null;
+                                modalConfirmHandlers.delete(id);
+                            };
+                            if (typeof o.onAction === "function") {
+                                const handler = o.onAction;
+                                unsubAction = listen("after")("equicord:modal-action", payload => {
+                                    if (!payload || payload.owner !== manifest.name || payload.id !== id) return;
+                                    guard(`modal:${id}:action`, () => handler(String(payload.action ?? ""), payload.value));
+                                });
+                            }
+                            unsubClose = listen("after")("equicord:modal-close", payload => {
+                                if (!payload || payload.owner !== manifest.name || payload.id !== id) return;
+                                cleanup();
+                                if (typeof o.onClose === "function") {
+                                    guard(`modal:${id}:close`, () => o.onClose());
+                                }
+                            });
+                            modalConfirmHandlers.set(id, cleanup);
+                            const res = JSON.parse(host.modalOp("openCustom", JSON.stringify({
+                                id,
+                                title: o.title !== undefined ? String(o.title) : "",
+                                size: o.size ? String(o.size) : "lg",
+                                body: o.body,
+                                footer: Array.isArray(o.footer) ? o.footer : [],
+                            })));
+                            if (!res?.native) cleanup();
+                            return Object.freeze({
+                                id,
+                                native: Boolean(res?.native),
+                                update(next = {}) {
+                                    const upd = JSON.parse(host.modalOp("updateCustom", JSON.stringify({
+                                        id,
+                                        ...(next.title !== undefined ? { title: String(next.title) } : {}),
+                                        ...(next.size !== undefined ? { size: String(next.size) } : {}),
+                                        ...(next.body !== undefined ? { body: next.body } : {}),
+                                        ...(Array.isArray(next.footer) ? { footer: next.footer } : {}),
+                                    })));
+                                    return Boolean(upd.ok);
+                                },
+                                close() {
+                                    cleanup();
+                                    const cl = JSON.parse(host.modalOp("closeCustom", JSON.stringify({ id })));
+                                    return Boolean(cl.ok);
+                                },
+                            });
+                        }
+                        if (typeof o.onConfirm === "function" || o.confirmText) {
+                            return this.confirm(o);
+                        }
+                        return this.alert(o);
+                    },
+                }),
+                list(slot = "", target = "") {
+                    return JSON.parse(host.extensionOp("list", JSON.stringify({ slot: String(slot), target: String(target) })));
+                },
+                counts() {
+                    return JSON.parse(host.extensionOp("counts", "{}"));
+                },
+                setHidden(slot, id, hidden, owner = "") {
+                    const res = JSON.parse(host.extensionOp("setHidden", JSON.stringify({
+                        slot: String(slot),
+                        id: String(id),
+                        hidden: Boolean(hidden),
+                        owner: owner ? String(owner) : undefined,
+                    })));
+                    return Boolean(res.ok);
+                },
+            });
+        })(),
+        notices: (() => {
+            return Object.freeze({
+                show(def) {
+                    const raw = typeof def === "string" ? { message: def } : (def ?? {});
+                    const onOkClick = typeof raw.onOkClick === "function"
+                        ? raw.onOkClick
+                        : (typeof raw.onClick === "function" ? raw.onClick : null);
+                    const { onOkClick: _a, onClick: _b, ...payload } = raw;
+                    const res = JSON.parse(host.noticeOp("show", JSON.stringify(payload)));
+                    if (res.error !== undefined) throw new Error(res.error);
+                    if (onOkClick && res.id) {
+                        const id = String(res.id);
+                        let unsubAction = null;
+                        let unsubDismiss = null;
+                        const cleanup = () => {
+                            unsubAction?.();
+                            unsubDismiss?.();
+                            unsubAction = null;
+                            unsubDismiss = null;
+                            noticeCallbacks.delete(id);
+                        };
+                        unsubAction = listen("after")("equicord:notice-action", event => {
+                            if (!event || String(event.id) !== id) return;
+                            cleanup();
+                            guard(`notice:${id}`, () => onOkClick(event));
+                        });
+                        unsubDismiss = listen("after")("equicord:notice-dismiss", event => {
+                            if (!event || String(event.id) !== id) return;
+                            cleanup();
+                        });
+                        noticeCallbacks.set(id, cleanup);
+                    }
+                    return res.id;
+                },
+                pop() {
+                    const popped = JSON.parse(host.noticeOp("pop", "{}")) ?? undefined;
+                    if (popped?.id) {
+                        const id = String(popped.id);
+                        const unsub = noticeCallbacks.get(id);
+                        if (unsub) {
+                            unsub();
+                            noticeCallbacks.delete(id);
+                        }
+                    }
+                    return popped;
+                },
+                dismiss(id) {
+                    const key = String(id);
+                    const unsub = noticeCallbacks.get(key);
+                    if (unsub) {
+                        unsub();
+                        noticeCallbacks.delete(key);
+                    }
+                    const res = JSON.parse(host.noticeOp("dismiss", JSON.stringify({ id: key })));
+                    return Boolean(res.ok);
+                },
+                current() {
+                    return JSON.parse(host.noticeOp("current", "{}")) ?? undefined;
+                },
+                list() {
+                    return JSON.parse(host.noticeOp("list", "{}"));
+                },
+            });
+        })(),
+        styles: Object.freeze({
+            getQuickCss() {
+                return JSON.parse(host.styleOp("getQuickCss", "{}")).value ?? "";
+            },
+            setQuickCss(css) {
+                const res = JSON.parse(host.styleOp("setQuickCss", JSON.stringify({ css: String(css ?? "") })));
+                if (res.error !== undefined) throw new Error(res.error);
+            },
+            listThemes() {
+                return JSON.parse(host.styleOp("listThemes", "{}")).value ?? [];
+            },
+            readTheme(name) {
+                const res = JSON.parse(host.styleOp("readTheme", JSON.stringify({ name: String(name) })));
+                if (res.error !== undefined) throw new Error(res.error);
+                return res.value;
+            },
+            writeTheme(name, css) {
+                const res = JSON.parse(host.styleOp("writeTheme", JSON.stringify({ name: String(name), css: String(css ?? "") })));
+                if (res.error !== undefined) throw new Error(res.error);
+            },
+            deleteTheme(name) {
+                const res = JSON.parse(host.styleOp("deleteTheme", JSON.stringify({ name: String(name) })));
+                if (res.error !== undefined) throw new Error(res.error);
+            },
+            register(id, css) {
+                const res = JSON.parse(host.styleOp("register", JSON.stringify({ id: String(id), css: String(css ?? "") })));
+                if (res.error !== undefined) throw new Error(res.error);
+                return () => {
+                    host.styleOp("unregister", JSON.stringify({ id: String(id) }));
+                };
+            },
+            setEnabled(id, enabled) {
+                const res = JSON.parse(host.styleOp("setEnabled", JSON.stringify({ id: String(id), enabled: Boolean(enabled) })));
+                return Boolean(res.ok);
+            },
+            unregister(id) {
+                const res = JSON.parse(host.styleOp("unregister", JSON.stringify({ id: String(id) })));
+                return Boolean(res.ok);
+            },
+            list() {
+                return JSON.parse(host.styleOp("list", "{}")).value ?? [];
+            },
+        }),
+        userSettings: Object.freeze({
+            get(key, fallback) {
+                const res = JSON.parse(host.userSettingsOp("get", JSON.stringify({ key: String(key) })));
+                return res.value === null || res.value === undefined ? fallback : res.value;
+            },
+            getAll() {
+                return JSON.parse(host.userSettingsOp("getAll", "{}")).value ?? {};
+            },
+            getProto() {
+                return JSON.parse(host.userSettingsOp("getProto", "{}")).value ?? null;
+            },
+            update(patch) {
+                const body = patch && typeof patch === "object" ? patch : {};
+                host.userSettingsOp("applyPatch", JSON.stringify({ patch: body }));
+                return equicord.RestAPI.patch({ url: "/users/@me/settings", body });
+            },
+            onChange(handler) {
+                const off1 = listen("after")("USER_SETTINGS_UPDATE", data => handler(data, "USER_SETTINGS_UPDATE"));
+                const off2 = listen("after")("USER_SETTINGS_PROTO_UPDATE", data => handler(data, "USER_SETTINGS_PROTO_UPDATE"));
+                return () => { off1(); off2(); };
+            },
+        }),
+        audio: (() => {
+            const resolveAudio = (url, opts = {}) => {
+                let state = { url: String(url), volume: Number(opts?.volume ?? 1), speed: Number(opts?.speed ?? 1) };
+                for (const fn of audioProcessors.values()) {
+                    try {
+                        const next = fn(state);
+                        if (typeof next === "string" && next) state = { ...state, url: next };
+                        else if (next && typeof next === "object") state = { ...state, ...next };
+                    } catch { }
+                }
+                return state;
+            };
+            return Object.freeze({
+                registerProcessor(id, fn) {
+                    const key = String(id);
+                    audioProcessors.set(key, fn);
+                    return () => { audioProcessors.delete(key); };
+                },
+                unregisterProcessor(id) {
+                    return audioProcessors.delete(String(id));
+                },
+                resolve: resolveAudio,
+                createPlayer(url, opts = {}) {
+                    let curUrl = String(url);
+                    let curVol = Number(opts?.volume ?? 1);
+                    let curSpeed = Number(opts?.speed ?? 1);
+                    let curLoop = Boolean(opts?.loop);
+                    const created = JSON.parse(host.audioOp("create", JSON.stringify({
+                        url: curUrl, volume: curVol, speed: curSpeed, loop: curLoop,
+                    })));
+                    if (created.error !== undefined) throw new Error(created.error);
+                    const id = created.id;
+                    return Object.freeze({
+                        id,
+                        play() {
+                            const resolved = resolveAudio(curUrl, { volume: curVol, speed: curSpeed });
+                            const res = JSON.parse(host.audioOp("play", JSON.stringify({
+                                id, url: resolved.url, volume: resolved.volume, speed: resolved.speed,
+                            })));
+                            if (res.error !== undefined) throw new Error(res.error);
+                        },
+                        stop() {
+                            return Boolean(JSON.parse(host.audioOp("stop", JSON.stringify({ id }))).ok);
+                        },
+                        setVolume(v) {
+                            curVol = Number(v);
+                            host.audioOp("update", JSON.stringify({ id, volume: curVol }));
+                        },
+                        setSpeed(s) {
+                            curSpeed = Number(s);
+                            host.audioOp("update", JSON.stringify({ id, speed: curSpeed }));
+                        },
+                        setUrl(u) {
+                            curUrl = String(u);
+                            host.audioOp("update", JSON.stringify({ id, url: curUrl }));
+                        },
+                        isPlaying() {
+                            return Boolean(JSON.parse(host.audioOp("isPlaying", JSON.stringify({ id }))).value);
+                        },
+                        delete() {
+                            return Boolean(JSON.parse(host.audioOp("delete", JSON.stringify({ id }))).ok);
+                        },
+                    });
+                },
+                list() {
+                    return JSON.parse(host.audioOp("list", "{}")).value ?? [];
+                },
+                setVolumeScale(scale) {
+                    host.audioOp("setVolumeScale", JSON.stringify({ scale: Number(scale) }));
+                },
+                setSoundVolume(match, scale) {
+                    host.audioOp("setSoundVolume", JSON.stringify({ match: String(match), scale: Number(scale) }));
+                },
+                setSoundRemap(match, target) {
+                    host.audioOp("setSoundRemap", JSON.stringify({ match: String(match), target: String(target) }));
+                },
+                setUrlRewrite(match, url) {
+                    const res = JSON.parse(host.audioOp("setUrlRewrite", JSON.stringify({ match: String(match), url: String(url) })));
+                    if (res.error !== undefined) throw new Error(res.error);
+                },
+                clearRules() {
+                    host.audioOp("clearRules", "{}");
+                },
+            });
+        })(),
+        localSocket: Object.freeze({
+            sendUdp(port, payload) {
+                const data = typeof payload === "string" ? payload : JSON.stringify(payload);
+                const res = JSON.parse(host.localSocketOp("sendUdp", JSON.stringify({ port: Number(port) | 0, data })));
+                if (res.error !== undefined) throw new Error(res.error);
+                return Number(res.bytes ?? 0);
+            },
+            connectWs(url, callbacks = {}) {
+                const res = JSON.parse(host.localSocketOp("connectWs", JSON.stringify({ url: String(url) })));
+                if (res.error !== undefined) throw new Error(res.error);
+                const id = res.id;
+                localWsCallbacks.set(id, callbacks ?? {});
+                return Object.freeze({
+                    id,
+                    send(payload) {
+                        const data = typeof payload === "string" ? payload : JSON.stringify(payload);
+                        const out = JSON.parse(host.localSocketOp("sendWs", JSON.stringify({ id, data })));
+                        if (out.error !== undefined) throw new Error(out.error);
+                    },
+                    close() {
+                        localWsCallbacks.delete(id);
+                        return Boolean(JSON.parse(host.localSocketOp("closeWs", JSON.stringify({ id }))).ok);
+                    },
+                });
+            },
         }),
     });
 
     const define = (name, value) => Object.defineProperty(globalThis, name, { value, enumerable: false });
+    const defineLazy = (name, getter) => Object.defineProperty(globalThis, name, {
+        configurable: true,
+        enumerable: false,
+        get() {
+            const value = getter();
+            Object.defineProperty(globalThis, name, { value, enumerable: false });
+            return value;
+        },
+    });
     define("equicord", equicord);
     define("console", Object.freeze({ ...log, log: log.info, debug: log.info }));
     define("setTimeout", schedule(false));
@@ -1153,12 +1600,141 @@
     define("clearTimeout", cancel);
     define("clearInterval", cancel);
     define("fetch", fetch);
-    define("URL", URL);
-    define("URLSearchParams", URLSearchParams);
-    define("TextEncoder", TextEncoder);
-    define("TextDecoder", TextDecoder);
-    define("atob", atob);
-    define("btoa", btoa);
+    defineLazy("URL", () => getUrlApis().URL);
+    defineLazy("URLSearchParams", () => getUrlApis().URLSearchParams);
+    defineLazy("TextEncoder", () => getCodecApis().TextEncoder);
+    defineLazy("TextDecoder", () => getCodecApis().TextDecoder);
+    defineLazy("atob", () => getCodecApis().atob);
+    defineLazy("btoa", () => getCodecApis().btoa);
+
+    // Native-backed Intl.DateTimeFormat polyfill (QuickJS lacks ICU/IANA timezones).
+    const WEEKDAYS_LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const WEEKDAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS_LONG = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    ];
+    const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const resolveTz = (zone, ms) => {
+        if (typeof native.resolveTimeZone === "function") {
+            const info = native.resolveTimeZone(zone ?? "", ms);
+            if (info && info.valid) return info;
+            if (zone) throw new RangeError(`Invalid time zone specified: ${zone}`);
+        }
+        const z = (zone ?? "").trim();
+        if (!z || z.toUpperCase() === "UTC" || z.toUpperCase() === "GMT") {
+            return { valid: true, timeZone: "UTC", offsetSeconds: 0, abbreviation: "UTC" };
+        }
+        throw new RangeError(`Invalid time zone specified: ${z}`);
+    };
+    const buildIntl = () => {
+        function DateTimeFormat(locales, options) {
+            if (!(this instanceof DateTimeFormat)) return new DateTimeFormat(locales, options);
+            const opts = options && typeof options === "object" ? { ...options } : {};
+            const requestedZone = opts.timeZone != null ? String(opts.timeZone).trim() : "";
+            const probe = resolveTz(requestedZone || null, Date.now());
+            this._locale = Array.isArray(locales) ? (locales[0] || "en-US") : (locales || "en-US");
+            this._zone = requestedZone || probe.timeZone || "UTC";
+            this._resolvedZone = probe.timeZone || this._zone;
+            this._opts = opts;
+        }
+        DateTimeFormat.prototype.resolvedOptions = function () {
+            return {
+                locale: this._locale,
+                calendar: "gregory",
+                numberingSystem: "latn",
+                timeZone: this._resolvedZone,
+                hour12: this._opts.hour12,
+            };
+        };
+        DateTimeFormat.prototype.formatToParts = function (input) {
+            const ms = input instanceof Date ? input.getTime() : (input === undefined ? Date.now() : Number(input));
+            if (!Number.isFinite(ms)) throw new RangeError("Invalid time value");
+            const tz = resolveTz(this._zone, ms);
+            const shifted = new Date(ms + (tz.offsetSeconds || 0) * 1000);
+            const year = shifted.getUTCFullYear();
+            const month = shifted.getUTCMonth();
+            const day = shifted.getUTCDate();
+            const dow = shifted.getUTCDay();
+            const hour24 = shifted.getUTCHours();
+            const minute = shifted.getUTCMinutes();
+            const second = shifted.getUTCSeconds();
+            const opts = this._opts;
+            const hasDate = Boolean(opts.weekday || opts.year || opts.month || opts.day || opts.dateStyle);
+            const hasTime = Boolean(opts.hour || opts.minute || opts.second || opts.timeStyle);
+            const wantDate = hasDate || (!hasTime && !opts.timeZoneName);
+            const wantTime = hasTime;
+            const parts = [];
+            const pad2 = n => (n < 10 ? "0" + n : String(n));
+            if (wantDate) {
+                if (opts.weekday) {
+                    const wd = opts.weekday === "short" ? WEEKDAYS_SHORT[dow] : opts.weekday === "narrow" ? WEEKDAYS_SHORT[dow][0] : WEEKDAYS_LONG[dow];
+                    parts.push({ type: "weekday", value: wd });
+                    if (opts.month || opts.day || opts.year) parts.push({ type: "literal", value: ", " });
+                }
+                if (opts.month === "long" || opts.month === "short") {
+                    parts.push({ type: "month", value: opts.month === "short" ? MONTHS_SHORT[month] : MONTHS_LONG[month] });
+                    if (opts.day) {
+                        parts.push({ type: "literal", value: " " });
+                        parts.push({ type: "day", value: opts.day === "2-digit" ? pad2(day) : String(day) });
+                    }
+                    if (opts.year) {
+                        parts.push({ type: "literal", value: ", " });
+                        parts.push({ type: "year", value: opts.year === "2-digit" ? pad2(year % 100) : String(year) });
+                    }
+                } else if (opts.year || opts.month || opts.day || !hasTime) {
+                    parts.push({ type: "month", value: opts.month === "2-digit" ? pad2(month + 1) : String(month + 1) });
+                    parts.push({ type: "literal", value: "/" });
+                    parts.push({ type: "day", value: opts.day === "2-digit" ? pad2(day) : String(day) });
+                    parts.push({ type: "literal", value: "/" });
+                    parts.push({ type: "year", value: opts.year === "2-digit" ? pad2(year % 100) : String(year) });
+                }
+            }
+            if (wantTime) {
+                if (parts.length) parts.push({ type: "literal", value: opts.weekday ? " at " : ", " });
+                const hour12 = opts.hour12 !== undefined ? Boolean(opts.hour12) : opts.hourCycle !== "h23" && opts.hourCycle !== "h24";
+                const h = hour12 ? (hour24 % 12 || 12) : hour24;
+                if (opts.hour || opts.timeStyle) {
+                    parts.push({ type: "hour", value: opts.hour === "2-digit" ? pad2(h) : String(h) });
+                }
+                if (opts.minute || opts.timeStyle) {
+                    if (opts.hour || opts.timeStyle) parts.push({ type: "literal", value: ":" });
+                    parts.push({ type: "minute", value: pad2(minute) });
+                }
+                if (opts.second) {
+                    parts.push({ type: "literal", value: ":" });
+                    parts.push({ type: "second", value: pad2(second) });
+                }
+                if (hour12 && (opts.hour || opts.timeStyle)) {
+                    parts.push({ type: "literal", value: " " });
+                    parts.push({ type: "dayPeriod", value: hour24 >= 12 ? "PM" : "AM" });
+                }
+            }
+            if (opts.timeZoneName) {
+                if (parts.length) parts.push({ type: "literal", value: " " });
+                let tzValue = tz.abbreviation || this._resolvedZone;
+                if (opts.timeZoneName === "longOffset" || opts.timeZoneName === "shortOffset") {
+                    const offsetSec = Number(tz.offsetSeconds) || 0;
+                    const sign = offsetSec < 0 ? "-" : "+";
+                    const absMin = Math.round(Math.abs(offsetSec) / 60);
+                    const oh = Math.floor(absMin / 60);
+                    const om = absMin % 60;
+                    if (opts.timeZoneName === "longOffset") {
+                        tzValue = `GMT${sign}${pad2(oh)}:${pad2(om)}`;
+                    } else {
+                        tzValue = absMin === 0 ? "GMT" : (om === 0 ? `GMT${sign}${oh}` : `GMT${sign}${oh}:${pad2(om)}`);
+                    }
+                }
+                parts.push({ type: "timeZoneName", value: tzValue });
+            }
+            return parts;
+        };
+        DateTimeFormat.prototype.format = function (input) {
+            return this.formatToParts(input).map(p => p.value).join("");
+        };
+        return Object.freeze({ DateTimeFormat });
+    };
+    defineLazy("Intl", buildIntl);
 
     return {
         ready: () => plugin !== null,
@@ -1169,25 +1745,20 @@
             }
             if (plugin.onBeforeMessageSend) equicord.messages.onBeforeSend(plugin.onBeforeMessageSend.bind(plugin));
             if (plugin.onBeforeMessageEdit) equicord.messages.onBeforeEdit(plugin.onBeforeMessageEdit.bind(plugin));
-            for (const [menu, items] of Object.entries(plugin.contextMenus ?? {})) {
-                for (const item of [items].flat()) guard(`contextMenus.${menu}`, () => contextMenu.add(menu, item));
+            if (plugin.onBeforeRestRequest) equicord.RestAPI.onBeforeRequest(plugin.onBeforeRestRequest.bind(plugin));
+            if (plugin.gatewaySendBefore) {
+                for (const [op, handler] of Object.entries(plugin.gatewaySendBefore)) {
+                    equicord.gateway.beforeSend(op, handler.bind(plugin));
+                }
             }
-            const button = plugin.chatBarButton;
-            if (button) {
-                guard("chatBarButton", () => chatBar.add({ ...button, onClick: button.onClick?.bind(plugin), isActive: button.isActive?.bind(plugin) }));
+            if (plugin.gatewaySend) {
+                for (const [op, handler] of Object.entries(plugin.gatewaySend)) {
+                    equicord.gateway.onSend(op, handler.bind(plugin));
+                }
             }
-            const popover = plugin.messagePopoverButton;
-            if (popover) guard("messagePopoverButton", () => messagePopover.add({ ...popover, onClick: popover.onClick?.bind(plugin) }));
-            for (const [field, chrome] of [["headerBarButton", headerBar], ["userAreaButton", userArea], ["serverListItem", serverList]]) {
-                const item = plugin[field];
-                if (item) guard(field, () => chrome.add({ ...item, onClick: item.onClick?.bind(plugin), isActive: item.isActive?.bind(plugin) }));
+            if (Array.isArray(plugin.commands)) {
+                for (const cmd of plugin.commands) registerCommand(cmd);
             }
-            if (plugin.renderMessage) host.renders(true);
-            if (plugin.renderProfile) host.profileRenders("profile", true);
-            if (plugin.renderMember) host.profileRenders("member", true);
-            if (plugin.renderGuild) host.badges(true);
-            if (plugin.renderChannel) host.channelRenders(true);
-            for (const command of plugin.commands ?? []) guard(`command ${command?.name}`, () => registerCommand(command));
             const result = plugin.start?.();
             if (result instanceof Promise) result.catch(error => log.error("start:", error));
         },
@@ -1199,132 +1770,20 @@
             }
             for (const id of timers.keys()) host.clearTimer(id);
             timers.clear();
-            menuItems.clear();
-            menuAnswered.clear();
-            menuProviders.clear();
-            menuClicks = null;
-            chatBarButtons.clear();
-            chatBarClicks = null;
-            popoverButtons.clear();
-            popoverClicks = null;
-            menuOpens = null;
-            chromeItems.clear();
-            chromeClicks = null;
-            rendered.clear();
-            profileRendered.clear();
-            commands.clear();
-            commandSends = null;
-            modals.clear();
-        },
-        render(json) {
-            const { message, channelId, guildId } = JSON.parse(json);
-            const result = guard("renderMessage", () => plugin.renderMessage?.(message, { channelId, guildId }));
-            rendered.delete(message.id);
-            if (result instanceof Promise) {
-                if (!renderWarned) log.warn("renderMessage returned a promise, its answer is ignored");
-                renderWarned = true;
-                return undefined;
-            }
-            if (!result) return undefined;
-            rendered.set(message.id, result);
-            if (rendered.size > 2048) rendered.delete(rendered.keys().next().value);
-            const click = (fn, key) => typeof fn === "function" ? key : undefined;
-            const text = value => typeof value === "string" ? value : undefined;
-            return JSON.stringify({
-                content: text(result.content),
-                authorName: text(result.authorName),
-                authorColor: text(result.authorColor),
-                decorations: (result.decorations ?? []).map((decoration, i) => ({
-                    text: String(decoration.text ?? ""),
-                    icon: text(decoration.icon),
-                    color: text(decoration.color),
-                    tooltip: text(decoration.tooltip),
-                    position: text(decoration.position),
-                    click: click(decoration.onClick, `d${i}`),
-                })),
-                accessories: (result.accessories ?? []).map((accessory, i) => ({
-                    text: String(accessory.text ?? ""),
-                    color: text(accessory.color),
-                    buttons: (accessory.buttons ?? []).map((button, j) => ({
-                        label: String(button.label ?? ""),
-                        click: click(button.onClick, `a${i}.${j}`),
-                    })),
-                })),
-            });
-        },
-        click(messageId, key) {
-            const result = rendered.get(messageId);
-            const [, kind, i, j] = /^([da])(\d+)(?:\.(\d+))?$/.exec(key) ?? [];
-            const fn = kind === "d" ? result?.decorations?.[i]?.onClick : result?.accessories?.[i]?.buttons?.[j]?.onClick;
-            if (typeof fn === "function") guard("click", () => fn());
-        },
-        renderProfile(json) {
-            const { surface, user, userId, guildId, member } = JSON.parse(json);
-            const isMember = surface === "member";
-            const context = isMember ? { userId, guildId, member, type: guildId ? "guild" : "dm" } : { userId, guildId, member };
-            const result = guard(isMember ? "renderMember" : "renderProfile", () =>
-                isMember ? plugin.renderMember?.(user, context) : plugin.renderProfile?.(user, context));
-            const key = `${surface}:${userId}`;
-            profileRendered.delete(key);
-            if (result instanceof Promise) {
-                if (!profileWarned) log.warn(`${isMember ? "renderMember" : "renderProfile"} returned a promise, its answer is ignored`);
-                profileWarned = true;
-                return undefined;
-            }
-            if (!result) return undefined;
-            profileRendered.set(key, result);
-            if (profileRendered.size > 1024) profileRendered.delete(profileRendered.keys().next().value);
-            const click = (fn, key) => typeof fn === "function" ? key : undefined;
-            const text = value => typeof value === "string" ? value : undefined;
-            const badge = (badge, key) => ({
-                text: text(badge.text),
-                icon: text(badge.icon),
-                image: text(badge.image),
-                color: text(badge.color),
-                tooltip: text(badge.tooltip),
-                click: click(badge.onClick, key),
-            });
-            return JSON.stringify({
-                sections: (result.sections ?? []).map((section, i) => ({
-                    title: text(section.title),
-                    lines: (section.lines ?? []).map(line => typeof line === "string"
-                        ? { text: line }
-                        : { text: String(line.text ?? ""), color: text(line.color) }),
-                    buttons: (section.buttons ?? []).map((button, j) => ({
-                        label: String(button.label ?? ""),
-                        click: click(button.onClick, `s${i}.${j}`),
-                    })),
-                })),
-                badges: (result.badges ?? []).map((entry, i) => badge(entry, `b${i}`)),
-                decorations: (result.decorations ?? []).map(entry => ({ text: text(entry.text) })),
-            });
-        },
-        profileClick(surface, userId, key) {
-            const result = profileRendered.get(`${surface}:${userId}`);
-            const [, kind, i, j] = /^([sb])(\d+)(?:\.(\d+))?$/.exec(key) ?? [];
-            const fn = kind === "s" ? result?.sections?.[i]?.buttons?.[j]?.onClick : result?.badges?.[i]?.onClick;
-            if (typeof fn === "function") guard("click", () => fn());
-        },
-        badge(json) {
-            const result = guard("renderGuild", () => plugin.renderGuild?.(JSON.parse(json)));
-            if (!result || result instanceof Promise) return undefined;
-            return JSON.stringify(result);
-        },
-        renderChannel(json) {
-            const { channel, channelId, guildId } = JSON.parse(json);
-            const result = guard("renderChannel", () => plugin.renderChannel?.(channel, { channelId, guildId }));
-            if (!result || result instanceof Promise) return undefined;
-            const text = value => typeof value === "string" ? value : undefined;
-            return JSON.stringify({
-                decorations: (result.decorations ?? []).map(entry => ({ text: text(entry?.text), color: text(entry?.color), tooltip: text(entry?.tooltip) })),
-                hidden: result.hidden === true,
-                name: text(result.name),
-            });
+            registeredCommands.clear();
+            localWsCallbacks.clear();
+            contextMenuHandlers.clear();
+            extensionHandlers.clear();
+            modalConfirmHandlers.clear();
+            noticeCallbacks.clear();
+            audioProcessors.clear();
         },
         before(event, json) {
             let value = JSON.parse(json);
             let changed = false;
-            const wildcard = event.startsWith("equicord:") ? [] : handlers.before.get("*") ?? [];
+            const wildcard = event.startsWith("equicord:out:")
+                ? (event === "equicord:out:*" ? [] : handlers.before.get("equicord:out:*") ?? [])
+                : (event.startsWith("equicord:") ? [] : handlers.before.get("*") ?? []);
             for (const entry of [...handlers.before.get(event) ?? [], ...wildcard]) {
                 const result = guard(event, () => entry.handler(value, event));
                 if (result === false) return false;
@@ -1339,7 +1798,10 @@
             return changed ? JSON.stringify(value) : undefined;
         },
         after(event, json) {
-            const listed = [...handlers.after.get(event) ?? [], ...handlers.after.get("*") ?? []];
+            const wildcard = event.startsWith("equicord:out:")
+                ? (event === "equicord:out:*" ? [] : handlers.after.get("equicord:out:*") ?? [])
+                : (event.startsWith("equicord:") ? [] : handlers.after.get("*") ?? []);
+            const listed = [...handlers.after.get(event) ?? [], ...wildcard];
             for (const { handler } of listed) guard(event, () => handler(JSON.parse(json), event));
         },
         timer(id) {
@@ -1350,21 +1812,37 @@
             guard("timer", () => timer.fn(...timer.args));
         },
         settled(id, json) {
-            const { resolve, reject, url, action } = requests.get(id) ?? {};
+            const { resolve, reject, url, file } = requests.get(id) ?? {};
             requests.delete(id);
             if (!resolve) return;
-            const { error, status, headers, text, value } = JSON.parse(json);
+            const parsed = JSON.parse(json);
+            const { error, status, headers, text } = parsed;
+            if (file) {
+                if (error !== undefined) return reject(new Error(error));
+                if (file === "pick") return resolve(parsed.cancelled ? null : (text ?? null));
+                return resolve(Boolean(parsed.saved));
+            }
             if (error !== undefined) return reject(new Error(error));
-            if (action) return resolve(value ?? undefined);
             if (url !== undefined) {
                 const named = new Map(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
+                const finalUrl = typeof parsed.url === "string" && parsed.url.length > 0 ? parsed.url : url;
+                const b64 = typeof parsed.bytesBase64 === "string" ? parsed.bytesBase64 : null;
+                const toBytes = () => {
+                    if (b64 !== null) return base64ToBytes(b64);
+                    const enc = [];
+                    for (let i = 0; i < text.length; i++) enc.push(text.charCodeAt(i) & 0xff);
+                    return new Uint8Array(enc);
+                };
                 return resolve(Object.freeze({
-                    url,
+                    url: finalUrl,
+                    redirected: finalUrl !== url,
                     status,
                     ok: status >= 200 && status < 300,
                     headers: Object.freeze({ get: name => named.get(String(name).toLowerCase()) ?? null, has: name => named.has(String(name).toLowerCase()) }),
                     text: async () => text,
                     json: async () => JSON.parse(text),
+                    bytes: async () => toBytes(),
+                    arrayBuffer: async () => toBytes().buffer,
                 }));
             }
             let body;
@@ -1375,37 +1853,32 @@
             if (response.ok) resolve(response);
             else reject(Object.assign(new Error(`request failed with status ${status}`), response));
         },
-        settingChanged(key, running) {
+        settingChanged(key) {
             const def = plugin?.settings?.def[key];
-            if (running && def?.onChange) guard(`onChange ${key}`, () => def.onChange(plugin.settings.store[key]));
-            settingFlags();
+            if (def?.onChange) guard(`onChange ${key}`, () => def.onChange(plugin.settings.store[key]));
         },
-        ui(json) {
-            const event = JSON.parse(json);
-            const settings = plugin?.settings;
-            const option = settings?.def[event.key];
-            const entry = modals.get(event.id);
-            if (event.kind === "click" && typeof option?.onClick === "function") {
-                guard(`onClick ${event.key}`, () => option.onClick.call(settings));
-            } else if (event.kind === "validate" && typeof option?.isValid === "function") {
-                const value = option.type === OptionType.BIGINT ? BigInt(event.value) : event.value;
-                const answer = guard(`isValid ${event.key}`, () => option.isValid.call(settings, value));
-                if (answer === true) guard(`isValid ${event.key}`, () => settings.store[event.key] = value);
-                host.settingError(event.key, answer === true ? null : typeof answer === "string" ? answer : "Invalid input provided");
-            } else if (event.kind === "part" && entry) {
-                const part = entry.options.body?.[event.index];
-                if (event.value == null) guard("modal", () => part?.onClick?.());
-                else if (part) {
-                    part.value = event.value;
-                    guard("modal", () => part.onChange?.(event.value));
-                }
-            } else if (event.kind === "button" && entry) {
-                const button = entry.options.buttons?.[event.index];
-                if (guard("modal", () => button?.onClick?.()) === false) return;
-                entry.handle.close();
-                guard("modal", () => entry.options.onClose?.());
-            } else if (event.kind === "closed" && modals.delete(event.id)) {
-                guard("modal", () => entry.options.onClose?.());
+        renderUi(key) {
+            const def = plugin?.settings?.def[key];
+            if (typeof def?.render !== "function") return null;
+            const tree = guard(`render ${key}`, () => def.render());
+            return tree ? JSON.stringify(tree) : null;
+        },
+        uiAction(key, action, value) {
+            const def = plugin?.settings?.def[key];
+            if (typeof def?.onAction === "function") {
+                guard(`uiAction ${key}:${action}`, () => def.onAction(action, value));
+            }
+        },
+        localWsEvent(id, kind, json) {
+            const cb = localWsCallbacks.get(id);
+            if (!cb) return;
+            const parsed = JSON.parse(json);
+            if (kind === "open") guard("localWs.open", () => cb.onOpen?.());
+            else if (kind === "message") guard("localWs.message", () => cb.onMessage?.(parsed.data));
+            else if (kind === "error") guard("localWs.error", () => cb.onError?.(parsed.message));
+            else if (kind === "close") {
+                localWsCallbacks.delete(id);
+                guard("localWs.close", () => cb.onClose?.(parsed.code));
             }
         },
     };

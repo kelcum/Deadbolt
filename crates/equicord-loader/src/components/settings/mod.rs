@@ -5,13 +5,13 @@ pub mod tabs;
 use core::arch::global_asm;
 use core::fmt;
 use core::mem::transmute;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use crate::components::gpui;
 use crate::utils::arguments;
-use crate::utils::hook::{Hook, Planned, Trampoline};
+use crate::utils::arm64::{self, Ins};
+use crate::utils::hook::Hook;
 use crate::utils::image::Image;
-
 use crate::utils::sys;
 
 // id-hash: a map key, exact hash algorithm unknown; a distinct value works live.
@@ -19,24 +19,32 @@ const EQ_ID_HASH: u64 = 0x45717569636f7264;
 const EQ_SECTION_HASH: u64 = 0x53514569636f7264;
 const SECTION_ARGUMENTS: usize = 6;
 
+static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 static PAGE_AT: AtomicUsize = AtomicUsize::new(0);
-static SECTION_TRAMP: Trampoline<unsafe extern "C" fn(usize, *mut u8, usize, usize, usize, usize) -> usize> =
-    Trampoline::new();
-static LABEL_TRAMP: Trampoline<extern "C" fn(*mut u8, u8) -> *mut u8> = Trampoline::new();
+static SECTION_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static LABEL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static LABEL_CTOR: AtomicUsize = AtomicUsize::new(0);
-static NAV_TRAMP: Trampoline<extern "C" fn(*mut u8, usize)> = Trampoline::new();
-static NORMALIZE_TRAMP: Trampoline<extern "C" fn(u32) -> u32> = Trampoline::new();
-static PARENT_TRAMP: Trampoline<extern "C" fn(u32) -> u32> = Trampoline::new();
-static PAGE_NAME_TRAMP: Trampoline<extern "C" fn(*const u8, usize) -> bool> = Trampoline::new();
+static NAV_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static NORMALIZE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static PARENT_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static PAGE_NAME_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static WRITE_STR: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
+static SETTINGS_SCROLL_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static OUTER_SCROLL_VALID: AtomicBool = AtomicBool::new(false);
+static OUTER_SCROLL_Y: AtomicU32 = AtomicU32::new(0);
+static OUTER_VIEWPORT_H: AtomicU32 = AtomicU32::new(0);
+static OUTER_SCROLL_RESET: AtomicBool = AtomicBool::new(false);
+#[cfg(target_arch = "aarch64")]
+static SETTINGS_SCROLL_LOGGED: AtomicBool = AtomicBool::new(false);
 
 const EQ_ID: &str = "DESKTOP_EQUICORD_SECTION";
 const EQ_NAME: &str = "Equicord Settings";
 const FIRST_PAGE: u8 = 30;
-const PAGE_LABELS: [(&str, &str, &str); 10] = [
+const PAGE_LABELS: [(&str, &str, &str); 8] = [
     ("Equicord", "DESKTOP_EQUICORD", "icons/Settings.svg"),
     ("Plugins", "DESKTOP_EQUICORD_PLUGINS", "icons/PuzzlePiece.svg"),
-    ("Themes", "DESKTOP_EQUICORD_THEMES", "icons/PaintbrushThick.svg"),
+    ("Themes", "DESKTOP_EQUICORD_THEMES", "icons/PaintPalette.svg"),
     ("Updater", "DESKTOP_EQUICORD_UPDATER", "icons/Download.svg"),
     ("Changelog", "DESKTOP_EQUICORD_CHANGELOG", "icons/Paper.svg"),
     ("Cloud", "DESKTOP_EQUICORD_CLOUD", "icons/Cloud.svg"),
@@ -45,9 +53,7 @@ const PAGE_LABELS: [(&str, &str, &str); 10] = [
         "DESKTOP_EQUICORD_BACKUP_RESTORE",
         "icons/Refresh.svg",
     ),
-    ("Patch Helper", "DESKTOP_EQUICORD_PATCH_HELPER", "icons/Wrench.svg"),
     ("Startup Timings", "DESKTOP_EQUICORD_STARTUP_TIMINGS", "icons/Clock.svg"),
-    ("Scan QR Code", "DESKTOP_EQUICORD_SCAN_QR_CODE", "icons/QrCode.svg"),
 ];
 const END_PAGE: u8 = FIRST_PAGE + PAGE_LABELS.len() as u8;
 
@@ -61,11 +67,18 @@ static EQ_SECTION_PAGEIDS: [u8; PAGE_LABELS.len()] = {
     ids
 };
 
-extern "C" {
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" {
     fn eq_section_detour(out: usize, view: *mut u8, a: usize, b: usize, c: usize, d: usize) -> usize;
 }
 
+#[cfg(target_arch = "aarch64")]
+extern "C-unwind" {
+    fn eq_section_detour(view: *mut u8, a: usize, b: usize, c: usize, d: usize) -> usize;
+}
+
 // Section render takes stack arguments, so the native path must be a tail jump.
+#[cfg(target_arch = "x86_64")]
 macro_rules! section_detour {
     ($view:literal) => {
         global_asm!(
@@ -88,11 +101,36 @@ macro_rules! section_detour {
         );
     };
 }
-#[cfg(windows)]
+#[cfg(all(target_arch = "x86_64", windows))]
 section_detour!("rdx");
-#[cfg(not(windows))]
+#[cfg(all(target_arch = "x86_64", not(windows)))]
 section_detour!("rsi");
 
+#[cfg(target_arch = "aarch64")]
+global_asm!(
+    ".globl _eq_section_detour",
+    ".p2align 2",
+    "_eq_section_detour:",
+    "    adrp x9, {page_at}@PAGE",
+    "    ldr x9, [x9, {page_at}@PAGEOFF]",
+    "    ldrb w10, [x0, x9]",
+    "    sub w10, w10, #{first}",
+    "    cmp w10, #{count}",
+    "    b.lo 2f",
+    "    adrp x16, {tramp}@PAGE",
+    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    "    br x16",
+    "2:",
+    "    mov x5, x8",
+    "    b {render}",
+    page_at = sym PAGE_AT,
+    tramp = sym SECTION_TRAMP,
+    render = sym eq_section_render,
+    first = const FIRST_PAGE,
+    count = const PAGE_LABELS.len(),
+);
+
+#[cfg(not(target_arch = "aarch64"))]
 extern "C" fn eq_label_detour(sret: *mut u8, page: u8) -> *mut u8 {
     let index = page.wrapping_sub(FIRST_PAGE) as usize;
     // SAFETY: the trampoline and constructor use the host's ABI. The
@@ -105,26 +143,83 @@ extern "C" fn eq_label_detour(sret: *mut u8, page: u8) -> *mut u8 {
             ctor(sret, id.as_ptr(), id.len(), EQ_ID_HASH + index as u64, &text);
             sret
         } else {
-            LABEL_TRAMP.original()(sret, page)
+            let original: extern "C" fn(*mut u8, u8) -> *mut u8 = transmute(LABEL_TRAMP.load(Ordering::Relaxed));
+            original(sret, page)
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+global_asm!(
+    ".globl _eq_label_entry",
+    ".p2align 2",
+    "_eq_label_entry:",
+    "    mov x1, x8",
+    "    b _eq_label_detour_arm64",
+);
+
+#[cfg(target_arch = "aarch64")]
+extern "C" {
+    fn eq_label_entry();
+}
+
+#[cfg(target_arch = "aarch64")]
+#[no_mangle]
+extern "C" fn eq_label_detour_arm64(page: u8, sret: *mut u8) -> crate::utils::arm64::Pair {
+    let index = page.wrapping_sub(FIRST_PAGE) as usize;
+    // SAFETY: the trampoline and constructor use the host's ABI (sret in x8).
+    unsafe {
+        if let Some(&(name, id, _)) = PAGE_LABELS.get(index) {
+            let text = [name.as_ptr() as usize, name.len(), 1, 0];
+            let ctor = LABEL_CTOR.load(Ordering::Relaxed);
+            crate::utils::arm64::call_sret(
+                ctor,
+                sret,
+                [
+                    id.as_ptr() as usize,
+                    id.len(),
+                    (EQ_ID_HASH + index as u64) as usize,
+                    &text as *const [usize; 4] as usize,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+            )
+        } else {
+            let tramp = LABEL_TRAMP.load(Ordering::Acquire);
+            crate::utils::arm64::call_sret(tramp, sret, [usize::from(page), 0, 0, 0, 0, 0, 0, 0])
         }
     }
 }
 
 // Run custom pages through the original's shared dev-page arm, then restore the
 // active page so each Equicord tab keeps its own identity.
-extern "C" fn eq_nav_detour(view: *mut u8, context: usize) {
+extern "C-unwind" fn eq_nav_detour(view: *mut u8, context: usize) {
     // SAFETY: the trampoline runs the original nav bridge with the same ABI, and
     // the settings locator found the active-page field it reads.
     unsafe {
-        let original = NAV_TRAMP.original();
+        let original: extern "C-unwind" fn(*mut u8, usize) = transmute(NAV_TRAMP.load(Ordering::Relaxed));
         let active = view.add(PAGE_AT.load(Ordering::Relaxed));
         let page = *active;
         if !(FIRST_PAGE..END_PAGE).contains(&page) {
             return original(view, context);
         }
+        struct RestorePage {
+            active: *mut u8,
+            page: u8,
+        }
+        impl Drop for RestorePage {
+            fn drop(&mut self) {
+                // SAFETY: `active` remains valid for the duration of `eq_nav_detour`.
+                unsafe {
+                    *self.active = self.page;
+                }
+            }
+        }
         *active = 24;
+        let _restore = RestorePage { active, page };
         original(view, context);
-        *active = page;
     }
 }
 
@@ -135,7 +230,7 @@ extern "C" fn eq_normalize_detour(page: u32) -> u32 {
         return page & 0xff;
     }
     // SAFETY: the trampoline runs the original normalizer with the same ABI.
-    let original = unsafe { NORMALIZE_TRAMP.original() };
+    let original: extern "C" fn(u32) -> u32 = unsafe { transmute(NORMALIZE_TRAMP.load(Ordering::Relaxed)) };
     original(page)
 }
 
@@ -144,25 +239,31 @@ extern "C" fn eq_parent_detour(page: u32) -> u32 {
         return 0xff;
     }
     // SAFETY: the trampoline runs the original parent lookup with the same ABI.
-    let original = unsafe { PARENT_TRAMP.original() };
+    let original: extern "C" fn(u32) -> u32 = unsafe { transmute(PARENT_TRAMP.load(Ordering::Relaxed)) };
     original(page)
 }
 
 // The page's Debug impl, which the gear menu formats into each row's element id.
+// Newer Rust toolchains lower fieldless-enum Debug impls to a 4-arg space-delimited
+// helper `(formatter, table_ptr, table_len, offset) -> bool`; passing `0` as the 4th
+// arg works for both the 4-arg helper (writes the full space-free `id`) and the older
+// 3-arg `Formatter::write_str(formatter, ptr, len)` (which ignores the 4th register).
 extern "C" fn eq_page_name_detour(page: *const u8, formatter: usize) -> bool {
     // SAFETY: Phoenix passes a live page and Formatter, and the trampoline and
     // write_str use the host's ABI.
     unsafe {
         if let Some(&(_, id, _)) = PAGE_LABELS.get((*page).wrapping_sub(FIRST_PAGE) as usize) {
-            let write_str: extern "C" fn(usize, *const u8, usize) -> bool =
+            let write_str: extern "C" fn(usize, *const u8, usize, usize) -> bool =
                 transmute(WRITE_STR.load(Ordering::Relaxed));
-            return write_str(formatter, id.as_ptr(), id.len());
+            return write_str(formatter, id.as_ptr(), id.len(), 0);
         }
-        PAGE_NAME_TRAMP.original()(page, formatter)
+        let original: extern "C" fn(*const u8, usize) -> bool = transmute(PAGE_NAME_TRAMP.load(Ordering::Relaxed));
+        original(page, formatter)
     }
 }
 
-extern "C" fn eq_section_render(
+#[cfg(not(target_arch = "aarch64"))]
+extern "C-unwind" fn eq_section_render(
     sret: *mut u8,
     view: *mut u8,
     _a: usize,
@@ -170,48 +271,210 @@ extern "C" fn eq_section_render(
     window: *mut core::ffi::c_void,
     cx: *const *mut core::ffi::c_void,
 ) -> *mut u8 {
-    let g = gpui::Gpui;
+    render_section(sret, view, window, cx);
+    sret
+}
+
+#[cfg(target_arch = "aarch64")]
+extern "C-unwind" fn eq_section_render(
+    view: *mut u8,
+    _a: usize,
+    _b: usize,
+    window: *mut core::ffi::c_void,
+    cx: *const *mut core::ffi::c_void,
+    sret: *mut u8,
+) {
+    render_section(sret, view, window, cx);
+}
+
+fn render_section(
+    sret: *mut u8,
+    view: *mut u8,
+    window: *mut core::ffi::c_void,
+    cx: *const *mut core::ffi::c_void,
+) {
+    let g = gpui::Gpui::new(IMAGE_BASE.load(Ordering::Relaxed));
     // SAFETY: the settings locator found the active-page field used by the detour.
     let page = unsafe { *view.add(PAGE_AT.load(Ordering::Relaxed)) };
     // SAFETY: the section's context argument starts with the app pointer.
     let app = unsafe { *cx };
-    let content = gpui::render_with_app(app, || match PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize) {
-        Some(&(name, "DESKTOP_EQUICORD", _)) => render_when_ready(&g, name, tabs::equicord::render),
-        Some(&(name, "DESKTOP_EQUICORD_PLUGINS", _)) => {
-            gpui::remember_workspace(view, app);
-            gpui::with_window(app, window, || render_when_ready(&g, name, tabs::plugins::render))
-        }
-        Some(&(name, "DESKTOP_EQUICORD_THEMES", _)) => {
-            gpui::remember_workspace(view, app);
-            gpui::with_window(app, window, || render_when_ready(&g, name, tabs::themes::render))
-        }
-        Some(&(name, "DESKTOP_EQUICORD_UPDATER", _)) => render_when_ready(&g, name, tabs::updater::render),
-        Some(&(name, "DESKTOP_EQUICORD_CHANGELOG", _)) => {
-            gpui::remember_workspace(view, app);
-            render_when_ready(&g, name, tabs::changelog::render)
-        }
-        Some(&(name, "DESKTOP_EQUICORD_CLOUD", _)) => {
-            gpui::remember_workspace(view, app);
-            gpui::with_window(app, window, || render_when_ready(&g, name, tabs::cloud::render))
-        }
-        Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
-            render_when_ready(&g, name, tabs::backup_restore::render)
-        }
-        Some(&(name, "DESKTOP_EQUICORD_STARTUP_TIMINGS", _)) => {
-            render_when_ready(&g, name, tabs::startup_timings::render)
-        }
-        Some(&(name, ..)) => g.text_block(name, "Not available yet."),
-        _ => g.div(),
+    let content = gpui::render_with_app(app, || {
+        gpui::remember_workspace(view, app);
+        gpui::with_window(app, window, || match PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize) {
+            Some(&(name, "DESKTOP_EQUICORD", _)) => render_when_ready(&g, name, tabs::equicord::render),
+            Some(&(name, "DESKTOP_EQUICORD_PLUGINS", _)) => render_when_ready(&g, name, tabs::plugins::render),
+            Some(&(name, "DESKTOP_EQUICORD_THEMES", _)) => render_when_ready(&g, name, tabs::themes::render),
+            Some(&(name, "DESKTOP_EQUICORD_UPDATER", _)) => render_when_ready(&g, name, tabs::updater::render),
+            Some(&(name, "DESKTOP_EQUICORD_CHANGELOG", _)) => render_when_ready(&g, name, tabs::changelog::render),
+            Some(&(name, "DESKTOP_EQUICORD_CLOUD", _)) => render_when_ready(&g, name, tabs::cloud::render),
+            Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
+                render_when_ready(&g, name, tabs::backup_restore::render)
+            }
+            Some(&(name, "DESKTOP_EQUICORD_STARTUP_TIMINGS", _)) => {
+                render_when_ready(&g, name, tabs::startup_timings::render)
+            }
+            Some(&(name, ..)) => g.text_block(
+                &gpui::SharedString::new(name),
+                &gpui::SharedString::new("Not available yet."),
+            ),
+            _ => g.div(),
+        })
     });
     g.into_any(content, sret);
-    sret
 }
 
 fn render_when_ready(g: &gpui::Gpui, title: &'static str, render: fn(&gpui::Gpui) -> gpui::Div) -> gpui::Div {
     match gpui::readiness() {
         Ok(()) => render(g),
-        Err(message) => g.text_block(title, message),
+        Err(message) => g.text_block(&gpui::SharedString::new(title), &gpui::SharedString::new(message)),
     }
+}
+
+/// Locate Phoenix's native `user-settings-content` outer scroll container renderer (zero hex).
+/// The outer content renderer references `"user-settings-content"` without `"user-settings-content-anchor"`
+/// and receives `x1 = &gpui::ScrollHandle`.
+pub fn locate_settings_content_scroll(image: &Image) -> Result<usize, String> {
+    let mut with_content: Vec<usize> = image
+        .find(b"user-settings-content")
+        .into_iter()
+        .filter(|&at| image.read(at, 22) != Some(b"user-settings-content-"))
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    with_content.sort_unstable();
+    with_content.dedup();
+
+    let mut with_anchor: Vec<usize> = image
+        .find(b"user-settings-content-anchor")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    with_anchor.sort_unstable();
+    with_anchor.dedup();
+
+    let hits: Vec<usize> = with_content
+        .into_iter()
+        .filter(|f| !with_anchor.contains(f))
+        .collect();
+    match hits[..] {
+        [target] => Ok(target),
+        _ => Err(format!(
+            "user-settings-content scroll renderer not unique ({} matches)",
+            hits.len()
+        )),
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+extern "C" fn eq_capture_settings_scroll(handle_ptr: *const *mut usize) {
+    if handle_ptr.is_null() || (handle_ptr as usize) < 0x10000 || (handle_ptr as usize) & 7 != 0 {
+        return;
+    }
+    // SAFETY: `handle_ptr` is a live `&gpui::ScrollHandle` passed in `x1` to Phoenix's
+    // `user-settings-content` renderer on the GPUI main thread. We inspect it only during
+    // this call without retaining the `Rc` (avoiding any refcount leak or dangling pointer).
+    // `ScrollHandle` wraps `Rc<RefCell<ScrollHandleState>>` where:
+    //   +0x00: strong: Cell<usize>
+    //   +0x08: weak: Cell<usize>
+    //   +0x10: borrow: Cell<isize>
+    //   +0x40: offset: Rc<RefCell<Point<Pixels>>> (borrow at +0x10, offset.y at +0x1c)
+    //   +0x50: bounds: Bounds<Pixels> (bounds.size.height at +0x5c)
+    unsafe {
+        let rc = *handle_ptr;
+        if rc.is_null() || (rc as usize) < 0x10000 || (rc as usize) & 7 != 0 {
+            return;
+        }
+        let strong = *rc;
+        let weak = *rc.add(1);
+        let borrow = *(rc.add(2) as *const isize);
+        if strong == 0 || strong > 100_000 || weak == 0 || weak > 100_000 || borrow != 0 {
+            return;
+        }
+        let offset_rc = *rc.add(8) as *mut u8;
+        if offset_rc.is_null() || (offset_rc as usize) < 0x10000 || (offset_rc as usize) & 7 != 0 {
+            return;
+        }
+        let offset_strong = *(offset_rc as *const usize);
+        if offset_strong == 0 || offset_strong > 100_000 {
+            return;
+        }
+        let offset_borrow = *(offset_rc.add(0x10) as *const isize);
+        if offset_borrow == 0 && OUTER_SCROLL_RESET.swap(false, Ordering::AcqRel) {
+            offset_rc.add(0x18).cast::<[f32; 2]>().write([0.0, 0.0]);
+        }
+        if offset_borrow < 0 {
+            return;
+        }
+        let raw_y = offset_rc.add(0x1c).cast::<f32>().read();
+        if !raw_y.is_finite() {
+            return;
+        }
+        let raw_h = (rc as *const u8).add(0x5c).cast::<f32>().read();
+        let viewport_h = if raw_h.is_finite() && (240.0..=4000.0).contains(&raw_h) {
+            raw_h
+        } else {
+            860.0
+        };
+        OUTER_SCROLL_Y.store((-raw_y).max(0.0).to_bits(), Ordering::Relaxed);
+        OUTER_VIEWPORT_H.store(viewport_h.to_bits(), Ordering::Relaxed);
+        OUTER_SCROLL_VALID.store(true, Ordering::Release);
+        if !SETTINGS_SCROLL_LOGGED.swap(true, Ordering::Relaxed) {
+            crate::log(&format!(
+                "settings: captured live outer ScrollHandle (viewport={viewport_h:.0}px)"
+            ));
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+extern "C" {
+    fn eq_settings_scroll_entry();
+}
+
+#[cfg(target_arch = "aarch64")]
+global_asm!(
+    ".globl _eq_settings_scroll_entry",
+    ".p2align 2",
+    "_eq_settings_scroll_entry:",
+    "    stp x29, x30, [sp, #-96]!",
+    "    mov x29, sp",
+    "    stp x0, x1, [sp, #16]",
+    "    stp x2, x3, [sp, #32]",
+    "    stp x4, x5, [sp, #48]",
+    "    stp x6, x7, [sp, #64]",
+    "    str x8, [sp, #80]",
+    "    mov x0, x1",
+    "    bl {capture}",
+    "    ldr x8, [sp, #80]",
+    "    ldp x6, x7, [sp, #64]",
+    "    ldp x4, x5, [sp, #48]",
+    "    ldp x2, x3, [sp, #32]",
+    "    ldp x0, x1, [sp, #16]",
+    "    ldp x29, x30, [sp], #96",
+    "    adrp x16, {tramp}@PAGE",
+    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    "    br x16",
+    capture = sym eq_capture_settings_scroll,
+    tramp = sym SETTINGS_SCROLL_TRAMP,
+);
+
+/// Returns `(scroll_y, viewport_height)` from Phoenix's native outer `user-settings-content`
+/// `ScrollHandle` captured during the current Settings render pass.
+pub fn outer_scroll() -> Option<(f32, f32)> {
+    if !OUTER_SCROLL_VALID.load(Ordering::Acquire) {
+        return None;
+    }
+    let y = f32::from_bits(OUTER_SCROLL_Y.load(Ordering::Relaxed));
+    let h = f32::from_bits(OUTER_VIEWPORT_H.load(Ordering::Relaxed));
+    Some((y, h))
+}
+
+/// Schedules a reset of Phoenix's outer Settings scroll pane back to the top (`y = 0.0`)
+/// on the next `user-settings-content` render pass.
+pub fn reset_outer_scroll() {
+    OUTER_SCROLL_Y.store(0.0f32.to_bits(), Ordering::Relaxed);
+    OUTER_SCROLL_RESET.store(true, Ordering::Release);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -400,16 +663,143 @@ fn addresses(found: &[usize]) -> String {
     }
 }
 
+fn arm64_adrp_add_writes(
+    image: &Image,
+    site: Site,
+    at: usize,
+    next: usize,
+) -> Result<[Write; 2], String> {
+    let adrp_bytes = image.read(at, 4).ok_or("adrp site outside image")?;
+    let adrp_word = u32::from_le_bytes(adrp_bytes.try_into().unwrap());
+    let Ins::Adrp { rd, .. } = arm64::decode(adrp_word, at) else {
+        return Err(format!("expected adrp at {at:#x}"));
+    };
+    let (add_site, add_word, add_rd) = (1..=4)
+        .find_map(|i| {
+            let pc = at + i * 4;
+            let bytes = image.read(pc, 4)?;
+            let word = u32::from_le_bytes(bytes.try_into().ok()?);
+            match arm64::decode(word, pc) {
+                Ins::Add {
+                    rd: add_rd,
+                    rn,
+                    flags: false,
+                    ..
+                } if rn == rd => Some((pc, word, add_rd)),
+                _ => None,
+            }
+        })
+        .ok_or_else(|| format!("matching add after adrp at {at:#x} missing"))?;
+    let new_adrp = arm64::encode_adrp(at, rd, next & !0xfff)
+        .ok_or_else(|| format!("relocated table {next:#x} out of adrp range of {at:#x}"))?;
+    let new_add = arm64::encode_add_imm(add_rd, rd, (next & 0xfff) as u16)
+        .ok_or_else(|| format!("invalid add immediate for {next:#x}"))?;
+    Ok([
+        Write {
+            site,
+            at,
+            original: adrp_word.to_le_bytes().to_vec(),
+            value: new_adrp.to_le_bytes().to_vec(),
+        },
+        Write {
+            site,
+            at: add_site,
+            original: add_word.to_le_bytes().to_vec(),
+            value: new_add.to_le_bytes().to_vec(),
+        },
+    ])
+}
+
+fn arm64_section_plan(
+    image: &Image,
+    s: &gpui::Sidebar,
+    reloc: usize,
+    icon_table: usize,
+) -> Result<Vec<Write>, String> {
+    let mut plan = Vec::new();
+    for &at in &s.icon_sites {
+        plan.extend(arm64_adrp_add_writes(image, Site::IconRead, at, icon_table)?);
+    }
+    for &at in &s.icon_offset_sites {
+        plan.extend(arm64_adrp_add_writes(image, Site::IconRead, at, icon_table + 2)?);
+    }
+    for read in &s.table_reads {
+        plan.extend(arm64_adrp_add_writes(image, Site::TableStart, read.start, reloc)?);
+    }
+    for &bound in &s.bounds {
+        let at = bound.at;
+        let bytes = image.read(at, 4).ok_or("bound outside image")?;
+        let word = u32::from_le_bytes(bytes.try_into().unwrap());
+        let wide = word >> 31 == 1;
+        let next_word = match arm64::decode(word, at) {
+            Ins::Add {
+                rd: 31,
+                rn,
+                imm,
+                flags: true,
+            } if imm < 0 => u16::try_from((-imm) as usize + s.entry)
+                .ok()
+                .and_then(|next| arm64::encode_cmp_imm(rn, next, wide)),
+            Ins::Add {
+                rd,
+                rn,
+                imm,
+                flags: false,
+            } if imm >= 0 => u16::try_from(imm as usize + s.entry)
+                .ok()
+                .and_then(|next| arm64::encode_add_imm(rd, rn, next)),
+            Ins::Mov { rd, imm } => u16::try_from(imm as usize + s.entry)
+                .ok()
+                .and_then(|next| arm64::encode_movz(rd, next, wide)),
+            _ => None,
+        }
+        .ok_or_else(|| format!("unsupported arm64 bound instruction at {at:#x}"))?;
+        plan.push(Write {
+            site: Site::Bound,
+            at,
+            original: word.to_le_bytes().to_vec(),
+            value: next_word.to_le_bytes().to_vec(),
+        });
+    }
+    for &at in &s.last_section_tests {
+        let bytes = image.read(at, 4).ok_or("last section test outside image")?;
+        let word = u32::from_le_bytes(bytes.try_into().unwrap());
+        let wide = word >> 31 == 1;
+        let Ins::Add {
+            rd: 31,
+            rn,
+            imm,
+            flags: true,
+        } = arm64::decode(word, at)
+        else {
+            return Err(format!("expected cmp at {at:#x}"));
+        };
+        let next_word = arm64::encode_cmp_imm(rn, ((-imm) as usize + 1) as u16, wide)
+            .ok_or_else(|| format!("last section cmp out of range at {at:#x}"))?;
+        plan.push(Write {
+            site: Site::LastSectionTest,
+            at,
+            original: word.to_le_bytes().to_vec(),
+            value: next_word.to_le_bytes().to_vec(),
+        });
+    }
+    Ok(plan)
+}
+
 fn install_section(image: &Image, s: &gpui::Sidebar) -> Result<String, String> {
     let native = s.table_end - s.table;
     let section_size = s.entry + native;
-    let reloc = sys::alloc_exec_near(s.render, section_size + usize::from(END_PAGE) * 2);
+    let reloc = sys::alloc_data_near(s.render, section_size + usize::from(END_PAGE) * 2);
     if reloc == 0 {
         return Err("section table alloc failed".to_owned());
     }
 
     let icon_table = reloc + section_size;
-    let plan = section_plan(s, reloc, icon_table)?;
+    let plan = if image.arm64 {
+        arm64_section_plan(image, s, reloc, icon_table)?
+    } else {
+        section_plan(s, reloc, icon_table)?
+    };
     let entry = [
         0,
         EQ_ID.as_ptr() as usize,
@@ -430,7 +820,7 @@ fn install_section(image: &Image, s: &gpui::Sidebar) -> Result<String, String> {
         std::ptr::copy_nonoverlapping(s.icons.as_ptr(), icons.add(usize::from(FIRST_PAGE)), s.icons.len());
     }
 
-    // SAFETY: every write is a lea displacement or cmp immediate the locator decoded in Phoenix's code,
+    // SAFETY: every write is a lea/adrp+add or cmp immediate the locator decoded in Phoenix's code,
     // apply writes none of them until each one holds the bytes the locator decoded there, and Phoenix has
     // no thread yet.
     unsafe { apply(&mut Host(image), &plan) }.map_err(|refusal| refusal.describe(&plan))?;
@@ -438,6 +828,7 @@ fn install_section(image: &Image, s: &gpui::Sidebar) -> Result<String, String> {
         .icon_sites
         .iter()
         .copied()
+        .chain(s.icon_offset_sites.iter().copied())
         .chain(
             s.table_reads
                 .iter()
@@ -462,6 +853,7 @@ pub struct Installed {
 }
 
 pub fn install(image: &Image) -> Result<Installed, String> {
+    IMAGE_BASE.store(image.base, Ordering::Relaxed);
     let developer_mode = gpui::anchor(image, b"set-devmode")?;
     let sidebar = gpui::sidebar(image, developer_mode, &PAGE_LABELS.map(|(_, _, icon)| icon))?;
     if sidebar.last_native_page >= FIRST_PAGE {
@@ -474,26 +866,8 @@ pub fn install(image: &Image) -> Result<Installed, String> {
         return Err("sidebar icon table outside image".to_owned());
     }
     gpui::install(image, developer_mode)?;
-    match gpui::prepare_modals(image, sidebar.render) {
-        Err(err) => crate::log(&format!("settings: plugin modals unavailable: {err}")),
-        #[cfg(windows)]
-        Ok(()) => {
-            use crate::api::plugin_ui::{self, Shown};
-            gpui::set_panel(tabs::plugins::panel, plugin_ui::closed);
-            plugin_ui::connect_view(|shown| {
-                match shown {
-                    Shown::Redraw => gpui::redraw_all().or_else(|refused| match refused {
-                        gpui::ViewRefusal::NotOpen => Ok(()),
-                        refused => Err(refused),
-                    }),
-                    Shown::Open => gpui::open_panel(),
-                    Shown::Close => gpui::close_panel(),
-                }
-                .map_err(|refused| refused.describe().to_owned())
-            });
-        }
-        #[cfg(not(windows))]
-        Ok(()) => {}
+    if let Err(err) = gpui::prepare_modals(image, sidebar.render) {
+        crate::log(&format!("settings: plugin modals unavailable: {err}"));
     }
     arguments::forwards(image, sidebar.render, SECTION_ARGUMENTS)
         .map_err(|refusal| refusal.describe("section render"))?;
@@ -501,33 +875,76 @@ pub fn install(image: &Image) -> Result<Installed, String> {
     LABEL_CTOR.store(sidebar.label_ctor, Ordering::Relaxed);
     WRITE_STR.store(sidebar.write_str, Ordering::Relaxed);
 
-    let hooks: [(&str, Planned); 6] = [
+    #[cfg(not(target_arch = "aarch64"))]
+    let label_detour = eq_label_detour as *const () as usize;
+    #[cfg(target_arch = "aarch64")]
+    let label_detour = eq_label_entry as *const () as usize;
+    let hooks: [(&str, usize, usize, &AtomicUsize); 6] = [
         (
             "section render",
-            Planned::new(sidebar.render, &SECTION_TRAMP, eq_section_detour),
+            sidebar.render,
+            eq_section_detour as *const () as usize,
+            &SECTION_TRAMP,
         ),
-        ("label", Planned::new(sidebar.label, &LABEL_TRAMP, eq_label_detour)),
-        ("nav bridge", Planned::new(sidebar.nav, &NAV_TRAMP, eq_nav_detour)),
+        ("label", sidebar.label, label_detour, &LABEL_TRAMP),
+        (
+            "nav bridge",
+            sidebar.nav,
+            eq_nav_detour as *const () as usize,
+            &NAV_TRAMP,
+        ),
         (
             "page normalizer",
-            Planned::new(sidebar.normalize, &NORMALIZE_TRAMP, eq_normalize_detour),
+            sidebar.normalize,
+            eq_normalize_detour as *const () as usize,
+            &NORMALIZE_TRAMP,
         ),
         (
             "parent page",
-            Planned::new(sidebar.parent, &PARENT_TRAMP, eq_parent_detour),
+            sidebar.parent,
+            eq_parent_detour as *const () as usize,
+            &PARENT_TRAMP,
         ),
         (
             "page name",
-            Planned::new(sidebar.page_name, &PAGE_NAME_TRAMP, eq_page_name_detour),
+            sidebar.page_name,
+            eq_page_name_detour as *const () as usize,
+            &PAGE_NAME_TRAMP,
         ),
     ];
     // SAFETY: each located target starts a relocatable function with the detour's ABI, and this runs before
     // Phoenix has a thread.
-    unsafe { Hook::install_all(&hooks.map(|(_, planned)| planned)) }
+    unsafe { Hook::install_all(&hooks.map(|(_, target, detour, slot)| (target, detour, slot))) }
         .map_err(|(position, err)| format!("{} {err}", hooks[position].0))?;
 
     let status = install_section(image, &sidebar)
         .map_err(|err| format!("{err}. The {} page hooks stay installed", hooks.len()))?;
+
+    #[cfg(target_arch = "aarch64")]
+    match locate_settings_content_scroll(image) {
+        Ok(target) => {
+            // SAFETY: `target` starts with 5 pure `stp` prologue instructions and takes
+            // `&gpui::ScrollHandle` in `x1`; `_eq_settings_scroll_entry` preserves all registers.
+            match unsafe {
+                Hook::install(
+                    target,
+                    eq_settings_scroll_entry as *const () as usize,
+                    &SETTINGS_SCROLL_TRAMP,
+                )
+            } {
+                Ok(hook) => {
+                    std::mem::forget(hook);
+                    crate::log(&format!(
+                        "settings: outer content scroll handle hooked at {:#x}",
+                        target - image.base
+                    ));
+                }
+                Err(err) => crate::log(&format!("settings: outer scroll hook failed: {err}")),
+            }
+        }
+        Err(err) => crate::log(&format!("settings: outer scroll locator: {err}")),
+    }
+
     Ok(Installed { developer_mode, status })
 }
 
@@ -537,8 +954,17 @@ mod tests {
     use crate::utils::pins::Pins;
 
     #[test]
+    fn locates_settings_content_scroll_hook() {
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
+            return;
+        };
+        let target = locate_settings_content_scroll(&image).expect("settings content scroll renderer");
+        assert!(target > image.base);
+    }
+
+    #[test]
     fn page_icons_are_native() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
@@ -806,7 +1232,7 @@ mod tests {
 
     #[test]
     fn the_section_render_reads_the_six_arguments_its_detour_forwards() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
@@ -830,8 +1256,103 @@ mod tests {
     }
 
     #[test]
+    fn arm64_sidebar_table_and_last_section_writes_reencode_cleanly() {
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
+            return;
+        };
+        let developer_mode = gpui::anchor(&image, b"set-devmode").unwrap();
+        let sidebar = gpui::sidebar(&image, developer_mode, &PAGE_LABELS.map(|(_, _, icon)| icon)).unwrap();
+        assert_eq!(sidebar.entry, 0x40);
+        assert_eq!(sidebar.table_end, sidebar.table + 0x180);
+        assert_eq!(sidebar.native_starts, Vec::<usize>::new());
+        assert!(!sidebar.table_reads.is_empty());
+        assert!(!sidebar.bounds.is_empty());
+        assert!(!sidebar.icon_sites.is_empty());
+        let reloc = sidebar.table + 0x10_0000;
+        let icon_table = reloc + 0x1c0;
+        let plan = super::arm64_section_plan(&image, &sidebar, reloc, icon_table).unwrap();
+        for read in &sidebar.table_reads {
+            let site = read.start;
+            let adrp_w = plan.iter().find(|w| w.at == site).unwrap();
+            let add_w = plan.iter().find(|w| w.at == site + 4).unwrap();
+            let Ins::Adrp { rd, page } = arm64::decode(u32::from_le_bytes(adrp_w.value.as_slice().try_into().unwrap()), site) else {
+                panic!("expected adrp at {site:#x}");
+            };
+            let Ins::Add { rn, imm, .. } = arm64::decode(u32::from_le_bytes(add_w.value.as_slice().try_into().unwrap()), site + 4) else {
+                panic!("expected add at {:#x}", site + 4);
+            };
+            assert_eq!(rn, rd);
+            assert_eq!(page.wrapping_add(imm as usize), reloc);
+        }
+        let bound_writes: Vec<_> = plan
+            .iter()
+            .filter(|w| matches!(w.site, super::Site::Bound))
+            .collect();
+        assert_eq!(bound_writes.len(), sidebar.bounds.len());
+        for w in bound_writes {
+            let orig = arm64::decode(u32::from_le_bytes(w.original.as_slice().try_into().unwrap()), w.at);
+            let next = arm64::decode(u32::from_le_bytes(w.value.as_slice().try_into().unwrap()), w.at);
+            match (orig, next) {
+                (
+                    Ins::Add {
+                        rd: 31,
+                        rn: r0,
+                        imm: i0,
+                        flags: true,
+                    },
+                    Ins::Add {
+                        rd: 31,
+                        rn: r1,
+                        imm: i1,
+                        flags: true,
+                    },
+                ) => {
+                    assert_eq!(r0, r1);
+                    assert_eq!((-i1) as usize, (-i0) as usize + sidebar.entry);
+                }
+                (
+                    Ins::Add {
+                        rd: d0,
+                        rn: r0,
+                        imm: i0,
+                        flags: false,
+                    },
+                    Ins::Add {
+                        rd: d1,
+                        rn: r1,
+                        imm: i1,
+                        flags: false,
+                    },
+                ) => {
+                    assert_eq!((d0, r0), (d1, r1));
+                    assert_eq!(i1 as usize, i0 as usize + sidebar.entry);
+                }
+                (Ins::Mov { rd: d0, imm: i0 }, Ins::Mov { rd: d1, imm: i1 }) => {
+                    assert_eq!(d0, d1);
+                    assert_eq!(i1 as usize, i0 as usize + sidebar.entry);
+                }
+                other => panic!("unexpected arm64 bound rewrite at {:#x}: {other:?}", w.at),
+            }
+        }
+        let tests: Vec<_> = plan
+            .iter()
+            .filter(|w| matches!(w.site, super::Site::LastSectionTest))
+            .collect();
+        assert!(!tests.is_empty());
+        for w in tests {
+            let Ins::Add { rd: 31, imm: orig_imm, flags: true, .. } = arm64::decode(u32::from_le_bytes(w.original.as_slice().try_into().unwrap()), w.at) else {
+                panic!("expected orig cmp at {:#x}", w.at);
+            };
+            let Ins::Add { rd: 31, imm: next_imm, flags: true, .. } = arm64::decode(u32::from_le_bytes(w.value.as_slice().try_into().unwrap()), w.at) else {
+                panic!("expected next cmp at {:#x}", w.at);
+            };
+            assert_eq!((-orig_imm, -next_imm), (5, 6));
+        }
+    }
+
+    #[test]
     fn navigation_preserves_the_page_and_context() {
-        NAV_TRAMP.set(native_nav);
+        NAV_TRAMP.store(native_nav as *const () as usize, Ordering::Relaxed);
         PAGE_AT.store(0x61f, Ordering::Relaxed);
         let mut view = [0; 0x620];
         for page in 0..=END_PAGE {
@@ -847,6 +1368,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
     extern "C" fn native_section(out: usize, view: *mut u8, a: usize, b: usize, c: usize, d: usize) -> usize {
         out ^ (unsafe { *view.add(0x61f) } as usize)
             ^ a.rotate_left(8)
@@ -855,15 +1377,29 @@ mod tests {
             ^ d.rotate_left(32)
     }
 
+    #[cfg(target_arch = "aarch64")]
+    extern "C" fn native_section(view: *mut u8, a: usize, b: usize, c: usize, d: usize) -> usize {
+        (unsafe { *view.add(0x61f) } as usize) ^ a.rotate_left(8) ^ b.rotate_left(16) ^ c.rotate_left(24) ^ d.rotate_left(32)
+    }
+
     #[test]
     fn native_sections_receive_all_original_arguments() {
-        SECTION_TRAMP.set(native_section);
+        SECTION_TRAMP.store(native_section as *const () as usize, Ordering::Relaxed);
         PAGE_AT.store(0x61f, Ordering::Relaxed);
         let mut view = [0; 0x620];
         view[0x61f] = 17;
-        let expected = native_section(0x1234, view.as_mut_ptr(), 3, 5, 7, 11);
-        let result = unsafe { eq_section_detour(0x1234, view.as_mut_ptr(), 3, 5, 7, 11) };
-        assert_eq!(result, expected);
+        #[cfg(target_arch = "x86_64")]
+        {
+            let expected = native_section(0x1234, view.as_mut_ptr(), 3, 5, 7, 11);
+            let result = unsafe { eq_section_detour(0x1234, view.as_mut_ptr(), 3, 5, 7, 11) };
+            assert_eq!(result, expected);
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            let expected = native_section(view.as_mut_ptr(), 3, 5, 7, 11);
+            let result = unsafe { eq_section_detour(view.as_mut_ptr(), 3, 5, 7, 11) };
+            assert_eq!(result, expected);
+        }
         assert_eq!(view[0x61f], 17);
     }
 
@@ -883,7 +1419,7 @@ mod tests {
     #[test]
     fn custom_pages_have_names() {
         WRITE_STR.store(native_write_str as *const () as usize, Ordering::Relaxed);
-        PAGE_NAME_TRAMP.set(native_page_name);
+        PAGE_NAME_TRAMP.store(native_page_name as *const () as usize, Ordering::Relaxed);
         for page in 0..=END_PAGE {
             let failed = eq_page_name_detour(&page, 0x1234);
             let expected = match PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize) {

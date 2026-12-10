@@ -11,20 +11,18 @@ use std::sync::{Mutex, OnceLock, RwLock};
 use serde_json::Value;
 
 use crate::home;
-use crate::utils::files;
-use crate::utils::sync::lock;
 
 // The longest text a setting holds. Every save rewrites the whole file and the
 // settings UI copies each value on every render.
 pub const TEXT_LIMIT: usize = 64 << 10;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Literal {
     Bool(bool),
     Number(f64),
     Text(&'static str),
-    Json(&'static Value),
+    Custom(&'static str),
+    Component,
 }
 
 impl Literal {
@@ -33,7 +31,8 @@ impl Literal {
             Literal::Bool(value) => Value::Bool(value),
             Literal::Number(value) => Value::from(value),
             Literal::Text(value) => Value::from(value),
-            Literal::Json(value) => value.clone(),
+            Literal::Custom(json) => serde_json::from_str(json).unwrap_or(Value::Null),
+            Literal::Component => Value::Null,
         }
     }
 
@@ -42,7 +41,8 @@ impl Literal {
             Literal::Bool(_) => value.is_boolean(),
             Literal::Number(_) => value.is_number(),
             Literal::Text(_) => value.as_str().is_some_and(|text| text.len() <= TEXT_LIMIT),
-            Literal::Json(_) => serde_json::to_string(value).is_ok_and(|text| text.len() <= TEXT_LIMIT),
+            Literal::Custom(_) => value.to_string().len() <= TEXT_LIMIT,
+            Literal::Component => false,
         }
     }
 
@@ -51,7 +51,8 @@ impl Literal {
     pub fn is(self, value: &Value) -> bool {
         match self {
             Literal::Number(number) => value.as_f64() == Some(number),
-            Literal::Bool(_) | Literal::Text(_) | Literal::Json(_) => self.value() == *value,
+            Literal::Component => false,
+            _ => self.value() == *value,
         }
     }
 }
@@ -85,26 +86,9 @@ impl Choices {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(windows), allow(dead_code))]
-pub enum Kind {
-    Plain,
-    BigInt,
-    Textarea,
-    Color,
-    Keybind,
-    List,
-    // Rows of two strings: [["key", "value"], ...].
-    KeyValue { value_placeholder: &'static str },
-    Custom,
-    Button { label: &'static str, danger: bool },
-    Info { color: Option<&'static str> },
-}
-
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Setting {
     pub key: &'static str,
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub label: &'static str,
     pub description: &'static str,
     pub default: Literal,
@@ -112,9 +96,6 @@ pub struct Setting {
     pub restart_needed: bool,
     pub hidden: bool,
     pub requires: Option<&'static str>,
-    pub kind: Kind,
-    pub placeholder: &'static str,
-    pub validated: bool,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -126,102 +107,18 @@ impl Setting {
     }
 
     pub fn accepts(&self, value: &Value) -> bool {
-        let fits = match self.kind {
-            Kind::Plain | Kind::Textarea | Kind::Color | Kind::Keybind | Kind::Custom => true,
-            Kind::BigInt => value.as_str().is_some_and(|text| big_int(text).is_some()),
-            Kind::List => value.as_array().is_some_and(|items| items.iter().all(Value::is_string)),
-            Kind::KeyValue { .. } => value.as_array().is_some_and(|rows| rows.iter().all(pair)),
-            Kind::Button { .. } | Kind::Info { .. } => false,
-        };
-        fits && match self.choices {
+        match self.choices {
             Choices::Free | Choices::Marks(_) => self.default.accepts(value),
             Choices::Options(list) => list.iter().any(|choice| choice.value.is(value)),
         }
     }
-
-    pub fn stored(&self) -> bool {
-        !matches!(self.kind, Kind::Button { .. } | Kind::Info { .. })
-    }
-}
-
-fn pair(row: &Value) -> bool {
-    row.as_array()
-        .is_some_and(|pair| pair.len() == 2 && pair.iter().all(Value::is_string))
-}
-
-// "-12" for " -012 ", up to 40 digits.
-pub fn big_int(text: &str) -> Option<String> {
-    let text = text.trim();
-    let (sign, digits) = text.strip_prefix('-').map_or(("", text), |digits| ("-", digits));
-    if digits.is_empty() || digits.len() > 40 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let digits = digits.trim_start_matches('0');
-    Some(match digits {
-        "" => "0".to_owned(),
-        _ => format!("{sign}{digits}"),
-    })
-}
-
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-pub fn hex_color(text: &str) -> bool {
-    let hex = text.strip_prefix('#').unwrap_or(text);
-    matches!(hex.len(), 3 | 6) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-// "Shift + Ctrl + K" as "ctrl+shift+k".
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-pub fn keybind(text: &str) -> Option<String> {
-    const MODIFIERS: [(&str, &[&str]); 4] = [
-        ("ctrl", &["ctrl", "control"]),
-        ("alt", &["alt", "option"]),
-        ("shift", &["shift"]),
-        ("meta", &["meta", "cmd", "command", "super", "win"]),
-    ];
-    let mut held = [false; 4];
-    let mut key = None;
-    for part in text.split('+').map(|part| part.trim().to_lowercase()) {
-        match MODIFIERS.iter().position(|(_, names)| names.contains(&part.as_str())) {
-            Some(at) => held[at] = true,
-            None if part.is_empty() || key.is_some() => return None,
-            None => key = Some(part),
-        }
-    }
-    let mut parts: Vec<&str> = MODIFIERS
-        .iter()
-        .zip(held)
-        .filter(|(_, held)| *held)
-        .map(|((name, _), _)| *name)
-        .collect();
-    parts.push(key.as_deref()?);
-    Some(parts.join("+"))
 }
 
 pub struct Toggle {
     pub key: &'static str,
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub label: &'static str,
     pub default: bool,
 }
-
-impl Toggle {
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
-    pub fn get(&self) -> bool {
-        get_or(self.key, self.default)
-    }
-}
-
-pub const QUICK_CSS: Toggle = Toggle {
-    key: "useQuickCss",
-    label: "Enable Custom CSS",
-    default: true,
-};
-
-pub const ONLINE_THEMES: Toggle = Toggle {
-    key: "enableOnlineThemes",
-    label: "Enable Online Themes",
-    default: true,
-};
 
 pub const ANALYTICS: Toggle = Toggle {
     key: "plugins.NoTrack.disableAnalytics",
@@ -235,32 +132,28 @@ pub const CTRL_Q: Toggle = Toggle {
     default: false,
 };
 
-pub const AUTO_UPDATE: Toggle = Toggle {
-    key: "autoUpdate",
-    label: "Automatically update Equicord",
-    default: true,
-};
-
-pub const AUTO_UPDATE_NOTIFICATION: Toggle = Toggle {
-    key: "autoUpdateNotification",
-    label: "Get notified when an automatic update completes",
-    default: true,
-};
-
-pub const REACT_DEVTOOLS: Toggle = Toggle {
-    key: "enableReactDevtools",
-    label: "Enable React Developer Tools",
-    default: false,
-};
-
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-pub static TOGGLES: [Toggle; 7] = [
-    QUICK_CSS,
-    ONLINE_THEMES,
+pub static TOGGLES: [Toggle; 6] = [
+    Toggle {
+        key: "useQuickCss",
+        label: "Enable Custom CSS",
+        default: true,
+    },
     ANALYTICS,
-    AUTO_UPDATE,
-    AUTO_UPDATE_NOTIFICATION,
-    REACT_DEVTOOLS,
+    Toggle {
+        key: "autoUpdate",
+        label: "Automatically update Equicord",
+        default: true,
+    },
+    Toggle {
+        key: "autoUpdateNotification",
+        label: "Get notified when an automatic update completes",
+        default: true,
+    },
+    Toggle {
+        key: "enableReactDevtools",
+        label: "Enable React Developer Tools",
+        default: false,
+    },
     CTRL_Q,
 ];
 
@@ -280,11 +173,11 @@ enum Disk {
 }
 
 fn disk() -> Disk {
-    *lock(&DISK)
+    *DISK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn mark(disk: Disk) {
-    *lock(&DISK) = disk;
+    *DISK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = disk;
 }
 
 fn dir() -> PathBuf {
@@ -343,7 +236,11 @@ fn save(text: &str) -> std::io::Result<()> {
             "the settings.json on disk was never read, so it is not replaced",
         ));
     }
-    files::replace(&dir().join("settings.json"), text)
+    let d = dir();
+    fs::create_dir_all(&d)?;
+    let tmp = d.join("settings.json.tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, d.join("settings.json"))
 }
 
 fn save_logged(text: &str) {
@@ -355,7 +252,6 @@ fn save_logged(text: &str) {
     }
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn known() -> Result<(), &'static str> {
     store();
     match disk() {
@@ -364,6 +260,10 @@ pub fn known() -> Result<(), &'static str> {
             "settings.json could not be read when Discord started, so nothing was sent or exported. Restart Discord and try again.",
         ),
     }
+}
+
+pub fn get(key: &str) -> bool {
+    get_or(key, TOGGLES.iter().find(|t| t.key == key).is_some_and(|t| t.default))
 }
 
 pub fn get_or(key: &str, default: bool) -> bool {
@@ -378,7 +278,12 @@ pub fn value(key: &str) -> Option<Value> {
     store().read().ok().and_then(|values| values.get(key).cloned())
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+/// Read multiple settings under a single shared lock (avoids lock/allocation churn on UI render loops).
+pub fn with_read<R>(f: impl FnOnce(&BTreeMap<String, Value>) -> R) -> R {
+    let guard = store().read().unwrap_or_else(|e| e.into_inner());
+    f(&guard)
+}
+
 pub fn set(key: &str, value: bool) {
     put(key, Value::Bool(value));
 }
@@ -386,7 +291,7 @@ pub fn set(key: &str, value: bool) {
 // Storing the value a key already has does nothing, so a change handler that
 // writes its own setting back comes to rest.
 pub fn put(key: &str, value: Value) {
-    let writer = lock(&WRITER);
+    let writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Ok(mut values) = store().write() else { return };
     if values.get(key) == Some(&value) {
         return;
@@ -399,7 +304,6 @@ pub fn put(key: &str, value: Value) {
     notify(key);
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn on_change(listener: fn(&str)) {
     if let Ok(mut listeners) = LISTENERS.write() {
         listeners.push(listener);
@@ -423,7 +327,7 @@ pub fn import<K: AsRef<str>>(json: &Value, keys: impl IntoIterator<Item = (K, Li
     let keys: Vec<(K, Literal)> = keys.into_iter().collect();
     let mut changed = Vec::new();
     let mut fitting = 0;
-    let writer = lock(&WRITER);
+    let writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut values = store()
         .read()
         .map_err(|_| std::io::Error::other("the settings store is unusable"))?
@@ -484,10 +388,21 @@ pub fn export<K: AsRef<str>>(keys: impl IntoIterator<Item = (K, Literal)>) -> Va
     serde_json::json!({ "settings": settings })
 }
 
-#[cfg(test)]
-fn toggle(toggle: &Toggle) -> bool {
-    let now = !toggle.get();
-    set(toggle.key, now);
+#[allow(dead_code)]
+pub fn toggle(key: &str) -> bool {
+    let default = TOGGLES.iter().find(|t| t.key == key).is_some_and(|t| t.default);
+    let writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Ok(mut values) = store().write() else {
+        return !default;
+    };
+    let current = values.get(key).and_then(Value::as_bool).unwrap_or(default);
+    let now = !current;
+    values.insert(key.to_owned(), Value::Bool(now));
+    let text = text_of(&values);
+    drop(values);
+    save_logged(&text);
+    drop(writer);
+    notify(key);
     now
 }
 
@@ -498,38 +413,11 @@ pub(crate) mod tests {
     // Every test that uses the settings store shares the cached store and EQUICORD_HOME.
     pub(crate) static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    pub(crate) struct Home {
-        path: PathBuf,
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl Home {
-        pub(crate) fn new(tag: &str) -> Home {
-            let lock = lock(&LOCK);
-            let path = std::env::temp_dir().join(format!("eq-{tag}-test-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            std::env::set_var("EQUICORD_HOME", &path);
-            Home { path, _lock: lock }
-        }
-    }
-
-    impl std::ops::Deref for Home {
-        type Target = std::path::Path;
-
-        fn deref(&self) -> &std::path::Path {
-            &self.path
-        }
-    }
-
-    impl Drop for Home {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
-
     #[test]
     fn import_reads_equicord_paths_and_export_round_trips() {
-        let _home = Home::new("settings");
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
+        std::env::set_var("EQUICORD_HOME", &tmp);
 
         let json = serde_json::json!({
             "enableReactDevtools": true,
@@ -538,19 +426,22 @@ pub(crate) mod tests {
         });
         let keys = || TOGGLES.iter().map(|t| (t.key, Literal::Bool(t.default)));
         assert_eq!(import(&json, keys()).unwrap(), 2);
-        assert!(REACT_DEVTOOLS.get());
-        assert!(!ANALYTICS.get());
+        assert!(get("enableReactDevtools"));
+        assert!(!get(ANALYTICS.key));
 
         let exported = export(keys());
         assert_eq!(exported["settings"]["plugins"]["NoTrack"]["disableAnalytics"], false);
         assert!(exported.get("quickCss").is_none());
         assert_eq!(import(&exported, keys()).unwrap(), TOGGLES.len());
         assert_eq!(load()["enableReactDevtools"], true);
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn export_leaves_out_a_key_that_collides_with_another() {
-        let _home = Home::new("settings");
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
+        std::env::set_var("EQUICORD_HOME", &tmp);
         let flag = Literal::Bool(true);
         let under = export([("plugins.Test.a", flag), ("plugins.Test.a.b", Literal::Text("x"))]);
         assert_eq!(
@@ -562,23 +453,30 @@ pub(crate) mod tests {
             over["settings"],
             serde_json::json!({ "plugins": { "Test": { "a": { "b": "x" } } } })
         );
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn an_import_that_cannot_be_saved_changes_nothing() {
-        let _home = Home::new("settings");
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
+        std::env::set_var("EQUICORD_HOME", &tmp);
+        let _ = fs::remove_dir_all(&tmp);
         set("enableReactDevtools", false);
         fs::create_dir_all(dir().join("settings.json.tmp")).unwrap();
 
         let json = serde_json::json!({ "enableReactDevtools": true });
         assert!(import(&json, [("enableReactDevtools", Literal::Bool(false))]).is_err());
-        assert!(!REACT_DEVTOOLS.get());
+        assert!(!get("enableReactDevtools"));
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn an_import_announces_only_the_settings_it_changes() {
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let _home = Home::new("settings");
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
+        std::env::set_var("EQUICORD_HOME", &tmp);
         on_change(|key| {
             if key.starts_with("plugins.TestImport.") {
                 CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -603,33 +501,44 @@ pub(crate) mod tests {
             fs::metadata(dir().join("settings.json")).unwrap().modified().unwrap(),
             saved
         );
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn text_over_the_limit_is_not_a_setting_value() {
-        let _home = Home::new("settings");
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
+        std::env::set_var("EQUICORD_HOME", &tmp);
         let keys = || [("plugins.Test.note", Literal::Text(""))];
         let long = serde_json::json!({ "plugins": { "Test": { "note": "x".repeat(TEXT_LIMIT + 1) } } });
         assert_eq!(import(&long, keys()).unwrap(), 0);
         let fits = serde_json::json!({ "plugins": { "Test": { "note": "x".repeat(TEXT_LIMIT) } } });
         assert_eq!(import(&fits, keys()).unwrap(), 1);
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn toggle_persists_and_reloads() {
-        let _home = Home::new("settings");
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
+        std::env::set_var("EQUICORD_HOME", &tmp);
+        let _ = fs::remove_dir_all(&tmp);
 
-        assert!(QUICK_CSS.get());
-        assert!(!toggle(&QUICK_CSS));
-        assert!(!QUICK_CSS.get());
+        assert!(get("useQuickCss"));
+        assert!(!toggle("useQuickCss"));
+        assert!(!get("useQuickCss"));
 
         // Re-parse from disk, independent of the cached store.
         assert_eq!(load()["useQuickCss"], false);
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn native_cfg_migrates_once_and_bad_json_is_kept() {
-        let _home = Home::new("settings");
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
+        std::env::set_var("EQUICORD_HOME", &tmp);
+        let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(dir()).unwrap();
 
         fs::write(dir().join("native.cfg"), "useQuickCss=0\nplugins.DevTools.enabled=1\n").unwrap();
@@ -651,13 +560,17 @@ pub(crate) mod tests {
         assert!(load().is_empty());
         assert_eq!(fs::read(dir().join("settings.json.bad")).unwrap(), utf16);
         mark(Disk::Known);
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[cfg(windows)]
     #[test]
     fn a_settings_file_that_cannot_be_read_is_not_replaced() {
         use std::os::windows::fs::OpenOptionsExt;
-        let _home = Home::new("settings");
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
+        std::env::set_var("EQUICORD_HOME", &tmp);
+        let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(dir()).unwrap();
         fs::write(dir().join("settings.json"), r#"{"keep":true}"#).unwrap();
 
@@ -685,12 +598,15 @@ pub(crate) mod tests {
             fs::read_to_string(dir().join("settings.json")).unwrap(),
             r#"{"other":1}"#
         );
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn storing_the_same_value_again_tells_nobody() {
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let _home = Home::new("settings");
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
+        std::env::set_var("EQUICORD_HOME", &tmp);
         on_change(|key| {
             if key == "plugins.Test.same" {
                 CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -701,11 +617,14 @@ pub(crate) mod tests {
         assert_eq!(CALLS.load(std::sync::atomic::Ordering::Relaxed), 1);
         put("plugins.Test.same", Value::from("b"));
         assert_eq!(CALLS.load(std::sync::atomic::Ordering::Relaxed), 2);
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn settings_reject_the_wrong_type() {
-        let _home = Home::new("settings");
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
+        std::env::set_var("EQUICORD_HOME", &tmp);
         let setting = Setting {
             key: "plugins.Test.mode",
             label: "Mode",
@@ -724,70 +643,12 @@ pub(crate) mod tests {
             restart_needed: false,
             hidden: false,
             requires: None,
-            kind: Kind::Plain,
-            placeholder: "",
-            validated: false,
         };
         assert_eq!(setting.value(), "a");
         put(setting.key, Value::from(1));
         assert_eq!(setting.value(), 1);
         put(setting.key, Value::from("gone"));
         assert_eq!(setting.value(), "a");
-    }
-
-    #[test]
-    fn each_kind_takes_only_its_own_shape_of_value() {
-        static NONE: Value = Value::Null;
-        static EMPTY: Value = Value::Array(Vec::new());
-        let setting = |kind, default| Setting {
-            key: "plugins.Test.kind",
-            label: "",
-            description: "",
-            default,
-            choices: Choices::Free,
-            restart_needed: false,
-            hidden: false,
-            requires: None,
-            kind,
-            placeholder: "",
-            validated: false,
-        };
-        let list = setting(Kind::List, Literal::Json(&EMPTY));
-        assert!(list.accepts(&serde_json::json!(["a", "b"])));
-        assert!(!list.accepts(&serde_json::json!(["a", 1])));
-        let pairs = setting(Kind::KeyValue { value_placeholder: "" }, Literal::Json(&EMPTY));
-        assert!(pairs.accepts(&serde_json::json!([["a", "b"]])));
-        assert!(!pairs.accepts(&serde_json::json!([["a"]])));
-        let big = setting(Kind::BigInt, Literal::Text("0"));
-        assert!(big.accepts(&Value::from("-12345678901234567890")));
-        assert!(!big.accepts(&Value::from("1e3")));
-        let custom = setting(Kind::Custom, Literal::Json(&NONE));
-        assert!(custom.accepts(&serde_json::json!({ "any": [1, "two"] })));
-        let button = setting(
-            Kind::Button {
-                label: "Go",
-                danger: false,
-            },
-            Literal::Json(&NONE),
-        );
-        assert!(!button.accepts(&Value::Null) && !button.stored() && custom.stored());
-    }
-
-    #[test]
-    fn big_ints_colors_and_keybinds_are_read_in_one_form() {
-        assert_eq!(big_int(" -0012 "), Some("-12".to_owned()));
-        assert_eq!(big_int("-0"), Some("0".to_owned()));
-        assert_eq!(
-            [big_int(""), big_int("-"), big_int("1.0"), big_int(&"9".repeat(41))],
-            [None, None, None, None]
-        );
-        assert!(hex_color("#5865F2") && hex_color("fff"));
-        assert!(!hex_color("#ffff") && !hex_color("#ggg"));
-        assert_eq!(keybind("K + Shift + Control"), Some("ctrl+shift+k".to_owned()));
-        assert_eq!(keybind("cmd+alt+F5"), Some("alt+meta+f5".to_owned()));
-        assert_eq!(
-            [keybind("ctrl+shift"), keybind("a+b"), keybind("ctrl++")],
-            [None, None, None]
-        );
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

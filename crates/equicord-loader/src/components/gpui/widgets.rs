@@ -1,15 +1,14 @@
 use core::ffi::c_void;
 use core::mem::transmute;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use super::modal::RENDER_WINDOW;
 use super::{
-    allocate, intern, Align, AlignItems, CallbackVtable, Div, Gpui, Size, StrAction, Variant, BUTTON_FOR_CALLBACK,
-    DISMISS, HOVER, OVERLAY,
+    CallbackVtable, Div, Gpui, Style, BASICS, BUTTON_FOR_CALLBACK, CONTROLS, DISMISS, DIV_VTABLE, HOVER, OVERLAY,
+    STYLE_REFINEMENT_SIZE,
 };
-use crate::utils::sync::lock;
 
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
@@ -23,17 +22,31 @@ const THUMB: [f32; 4] = [0.0, 0.0, 1.0, 0.25];
 const CHECK: &str = "icons/CheckmarkLargeBold.svg";
 const OPTION: f32 = 32.0;
 const LIST: f32 = 180.0;
+const CENTER: u8 = 4;
+const SPACE_BETWEEN: u8 = 6;
+const GROW: u64 = (0x3f80_0000 << 32) | 1;
 
 // Selects whose option list is open, by id.
 static OPEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 static SELECT_CALLBACK: CallbackVtable = CallbackVtable::new(on_select as *const c_void);
 static DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_dismiss as *const c_void);
 static TOGGLE_CALLBACK: CallbackVtable = CallbackVtable::new(on_toggle as *const c_void);
+static RIGHT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_right_click_event as *const c_void);
+static LEFT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_left_click_event as *const c_void);
+static SEEK_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_seek_click_event as *const c_void);
+static HOVER_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_move_event as *const c_void);
+static HOVER_ID_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_id_event as *const c_void);
+static OVERLAY_DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_overlay_dismiss as *const c_void);
 // The Rc<RefCell<Point<Pixels>>> scroll offset of open lists. It keeps one strong count of
 // its own so gpui never frees it.
 static SCROLL: AtomicUsize = AtomicUsize::new(0);
+// Independent per-id Rc<RefCell<Point<Pixels>>> scroll handles for scrollable modal panes.
+static SCROLL_BOXES: Mutex<BTreeMap<&'static str, usize>> = Mutex::new(BTreeMap::new());
+static JOINED: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 // The EntityId of the view that rendered the last open select.
 static VIEW: AtomicU64 = AtomicU64::new(0);
+// The EntityId of the view that rendered `UserPanels` (bottom-left account bar).
+static USER_PANELS_VIEW: AtomicU64 = AtomicU64::new(0);
 
 fn redraw(app: *mut c_void) {
     let (Some(&(_, _, _, notify)), view) = (DISMISS.get(), VIEW.load(Ordering::Relaxed)) else {
@@ -49,7 +62,7 @@ fn redraw(app: *mut c_void) {
     }
 }
 
-unsafe extern "C" fn on_dismiss(
+unsafe extern "C-unwind" fn on_dismiss(
     _listener: *const [usize; 3],
     event: *const [f32; 2],
     _phase: u8,
@@ -63,19 +76,216 @@ unsafe extern "C" fn on_dismiss(
     if (left..=left + width).contains(&x) && (top - 44.0..=top + height).contains(&y) {
         return;
     }
-    lock(&OPEN).clear();
+    OPEN.lock().unwrap_or_else(|err| err.into_inner()).clear();
     redraw(app);
 }
 
-unsafe extern "C" fn on_select(
-    action: *const StrAction,
+unsafe extern "C-unwind" fn on_right_click_event(
+    listener: *const [usize; 3],
+    event: *const [f32; 2],
+    phase: u8,
+    hitbox: *const u8,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
+    // Only handle bubble phase (0) so we don't fire twice.
+    if phase != 0 {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if !crate::patches::macos_appkit::is_recent_right_click() {
+        return;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (listener, event, hitbox, app);
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: MouseDownEvent starts with its position `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
+        let ([x, y], [left, top, width, height]) =
+            unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+        if !(left..=left + width).contains(&x) || !(top..=top + height).contains(&y) {
+            return;
+        }
+        // SAFETY: `listener` holds `[handler_fn, arg_ptr, arg_len]`.
+        let (handler, arg) = unsafe {
+            let [handler, ptr, len] = *listener;
+            (
+                transmute::<usize, fn(&'static str, *mut c_void)>(handler),
+                std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr as *const u8, len)),
+            )
+        };
+        handler(arg, app);
+    }
+}
+
+unsafe extern "C-unwind" fn on_left_click_event(
+    listener: *const [usize; 3],
+    event: *const [f32; 2],
+    phase: u8,
+    hitbox: *const u8,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
+    if phase != 0 {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if crate::patches::macos_appkit::is_recent_right_click() {
+        return;
+    }
+    // SAFETY: MouseDownEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
+    let ([x, y], [left, top, width, height]) =
+        unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    if !(left..=left + width).contains(&x) || !(top..=top + height).contains(&y) {
+        return;
+    }
+    // SAFETY: `listener` holds `[handler_fn, arg_ptr, arg_len]`.
+    let (handler, arg) = unsafe {
+        let [handler, ptr, len] = *listener;
+        (
+            transmute::<usize, fn(&'static str, *mut c_void)>(handler),
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr as *const u8, len)),
+        )
+    };
+    handler(arg, app);
+}
+
+unsafe extern "C-unwind" fn on_seek_click_event(
+    listener: *const [usize; 3],
+    event: *const [f32; 2],
+    phase: u8,
+    hitbox: *const u8,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
+    if phase != 0 {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if crate::patches::macos_appkit::is_recent_right_click() {
+        return;
+    }
+    // SAFETY: MouseDownEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
+    let ([x, y], [left, top, width, height]) =
+        unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    if width <= 0.0 || !(left..=left + width).contains(&x) || !(top..=top + height).contains(&y) {
+        return;
+    }
+    let pct = ((x - left) / width).clamp(0.0, 1.0);
+    // SAFETY: `listener[0]` holds `fn(f32, *mut c_void)`.
+    let handler: fn(f32, *mut c_void) = unsafe { transmute((*listener)[0]) };
+    handler(pct, app);
+}
+
+unsafe extern "C-unwind" fn on_hover_move_event(
+    listener: *const [usize; 3],
+    event: *const [f32; 2],
+    phase: u8,
+    hitbox: *const u8,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
+    if phase != 0 {
+        return;
+    }
+    // SAFETY: MouseMoveEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
+    let ([x, y], [left, top, width, height]) =
+        unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    let inside = width > 0.0
+        && height > 0.0
+        && (left..=left + width).contains(&x)
+        && (top..=top + height).contains(&y);
+    // SAFETY: `listener` holds `[flag_ptr, on_change_fn, 0]`.
+    let (flag, on_change) = unsafe {
+        let [flag_ptr, handler, _] = *listener;
+        (
+            &*(flag_ptr as *const AtomicBool),
+            transmute::<usize, fn(bool, *mut c_void)>(handler),
+        )
+    };
+    if flag.swap(inside, Ordering::AcqRel) != inside {
+        on_change(inside, app);
+    }
+}
+
+unsafe extern "C-unwind" fn on_hover_id_event(
+    listener: *const [usize; 3],
+    event: *const [f32; 2],
+    phase: u8,
+    hitbox: *const u8,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
+    if phase != 0 {
+        return;
+    }
+    // SAFETY: MouseMoveEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
+    let ([x, y], [left, top, width, height]) =
+        unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    let inside = width > 0.0
+        && height > 0.0
+        && (left..=left + width).contains(&x)
+        && (top..=top + height).contains(&y);
+    // SAFETY: `listener` holds `[target_id, current_ptr, on_change_fn]`.
+    let (target_id, current, on_change) = unsafe {
+        let [id, cur_ptr, handler] = *listener;
+        (
+            id as u64,
+            &*(cur_ptr as *const AtomicU64),
+            transmute::<usize, fn(u64, bool, *mut c_void)>(handler),
+        )
+    };
+    if inside {
+        if current.swap(target_id, Ordering::AcqRel) != target_id {
+            on_change(target_id, true, app);
+        }
+    } else if current
+        .compare_exchange(target_id, 0, Ordering::AcqRel, Ordering::Relaxed)
+        .is_ok()
+    {
+        on_change(target_id, false, app);
+    }
+}
+
+unsafe extern "C-unwind" fn on_overlay_dismiss(
+    listener: *const [usize; 3],
+    event: *const [f32; 2],
+    phase: u8,
+    hitbox: *const u8,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
+    if phase != 0 {
+        return;
+    }
+    // SAFETY: MouseDownEvent starts with its position, and the Hitbox has its bounds at +8.
+    let ([x, y], [left, top, width, height]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    if (left..=left + width).contains(&x) && (top..=top + height).contains(&y) {
+        return;
+    }
+    // SAFETY: `listener[0]` holds `fn(*mut c_void)`.
+    let dismiss: fn(*mut c_void) = unsafe { transmute((*listener)[0]) };
+    dismiss(app);
+}
+
+unsafe extern "C-unwind" fn on_select(
+    action: *const [usize; 3],
     _event: *const c_void,
     _window: *mut c_void,
     app: *mut c_void,
 ) {
-    // SAFETY: our GPUI closure captures a choose handler (0 for the select itself) and its StrAction::words arg.
-    let (choose, arg) = unsafe { ((*action).call, (*action).arg()) };
-    let mut open = lock(&OPEN);
+    // SAFETY: our GPUI closure captures a choose handler (0 for the select itself) and its &'static str.
+    let (choose, arg) = unsafe {
+        let [choose, arg, len] = *action;
+        (
+            choose,
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(arg as *const u8, len)),
+        )
+    };
+    let mut open = OPEN.lock().unwrap_or_else(|err| err.into_inner());
     if choose == 0 {
         if !open.remove(arg) {
             open.insert(arg);
@@ -98,14 +308,20 @@ unsafe extern "C" fn on_select(
     redraw(app);
 }
 
-unsafe extern "C" fn on_toggle(
-    action: *const StrAction,
+unsafe extern "C-unwind" fn on_toggle(
+    action: *const [usize; 3],
     _event: *const c_void,
     _window: *mut c_void,
     app: *mut c_void,
 ) {
-    // SAFETY: option buttons capture a fn(&'static str) and its arg, written by StrAction::words.
-    let (toggle, arg) = unsafe { (transmute::<usize, fn(&'static str)>((*action).call), (*action).arg()) };
+    // SAFETY: option buttons capture a fn(&'static str) and its &'static str.
+    let (toggle, arg): (fn(&'static str), &'static str) = unsafe {
+        let [toggle, arg, len] = *action;
+        (
+            transmute::<usize, fn(&'static str)>(toggle),
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(arg as *const u8, len)),
+        )
+    };
     toggle(arg);
     redraw(app);
 }
@@ -121,14 +337,15 @@ impl Gpui {
     // makes the button wider than any row, and content clips it.
     fn pressable(&self, content: Div, id: &'static str, action: [usize; 3], vtable: &'static CallbackVtable) -> Div {
         static WIDE: OnceLock<&'static str> = OnceLock::new();
-        let wide = WIDE.get_or_init(|| intern("\u{2003}".repeat(64)));
-        let button = self.any_button(self.flex(self.div()), id, wide, Variant::Secondary, action, vtable);
+        let wide = WIDE.get_or_init(|| String::leak("\u{2003}".repeat(64)));
+        let button = self.any_button(self.flex(self.div()), id, wide, 1, action, vtable);
         let layer = self.style(button, |style| {
-            style.align_items(AlignItems::Center);
+            style.put(style.layout.align_items, CENTER);
             style.put(style.layout.position, 1u8);
             style.px::<4>(style.layout.inset, 0.0);
             style.put(style.layout.overflow, [2u8; 2]);
-            style.opacity(0.0);
+            style.put(style.layout.opacity, 1u32);
+            style.put(style.layout.opacity + 4, 0.0f32);
         });
         let content = self.style(content, |style| style.put(style.layout.overflow, [2u8; 2]));
         self.child(content, layer)
@@ -148,7 +365,7 @@ impl Gpui {
             style.px::<1>(style.layout.gap, 4.0);
             style.px::<1>(style.layout.gap + 8, 2.0);
             style.px::<1>(style.layout.flex_basis, 0.0);
-            style.grow();
+            style.put(style.layout.flex_grow, GROW);
         });
         for &(text, arg) in parts {
             let Some(arg) = arg else {
@@ -158,7 +375,7 @@ impl Gpui {
                 continue;
             };
             let word = self.text(text, size, 0.0, link);
-            let action = StrAction::words(click as usize, arg);
+            let action = [click as usize, arg.as_ptr() as usize, arg.len()];
             flow = self.child(flow, self.pressable(word, arg, action, &BUTTON_FOR_CALLBACK));
         }
         flow
@@ -173,55 +390,14 @@ impl Gpui {
             style.px::<4>(style.layout.padding, 12.0);
             style.px::<4>(style.layout.corner_radii, 8.0);
             style.px::<4>(style.layout.border_widths, 1.0);
-            style.some(style.layout.border_color, [h, s, l, 0.6]);
+            style.put(style.layout.border_color, 1u32);
+            style.put(style.layout.border_color + 4, [h, s, l, 0.6]);
             style.background([h, s, l, 0.1]);
         });
         let icon = self.style(self.hover_icon(icon, 20.0, color, color), |style| {
             style.put(style.layout.flex_shrink, 1u64);
         });
         self.child(self.child(notice, icon), content)
-    }
-
-    // A box at most height tall that scrolls its content, back to the end whenever version
-    // changes. key keeps the offset from one draw to the next. Without the scroll field it
-    // clips instead.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn scroll_box(&self, content: Div, key: &'static str, height: f32, version: u64) -> Div {
-        static OFFSETS: Mutex<BTreeMap<&'static str, (usize, Option<u64>)>> = Mutex::new(BTreeMap::new());
-        let scroll = HOVER.get().and_then(|hover| hover.scroll).zip(OVERLAY.get());
-        let mut content = self.style(content, |style| {
-            style.px::<1>(style.layout.max_size + 8, height);
-            style.put(style.layout.overflow, [2u8, if scroll.is_some() { 3 } else { 2 }]);
-        });
-        let Some((field, overlay)) = scroll else {
-            return content;
-        };
-        // SAFETY: the offset is an Rc<RefCell<Point<Pixels>>> like the select's, with one strong
-        // count of our own so gpui never frees it, and one added for the Div that drops it.
-        unsafe {
-            let mut offsets = lock(&OFFSETS);
-            let (rc, seen) = offsets.entry(key).or_insert_with(|| {
-                let rc = allocate::<usize>(align_of::<usize>(), size_of::<[usize; 4]>());
-                rc.cast::<[usize; 4]>().write([1, 1, 0, 0]);
-                (rc as usize, None)
-            });
-            let rc = *rc as *mut usize;
-            if *seen != Some(version) {
-                // Layout clamps the offset to the content, so this is the end.
-                rc.cast::<u8>().add(0x18).cast::<[f32; 2]>().write([0.0, -1e9]);
-                *seen = Some(version);
-            }
-            rc.write(rc.read() + 1);
-            let interactivity = content.interactivity(overlay);
-            interactivity.add(field).cast::<*mut usize>().write_unaligned(rc);
-        }
-        content
-    }
-
-    // Like button_for, in Mana's medium size, as tall as a text input.
-    pub fn input_button(&self, parent: Div, arg: &'static str, label: &'static str, click: fn(&'static str)) -> Div {
-        let click = Some((StrAction::words(click as usize, arg), &BUTTON_FOR_CALLBACK));
-        self.native_button(parent, arg, label, Variant::Secondary, Size::Md, click, |_| {})
     }
 
     // A dropdown: the chosen option in a field, and the options below it while open.
@@ -258,18 +434,18 @@ impl Gpui {
         disabled: bool,
         choose: fn(&'static str),
     ) -> Div {
-        let open = !disabled && lock(&OPEN).contains(id);
+        let open = !disabled && OPEN.lock().unwrap_or_else(|err| err.into_inner()).contains(id);
         let row = |choice: Option<&Choice>, text: Div, height: f32| {
             let row = self.style(self.flex(self.div()), |style| {
-                style.align_items(AlignItems::Center);
-                style.justify_content(Align::SpaceBetween);
+                style.put(style.layout.align_items, CENTER);
+                style.put(style.layout.justify_content, SPACE_BETWEEN);
                 style.px::<1>(style.layout.size + 8, height);
                 style.px::<1>(style.layout.padding + 8, 12.0);
                 style.px::<1>(style.layout.padding + 24, 12.0);
                 style.px::<4>(style.layout.corner_radii, 4.0);
             });
             let mut label = self.style(self.flex(self.div()), |style| {
-                style.align_items(AlignItems::Center);
+                style.put(style.layout.align_items, CENTER);
                 style.px::<2>(style.layout.gap, 8.0);
             });
             if let Some(icon) = choice.and_then(|choice| choice.icon) {
@@ -285,7 +461,16 @@ impl Gpui {
         let text = match (placeholder, &current[..]) {
             (Some(placeholder), []) => self.text(placeholder, 14.0, 0.0, PLACEHOLDER),
             (Some(_), picked) => {
-                let joined = intern(picked.iter().map(|choice| choice.label).collect::<Vec<_>>().join(", "));
+                let joined = picked.iter().map(|choice| choice.label).collect::<Vec<_>>().join(", ");
+                let mut texts = JOINED.lock().unwrap_or_else(|err| err.into_inner());
+                let joined = match texts.get(joined.as_str()) {
+                    Some(&text) => text,
+                    None => {
+                        let text: &'static str = String::leak(joined);
+                        texts.insert(text);
+                        text
+                    }
+                };
                 self.text(joined, 14.0, 0.0, TEXT)
             }
             (None, picked) => self.text(picked.first().map_or("None", |choice| choice.label), 14.0, 0.0, TEXT),
@@ -300,15 +485,17 @@ impl Gpui {
         let field = self.style(field, |style| {
             style.px::<4>(style.layout.corner_radii, 8.0);
             style.px::<4>(style.layout.border_widths, 1.0);
-            style.some(style.layout.border_color, if open { BRAND } else { BORDER });
+            style.put(style.layout.border_color, 1u32);
+            style.put(style.layout.border_color + 4, if open { BRAND } else { BORDER });
             style.background(FIELD);
             if disabled {
-                style.opacity(0.5);
+                style.put(style.layout.opacity, 1u32);
+                style.put(style.layout.opacity + 4, 0.5f32);
             }
         });
         let field = match disabled {
             true => field,
-            false => self.pressable(field, id, StrAction::words(0, id), &SELECT_CALLBACK),
+            false => self.pressable(field, id, [0, id.as_ptr() as usize, id.len()], &SELECT_CALLBACK),
         };
         let mut select = self.child(self.stack(4.0), field);
         if !open {
@@ -328,13 +515,14 @@ impl Gpui {
             });
             if placeholder.is_some() {
                 let mut checkbox = self.style(self.flex(self.div()), |style| {
-                    style.align_items(AlignItems::Center);
-                    style.justify_content(Align::Center);
+                    style.put(style.layout.align_items, CENTER);
+                    style.put(style.layout.justify_content, CENTER);
                     style.put(style.layout.flex_shrink, 1u64);
                     style.px::<2>(style.layout.size, 18.0);
                     style.px::<4>(style.layout.corner_radii, 4.0);
                     style.px::<4>(style.layout.border_widths, 1.0);
-                    style.some(style.layout.border_color, if picked { BRAND } else { PLACEHOLDER });
+                    style.put(style.layout.border_color, 1u32);
+                    style.put(style.layout.border_color + 4, if picked { BRAND } else { PLACEHOLDER });
                     if picked {
                         style.background(BRAND);
                     }
@@ -346,29 +534,49 @@ impl Gpui {
             } else if picked {
                 option = self.child(option, self.hover_icon(CHECK, 16.0, TEXT, TEXT));
             }
-            if let (Some(hover), Some(overlay)) = (HOVER.get(), OVERLAY.get()) {
-                let refinement = self.hover_refinement(hover, |style| style.background(HIGHLIGHT));
-                // SAFETY: the Div boxes its Interactivity, and gpui frees the refinement with the element.
+            if let (Some(&(default, offset, _, _)), Some(&(_, interactivity))) = (HOVER.get(), OVERLAY.get()) {
+                // SAFETY: the Div boxes its Interactivity, and gpui owns the Box<StyleRefinement> and
+                // frees it with the element.
                 unsafe {
-                    let boxed = option.interactivity(overlay);
-                    boxed.add(hover.style).cast::<*mut u8>().write_unaligned(refinement);
+                    let controls = &CONTROLS.get().unwrap().builders;
+                    let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
+                    let refinement = allocate(8, STYLE_REFINEMENT_SIZE);
+                    #[cfg(not(target_arch = "aarch64"))]
+                    {
+                        let default: extern "C" fn(*mut u8) = transmute(default);
+                        default(refinement);
+                    }
+                    #[cfg(target_arch = "aarch64")]
+                    crate::utils::arm64::call_sret(default, refinement, [0; 8]);
+                    Style {
+                        ptr: refinement,
+                        layout: &controls.layout,
+                    }
+                    .background(HIGHLIGHT);
+                    let boxed = option
+                        .0
+                        .as_mut_ptr()
+                        .add(interactivity)
+                        .cast::<*mut u8>()
+                        .read_unaligned();
+                    boxed.add(offset).cast::<*mut u8>().write_unaligned(refinement);
                 }
             }
             let vtable = match placeholder {
                 Some(_) => &TOGGLE_CALLBACK,
                 None => &SELECT_CALLBACK,
             };
-            let action = StrAction::words(choose as usize, choice.value);
+            let action = [choose as usize, choice.value.as_ptr() as usize, choice.value.len()];
             list = self.child(list, self.pressable(option, choice.value, action, vtable));
         }
-        let (Some(hover), Some(overlay)) = (HOVER.get(), OVERLAY.get()) else {
+        let (Some(&(_, _, behaviour, scroll)), Some(&(deferred, interactivity))) = (HOVER.get(), OVERLAY.get()) else {
             return self.child(select, list);
         };
         let occlude = |mut div: Div| {
             // SAFETY: the Div boxes its Interactivity at this offset, and 1 is HitboxBehavior::BlockMouse.
             unsafe {
-                let interactivity = div.interactivity(overlay);
-                interactivity.add(hover.behaviour).write(1);
+                let interactivity = div.0.as_mut_ptr().add(interactivity).cast::<*mut u8>().read_unaligned();
+                interactivity.add(behaviour).write(1);
             }
             div
         };
@@ -392,11 +600,18 @@ impl Gpui {
                         VIEW.store(views.add(depth - 1).read_unaligned(), Ordering::Relaxed);
                     }
                 }
-                let listener = allocate::<[usize; 3]>(align_of::<usize>(), size_of::<[usize; 3]>());
+                let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
+                    transmute(CONTROLS.get().unwrap().builders.allocate);
+                let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
                 listener.write([0; 3]);
-                let boxed = allocate::<[usize; 2]>(align_of::<usize>(), size_of::<[usize; 2]>());
+                let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
                 boxed.write([listener as usize, &DISMISS_CALLBACK as *const CallbackVtable as usize]);
-                let interactivity = list.interactivity(overlay);
+                let interactivity = list
+                    .0
+                    .as_mut_ptr()
+                    .add(interactivity)
+                    .cast::<*mut u8>()
+                    .read_unaligned();
                 interactivity
                     .add(mouse_down)
                     .cast::<[usize; 3]>()
@@ -404,7 +619,7 @@ impl Gpui {
             }
         }
         let mut thumb = None;
-        if let Some(field) = hover.scroll {
+        if let Some(field) = scroll {
             list = self.style(list, |style| {
                 style.px::<1>(style.layout.max_size + 8, LIST);
                 style.put(style.layout.overflow, [2u8, 3u8]);
@@ -415,12 +630,19 @@ impl Gpui {
             let offset = unsafe {
                 let mut rc = SCROLL.load(Ordering::Relaxed) as *mut usize;
                 if rc.is_null() {
-                    rc = allocate::<usize>(align_of::<usize>(), size_of::<[usize; 4]>());
+                    let allocate: extern "C" fn(usize, usize) -> *mut usize =
+                        transmute(CONTROLS.get().unwrap().builders.allocate);
+                    rc = allocate(align_of::<usize>(), size_of::<[usize; 4]>());
                     rc.cast::<[usize; 4]>().write([1, 1, 0, 0]);
                     SCROLL.store(rc as usize, Ordering::Relaxed);
                 }
                 rc.write(rc.read() + 1);
-                let interactivity = list.interactivity(overlay);
+                let interactivity = list
+                    .0
+                    .as_mut_ptr()
+                    .add(interactivity)
+                    .cast::<*mut u8>()
+                    .read_unaligned();
                 interactivity.add(field).cast::<*mut usize>().write_unaligned(rc);
                 rc.cast::<u8>().add(0x1c).cast::<f32>().read()
             };
@@ -452,11 +674,624 @@ impl Gpui {
         // SAFETY: Deferred is the child AnyElement and a priority, and its into_any moves it into
         // an AnyElement that the Div's children own.
         unsafe {
-            let into_any: extern "C" fn(*mut u64, *mut u64) = transmute(overlay.into_any);
-            into_any(element.as_mut_ptr(), child.as_mut_ptr());
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let into_any: extern "C" fn(*mut u64, *mut u64) = transmute(deferred);
+                into_any(element.as_mut_ptr(), child.as_mut_ptr());
+            }
+            #[cfg(target_arch = "aarch64")]
+            crate::utils::arm64::call_sret(
+                deferred,
+                element.as_mut_ptr().cast(),
+                [child.as_mut_ptr() as usize, 0, 0, 0, 0, 0, 0, 0],
+            );
+            let push: extern "C" fn(*mut u8, *mut u64) = transmute(BASICS.get().unwrap().push);
+            push(
+                select.0.as_mut_ptr().add(BASICS.get().unwrap().children),
+                element.as_mut_ptr(),
+            );
         }
-        // SAFETY: into_any just built the AnyElement in element, and the Div takes it over.
-        unsafe { self.push_element(&mut select, &mut element) };
         select
+    }
+
+    /// Attach a native GPUI vertical scroll container with an independent per-`id` scroll offset
+    /// (powered by GPUI's `Interactivity::scroll_offset` + `overflow: [Hidden, Scroll]`).
+    pub fn scroll_box(
+        &self,
+        id: &'static str,
+        height: Option<f32>,
+        max_height: Option<f32>,
+        width: Option<f32>,
+        grow: bool,
+        mut content: Div,
+    ) -> Div {
+        content = self.style(content, |style| {
+            if let Some(h) = height {
+                style.px::<1>(style.layout.size + 8, h);
+            }
+            if let Some(mh) = max_height {
+                style.px::<1>(style.layout.max_size + 8, mh);
+            }
+            if let Some(w) = width {
+                style.px::<1>(style.layout.size, w);
+                style.flex_shrink(0.0);
+            }
+            if grow {
+                style.flex_grow(1.0);
+                style.px::<1>(style.layout.min_size, 0.0);
+            }
+            style.put(style.layout.overflow, [2u8, 3u8]);
+        });
+        let (Some(&(_, _, _, Some(field))), Some(&(_, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
+            return content;
+        };
+        let Some(controls) = CONTROLS.get() else {
+            return content;
+        };
+        // SAFETY: `Rc<RefCell<Point<Pixels>>>` is `[strong: usize, weak: usize, borrow: isize, x: f32, y: f32]`.
+        // We retain +1 strong ref in `SCROLL_BOXES` and add +1 for each rendered Div (which GPUI decrements on drop).
+        unsafe {
+            let mut map = SCROLL_BOXES.lock().unwrap_or_else(|e| e.into_inner());
+            let rc = *map.entry(id).or_insert_with(|| {
+                let allocate: extern "C" fn(usize, usize) -> *mut usize = transmute(controls.builders.allocate);
+                let ptr = allocate(align_of::<usize>(), size_of::<[usize; 4]>());
+                ptr.cast::<[usize; 4]>().write([1, 1, 0, 0]);
+                ptr as usize
+            }) as *mut usize;
+            if !rc.is_null() {
+                rc.write(rc.read() + 1);
+                let interactivity = content
+                    .0
+                    .as_mut_ptr()
+                    .add(interactivity_off)
+                    .cast::<*mut u8>()
+                    .read_unaligned();
+                interactivity.add(field).cast::<*mut usize>().write_unaligned(rc);
+            }
+        }
+        content
+    }
+
+    /// Reset all modal `scroll_box` vertical offsets back to the top (called when opening a new modal).
+    pub fn reset_scroll_boxes() {
+        let map = SCROLL_BOXES.lock().unwrap_or_else(|e| e.into_inner());
+        for &ptr in map.values() {
+            let rc = ptr as *mut u8;
+            if !rc.is_null() {
+                // SAFETY: `Point<Pixels>` sits at +0x18 inside `RcBox<RefCell<Point<Pixels>>>`.
+                unsafe { rc.add(0x18).cast::<[f32; 2]>().write([0.0; 2]) };
+            }
+        }
+    }
+
+    /// Attach a native GPUI right-click listener to `div` (using `mouse_down_listeners` + AppKit right-click tracking).
+    pub fn attach_right_click(
+        &self,
+        mut div: Div,
+        arg: &'static str,
+        handler: fn(&'static str, *mut c_void),
+    ) -> Div {
+        let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
+            return div;
+        };
+        // SAFETY: a fresh Div has an empty `mouse_down_listeners` Vec (cap, ptr, len), and gpui
+        // frees both the boxed listener and its Vec buffer with the host allocator.
+        unsafe {
+            let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
+                transmute(CONTROLS.get().unwrap().builders.allocate);
+            let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+            listener.write([handler as usize, arg.as_ptr() as usize, arg.len()]);
+            let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+            boxed.write([
+                listener as usize,
+                &RIGHT_CLICK_CALLBACK as *const CallbackVtable as usize,
+            ]);
+            let interactivity = div
+                .0
+                .as_mut_ptr()
+                .add(interactivity_off)
+                .cast::<*mut u8>()
+                .read_unaligned();
+            interactivity
+                .add(mouse_down)
+                .cast::<[usize; 3]>()
+                .write_unaligned([1, boxed as usize, 1]);
+        }
+        div
+    }
+
+    /// Attach a lightweight native GPUI left-click listener to `div` (no heavy Mana Button allocation).
+    pub fn attach_left_click(
+        &self,
+        mut div: Div,
+        arg: &'static str,
+        handler: fn(&'static str, *mut c_void),
+    ) -> Div {
+        let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
+            return div;
+        };
+        // SAFETY: a fresh Div has an empty `mouse_down_listeners` Vec (cap, ptr, len).
+        unsafe {
+            let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
+                transmute(CONTROLS.get().unwrap().builders.allocate);
+            let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+            listener.write([handler as usize, arg.as_ptr() as usize, arg.len()]);
+            let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+            boxed.write([
+                listener as usize,
+                &LEFT_CLICK_CALLBACK as *const CallbackVtable as usize,
+            ]);
+            let interactivity = div
+                .0
+                .as_mut_ptr()
+                .add(interactivity_off)
+                .cast::<*mut u8>()
+                .read_unaligned();
+            interactivity
+                .add(mouse_down)
+                .cast::<[usize; 3]>()
+                .write_unaligned([1, boxed as usize, 1]);
+        }
+        div
+    }
+
+    /// Attach a pixel-accurate seek bar click listener to `div` (passes normalized `[0.0, 1.0]` X fraction).
+    pub fn attach_seek_bar(&self, mut div: Div, handler: fn(f32, *mut c_void)) -> Div {
+        let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
+            return div;
+        };
+        // SAFETY: a fresh Div has an empty `mouse_down_listeners` Vec (cap, ptr, len).
+        unsafe {
+            let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
+                transmute(CONTROLS.get().unwrap().builders.allocate);
+            let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+            listener.write([handler as usize, 0, 0]);
+            let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+            boxed.write([
+                listener as usize,
+                &SEEK_CLICK_CALLBACK as *const CallbackVtable as usize,
+            ]);
+            let interactivity = div
+                .0
+                .as_mut_ptr()
+                .add(interactivity_off)
+                .cast::<*mut u8>()
+                .read_unaligned();
+            interactivity
+                .add(mouse_down)
+                .cast::<[usize; 3]>()
+                .write_unaligned([1, boxed as usize, 1]);
+        }
+        div
+    }
+
+    /// Track live pointer enter/leave across the full bounds of `div` into `state` via GPUI's
+    /// `mouse_move_listeners` (the 4th listener Vec at `mouse_down + 0x48`), invoking `on_change`
+    /// ONLY when `state` flips between `false` and `true`.
+    pub fn attach_hover_state(
+        &self,
+        mut div: Div,
+        state: &'static AtomicBool,
+        on_change: fn(bool, *mut c_void),
+    ) -> Div {
+        // In GPUI `Interactivity`, the 4 mouse listener Vecs (24 bytes each) sit contiguously:
+        // +0x00 mouse_down, +0x18 mouse_up, +0x30 mouse_pressure, +0x48 mouse_move.
+        const MOUSE_MOVE_DELTA: usize = 3 * size_of::<[usize; 3]>();
+        let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
+            return div;
+        };
+        // SAFETY: a fresh Div has an empty `mouse_move_listeners` Vec (cap, ptr, len), and
+        // `MouseMoveEvent` begins with `position: Point<Pixels>` (`[f32; 2]`) with the exact same
+        // 6-argument listener ABI as `mouse_down_listeners`.
+        unsafe {
+            let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
+                transmute(CONTROLS.get().unwrap().builders.allocate);
+            let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+            listener.write([state as *const AtomicBool as usize, on_change as usize, 0]);
+            let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+            boxed.write([
+                listener as usize,
+                &HOVER_MOVE_CALLBACK as *const CallbackVtable as usize,
+            ]);
+            let interactivity = div
+                .0
+                .as_mut_ptr()
+                .add(interactivity_off)
+                .cast::<*mut u8>()
+                .read_unaligned();
+            interactivity
+                .add(mouse_down + MOUSE_MOVE_DELTA)
+                .cast::<[usize; 3]>()
+                .write_unaligned([1, boxed as usize, 1]);
+        }
+        div
+    }
+
+    /// Track live pointer enter/leave across a keyed item (such as a `MessageRow`) into a shared
+    /// `AtomicU64` (`current`), setting it to `target_id` on enter and clearing it back to `0` on
+    /// leave only when `current` still equals `target_id`.
+    pub fn attach_hover_id(
+        &self,
+        mut div: Div,
+        target_id: u64,
+        current: &'static AtomicU64,
+        on_change: fn(u64, bool, *mut c_void),
+    ) -> Div {
+        const MOUSE_MOVE_DELTA: usize = 3 * size_of::<[usize; 3]>();
+        let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
+            return div;
+        };
+        // SAFETY: a fresh Div has an empty `mouse_move_listeners` Vec (cap, ptr, len), and
+        // `MouseMoveEvent` shares the exact 6-argument listener ABI as `mouse_down_listeners`.
+        unsafe {
+            let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
+                transmute(CONTROLS.get().unwrap().builders.allocate);
+            let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+            listener.write([
+                target_id as usize,
+                current as *const AtomicU64 as usize,
+                on_change as usize,
+            ]);
+            let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+            boxed.write([
+                listener as usize,
+                &HOVER_ID_CALLBACK as *const CallbackVtable as usize,
+            ]);
+            let interactivity = div
+                .0
+                .as_mut_ptr()
+                .add(interactivity_off)
+                .cast::<*mut u8>()
+                .read_unaligned();
+            interactivity
+                .add(mouse_down + MOUSE_MOVE_DELTA)
+                .cast::<[usize; 3]>()
+                .write_unaligned([1, boxed as usize, 1]);
+        }
+        div
+    }
+
+    /// Add a hover-only background highlight refinement to `div`.
+    pub fn hover_background(&self, mut div: Div, color: [f32; 4]) -> Div {
+        let (Some(&(default, offset, _, _)), Some(&(_, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
+            return div;
+        };
+        // SAFETY: allocates a host-owned `Box<StyleRefinement>` initialized via `StyleRefinement::default`
+        // and stores it in `Interactivity.hover_style` (`Option<Box<StyleRefinement>>`).
+        unsafe {
+            let controls = &CONTROLS.get().unwrap().builders;
+            let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
+            let refinement = allocate(8, STYLE_REFINEMENT_SIZE);
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let default: extern "C" fn(*mut u8) = transmute(default);
+                default(refinement);
+            }
+            #[cfg(target_arch = "aarch64")]
+            crate::utils::arm64::call_sret(default, refinement, [0; 8]);
+            let style = Style {
+                ptr: refinement,
+                layout: &controls.layout,
+            };
+            style.background(color);
+            let interactivity = div
+                .0
+                .as_mut_ptr()
+                .add(interactivity_off)
+                .cast::<*mut u8>()
+                .read_unaligned();
+            interactivity.add(offset).cast::<*mut u8>().write_unaligned(refinement);
+        }
+        div
+    }
+
+    /// Add a hover-only opacity refinement to `div` (used by `MusicControls` `hoverControls`).
+    #[allow(dead_code)]
+    pub fn hover_opacity(&self, mut div: Div, hover_alpha: f32) -> Div {
+        let (Some(&(default, offset, _, _)), Some(&(_, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
+            return div;
+        };
+        // SAFETY: allocates a host-owned `Box<StyleRefinement>` initialized via `StyleRefinement::default`
+        // and stores it in `Interactivity.hover_style` (`Option<Box<StyleRefinement>>`).
+        unsafe {
+            let controls = &CONTROLS.get().unwrap().builders;
+            let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
+            let refinement = allocate(8, STYLE_REFINEMENT_SIZE);
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let default: extern "C" fn(*mut u8) = transmute(default);
+                default(refinement);
+            }
+            #[cfg(target_arch = "aarch64")]
+            crate::utils::arm64::call_sret(default, refinement, [0; 8]);
+            let style = Style {
+                ptr: refinement,
+                layout: &controls.layout,
+            };
+            style.put(style.layout.opacity, 1u32);
+            style.put(style.layout.opacity + 4, hover_alpha);
+            let interactivity = div
+                .0
+                .as_mut_ptr()
+                .add(interactivity_off)
+                .cast::<*mut u8>()
+                .read_unaligned();
+            interactivity.add(offset).cast::<*mut u8>().write_unaligned(refinement);
+        }
+        div
+    }
+
+    /// Resolve the live `*mut u8` (`*mut gpui::Div`) inside a boxed `Drawable<Div>` `AnyElement`
+    /// without wrapping or disturbing its own layout/positioning.
+    unsafe fn any_div_ptr(&self, target_any: [u64; 4]) -> Option<*mut u8> {
+        const HOST_DIV_SIZE: usize = size_of::<Div>();
+        let raw = target_any[1] as *mut u8;
+        let vt = target_any[2] as *const usize;
+        if target_any[0] == 0 || raw.is_null() || vt.is_null() {
+            return None;
+        }
+        let expected_vt = DIV_VTABLE.load(Ordering::Acquire);
+        if expected_vt == 0 || (vt as usize) != expected_vt {
+            return None;
+        }
+        // Vtable slot `+1` (`+8` bytes) is `size_of::<Drawable<Div>>()` (e.g. `0x110`), and
+        // `Div` (`0x88` bytes) sits at the tail right after `Option<PrepaintState>`.
+        let drawable_size = vt.add(1).read();
+        if drawable_size < HOST_DIV_SIZE || drawable_size > 0x400 {
+            return None;
+        }
+        Some(raw.add(drawable_size - HOST_DIV_SIZE))
+    }
+
+    /// Push `child` directly into the `children` Vec of an existing `Drawable<Div>` `AnyElement`
+    /// (preserving the original `Div`'s exact native style, size, and positioning).
+    pub fn append_to_any_div(&self, target_any: [u64; 4], child: impl FnOnce() -> Div) -> bool {
+        let Some(basics) = BASICS.get() else {
+            return false;
+        };
+        // SAFETY: `target_any` is verified to be a `Drawable<Div>` via `DIV_VTABLE`;
+        // we only append an `AnyElement` to its `children` Vec and ensure `overflow` is visible.
+        unsafe {
+            let Some(div_ptr) = self.any_div_ptr(target_any) else {
+                return false;
+            };
+            let style_mut: extern "C" fn(*mut u8) -> *mut u8 = transmute(basics.style_mut);
+            let style_ptr = style_mut(div_ptr);
+            if style_ptr.is_null() {
+                return false;
+            }
+            let style = Style {
+                ptr: style_ptr,
+                layout: &CONTROLS.get().unwrap().builders.layout,
+            };
+            style.put(style.layout.overflow, [0u8; 2]); // Visible so above-dock cards aren't clipped
+            let mut elem = [0u64; 4];
+            self.into_any(child(), elem.as_mut_ptr().cast());
+            let push: extern "C" fn(*mut u8, *mut u64) = transmute(basics.push);
+            push(div_ptr.add(basics.children), elem.as_mut_ptr());
+            true
+        }
+    }
+
+    /// Push a top-priority `Deferred` overlay child directly into an existing `Drawable<Div>` `AnyElement`.
+    pub fn append_deferred_overlay_to_any_div(
+        &self,
+        target_any: [u64; 4],
+        layer: impl FnOnce() -> Div,
+        dismiss: Option<fn(*mut c_void)>,
+    ) -> bool {
+        let (Some(&(_, _, behaviour, _)), Some(&(deferred, interactivity_off)), Some(basics)) =
+            (HOVER.get(), OVERLAY.get(), BASICS.get())
+        else {
+            return self.append_to_any_div(target_any, layer);
+        };
+        // SAFETY: same `Deferred` construction as `deferred_overlay`, pushed directly onto `div_ptr`.
+        unsafe {
+            let Some(div_ptr) = self.any_div_ptr(target_any) else {
+                return false;
+            };
+            let mut layer = layer();
+            let interactivity = layer
+                .0
+                .as_mut_ptr()
+                .add(interactivity_off)
+                .cast::<*mut u8>()
+                .read_unaligned();
+            interactivity.add(behaviour).write(1);
+            if let (Some(dismiss_fn), Some(&(mouse_down, _, _, _))) = (dismiss, DISMISS.get()) {
+                let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
+                    transmute(CONTROLS.get().unwrap().builders.allocate);
+                let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+                listener.write([dismiss_fn as usize, 0, 0]);
+                let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+                boxed.write([
+                    listener as usize,
+                    &OVERLAY_DISMISS_CALLBACK as *const CallbackVtable as usize,
+                ]);
+                interactivity
+                    .add(mouse_down)
+                    .cast::<[usize; 3]>()
+                    .write_unaligned([1, boxed as usize, 1]);
+            }
+            let mut child = [0u64; 5];
+            let mut element = [0u64; 4];
+            self.into_any(layer, child.as_mut_ptr().cast());
+            child[4] = usize::MAX as u64;
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let into_any: extern "C" fn(*mut u64, *mut u64) = transmute(deferred);
+                into_any(element.as_mut_ptr(), child.as_mut_ptr());
+            }
+            #[cfg(target_arch = "aarch64")]
+            crate::utils::arm64::call_sret(
+                deferred,
+                element.as_mut_ptr().cast(),
+                [child.as_mut_ptr() as usize, 0, 0, 0, 0, 0, 0, 0],
+            );
+            let push: extern "C" fn(*mut u8, *mut u64) = transmute(basics.push);
+            push(div_ptr.add(basics.children), element.as_mut_ptr());
+            true
+        }
+    }
+
+    /// Set `HitboxBehavior::BlockMouse` on `div` so mouse events on floating cards don't pass
+    /// through to sidebar/list items rendered underneath.
+    pub fn block_mouse(&self, mut div: Div) -> Div {
+        let (Some(&(_, _, behaviour, _)), Some(&(_, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
+            return div;
+        };
+        // SAFETY: `Interactivity` sits at `interactivity_off`, and `1` is `HitboxBehavior::BlockMouse`.
+        unsafe {
+            let interactivity = div
+                .0
+                .as_mut_ptr()
+                .add(interactivity_off)
+                .cast::<*mut u8>()
+                .read_unaligned();
+            interactivity.add(behaviour).write(1);
+        }
+        div
+    }
+
+    /// Attach `layer` as a top-priority `Deferred` floating overlay child of `parent` with
+    /// `HitboxBehavior::BlockMouse` and an optional outside-click dismiss callback.
+    #[allow(dead_code)]
+    pub fn deferred_overlay(
+        &self,
+        mut parent: Div,
+        mut layer: Div,
+        dismiss: Option<fn(*mut c_void)>,
+    ) -> Div {
+        let (Some(&(_, _, behaviour, _)), Some(&(deferred, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
+            return self.child(parent, layer);
+        };
+        // SAFETY: `Interactivity` sits at `interactivity_off`, and `1` is `HitboxBehavior::BlockMouse`.
+        unsafe {
+            let interactivity = layer
+                .0
+                .as_mut_ptr()
+                .add(interactivity_off)
+                .cast::<*mut u8>()
+                .read_unaligned();
+            interactivity.add(behaviour).write(1);
+            if let (Some(dismiss_fn), Some(&(mouse_down, _, _, _))) = (dismiss, DISMISS.get()) {
+                let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
+                    transmute(CONTROLS.get().unwrap().builders.allocate);
+                let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+                listener.write([dismiss_fn as usize, 0, 0]);
+                let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+                boxed.write([
+                    listener as usize,
+                    &OVERLAY_DISMISS_CALLBACK as *const CallbackVtable as usize,
+                ]);
+                interactivity
+                    .add(mouse_down)
+                    .cast::<[usize; 3]>()
+                    .write_unaligned([1, boxed as usize, 1]);
+            }
+        }
+        let mut child = [0u64; 5];
+        let mut element = [0u64; 4];
+        self.into_any(layer, child.as_mut_ptr().cast());
+        child[4] = usize::MAX as u64;
+        // SAFETY: Deferred wraps the child AnyElement + usize::MAX priority into an AnyElement pushed to parent.
+        unsafe {
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let into_any: extern "C" fn(*mut u64, *mut u64) = transmute(deferred);
+                into_any(element.as_mut_ptr(), child.as_mut_ptr());
+            }
+            #[cfg(target_arch = "aarch64")]
+            crate::utils::arm64::call_sret(
+                deferred,
+                element.as_mut_ptr().cast(),
+                [child.as_mut_ptr() as usize, 0, 0, 0, 0, 0, 0, 0],
+            );
+            let push: extern "C" fn(*mut u8, *mut u64) = transmute(BASICS.get().unwrap().push);
+            push(
+                parent.0.as_mut_ptr().add(BASICS.get().unwrap().children),
+                element.as_mut_ptr(),
+            );
+        }
+        parent
+    }
+
+    /// Record the active GPUI view `EntityId` while `UserPanels` is rendering so clicks on
+    /// `MusicControls` / `GameActivityToggle` immediately re-render the bottom-left dock.
+    pub fn capture_user_panels_view(window: *mut c_void) {
+        if window.is_null() {
+            return;
+        }
+        let Some(&(_, _, [views, depth], _)) = DISMISS.get() else {
+            return;
+        };
+        let win = window as *const u8;
+        // SAFETY: `window` is the live `&mut Window` during `UserPanels::render`; reading its
+        // rendered-views stack top mirrors `select()`'s view capture.
+        unsafe {
+            let d = win.add(depth).cast::<usize>().read_unaligned();
+            if d > 0 {
+                let v = win.add(views).cast::<*const u64>().read_unaligned();
+                let id = v.add(d - 1).read_unaligned();
+                if id != 0 {
+                    USER_PANELS_VIEW.store(id, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// Mark GPUI as actively inside a render/update pass (prevents main-queue timer re-entrancy).
+    pub fn enter_render_guard() {
+        super::modal::enter_gpui_busy();
+    }
+
+    pub fn leave_render_guard() {
+        super::modal::leave_gpui_busy();
+    }
+
+    /// Trigger a full `App::update_entity` + `App::notify` + `App::flush_effects` redraw of
+    /// `UserPanels` from a top-level main-queue callback (safe when GPUI is idle between frames).
+    pub fn trigger_user_panels_redraw(app: *mut c_void) {
+        super::modal::trigger_user_panels_redraw(app);
+    }
+
+    /// Trigger a GPUI redraw on the active rendered view (if available), `UserPanels`, and workspace.
+    pub fn notify_current_view(app: *mut c_void) {
+        if app.is_null() {
+            return;
+        }
+        let Some(&(_, _, [views, depth], notify)) = DISMISS.get() else {
+            return;
+        };
+        let window = RENDER_WINDOW.load(Ordering::Relaxed) as *const u8;
+        let view = if !window.is_null() {
+            // SAFETY: reads the active rendered view stack on the main thread if present.
+            unsafe {
+                let d = window.add(depth).cast::<usize>().read_unaligned();
+                if d > 0 {
+                    let v = window.add(views).cast::<*const u64>().read_unaligned();
+                    v.add(d - 1).read_unaligned()
+                } else {
+                    0
+                }
+            }
+        } else {
+            0
+        };
+        let panels = USER_PANELS_VIEW.load(Ordering::Relaxed);
+        let ws = super::modal::workspace_id();
+        // SAFETY: App::notify takes (app, entity_id_lo, entity_id_hi).
+        unsafe {
+            let notify: extern "C" fn(*mut c_void, u32, u32) = transmute(notify);
+            if panels != 0 {
+                notify(app, panels as u32, (panels >> 32) as u32);
+            }
+            if ws != 0 && ws != panels {
+                notify(app, ws as u32, (ws >> 32) as u32);
+            }
+            if view != 0 && view != panels && view != ws {
+                notify(app, view as u32, (view >> 32) as u32);
+            }
+        }
     }
 }

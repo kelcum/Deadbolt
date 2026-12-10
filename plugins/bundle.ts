@@ -14,6 +14,7 @@ function metadata(dir: string, code: string): Equicord.Manifest {
     let found: Equicord.Manifest | undefined;
     const noop = () => noop;
     const stub = new Proxy({
+        OptionType: { STRING: "string", NUMBER: "number", BIGINT: "bigint", BOOLEAN: "boolean", SELECT: "select", SLIDER: "slider", CUSTOM: "custom", COMPONENT: "component" },
         definePlugin: (plugin: Equicord.Manifest) => found = plugin,
         definePluginSettings: (def: object) => ({ def, store: {} }),
     }, { get: (target, key) => key in target ? target[key as keyof typeof target] : new Proxy(noop, { get: () => noop }) });
@@ -40,11 +41,12 @@ const bundles = await Promise.all(names.map(async dir => {
     });
     const code = result.outputFiles[0].text;
     const plugin = metadata(dir, code);
+    const sanitizeHeader = (value: string) => value.replace(/[\r\n]+/g, " ");
     const header = [
         ["name", plugin.name],
-        ["description", plugin.description],
-        ...plugin.authors.map(author => ["author", [author.name, author.id].filter(Boolean).join(" ")]),
-        ...plugin.tags?.length ? [["tags", plugin.tags.join(", ")]] : [],
+        ["description", sanitizeHeader(plugin.description)],
+        ...plugin.authors.map(author => ["author", sanitizeHeader([author.name, author.id].filter(Boolean).join(" "))]),
+        ...plugin.tags?.length ? [["tags", sanitizeHeader(plugin.tags.join(", "))]] : [],
         ["enabled", plugin.enabledByDefault ?? false],
         ...plugin.required ? [["required", true]] : [],
         ...(plugin.patches ?? []).map(patch => ["patch", JSON.stringify(patch)]),

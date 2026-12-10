@@ -21,6 +21,7 @@ interface RuleSet {
 }
 
 let rules: RuleSet[] = [];
+let runId = 0;
 
 function compile(pattern: string) {
     try {
@@ -32,8 +33,10 @@ function compile(pattern: string) {
 }
 
 function createRules(data: ClearUrlsData) {
+    if (!data?.providers || typeof data.providers !== "object") return;
     rules = [];
     for (const provider of Object.values(data.providers)) {
+        if (!provider || typeof provider.urlPattern !== "string") continue;
         const [urlPattern] = compile(provider.urlPattern);
         if (!urlPattern) continue;
         rules.push({
@@ -70,7 +73,11 @@ function replacer(match: string) {
         rawRules?.forEach(rawRule => {
             cleanedUrl = cleanedUrl.replace(rawRule, "");
         });
-        url = new URL(cleanedUrl);
+        try {
+            url = new URL(cleanedUrl);
+        } catch {
+            // Keep prior valid URL if a rawRule produced an invalid URL
+        }
     });
 
     return url.toString();
@@ -91,12 +98,20 @@ definePlugin({
     ],
     tags: ["Privacy", "Utility"],
     async start() {
+        const myRun = ++runId;
         const cached = storage.get<string | undefined>("rules");
-        if (cached) createRules(JSON.parse(cached));
+        if (cached) {
+            try {
+                createRules(JSON.parse(cached));
+            } catch (e) {
+                log.warn(`cached rules could not be parsed: ${e instanceof Error ? e.message : e}`);
+            }
+        }
         try {
             const res = await fetch(CLEAR_URLS_JSON_URL);
             if (!res.ok) throw new Error(`status ${res.status}`);
             const text = await res.text();
+            if (myRun !== runId) return;
             createRules(JSON.parse(text));
             storage.set("rules", text);
         } catch (e) {
@@ -104,6 +119,7 @@ definePlugin({
         }
     },
     stop() {
+        runId++;
         rules = [];
     },
     onBeforeMessageSend(_, msg) {

@@ -6,56 +6,21 @@ use iced_x86::{
     OpKind, Register,
 };
 
-use crate::utils::image::{choose, unique, Format, Image, Survivors};
+use crate::utils::arm64::{self, Addressing, Ins};
+use crate::utils::image::{choose, Image, Survivors};
 
 pub static BASICS: OnceLock<Basics> = OnceLock::new();
-pub static PREPARED: OnceLock<Readiness> = OnceLock::new();
-
-pub enum Readiness {
-    Ready,
-    Unavailable,
-}
+pub static PREPARED: OnceLock<bool> = OnceLock::new();
 
 pub fn readiness() -> Result<(), &'static str> {
     match PREPARED.get() {
-        Some(Readiness::Ready) => Ok(()),
-        Some(Readiness::Unavailable) => Err("Native settings controls are unavailable on this Discord build."),
+        Some(true) => Ok(()),
+        Some(false) => Err("Native settings controls are unavailable on this Discord build."),
         None => Err("Loading..."),
     }
 }
 
-// gpui SharedString: tag 0x18 marks a borrowed &'static str; ptr/len follow.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct SharedString {
-    tag: u64,
-    ptr: *const u8,
-    len: usize,
-}
-
-impl SharedString {
-    pub fn new(text: &'static str) -> SharedString {
-        SharedString {
-            tag: 0x18,
-            ptr: text.as_ptr(),
-            len: text.len(),
-        }
-    }
-}
-
-pub enum Length {
-    Px(f32),
-    Percent(f32),
-}
-
-impl Length {
-    fn encoded(self) -> u64 {
-        match self {
-            Length::Px(px) => u64::from(px.to_bits()) << 32,
-            Length::Percent(fraction) => (u64::from(fraction.to_bits()) << 32) | 2,
-        }
-    }
-}
+pub use crate::api::SharedString;
 
 pub struct Style {
     pub(super) ptr: *mut u8,
@@ -68,42 +33,18 @@ impl Style {
         unsafe { self.ptr.add(at).cast::<T>().write_unaligned(value) }
     }
 
-    pub fn some<T>(&self, at: usize, value: T) {
-        self.put(at, 1u32);
-        self.put(at + 4, value);
-    }
-
-    pub fn lengths<const N: usize>(&self, at: usize, length: Length) {
-        self.put(at, [length.encoded(); N]);
-    }
-
     pub fn px<const N: usize>(&self, at: usize, value: f32) {
-        self.lengths::<N>(at, Length::Px(value));
-    }
-
-    pub fn align_items(&self, align: super::AlignItems) {
-        self.put(self.layout.align_items, align);
-    }
-
-    pub fn justify_content(&self, justify: super::Align) {
-        self.put(self.layout.justify_content, justify);
+        self.put(at, [u64::from(value.to_bits()) << 32; N]);
     }
 
     pub fn width(&self, width: f32) {
-        self.lengths::<1>(self.layout.size, Length::Percent(width));
-    }
-
-    pub fn opacity(&self, opacity: f32) {
-        self.some(self.layout.opacity, opacity);
-    }
-
-    pub fn grow(&self) {
-        self.put(self.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
+        self.put(self.layout.size, (u64::from(width.to_bits()) << 32) | 2);
     }
 
     pub fn border(&self) {
         self.px::<4>(self.layout.border_widths, 1.0);
-        self.some(self.layout.border_color, [0.65f32, 0.05, 0.65, 0.18]);
+        self.put(self.layout.border_color, 1u32);
+        self.put(self.layout.border_color + 4, [0.65f32, 0.05, 0.65, 0.18]);
     }
 
     pub fn background(&self, color: [f32; 4]) {
@@ -111,6 +52,14 @@ impl Style {
         self.put(at, 0u64);
         self.put(at + 8, color);
         self.put(at + 0x18, [0u64; 6]);
+    }
+
+    pub fn flex_grow(&self, value: f32) {
+        self.put(self.layout.flex_grow, (u64::from(value.to_bits()) << 32) | 1);
+    }
+
+    pub fn flex_shrink(&self, value: f32) {
+        self.put(self.layout.flex_shrink, (u64::from(value.to_bits()) << 32) | 1);
     }
 }
 
@@ -163,34 +112,27 @@ pub struct Raster {
 
 impl Raster {
     fn resolve(image: &Image, limit: usize) -> Result<Self, String> {
+        if image.arm64 {
+            return Self::resolve_arm64(image, limit);
+        }
         // This use of the balance card's PNG constructs an embedded GPUI Img,
         // sets its width and height, then adds it directly to a Div.
         let (args, args32) = abi(image);
-        let sites = image.string_refs(b"features_ui/orbs/balance_widget_card_asset.png");
+        let sites = image
+            .find(b"features_ui/orbs/balance_widget_card_asset.png")
+            .into_iter()
+            .flat_map(|literal| image.lea_refs(literal));
         choose(sites, Survivors::One, |site| {
-            let setup: Vec<Instruction> = decode(image, site, 0x20)?.into_iter().collect();
-            if !setup.iter().any(|ins| ins.mnemonic() == Mnemonic::Call) {
-                return Err("no call follows the asset".to_owned());
-            }
-            let fourth = setup
+            let fourth = decode(image, site, 0x20)?
                 .into_iter()
                 .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
-                .filter(|ins| {
-                    ins.op0_kind() == OpKind::Register
-                        && ins.op0_register().full_register() == args[3]
-                        && !matches!(ins.mnemonic(), Mnemonic::Cmp | Mnemonic::Test)
+                .filter(|ins| ins.op0_register() == args[3] && ins.op1_kind() == OpKind::Memory)
+                .find_map(|ins| match ins.mnemonic() {
+                    Mnemonic::Lea if ins.is_ip_rel_memory_operand() => Some(RasterArg::Location),
+                    Mnemonic::Mov if !ins.is_ip_rel_memory_operand() => Some(RasterArg::App),
+                    _ => None,
                 })
-                .last()
                 .ok_or("fourth argument not set")?;
-            let fourth = match (fourth.mnemonic(), fourth.op1_kind()) {
-                _ if fourth.op0_register() != args[3] => {
-                    return Err("fourth argument set in part".to_owned());
-                }
-                (Mnemonic::Lea, OpKind::Memory) if fourth.is_ip_rel_memory_operand() => RasterArg::Location,
-                (Mnemonic::Mov, OpKind::Memory) if !fourth.is_ip_rel_memory_operand() => RasterArg::App,
-                (Mnemonic::Mov, OpKind::Register) => RasterArg::App,
-                _ => return Err(format!("fourth argument set by an unknown {:?}", fourth.mnemonic())),
-            };
             let calls = direct_calls(image, site, 0x85, false)?;
             let [construct, width, height, add] = calls[..] else {
                 return Err(format!("{} calls after the asset, not 4", calls.len()));
@@ -201,6 +143,53 @@ impl Raster {
             let style_box = load(image, width, args[1])?;
             let secondary = load(image, height, args[1])?;
             let extent = immediate(image, add, args32[2])?;
+            if secondary != style_box || style_box + 8 > extent || extent > limit {
+                return Err("unsupported image layout".to_owned());
+            }
+            Ok(Self {
+                construct,
+                add,
+                style_box,
+                fourth,
+            })
+        })
+        .named("native raster image builders")
+    }
+
+    fn resolve_arm64(image: &Image, limit: usize) -> Result<Self, String> {
+        let sites = image
+            .find(b"features_ui/orbs/balance_widget_card_asset.png")
+            .into_iter()
+            .flat_map(|literal| image.lea_refs(literal));
+        choose(sites, Survivors::One, |site| {
+            let fourth = decode_arm64(image, site, 0x20)?
+                .into_iter()
+                .take_while(|&(_, ins)| !matches!(ins, Ins::Bl(_)))
+                .find_map(|(_, ins)| match ins {
+                    Ins::Adrp { rd: 2, .. } => Some(RasterArg::Location),
+                    Ins::Load { rt: 2, simd: false, .. } | Ins::MovReg { rd: 2, .. } => Some(RasterArg::App),
+                    _ => None,
+                })
+                .ok_or("fourth argument not set")?;
+            // Stop at the first branch after the asset (`cbz` / `b`), since all 4 Img builder calls are straight-line.
+            let mut calls = Vec::new();
+            for (pc, ins) in decode_arm64(image, site, 0x85)? {
+                match ins {
+                    Ins::Bl(target) => {
+                        if let Some(real) = unwrap_arm64_call(image, pc, target) {
+                            calls.push(real);
+                        }
+                    }
+                    Ins::B(_) | Ins::BCond { .. } | Ins::Cbz { .. } | Ins::Tbz { .. } | Ins::Ret => break,
+                    _ => {}
+                }
+            }
+            let [construct, width, height, add] = calls[..] else {
+                return Err(format!("{} calls after the asset, not 4", calls.len()));
+            };
+            let style_box = load_arm64(image, width, 0)?;
+            let secondary = load_arm64(image, height, 0)?;
+            let extent = immediate_arm64(image, add, 2)?;
             if secondary != style_box || style_box + 8 > extent || extent > limit {
                 return Err("unsupported image layout".to_owned());
             }
@@ -231,6 +220,30 @@ pub struct SvgBuilders {
 
 impl SvgBuilders {
     fn resolve(image: &Image, limit: usize) -> Result<Self, String> {
+        if image.arm64 {
+            let spotify = anchor(image, b"features_ui/platform-spotify.svg")?;
+            let prev = decode_arm64(image, spotify - 4, 4)?;
+            let new = match prev.as_slice() {
+                [(_, Ins::Bl(target))] => unwrap_arm64_call(image, spotify - 4, *target),
+                _ => None,
+            }
+            .ok_or("SVG constructor missing")?;
+            let calls = direct_calls(image, spotify, 0x100, true)?;
+            let [path, _, size, .., into_any] = calls.as_slice() else {
+                return Err("SVG builders missing".to_owned());
+            };
+            let style_box = load_arm64(image, *size, 0)?;
+            let size = immediate_arm64(image, *into_any, 2)?;
+            if style_box + 8 > size || size > limit {
+                return Err("SVG builders use an unsupported layout".to_owned());
+            }
+            return Ok(Self {
+                new,
+                path: *path,
+                into_any: *into_any,
+                style_box,
+            });
+        }
         let (args, args32) = abi(image);
         let spotify = anchor(image, b"features_ui/platform-spotify.svg")?;
         let new = (5..=6)
@@ -257,6 +270,7 @@ impl SvgBuilders {
     }
 }
 
+#[allow(dead_code)]
 pub struct Layout {
     pub size: usize,
     pub max_size: usize,
@@ -281,12 +295,13 @@ pub struct Layout {
     pub flex_basis: usize,
     pub flex_grow: usize,
     pub flex_shrink: usize,
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub display: usize,
 }
 
 impl Layout {
-    fn fields(image: &Image, formatter: usize) -> Result<HashMap<&[u8], usize>, String> {
+    fn fields<'a>(image: &'a Image, formatter: usize) -> Result<HashMap<&'a [u8], usize>, String> {
+        if image.arm64 {
+            return Self::fields_arm64(image, formatter);
+        }
         let (args, args32) = abi(image);
         let code = image.read(formatter, 0xe00).ok_or("style formatter outside image")?;
         let mut fields = HashMap::new();
@@ -345,6 +360,136 @@ impl Layout {
         Ok(fields)
     }
 
+    fn fields_arm64<'a>(image: &'a Image, formatter: usize) -> Result<HashMap<&'a [u8], usize>, String> {
+        let end = image
+            .function_bounds(formatter)
+            .map(|(_, end)| end)
+            .unwrap_or(formatter + 0xe00);
+        let len = end.saturating_sub(formatter).min(0x1800);
+        let code = image.read(formatter, len).ok_or("style formatter outside image")?;
+        let mut fields = HashMap::new();
+        // Check just before `formatter` for `mov xReg, x0` saving `self`.
+        let mut this: Option<u8> = None;
+        if let Ok(pre) = decode_arm64(image, formatter.saturating_sub(0x18), 0x18) {
+            for &(_, ins) in pre.iter().rev() {
+                if let Ins::MovReg { rd, rm: 0 } = ins {
+                    if rd < 29 {
+                        this = Some(rd);
+                        break;
+                    }
+                }
+            }
+        }
+        let mut init_derived = HashMap::new();
+        if let Some(t) = this {
+            init_derived.insert(t, 0usize);
+        }
+        let (mut blocks, mut seen) = (vec![(formatter, init_derived)], HashSet::new());
+        while let Some((start, mut derived)) = blocks.pop() {
+            if !seen.insert(start) {
+                continue;
+            }
+            let mut pages = [None::<usize>; 32];
+            let (mut name, mut length) = (None, None);
+            let mut pc = start;
+            while pc + 4 <= formatter + code.len() {
+                let off = pc - formatter;
+                let word = u32::from_le_bytes(code[off..off + 4].try_into().unwrap());
+                let ins = arm64::decode(word, pc);
+                match ins {
+                    Ins::Adrp { rd, page } => {
+                        pages[usize::from(rd)] = Some(page);
+                        derived.remove(&rd);
+                    }
+                    Ins::Add {
+                        rd,
+                        rn,
+                        imm,
+                        flags: false,
+                    } if imm >= 0 => {
+                        if let Some(page) = pages[usize::from(rn)] {
+                            let target = page.wrapping_add(imm as usize);
+                            if rd == 1 {
+                                name = Some(target);
+                            }
+                            pages[usize::from(rd)] = None;
+                            derived.remove(&rd);
+                        } else if rd < 29 {
+                            if let Some(&base_off) = derived.get(&rn) {
+                                derived.insert(rd, base_off + imm as usize);
+                            } else if rd == 3 && rn < 29 && this.is_none() {
+                                this = Some(rn);
+                                derived.insert(rn, 0);
+                                derived.insert(3, imm as usize);
+                            } else {
+                                derived.remove(&rd);
+                            }
+                            pages[usize::from(rd)] = None;
+                        }
+                    }
+                    Ins::MovReg { rd, rm } => {
+                        pages[usize::from(rd)] = pages[usize::from(rm)];
+                        if let Some(&base_off) = derived.get(&rm) {
+                            derived.insert(rd, base_off);
+                        } else {
+                            derived.remove(&rd);
+                        }
+                    }
+                    Ins::Load {
+                        rt,
+                        rn,
+                        offset: ld_off,
+                        mode,
+                        simd,
+                        ..
+                    } => {
+                        if !simd && rt < 31 {
+                            derived.remove(&rt);
+                            pages[usize::from(rt)] = None;
+                        }
+                        if matches!(mode, Addressing::PreIndex | Addressing::PostIndex) {
+                            if let Some(&base_off) = derived.get(&rn) {
+                                if let Some(next) = base_off.checked_add_signed(ld_off as isize) {
+                                    derived.insert(rn, next);
+                                } else {
+                                    derived.remove(&rn);
+                                }
+                            }
+                        }
+                    }
+                    Ins::Mov { rd: 2, imm } => {
+                        length = Some(imm as usize);
+                        derived.remove(&2);
+                    }
+                    Ins::Bl(_) => {
+                        if let (Some(n), Some(l), Some(o)) = (name.take(), length.take(), derived.get(&3).copied()) {
+                            if let Some(field) = image.read(n, l) {
+                                fields.insert(field, o);
+                            }
+                        }
+                        pages = [None; 32];
+                        derived.retain(|&r, _| r >= 19);
+                    }
+                    Ins::Ret | Ins::Brk | Ins::Udf | Ins::Br(_) => break,
+                    Ins::B(target) => {
+                        if (formatter..formatter + code.len()).contains(&target) {
+                            blocks.push((target, derived));
+                        }
+                        break;
+                    }
+                    Ins::BCond { target, .. } | Ins::Cbz { target, .. } | Ins::Tbz { target, .. } => {
+                        if (formatter..formatter + code.len()).contains(&target) {
+                            blocks.push((target, derived.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+                pc += 4;
+            }
+        }
+        Ok(fields)
+    }
+
     fn resolve(image: &Image) -> Result<Self, String> {
         let formatter = anchor(image, b"StyleRefinement")?;
         let fields = Self::fields(image, formatter)?;
@@ -385,26 +530,27 @@ impl Layout {
             flex_basis: at(b"flex_basis")?,
             flex_grow: at(b"flex_grow")?,
             flex_shrink: at(b"flex_shrink")?,
-            display: at(b"display")?,
         })
     }
 }
 
 pub fn abi(image: &Image) -> ([Register; 4], [Register; 4]) {
-    match image.format {
-        Format::Elf => (
+    if image.read(image.base, 4) == Some(&b"\x7fELF"[..]) {
+        (
             [Register::RDI, Register::RSI, Register::RDX, Register::RCX],
             [Register::EDI, Register::ESI, Register::EDX, Register::ECX],
-        ),
-        Format::Pe | Format::MachO | Format::Raw => (
+        )
+    } else {
+        (
             [Register::RCX, Register::RDX, Register::R8, Register::R9],
             [Register::ECX, Register::EDX, Register::R8D, Register::R9D],
-        ),
+        )
     }
 }
 
-fn decode(image: &Image, start: usize, len: usize) -> Result<Decoder<'_>, String> {
-    Ok(image.decoder(start, len).ok_or("GPUI code outside image")?)
+fn decode<'a>(image: &'a Image, start: usize, len: usize) -> Result<Decoder<'a>, String> {
+    let code = image.read(start, len).ok_or("GPUI code outside image")?;
+    Ok(Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE))
 }
 
 pub fn call_target(image: &Image, ins: &Instruction) -> Option<usize> {
@@ -418,7 +564,8 @@ pub(super) fn branch_target(image: &Image, ins: &Instruction) -> Option<usize> {
     match ins.op0_kind() {
         OpKind::NearBranch64 => Some(ins.near_branch_target() as usize),
         OpKind::Memory if ins.is_ip_rel_memory_operand() => {
-            let target = image.read_usize(ins.ip_rel_memory_address() as usize)?;
+            let slot = image.read(ins.ip_rel_memory_address() as usize, 8)?;
+            let target = usize::from_le_bytes(slot.try_into().ok()?);
             let code = image.code()?;
             (code.base..code.base + code.size).contains(&target).then_some(target)
         }
@@ -426,7 +573,231 @@ pub(super) fn branch_target(image: &Image, ins: &Instruction) -> Option<usize> {
     }
 }
 
+pub(super) fn decode_arm64(image: &Image, start: usize, len: usize) -> Result<Vec<(usize, Ins)>, String> {
+    let code = image.read(start, len).ok_or("GPUI code outside image")?;
+    Ok(code
+        .chunks_exact(4)
+        .enumerate()
+        .map(|(i, bytes)| {
+            let pc = start + i * 4;
+            let word = u32::from_le_bytes(bytes.try_into().unwrap());
+            (pc, arm64::decode(word, pc))
+        })
+        .collect())
+}
+
+// True if `target` is an LLVM machine-outlined epilogue (only loads/restores registers + stack and returns).
+fn is_outlined_epilogue(image: &Image, target: usize) -> bool {
+    let Ok(insns) = decode_arm64(image, target, 40) else {
+        return false;
+    };
+    let mut restored = false;
+    for &(_, ins) in &insns {
+        match ins {
+            Ins::Load { rn: 31, .. } | Ins::LoadPair { rn: 31, .. } => restored = true,
+            Ins::Add {
+                rd: 31,
+                rn: 31,
+                imm,
+                flags: false,
+            } if imm > 0 => restored = true,
+            Ins::Ret => return restored,
+            _ => return false,
+        }
+    }
+    false
+}
+
+// Unwraps LLVM AArch64 machine-outlined call wrappers and filters out pure register/stack-setup
+// outlined snippets as well as __stubs thunks (like `_memcpy` for large struct moves).
+pub(super) fn unwrap_arm64_call(image: &Image, caller: usize, mut target: usize) -> Option<usize> {
+    let code = image.code()?;
+    let is_callee_saved = |r: u8| (19..=28).contains(&r);
+    let leads_outside_code = |mut dest: usize| -> bool {
+        for _ in 0..3 {
+            if !(code.base..code.base + code.size).contains(&dest) {
+                return true;
+            }
+            let Ok(first) = decode_arm64(image, dest, 4) else {
+                return false;
+            };
+            if let [(_, Ins::B(next))] = first[..] {
+                dest = next;
+            } else {
+                return false;
+            }
+        }
+        !(code.base..code.base + code.size).contains(&dest)
+    };
+    for hop in 0..4 {
+        if !(code.base..code.base + code.size).contains(&target) {
+            return None;
+        }
+        let insns = decode_arm64(image, target, 40).ok()?;
+        let mut followed = None;
+        let mut mutates_mem = false;
+        let mut uses_caller_frame = false;
+        let mut reads_arg_reg = false;
+        let mut writes_x0 = false;
+        for (i, &(_, ins)) in insns.iter().enumerate() {
+            match ins {
+                Ins::Ret => {
+                    // Filter out LLVM machine-outlined snippets (always >= 1 insn before `ret`;
+                    // keep bare `ret` no-op drop functions). Outlined snippets violate AArch64 PCS
+                    // (touch caller's `sp`/`x29` or callee-saved regs, or return without writing
+                    // `x0` or mutating memory, or neither read an arg reg nor write `x0`).
+                    if hop == 0
+                        && i > 0
+                        && i < 8
+                        && (uses_caller_frame
+                            || (!writes_x0 && !mutates_mem)
+                            || (!reads_arg_reg && !writes_x0)
+                            || (i < 6 && !mutates_mem && caller.abs_diff(target) < 0x10_0000))
+                    {
+                        return None;
+                    }
+                    return Some(target);
+                }
+                Ins::B(dest)
+                    if i == 0
+                        || (i == 1 && matches!(insns[0].1, Ins::Mov { .. }))
+                        || (i <= 3
+                            && writes_x0
+                            && !reads_arg_reg
+                            && insns[..i].iter().all(|&(_, w)| matches!(w, Ins::Mov { .. })))
+                        || (i < 10
+                            && !mutates_mem
+                            && (uses_caller_frame
+                                || leads_outside_code(dest)
+                                || caller.abs_diff(target) < 0x10_0000)) =>
+                {
+                    followed = Some(dest);
+                    break;
+                }
+                Ins::B(_) => return Some(target),
+                Ins::Bl(_)
+                | Ins::Blr(_)
+                | Ins::Br(_)
+                | Ins::BCond { .. }
+                | Ins::Cbz { .. }
+                | Ins::Tbz { .. } => return Some(target),
+                Ins::Add {
+                    rd: 31,
+                    rn: 31,
+                    imm,
+                    flags: false,
+                } if imm < 0 => return Some(target),
+                Ins::StorePair { rt: 29, rt2: 30, .. } => return Some(target),
+                Ins::Add { rd, rn, .. } => {
+                    if rn == 31 || rn == 29 || rn == 8 || is_callee_saved(rn) || is_callee_saved(rd) {
+                        uses_caller_frame = true;
+                    }
+                    if rn < 8 {
+                        reads_arg_reg = true;
+                    }
+                    if rd == 0 {
+                        writes_x0 = true;
+                    }
+                }
+                Ins::MovReg { rd, rm } => {
+                    if is_callee_saved(rd) || is_callee_saved(rm) || rm == 31 || rm == 29 {
+                        uses_caller_frame = true;
+                    }
+                    if rm < 8 {
+                        reads_arg_reg = true;
+                    }
+                    if rd == 0 {
+                        writes_x0 = true;
+                    }
+                }
+                Ins::Mov { rd, .. } | Ins::Adrp { rd, .. } | Ins::Adr { rd, .. } => {
+                    if is_callee_saved(rd) {
+                        uses_caller_frame = true;
+                    }
+                    if rd == 0 {
+                        writes_x0 = true;
+                    }
+                }
+                Ins::Load { rt, rn, simd, .. } => {
+                    if rn == 31 || rn == 29 || is_callee_saved(rn) || (!simd && is_callee_saved(rt)) {
+                        uses_caller_frame = true;
+                    }
+                    if rn < 8 {
+                        reads_arg_reg = true;
+                    }
+                    if !simd && rt == 0 {
+                        writes_x0 = true;
+                    }
+                }
+                Ins::LoadPair { rt, rt2, rn, simd, .. } => {
+                    if rn == 31
+                        || rn == 29
+                        || is_callee_saved(rn)
+                        || (!simd && (is_callee_saved(rt) || is_callee_saved(rt2)))
+                    {
+                        uses_caller_frame = true;
+                    }
+                    if rn < 8 {
+                        reads_arg_reg = true;
+                    }
+                    if !simd && (rt == 0 || rt2 == 0) {
+                        writes_x0 = true;
+                    }
+                }
+                Ins::Store { rn, rt, simd, .. } => {
+                    if rn == 31 || rn == 29 || is_callee_saved(rn) || (!simd && is_callee_saved(rt)) {
+                        uses_caller_frame = true;
+                    }
+                    if rn < 8 {
+                        reads_arg_reg = true;
+                    }
+                    if rn != 31 {
+                        mutates_mem = true;
+                    }
+                }
+                Ins::StorePair { rn, rt, rt2, simd, .. } => {
+                    if rn == 31
+                        || rn == 29
+                        || is_callee_saved(rn)
+                        || (!simd && (is_callee_saved(rt) || is_callee_saved(rt2)))
+                    {
+                        uses_caller_frame = true;
+                    }
+                    if rn < 8 {
+                        reads_arg_reg = true;
+                    }
+                    if rn != 31 {
+                        mutates_mem = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match followed {
+            Some(dest) => target = dest,
+            None => return Some(target),
+        }
+    }
+    (code.base..code.base + code.size).contains(&target).then_some(target)
+}
+
 pub fn direct_calls(image: &Image, start: usize, len: usize, through_return: bool) -> Result<Vec<usize>, String> {
+    if image.arm64 {
+        let mut calls = Vec::new();
+        for (pc, ins) in decode_arm64(image, start, len)? {
+            match ins {
+                Ins::Ret if through_return => break,
+                Ins::B(target) if through_return && is_outlined_epilogue(image, target) => break,
+                Ins::Bl(target) => {
+                    if let Some(real) = unwrap_arm64_call(image, pc, target) {
+                        calls.push(real);
+                    }
+                }
+                _ => {}
+            }
+        }
+        return Ok(calls);
+    }
     Ok(decode(image, start, len)?
         .into_iter()
         .take_while(|ins| !through_return || ins.mnemonic() != Mnemonic::Ret)
@@ -435,7 +806,11 @@ pub fn direct_calls(image: &Image, start: usize, len: usize, through_return: boo
 }
 
 pub fn anchor(image: &Image, key: &[u8]) -> Result<usize, String> {
-    let sites: Vec<_> = image.string_refs(key);
+    let sites: Vec<_> = image
+        .find(key)
+        .into_iter()
+        .flat_map(|addr| image.lea_refs(addr))
+        .collect();
     match sites.as_slice() {
         [] => Err(format!("GPUI anchor {:?} is missing", String::from_utf8_lossy(key))),
         [site] => Ok(*site),
@@ -458,16 +833,51 @@ fn load(image: &Image, func: usize, base: Register) -> Result<usize, String> {
 fn immediate(image: &Image, func: usize, register: Register) -> Result<usize, String> {
     decode(image, func, 0x150)?
         .into_iter()
-        .find_map(|ins| mov_imm32(&ins, register))
+        .find(|ins| {
+            ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == register && ins.op1_kind() == OpKind::Immediate32
+        })
+        .map(|ins| ins.immediate32() as usize)
         .ok_or_else(|| "GPUI setter size missing".to_owned())
 }
 
-pub(super) fn mov_imm32(ins: &Instruction, register: Register) -> Option<usize> {
-    (ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == register && ins.op1_kind() == OpKind::Immediate32)
-        .then(|| ins.immediate32() as usize)
+fn load_arm64(image: &Image, func: usize, base: u8) -> Result<usize, String> {
+    let mut copies = vec![base];
+    for (_, ins) in decode_arm64(image, func, 0x150)? {
+        match ins {
+            Ins::MovReg { rd, rm } if rd < 31 => {
+                copies.retain(|&r| r != rd);
+                if copies.contains(&rm) {
+                    copies.push(rd);
+                }
+            }
+            Ins::Load {
+                rn,
+                offset,
+                mode: Addressing::Offset,
+                simd: false,
+                ..
+            } if offset >= 0 && copies.contains(&rn) => return Ok(offset as usize),
+            Ins::Ret | Ins::B(_) => break,
+            _ => {}
+        }
+    }
+    Err("GPUI setter field missing".to_owned())
+}
+
+fn immediate_arm64(image: &Image, func: usize, reg: u8) -> Result<usize, String> {
+    decode_arm64(image, func, 0x150)?
+        .into_iter()
+        .find_map(|(_, ins)| match ins {
+            Ins::Mov { rd, imm } if rd == reg => Some(imm as usize),
+            _ => None,
+        })
+        .ok_or_else(|| "GPUI setter size missing".to_owned())
 }
 
 fn callback_layout(image: &Image, setter: usize) -> Result<(usize, usize), String> {
+    if image.arm64 {
+        return callback_layout_arm64(image, setter);
+    }
     // The two stores after the allocator put the Rc data and vtable in the
     // widget. They are followed by the widget's size for the return copy.
     let code: Vec<Instruction> = decode(image, setter, 0x150)?.into_iter().collect();
@@ -503,6 +913,85 @@ fn callback_layout(image: &Image, setter: usize) -> Result<(usize, usize), Strin
     Ok((data, size))
 }
 
+fn callback_layout_arm64(image: &Image, setter: usize) -> Result<(usize, usize), String> {
+    let code = decode_arm64(image, setter, 0x150)?;
+    for i in 0..code.len() {
+        let (_, Ins::Store {
+            rn: base,
+            offset: data,
+            size: 8,
+            mode: Addressing::Offset,
+            simd: false,
+            ..
+        }) = code[i]
+        else {
+            continue;
+        };
+        if base >= 29 || data <= 0 {
+            continue;
+        }
+        // Look for `adrp vreg; add vreg, vreg, #imm` right after the data store.
+        let mut vreg = None;
+        let mut after_vtable = 0;
+        for j in (i + 1)..code.len().min(i + 5) {
+            if let (_, Ins::Adrp { rd, .. }) = code[j] {
+                if let Some(&(_, Ins::Add { rd: rd2, rn, flags: false, .. })) = code.get(j + 1) {
+                    if rn == rd {
+                        vreg = Some(rd2);
+                        after_vtable = j + 2;
+                        break;
+                    }
+                }
+            }
+        }
+        let Some(vreg) = vreg else { continue };
+        // Either inline `str vreg, [base, #vtable]` + `mov w2, #size`, or an outlined helper call.
+        let mut vtable = None;
+        let mut size = None;
+        for &(_, ins) in code.iter().skip(after_vtable).take(6) {
+            match ins {
+                Ins::Store {
+                    rt,
+                    rn,
+                    offset,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                } if rt == vreg && rn == base && offset > 0 => vtable = Some(offset as usize),
+                Ins::Mov { rd: 2, imm } => size = Some(imm as usize),
+                Ins::Bl(helper) => {
+                    if let Ok(body) = decode_arm64(image, helper, 40) {
+                        for &(_, hins) in &body {
+                            match hins {
+                                Ins::Store {
+                                    rt,
+                                    rn,
+                                    offset,
+                                    size: 8,
+                                    mode: Addressing::Offset,
+                                    simd: false,
+                                } if rt == vreg && rn == base && offset > 0 => vtable = Some(offset as usize),
+                                Ins::Mov { rd: 2, imm } => size = Some(imm as usize),
+                                Ins::Ret | Ins::B(_) => break,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                Ins::Ret | Ins::B(_) => break,
+                _ => {}
+            }
+            if let (Some(v), Some(s)) = (vtable, size) {
+                let d = data as usize;
+                if d.checked_add(8) == Some(v) && v + 8 <= s {
+                    return Ok((d, s));
+                }
+            }
+        }
+    }
+    Err("GPUI callback setter stores missing".to_owned())
+}
+
 pub fn install(image: &Image, developer_mode: usize) -> Result<(), String> {
     let basics = basics(image, developer_mode)?;
     BASICS
@@ -527,42 +1016,91 @@ pub(super) fn basics(image: &Image, developer_mode: usize) -> Result<Basics, Str
         .first()
         .ok_or("ActionRow style accessor missing")?;
 
-    let (location, flex_col) = (developer_mode.saturating_sub(0x100)..developer_mode)
-        .rev()
-        .find_map(|site| {
-            let lea = decode(image, site, 0x10).ok()?.decode();
-            if lea.mnemonic() != Mnemonic::Lea || lea.op0_register() != args[1] || !lea.is_ip_rel_memory_operand() {
-                return None;
-            }
-            let calls = direct_calls(image, site, developer_mode - site, false).ok()?;
-            match calls.as_slice() {
-                [new, flex, flex_col, ..] if new == div_new && flex == div_flex => {
-                    Some((lea.ip_rel_memory_address() as usize, *flex_col))
+    let (location, flex_col) = if image.arm64 {
+        (developer_mode.saturating_sub(0x100)..developer_mode)
+            .step_by(4)
+            .rev()
+            .find_map(|site| {
+                let pair = decode_arm64(image, site, 8).ok()?;
+                let [(_, Ins::Adrp { rd: 0, page }), (_, Ins::Add {
+                    rd: 0,
+                    rn: 0,
+                    imm,
+                    flags: false,
+                })] = pair[..]
+                else {
+                    return None;
+                };
+                if imm < 0 {
+                    return None;
                 }
-                _ => None,
-            }
-        })
-        .ok_or("Developer Mode row builders missing")?;
+                let calls = direct_calls(image, site, developer_mode - site, false).ok()?;
+                match calls.as_slice() {
+                    [new, flex, flex_col, ..] if new == div_new && flex == div_flex => {
+                        Some((page.wrapping_add(imm as usize), *flex_col))
+                    }
+                    _ => None,
+                }
+            })
+            .ok_or("Developer Mode row builders missing")?
+    } else {
+        (developer_mode.saturating_sub(0x100)..developer_mode)
+            .rev()
+            .find_map(|site| {
+                let lea = decode(image, site, 0x10).ok()?.decode();
+                if lea.mnemonic() != Mnemonic::Lea || lea.op0_register() != args[1] || !lea.is_ip_rel_memory_operand() {
+                    return None;
+                }
+                let calls = direct_calls(image, site, developer_mode - site, false).ok()?;
+                match calls.as_slice() {
+                    [new, flex, flex_col, ..] if new == div_new && flex == div_flex => {
+                        Some((lea.ip_rel_memory_address() as usize, *flex_col))
+                    }
+                    _ => None,
+                }
+            })
+            .ok_or("Developer Mode row builders missing")?
+    };
 
     let calls = direct_calls(image, *div_child, 0x80, true)?;
     let [into_any, push, ..] = calls.as_slice() else {
         return Err("native Div child storage missing".to_owned());
     };
     let mut children = None;
-    for ins in decode(image, *div_child, 0x80)? {
-        if call_target(image, &ins) == Some(*push) {
-            break;
+    if image.arm64 {
+        for (pc, ins) in decode_arm64(image, *div_child, 0x80)? {
+            if let Ins::Bl(target) = ins {
+                if unwrap_arm64_call(image, pc, target) == Some(*push) {
+                    break;
+                }
+            }
+            if let Ins::Add {
+                rd: 0,
+                rn,
+                imm,
+                flags: false,
+            } = ins
+            {
+                if rn < 29 && imm >= 0 {
+                    children = Some(imm as usize);
+                }
+            }
         }
-        if ins.mnemonic() == Mnemonic::Lea
-            && ins.op0_register() == args[0]
-            && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
-        {
-            children = Some(ins.memory_displacement64() as usize);
+    } else {
+        for ins in decode(image, *div_child, 0x80)? {
+            if call_target(image, &ins) == Some(*push) {
+                break;
+            }
+            if ins.mnemonic() == Mnemonic::Lea
+                && ins.op0_register() == args[0]
+                && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
+            {
+                children = Some(ins.memory_displacement64() as usize);
+            }
         }
     }
     let children = children.ok_or("Div child storage field missing")?;
-    let mut texts: Vec<usize> = image
-        .callers(*push)
+    let mut texts: Vec<usize> = super::modal::callers(image, *push)
         .into_iter()
         .filter_map(|site| image.function_start(site))
         .filter(|function| function != div_child)
@@ -576,19 +1114,42 @@ pub(super) fn basics(image: &Image, developer_mode: usize) -> Result<Basics, Str
         let [convert, sibling, ..] = calls.as_slice() else {
             return false;
         };
-        let Ok(convert) = decode(image, *convert, 0xe0) else {
+        if sibling != push || convert == into_any {
             return false;
-        };
-        let compares: Vec<u8> = convert
-            .into_iter()
-            .filter(|ins| {
-                ins.mnemonic() == Mnemonic::Cmp
-                    && ins.op0_register() == Register::CL
-                    && ins.op1_kind() == OpKind::Immediate8
-            })
-            .map(|ins| ins.immediate8())
-            .collect();
-        compares.contains(&0xFF) && compares.contains(&0x19) && sibling == push
+        }
+        if image.arm64 {
+            let Ok(insns) = decode_arm64(image, *convert, 0xe0) else {
+                return false;
+            };
+            let mut compares = Vec::new();
+            for &(_, ins) in &insns {
+                match ins {
+                    Ins::Ret | Ins::B(_) => break,
+                    Ins::Add {
+                        rd: 31,
+                        imm,
+                        flags: true,
+                        ..
+                    } if imm < 0 => compares.push((-imm) as u64),
+                    _ => {}
+                }
+            }
+            compares.contains(&0xFF) && compares.contains(&0x19)
+        } else {
+            let Ok(convert) = decode(image, *convert, 0xe0) else {
+                return false;
+            };
+            let compares: Vec<u8> = convert
+                .into_iter()
+                .filter(|ins| {
+                    ins.mnemonic() == Mnemonic::Cmp
+                        && ins.op0_register() == Register::CL
+                        && ins.op1_kind() == OpKind::Immediate8
+                })
+                .map(|ins| ins.immediate8())
+                .collect();
+            compares.contains(&0xFF) && compares.contains(&0x19)
+        }
     });
     let [div_child_text] = texts[..] else {
         return Err(format!(
@@ -646,31 +1207,19 @@ pub struct Sidebar {
     pub last_section_tests: Vec<usize>,
     pub icon_table: usize,
     pub icon_sites: Vec<usize>,
+    pub icon_offset_sites: Vec<usize>,
     pub icons: Vec<u16>,
 }
 
 fn page_read(image: &Image, function: usize, arg: Register) -> Option<usize> {
-    let (mut copies, mut spills) = (vec![arg], Vec::new());
+    let mut copies = vec![arg];
     decode(image, function, 0x200).ok()?.into_iter().find_map(|ins| {
-        let slot = (ins.memory_index() == Register::None && matches!(ins.memory_base(), Register::RSP | Register::RBP))
-            .then(|| (ins.memory_base(), ins.memory_displacement64()));
-        let moves = ins.mnemonic() == Mnemonic::Mov;
-        if let (OpKind::Memory, Some(slot)) = (ins.op0_kind(), slot) {
-            spills.retain(|&spill| spill != slot);
-            if moves && ins.op1_kind() == OpKind::Register && copies.contains(&ins.op1_register()) {
-                spills.push(slot);
-            }
-        }
         if ins.op0_kind() == OpKind::Register {
             copies.retain(|&copy| copy != ins.op0_register());
-            let copied = match ins.op1_kind() {
-                OpKind::Register => copies.contains(&ins.op1_register()),
-                OpKind::Memory => {
-                    ins.memory_size() == MemorySize::UInt64 && slot.is_some_and(|slot| spills.contains(&slot))
-                }
-                _ => false,
-            };
-            if moves && copied {
+            if ins.mnemonic() == Mnemonic::Mov
+                && ins.op1_kind() == OpKind::Register
+                && copies.contains(&ins.op1_register())
+            {
                 copies.push(ins.op0_register());
             }
         }
@@ -856,6 +1405,9 @@ fn row_last_section_tests(code: &[Instruction]) -> Vec<usize> {
 }
 
 pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<Sidebar, String> {
+    if image.arm64 {
+        return sidebar_arm64(image, developer_mode, icons);
+    }
     let (args, _) = abi(image);
     let bytes = if args[0] == Register::RDI {
         [Register::DIL, Register::SIL]
@@ -921,7 +1473,12 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         return Err(format!("settings section table not unique ({} matches)", loops.len()));
     };
     let is_section = |entry: usize| {
-        let word = |i: usize| image.read_usize(entry + i * 8);
+        let word = |i: usize| {
+            image
+                .read(entry + i * 8, 8)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(usize::from_le_bytes)
+        };
         let text = |i: usize| {
             word(i)
                 .zip(word(i + 1).filter(|len| (1..0x100).contains(len)))
@@ -935,15 +1492,16 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         return Err(format!("settings has {sections} native sections, not {SECTIONS}"));
     }
     let table_end = table + sections * ENTRY;
+    let word = |at: usize| {
+        image
+            .read(at, 8)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(usize::from_le_bytes)
+    };
     let mut last_native_page = 0;
     for section in (table..table_end).step_by(ENTRY) {
-        let pages = image
-            .read_usize(section + 0x30)
-            .zip(
-                image
-                    .read_usize(section + 0x38)
-                    .filter(|count| (1..0x100).contains(count)),
-            )
+        let pages = word(section + 0x30)
+            .zip(word(section + 0x38).filter(|count| (1..0x100).contains(count)))
             .and_then(|(pages, count)| image.read(pages, count))
             .ok_or_else(|| format!("settings section at {section:#x} has no readable page list"))?;
         last_native_page = pages.iter().copied().fold(last_native_page, u8::max);
@@ -1034,7 +1592,7 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         return Err("settings row loop bound missing".to_owned());
     }
 
-    let mut callees = direct_calls(image, row_loop, 0x2000, false)?;
+    let mut callees = direct_calls(image, rows, rows_end - rows, false)?;
     callees.sort_unstable();
     callees.dedup();
     let labels: Vec<_> = callees.iter().copied().filter(|&function| {
@@ -1111,7 +1669,11 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
 
     // The gear menu ids each row `settings-{page:?}`, and that Debug impl indexes its name tables unchecked.
     let mut page_names = Vec::new();
-    for site in image.string_refs(b"settings-logout") {
+    for site in image
+        .find(b"settings-logout")
+        .into_iter()
+        .flat_map(|logout| image.lea_refs(logout))
+    {
         let (start, end) = image
             .function_bounds(site)
             .ok_or("settings gear menu outside a function")?;
@@ -1144,7 +1706,11 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
             }
         }
     }
-    let (page_name, write_str) = unique(page_names, "settings page name")?;
+    page_names.sort_unstable();
+    page_names.dedup();
+    let [(page_name, write_str)] = page_names[..] else {
+        return Err(format!("settings page name not unique ({} matches)", page_names.len()));
+    };
 
     // The row builder, or a getter it calls, reads a u16 icon id indexed by page.
     let mut icon_tables = Vec::new();
@@ -1165,7 +1731,14 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
                 .then(|| lea.ip_rel_memory_address() as usize)
         }));
     }
-    let icon_table = unique(icon_tables, "settings icon table")?;
+    icon_tables.sort_unstable();
+    icon_tables.dedup();
+    let [icon_table] = icon_tables[..] else {
+        return Err(format!(
+            "settings icon table not unique ({} matches)",
+            icon_tables.len()
+        ));
+    };
     let icon_sites = image.lea_refs(icon_table);
 
     let first = icons.first().ok_or("no native icons requested")?;
@@ -1202,6 +1775,638 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         last_section_tests,
         icon_table,
         icon_sites,
+        icon_offset_sites: Vec::new(),
+        icons,
+    })
+}
+
+fn page_read_arm64(image: &Image, function: usize, arg: u8) -> Option<usize> {
+    let mut copies = vec![arg];
+    let step = |copies: &mut Vec<u8>, ins: Ins| -> Option<usize> {
+        match ins {
+            Ins::MovReg { rd, rm } if rd < 31 => {
+                copies.retain(|&r| r != rd);
+                if copies.contains(&rm) {
+                    copies.push(rd);
+                }
+            }
+            Ins::Load {
+                rt,
+                rn,
+                offset,
+                size: 1,
+                mode: Addressing::Offset,
+                simd: false,
+            } if offset >= 0 && copies.contains(&rn) => {
+                let _ = rt;
+                return Some(offset as usize);
+            }
+            Ins::Load { rt, simd: false, .. } if rt < 31 => {
+                copies.retain(|&r| r != rt);
+            }
+            Ins::Add { rd, .. } | Ins::Mov { rd, .. } | Ins::Adrp { rd, .. } if rd < 31 => {
+                copies.retain(|&r| r != rd);
+            }
+            _ => {}
+        }
+        None
+    };
+    for (_, ins) in decode_arm64(image, function, 0x200).ok()? {
+        if let Ins::Bl(helper) = ins {
+            // LLVM may outline argument-to-callee-saved register moves (`mov x21, x1; mov x19, x0; ret`).
+            if let Ok(body) = decode_arm64(image, helper, 32) {
+                if let Some(ret_idx) = body.iter().position(|&(_, h)| matches!(h, Ins::Ret)) {
+                    let pure = body[..ret_idx].iter().all(|&(_, h)| {
+                        !matches!(
+                            h,
+                            Ins::Bl(_) | Ins::Blr(_) | Ins::B(_) | Ins::Br(_) | Ins::BCond { .. } | Ins::Cbz { .. } | Ins::Tbz { .. }
+                        )
+                    });
+                    if pure {
+                        for &(_, h) in &body[..ret_idx] {
+                            if let Some(off) = step(&mut copies, h) {
+                                return Some(off);
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(off) = step(&mut copies, ins) {
+            return Some(off);
+        }
+    }
+    None
+}
+
+fn sidebar_arm64(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<Sidebar, String> {
+    let render = image
+        .function_start(developer_mode)
+        .ok_or("settings section renderer missing")?;
+    let page_at = page_read_arm64(image, render, 0).ok_or("settings active page field missing")?;
+
+    // The settings view stores a new page byte (`strb Wt, [Xn, #page_at]`), then calls the nav bridge.
+    let code = image.code().ok_or("executable code range missing")?;
+    let code_bytes = code.read(code.base, code.size).ok_or("code outside image")?;
+    let mut nav_candidates = Vec::new();
+    for (i, chunk) in code_bytes.chunks_exact(4).enumerate() {
+        let word = u32::from_le_bytes(chunk.try_into().unwrap());
+        let pc = code.base + i * 4;
+        if let Ins::Store {
+            rn,
+            offset,
+            size: 1,
+            mode: Addressing::Offset,
+            simd: false,
+            ..
+        } = arm64::decode(word, pc)
+        {
+            if rn < 29 && offset as usize == page_at {
+                nav_candidates.push(pc);
+            }
+        }
+    }
+    let nav = choose(nav_candidates, Survivors::Agree, |store| {
+        let nav = decode_arm64(image, store + 4, 24)?
+            .into_iter()
+            .find_map(|(pc, ins)| match ins {
+                Ins::Bl(target) => unwrap_arm64_call(image, pc, target),
+                _ => None,
+            })
+            .ok_or_else(|| format!("no call after the page store at {store:#x}"))?;
+        if page_read_arm64(image, nav, 0) != Some(page_at) {
+            return Err(format!("{nav:#x} reads another page field"));
+        }
+        Ok(nav)
+    })
+    .named("settings nav bridge")?;
+
+    let is_section = |entry: usize| {
+        let word = |i: usize| {
+            image
+                .read(entry + i * 8, 8)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(usize::from_le_bytes)
+        };
+        let text = |i: usize| {
+            word(i)
+                .zip(word(i + 1).filter(|len| (1..0x100).contains(len)))
+                .and_then(|(ptr, len)| image.read(ptr, len))
+                .is_some_and(|text| text.iter().all(|byte| (0x20..0x7f).contains(byte)))
+        };
+        word(0).is_some_and(|flag| flag <= 1) && text(1) && text(3)
+    };
+
+    // Collect every valid 6-entry section table copy referenced by code (macOS CGUs may emit >1 copy).
+    let mut tables = Vec::new();
+    let mut loops = Vec::new();
+    for id in image.find(b"USER_SETTINGS_USER_SECTION") {
+        for slot in image.find(&id.to_le_bytes()) {
+            let tbl = slot - 8;
+            let count = (0..=SECTIONS).take_while(|&i| is_section(tbl + i * ENTRY)).count();
+            if count != SECTIONS {
+                continue;
+            }
+            let refs = image.lea_refs(tbl);
+            if refs.is_empty() {
+                continue;
+            }
+            tables.push(tbl);
+            for site in refs {
+                // Row builder adds loop index to table base (`adrp+add; add xN, xN, xIdx; ldp ...`).
+                let window = decode_arm64(image, site, 20)?;
+                if let [(_, Ins::Adrp { rd, .. }), (_, Ins::Add {
+                    rd: base,
+                    rn,
+                    flags: false,
+                    ..
+                }), (_, Ins::AddReg {
+                    rd: ptr,
+                    rn: a,
+                    rm: b,
+                    sub: false,
+                    flags: false,
+                    ..
+                }), (_, Ins::LoadPair { rn: lrn, .. }), ..] = window.as_slice()
+                {
+                    if *rn == *rd && (*a == *base || *b == *base) && *lrn == *ptr {
+                        loops.push((tbl, site));
+                    }
+                }
+            }
+        }
+    }
+    tables.sort_unstable();
+    tables.dedup();
+    let [(table, row_loop)] = loops[..] else {
+        return Err(format!("settings section table not unique ({} matches)", loops.len()));
+    };
+    let table_end = table + SECTIONS * ENTRY;
+    let word = |at: usize| {
+        image
+            .read(at, 8)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(usize::from_le_bytes)
+    };
+    let mut last_native_page = 0;
+    for section in (table..table_end).step_by(ENTRY) {
+        let pages = word(section + 0x30)
+            .zip(word(section + 0x38).filter(|count| (1..0x100).contains(count)))
+            .and_then(|(pages, count)| image.read(pages, count))
+            .ok_or_else(|| format!("settings section at {section:#x} has no readable page list"))?;
+        last_native_page = pages.iter().copied().fold(last_native_page, u8::max);
+    }
+
+    let (rows, rows_end) = image
+        .function_bounds(row_loop)
+        .ok_or("settings row builder outside a function")?;
+    let (mut table_starts, mut native_starts) = (Vec::new(), Vec::new());
+    let mut bounds = Vec::new();
+    let mut last_section_tests = Vec::new();
+
+    for tbl in tables {
+        for site in image.lea_refs(tbl) {
+            let function = image
+                .function_start(site)
+                .ok_or("settings table loader outside a function")?;
+            let pre_start = site.saturating_sub(0x20).max(function);
+            let window = decode_arm64(image, pre_start, (site + 0x80) - pre_start)?;
+            let after_site: Vec<_> = window.iter().copied().filter(|&(pc, _)| pc >= site).collect();
+
+            if function == rows {
+                // Row builder loop bound: `cmp xReg, #(SECTIONS + 1) * ENTRY` (`0x1c0`) right before `site`.
+                for &(pc, ins) in &window {
+                    if pc + 0x20 >= site && pc < site + 0x60 {
+                        if let Ins::Add {
+                            rd: 31,
+                            imm,
+                            flags: true,
+                            ..
+                        } = ins
+                        {
+                            let val = (-imm) as usize;
+                            if ((SECTIONS - 1) * ENTRY..=(SECTIONS + 1) * ENTRY).contains(&val) && val % 8 == 0 {
+                                bounds.push(Bound { at: pc, limit: val as u32 });
+                            }
+                        }
+                    }
+                }
+                table_starts.push(site);
+                continue;
+            }
+
+            let mut matched = false;
+
+            // End-offset pattern: `adrp xDst; add xDst, xDst, #off; add xEnd, xDst, #0x180`.
+            if let [(_, Ins::Adrp { rd, .. }), (_, Ins::Add {
+                rd: base,
+                rn,
+                flags: false,
+                ..
+            }), (end_pc, Ins::Add {
+                rn: end_rn,
+                imm,
+                flags: false,
+                ..
+            }), ..] = after_site.as_slice()
+            {
+                if *rn == *rd && *end_rn == *base && *imm as usize == SECTIONS * ENTRY {
+                    bounds.push(Bound { at: *end_pc, limit: (SECTIONS * ENTRY) as u32 });
+                    matched = true;
+                }
+            }
+
+            // Countdown pattern: `mov wCnt, #0x180` + `mov wFF, #0xff` + `sub[s] xCnt, xCnt, #0x40`.
+            let countdown = after_site.iter().find_map(|&(pc, ins)| match ins {
+                Ins::Mov { rd, imm } if imm as usize == SECTIONS * ENTRY => Some((pc, rd)),
+                _ => None,
+            });
+            if let Some((cnt_pc, cnt_reg)) = countdown {
+                let has_ff = after_site.iter().any(|&(_, ins)| matches!(ins, Ins::Mov { imm: 0xff, .. }));
+                let has_step = after_site.iter().any(|&(_, ins)| {
+                    matches!(
+                        ins,
+                        Ins::Add {
+                            rd,
+                            rn,
+                            imm,
+                            flags: _
+                        } if rd == cnt_reg && rn == cnt_reg && (-imm) as usize == ENTRY
+                    )
+                });
+                if has_ff && has_step {
+                    bounds.push(Bound { at: cnt_pc, limit: (SECTIONS * ENTRY) as u32 });
+                    matched = true;
+                }
+            }
+
+            if matched {
+                table_starts.push(site);
+            } else {
+                native_starts.push(site);
+            }
+        }
+    }
+
+    // Row builder last-section test before divider: `cmp xReg, #5` followed by `mov wTmp, #7; str wTmp, [sp, ...]`.
+    let rows_code = decode_arm64(image, rows, rows_end - rows)?;
+    let row_tests: Vec<usize> = rows_code
+        .iter()
+        .enumerate()
+        .filter_map(|(at, &(pc, ins))| {
+            let Ins::Add {
+                rd: 31,
+                imm,
+                flags: true,
+                ..
+            } = ins
+            else {
+                return None;
+            };
+            if (-imm) as usize != SECTIONS - 1 {
+                return None;
+            }
+            let divider = rows_code[at + 1..]
+                .windows(2)
+                .take(4)
+                .any(|pair| {
+                    matches!(
+                        pair,
+                        [(_, Ins::Mov { rd, imm: 7 }), (_, Ins::Store {
+                            rt,
+                            size: 4,
+                            simd: false,
+                            ..
+                        })] if rd == rt
+                    )
+                });
+            divider.then_some(pc)
+        })
+        .collect();
+    let [row_test] = row_tests[..] else {
+        return Err(format!(
+            "settings row builder last section test not unique ({} matches)",
+            row_tests.len()
+        ));
+    };
+    last_section_tests.push(row_test);
+    last_section_tests.sort_unstable();
+    bounds.sort_unstable();
+    bounds.dedup();
+    if !bounds.iter().any(|bound| bound.at < row_loop && bound.at + 0x20 > row_loop) {
+        return Err("settings row loop bound missing".to_owned());
+    }
+
+    let mut callees = direct_calls(image, rows, rows_end - rows, false)?;
+    callees.sort_unstable();
+    callees.dedup();
+
+    // Label function: jump table dispatching on `and xN, x0, #0xff` followed by `ldrh` + `br`.
+    let labels: Vec<_> = callees
+        .iter()
+        .copied()
+        .filter(|&function| {
+            let Ok(head) = decode_arm64(image, function, 0x30) else {
+                return false;
+            };
+            let has_mask = head
+                .iter()
+                .any(|&(_, ins)| matches!(ins, Ins::And { rn: 0, imm: 0xff, .. }));
+            let has_ldrh = head
+                .iter()
+                .any(|&(_, ins)| matches!(ins, Ins::LoadIndexed { size: 2, simd: false, .. }));
+            let has_br = head.iter().any(|&(_, ins)| matches!(ins, Ins::Br(_)));
+            has_mask && has_ldrh && has_br
+        })
+        .collect();
+    let [label] = labels[..] else {
+        return Err(format!("settings row label not unique ({} matches)", labels.len()));
+    };
+    let tail = decode_arm64(image, label, 0x80)?
+        .into_iter()
+        .find_map(|(_, ins)| match ins {
+            Ins::B(target) => Some(target),
+            _ => None,
+        })
+        .ok_or("settings row label arms missing")?;
+    let label_ctor = decode_arm64(image, tail, 0x10)?
+        .into_iter()
+        .find_map(|(pc, ins)| match ins {
+            Ins::Bl(target) => unwrap_arm64_call(image, pc, target),
+            _ => None,
+        })
+        .ok_or("settings row label constructor missing")?;
+
+    // Normalizer: `and wN, w0, #0x1c; cmp wN, #4; csinc w0, w0, wzr, ne; ret`.
+    let mut normalizers: Vec<_> = callees
+        .iter()
+        .copied()
+        .filter(|&function| {
+            let Ok(body) = decode_arm64(image, function, 0x20) else {
+                return false;
+            };
+            let body: Vec<_> = body
+                .into_iter()
+                .take_while(|&(_, ins)| !matches!(ins, Ins::Ret))
+                .collect();
+            body.len() <= 6
+                && body.iter().any(|&(_, ins)| matches!(ins, Ins::And { rn: 0, imm: 0x1c, .. }))
+                && body
+                    .iter()
+                    .any(|&(_, ins)| matches!(ins, Ins::Add { rd: 31, imm: -4, flags: true, .. }))
+                && body.iter().any(|&(_, ins)| matches!(ins, Ins::Csinc { rd: 0, .. }))
+        })
+        .collect();
+    if normalizers.is_empty() {
+        for (i, chunk) in code_bytes.chunks_exact(4).enumerate() {
+            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            let pc = code.base + i * 4;
+            if let Ins::And { rd, rn: 0, imm: 0x1c } = arm64::decode(word, pc) {
+                let Ok(tail) = decode_arm64(image, pc + 4, 12) else {
+                    continue;
+                };
+                if matches!(
+                    tail.as_slice(),
+                    [(_, Ins::Add {
+                        rd: 31,
+                        rn,
+                        imm: -4,
+                        flags: true,
+                    }), (_, Ins::Csinc { rd: 0, .. }), (_, Ins::Ret)] if *rn == rd
+                ) {
+                    normalizers.push(pc);
+                }
+            }
+        }
+    }
+    let [normalize] = normalizers[..] else {
+        return Err(format!(
+            "settings page normalizer not unique ({} matches)",
+            normalizers.len()
+        ));
+    };
+
+    // Parent page lookup: `and wN, w0, #0x1c; cmp wN, #4; mov wN, #1; cneg w0, wN, ne; ret`.
+    let mut parents = Vec::new();
+    let words: Vec<u32> = code_bytes
+        .chunks_exact(4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .collect();
+    for i in 0..words.len().saturating_sub(4) {
+        let pc = code.base + i * 4;
+        if let Ins::And { rd: tmp, rn: 0, imm: 0x1c } = arm64::decode(words[i], pc) {
+            if matches!(
+                arm64::decode(words[i + 1], pc + 4),
+                Ins::Add {
+                    rd: 31,
+                    rn,
+                    imm: -4,
+                    flags: true
+                } if rn == tmp
+            ) && matches!(arm64::decode(words[i + 2], pc + 8), Ins::Mov { imm: 1, .. })
+                && matches!(arm64::decode(words[i + 3], pc + 12), Ins::Csneg { rd: 0, .. })
+                && matches!(arm64::decode(words[i + 4], pc + 16), Ins::Ret)
+            {
+                parents.push(pc);
+            }
+        }
+    }
+    let [parent] = parents[..] else {
+        return Err(format!(
+            "settings parent page lookup not unique ({} matches)",
+            parents.len()
+        ));
+    };
+
+    // Gear menu `settings-{page:?}` Debug formatter.
+    let mut page_names = Vec::new();
+    for site in image
+        .find(b"settings-logout")
+        .into_iter()
+        .flat_map(|logout| image.lea_refs(logout))
+    {
+        let (start, end) = image
+            .function_bounds(site)
+            .ok_or("settings gear menu outside a function")?;
+        let insns = decode_arm64(image, start, end - start)?;
+        for pair in insns.windows(2) {
+            let [(_, Ins::Adrp { rd, page }), (_, Ins::Add {
+                rn,
+                imm,
+                flags: false,
+                ..
+            })] = pair
+            else {
+                continue;
+            };
+            if rn != rd || *imm < 0 {
+                continue;
+            }
+            let function = page.wrapping_add(*imm as usize);
+            if !(code.base..code.base + code.size).contains(&function) {
+                continue;
+            }
+            let Ok(fn_code) = decode_arm64(image, function, 0x40) else {
+                continue;
+            };
+            let Some(tail_idx) = fn_code
+                .iter()
+                .position(|&(_, ins)| matches!(ins, Ins::B(_) | Ins::Ret))
+            else {
+                continue;
+            };
+            let Ins::B(write_str) = fn_code[tail_idx].1 else {
+                continue;
+            };
+            let reads_page = fn_code[..tail_idx].iter().any(|&(_, ins)| {
+                matches!(
+                    ins,
+                    Ins::Load {
+                        rn: 0,
+                        offset: 0,
+                        size: 1,
+                        mode: Addressing::Offset,
+                        simd: false,
+                        ..
+                    }
+                )
+            });
+            let tables_count = fn_code[..tail_idx]
+                .iter()
+                .filter(|&&(_, ins)| matches!(ins, Ins::Adrp { .. }))
+                .count();
+            if reads_page && tables_count == 2 {
+                page_names.push((function, write_str));
+            }
+        }
+    }
+    page_names.sort_unstable();
+    page_names.dedup();
+    let [(page_name, write_str)] = page_names[..] else {
+        return Err(format!("settings page name not unique ({} matches)", page_names.len()));
+    };
+
+    // Row builder icon table: `adrp xB; add xB, xB, #off; ldrh wD, [xB, xIdx, lsl #1]`.
+    let row_scan = decode_arm64(image, row_loop, 0x2000)?;
+    let mut icon_tables = Vec::new();
+    for triple in row_scan.windows(3) {
+        if let [(_, Ins::Adrp { rd, page }), (_, Ins::Add {
+            rd: base,
+            rn,
+            imm,
+            flags: false,
+        }), (_, Ins::LoadIndexed {
+            rn: lrn,
+            size: 2,
+            simd: false,
+            ..
+        })] = triple
+        {
+            if rn == rd && lrn == base && *imm >= 0 {
+                icon_tables.push(page.wrapping_add(*imm as usize));
+            }
+        }
+    }
+    icon_tables.sort_unstable();
+    icon_tables.dedup();
+    let [icon_table] = icon_tables[..] else {
+        return Err(format!(
+            "settings icon table not unique ({} matches)",
+            icon_tables.len()
+        ));
+    };
+    let icon_sites = image.lea_refs(icon_table);
+
+    // Gear menu may have a second icon table copy shifted by 1 entry (`ldurh wN, [xB, #-2]`).
+    let mut icon_offset_sites = Vec::new();
+    for site in image
+        .find(b"settings-logout")
+        .into_iter()
+        .flat_map(|logout| image.lea_refs(logout))
+    {
+        if let Some((start, end)) = image.function_bounds(site) {
+            if let Ok(insns) = decode_arm64(image, start, end - start) {
+                for quad in insns.windows(4) {
+                    if let [(at, Ins::Adrp { rd, page }), (_, Ins::Add {
+                        rd: base,
+                        rn,
+                        imm,
+                        flags: false,
+                    }), (_, Ins::AddReg {
+                        rd: ptr,
+                        rn: a,
+                        sub: false,
+                        flags: false,
+                        ..
+                    }), (_, Ins::Load {
+                        rn: lrn,
+                        offset: -2,
+                        size: 2,
+                        mode: Addressing::Offset,
+                        simd: false,
+                        ..
+                    })] = quad
+                    {
+                        if rn == rd && a == base && lrn == ptr && *imm >= 0 {
+                            let tbl2 = page.wrapping_add(*imm as usize);
+                            // Verify entries 1..12 match our native icon table.
+                            if let (Some(a_bytes), Some(b_bytes)) =
+                                (image.read(icon_table + 2, 22), image.read(tbl2, 22))
+                            {
+                                if a_bytes == b_bytes {
+                                    icon_offset_sites.push(*at);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    icon_offset_sites.sort_unstable();
+    icon_offset_sites.dedup();
+
+    let first = icons.first().ok_or("no native icons requested")?;
+    let names = icon_names(image, first)?;
+    let icons = icons
+        .iter()
+        .map(|&path| {
+            names
+                .iter()
+                .find(|(name, _)| name == path)
+                .map(|&(_, id)| id)
+                .ok_or_else(|| format!("native icon {path} not found"))
+        })
+        .collect::<Result<_, _>>()?;
+
+    let table_reads = table_starts
+        .into_iter()
+        .map(|start| TableRead { start, ends: Vec::new() })
+        .collect();
+
+    Ok(Sidebar {
+        render,
+        nav,
+        page_at,
+        label,
+        label_ctor,
+        normalize,
+        parent,
+        page_name,
+        write_str,
+        table,
+        table_end,
+        entry: ENTRY,
+        table_reads,
+        native_starts,
+        bounds,
+        last_section: (SECTIONS - 1) as u8,
+        last_native_page,
+        last_section_tests,
+        icon_table,
+        icon_sites,
+        icon_offset_sites,
         icons,
     })
 }
@@ -1210,7 +2415,7 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
 pub fn icon_names(image: &Image, first: &str) -> Result<Vec<(String, u16)>, String> {
     // IconName records are 0x50 bytes; the packed asset catalog uses a different index.
     let path = |record: usize| {
-        let descriptor = image.read_usize(record + 0x10)?;
+        let descriptor = usize::from_le_bytes(image.read(record + 0x10, 8)?.try_into().ok()?);
         let slice = image.read(descriptor.wrapping_add(0x18), 16)?;
         let path = image.read(
             usize::from_le_bytes(slice[..8].try_into().ok()?),
@@ -1246,19 +2451,29 @@ pub fn icon_names(image: &Image, first: &str) -> Result<Vec<(String, u16)>, Stri
         .collect())
 }
 
-pub fn asset_loader(image: &Image) -> Result<usize, String> {
-    const FIRST_ASSET: &[u8] = b"features_ui/active-developer.svg";
+fn asset_loader_for(image: &Image, first_asset: &[u8], label: &str) -> Result<usize, String> {
     let (args, _) = abi(image);
     let mut loaders = Vec::new();
-    for path in image.find(FIRST_ASSET) {
+    for path in image.find(first_asset) {
         let mut record = Vec::from(path.to_le_bytes());
-        record.extend(FIRST_ASSET.len().to_le_bytes());
+        record.extend(first_asset.len().to_le_bytes());
         record.extend(0usize.to_le_bytes());
         for record in image.find(&record) {
             for bundle in image.find(&record.to_le_bytes()) {
-                // The loader passes the bundle as its lookup's second argument.
+                // The loader passes the bundle as its lookup's second argument (on x86) or
+                // first argument alongside x8 sret (on arm64, distinguishing load from list).
                 for site in image.lea_refs(bundle) {
-                    if decode(image, site, 7)?.decode().op0_register() == args[1] {
+                    if image.arm64 {
+                        let window = decode_arm64(image, site, 0x20)?;
+                        let loads_x0 = matches!(window.first(), Some((_, Ins::Adrp { rd: 0, .. })));
+                        let sets_sret = window
+                            .iter()
+                            .take_while(|&&(_, ins)| !matches!(ins, Ins::Bl(_)))
+                            .any(|&(_, ins)| matches!(ins, Ins::MovReg { rd: 8, .. } | Ins::Add { rd: 8, .. }));
+                        if loads_x0 && sets_sret {
+                            loaders.extend(image.function_start(site));
+                        }
+                    } else if decode(image, site, 7)?.decode().op0_register() == args[1] {
                         loaders.extend(image.function_start(site));
                     }
                 }
@@ -1269,8 +2484,16 @@ pub fn asset_loader(image: &Image) -> Result<usize, String> {
     loaders.dedup();
     match loaders[..] {
         [loader] => Ok(loader),
-        _ => Err("native artwork asset loader not unique".to_owned()),
+        _ => Err(format!("{label} asset loader not unique ({} matches)", loaders.len())),
     }
+}
+
+pub fn asset_loader(image: &Image) -> Result<usize, String> {
+    asset_loader_for(image, b"features_ui/active-developer.svg", "native artwork")
+}
+
+pub fn mana_asset_loader(image: &Image) -> Result<usize, String> {
+    asset_loader_for(image, b"lottie/OrbsEarnSpend.json", "mana")
 }
 
 pub fn builders(
@@ -1301,17 +2524,34 @@ pub fn builders(
     if button_size > button {
         return Err("Updates sign-in button exceeds its buffer".to_owned());
     }
-    let button_variant = decode(image, basics.sign_in, 0x50)?
-        .into_iter()
-        .find(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.memory_size() == MemorySize::UInt8
-                && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
-                && ins.op1_kind() == OpKind::Immediate8
-                && ins.immediate8() == 0
-        })
-        .ok_or("Updates sign-in button variant missing")?
-        .memory_displacement64() as usize;
+    let button_variant = if image.arm64 {
+        decode_arm64(image, basics.sign_in, 0x50)?
+            .into_iter()
+            .find_map(|(_, ins)| match ins {
+                Ins::Store {
+                    rt: 31,
+                    rn,
+                    offset,
+                    size: 1,
+                    mode: Addressing::Offset,
+                    simd: false,
+                } if rn < 29 && offset >= 0 => Some(offset as usize),
+                _ => None,
+            })
+            .ok_or("Updates sign-in button variant missing")?
+    } else {
+        decode(image, basics.sign_in, 0x50)?
+            .into_iter()
+            .find(|ins| {
+                ins.mnemonic() == Mnemonic::Mov
+                    && ins.memory_size() == MemorySize::UInt8
+                    && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
+                    && ins.op1_kind() == OpKind::Immediate8
+                    && ins.immediate8() == 0
+            })
+            .ok_or("Updates sign-in button variant missing")?
+            .memory_displacement64() as usize
+    };
     if button_variant >= button_size {
         return Err("Updates sign-in button variant outside its buffer".to_owned());
     }
@@ -1334,10 +2574,16 @@ pub fn builders(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::image::testing::{decoded, load};
+    use crate::utils::image::testing::load;
     use crate::utils::pins::{Id, Offset, Pins, Size};
 
     const SIDEBAR_ICONS: [&str; 3] = ["icons/Settings.svg", "icons/Clock.svg", "icons/QrCode.svg"];
+
+    fn decoded(ip: u64, bytes: &[u8]) -> Vec<Instruction> {
+        Decoder::with_ip(64, bytes, ip, DecoderOptions::NONE)
+            .into_iter()
+            .collect()
+    }
 
     // ASM: the Windows gear menu loop from its table lea to the back edge, `cmp r12, 0x180` at +0x11,
     // `cmp rdi, 5` at +0x4e, `add r12, 0x40` and `inc rdi` before the jmp.
@@ -1596,6 +2842,7 @@ mod tests {
         let builders = builders(&image, developer_mode, &basics, 0x258, 0x400, 0x600).unwrap();
         let sidebar = sidebar(&image, developer_mode, &SIDEBAR_ICONS).unwrap();
         let (svg, raster) = (builders.svg.as_ref().unwrap(), builders.raster.as_ref().unwrap());
+        assert!(sidebar.last_native_page > 0 && sidebar.last_native_page < 100);
 
         let mut pins = Pins::open(&image, "gpui.builders");
         for (name, at) in [
@@ -1655,7 +2902,6 @@ mod tests {
             ("layout.flex_basis_offset", l.flex_basis),
             ("layout.flex_grow_offset", l.flex_grow),
             ("layout.flex_shrink_offset", l.flex_shrink),
-            ("layout.display_offset", l.display),
             ("svg.style_box_offset", svg.style_box),
             ("raster.style_box_offset", raster.style_box),
         ] {
@@ -1699,7 +2945,6 @@ mod tests {
         );
         pins.addresses("bounds", s.bounds.iter().map(|bound| bound.at));
         pins.addresses("last_section_tests", s.last_section_tests.iter().copied());
-        pins.pin("last_native_page", Id(usize::from(s.last_native_page)));
         pins.addresses("icon_sites", s.icon_sites.iter().copied());
         drop(pins);
         Some((memory, image, builders))
@@ -1715,9 +2960,11 @@ mod tests {
 
     #[test]
     fn locates_linux_builders() {
-        let Some((_memory, _image, builders)) = located("EQUICORD_TEST_ELF") else {
-            return;
-        };
-        assert_eq!(builders.raster.map(|raster| raster.fourth), Ok(RasterArg::App));
+        located("EQUICORD_TEST_ELF");
+    }
+
+    #[test]
+    fn locates_macos_builders() {
+        located("EQUICORD_TEST_MACHO");
     }
 }

@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use discord_types::shared::gateway::*;
 use serde_json::value::RawValue;
 
 use crate::log;
@@ -47,7 +46,35 @@ struct Entry {
 }
 
 static ENTRIES: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
+static ENTRIES_COUNT: AtomicUsize = AtomicUsize::new(0);
+static OUTBOUND_COUNT: AtomicUsize = AtomicUsize::new(0);
 static NEXT: AtomicU64 = AtomicU64::new(1);
+static OUTBOUND_PENDING: AtomicBool = AtomicBool::new(false);
+static OUTBOUND_QUEUE: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+const MAX_QUEUED_SENDS: usize = 64;
+
+pub fn has_queued_sends() -> bool {
+    OUTBOUND_PENDING.load(Ordering::Acquire)
+}
+
+pub fn enqueue_send(op: u8, d: &serde_json::Value) -> Result<(), String> {
+    let wire = serde_json::json!({ "op": op, "d": d }).to_string();
+    let mut q = OUTBOUND_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    if q.len() >= MAX_QUEUED_SENDS {
+        q.pop_front();
+    }
+    q.push_back(wire);
+    OUTBOUND_PENDING.store(true, Ordering::Release);
+    Ok(())
+}
+
+pub fn drain_queued_sends() -> Vec<String> {
+    if !OUTBOUND_PENDING.swap(false, Ordering::AcqRel) {
+        return Vec::new();
+    }
+    let mut q = OUTBOUND_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    q.drain(..).collect()
+}
 
 fn add(owner: Owner, event: &str, handler: Handler) -> u64 {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -58,6 +85,9 @@ fn add(owner: Owner, event: &str, handler: Handler) -> u64 {
             event: event.to_owned(),
             handler,
         });
+        ENTRIES_COUNT.store(entries.len(), Ordering::Release);
+        let out = entries.iter().filter(|e| e.event.starts_with("equicord:out:")).count();
+        OUTBOUND_COUNT.store(out, Ordering::Release);
     }
     id
 }
@@ -73,7 +103,21 @@ pub fn after(owner: Owner, event: &str, handler: impl Fn(&str, &str) + Send + Sy
 pub fn remove(id: u64) {
     if let Ok(mut entries) = ENTRIES.write() {
         entries.retain(|entry| entry.id != id);
+        ENTRIES_COUNT.store(entries.len(), Ordering::Release);
+        let out = entries.iter().filter(|e| e.event.starts_with("equicord:out:")).count();
+        OUTBOUND_COUNT.store(out, Ordering::Release);
     }
+}
+
+pub fn has_before(event: &str) -> bool {
+    if ENTRIES_COUNT.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    ENTRIES.read().is_ok_and(|entries| {
+        entries
+            .iter()
+            .any(|entry| matches!(entry.handler, Handler::Before(_)) && entry.event == event)
+    })
 }
 
 #[cfg(test)]
@@ -112,133 +156,168 @@ pub struct Dispatch {
     event: String,
     data: String,
     after: Vec<After>,
+    ingest_state: bool,
     pub frame: Option<Vec<u8>>,
 }
 
 impl Dispatch {
     pub fn finish(self) {
+        if self.ingest_state {
+            crate::api::state::ingest(&self.event, &self.data);
+        }
         for handler in self.after {
             handler(&self.event, &self.data);
         }
     }
 }
 
-pub fn chain<T>(
-    askers: impl IntoIterator<Item = T>,
-    mut data: String,
-    mut ask: impl FnMut(T, &str) -> Verdict,
-) -> Verdict {
-    let mut changed = false;
-    for asker in askers {
-        match ask(asker, &data) {
-            Verdict::Pass => {}
-            Verdict::Replace(next) => {
-                data = next;
-                changed = true;
-            }
-            Verdict::Drop => return Verdict::Drop,
-        }
-    }
-    if changed {
-        Verdict::Replace(data)
-    } else {
-        Verdict::Pass
-    }
-}
-
 // Runs the before handlers of an event Phoenix raises in process. None means nobody listens.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn local(event: &str, data: String) -> Option<Verdict> {
+    if ENTRIES_COUNT.load(Ordering::Acquire) == 0 {
+        return None;
+    }
     let handlers = handlers(event);
     if handlers.is_empty() {
         return None;
     }
-    let before = handlers.into_iter().filter_map(|handler| match handler {
-        Handler::Before(handler) => Some(handler),
-        Handler::After(_) => None,
-    });
-    Some(chain(before, data, |handler, data| handler(event, data)))
-}
-
-pub const LOCAL_EVENTS: [&str; 8] = [
-    MESSAGE_CREATE,
-    MESSAGE_UPDATE,
-    MESSAGE_DELETE,
-    MESSAGE_DELETE_BULK,
-    MESSAGE_REACTION_ADD,
-    MESSAGE_REACTION_REMOVE,
-    TYPING_START,
-    PRESENCE_UPDATE,
-];
-const LOCAL_QUEUE: usize = 64;
-
-static LOCAL: Mutex<VecDeque<(&'static str, String)>> = Mutex::new(VecDeque::new());
-static LOCAL_READY: AtomicBool = AtomicBool::new(false);
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-pub fn enable_local() {
-    LOCAL_READY.store(true, Ordering::Relaxed);
-}
-
-pub fn dispatch_local(event: &str, data: &str) -> Result<(), String> {
-    if !LOCAL_READY.load(Ordering::Relaxed) {
-        return Err("local events are not available, the gateway hook is not installed".to_owned());
-    }
-    let Some(event) = LOCAL_EVENTS.into_iter().find(|known| *known == event) else {
-        return Err(format!("{event} cannot be dispatched locally"));
-    };
-    if !serde_json::from_str::<&RawValue>(data).is_ok_and(|raw| raw.get().starts_with('{')) {
-        return Err("the data must be a JSON object".to_owned());
-    }
-    let mut local = LOCAL.lock().map_err(|_| "local events are not available".to_owned())?;
-    if local.len() >= LOCAL_QUEUE {
-        return Err(format!("{LOCAL_QUEUE} local events are already waiting"));
-    }
-    local.push_back((event, data.to_owned()));
-    Ok(())
-}
-
-pub fn local_frames() -> Vec<Vec<u8>> {
-    let sequence = SEQUENCE.load(Ordering::Relaxed);
-    if sequence == 0 {
-        return Vec::new();
-    }
-    let Ok(mut local) = LOCAL.lock() else {
-        return Vec::new();
-    };
-    local
-        .drain(..)
-        .map(|(event, data)| format!(r#"{{"op":0,"s":{sequence},"t":"{event}","d":{data}}}"#).into_bytes())
-        .collect()
-}
-
-// Runs the after handlers of an event Phoenix raises in process.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn emit(event: &str, data: &str) {
-    for handler in handlers(event) {
-        if let Handler::After(handler) = handler {
-            handler(event, data);
+    let mut data = data;
+    let mut changed = false;
+    for handler in handlers {
+        if let Handler::Before(handler) = handler {
+            match handler(event, &data) {
+                Verdict::Pass => {}
+                Verdict::Replace(next) => {
+                    data = next;
+                    changed = true;
+                }
+                Verdict::Drop => return Some(Verdict::Drop),
+            }
         }
     }
+    Some(if changed { Verdict::Replace(data) } else { Verdict::Pass })
+}
+
+// Zero-allocation top-level JSON field peek for `"t"` (dispatch event name).
+// Returns `Some(Some(name))` when `"t":"EVENT"` is found cleanly, `Some(None)` when `"t":null`
+// (e.g. heartbeats/ACKs), or `None` to fall back to full `serde_json` parsing.
+fn peek_top_level_event(frame: &[u8]) -> Option<Option<&str>> {
+    let mut i = 0;
+    let n = frame.len();
+    while i < n && frame[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= n || frame[i] != b'{' {
+        return None;
+    }
+    i += 1;
+    let mut depth = 1usize;
+    while i < n {
+        let b = frame[i];
+        if depth == 1 && b == b'"' {
+            // Parse key at top level.
+            let key_start = i + 1;
+            i += 1;
+            let mut escaped = false;
+            while i < n {
+                match frame[i] {
+                    b'\\' => {
+                        escaped = true;
+                        i += 2;
+                    }
+                    b'"' => break,
+                    _ => i += 1,
+                }
+            }
+            if i >= n {
+                return None;
+            }
+            let key = &frame[key_start..i];
+            i += 1;
+            while i < n && frame[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < n && frame[i] == b':' {
+                i += 1;
+                while i < n && frame[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if !escaped && key == b"t" {
+                    if frame[i..].starts_with(b"null") {
+                        return Some(None);
+                    }
+                    if i < n && frame[i] == b'"' {
+                        let val_start = i + 1;
+                        i += 1;
+                        while i < n {
+                            match frame[i] {
+                                b'\\' => return None, // fall back for escaped strings
+                                b'"' => {
+                                    return std::str::from_utf8(&frame[val_start..i]).ok().map(Some);
+                                }
+                                _ => i += 1,
+                            }
+                        }
+                    }
+                    return None;
+                }
+            }
+            continue;
+        }
+        match b {
+            b'"' => {
+                i += 1;
+                while i < n {
+                    match frame[i] {
+                        b'\\' => i += 2,
+                        b'"' => {
+                            i += 1;
+                            break;
+                        }
+                        _ => i += 1,
+                    }
+                }
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+                if depth == 0 {
+                    return Some(None);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 // Runs the before handlers on a JSON frame. None means nobody listens, so the
 // original frame goes through untouched.
 pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
-    if ENTRIES.read().map_or(true, |entries| entries.is_empty()) {
-        return None;
+    let entries_empty = ENTRIES_COUNT.load(Ordering::Acquire) == 0;
+    if let Some(peeked) = peek_top_level_event(frame) {
+        let ev = peeked?;
+        let ingest_state = crate::api::state::interested(ev);
+        if !ingest_state && entries_empty {
+            return None;
+        }
+        if !ingest_state && handlers(ev).is_empty() {
+            return None;
+        }
     }
     let mut envelope: BTreeMap<&str, &RawValue> = serde_json::from_slice(frame).ok()?;
-    if let Some(sequence) = envelope.get(SEQUENCE_FIELD).and_then(|raw| raw.get().parse().ok()) {
-        SEQUENCE.store(sequence, Ordering::Relaxed);
-    }
-    let event: String = serde_json::from_str(envelope.get(EVENT_FIELD)?.get()).ok()?;
-    let handlers = handlers(&event);
-    if handlers.is_empty() {
+    let event: String = serde_json::from_str(envelope.get("t")?.get()).ok()?;
+    let ingest_state = crate::api::state::interested(&event);
+    let handlers = if entries_empty { Vec::new() } else { handlers(&event) };
+    if handlers.is_empty() && !ingest_state {
         return None;
     }
 
-    let original = *envelope.get(DATA_FIELD)?;
+    let original = *envelope.get("d")?;
     let mut data = original.get().to_owned();
     let mut changed = false;
     let mut after = Vec::new();
@@ -256,13 +335,14 @@ pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
                     // Keep the sequence number, Phoenix needs it to resume.
                     let dropped = RawValue::from_string("\"EQUICORD_DROPPED\"".to_owned()).ok()?;
                     let empty = RawValue::from_string("{}".to_owned()).ok()?;
-                    envelope.insert(EVENT_FIELD, &dropped);
-                    envelope.insert(DATA_FIELD, &empty);
+                    envelope.insert("t", &dropped);
+                    envelope.insert("d", &empty);
                     let frame = serde_json::to_vec(&envelope).ok();
                     return Some(Dispatch {
                         event,
                         data,
                         after: Vec::new(),
+                        ingest_state: false,
                         frame,
                     });
                 }
@@ -271,7 +351,7 @@ pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
     }
     let frame = if changed {
         let raw = RawValue::from_string(data.clone()).ok()?;
-        envelope.insert(DATA_FIELD, &raw);
+        envelope.insert("d", &raw);
         serde_json::to_vec(&envelope).ok()
     } else {
         None
@@ -280,7 +360,158 @@ pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
         event,
         data,
         after,
+        ingest_state,
         frame,
+    })
+}
+
+pub fn op_name(op: u8) -> &'static str {
+    match op {
+        1 => "HEARTBEAT",
+        2 => "IDENTIFY",
+        3 => "PRESENCE_UPDATE",
+        4 => "VOICE_STATE_UPDATE",
+        5 => "VOICE_SERVER_PING",
+        6 => "RESUME",
+        8 => "REQUEST_GUILD_MEMBERS",
+        13 => "CALL_CONNECT",
+        14 => "LAZY_REQUEST",
+        18 => "STREAM_CREATE",
+        19 => "STREAM_DELETE",
+        20 => "STREAM_WATCH",
+        21 => "STREAM_PING",
+        22 => "STREAM_SET_PAUSED",
+        28 => "REQUEST_FORUM_UNREADS",
+        30 => "REMOTE_COMMAND",
+        31 => "REQUEST_SOUNDBOARD_SOUNDS",
+        34 => "REQUEST_LAST_MESSAGES",
+        35 => "SEARCH_RECENT_MEMBERS",
+        37 => "GUILD_SUBSCRIPTIONS_BULK",
+        38 => "GUILD_CHANNELS_RESYNC",
+        39 => "REQUEST_CHANNEL_MEMBER_COUNT",
+        41 => "UPDATE_TIME_SPENT_SESSION_ID",
+        _ => "UNKNOWN",
+    }
+}
+
+pub fn has_outbound_listeners() -> bool {
+    OUTBOUND_COUNT.load(Ordering::Acquire) != 0
+}
+
+fn outbound_handlers(key: &str) -> Vec<Handler> {
+    ENTRIES
+        .read()
+        .map(|entries| {
+            let named = |entry: &&Entry| entry.event == key;
+            let wildcard = |entry: &&Entry| {
+                entry.event == "equicord:out:*"
+                    && !entries.iter().filter(named).any(|other| {
+                        other.owner == entry.owner
+                            && matches!(
+                                (&other.handler, &entry.handler),
+                                (Handler::Before(_), Handler::Before(_)) | (Handler::After(_), Handler::After(_))
+                            )
+                    })
+            };
+            entries
+                .iter()
+                .filter(|entry| named(entry) || wildcard(entry))
+                .map(|entry| entry.handler.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub enum OutboundVerdict {
+    Pass,
+    Replace(String),
+    Drop,
+}
+
+pub struct OutboundDispatch {
+    event: String,
+    payload: String,
+    after: Vec<After>,
+    pub verdict: OutboundVerdict,
+}
+
+impl OutboundDispatch {
+    pub fn finish(self) {
+        if matches!(self.verdict, OutboundVerdict::Drop) {
+            return;
+        }
+        for handler in self.after {
+            handler(&self.event, &self.payload);
+        }
+    }
+}
+
+// Parses just the opcode of an outbound JSON frame (e.g. `{"op":3,"d":{...}}`).
+pub fn outbound_op(bytes: &[u8]) -> Option<u8> {
+    let envelope: BTreeMap<&str, &RawValue> = serde_json::from_slice(bytes).ok()?;
+    serde_json::from_str::<u8>(envelope.get("op")?.get()).ok()
+}
+
+// Runs outbound before/after handlers on a JSON wire frame `{"op":N,"d":...}`.
+// None means nobody listens to outbound frames for this op.
+pub fn outbound(frame: &[u8]) -> Option<OutboundDispatch> {
+    if !has_outbound_listeners() {
+        return None;
+    }
+    let mut envelope: BTreeMap<&str, &RawValue> = serde_json::from_slice(frame).ok()?;
+    let op: u8 = serde_json::from_str(envelope.get("op")?.get()).ok()?;
+    let name = op_name(op);
+    let key = format!("equicord:out:{name}");
+    let handlers = outbound_handlers(&key);
+    if handlers.is_empty() {
+        return None;
+    }
+    let d_raw = envelope.get("d").map_or("null", |raw| raw.get());
+    let mut current_d = d_raw.to_owned();
+    let mut changed = false;
+    let mut after = Vec::new();
+    let make_payload = |d: &str| format!(r#"{{"op":{op},"name":"{name}","d":{d}}}"#);
+
+    for handler in handlers {
+        match handler {
+            Handler::After(handler) => after.push(handler),
+            Handler::Before(handler) => match handler(&key, &make_payload(&current_d)) {
+                Verdict::Pass => {}
+                Verdict::Drop => {
+                    return Some(OutboundDispatch {
+                        event: key,
+                        payload: make_payload(&current_d),
+                        after: Vec::new(),
+                        verdict: OutboundVerdict::Drop,
+                    });
+                }
+                Verdict::Replace(next) => {
+                    if let Ok(parsed) = serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(&next) {
+                        if let Some(next_d) = parsed.get("d") {
+                            current_d = next_d.get().to_owned();
+                            changed = true;
+                        }
+                    } else {
+                        log(&format!("gateway: an outbound handler returned invalid JSON for {name}"));
+                    }
+                }
+            },
+        }
+    }
+
+    let verdict = if changed {
+        let raw = RawValue::from_string(current_d.clone()).ok()?;
+        envelope.insert("d", &raw);
+        let wire = serde_json::to_string(&envelope).ok()?;
+        OutboundVerdict::Replace(wire)
+    } else {
+        OutboundVerdict::Pass
+    };
+    Some(OutboundDispatch {
+        event: key,
+        payload: make_payload(&current_d),
+        after,
+        verdict,
     })
 }
 
@@ -290,13 +521,17 @@ mod tests {
     use serde_json::{json, Value};
     use std::sync::Mutex;
 
-    use crate::api::settings_model::tests::Home;
+    use crate::api::settings_model::tests::LOCK;
 
     const FRAME: &[u8] = br#"{"t":"TEST_EVENT","s":7,"op":0,"d":{"id":"123456789012345678","n":1}}"#;
 
     #[test]
     fn frames_nobody_listens_to_are_untouched() {
-        let _home = Home::new("gateway");
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var(
+            "EQUICORD_HOME",
+            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
+        );
         assert!(inbound(FRAME).is_none());
         let id = after(Owner::new(), "OTHER_EVENT", |_, _| {});
         assert!(inbound(FRAME).is_none());
@@ -307,7 +542,11 @@ mod tests {
 
     #[test]
     fn before_handlers_chain_and_after_sees_the_result() {
-        let _home = Home::new("gateway");
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var(
+            "EQUICORD_HOME",
+            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
+        );
         let seen = Arc::new(Mutex::new(String::new()));
         let out = seen.clone();
         let owner = Owner::new();
@@ -327,7 +566,11 @@ mod tests {
 
     #[test]
     fn dropped_events_keep_their_sequence() {
-        let _home = Home::new("gateway");
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var(
+            "EQUICORD_HOME",
+            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
+        );
         let id = before(Owner::new(), "TEST_EVENT", |_, _| Verdict::Drop);
         let dispatch = inbound(FRAME).unwrap();
         let frame: Value = serde_json::from_slice(dispatch.frame.as_ref().unwrap()).unwrap();
@@ -338,49 +581,12 @@ mod tests {
     }
 
     #[test]
-    fn local_events_are_checked_and_wait_for_a_sequence_to_repeat() {
-        let _home = Home::new("gateway");
-        LOCAL.lock().unwrap().clear();
-        LOCAL_READY.store(false, Ordering::Relaxed);
-        SEQUENCE.store(0, Ordering::Relaxed);
-        assert!(dispatch_local(MESSAGE_CREATE, "{}").is_err());
-        enable_local();
-        assert_eq!(
-            dispatch_local(READY, "{}").unwrap_err(),
-            "READY cannot be dispatched locally"
-        );
-        for data in ["[]", "{broken", "1"] {
-            assert_eq!(
-                dispatch_local(MESSAGE_CREATE, data).unwrap_err(),
-                "the data must be a JSON object"
-            );
-        }
-        dispatch_local(MESSAGE_CREATE, r#"{"id":"1"}"#).unwrap();
-        assert!(local_frames().is_empty());
-        let id = after(Owner::new(), "OTHER_EVENT", |_, _| {});
-        assert!(inbound(FRAME).is_none());
-        let frames = local_frames();
-        let frame: Value = serde_json::from_slice(&frames[0]).unwrap();
-        assert_eq!(
-            frame,
-            json!({ "op": 0, "s": 7, "t": "MESSAGE_CREATE", "d": { "id": "1" } })
-        );
-        assert_eq!(frames.len(), 1);
-        assert!(local_frames().is_empty());
-        for _ in 0..LOCAL_QUEUE {
-            dispatch_local(TYPING_START, "{}").unwrap();
-        }
-        assert_eq!(
-            dispatch_local(TYPING_START, "{}").unwrap_err(),
-            "64 local events are already waiting"
-        );
-        LOCAL.lock().unwrap().clear();
-        remove(id);
-    }
-
-    #[test]
     fn an_owner_with_a_named_and_a_wildcard_entry_is_asked_once() {
-        let _home = Home::new("gateway");
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var(
+            "EQUICORD_HOME",
+            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
+        );
         let (mine, other) = (Owner::new(), Owner::new());
         let calls = Arc::new(Mutex::new(Vec::new()));
         let note = |name: &'static str| {
@@ -422,5 +628,44 @@ mod tests {
             ["mine before kind", "other before wildcard", "mine after wildcard"]
         );
         ids.into_iter().for_each(remove);
+    }
+
+    #[test]
+    fn outbound_frames_rewrite_drop_and_observe() {
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let wire = br#"{"op":3,"d":{"status":"online","activities":[],"afk":false}}"#;
+        assert!(outbound(wire).is_none());
+
+        let owner = Owner::new();
+        let seen = Arc::new(Mutex::new(String::new()));
+        let sink = seen.clone();
+        let id_before = before(owner, "equicord:out:PRESENCE_UPDATE", |_, data| {
+            let mut v: Value = serde_json::from_str(data).unwrap();
+            v["d"]["status"] = json!("dnd");
+            Verdict::Replace(v.to_string())
+        });
+        let id_after = after(owner, "equicord:out:*", move |_, data| {
+            *sink.lock().unwrap() = data.to_owned();
+        });
+
+        let dispatch = outbound(wire).unwrap();
+        let OutboundVerdict::Replace(rewritten) = &dispatch.verdict else {
+            panic!("expected Replace");
+        };
+        let parsed: Value = serde_json::from_str(rewritten).unwrap();
+        assert_eq!(parsed["op"], 3);
+        assert_eq!(parsed["d"]["status"], "dnd");
+        dispatch.finish();
+        let obs: Value = serde_json::from_str(&seen.lock().unwrap()).unwrap();
+        assert_eq!(obs["name"], "PRESENCE_UPDATE");
+        assert_eq!(obs["d"]["status"], "dnd");
+
+        remove(id_before);
+        let id_drop = before(owner, "equicord:out:PRESENCE_UPDATE", |_, _| Verdict::Drop);
+        let dropped = outbound(wire).unwrap();
+        assert!(matches!(dropped.verdict, OutboundVerdict::Drop));
+        remove(id_drop);
+        remove(id_after);
+        assert!(outbound(wire).is_none());
     }
 }

@@ -34,15 +34,33 @@ mod imp {
         p as usize
     }
 
+    // Within +/-2GB of `near`, so a relocated rip-relative operand still reaches.
     pub fn alloc_exec_near(near: usize, size: usize) -> usize {
-        super::candidates_near(near)
-            .find_map(|cand| {
+        const GRAN: usize = 0x10000;
+        const RANGE: usize = 0x7000_0000;
+        let (lo, hi) = (near.saturating_sub(RANGE), near.saturating_add(RANGE));
+        for i in 0..(2 * RANGE / GRAN) {
+            for cand in [
+                (near & !(GRAN - 1)).wrapping_sub(i * GRAN),
+                ((near + GRAN - 1) & !(GRAN - 1)).wrapping_add(i * GRAN),
+            ] {
+                if cand < lo || cand > hi || cand == 0 {
+                    continue;
+                }
                 // SAFETY: fixed-address; VirtualAlloc returns null if already taken.
                 let p =
                     unsafe { VirtualAlloc(cand as *const c_void, size, MEM_COMMIT_RESERVE, PAGE_EXECUTE_READWRITE) };
-                (!p.is_null()).then_some(p as usize)
-            })
-            .unwrap_or_else(|| alloc_exec(size))
+                if !p.is_null() {
+                    return p as usize;
+                }
+            }
+        }
+        alloc_exec(size)
+    }
+
+    #[allow(dead_code)]
+    pub fn alloc_data_near(near: usize, size: usize) -> usize {
+        alloc_exec_near(near, size)
     }
 
     /// # Safety
@@ -58,44 +76,6 @@ mod imp {
         VirtualProtect(addr as *const c_void, bytes.len(), old, &mut ignored);
         FlushInstructionCache(GetCurrentProcess(), addr as *const c_void, bytes.len());
         true
-    }
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetAsyncKeyState(key: i32) -> i16;
-        fn GetForegroundWindow() -> Handle;
-        fn GetWindowThreadProcessId(wnd: Handle, pid: *mut u32) -> u32;
-        fn PostThreadMessageW(thread: u32, message: u32, wparam: usize, lparam: isize) -> i32;
-    }
-
-    pub fn on_hotkey(key: i32, held: &'static [i32], released: &'static [i32], pressed: impl Fn(u32) + Send + 'static) {
-        std::thread::spawn(move || {
-            // SAFETY: GetAsyncKeyState takes any virtual key code.
-            let down = |k| unsafe { GetAsyncKeyState(k) as u16 & 0x8000 != 0 };
-            let mut prev = false;
-            loop {
-                std::thread::sleep(std::time::Duration::from_millis(40));
-                let now = down(key);
-                if now && !prev && held.iter().all(|&k| down(k)) && !released.iter().any(|&k| down(k)) {
-                    let mut pid = 0u32;
-                    // SAFETY: GetForegroundWindow may return null; GetWindowThreadProcessId tolerates it.
-                    let thread = unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
-                    if pid == std::process::id() {
-                        pressed(thread);
-                    }
-                }
-                prev = now;
-            }
-        });
-    }
-
-    pub fn quit_thread(thread: u32) -> std::io::Result<()> {
-        const WM_QUIT: u32 = 0x0012;
-        // SAFETY: WM_QUIT is a thread message and carries no pointers.
-        match unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) } {
-            0 => Err(std::io::Error::last_os_error()),
-            _ => Ok(()),
-        }
     }
 }
 
@@ -114,7 +94,9 @@ mod imp {
     #[cfg(target_os = "macos")]
     const MAP_JIT: c_int = 0x800;
     #[cfg(not(target_os = "macos"))]
-    const PAGE: usize = 0x1000;
+    const _SC_PAGESIZE: c_int = 30;
+
+    static WRITE_CODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[cfg(not(target_os = "macos"))]
     #[repr(C)]
@@ -147,12 +129,56 @@ mod imp {
     extern "C" {
         #[cfg(not(target_os = "macos"))]
         fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+        #[cfg(not(target_os = "macos"))]
+        fn sysconf(name: c_int) -> std::ffi::c_long;
         fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
+        fn munmap(addr: *mut c_void, len: usize) -> c_int;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn page_size() -> usize {
+        static PAGE_SIZE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let cached = PAGE_SIZE.load(std::sync::atomic::Ordering::Relaxed);
+        if cached != 0 {
+            return cached;
+        }
+        // SAFETY: sysconf(_SC_PAGESIZE) is a standard POSIX query with no side effects.
+        let raw = unsafe { sysconf(_SC_PAGESIZE) };
+        let size = if raw > 0 && (raw as usize).is_power_of_two() {
+            raw as usize
+        } else {
+            0x1000
+        };
+        PAGE_SIZE.store(size, std::sync::atomic::Ordering::Relaxed);
+        size
+    }
+
+    #[cfg(all(not(target_os = "macos"), target_arch = "aarch64"))]
+    unsafe fn flush_icache(addr: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let ctr: u64;
+        core::arch::asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack, preserves_flags));
+        let dmin = 4usize << ((ctr >> 16) & 0xf);
+        let imin = 4usize << (ctr & 0xf);
+        let end = addr.saturating_add(len);
+        let mut p = addr & !(dmin - 1);
+        while p < end {
+            core::arch::asm!("dc cvau, {}", in(reg) p, options(nostack, preserves_flags));
+            p += dmin;
+        }
+        core::arch::asm!("dsb ish", options(nostack, preserves_flags));
+        let mut p = addr & !(imin - 1);
+        while p < end {
+            core::arch::asm!("ic ivau, {}", in(reg) p, options(nostack, preserves_flags));
+            p += imin;
+        }
+        core::arch::asm!("dsb ish", "isb", options(nostack, preserves_flags));
     }
 
     #[cfg(not(target_os = "macos"))]
     extern "C" {
-        fn munmap(addr: *mut c_void, len: usize) -> c_int;
         fn dl_iterate_phdr(
             callback: extern "C" fn(*mut DlPhdrInfo, usize, *mut c_void) -> c_int,
             data: *mut c_void,
@@ -222,6 +248,7 @@ mod imp {
 
     #[cfg(target_os = "macos")]
     extern "C" {
+        fn _dyld_image_count() -> u32;
         fn _dyld_get_image_header(index: u32) -> *const MachHeader64;
         fn _dyld_get_image_vmaddr_slide(index: u32) -> isize;
         static mach_task_self_: u32;
@@ -236,27 +263,48 @@ mod imp {
     #[cfg(target_os = "macos")]
     pub fn host_image() -> Option<(usize, usize)> {
         const LC_SEGMENT_64: u32 = 0x19;
-        // Image 0 is the main executable.
-        // SAFETY: _dyld reports image 0 as the main executable; we walk its
-        // load commands, which lie right after the header it hands back.
+        const MH_MAGIC_64: u32 = 0xfeed_facf;
+        const MH_EXECUTE: u32 = 2;
+        // With DYLD_INSERT_LIBRARIES, dyld places inserted dylibs before the main
+        // executable in the image list, so index 0 is not guaranteed to be the host.
+        // SAFETY: dyld reports valid Mach-O headers for 0.._dyld_image_count(), and
+        // each image's load commands lie right after its header.
         unsafe {
-            let header = _dyld_get_image_header(0);
-            if header.is_null() {
-                return None;
-            }
-            let slide = _dyld_get_image_vmaddr_slide(0) as usize;
+            let count = _dyld_image_count();
+            let (header, slide) = (0..count).find_map(|index| {
+                let header = _dyld_get_image_header(index);
+                if header.is_null() || (*header).magic != MH_MAGIC_64 || (*header).filetype != MH_EXECUTE {
+                    return None;
+                }
+                Some((header, _dyld_get_image_vmaddr_slide(index) as usize))
+            })?;
             let ncmds = (*header).ncmds;
-            let mut cmd = (header as *const u8).add(std::mem::size_of::<MachHeader64>());
+            let sizeofcmds = (*header).sizeofcmds as usize;
+            let cmds_start = (header as *const u8).add(std::mem::size_of::<MachHeader64>());
+            let mut offset = 0usize;
             let (mut lo, mut hi) = (usize::MAX, 0usize);
             for _ in 0..ncmds {
-                let seg = &*(cmd as *const SegmentCommand64);
-                if seg.cmd == LC_SEGMENT_64 && !seg.segname.starts_with(b"__PAGEZERO") {
-                    lo = lo.min(seg.vmaddr as usize);
-                    hi = hi.max((seg.vmaddr + seg.vmsize) as usize);
+                if sizeofcmds.saturating_sub(offset) < 8 {
+                    break;
                 }
-                cmd = cmd.add(seg.cmdsize as usize);
+                let cmd_ptr = cmds_start.add(offset);
+                let [cmd, cmdsize_u32] = std::ptr::read_unaligned(cmd_ptr as *const [u32; 2]);
+                let cmdsize = cmdsize_u32 as usize;
+                if cmdsize < 8 || cmdsize > sizeofcmds - offset {
+                    break;
+                }
+                if cmd == LC_SEGMENT_64 && cmdsize >= std::mem::size_of::<SegmentCommand64>() {
+                    let seg = &*(cmd_ptr as *const SegmentCommand64);
+                    if !seg.segname.starts_with(b"__PAGEZERO") {
+                        lo = lo.min(seg.vmaddr as usize);
+                        if let Some(end) = (seg.vmaddr as usize).checked_add(seg.vmsize as usize) {
+                            hi = hi.max(end);
+                        }
+                    }
+                }
+                offset += cmdsize;
             }
-            (hi > lo).then(|| (lo + slide, hi - lo))
+            (hi > lo).then(|| (lo.wrapping_add(slide), hi - lo))
         }
     }
 
@@ -304,15 +352,93 @@ mod imp {
     }
 
     // No MAP_FIXED_NOREPLACE on macOS, and hardened runtime bars RWX anyway.
+    // Try an unhinted allocation first, then probe address hints within +/-3GB
+    // so AArch64 `adrp` (+/-4GB) still reaches `near`.
     #[cfg(target_os = "macos")]
-    pub fn alloc_exec_near(_near: usize, size: usize) -> usize {
-        alloc_exec(size)
+    fn alloc_macos_near(near: usize, size: usize, exec: bool) -> usize {
+        const STEP: usize = 0x0400_0000; // 64 MiB
+        const RANGE: usize = 0xC000_0000; // 3 GiB (< +/-4 GiB adrp range)
+        let prot = if exec {
+            PROT_READ | PROT_WRITE | PROT_EXEC
+        } else {
+            PROT_READ | PROT_WRITE
+        };
+        let flags = if exec {
+            MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT
+        } else {
+            MAP_PRIVATE | MAP_ANONYMOUS
+        };
+        let record = |p: usize| {
+            if exec {
+                JIT.lock().unwrap_or_else(|e| e.into_inner()).push((p, p + size));
+            }
+            p
+        };
+        let in_range = |p: usize| p.abs_diff(near) <= RANGE;
+        // SAFETY: fresh anonymous mapping without MAP_FIXED never clobbers existing mappings.
+        let first = unsafe { mmap(std::ptr::null_mut(), size, prot, flags, -1, 0) };
+        if first as isize != -1 {
+            if in_range(first as usize) {
+                return record(first as usize);
+            }
+            unsafe { munmap(first, size) };
+        }
+        let base = near & !0x3fff;
+        for i in 1..=(RANGE / STEP) {
+            for cand in [base.wrapping_add(i * STEP), base.saturating_sub(i * STEP)] {
+                if cand == 0 || !in_range(cand) {
+                    continue;
+                }
+                // SAFETY: hint-only mmap without MAP_FIXED.
+                let p = unsafe { mmap(cand as *mut c_void, size, prot, flags, -1, 0) };
+                if p as isize == -1 {
+                    continue;
+                }
+                if in_range(p as usize) {
+                    return record(p as usize);
+                }
+                unsafe { munmap(p, size) };
+            }
+        }
+        if exec {
+            alloc_exec(size)
+        } else {
+            0
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn alloc_exec_near(near: usize, size: usize) -> usize {
+        alloc_macos_near(near, size, true)
+    }
+
+    // Directly writable RW data within +/-3GB of `near` (no MAP_JIT write-protect trap on Apple silicon).
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    pub fn alloc_data_near(near: usize, size: usize) -> usize {
+        alloc_macos_near(near, size, false)
     }
 
     #[cfg(not(target_os = "macos"))]
+    #[allow(dead_code)]
+    pub fn alloc_data_near(near: usize, size: usize) -> usize {
+        alloc_exec_near(near, size)
+    }
+
+    // Within +/-2GB of `near`, so a relocated rip-relative operand still reaches.
+    #[cfg(not(target_os = "macos"))]
     pub fn alloc_exec_near(near: usize, size: usize) -> usize {
-        super::candidates_near(near)
-            .find(|&cand| {
+        const GRAN: usize = 0x10000;
+        const RANGE: usize = 0x7000_0000;
+        let (lo, hi) = (near.saturating_sub(RANGE), near.saturating_add(RANGE));
+        for i in 0..(2 * RANGE / GRAN) {
+            for cand in [
+                (near & !(GRAN - 1)).wrapping_sub(i * GRAN),
+                ((near + GRAN - 1) & !(GRAN - 1)).wrapping_add(i * GRAN),
+            ] {
+                if cand < lo || cand > hi || cand == 0 {
+                    continue;
+                }
                 // SAFETY: NOREPLACE means the kernel never clobbers an existing
                 // mapping; a different return address means the slot was taken.
                 let p = unsafe {
@@ -325,29 +451,38 @@ mod imp {
                         0,
                     )
                 };
-                if p as usize != cand && p as isize != -1 {
+                if p as usize == cand {
+                    return cand;
+                }
+                if p as isize != -1 {
                     // SAFETY: unmapping the mapping we just created elsewhere.
                     unsafe { munmap(p, size) };
                 }
-                p as usize == cand
-            })
-            .unwrap_or_else(|| alloc_exec(size))
+            }
+        }
+        alloc_exec(size)
     }
 
-    // x86 keeps I/D caches coherent, so no explicit flush after the write.
+    // x86 keeps I/D caches coherent; aarch64 requires an explicit I/D cache flush after the write.
     /// # Safety
     ///
     /// `addr..addr + bytes.len()` must be mapped code.
     #[cfg(not(target_os = "macos"))]
     pub unsafe fn write_code(addr: usize, bytes: &[u8]) -> bool {
-        let start = addr & !(PAGE - 1);
-        let len = (addr + bytes.len() - start).div_ceil(PAGE) * PAGE;
+        let _guard = WRITE_CODE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let page = page_size();
+        let start = addr & !(page - 1);
+        let Some(end) = addr.checked_add(bytes.len()) else {
+            return false;
+        };
+        let len = (end - start).div_ceil(page) * page;
         if mprotect(start as *mut c_void, len, PROT_READ | PROT_WRITE | PROT_EXEC) != 0 {
             return false;
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
-        mprotect(start as *mut c_void, len, PROT_READ | PROT_EXEC);
-        true
+        #[cfg(target_arch = "aarch64")]
+        flush_icache(addr, bytes.len());
+        mprotect(start as *mut c_void, len, PROT_READ | PROT_EXEC) == 0
     }
 
     // No W+X outside MAP_JIT: VM_PROT_COPY maps a private RW copy, executable again after the restore.
@@ -360,76 +495,76 @@ mod imp {
         const VM_PROT_WRITE: c_int = 0x2;
         const VM_PROT_EXECUTE: c_int = 0x4;
         const VM_PROT_COPY: c_int = 0x10;
-        let end = addr + bytes.len();
+        let _guard = WRITE_CODE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(end) = addr.checked_add(bytes.len()) else {
+            return false;
+        };
         let jit = JIT
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .any(|&(lo, hi)| lo <= addr && end <= hi);
-        if jit {
+        let ok = if jit {
             pthread_jit_write_protect_np(0);
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
             pthread_jit_write_protect_np(1);
+            true
         } else {
             let (task, len) = (mach_task_self_, bytes.len() as u64);
             if mach_vm_protect(task, addr as u64, len, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != 0 {
                 return false;
             }
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
-            mach_vm_protect(task, addr as u64, len, 0, VM_PROT_READ | VM_PROT_EXECUTE);
-        }
+            mach_vm_protect(task, addr as u64, len, 0, VM_PROT_READ | VM_PROT_EXECUTE) == 0
+        };
         sys_icache_invalidate(addr as *mut c_void, bytes.len());
-        true
+        ok
     }
 }
 
-pub use imp::{alloc_exec, alloc_exec_near, host_image, write_code};
+pub use imp::{alloc_data_near, alloc_exec, alloc_exec_near, host_image, write_code};
 
-// Within +/-2GB of `near`, so a relocated rip-relative operand still reaches.
-#[cfg(not(target_os = "macos"))]
-fn candidates_near(near: usize) -> impl Iterator<Item = usize> {
-    const GRAN: usize = 0x10000;
-    const RANGE: usize = 0x7000_0000;
-    let (lo, hi) = (near.saturating_sub(RANGE), near.saturating_add(RANGE));
-    (0..(2 * RANGE / GRAN))
-        .flat_map(move |i| {
-            [
-                (near & !(GRAN - 1)).wrapping_sub(i * GRAN),
-                ((near + GRAN - 1) & !(GRAN - 1)).wrapping_add(i * GRAN),
-            ]
-        })
-        .filter(move |&cand| lo <= cand && cand <= hi && cand != 0)
+/// Ask the platform allocator to return freed/reclaimable magazines to the OS immediately.
+pub fn release_memory_pressure() {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: NULL relieves pressure across all malloc zones; goal=0 reclaims empty magazines.
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+    }
 }
 
-#[cfg(windows)]
-pub use imp::{on_hotkey, quit_thread};
-
-#[cfg(windows)]
-pub fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    text.as_ref().encode_wide().chain([0]).collect()
-}
-
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
-    #[cfg(not(target_os = "macos"))]
     #[test]
-    fn near_candidates_alternate_down_and_up_and_skip_zero() {
-        use super::candidates_near;
-        assert_eq!(
-            candidates_near(0x1_0000_8000).take(4).collect::<Vec<_>>(),
-            [0x1_0000_0000, 0x1_0001_0000, 0xFFFF_0000, 0x1_0002_0000]
-        );
-        assert_eq!(candidates_near(0x8000).next(), Some(0x10000));
-        assert!(candidates_near(0x8000).all(|candidate| candidate != 0));
+    fn host_image_returns_the_main_macho_executable() {
+        let (base, size) = super::host_image().expect("host_image");
+        assert!(size > 0);
+        // SAFETY: host_image returns the mapped Mach-O header of the running executable.
+        let header = unsafe { std::slice::from_raw_parts(base as *const u8, 16) };
+        assert_eq!(&header[0..4], &0xfeed_facfu32.to_le_bytes());
+        assert_eq!(&header[12..16], &2u32.to_le_bytes(), "expected MH_EXECUTE");
     }
 
-    #[cfg(windows)]
     #[test]
-    fn wide_text_ends_in_one_nul_and_keeps_surrogate_pairs() {
-        use super::wide;
-        assert_eq!(wide(""), [0]);
-        assert_eq!(wide("aé😀"), [0x61, 0xE9, 0xD83D, 0xDE00, 0]);
-        assert_eq!(wide(std::path::Path::new(r"C:\x")), [0x43, 0x3A, 0x5C, 0x78, 0]);
+    fn write_code_patches_host_text_page() {
+        #[inline(never)]
+        extern "C" fn target() -> u32 {
+            0x1111
+        }
+        let addr = target as *const () as usize;
+        // SAFETY: reading and writing back the exact same instruction word in our own __TEXT.
+        unsafe {
+            let orig = *(addr as *const [u8; 4]);
+            assert!(
+                super::write_code(addr, &orig),
+                "mach_vm_protect(VM_PROT_COPY) on __TEXT failed"
+            );
+            assert_eq!(std::hint::black_box(target as extern "C" fn() -> u32)(), 0x1111);
+        }
     }
 }

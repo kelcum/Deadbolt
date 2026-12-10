@@ -1,4 +1,8 @@
-const { OptionType, definePlugin, definePluginSettings } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
+
+let running = false;
+let removeButton: (() => void) | undefined;
+let removeMenu: (() => void) | undefined;
 
 const settings = definePluginSettings({
     name: {
@@ -11,25 +15,116 @@ const settings = definePluginSettings({
         description: "What header to preface text with",
         default: ">",
     },
+    showIcon: {
+        type: OptionType.BOOLEAN,
+        description: "Show an icon for toggling the plugin in the chat bar",
+        default: true,
+        restartNeeded: true,
+        onChange(value: boolean) {
+            syncSlots({ showIcon: value });
+        },
+    },
+    contextMenu: {
+        type: OptionType.BOOLEAN,
+        description: "Add option to toggle the functionality in the chat input context menu",
+        default: true,
+        onChange(value: boolean) {
+            syncSlots({ contextMenu: value });
+        },
+    },
     isEnabled: {
         type: OptionType.BOOLEAN,
         description: "Toggle functionality",
         default: true,
+        onChange(value: boolean) {
+            refreshButton(value);
+        },
     },
 });
+
+function buttonState(enabledOverride?: boolean) {
+    const active = enabledOverride ?? settings.store.isEnabled;
+    return {
+        icon: "icons/Pencil.svg",
+        active,
+        color: active ? "brand" : "default",
+        tooltip: active ? "Disable Signature" : "Enable Signature",
+    };
+}
+
+function refreshButton(enabledOverride?: boolean) {
+    if (!running) return;
+    const state = buttonState(enabledOverride);
+    if (removeButton) ui.chatButtons.update("signature", state);
+    if (removeMenu) ui.contextMenus.update("textarea-context", "vc-Signature", { label: state.tooltip, active: state.active });
+}
+
+function toggle(enabled = !settings.store.isEnabled) {
+    settings.store.isEnabled = enabled;
+    refreshButton(enabled);
+}
+
+function syncSlots(override?: { showIcon?: boolean; contextMenu?: boolean; }) {
+    if (!running) return;
+    const showIcon = override?.showIcon ?? settings.store.showIcon;
+    const contextMenu = override?.contextMenu ?? settings.store.contextMenu;
+    if (showIcon && !removeButton) {
+        removeButton = ui.chatButtons.add("signature", {
+            ...buttonState(),
+            onClick: () => toggle(),
+        });
+    } else if (!showIcon && removeButton) {
+        removeButton();
+        removeButton = undefined;
+    }
+    if (contextMenu && !removeMenu) {
+        removeMenu = ui.contextMenus.add("textarea-context", {
+            id: "vc-Signature",
+            icon: "icons/Pencil.svg",
+            label: buttonState().tooltip,
+            active: settings.store.isEnabled,
+            onClick: () => toggle(),
+        });
+    } else if (!contextMenu && removeMenu) {
+        removeMenu();
+        removeMenu = undefined;
+    }
+}
 
 definePlugin({
     name: "Signature",
     description: "Automated fingerprint/end text",
     authors: [
         { name: "V", id: "343383572805058560" },
-        { name: "rini" },
+        { name: "rini", id: "0" },
         { name: "Im_Banana", id: "635250116688871425" },
         { name: "krystalskullofficial", id: "929208515883569182" },
     ],
     tags: ["Appearance", "Chat"],
     settings,
+    start() {
+        running = true;
+        syncSlots();
+    },
+    stop() {
+        running = false;
+        removeButton?.();
+        removeMenu?.();
+        removeButton = removeMenu = undefined;
+    },
+    commands: [{
+        name: "signature",
+        description: "Toggle your signature",
+        usage: "/signature [true|false]",
+        execute({ rawArgs }) {
+            const value = rawArgs.trim().toLowerCase();
+            if (value && value !== "true" && value !== "false") return { reply: "Usage: /signature [true|false]" };
+            toggle(value ? value === "true" : undefined);
+            return { reply: settings.store.isEnabled ? "Signature enabled!" : "Signature disabled!" };
+        },
+    }],
     onBeforeMessageSend(_, message) {
+        if (message.content.trim().startsWith("/")) return;
         const { isEnabled, textHeader, name } = settings.store;
         if (isEnabled) message.content += `\n${textHeader ? textHeader + " " : ""}${name}`;
     },

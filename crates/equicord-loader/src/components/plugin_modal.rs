@@ -1,0 +1,953 @@
+// Rich declarative GPUI View Modal renderer for JS plugins (`equicord.ui.modals.open(...)`).
+// Renders real Phoenix Mana Modals (Sm/Md/Lg/Xl) with native scrolling panes, tabs, split
+// sidebars, TextInputs, Avatars, colored role dots, permission checkmark rows, tooltips, and
+// pinned footer action bars.
+
+use std::collections::HashSet;
+use std::ffi::c_void;
+use std::sync::Mutex;
+
+use serde_json::{json, Value};
+
+use super::gpui::{
+    close_view_modal, open_custom_view_modal, redraw_view, set_view_modal_meta, Div, Gpui, MODAL_SIZE_LG,
+    MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL,
+};
+
+const TEXT: [f32; 4] = [0.0, 0.0, 0.96, 1.0];
+const MUTED: [f32; 4] = [0.63, 0.06, 0.65, 1.0];
+const RED: [f32; 4] = [0.996, 0.87, 0.60, 1.0];
+const GREEN: [f32; 4] = [0.402, 0.65, 0.39, 1.0];
+const BRAND: [f32; 4] = [0.653, 0.86, 0.65, 1.0];
+const LINK: [f32; 4] = [0.556, 0.95, 0.50, 1.0];
+const YELLOW: [f32; 4] = [0.105, 0.86, 0.57, 1.0];
+const SURFACE: [f32; 4] = [0.65, 0.05, 0.14, 1.0];
+const ACTIVE_PILL: [f32; 4] = [0.65, 0.05, 0.65, 0.14];
+const HOVER_PILL: [f32; 4] = [0.65, 0.05, 0.65, 0.08];
+const DIVIDER: [f32; 4] = [0.65, 0.05, 0.65, 0.16];
+const PERM_BOX_BG: [f32; 4] = [0.0, 0.0, 1.0, 0.03];
+const PERM_BOX_BORDER: [f32; 4] = [0.65, 0.05, 0.65, 0.24];
+const TRANSPARENT: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
+
+const PRIMARY: u8 = 0;
+const SECONDARY: u8 = 1;
+const DANGER: u8 = 2;
+const DANGER_SECONDARY: u8 = 3;
+const POSITIVE: u8 = 4;
+const SMALL: u8 = 1;
+const MEDIUM: u8 = 2;
+
+const START: u8 = 0;
+const FLEX_END: u8 = 1;
+const CENTER: u8 = 4;
+const STRETCH: u8 = 3;
+const SPACE_BETWEEN: u8 = 6;
+const SPACE_AROUND: u8 = 8;
+
+#[derive(Clone)]
+enum ModalMode {
+    Custom {
+        id: u64,
+        owner: String,
+    },
+    ScrollableAlert,
+    ScrollableConfirm {
+        id: u64,
+        owner: String,
+    },
+}
+
+#[derive(Clone)]
+struct ActivePluginModal {
+    mode: ModalMode,
+    title: String,
+    size: u8,
+    body: Value,
+    footer: Vec<Value>,
+}
+
+static ACTIVE_MODAL: Mutex<Option<ActivePluginModal>> = Mutex::new(None);
+
+fn intern(s: String) -> &'static str {
+    static STRINGS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+    let mut guard = STRINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let set = guard.get_or_insert_with(HashSet::new);
+    if let Some(&existing) = set.get(s.as_str()) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(s.into_boxed_str());
+    set.insert(leaked);
+    leaked
+}
+
+fn parse_size(raw: Option<&str>) -> u8 {
+    match raw.unwrap_or("lg") {
+        "sm" | "small" => MODAL_SIZE_SM,
+        "md" | "medium" => MODAL_SIZE_MD,
+        "xl" | "xlarge" | "large-xl" => MODAL_SIZE_XL,
+        _ => MODAL_SIZE_LG,
+    }
+}
+
+const MAX_NODE_DEPTH: usize = 32;
+
+fn hex_to_hsla(hex: &str) -> Option<[f32; 4]> {
+    let s = hex.trim().strip_prefix('#')?;
+    if !s.is_ascii() {
+        return None;
+    }
+    let (r, g, b, a) = match s.len() {
+        6 => (
+            u8::from_str_radix(&s[0..2], 16).ok()?,
+            u8::from_str_radix(&s[2..4], 16).ok()?,
+            u8::from_str_radix(&s[4..6], 16).ok()?,
+            255u8,
+        ),
+        8 => (
+            u8::from_str_radix(&s[0..2], 16).ok()?,
+            u8::from_str_radix(&s[2..4], 16).ok()?,
+            u8::from_str_radix(&s[4..6], 16).ok()?,
+            u8::from_str_radix(&s[6..8], 16).ok()?,
+        ),
+        _ => return None,
+    };
+    let (rf, gf, bf, af) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a as f32 / 255.0);
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let l = (max + min) * 0.5;
+    if (max - min).abs() < 1e-6 {
+        return Some([0.0, 0.0, l, af]);
+    }
+    let d = max - min;
+    let sat = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let mut h = if (max - rf).abs() < 1e-6 {
+        (gf - bf) / d + if gf < bf { 6.0 } else { 0.0 }
+    } else if (max - gf).abs() < 1e-6 {
+        (bf - rf) / d + 2.0
+    } else {
+        (rf - gf) / d + 4.0
+    };
+    h /= 6.0;
+    Some([h, sat, l, af])
+}
+
+fn parse_color(raw: Option<&str>, fallback: [f32; 4]) -> [f32; 4] {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback;
+    };
+    if s.starts_with('#') {
+        return hex_to_hsla(s).unwrap_or(fallback);
+    }
+    match s {
+        "text" | "default" | "primary" => TEXT,
+        "muted" | "secondary" => MUTED,
+        "danger" | "red" | "critical" => RED,
+        "positive" | "green" | "success" => GREEN,
+        "brand" | "blurple" => BRAND,
+        "link" => LINK,
+        "warn" | "warning" | "yellow" => YELLOW,
+        "surface" => SURFACE,
+        "active" => ACTIVE_PILL,
+        "transparent" => TRANSPARENT,
+        _ => fallback,
+    }
+}
+
+fn parse_variant(raw: Option<&str>) -> u8 {
+    match raw {
+        Some("primary") => PRIMARY,
+        Some("danger") | Some("critical-primary") => DANGER,
+        Some("danger_secondary") | Some("critical-secondary") => DANGER_SECONDARY,
+        Some("positive") => POSITIVE,
+        _ => SECONDARY,
+    }
+}
+
+fn dispatch_modal_action(action: &str, value: Option<&str>) {
+    let snapshot = ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(modal) = snapshot else {
+        return;
+    };
+    match modal.mode {
+        ModalMode::Custom { id, owner } => {
+            if action == "__eq_close__" {
+                let _ = close_view_modal();
+                return;
+            }
+            let mut payload = json!({
+                "id": id,
+                "owner": owner,
+                "action": action,
+            });
+            if let Some(v) = value {
+                payload["value"] = json!(v);
+            }
+            crate::bridge::dispatch_event("equicord:modal-action", payload);
+        }
+        ModalMode::ScrollableAlert => {
+            if action == "__eq_close__" {
+                let _ = close_view_modal();
+            }
+        }
+        ModalMode::ScrollableConfirm { id, owner } => {
+            if action == "__eq_confirm__" {
+                crate::bridge::dispatch_event(
+                    "equicord:modal-confirm",
+                    json!({ "id": id, "owner": owner }),
+                );
+                let _ = close_view_modal();
+            } else if action == "__eq_close__" {
+                let _ = close_view_modal();
+            }
+        }
+    }
+}
+
+fn on_modal_button(token: &'static str) {
+    dispatch_modal_action(token, None);
+}
+
+fn on_modal_click(token: &'static str, _app: *mut c_void) {
+    dispatch_modal_action(token, None);
+}
+
+fn on_modal_input(token: &'static str, value: &str) {
+    // token format: "modal:<id>:<action>"
+    let action = token.rsplit_once('\x1f').map(|(_, a)| a).unwrap_or(token);
+    dispatch_modal_action(action, Some(value));
+}
+
+fn on_noop_button(_: &'static str) {}
+
+fn emit_modal_close(closed: Option<ActivePluginModal>) {
+    if let Some(ActivePluginModal {
+        mode: ModalMode::Custom { id, owner } | ModalMode::ScrollableConfirm { id, owner },
+        ..
+    }) = closed
+    {
+        crate::bridge::dispatch_event("equicord:modal-close", json!({ "id": id, "owner": owner }));
+    }
+}
+
+pub fn open_custom(
+    id: u64,
+    owner: String,
+    title: String,
+    size: Option<&str>,
+    body: Value,
+    footer: Vec<Value>,
+) -> bool {
+    let modal_size = parse_size(size);
+    let title_static = intern(title.clone());
+    let prev = ACTIVE_MODAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(ActivePluginModal {
+            mode: ModalMode::Custom { id, owner },
+            title,
+            size: modal_size,
+            body,
+            footer,
+        });
+    emit_modal_close(prev);
+    Gpui::reset_scroll_boxes();
+    if !open_custom_view_modal(title_static, modal_size, render_active_modal) {
+        *ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return false;
+    }
+    true
+}
+
+pub fn update_custom(
+    id: u64,
+    owner: &str,
+    title: Option<String>,
+    size: Option<&str>,
+    body: Option<Value>,
+    footer: Option<Vec<Value>>,
+) -> bool {
+    let mut guard = ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(active) = guard.as_mut() else {
+        return false;
+    };
+    let matches = matches!(&active.mode, ModalMode::Custom { id: aid, owner: aowner } if *aid == id && aowner == owner);
+    if !matches {
+        return false;
+    }
+    if let Some(t) = title {
+        active.title = t;
+    }
+    if let Some(s) = size {
+        active.size = parse_size(Some(s));
+    }
+    if let Some(b) = body {
+        active.body = b;
+    }
+    if let Some(f) = footer {
+        active.footer = f;
+    }
+    let next_title = intern(active.title.clone());
+    let next_size = active.size;
+    drop(guard);
+    set_view_modal_meta(next_title, Some(next_size));
+    let _ = redraw_view();
+    true
+}
+
+pub fn close_custom(id: u64, owner: &str) -> bool {
+    let should_close = {
+        let guard = ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(
+            guard.as_ref().map(|m| &m.mode),
+            Some(ModalMode::Custom { id: aid, owner: aowner }) if *aid == id && aowner == owner
+        )
+    };
+    if !should_close {
+        return false;
+    }
+    close_view_modal()
+}
+
+pub fn clear_owner(owner: &str) {
+    let should_close = {
+        let mut guard = ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner());
+        let owned = matches!(
+            guard.as_ref().map(|m| &m.mode),
+            Some(ModalMode::Custom { owner: aowner, .. } | ModalMode::ScrollableConfirm { owner: aowner, .. })
+                if aowner == owner
+        );
+        if owned {
+            guard.take();
+        }
+        owned
+    };
+    if should_close {
+        let _ = close_view_modal();
+    }
+}
+
+pub fn open_scrollable_alert(title: String, message: String) -> bool {
+    let lines: Vec<Value> = message
+        .split('\n')
+        .map(|line| {
+            json!({
+                "type": "text",
+                "text": if line.is_empty() { " " } else { line },
+                "size": 14,
+                "color": "text",
+            })
+        })
+        .collect();
+    let body = json!({
+        "type": "scroll",
+        "id": "eq-alert-scroll",
+        "maxHeight": 420,
+        "gap": 4,
+        "paddingY": 4,
+        "children": lines,
+    });
+    let footer = vec![json!({
+        "id": "eq-alert-close",
+        "label": "Close",
+        "variant": "primary",
+        "action": "__eq_close__",
+    })];
+    let title_static = intern(title.clone());
+    let prev = ACTIVE_MODAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(ActivePluginModal {
+            mode: ModalMode::ScrollableAlert,
+            title,
+            size: MODAL_SIZE_LG,
+            body,
+            footer,
+        });
+    emit_modal_close(prev);
+    Gpui::reset_scroll_boxes();
+    if !open_custom_view_modal(title_static, MODAL_SIZE_LG, render_active_modal) {
+        *ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return false;
+    }
+    true
+}
+
+pub fn open_scrollable_confirm(
+    id: u64,
+    owner: String,
+    title: String,
+    message: String,
+    confirm_text: String,
+) -> bool {
+    let lines: Vec<Value> = message
+        .split('\n')
+        .map(|line| {
+            json!({
+                "type": "text",
+                "text": if line.is_empty() { " " } else { line },
+                "size": 14,
+                "color": "text",
+            })
+        })
+        .collect();
+    let body = json!({
+        "type": "scroll",
+        "id": "eq-confirm-scroll",
+        "maxHeight": 420,
+        "gap": 4,
+        "paddingY": 4,
+        "children": lines,
+    });
+    let footer = vec![
+        json!({
+            "id": "eq-confirm-cancel",
+            "label": "Cancel",
+            "variant": "secondary",
+            "action": "__eq_close__",
+        }),
+        json!({
+            "id": "eq-confirm-ok",
+            "label": confirm_text,
+            "variant": "primary",
+            "action": "__eq_confirm__",
+        }),
+    ];
+    let title_static = intern(title.clone());
+    let prev = ACTIVE_MODAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(ActivePluginModal {
+            mode: ModalMode::ScrollableConfirm { id, owner },
+            title,
+            size: MODAL_SIZE_LG,
+            body,
+            footer,
+        });
+    emit_modal_close(prev);
+    Gpui::reset_scroll_boxes();
+    if !open_custom_view_modal(title_static, MODAL_SIZE_LG, render_active_modal) {
+        *ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return false;
+    }
+    true
+}
+
+pub fn on_closed() {
+    let closed = ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner()).take();
+    emit_modal_close(closed);
+}
+
+fn apply_box_style(g: &Gpui, mut div: Div, node: &Value) -> Div {
+    let active = node["active"].as_bool() == Some(true);
+    let hover = node["hover"].as_bool() == Some(true) || node["action"].as_str().is_some();
+
+    div = g.style(div, |style| {
+        if let Some(w) = node["width"].as_f64().filter(|&v| v > 0.0) {
+            style.px::<1>(style.layout.size, w as f32);
+        }
+        if let Some(h) = node["height"].as_f64().filter(|&v| v > 0.0) {
+            style.px::<1>(style.layout.size + 8, h as f32);
+        }
+        if let Some(mw) = node["minWidth"].as_f64().filter(|&v| v >= 0.0) {
+            style.px::<1>(style.layout.min_size, mw as f32);
+        }
+        if let Some(mh) = node["minHeight"].as_f64().filter(|&v| v >= 0.0) {
+            style.px::<1>(style.layout.min_size + 8, mh as f32);
+        }
+        if let Some(xw) = node["maxWidth"].as_f64().filter(|&v| v > 0.0) {
+            style.px::<1>(style.layout.max_size, xw as f32);
+        }
+        if let Some(xh) = node["maxHeight"].as_f64().filter(|&v| v > 0.0) {
+            style.px::<1>(style.layout.max_size + 8, xh as f32);
+        }
+        if let Some(grow) = node["flexGrow"].as_f64() {
+            style.flex_grow(grow as f32);
+            if grow > 0.0 && node["minWidth"].is_null() {
+                style.px::<1>(style.layout.min_size, 0.0);
+            }
+        }
+        if let Some(shrink) = node["flexShrink"].as_f64() {
+            style.flex_shrink(shrink as f32);
+        }
+        if let Some(p) = node["padding"].as_f64() {
+            style.px::<4>(style.layout.padding, p as f32);
+        }
+        if let Some(px) = node["paddingX"].as_f64() {
+            style.px::<1>(style.layout.padding + 8, px as f32);
+            style.px::<1>(style.layout.padding + 24, px as f32);
+        }
+        if let Some(py) = node["paddingY"].as_f64() {
+            style.px::<1>(style.layout.padding, py as f32);
+            style.px::<1>(style.layout.padding + 16, py as f32);
+        }
+        if let Some(r) = node["radius"].as_f64() {
+            style.px::<4>(style.layout.corner_radii, r as f32);
+        }
+        if active {
+            style.background(parse_color(node["activeBackground"].as_str(), ACTIVE_PILL));
+        } else if let Some(bg) = node["background"].as_str() {
+            style.background(parse_color(Some(bg), TRANSPARENT));
+        }
+        let border_all = node["border"].as_bool() == Some(true);
+        let border_top = node["borderTop"].as_bool() == Some(true);
+        let border_right = node["borderRight"].as_bool() == Some(true);
+        let border_bottom = node["borderBottom"].as_bool() == Some(true);
+        let border_left = node["borderLeft"].as_bool() == Some(true);
+        if border_all || border_top || border_right || border_bottom || border_left {
+            if border_all {
+                style.px::<4>(style.layout.border_widths, 1.0);
+            } else {
+                if border_top {
+                    style.px::<1>(style.layout.border_widths, 1.0);
+                }
+                if border_right {
+                    style.px::<1>(style.layout.border_widths + 8, 1.0);
+                }
+                if border_bottom {
+                    style.px::<1>(style.layout.border_widths + 16, 1.0);
+                }
+                if border_left {
+                    style.px::<1>(style.layout.border_widths + 24, 1.0);
+                }
+            }
+            style.put(style.layout.border_color, 1u32);
+            style.put(
+                style.layout.border_color + 4,
+                parse_color(node["borderColor"].as_str(), DIVIDER),
+            );
+        }
+        if node["overflowHidden"].as_bool() == Some(true) {
+            style.put(style.layout.overflow, [2u8; 2]);
+        }
+    });
+
+    if hover && !active {
+        div = g.hover_background(div, HOVER_PILL);
+    }
+    if let Some(action) = node["action"].as_str().filter(|s| !s.is_empty()) {
+        div = g.attach_left_click(div, intern(action.to_owned()), on_modal_click);
+    }
+    div
+}
+
+fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
+    if depth >= MAX_NODE_DEPTH {
+        return g.div();
+    }
+    let kind = node["type"].as_str().unwrap_or_default();
+    match kind {
+        "stack" => {
+            let gap = node["gap"].as_f64().unwrap_or(6.0) as f32;
+            let mut stack = g.stack(gap);
+            if let Some(align) = node["align"].as_str() {
+                let code = match align {
+                    "center" => CENTER,
+                    "end" => FLEX_END,
+                    "stretch" => STRETCH,
+                    _ => START,
+                };
+                stack = g.style(stack, |style| style.put(style.layout.align_items, code));
+            }
+            if let Some(justify) = node["justify"].as_str() {
+                let code = match justify {
+                    "between" => SPACE_BETWEEN,
+                    "center" => CENTER,
+                    "end" => FLEX_END,
+                    _ => START,
+                };
+                stack = g.style(stack, |style| style.put(style.layout.justify_content, code));
+            }
+            stack = apply_box_style(g, stack, node);
+            for child in node["children"].as_array().into_iter().flatten() {
+                stack = g.child(stack, render_node(g, modal_id, child, depth + 1));
+            }
+            stack
+        }
+        "row" => {
+            let gap = node["gap"].as_f64().unwrap_or(8.0) as f32;
+            let justify = match node["justify"].as_str() {
+                Some("between") => SPACE_BETWEEN,
+                Some("around") => SPACE_AROUND,
+                Some("center") => CENTER,
+                Some("end") => FLEX_END,
+                _ => START,
+            };
+            let align = match node["align"].as_str() {
+                Some("start") => START,
+                Some("end") => FLEX_END,
+                Some("stretch") => STRETCH,
+                _ => CENTER,
+            };
+            let wrap = node["wrap"].as_bool().unwrap_or(false);
+            let mut container = g.style(g.flex(g.div()), |style| {
+                style.put(style.layout.align_items, align);
+                style.put(style.layout.justify_content, justify);
+                style.px::<2>(style.layout.gap, gap);
+                if wrap {
+                    style.put(style.layout.flex_wrap, 1u8);
+                }
+            });
+            container = apply_box_style(g, container, node);
+            for child in node["children"].as_array().into_iter().flatten() {
+                container = g.child(container, render_node(g, modal_id, child, depth + 1));
+            }
+            container
+        }
+        "scroll" => {
+            let id = intern(format!(
+                "modal-scroll-{modal_id}-{}",
+                node["id"].as_str().unwrap_or("main")
+            ));
+            let gap = node["gap"].as_f64().unwrap_or(4.0) as f32;
+            let mut inner = g.stack(gap);
+            inner = g.style(inner, |style| {
+                if let Some(p) = node["padding"].as_f64() {
+                    style.px::<4>(style.layout.padding, p as f32);
+                }
+                if let Some(px) = node["paddingX"].as_f64() {
+                    style.px::<1>(style.layout.padding + 8, px as f32);
+                    style.px::<1>(style.layout.padding + 24, px as f32);
+                }
+                if let Some(py) = node["paddingY"].as_f64() {
+                    style.px::<1>(style.layout.padding, py as f32);
+                    style.px::<1>(style.layout.padding + 16, py as f32);
+                }
+            });
+            for child in node["children"].as_array().into_iter().flatten() {
+                inner = g.child(inner, render_node(g, modal_id, child, depth + 1));
+            }
+            let height = node["height"].as_f64().map(|v| v as f32);
+            let max_height = node["maxHeight"].as_f64().map(|v| v as f32);
+            let width = node["width"].as_f64().map(|v| v as f32);
+            let grow = node["flexGrow"].as_f64().is_some_and(|v| v > 0.0);
+            g.scroll_box(id, height, max_height, width, grow, inner)
+        }
+        "tabs" => {
+            let active_id = node["active"].as_str().unwrap_or_default();
+            let action_prefix = node["action"].as_str().unwrap_or("tab");
+            let mut bar = g.style(g.flex(g.div()), |style| {
+                style.put(style.layout.align_items, FLEX_END);
+                style.put(style.layout.justify_content, SPACE_AROUND);
+                style.px::<2>(style.layout.gap, 12.0);
+                style.px::<1>(style.layout.border_widths + 16, 1.0);
+                style.put(style.layout.border_color, 1u32);
+                style.put(style.layout.border_color + 4, DIVIDER);
+            });
+            for item in node["items"].as_array().into_iter().flatten() {
+                let item_id = item["id"].as_str().unwrap_or_default();
+                let label = intern(item["label"].as_str().unwrap_or(item_id).to_owned());
+                let is_active = item_id == active_id;
+                let text_color = if is_active { BRAND } else { MUTED };
+                let tab_text = g.text(label, 14.0, if is_active { 600.0 } else { 500.0 }, text_color);
+                let indicator = g.style(g.div(), |style| {
+                    style.px::<1>(style.layout.size, 56.0);
+                    style.px::<1>(style.layout.size + 8, 2.5);
+                    style.px::<4>(style.layout.corner_radii, 2.0);
+                    style.background(if is_active { BRAND } else { TRANSPARENT });
+                });
+                let mut tab = g.style(g.stack(8.0), |style| {
+                    style.put(style.layout.align_items, CENTER);
+                    style.px::<1>(style.layout.padding, 4.0);
+                    style.px::<1>(style.layout.padding + 8, 14.0);
+                    style.px::<1>(style.layout.padding + 24, 14.0);
+                    style.px::<4>(style.layout.corner_radii, 6.0);
+                });
+                tab = g.child(tab, tab_text);
+                tab = g.child(tab, indicator);
+                if !is_active {
+                    tab = g.hover_background(tab, HOVER_PILL);
+                }
+                let tok = intern(format!("{action_prefix}:{item_id}"));
+                tab = g.attach_left_click(tab, tok, on_modal_click);
+                bar = g.child(bar, tab);
+            }
+            bar
+        }
+        "card" => {
+            let gap = node["gap"].as_f64().unwrap_or(8.0) as f32;
+            let padding = node["padding"].as_f64().unwrap_or(12.0) as f32;
+            let bordered = node["bordered"].as_bool().unwrap_or(true);
+            let mut container = g.card(gap, padding, SURFACE, bordered);
+            container = apply_box_style(g, container, node);
+            for child in node["children"].as_array().into_iter().flatten() {
+                container = g.child(container, render_node(g, modal_id, child, depth + 1));
+            }
+            container
+        }
+        "divider" => {
+            if node["vertical"].as_bool() == Some(true) {
+                g.style(g.div(), |style| {
+                    style.px::<1>(style.layout.size, 1.0);
+                    style.flex_shrink(0.0);
+                    style.background(DIVIDER);
+                    if let Some(h) = node["height"].as_f64().filter(|&v| v > 0.0) {
+                        style.px::<1>(style.layout.size + 8, h as f32);
+                    }
+                })
+            } else {
+                g.divider()
+            }
+        }
+        "heading" => {
+            let title = intern(node["title"].as_str().unwrap_or_default().to_owned());
+            let mut box_div = g.child(g.stack(4.0), g.text(title, 15.0, 700.0, TEXT));
+            if let Some(desc) = node["description"].as_str().filter(|s| !s.is_empty()) {
+                box_div = g.child(box_div, g.text(intern(desc.to_owned()), 13.0, 0.0, MUTED));
+            }
+            box_div
+        }
+        "text" => {
+            let text = intern(node["text"].as_str().unwrap_or_default().to_owned());
+            let size = node["size"].as_f64().unwrap_or(14.0) as f32;
+            let weight = node["weight"].as_f64().unwrap_or(0.0) as f32;
+            let color = parse_color(node["color"].as_str(), TEXT);
+            let label = g.text(text, size, weight, color);
+            let width = node["width"].as_f64().filter(|&w| w > 0.0);
+            let grow = node["flexGrow"].as_f64().is_some_and(|v| v > 0.0);
+            if width.is_some() || grow {
+                let wrap = g.style(g.div(), |style| {
+                    if let Some(w) = width {
+                        style.px::<1>(style.layout.size, w as f32);
+                        style.flex_shrink(0.0);
+                    }
+                    if grow {
+                        style.flex_grow(1.0);
+                        style.px::<1>(style.layout.min_size, 0.0);
+                    }
+                    style.put(style.layout.overflow, [2u8; 2]);
+                });
+                g.child(wrap, label)
+            } else {
+                label
+            }
+        }
+        "dot" => {
+            let size = node["size"].as_f64().unwrap_or(12.0) as f32;
+            let color = parse_color(node["color"].as_str(), MUTED);
+            g.style(g.div(), |style| {
+                style.px::<2>(style.layout.size, size);
+                style.px::<4>(style.layout.corner_radii, size * 0.5);
+                style.flex_shrink(0.0);
+                style.background(color);
+            })
+        }
+        "badge" => {
+            let text = intern(node["text"].as_str().unwrap_or_default().to_owned());
+            let fg = parse_color(node["color"].as_str(), TEXT);
+            let bg = parse_color(node["bg"].as_str(), ACTIVE_PILL);
+            let pill = g.style(g.flex(g.div()), |style| {
+                style.put(style.layout.align_items, CENTER);
+                style.px::<1>(style.layout.padding, 2.0);
+                style.px::<1>(style.layout.padding + 16, 2.0);
+                style.px::<1>(style.layout.padding + 8, 8.0);
+                style.px::<1>(style.layout.padding + 24, 8.0);
+                style.px::<4>(style.layout.corner_radii, 10.0);
+                style.flex_shrink(0.0);
+                style.background(bg);
+            });
+            g.child(pill, g.text(text, 12.0, 500.0, fg))
+        }
+        "avatar" => {
+            let uid: u64 = node["userId"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            let name = intern(node["name"].as_str().unwrap_or("?").to_owned());
+            let px = node["size"].as_f64().unwrap_or(36.0) as f32;
+            let mana_size: u8 = if px <= 18.0 {
+                0
+            } else if px <= 22.0 {
+                1
+            } else if px <= 28.0 {
+                2
+            } else if px <= 36.0 {
+                3
+            } else {
+                4
+            };
+            if uid != 0 {
+                if let Some(av) = g.native_avatar(uid, name, mana_size) {
+                    return g.style(av, |style| style.flex_shrink(0.0));
+                }
+            }
+            // Fallback circular initial badge when user is not cached in Phoenix's user store.
+            let initial = intern(
+                name.chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_else(|| "?".to_owned()),
+            );
+            let bg = parse_color(node["fallbackColor"].as_str(), BRAND);
+            let circle = g.style(g.flex(g.div()), |style| {
+                style.put(style.layout.align_items, CENTER);
+                style.put(style.layout.justify_content, CENTER);
+                style.px::<2>(style.layout.size, px);
+                style.px::<4>(style.layout.corner_radii, px * 0.5);
+                style.flex_shrink(0.0);
+                style.background(bg);
+            });
+            g.child(circle, g.text(initial, (px * 0.44).max(10.0), 700.0, TEXT))
+        }
+        "perm_icon" => {
+            let allowed = node["state"].as_str() != Some("denied");
+            let (icon_path, color) = if allowed {
+                ("icons/CheckmarkLargeBold.svg", GREEN)
+            } else {
+                ("icons/XLarge.svg", RED)
+            };
+            let box_div = g.style(g.flex(g.div()), |style| {
+                style.put(style.layout.align_items, CENTER);
+                style.put(style.layout.justify_content, CENTER);
+                style.px::<2>(style.layout.size, 24.0);
+                style.px::<4>(style.layout.corner_radii, 4.0);
+                style.px::<4>(style.layout.border_widths, 1.0);
+                style.put(style.layout.border_color, 1u32);
+                style.put(style.layout.border_color + 4, PERM_BOX_BORDER);
+                style.flex_shrink(0.0);
+                style.background(PERM_BOX_BG);
+            });
+            g.child(box_div, g.hover_icon(icon_path, 14.0, color, color))
+        }
+        "info_icon" => {
+            let tooltip = intern(node["tooltip"].as_str().unwrap_or_default().to_owned());
+            let id = intern(format!(
+                "info-{modal_id}-{}",
+                node["id"].as_str().unwrap_or(tooltip)
+            ));
+            if tooltip.is_empty() {
+                g.hover_icon("icons/CircleInformation.svg", 16.0, MUTED, TEXT)
+            } else {
+                g.slot_icon_button(
+                    id,
+                    tooltip,
+                    "icons/CircleInformation.svg",
+                    22.0,
+                    16.0,
+                    11.0,
+                    MUTED,
+                    TEXT,
+                    None,
+                    on_noop_button,
+                )
+            }
+        }
+        "icon" => {
+            if let Some(icon_path) = g.valid_icon(node) {
+                let icon_path = intern(icon_path.to_owned());
+                let size = node["size"].as_f64().unwrap_or(16.0) as f32;
+                let color = parse_color(node["color"].as_str(), MUTED);
+                g.hover_icon(icon_path, size, color, color)
+            } else {
+                g.div()
+            }
+        }
+        "image" => {
+            let src = intern(node["src"].as_str().unwrap_or_default().to_owned());
+            let size = node["size"].as_f64().unwrap_or(48.0) as f32;
+            let radius = node["radius"].as_f64().unwrap_or(8.0) as f32;
+            if src.is_empty() {
+                g.div()
+            } else {
+                g.rounded_image_with_radius(src, size, radius)
+            }
+        }
+        "notice" => {
+            let text = intern(node["text"].as_str().unwrap_or_default().to_owned());
+            let (icon, color) = match node["color"].as_str() {
+                Some("danger") => ("icons/Warning.svg", RED),
+                Some("warn") => ("icons/Warning.svg", YELLOW),
+                _ => ("icons/CircleInformation.svg", LINK),
+            };
+            let icon = node["icon"].as_str().map(|s| intern(s.to_owned())).unwrap_or(icon);
+            let content = g.rich_text(&[(text, None)], 13.0, color, |_| {});
+            g.notice(icon, color, content)
+        }
+        "input" => {
+            let action = node["action"].as_str().unwrap_or("input");
+            let value = node["value"].as_str().unwrap_or_default();
+            let placeholder = intern(node["placeholder"].as_str().unwrap_or_default().to_owned());
+            let field_id = node["id"].as_str().filter(|s| !s.is_empty()).unwrap_or(action);
+            let token = intern(format!("modal-{modal_id}-{field_id}\x1f{action}"));
+            let holder = || {
+                g.style(g.div(), |style| {
+                    style.flex_grow(1.0);
+                })
+            };
+            g.text_input(holder, token, value, placeholder, on_modal_input)
+                .unwrap_or_else(|| g.text(intern(value.to_owned()), 13.0, 0.0, MUTED))
+        }
+        "button" => {
+            let action = intern(node["action"].as_str().unwrap_or("click").to_owned());
+            let label = intern(node["label"].as_str().unwrap_or_default().to_owned());
+            let variant = parse_variant(node["variant"].as_str());
+            let size = match node["size"].as_str() {
+                Some("small") => SMALL,
+                _ => MEDIUM,
+            };
+            let disabled = node["disabled"].as_bool().unwrap_or(false);
+            let icon = g.valid_icon(node).map(|s| intern(s.to_owned()));
+            if !disabled && icon.is_some() {
+                g.button_for_icon(g.div(), action, label, variant, size, icon, on_modal_button)
+            } else {
+                g.button_for_with(g.div(), action, label, variant, size, disabled, on_modal_button)
+            }
+        }
+        _ => g.div(),
+    }
+}
+
+fn render_active_modal(g: &Gpui, _title: &'static str) -> Div {
+    let snapshot = ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(modal) = snapshot else {
+        return g.div();
+    };
+    let modal_id = match modal.mode {
+        ModalMode::Custom { id, .. } | ModalMode::ScrollableConfirm { id, .. } => id,
+        ModalMode::ScrollableAlert => 0,
+    };
+
+    let min_width: Option<f32> = match modal.size {
+        MODAL_SIZE_XL => Some(740.0),
+        MODAL_SIZE_LG => Some(620.0),
+        MODAL_SIZE_MD => Some(440.0),
+        _ => None,
+    };
+
+    let mut root = g.stack(12.0);
+    if let Some(mw) = min_width {
+        root = g.style(root, |style| {
+            style.px::<1>(style.layout.min_size, mw);
+        });
+    }
+
+    let body_div = render_node(g, modal_id, &modal.body, 0);
+    root = g.child(root, body_div);
+
+    if !modal.footer.is_empty() {
+        let mut footer = g.style(g.flex(g.div()), |style| {
+            style.put(style.layout.align_items, CENTER);
+            style.put(style.layout.justify_content, FLEX_END);
+            style.px::<2>(style.layout.gap, 10.0);
+            style.px::<1>(style.layout.padding, 10.0);
+            style.px::<1>(style.layout.border_widths, 1.0);
+            style.put(style.layout.border_color, 1u32);
+            style.put(style.layout.border_color + 4, DIVIDER);
+        });
+        for btn in &modal.footer {
+            let action = intern(btn["action"].as_str().unwrap_or("click").to_owned());
+            let label = intern(btn["label"].as_str().unwrap_or_default().to_owned());
+            let variant = parse_variant(btn["variant"].as_str());
+            let disabled = btn["disabled"].as_bool().unwrap_or(false);
+            let icon = g.valid_icon(btn).map(|s| intern(s.to_owned()));
+            let el = if !disabled && icon.is_some() {
+                g.button_for_icon(g.div(), action, label, variant, MEDIUM, icon, on_modal_button)
+            } else {
+                g.button_for_with(g.div(), action, label, variant, MEDIUM, disabled, on_modal_button)
+            };
+            footer = g.child(footer, el);
+        }
+        root = g.child(root, footer);
+    }
+
+    root
+}

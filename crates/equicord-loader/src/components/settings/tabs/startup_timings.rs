@@ -1,52 +1,72 @@
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::components::gpui::{intern, Div, Gpui};
-use crate::utils::sync::lock;
+use super::plugins::intern;
+use crate::api::notifications;
+use crate::components::gpui::{Div, Gpui, SharedString};
+use crate::plugins;
 
-// How long an unfinished trace is shown before the log is read again.
-const RELOAD: Duration = Duration::from_secs(2);
-#[cfg(windows)]
-const NO_PHOENIX_DIR: &str = "LOCALAPPDATA is unavailable";
-#[cfg(target_os = "linux")]
-const NO_PHOENIX_DIR: &str = "The Phoenix log directory is unavailable.";
+const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
+const TRACK: [f32; 4] = [0.65, 0.08, 0.52, 0.16];
+const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
+const BAR: [f32; 4] = [0.653, 0.86, 0.65, 0.85];
+const SECONDARY: u8 = 1;
+const SMALL: u8 = 1;
+const CENTER: u8 = 4;
 
-// What the page shows. Phoenix writes its summary last, so a trace with one is finished.
 #[derive(Clone, Copy)]
-struct Report {
-    summary: &'static str,
-    columns: Option<[&'static str; 4]>,
-    finished: bool,
-    read: Instant,
+struct Row {
+    start: &'static str,
+    interval: &'static str,
+    delta: &'static str,
+    name: &'static str,
+    offset: f32,
+    fraction: f32,
 }
 
-fn outdated(finished: bool, age: Duration) -> bool {
-    !finished && age >= RELOAD
+static REPORT: Mutex<Option<(&'static str, Vec<Row>)>> = Mutex::new(None);
+
+fn refresh() {
+    *REPORT.lock().unwrap_or_else(|err| err.into_inner()) = None;
 }
 
-fn report() -> Report {
-    let (summary, columns, finished) = match load() {
-        Ok(trace) => match trace.events.first() {
-            Some(first) => (
-                format!("Trace ended at {}", trace.end),
-                Some(columns(&trace, first.uptime).map(intern)),
-                !trace.summary.is_empty(),
-            ),
-            None => ("Phoenix has not recorded any startup timings.".into(), None, false),
-        },
-        Err(err) => (format!("Unable to read Phoenix startup timings: {err}"), None, false),
+fn copy_timings() {
+    let snapshot = REPORT.lock().unwrap_or_else(|err| err.into_inner()).clone();
+    let Some((summary, rows)) = snapshot else {
+        notifications::show("No startup timings available to copy.");
+        return;
     };
-    Report {
-        summary: intern(summary),
-        columns,
-        finished,
-        read: Instant::now(),
+    if rows.is_empty() {
+        notifications::show("No startup timings available to copy.");
+        return;
     }
+    let mut out = String::new();
+    let _ = writeln!(out, "Equicord Startup Timings — {summary}");
+    let _ = writeln!(out, "{:<10} {:<11} {:<9} {}", "Start", "Interval", "Delta", "Event");
+    for row in &rows {
+        let _ = writeln!(
+            out,
+            "{:<10} {:<11} {:<9} {}",
+            row.start, row.interval, row.delta, row.name
+        );
+    }
+    std::thread::spawn(move || {
+        let ok = plugins::natives::call("copyToClipboard", &serde_json::json!([out]))
+            .ok()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if ok {
+            notifications::show("Copied startup timings to clipboard!");
+        } else {
+            notifications::show("Failed to copy startup timings to clipboard.");
+        }
+    });
 }
 
 #[derive(Default)]
@@ -163,9 +183,27 @@ fn latest_launch(file: &mut (impl Read + Seek)) -> io::Result<u64> {
 }
 
 fn load() -> io::Result<Trace> {
-    let path = crate::phoenix_dir()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NO_PHOENIX_DIR))?
-        .join("logs/discord-desktop.log");
+    #[cfg(windows)]
+    let path = {
+        let local = std::env::var_os("LOCALAPPDATA")
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is unavailable"))?;
+        PathBuf::from(local).join("DiscordPhoenix/logs/discord-desktop.log")
+    };
+    #[cfg(target_os = "linux")]
+    let path = {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "The Phoenix log directory is unavailable."))?;
+        config.join("discord-phoenix/logs/discord-desktop.log")
+    };
+    #[cfg(target_os = "macos")]
+    let path = {
+        let home = std::env::var_os("HOME")
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "The Phoenix log directory is unavailable."))?;
+        PathBuf::from(home).join("Library/Application Support/libdiscord/logs/discord-desktop.log")
+    };
     let trace = read_trace(File::open(path)?, std::process::id())?;
     crate::log(&format!(
         "startup timings: loaded {} events for the current process",
@@ -204,6 +242,7 @@ fn read_trace(mut file: impl Read + Seek, pid: u32) -> io::Result<Trace> {
     Ok(trace)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn columns(trace: &Trace, first: u64) -> [String; 4] {
     let mut columns = std::array::from_fn(|_| String::new());
     let mut last = first;
@@ -217,6 +256,9 @@ fn columns(trace: &Trace, first: u64) -> [String; 4] {
         let delta = event
             .delta
             .or_else(|| {
+                if measured.is_empty() {
+                    return None;
+                }
                 trace
                     .summary
                     .split(" | ")
@@ -244,38 +286,173 @@ fn columns(trace: &Trace, first: u64) -> [String; 4] {
     columns
 }
 
-pub fn render(g: &Gpui) -> Div {
-    static REPORT: Mutex<Option<Report>> = Mutex::new(None);
-    let mut shown = lock(&REPORT);
-    if shown.is_none_or(|report| outdated(report.finished, report.read.elapsed())) {
-        *shown = Some(report());
+fn build_rows(trace: &Trace, first: u64) -> Vec<Row> {
+    let total = trace
+        .events
+        .last()
+        .map_or(1, |event| event.uptime.saturating_sub(first).max(1)) as f32;
+    let mut out = Vec::with_capacity(trace.events.len());
+    let mut last = first;
+    for event in &trace.events {
+        let measured = match event.name.as_str() {
+            "store_hydrated" => "store hydrate took ",
+            "ready" => "ready took ",
+            "ready_supplemental" => "ready supplemental took ",
+            _ => "",
+        };
+        let delta = event
+            .delta
+            .or_else(|| {
+                if measured.is_empty() {
+                    return None;
+                }
+                trace
+                    .summary
+                    .split(" | ")
+                    .find_map(|field| field.strip_prefix(measured)?.strip_suffix(" ms")?.parse().ok())
+            })
+            .map(|ms| format!("{ms:.0}ms"))
+            .unwrap_or_else(|| "-".to_owned());
+        let name = match event.name.as_str() {
+            "gateway_connect" => "Gateway connect",
+            "identify" => "Gateway IDENTIFY",
+            "gateway_hello" => "Gateway HELLO",
+            "ready" => "Gateway READY",
+            "ready_supplemental" => "Gateway READY Supplemental",
+            "fully_loaded" => "Fully loaded",
+            _ => &event.name,
+        };
+        let start_ms = event.uptime.saturating_sub(first);
+        let prev_ms = last.saturating_sub(first);
+        let interval_ms = event.uptime.saturating_sub(last);
+        let offset = (prev_ms as f32 / total).clamp(0.0, 0.98);
+        let fraction = (interval_ms as f32 / total).clamp(0.0, 1.0 - offset);
+        out.push(Row {
+            start: intern(format!("{:.3}s", start_ms as f64 / 1000.0)),
+            interval: intern(format!("+{interval_ms}ms")),
+            delta: intern(delta),
+            name: intern(name.to_owned()),
+            offset,
+            fraction,
+        });
+        last = event.uptime;
     }
-    let Some(Report { summary, columns, .. }) = *shown else {
-        return g.div();
-    };
-    drop(shown);
-    let heading = g.text_block("Startup Timings", summary);
-    let Some(values) = columns else { return heading };
+    out
+}
 
-    let mut table = g.gap(g.flex(g.div()), 18.0);
-    for (title, values) in ["Start", "Interval", "Delta", "Event"].into_iter().zip(values) {
-        table = g.child(table, g.text_block(title, values));
+pub fn render(g: &Gpui) -> Div {
+    let (summary, rows) = {
+        let mut guard = REPORT.lock().unwrap_or_else(|err| err.into_inner());
+        guard
+            .get_or_insert_with(|| match load() {
+                Ok(trace) => match trace.events.first() {
+                    Some(first) => (
+                        intern(format!(
+                            "Trace ended at {} ({} events)",
+                            trace.end,
+                            trace.events.len()
+                        )),
+                        build_rows(&trace, first.uptime),
+                    ),
+                    None => ("Phoenix has not recorded any startup timings.", Vec::new()),
+                },
+                Err(err) => (intern(format!("Unable to read Phoenix startup timings: {err}")), Vec::new()),
+            })
+            .clone()
+    };
+    let heading = g.text_block(&SharedString::new("Startup Timings"), &SharedString::new(summary));
+    let mut actions = g.style(g.flex(g.div()), |style| {
+        style.px::<2>(style.layout.gap, 8.0);
+        style.put(style.layout.align_items, CENTER);
+    });
+    actions = g.button_with(actions, "Refresh", SECONDARY, SMALL, false, None, false, refresh);
+    actions = g.button_with(
+        actions,
+        "Copy Timings",
+        SECONDARY,
+        SMALL,
+        false,
+        None,
+        rows.is_empty(),
+        copy_timings,
+    );
+    let mut page = g.child(g.child(g.stack(12.0), heading), actions);
+    if rows.is_empty() {
+        return g.center(page);
     }
-    let page = g.gap(g.flex_col(g.flex(g.div())), 12.0);
-    g.child(g.child(page, heading), table)
+
+    let cell = |text: &'static str, width: f32, bold: bool, color: [f32; 4]| {
+        let box_div = g.style(g.div(), |style| {
+            style.px::<1>(style.layout.size, width);
+            style.put(style.layout.flex_shrink, 1u64);
+        });
+        g.child(box_div, g.text(text, 13.0, if bold { 700.0 } else { 0.0 }, color))
+    };
+    let make_row = |start, interval, delta, name, waterfall: Option<(f32, f32)>, bold: bool, color: [f32; 4]| {
+        let mut r = g.style(g.flex(g.div()), |style| {
+            style.px::<2>(style.layout.gap, 12.0);
+            style.put(style.layout.align_items, CENTER);
+        });
+        r = g.child(r, cell(start, 68.0, bold, color));
+        r = g.child(r, cell(interval, 78.0, bold, color));
+        r = g.child(r, cell(delta, 60.0, bold, color));
+        let event_col = g.style(g.stack(4.0), |style| {
+            style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
+        });
+        let mut event_col = g.child(event_col, g.text(name, 13.0, if bold { 700.0 } else { 0.0 }, color));
+        if let Some((offset, fraction)) = waterfall {
+            let mut track = g.style(g.flex(g.div()), |style| {
+                style.width(1.0);
+                style.px::<1>(style.layout.size + 8, 4.0);
+                style.px::<4>(style.layout.corner_radii, 2.0);
+                style.put(style.layout.overflow, [2u8; 2]);
+                style.background(TRACK);
+            });
+            if offset > 0.0 {
+                let spacer = g.style(g.div(), |style| {
+                    style.width(offset);
+                    style.put(style.layout.flex_shrink, 1u64);
+                });
+                track = g.child(track, spacer);
+            }
+            let bar = g.style(g.div(), |style| {
+                style.width(fraction);
+                style.px::<1>(style.layout.min_size, 3.0);
+                style.px::<1>(style.layout.size + 8, 4.0);
+                style.px::<4>(style.layout.corner_radii, 2.0);
+                style.background(BAR);
+            });
+            track = g.child(track, bar);
+            event_col = g.child(event_col, track);
+        }
+        g.child(r, event_col)
+    };
+
+    let mut table = g.card(8.0, 12.0, SURFACE, true);
+    table = g.child(table, make_row("Start", "Interval", "Delta", "Event", None, true, TEXT));
+    table = g.child(table, g.divider());
+    for row in &rows {
+        table = g.child(
+            table,
+            make_row(
+                row.start,
+                row.interval,
+                row.delta,
+                row.name,
+                Some((row.offset, row.fraction)),
+                false,
+                MUTED,
+            ),
+        );
+    }
+    page = g.child(page, table);
+    g.center(page)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Cursor;
-
-    #[test]
-    fn only_an_unfinished_trace_is_read_again_and_not_before_its_wait_is_over() {
-        assert!(!outdated(true, RELOAD * 100));
-        assert!(!outdated(false, RELOAD - Duration::from_millis(1)));
-        assert!(outdated(false, RELOAD));
-    }
 
     const TRACE: &str = concat!(
         r#"{"message":"session start","fields":{"pid":7}}"#,

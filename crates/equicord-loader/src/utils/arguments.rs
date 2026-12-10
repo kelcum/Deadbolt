@@ -11,12 +11,14 @@ use iced_x86::{
     Code, Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
 };
 
-use crate::utils::image::{Arch, Format, Image};
+use crate::utils::arm64::{self, Addressing, Ins};
+use crate::utils::image::Image;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Abi {
     Win64,
     SysV,
+    Arm64,
 }
 
 impl Abi {
@@ -24,6 +26,7 @@ impl Abi {
         match self {
             Abi::Win64 => 4,
             Abi::SysV => 6,
+            Abi::Arm64 => 8,
         }
     }
 
@@ -31,81 +34,14 @@ impl Abi {
         match self {
             Abi::Win64 => 0x28,
             Abi::SysV => 8,
+            Abi::Arm64 => 0,
         }
     }
 
     fn stack_probe(self) -> Option<&'static [u8]> {
         match self {
             Abi::Win64 => Some(&CHKSTK),
-            Abi::SysV => None,
-        }
-    }
-
-    fn volatile(self) -> &'static [Register] {
-        match self {
-            Abi::Win64 => &[
-                Register::RAX,
-                Register::RCX,
-                Register::RDX,
-                Register::R8,
-                Register::R9,
-                Register::R10,
-                Register::R11,
-            ],
-            Abi::SysV => &[
-                Register::RAX,
-                Register::RCX,
-                Register::RDX,
-                Register::RSI,
-                Register::RDI,
-                Register::R8,
-                Register::R9,
-                Register::R10,
-                Register::R11,
-            ],
-        }
-    }
-}
-
-pub struct Holding {
-    abi: Abi,
-    info: InstructionInfoFactory,
-    registers: Vec<Register>,
-}
-
-impl Holding {
-    pub fn new(source: Register, abi: Abi) -> Self {
-        Self {
-            abi,
-            info: InstructionInfoFactory::new(),
-            registers: vec![source.full_register()],
-        }
-    }
-
-    pub fn holds(&self, register: Register) -> bool {
-        self.registers.contains(&register.full_register())
-    }
-
-    pub fn step(&mut self, ins: &Instruction) {
-        let copy = matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64)
-            && ins.op0_kind() == OpKind::Register
-            && ins.op1_kind() == OpKind::Register
-            && self.holds(ins.op1_register());
-        if ins.mnemonic() == Mnemonic::Call {
-            let volatile = self.abi.volatile();
-            self.registers.retain(|register| !volatile.contains(register));
-        }
-        for used in self.info.info(ins).used_registers() {
-            if matches!(
-                used.access(),
-                OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
-            ) {
-                let written = used.register().full_register();
-                self.registers.retain(|&register| register != written);
-            }
-        }
-        if copy {
-            self.registers.push(ins.op0_register());
+            Abi::SysV | Abi::Arm64 => None,
         }
     }
 }
@@ -121,6 +57,7 @@ const CHKSTK: [u8; 78] = [
 
 const PAGE: i64 = 0x1000;
 
+#[allow(dead_code)]
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
     Arm64,
@@ -211,19 +148,24 @@ impl Refusal {
 }
 
 pub fn abi(image: &Image) -> Result<Abi, Refusal> {
-    match image.arch {
-        Arch::Arm64 => Err(Refusal::Arm64),
-        Arch::X64 => match image.format {
-            Format::Pe => Ok(Abi::Win64),
-            Format::Elf | Format::MachO | Format::Raw => Ok(Abi::SysV),
-        },
+    if image.arm64 {
+        Ok(Abi::Arm64)
+    } else if image.read(image.base, 2) == Some(&b"MZ"[..]) {
+        Ok(Abi::Win64)
+    } else {
+        Ok(Abi::SysV)
     }
 }
 
 pub fn stack_probe(image: &Image, abi: Abi) -> impl Fn(usize) -> bool + '_ {
-    move |at| {
-        abi.stack_probe()
-            .is_some_and(|probe| image.read(at, probe.len()) == Some(probe))
+    let darwin_chkstk = matches!(abi, Abi::Arm64)
+        .then(|| image.macho_got_symbol(b"___chkstk_darwin"))
+        .flatten();
+    move |at| match abi {
+        Abi::Arm64 => darwin_chkstk == Some(at),
+        _ => abi
+            .stack_probe()
+            .is_some_and(|probe| image.read(at, probe.len()) == Some(probe)),
     }
 }
 
@@ -694,7 +636,617 @@ impl Reader<'_> {
     }
 }
 
+struct Arm64Reader<'a, 'b> {
+    function: Range<usize>,
+    targets: HashSet<usize>,
+    probe: &'a dyn Fn(usize) -> bool,
+    outlined: &'a dyn Fn(usize) -> Option<&'b [u8]>,
+    phase: Phase,
+    frame: Frame,
+    highest: usize,
+}
+
+impl Arm64Reader<'_, '_> {
+    // True when `target` is an LLVM machine-outlined epilogue: only callee-saved restores
+    // from below the entry stack pointer, releasing `sp` to depth 0, ending in `ret`.
+    fn is_outlined_epilogue(&self, mut target: usize, mut depth: i64) -> bool {
+        // Follow linker branch islands (`b target`) used when outlined epilogues sit >128 MiB away.
+        for _ in 0..2 {
+            let Some(head) = (self.outlined)(target) else {
+                return false;
+            };
+            if head.len() < 4 {
+                return false;
+            }
+            let word = u32::from_le_bytes(head[..4].try_into().unwrap());
+            if let Ins::B(hop) = arm64::decode(word, target) {
+                target = hop;
+            } else {
+                break;
+            }
+        }
+        let Some(bytes) = (self.outlined)(target) else {
+            return false;
+        };
+        if bytes.is_empty() || bytes.len() % 4 != 0 {
+            return false;
+        }
+        for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+            let at = target + i * 4;
+            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            match arm64::decode(word, at) {
+                Ins::Load {
+                    rn: 31,
+                    offset,
+                    size,
+                    mode: Addressing::Offset,
+                    ..
+                } => {
+                    if offset - depth + i64::from(size) - 1 >= 0 {
+                        return false;
+                    }
+                }
+                Ins::LoadPair {
+                    rn: 31,
+                    offset,
+                    size,
+                    mode: Addressing::Offset,
+                    ..
+                } => {
+                    if offset - depth + i64::from(size) * 2 - 1 >= 0 {
+                        return false;
+                    }
+                }
+                Ins::Load {
+                    rn: 31,
+                    offset,
+                    size,
+                    mode: Addressing::PostIndex,
+                    ..
+                } if offset > 0 => {
+                    if -depth + i64::from(size) - 1 >= 0 {
+                        return false;
+                    }
+                    depth -= offset;
+                    if depth < 0 {
+                        return false;
+                    }
+                }
+                Ins::LoadPair {
+                    rn: 31,
+                    offset,
+                    size,
+                    mode: Addressing::PostIndex,
+                    ..
+                } if offset > 0 => {
+                    if -depth + i64::from(size) * 2 - 1 >= 0 {
+                        return false;
+                    }
+                    depth -= offset;
+                    if depth < 0 {
+                        return false;
+                    }
+                }
+                Ins::Add {
+                    rd: 31,
+                    rn: 31,
+                    imm,
+                    flags: false,
+                } if imm > 0 => {
+                    depth -= imm;
+                    if depth < 0 {
+                        return false;
+                    }
+                }
+                Ins::Ret => return depth == 0,
+                _ => return false,
+            }
+        }
+        false
+    }
+    fn start_body(&mut self, base: FramePointer) {
+        self.phase = Phase::Body {
+            entry: Frame {
+                depth: self.frame.depth,
+                base,
+            },
+        };
+    }
+
+    fn back_to_body(&mut self, entry: Frame) {
+        self.frame = entry;
+        self.phase = Phase::Body { entry };
+    }
+
+    fn branch(&self, entry: Frame, at: usize) -> Result<(), Refusal> {
+        if self.frame.depth == entry.depth {
+            Ok(())
+        } else {
+            Err(Refusal::FrameDiffersAtBranch(at))
+        }
+    }
+
+    fn count_access(
+        &mut self,
+        rn: u8,
+        offset: i64,
+        bytes: i64,
+        at: usize,
+        base_before: FramePointer,
+    ) -> Result<(), Refusal> {
+        let below = match rn {
+            31 if matches!(self.phase, Phase::Restored { .. }) => return Err(Refusal::StackReadAfterRestore(at)),
+            31 => self.frame.depth,
+            29 => match base_before {
+                FramePointer::At(base) => base,
+                FramePointer::Absent => return Ok(()),
+                FramePointer::Mixed => return Err(Refusal::MixedFramePointer(at)),
+            },
+            _ => return Ok(()),
+        };
+        let top = offset - below + bytes.max(1) - 1;
+        if top >= 0 {
+            self.highest = self.highest.max(8 + 1 + (top / 8) as usize);
+        }
+        Ok(())
+    }
+
+    fn check_memory(&mut self, ins: Ins, at: usize, base_before: FramePointer) -> Result<(), Refusal> {
+        match ins {
+            Ins::Load {
+                rn,
+                offset,
+                size,
+                mode,
+                ..
+            }
+            | Ins::Store {
+                rn,
+                offset,
+                size,
+                mode,
+                ..
+            } => {
+                let effective = match mode {
+                    Addressing::PostIndex => 0,
+                    Addressing::Offset | Addressing::PreIndex => offset,
+                };
+                self.count_access(rn, effective, i64::from(size), at, base_before)
+            }
+            Ins::LoadPair {
+                rn,
+                offset,
+                size,
+                mode,
+                ..
+            }
+            | Ins::StorePair {
+                rn,
+                offset,
+                size,
+                mode,
+                ..
+            } => {
+                let effective = match mode {
+                    Addressing::PostIndex => 0,
+                    Addressing::Offset | Addressing::PreIndex => offset,
+                };
+                self.count_access(rn, effective, i64::from(size) * 2, at, base_before)
+            }
+            Ins::LoadIndexed { rn, .. } | Ins::StoreIndexed { rn, .. } => {
+                if rn == 31 || (rn == 29 && !matches!(base_before, FramePointer::Absent)) {
+                    return Err(Refusal::IndexedStackRead(at));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    // Recognizes Darwin arm64 `___chkstk_darwin` stack probe sequences in the prologue:
+    //   mov w9/x9, #size; [movk x9, ...]; (adrp x16, got; ldr x16, [x16, off]; blr x16 | bl stub); [sub sp, sp, x9]
+    fn darwin_probe(&self, next: &[(usize, u32, Ins)]) -> Result<Option<Reserved>, Refusal> {
+        let Some(&(_, _, Ins::Mov { rd: 9, imm })) = next.first() else {
+            return Ok(None);
+        };
+        let mut size = imm;
+        let mut i = 1;
+        while let Some(&(_, _, Ins::Movk { rd: 9, imm: part, shift })) = next.get(i) {
+            size = (size & !(0xffffu64 << shift)) | (u64::from(part) << shift);
+            i += 1;
+        }
+        let (call_at, target, after_call) = match next.get(i..) {
+            Some(
+                [(_, _, Ins::Adrp { rd: 16, page }), (_, _, Ins::Load {
+                    rt: 16,
+                    rn: 16,
+                    offset,
+                    mode: Addressing::Offset,
+                    simd: false,
+                    ..
+                }), (at, _, Ins::Blr(16)), ..],
+            ) if *offset >= 0 => (*at, page.wrapping_add(*offset as usize), i + 3),
+            Some([(at, _, Ins::Bl(target)), ..]) => (*at, *target, i + 1),
+            _ => return Ok(None),
+        };
+        let is_sub_sp = matches!(
+            next.get(after_call),
+            Some((_, _, Ins::AddReg {
+                rd: 31,
+                rn: 31,
+                rm: 9,
+                sub: true,
+                flags: false,
+                extended: true,
+            }))
+        );
+        let is_probe = (self.probe)(target);
+        if !is_probe {
+            if is_sub_sp {
+                return Err(Refusal::NotStackProbe { at: call_at, target });
+            }
+            return Ok(None);
+        }
+        let (reserved_size, count) = if is_sub_sp {
+            (size as i64, after_call + 1)
+        } else {
+            // Darwin's ___chkstk_darwin probes pages without moving sp; the following `sub sp, sp, #imm` does.
+            (0, after_call)
+        };
+        if next[1..count].iter().any(|&(at, _, _)| self.targets.contains(&at)) {
+            return Ok(None);
+        }
+        Ok(Some(Reserved {
+            size: reserved_size,
+            instructions: count,
+        }))
+    }
+
+    // Recognizes LLVM AArch64 machine-outlined prologues:
+    //   mov xTmp, x30; bl OUTLINED; mov x30, xTmp
+    // where OUTLINED only decrements sp / saves callee-saved registers and returns.
+    fn outlined_prologue(&self, next: &[(usize, u32, Ins)]) -> Option<Reserved> {
+        let [(_, _, Ins::MovReg { rd: tmp, rm: 30 }), (_, _, Ins::Bl(target)), (_, _, Ins::MovReg { rd: 30, rm: tmp2 }), ..] =
+            next
+        else {
+            return None;
+        };
+        if tmp != tmp2 || self.targets.contains(&next[1].0) || self.targets.contains(&next[2].0) {
+            return None;
+        }
+        let mut target = *target;
+        for _ in 0..2 {
+            let head = (self.outlined)(target)?;
+            if head.len() < 4 {
+                return None;
+            }
+            let word = u32::from_le_bytes(head[..4].try_into().unwrap());
+            if let Ins::B(hop) = arm64::decode(word, target) {
+                target = hop;
+            } else {
+                break;
+            }
+        }
+        let bytes = (self.outlined)(target)?;
+        let mut reserved = 0i64;
+        for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+            let pc = target + i * 4;
+            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            match arm64::decode(word, pc) {
+                Ins::Add {
+                    rd: 31,
+                    rn: 31,
+                    imm,
+                    flags: false,
+                } if imm < 0 => reserved += -imm,
+                Ins::Store {
+                    rn: 31,
+                    offset,
+                    mode: Addressing::PreIndex,
+                    ..
+                }
+                | Ins::StorePair {
+                    rn: 31,
+                    offset,
+                    mode: Addressing::PreIndex,
+                    ..
+                } if offset < 0 => reserved += -offset,
+                Ins::Store {
+                    rn: 31,
+                    offset,
+                    mode: Addressing::Offset,
+                    ..
+                }
+                | Ins::StorePair {
+                    rn: 31,
+                    offset,
+                    mode: Addressing::Offset,
+                    ..
+                } if offset >= 0 => {}
+                Ins::Ret => {
+                    return Some(Reserved {
+                        size: reserved,
+                        instructions: 3,
+                    });
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn step(&mut self, next: &[(usize, u32, Ins)]) -> Result<usize, Refusal> {
+        let (at, word, ins) = next[0];
+        if matches!(ins, Ins::Udf) {
+            return Err(Refusal::Undecodable(at));
+        }
+        match ins {
+            Ins::B(target) if !self.function.contains(&target) => {
+                if let Phase::Body { entry } | Phase::Restored { entry } = self.phase {
+                    if self.is_outlined_epilogue(target, self.frame.depth) {
+                        self.back_to_body(entry);
+                        return Ok(1);
+                    }
+                }
+                return Err(Refusal::TailJump { at, target });
+            }
+            Ins::BCond { target, .. } | Ins::Cbz { target, .. } | Ins::Tbz { target, .. }
+                if !self.function.contains(&target) =>
+            {
+                return Err(Refusal::TailJump { at, target });
+            }
+            _ => {}
+        }
+
+        if matches!(self.phase, Phase::Prologue) {
+            if let Some(reserved) = self.outlined_prologue(next) {
+                self.frame.depth += reserved.size;
+                return Ok(reserved.instructions);
+            }
+            if let Some(reserved) = self.darwin_probe(next)? {
+                self.frame.depth += reserved.size;
+                return Ok(reserved.instructions);
+            }
+            if self.targets.contains(&at) {
+                self.start_body(self.frame.base);
+            } else {
+                match ins {
+                    Ins::Add {
+                        rd: 31,
+                        rn: 31,
+                        imm,
+                        flags: false,
+                    } if imm < 0 => {
+                        self.frame.depth += -imm;
+                        return Ok(1);
+                    }
+                    Ins::Store {
+                        rn: 31,
+                        offset,
+                        mode: Addressing::PreIndex,
+                        ..
+                    }
+                    | Ins::StorePair {
+                        rn: 31,
+                        offset,
+                        mode: Addressing::PreIndex,
+                        ..
+                    } if offset < 0 => {
+                        let base_before = self.frame.base;
+                        self.check_memory(ins, at, base_before)?;
+                        self.frame.depth += -offset;
+                        return Ok(1);
+                    }
+                    Ins::Store {
+                        rn: 31,
+                        mode: Addressing::Offset,
+                        ..
+                    }
+                    | Ins::StorePair {
+                        rn: 31,
+                        mode: Addressing::Offset,
+                        ..
+                    } => {
+                        let base_before = self.frame.base;
+                        self.check_memory(ins, at, base_before)?;
+                        return Ok(1);
+                    }
+                    Ins::Add {
+                        rd: 29,
+                        rn: 31,
+                        imm,
+                        flags: false,
+                    } => {
+                        self.frame.base = FramePointer::At(self.frame.depth - imm);
+                        return Ok(1);
+                    }
+                    Ins::Add {
+                        rd: 31,
+                        rn: 31,
+                        imm,
+                        flags: false,
+                    } if imm >= 0 => {
+                        self.start_body(self.frame.base);
+                    }
+                    _ if arm64::writes_sp(word) => return Err(Refusal::UnknownStackChange(at)),
+                    _ => self.start_body(self.frame.base),
+                }
+            }
+        }
+
+        let entry = match self.phase {
+            Phase::Body { entry } | Phase::Restored { entry } => entry,
+            Phase::Prologue => unreachable!(),
+        };
+        if self.targets.contains(&at) {
+            self.branch(entry, at)?;
+            self.back_to_body(entry);
+        }
+        let base_before = self.frame.base;
+        if arm64::writes_gpr(word, 29) {
+            self.frame.base = FramePointer::Absent;
+        }
+
+        // Pre-index on SP updates depth before memory access; post-index updates after.
+        let mut after = 0i64;
+        match ins {
+            Ins::Add {
+                rd: 31,
+                rn: 31,
+                imm,
+                flags: false,
+            } => {
+                if imm < 0 {
+                    after = -imm;
+                } else {
+                    self.frame.depth -= imm;
+                }
+            }
+            Ins::Add {
+                rd: 31,
+                rn: 29,
+                imm,
+                flags: false,
+            } => match base_before {
+                FramePointer::At(base) => self.frame.depth = base - imm,
+                FramePointer::Absent | FramePointer::Mixed => self.phase = Phase::Restored { entry },
+            },
+            Ins::Add {
+                rd: 29,
+                rn: 31,
+                imm,
+                flags: false,
+            } => {
+                self.frame.base = FramePointer::At(self.frame.depth - imm);
+            }
+            Ins::Load {
+                rn: 31,
+                offset,
+                mode: Addressing::PreIndex,
+                ..
+            }
+            | Ins::Store {
+                rn: 31,
+                offset,
+                mode: Addressing::PreIndex,
+                ..
+            }
+            | Ins::LoadPair {
+                rn: 31,
+                offset,
+                mode: Addressing::PreIndex,
+                ..
+            }
+            | Ins::StorePair {
+                rn: 31,
+                offset,
+                mode: Addressing::PreIndex,
+                ..
+            } => {
+                after = -offset;
+            }
+            Ins::Load {
+                rn: 31,
+                offset,
+                mode: Addressing::PostIndex,
+                ..
+            }
+            | Ins::Store {
+                rn: 31,
+                offset,
+                mode: Addressing::PostIndex,
+                ..
+            }
+            | Ins::LoadPair {
+                rn: 31,
+                offset,
+                mode: Addressing::PostIndex,
+                ..
+            }
+            | Ins::StorePair {
+                rn: 31,
+                offset,
+                mode: Addressing::PostIndex,
+                ..
+            } => {
+                after = -offset;
+            }
+            _ if arm64::writes_sp(word) => return Err(Refusal::UnknownStackChange(at)),
+            Ins::B(_) | Ins::Br(_) => {
+                self.branch(entry, at)?;
+                self.back_to_body(entry);
+            }
+            Ins::BCond { .. } | Ins::Cbz { .. } | Ins::Tbz { .. } => {
+                self.branch(entry, at)?;
+            }
+            Ins::Ret | Ins::Brk => {
+                self.back_to_body(entry);
+            }
+            _ => {}
+        }
+
+        if self.frame.depth < 0 {
+            return Err(Refusal::FrameUnderflow(at));
+        }
+        self.check_memory(ins, at, base_before)?;
+        self.frame.depth += after;
+        if self.frame.depth < 0 {
+            return Err(Refusal::FrameUnderflow(at));
+        }
+        Ok(1)
+    }
+}
+
+fn read_arm64<'a>(
+    code: &[u8],
+    start: usize,
+    probe: impl Fn(usize) -> bool,
+    outlined: impl Fn(usize) -> Option<&'a [u8]>,
+) -> Result<usize, Refusal> {
+    if code.len() % 4 != 0 {
+        return Err(Refusal::Undecodable(start + (code.len() & !3)));
+    }
+    let function = start..start + code.len();
+    let instructions: Vec<(usize, u32, Ins)> = code
+        .chunks_exact(4)
+        .enumerate()
+        .map(|(i, bytes)| {
+            let at = start + i * 4;
+            let word = u32::from_le_bytes(bytes.try_into().unwrap());
+            (at, word, arm64::decode(word, at))
+        })
+        .collect();
+    let targets: HashSet<usize> = instructions
+        .iter()
+        .filter_map(|&(_, _, ins)| match ins {
+            Ins::B(target) | Ins::BCond { target, .. } | Ins::Cbz { target, .. } | Ins::Tbz { target, .. }
+                if function.contains(&target) =>
+            {
+                Some(target)
+            }
+            _ => None,
+        })
+        .collect();
+    let mut reader = Arm64Reader {
+        function,
+        targets,
+        probe: &probe,
+        outlined: &outlined,
+        phase: Phase::Prologue,
+        frame: Frame { depth: 0, base: FramePointer::Absent },
+        highest: 8,
+    };
+    let mut index = 0;
+    while index < instructions.len() {
+        index += reader.step(&instructions[index..])?;
+    }
+    Ok(reader.highest)
+}
+
 pub fn read(code: &[u8], start: usize, abi: Abi, probe: impl Fn(usize) -> bool) -> Result<usize, Refusal> {
+    if abi == Abi::Arm64 {
+        return read_arm64(code, start, probe, |_| None);
+    }
     let instructions: Vec<Instruction> = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
         .into_iter()
         .collect();
@@ -756,7 +1308,6 @@ fn compare(found: usize, forwarded: usize, abi: Abi) -> Result<(), Refusal> {
     }
 }
 
-#[cfg(test)]
 pub fn check(
     code: &[u8],
     start: usize,
@@ -767,68 +1318,33 @@ pub fn check(
     compare(read(code, start, abi, probe)?, forwarded, abi)
 }
 
-pub fn count(image: &Image, target: usize) -> Result<usize, Refusal> {
-    let abi = abi(image)?;
-    let (start, end) = image.function_at(target).ok_or(Refusal::NotAFunctionStart(target))?;
-    read(
-        image.read(start, end - start).ok_or(Refusal::OutsideImage)?,
-        start,
-        abi,
-        stack_probe(image, abi),
-    )
-}
-
 // Up to the ABI's register count this only proves the target reads no stack argument.
 pub fn forwards(image: &Image, target: usize, forwarded: usize) -> Result<(), Refusal> {
-    compare(count(image, target)?, forwarded, abi(image)?)
+    let abi = abi(image)?;
+    let (start, end) = image
+        .function_bounds(target)
+        .filter(|&(start, _)| start == target)
+        .ok_or(Refusal::NotAFunctionStart(target))?;
+    let code = image.read(start, end - start).ok_or(Refusal::OutsideImage)?;
+    let probe = stack_probe(image, abi);
+    if abi == Abi::Arm64 {
+        let code_range = image.code().map(|c| c.base..c.base + c.size);
+        let outlined = |at: usize| {
+            let range = code_range.as_ref()?;
+            if !range.contains(&at) {
+                return None;
+            }
+            let max = (range.end - at).min(64);
+            image.read(at, max)
+        };
+        return compare(read_arm64(code, start, probe, outlined)?, forwarded, abi);
+    }
+    check(code, start, forwarded, abi, probe)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{check, read, Abi, Holding, Refusal};
-    use iced_x86::{Decoder, DecoderOptions, Register};
-
-    fn holding_after(source: Register, abi: Abi, code: &[u8]) -> Holding {
-        let mut holding = Holding::new(source, abi);
-        for ins in Decoder::with_ip(64, code, 0x1000, DecoderOptions::NONE) {
-            holding.step(&ins);
-        }
-        holding
-    }
-
-    #[test]
-    fn a_register_move_copies_the_value() {
-        let holding = holding_after(Register::R9, Abi::Win64, &[0x4C, 0x89, 0xCB]);
-        assert!(holding.holds(Register::RBX));
-        assert!(holding.holds(Register::R9));
-    }
-
-    #[test]
-    fn a_call_drops_the_volatile_registers_of_its_abi() {
-        let win64 = holding_after(Register::RSI, Abi::Win64, &[0xE8, 0, 0, 0, 0]);
-        assert!(win64.holds(Register::RSI));
-        let sysv = holding_after(Register::RSI, Abi::SysV, &[0xE8, 0, 0, 0, 0]);
-        assert!(!sysv.holds(Register::RSI));
-        let kept = holding_after(Register::RCX, Abi::SysV, &[0x48, 0x89, 0xCB, 0xE8, 0, 0, 0, 0]);
-        assert!(kept.holds(Register::RBX));
-        assert!(!kept.holds(Register::RCX));
-    }
-
-    #[test]
-    fn a_32_bit_move_is_not_a_copy_and_drops_the_target() {
-        let holding = holding_after(Register::RCX, Abi::Win64, &[0x48, 0x89, 0xCA, 0x89, 0xC2]);
-        assert!(!holding.holds(Register::RDX));
-        let narrowed = holding_after(Register::RCX, Abi::Win64, &[0x89, 0xCA]);
-        assert!(!narrowed.holds(Register::RDX));
-    }
-
-    #[test]
-    fn an_implicit_write_drops_the_register() {
-        let div = holding_after(Register::RDX, Abi::Win64, &[0x48, 0xF7, 0xF1]);
-        assert!(!div.holds(Register::RDX));
-        let xchg = holding_after(Register::RCX, Abi::Win64, &[0x48, 0x87, 0xD1]);
-        assert!(!xchg.holds(Register::RCX));
-    }
+    use super::{check, read, Abi, Refusal};
 
     fn no_probe(_: usize) -> bool {
         false
@@ -1501,5 +2017,89 @@ mod tests {
         let spill = entry_reading(&[0x48, 0x89, 0x4D, 0x28]);
         assert_eq!(read(&spill, 0x1000, Abi::Win64, no_probe), Ok(4));
         assert_eq!(read(&spill, 0x1000, Abi::SysV, no_probe), Ok(8));
+    }
+
+    fn arm64_bytes(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn arm64_reads_eight_registers_then_stack_arguments() {
+        // stp x29, x30, [sp, #-0x20]!; mov x29, sp; sub sp, sp, #0x10; ldr x0, [x29, #0x20]; add sp, sp, #0x10; ldp x29, x30, [sp], #0x20; ret
+        let ninth = arm64_bytes(&[
+            0xA9BE_7BFD,
+            0x9100_03FD,
+            0xD100_43FF,
+            0xF940_13A0,
+            0x9100_43FF,
+            0xA8C2_7BFD,
+            0xD65F_03C0,
+        ]);
+        assert_eq!(read(&ninth, 0x1000, Abi::Arm64, no_probe), Ok(9));
+        assert_eq!(check(&ninth, 0x1000, 9, Abi::Arm64, no_probe), Ok(()));
+        assert_eq!(
+            check(&ninth, 0x1000, 8, Abi::Arm64, no_probe),
+            Err(Refusal::More { found: 9, forwarded: 8 })
+        );
+
+        // Register-only function reading saved x30 at [x29, #0x8] (below caller frame): 8 register args.
+        let reg_only = arm64_bytes(&[
+            0xA9BE_7BFD,
+            0x9100_03FD,
+            0xF940_07A0,
+            0xA8C2_7BFD,
+            0xD65F_03C0,
+        ]);
+        assert_eq!(read(&reg_only, 0x1000, Abi::Arm64, no_probe), Ok(8));
+        assert_eq!(check(&reg_only, 0x1000, 6, Abi::Arm64, no_probe), Ok(()));
+    }
+
+    #[test]
+    fn arm64_handles_darwin_chkstk_and_refusals() {
+        // stp x29, x30, [sp, #-0x10]!; mov x29, sp; mov w9, #0x1000; bl +0x1000; sub sp, sp, #0x1000; ldr x0, [sp, #0x1010]; add sp, sp, #0x1000; ldp x29, x30, [sp], #0x10; ret
+        let probed = arm64_bytes(&[
+            0xA9BF_7BFD,
+            0x9100_03FD,
+            0x5282_0009,
+            0x9400_0400,
+            0xD140_07FF,
+            0xF948_0BE0, // ldr x0, [sp, #0x1010] (wait: 0x1010/8 = 0x202 -> imm12=0x202 -> 0xF9480BE0)
+            0x9140_07FF,
+            0xA8C1_7BFD,
+            0xD65F_03C0,
+        ]);
+        assert_eq!(read(&probed, 0x1000, Abi::Arm64, |at| at == 0x200C), Ok(9));
+
+        // Indexed stack read: ldr x0, [sp, x8]
+        let indexed = arm64_bytes(&[0xF868_6BE0, 0xD65F_03C0]);
+        assert_eq!(read(&indexed, 0x1000, Abi::Arm64, no_probe), Err(Refusal::IndexedStackRead(0x1000)));
+
+        // Tail jump outside function: b +0x100
+        let tail = arm64_bytes(&[0x1400_0040, 0xD65F_03C0]);
+        assert_eq!(
+            read(&tail, 0x1000, Abi::Arm64, no_probe),
+            Err(Refusal::TailJump {
+                at: 0x1000,
+                target: 0x1100
+            })
+        );
+
+        // Undecodable udf
+        let udf = arm64_bytes(&[0x0000_0000, 0xD65F_03C0]);
+        assert_eq!(read(&udf, 0x1000, Abi::Arm64, no_probe), Err(Refusal::Undecodable(0x1000)));
+    }
+
+    #[test]
+    fn the_macos_image_has_darwin_chkstk_and_checks_typing() {
+        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
+            return;
+        };
+        let got = image.macho_got_symbol(b"___chkstk_darwin").expect("___chkstk_darwin in __got");
+        assert!(super::stack_probe(&image, Abi::Arm64)(got));
+        let loc = image.locations_at_column(b"ops/typing.rs", 14);
+        assert!(!loc.is_empty());
+        let site = image.lea_refs(loc[0])[0];
+        let entry = image.function_start(site).unwrap();
+        assert_eq!(super::forwards(&image, entry, 6), Ok(()));
     }
 }

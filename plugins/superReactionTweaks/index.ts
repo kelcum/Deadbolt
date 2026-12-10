@@ -1,0 +1,92 @@
+const { OptionType, definePlugin, definePluginSettings, stores } = equicord;
+
+const BURST_ANIMATION_MS = 3000;
+let activeBurstTimestamps: number[] = [];
+
+const settings = definePluginSettings({
+    superReactByDefault: {
+        type: OptionType.BOOLEAN,
+        description: "Reaction picker will default to Super Reactions",
+        default: true,
+    },
+    unlimitedSuperReactionPlaying: {
+        type: OptionType.BOOLEAN,
+        description: "Remove the limit on Super Reactions playing at once",
+        default: false,
+    },
+    superReactionPlayingLimit: {
+        description: "Max Super Reactions to play at once. 0 to disable playing Super Reactions",
+        type: OptionType.SLIDER,
+        default: 20,
+        markers: [0, 5, 10, 20, 40, 60, 80, 100],
+    },
+});
+
+function shouldPlayBurstReaction(playingCount: number): boolean {
+    if (settings.store.unlimitedSuperReactionPlaying) return true;
+    if (settings.store.superReactionPlayingLimit > playingCount) return true;
+    return false;
+}
+
+function shouldSuperReactByDefault(): boolean {
+    const me = stores.me();
+    return settings.store.superReactByDefault && (me?.premium_type != null && Number(me.premium_type) > 0);
+}
+
+definePlugin({
+    name: "SuperReactionTweaks",
+    description: "Customize the limit of Super Reactions playing at once, and super react by default",
+    tags: ["Reactions", "Emotes"],
+    authors: [
+        { name: "Fiery", id: "890228870559698955" },
+        { name: "ant0n", id: "145224646868860928" },
+    ],
+    settings,
+
+    start() {
+        activeBurstTimestamps = [];
+    },
+
+    stop() {
+        activeBurstTimestamps = [];
+    },
+
+    gatewayBefore: {
+        MESSAGE_REACTION_ADD(data: any) {
+            if (!data || (!data.burst && data.type !== 1)) return;
+            const now = Date.now();
+            activeBurstTimestamps = activeBurstTimestamps.filter(ts => now - ts < BURST_ANIMATION_MS);
+            if (!shouldPlayBurstReaction(activeBurstTimestamps.length)) {
+                const next = { ...data, burst: false, type: 0 };
+                delete next.burst_colors;
+                return next;
+            }
+            activeBurstTimestamps.push(now);
+        },
+        MESSAGE_CREATE(data: any) {
+            if (!data || !Array.isArray(data.reactions)) return;
+            if (!settings.store.unlimitedSuperReactionPlaying && settings.store.superReactionPlayingLimit === 0) {
+                let changed = false;
+                const reactions = data.reactions.map((r: any) => {
+                    if (r?.burst_colors?.length) {
+                        changed = true;
+                        const copy = { ...r };
+                        delete copy.burst_colors;
+                        return copy;
+                    }
+                    return r;
+                });
+                if (changed) return { ...data, reactions };
+            }
+        },
+    },
+
+    onBeforeRestRequest(request) {
+        if (request.method !== "PUT" || !request.url.includes("/reactions/")) return;
+        if (!shouldSuperReactByDefault()) return;
+        // Discord uses type=1 for burst/super reactions when body/params support it.
+        if (request.body && typeof request.body === "object" && request.body.type === 0) {
+            request.body.type = 1;
+        }
+    },
+});

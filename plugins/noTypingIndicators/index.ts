@@ -1,5 +1,3 @@
-import type { TypingStart } from "../shared/discord";
-
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -22,7 +20,8 @@ definePlugin({
     tags: ["Chat"],
     settings,
     gatewayBefore: {
-        TYPING_START(data: TypingStart) {
+        TYPING_START(data: { guild_id?: string | null; } | null | undefined) {
+            if (!data) return;
             if (data.guild_id ? settings.store.servers : settings.store.directMessages) return false;
         },
     },

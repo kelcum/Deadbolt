@@ -2,19 +2,20 @@
 use std::ffi::c_void;
 use std::ffi::OsString;
 use std::io::Read;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::ffi::OsStringExt;
 #[cfg(windows)]
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use super::{MUTED, YELLOW};
-use crate::api::notifications;
+use super::plugins::intern;
+use crate::api::{datastore, notifications, styles};
 use crate::api::settings_model::{self, Literal, TOGGLES};
-use crate::components::gpui::{intern, Div, Gpui, Variant};
+use crate::components::gpui::{Div, Gpui, SharedString};
 use crate::log;
-use crate::patches::themes;
+use crate::patches::relaunch;
 use crate::plugins;
 
 #[cfg(windows)]
@@ -75,12 +76,98 @@ const OFN_FILEMUSTEXIST: u32 = 0x1000;
 #[cfg(windows)]
 const OFN_EXPLORER: u32 = 0x80000;
 
+const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
+const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
+const YELLOW: [f32; 4] = [0.11, 0.9, 0.55, 1.0];
+
+// Mana button variants.
+const PRIMARY: u8 = 0;
+const SECONDARY: u8 = 1;
+
 static STATUS: Mutex<Option<&'static str>> = Mutex::new(None);
+static RESTART: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+pub(crate) fn pick_json_path(default_name: Option<&str>) -> Option<PathBuf> {
+    let filter: Vec<u16> = "JSON\0*.json\0\0".encode_utf16().collect();
+    let extension: Vec<u16> = "json\0".encode_utf16().collect();
+    let mut file = [0u16; 1024];
+    if let Some(name) = default_name {
+        for (slot, unit) in file.iter_mut().zip(name.encode_utf16()) {
+            *slot = unit;
+        }
+    }
+    let initial: Option<Vec<u16>> = std::env::var_os("APPDATA")
+        .map(|dir| PathBuf::from(dir).join("Equicord").join("settings"))
+        .filter(|dir| default_name.is_none() && dir.is_dir())
+        .map(|dir| dir.as_os_str().encode_wide().chain([0]).collect());
+    // SAFETY: all-zero is a valid OPENFILENAMEW (null pointers, no flags).
+    let mut dialog: OpenFileName = unsafe { std::mem::zeroed() };
+    dialog.size = size_of::<OpenFileName>() as u32;
+    dialog.filter = filter.as_ptr();
+    dialog.file = file.as_mut_ptr();
+    dialog.max_file = file.len() as u32;
+    dialog.initial_dir = initial.as_ref().map_or(std::ptr::null(), |dir| dir.as_ptr());
+    dialog.default_ext = extension.as_ptr();
+    dialog.flags = OFN_EXPLORER
+        | OFN_NOCHANGEDIR
+        | OFN_PATHMUSTEXIST
+        | if default_name.is_some() {
+            OFN_OVERWRITEPROMPT
+        } else {
+            OFN_FILEMUSTEXIST
+        };
+    // SAFETY: every buffer the dialog points at outlives the modal call.
+    let picked = unsafe {
+        CoInitializeEx(std::ptr::null_mut(), 0x2);
+        if default_name.is_some() {
+            GetSaveFileNameW(&mut dialog)
+        } else {
+            GetOpenFileNameW(&mut dialog)
+        }
+    };
+    let len = file.iter().position(|&unit| unit == 0).unwrap_or(file.len());
+    (picked != 0).then(|| PathBuf::from(OsString::from_wide(&file[..len])))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn pick_json_path(default_name: Option<&str>) -> Option<PathBuf> {
+    let mut dialog = std::process::Command::new("zenity");
+    dialog
+        .env_remove("LD_PRELOAD")
+        .args(["--file-selection", "--file-filter=JSON | *.json"]);
+    if let Some(name) = default_name {
+        dialog
+            .args(["--save", "--confirm-overwrite"])
+            .arg(format!("--filename={name}"));
+    }
+    let output = dialog.output().ok()?;
+    let path = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    (output.status.success() && !path.is_empty()).then(|| PathBuf::from(OsString::from_vec(path.to_vec())))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn pick_json_path(default_name: Option<&str>) -> Option<PathBuf> {
+    let script = if let Some(name) = default_name {
+        let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("POSIX path of (choose file name with prompt \"Save JSON File\" default name \"{escaped}\")")
+    } else {
+        "POSIX path of (choose file of type {\"public.json\"})".to_owned()
+    };
+    let output = std::process::Command::new("/usr/bin/osascript")
+        .env_remove("DYLD_INSERT_LIBRARIES")
+        .args(["-e", &script])
+        .output()
+        .ok()?;
+    let path = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    (output.status.success() && !path.is_empty()).then(|| PathBuf::from(OsString::from_vec(path.to_vec())))
+}
 
 #[cfg(windows)]
 fn pick(save: Option<&str>) -> Option<PathBuf> {
     let filter: Vec<u16> = "JSON\0*.json\0\0".encode_utf16().collect();
-    let extension = crate::utils::sys::wide("json");
+    let extension: Vec<u16> = "json\0".encode_utf16().collect();
     let mut file = [0u16; 1024];
     if let Some(kind) = save {
         let mut time = [0u16; 8];
@@ -98,7 +185,7 @@ fn pick(save: Option<&str>) -> Option<PathBuf> {
     let initial: Option<Vec<u16>> = std::env::var_os("APPDATA")
         .map(|dir| PathBuf::from(dir).join("Equicord").join("settings"))
         .filter(|dir| save.is_none() && dir.is_dir())
-        .map(crate::utils::sys::wide);
+        .map(|dir| dir.as_os_str().encode_wide().chain([0]).collect());
     // SAFETY: all-zero is a valid OPENFILENAMEW (null pointers, no flags).
     let mut dialog: OpenFileName = unsafe { std::mem::zeroed() };
     dialog.size = size_of::<OpenFileName>() as u32;
@@ -163,6 +250,44 @@ fn pick(save: Option<&str>) -> Option<PathBuf> {
     (output.status.success() && !path.is_empty()).then(|| PathBuf::from(OsString::from_vec(path.to_vec())))
 }
 
+#[cfg(target_os = "macos")]
+fn pick(save: Option<&str>) -> Option<PathBuf> {
+    let script = if let Some(kind) = save {
+        let date = std::process::Command::new("/bin/date")
+            .env_remove("DYLD_INSERT_LIBRARIES")
+            .arg("+%F")
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .unwrap_or_default();
+        format!(
+            "POSIX path of (choose file name with prompt \"Export Equicord Backup\" default name \"equicord-{kind}-backup-{date}.json\")"
+        )
+    } else if let Some(dir) = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support/Equicord/settings"))
+        .filter(|dir| dir.is_dir())
+    {
+        format!(
+            "POSIX path of (choose file of type {{\"public.json\"}} default location POSIX file \"{}\")",
+            dir.display().to_string().replace('\\', "\\\\").replace('"', "\\\"")
+        )
+    } else {
+        "POSIX path of (choose file of type {\"public.json\"})".to_owned()
+    };
+    let output = match std::process::Command::new("/usr/bin/osascript")
+        .env_remove("DYLD_INSERT_LIBRARIES")
+        .args(["-e", &script])
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) => {
+            report(format!("Could not open the file picker: {err}"));
+            return None;
+        }
+    };
+    let path = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    (output.status.success() && !path.is_empty()).then(|| PathBuf::from(OsString::from_vec(path.to_vec())))
+}
+
 fn report(status: String) -> &'static str {
     log(&format!("settings: {status}"));
     let status = intern(status);
@@ -172,32 +297,141 @@ fn report(status: String) -> &'static str {
     status
 }
 
-const THEME_LISTS: [&str; 3] = [themes::ENABLED_KEY, themes::LINKS_KEY, themes::ENABLED_LINKS_KEY];
-static NO_THEMES: serde_json::Value = serde_json::Value::Array(Vec::new());
+fn finish_import(imported: Result<(usize, usize), String>) {
+    match imported {
+        Ok((0, 0)) => notifications::show(report(
+            "Failed to import settings: That backup has no Equicord settings.".to_owned(),
+        )),
+        Ok((count, extra)) => {
+            RESTART.store(true, Ordering::Relaxed);
+            let msg = match (count, extra) {
+                (c, 0) => format!("Imported {c} settings."),
+                (0, e) => format!("Imported {e} backup items."),
+                (c, e) => format!("Imported {c} settings and {e} backup items."),
+            };
+            report(msg);
+            notifications::show("Settings successfully imported. Restart to apply changes!");
+        }
+        Err(err) => notifications::show(report(format!("Failed to import settings: {err}"))),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Scope {
+    All,
+    Plugins,
+}
+
+fn extra_backup_keys(scope: Scope) -> Vec<(String, Literal)> {
+    match scope {
+        Scope::All => vec![
+            ("enabledThemes".to_owned(), Literal::Custom("[]")),
+            ("themeLinks".to_owned(), Literal::Custom("[]")),
+            ("enabledThemeLinks".to_owned(), Literal::Custom("[]")),
+            ("plugins.favorites".to_owned(), Literal::Custom("[]")),
+            ("notifications.logLimit".to_owned(), Literal::Number(50.0)),
+        ],
+        Scope::Plugins => Vec::new(),
+    }
+}
+
+fn keys(scope: Scope) -> impl Iterator<Item = (String, Literal)> {
+    let toggles = match scope {
+        Scope::All => TOGGLES.as_slice(),
+        Scope::Plugins => &[],
+    };
+    toggles
+        .iter()
+        .map(|t| (t.key.to_owned(), Literal::Bool(t.default)))
+        .chain(extra_backup_keys(scope))
+        .chain(plugins::setting_keys())
+}
+
+fn import_json(json: serde_json::Value, scope: Scope) -> Result<(usize, usize), String> {
+    if matches!(scope, Scope::All) {
+        if let Some(ds) = json.get("dataStore") {
+            if !ds.is_array() {
+                return Err("dataStore backup must be an array of [key, value] pairs".to_owned());
+            }
+        }
+    }
+    let count = settings_model::import(&json, keys(scope)).map_err(|err| err.to_string())?;
+    let mut extra = 0usize;
+    if matches!(scope, Scope::All) {
+        if let Some(ds) = json.get("dataStore") {
+            extra += datastore::import_entries(ds)?;
+        }
+        if let Some(css) = json.get("quickCss").and_then(|v| v.as_str()) {
+            styles::set_quick_css(css)?;
+            extra += 1;
+        }
+    }
+    Ok((count, extra))
+}
+
+fn build_export(scope: Scope) -> String {
+    let mut exported = settings_model::export(keys(scope));
+    if matches!(scope, Scope::All) {
+        let ds = datastore::export_entries();
+        if ds.as_array().is_some_and(|arr| !arr.is_empty()) {
+            exported["dataStore"] = ds;
+        }
+        let css = styles::get_quick_css();
+        if !css.is_empty() {
+            exported["quickCss"] = serde_json::Value::from(css);
+        }
+    }
+    serde_json::to_string_pretty(&exported).unwrap_or_default()
+}
+
+fn import_clipboard(_: &'static str) {
+    let gpui_text = Gpui.clipboard_text().filter(|s| !s.trim().is_empty());
+    std::thread::spawn(move || {
+        let text = gpui_text.or_else(|| {
+            plugins::natives::call("readClipboard", &serde_json::json!([]))
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .filter(|s| !s.trim().is_empty())
+        });
+        let Some(text) = text else {
+            notifications::show(report("Clipboard does not contain text.".to_owned()));
+            return;
+        };
+        if text.len() as u64 > IMPORT_LIMIT {
+            finish_import(Err("clipboard content is too large to be a settings backup".to_owned()));
+            return;
+        }
+        let imported = serde_json::from_str::<serde_json::Value>(&text)
+            .map_err(|err| err.to_string())
+            .and_then(|json| import_json(json, Scope::All));
+        finish_import(imported);
+    });
+}
+
+fn copy_backup_clipboard(_: &'static str) {
+    std::thread::spawn(|| {
+        if let Err(unknown) = settings_model::known() {
+            notifications::show_with_kind(report(unknown.to_owned()), 3);
+            return;
+        }
+        let text = build_export(Scope::All);
+        let ok = plugins::natives::call("copyToClipboard", &serde_json::json!([text]))
+            .ok()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if ok {
+            notifications::show(report("Copied backup to clipboard.".to_owned()));
+        } else {
+            notifications::show(report("Failed to copy backup to clipboard.".to_owned()));
+        }
+    });
+}
 
 // Parsed JSON takes many times the file's size in memory.
 pub(super) const IMPORT_LIMIT: u64 = 8 << 20;
 
 // The dialogs pump messages, so they run off the GPUI thread.
 // Plugins covers the plugin settings, All adds the top-level toggles.
-#[derive(Clone, Copy)]
-pub(super) enum Scope {
-    All,
-    Plugins,
-}
-
-pub(super) fn keys(scope: Scope) -> impl Iterator<Item = (String, Literal)> {
-    let (toggles, lists) = match scope {
-        Scope::All => (TOGGLES.as_slice(), THEME_LISTS.as_slice()),
-        Scope::Plugins => (&[][..], &[][..]),
-    };
-    toggles
-        .iter()
-        .map(|t| (t.key.to_owned(), Literal::Bool(t.default)))
-        .chain(lists.iter().map(|key| (key.to_string(), Literal::Json(&NO_THEMES))))
-        .chain(plugins::setting_keys())
-}
-
 fn import_all(_: &'static str) {
     import_settings(Scope::All);
 }
@@ -225,24 +459,15 @@ fn import_settings(scope: Scope) {
                 true => Err("that file is too large to be a settings backup".to_owned()),
                 false => serde_json::from_slice(&bytes).map_err(|err| err.to_string()),
             });
-        let imported = json.and_then(|json| settings_model::import(&json, keys(scope)).map_err(|err| err.to_string()));
-        match imported {
-            Ok(0) => notifications::show(report(
-                "Failed to import settings: That file has no Equicord settings.".to_owned(),
-            )),
-            Ok(count) => {
-                report(format!("Imported {count} settings."));
-                notifications::show("Settings successfully imported. Restart to apply changes!");
-            }
-            Err(err) => notifications::show(report(format!("Failed to import settings: {err}"))),
-        }
+        let imported = json.and_then(|json| import_json(json, scope));
+        finish_import(imported);
     });
 }
 
 fn export_settings(scope: Scope) {
     std::thread::spawn(move || {
         if let Err(unknown) = settings_model::known() {
-            report(unknown.to_owned());
+            notifications::show_with_kind(report(unknown.to_owned()), 3);
             return;
         }
         let name = match scope {
@@ -252,7 +477,7 @@ fn export_settings(scope: Scope) {
         let Some(path) = pick(Some(name)) else {
             return;
         };
-        let text = serde_json::to_string_pretty(&settings_model::export(keys(scope))).unwrap_or_default();
+        let text = build_export(scope);
         match std::fs::write(&path, text) {
             Ok(()) => {
                 report(format!("Exported to {}.", path.display()));
@@ -267,6 +492,7 @@ fn export_settings(scope: Scope) {
 
 pub fn render(g: &Gpui) -> Div {
     let status = STATUS.lock().ok().and_then(|status| *status);
+    let heading = |title, text| g.text_block(&SharedString::new(title), &SharedString::new(text));
     let row = || {
         g.style(g.flex(g.div()), |style| {
             style.px::<2>(style.layout.gap, 8.0);
@@ -275,14 +501,14 @@ pub fn render(g: &Gpui) -> Div {
     };
     let mut page = g.child(
         g.stack(16.0),
-        g.text_block(
+        heading(
             "Backup & Restore",
-            "Import and export your Equicord settings as a JSON file. This allows you to easily transfer your settings to another device, or recover them after reinstalling Equicord or Discord.",
+            "Import and export your Equicord settings as a JSON file or via the clipboard. This allows you to easily transfer your settings to another device, or recover them after reinstalling Equicord or Discord.",
         ),
     );
     let warning = g.rich_text(
         &[(
-            "Importing a settings file will overwrite your current settings. Make sure to export a backup first if you want to keep your current configuration.",
+            "Importing a settings backup will overwrite your current settings. Make sure to export a backup first if you want to keep your current configuration.",
             None,
         )],
         14.0,
@@ -290,57 +516,69 @@ pub fn render(g: &Gpui) -> Div {
         |_| {},
     );
     page = g.child(page, g.notice("icons/Warning.svg", YELLOW, warning));
-    page = g.child(page, g.text_block("What's included in a backup", "• Plugin Settings"));
+    page = g.child(
+        page,
+        heading(
+            "What's included in a backup",
+            "• Plugin Settings & Enabled Plugins\n• Equicord Client Preferences, QuickCSS & Plugin Data (All Settings)",
+        ),
+    );
+    if RESTART.load(Ordering::Relaxed) {
+        let banner = g.child(
+            g.card(8.0, 12.0, SURFACE, true),
+            g.text("Restart required to apply imported settings.", 14.0, 600.0, TEXT),
+        );
+        let banner = g.child(banner, g.button(row(), "Restart Now", PRIMARY, relaunch::request));
+        page = g.child(page, banner);
+    }
     page = g.child(page, g.divider());
     page = g.child(
         page,
-        g.text_block(
+        heading(
             "Import Settings",
-            "Select a previously exported settings file to restore your configuration. This will replace all your current settings with the ones from the backup.",
+            "Select a previously exported settings file or paste from your clipboard to restore your configuration. This will replace all your current settings with the ones from the backup.",
         ),
     );
     let import = g.button_for(
         row(),
         "Import All Settings",
         "Import All Settings",
-        Variant::Secondary,
+        SECONDARY,
         import_all,
     );
-    page = g.child(
-        page,
-        g.button_for(
-            import,
-            "Import Plugins",
-            "Import Plugins",
-            Variant::Primary,
-            import_plugins,
-        ),
+    let import = g.button_for(import, "Import Plugins", "Import Plugins", PRIMARY, import_plugins);
+    let import = g.button_for(
+        import,
+        "Restore from Clipboard",
+        "Restore from Clipboard",
+        SECONDARY,
+        import_clipboard,
     );
+    page = g.child(page, import);
     page = g.child(page, g.divider());
     page = g.child(
         page,
-        g.text_block(
+        heading(
             "Export Settings",
-            "Download your current settings as a backup file. You can export everything at once, or choose to export only specific parts of your configuration.",
+            "Download your current settings as a backup file or copy them to the clipboard. You can export everything at once, or choose to export only specific parts of your configuration.",
         ),
     );
     let export = g.button_for(
         row(),
         "Export All Settings",
         "Export All Settings",
-        Variant::Secondary,
+        SECONDARY,
         export_all,
     );
-    page = g.child(
-        page,
-        g.button_for(
-            export,
-            "Export Plugins",
-            "Export Plugins",
-            Variant::Primary,
-            export_plugins,
-        ),
+    let export = g.button_for(export, "Export Plugins", "Export Plugins", PRIMARY, export_plugins);
+    let export = g.button_for(
+        export,
+        "Copy Backup to Clipboard",
+        "Copy Backup to Clipboard",
+        SECONDARY,
+        copy_backup_clipboard,
     );
+    page = g.child(page, export);
     if let Some(status) = status {
         page = g.child(page, g.text(status, 14.0, 0.0, MUTED));
     }
@@ -352,13 +590,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_all_scope_holds_the_top_level_toggles_and_theme_lists() {
+    fn only_the_all_scope_holds_the_top_level_toggles() {
         let all: Vec<String> = keys(Scope::All).map(|(key, _)| key).collect();
         let plugins: Vec<String> = keys(Scope::Plugins).map(|(key, _)| key).collect();
         for toggle in &TOGGLES {
             assert!(all.iter().any(|key| key == toggle.key), "{}", toggle.key);
         }
-        assert_eq!(all[TOGGLES.len()..TOGGLES.len() + 3], THEME_LISTS);
-        assert_eq!(all[TOGGLES.len() + 3..], plugins[..]);
+        let extra = extra_backup_keys(Scope::All).len();
+        assert_eq!(all.len(), plugins.len() + TOGGLES.len() + extra);
+        assert_eq!(all[TOGGLES.len() + extra..], plugins[..]);
     }
 }

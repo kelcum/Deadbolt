@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 use rquickjs::context::EvalOptions;
@@ -10,22 +10,15 @@ use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Persistent, Runti
 use serde_json::{json, Value};
 
 use super::{Source, Task};
-use crate::api::chrome::{self, Bar};
 use crate::api::gateway::{self, Verdict};
-use crate::api::message_render::{self, Rendered};
-use crate::api::profiles::{self, Surface};
 use crate::api::settings_model::{Choice, Choices, Literal, Setting};
-use crate::api::{channel_list, guild_badges};
-use crate::api::{
-    chat_bar, context_menu, keybinds, message_popover, notifications, plugin_ui, rest, settings_model, stores,
-};
+use crate::api::{rest, settings_model};
 use crate::patches::declared;
 use crate::plugins::{self, Plugin};
-use crate::utils::files;
 use crate::utils::image::Image;
 use crate::{home, log};
 
-const PRELUDE: &str = include_str!("prelude.js");
+const PRELUDE: &str = include_str!(concat!(env!("OUT_DIR"), "/prelude.min.js"));
 const TASK_LIMIT: Duration = Duration::from_secs(2);
 // How long past a time limit the jobs still queued keep being run.
 const FLUSH_LIMIT: Duration = Duration::from_millis(50);
@@ -36,24 +29,6 @@ const MAX_STRIKES: u32 = 3;
 const OWN_TIME: Duration = Duration::from_millis(50);
 const MAX_EXCUSED: u32 = 10;
 
-type Subscriptions = HashMap<(Kind, String), (u64, Vec<String>)>;
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Kind {
-    Before,
-    After,
-}
-
-impl Kind {
-    fn from_js(kind: &str) -> Option<Kind> {
-        match kind {
-            "before" => Some(Kind::Before),
-            "after" => Some(Kind::After),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Default)]
 struct Shared {
     owner: gateway::Owner,
@@ -62,19 +37,20 @@ struct Shared {
     next_timer: Cell<u32>,
     next_request: Cell<u32>,
     timers: RefCell<BTreeMap<(Instant, u32), String>>,
-    subscriptions: RefCell<Subscriptions>,
+    subscriptions: RefCell<HashMap<(String, String), (u64, Vec<String>)>>,
     settings: RefCell<HashMap<String, Value>>,
-    renderers: RefCell<HashSet<String>>,
-    profile_renderers: RefCell<HashSet<String>>,
-    member_renderers: RefCell<HashSet<String>>,
-    badgers: RefCell<HashSet<String>>,
-    channel_renderers: RefCell<HashSet<String>>,
+}
+
+struct LiveContext {
+    // Declared before `context` so the persistent value drops while its context is still alive.
+    bridge: Persistent<Object<'static>>,
+    context: Context,
 }
 
 struct Loaded {
     plugin: &'static Plugin,
-    context: Context,
-    bridge: Persistent<Object<'static>>,
+    source: Source,
+    live: Option<LiveContext>,
     running: bool,
     strikes: u32,
     excused: u32,
@@ -96,27 +72,46 @@ fn literal(value: &Value) -> Option<Literal> {
         Value::Bool(value) => Some(Literal::Bool(*value)),
         Value::Number(value) => value.as_f64().map(Literal::Number),
         Value::String(value) => Some(Literal::Text(leak(value))),
-        Value::Null | Value::Array(_) | Value::Object(_) => Some(Literal::Json(Box::leak(Box::new(value.clone())))),
+        _ => None,
     }
 }
 
 fn settings(name: &str, defined: &Value) -> &'static [Setting] {
     let mut out = Vec::new();
     for def in defined.as_array().into_iter().flatten() {
-        let (Some(key), Some(default)) = (def["key"].as_str(), literal(&def["default"])) else {
-            log(&format!("{name}: setting {} has no usable default", def["key"]));
+        let Some(key) = def["key"].as_str() else {
             continue;
         };
-        let kind = match plugin_ui::kind(def) {
-            Ok(kind) => kind,
-            Err(err) => {
-                log(&format!("{name}: setting {key} has an {err}"));
-                continue;
-            }
-        };
-        let default = match kind {
-            settings_model::Kind::Custom => Literal::Json(Box::leak(Box::new(def["default"].clone()))),
-            _ => default,
+        if def["component"] == true {
+            out.push(Setting {
+                key: leak(&format!("plugins.{name}.{key}")),
+                label: leak(def["label"].as_str().unwrap_or(key)),
+                description: leak(def["description"].as_str().unwrap_or("")),
+                default: Literal::Component,
+                choices: Choices::Free,
+                restart_needed: def["restartNeeded"] == true,
+                hidden: def["hidden"] == true,
+                requires: None,
+            });
+            continue;
+        }
+        if def["custom"] == true {
+            let default_json = def["default"].to_string();
+            out.push(Setting {
+                key: leak(&format!("plugins.{name}.{key}")),
+                label: leak(def["label"].as_str().unwrap_or(key)),
+                description: leak(def["description"].as_str().unwrap_or("")),
+                default: Literal::Custom(leak(&default_json)),
+                choices: Choices::Free,
+                restart_needed: def["restartNeeded"] == true,
+                hidden: true,
+                requires: None,
+            });
+            continue;
+        }
+        let Some(default) = literal(&def["default"]) else {
+            log(&format!("{name}: setting {} has no usable default", def["key"]));
+            continue;
         };
         let list: Vec<Choice> = def["choices"]
             .as_array()
@@ -135,31 +130,67 @@ fn settings(name: &str, defined: &Value) -> &'static [Setting] {
             (false, false) => Choices::Options(Vec::leak(list)),
         };
         out.push(Setting {
-            key: leak(&plugins::setting_key(name, key)),
-            label: leak(def["title"].as_str().unwrap_or(key)),
+            key: leak(&format!("plugins.{name}.{key}")),
+            label: leak(def["label"].as_str().unwrap_or(key)),
             description: leak(def["description"].as_str().unwrap_or("")),
             default,
             choices,
             restart_needed: def["restartNeeded"] == true,
             hidden: def["hidden"] == true,
             requires: None,
-            kind,
-            placeholder: leak(def["placeholder"].as_str().unwrap_or("")),
-            validated: def["validated"] == true,
         });
     }
     Vec::leak(out)
 }
 
+fn fits_pending(def: &Value, value: &Value) -> bool {
+    if def["component"] == true {
+        return false;
+    }
+    if def["custom"] == true {
+        return value.to_string().len() <= settings_model::TEXT_LIMIT;
+    }
+    let choices = def["choices"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if !choices.is_empty() && def["marks"] != true {
+        return choices.iter().any(|choice| {
+            let expected = &choice["value"];
+            match (expected.as_f64(), value.as_f64()) {
+                (Some(a), Some(b)) => a == b,
+                _ => expected == value,
+            }
+        });
+    }
+    match (&def["default"], value) {
+        (Value::Bool(_), Value::Bool(_)) => true,
+        (Value::Number(_), Value::Number(_)) => true,
+        (Value::String(_), Value::String(text)) => text.len() <= settings_model::TEXT_LIMIT,
+        _ => false,
+    }
+}
+
 // Whether a plugin may read or store this value under this key. A key the
 // plugin has not declared, or not yet, takes any scalar.
-fn fits(owner: &str, key: &str, value: &Value) -> bool {
-    let declared = plugins::named(owner).and_then(|plugin| plugin.settings.iter().find(|setting| setting.key == key));
-    match (declared, value) {
-        (Some(setting), _) => setting.accepts(value),
-        (None, Value::Bool(_) | Value::Number(_)) => true,
-        (None, Value::String(text)) => text.len() <= settings_model::TEXT_LIMIT,
-        (None, Value::Null | Value::Array(_) | Value::Object(_)) => false,
+fn fits(shared: &Shared, owner: &str, full_key: &str, raw_key: &str, value: &Value) -> bool {
+    let declared = plugins::all()
+        .into_iter()
+        .find(|plugin| plugin.name == owner)
+        .and_then(|plugin| plugin.settings.iter().find(|setting| setting.key == full_key));
+    if let Some(setting) = declared {
+        return setting.accepts(value);
+    }
+    if let Some(pending) = shared
+        .settings
+        .borrow()
+        .get(owner)
+        .and_then(Value::as_array)
+        .and_then(|defs| defs.iter().find(|def| def["key"].as_str() == Some(raw_key)))
+    {
+        return fits_pending(pending, value);
+    }
+    match value {
+        Value::Bool(_) | Value::Number(_) => true,
+        Value::String(text) => text.len() <= settings_model::TEXT_LIMIT,
+        Value::Null | Value::Array(_) | Value::Object(_) => false,
     }
 }
 
@@ -167,8 +198,8 @@ fn storage_path(name: &str) -> PathBuf {
     home().join("plugins-data").join(format!("{name}.json"))
 }
 
-fn unsubscribe(shared: &Shared, name: &str, kind: Kind, event: &str) {
-    let key = (kind, event.to_owned());
+fn unsubscribe(shared: &Shared, name: &str, kind: &str, event: &str) {
+    let key = (kind.to_owned(), event.to_owned());
     let mut subscriptions = shared.subscriptions.borrow_mut();
     if let Some((id, names)) = subscriptions.get_mut(&key) {
         names.retain(|other| other != name);
@@ -187,11 +218,65 @@ fn add_timer(shared: &Shared, name: &str, id: u32, wait: f64) {
         .insert((Instant::now() + wait, id), name.to_owned());
 }
 
-fn settle(plugin: String, id: u32) -> impl FnOnce(Result<rest::Response, rest::RestError>) + Send + 'static {
+fn b64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn b64_decode(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity((s.len() / 4) * 3);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in s.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            _ => continue,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    out
+}
+
+fn settle(plugin: String, id: u32, include_bytes: bool) -> impl FnOnce(Result<rest::Response, String>) + Send + 'static {
     move |result| {
         let json = match result {
-            Ok(response) => json!({ "status": response.status, "headers": response.headers, "text": response.text }),
-            Err(error) => json!({ "error": error.to_string() }),
+            Ok(mut response) => {
+                let effective_url = response.headers.remove("x-equicord-effective-url");
+                let mut payload = json!({
+                    "status": response.status,
+                    "headers": response.headers,
+                    "text": response.text,
+                });
+                if let Some(url) = effective_url {
+                    payload["url"] = Value::String(url);
+                }
+                if include_bytes && response.bytes.len() <= 8 * 1024 * 1024 {
+                    payload["bytesBase64"] = Value::String(b64_encode(&response.bytes));
+                }
+                payload
+            }
+            Err(error) => json!({ "error": error }),
         };
         super::send(Task::Settled {
             plugin,
@@ -203,386 +288,743 @@ fn settle(plugin: String, id: u32) -> impl FnOnce(Result<rest::Response, rest::R
 
 fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Result<Object<'js>> {
     let host = Object::new(ctx.clone())?;
-    macro_rules! set {
-        ($key:literal, $function:expr) => {
-            host.set($key, Function::new(ctx.clone(), $function)?)?
-        };
-    }
     let owner = name.to_owned();
-    set!("log", move |level: String, message: String| {
-        log(&format!(
-            "{owner}: {}{message}",
-            if level == "info" {
-                String::new()
-            } else {
-                format!("{level}: ")
-            }
-        ));
-    });
-    let owner = name.to_owned();
-    set!("getSetting", move |key: String| {
-        let key = plugins::setting_key(&owner, &key);
-        settings_model::value(&key)
-            .filter(|value| fits(&owner, &key, value))
-            .map(|value| value.to_string())
-    });
-    let owner = name.to_owned();
-    set!("setSetting", move |key: String, json: String| {
-        let Ok(value) = serde_json::from_str(&json) else {
-            return false;
-        };
-        let key = plugins::setting_key(&owner, &key);
-        if !fits(&owner, &key, &value) {
-            return false;
-        }
-        settings_model::put(&key, value);
-        true
-    });
+    host.set(
+        "log",
+        Function::new(ctx.clone(), move |level: String, message: String| {
+            log(&format!(
+                "{owner}: {}{message}",
+                if level == "info" {
+                    String::new()
+                } else {
+                    format!("{level}: ")
+                }
+            ));
+        })?,
+    )?;
     let (owner, state) = (name.to_owned(), shared.clone());
-    set!("defineSettings", move |json: String| {
-        let defined = serde_json::from_str(&json).unwrap_or_default();
-        state.settings.borrow_mut().insert(owner.clone(), defined);
-    });
-    let owner = name.to_owned();
-    set!("settingFlags", move |json: String| {
-        plugin_ui::set_flags(&owner, &serde_json::from_str(&json).unwrap_or_default());
-    });
-    let owner = name.to_owned();
-    set!("settingError", move |key: String, error: Option<String>| {
-        plugin_ui::set_error(&plugins::setting_key(&owner, &key), error);
-    });
-    let owner = name.to_owned();
-    set!("openModal", move |json: String| {
-        let spec = serde_json::from_str(&json).unwrap_or_default();
-        match plugin_ui::open(&owner, &spec) {
-            Ok(id) => json!({ "value": id }),
-            Err(error) => json!({ "error": error }),
-        }
-        .to_string()
-    });
-    let owner = name.to_owned();
-    set!("updateModal", move |id: u32, json: String| {
-        plugin_ui::update(&owner, id, &serde_json::from_str(&json).unwrap_or_default()).err()
-    });
-    let owner = name.to_owned();
-    set!("closeModal", move |id: u32| plugin_ui::close(&owner, id));
+    host.set(
+        "getSetting",
+        Function::new(ctx.clone(), move |key: String| {
+            let full_key = format!("plugins.{owner}.{key}");
+            settings_model::value(&full_key)
+                .filter(|value| fits(&state, &owner, &full_key, &key, value))
+                .map(|value| value.to_string())
+        })?,
+    )?;
     let (owner, state) = (name.to_owned(), shared.clone());
-    set!("subscribe", move |kind: String, event: String| {
-        let Some(kind) = Kind::from_js(&kind) else {
-            log(&format!("{owner}: unknown gateway kind {kind}"));
-            return;
-        };
-        let mut subscriptions = state.subscriptions.borrow_mut();
-        let entry = subscriptions.entry((kind, event.clone())).or_insert_with(|| {
-            let id = match kind {
-                Kind::Before => gateway::before(state.owner, &event, super::ask),
-                Kind::After => gateway::after(state.owner, &event, |event, data| {
-                    super::send_after(event, data);
-                }),
+    host.set(
+        "setSetting",
+        Function::new(ctx.clone(), move |key: String, json: String| {
+            let Ok(value) = serde_json::from_str(&json) else {
+                return false;
             };
-            (id, Vec::new())
-        });
-        entry.1.push(owner.clone());
-    });
+            let full_key = format!("plugins.{owner}.{key}");
+            if !fits(&state, &owner, &full_key, &key, &value) {
+                return false;
+            }
+            settings_model::put(&full_key, value);
+            true
+        })?,
+    )?;
     let (owner, state) = (name.to_owned(), shared.clone());
-    set!("unsubscribe", move |kind: String, event: String| {
-        if let Some(kind) = Kind::from_js(&kind) {
-            unsubscribe(&state, &owner, kind, &event);
-        }
-    });
+    host.set(
+        "defineSettings",
+        Function::new(ctx.clone(), move |json: String| {
+            let defined = serde_json::from_str(&json).unwrap_or_default();
+            state.settings.borrow_mut().insert(owner.clone(), defined);
+        })?,
+    )?;
     let (owner, state) = (name.to_owned(), shared.clone());
-    set!("setTimer", move |wait: f64| {
-        let id = state.next_timer.get() + 1;
-        state.next_timer.set(id);
-        add_timer(&state, &owner, id, wait);
-        id
-    });
-    let (owner, state) = (name.to_owned(), shared.clone());
-    set!("restartTimer", move |id: u32, wait: f64| {
-        add_timer(&state, &owner, id, wait);
-    });
-    let (owner, state) = (name.to_owned(), shared.clone());
-    set!("clearTimer", move |id: u32| {
-        state
-            .timers
-            .borrow_mut()
-            .retain(|(_, other), name| *other != id || *name != owner);
-    });
-    let owner = name.to_owned();
-    set!("readStorage", move || std::fs::read_to_string(storage_path(&owner))
-        .ok());
-    let owner = name.to_owned();
-    set!("writeStorage", move |json: String| {
-        if let Err(err) = files::replace(&storage_path(&owner), json) {
-            log(&format!("{owner}: storage could not be saved: {err}"));
-        }
-    });
-    let state = shared.clone();
-    set!("requestId", move || {
-        let id = state.next_request.get() + 1;
-        state.next_request.set(id);
-        id
-    });
-    let owner = name.to_owned();
-    set!("request", move |id: u32, json: String| {
-        rest::send(&json, settle(owner.clone(), id));
-    });
-    let owner = name.to_owned();
-    set!("fetch", move |id: u32, json: String| {
-        let request: Value = serde_json::from_str(&json).unwrap_or_default();
-        match request["body"].as_str() {
-            Some(body) => rest::external_raw(&request, body.as_bytes().to_vec(), settle(owner.clone(), id)),
-            None => rest::external(&request, settle(owner.clone(), id)),
-        }
-    });
-    set!("getUser", |id: String| {
-        let id = discord_types::shared::ids::UserId::new(id.parse().ok()?);
-        #[cfg(windows)]
-        if let Some(user) = crate::api::users::get(id) {
-            return Some(user.to_string());
-        }
-        let user = stores::user(id)?;
-        Some(json!({ "id": user["id"], "username": user["username"], "globalName": user["global_name"], "avatar": user["avatar"] }).to_string())
-    });
-    set!("dispatch", |event: String, data: String| gateway::dispatch_local(
-        &event, &data
-    )
-    .err());
-    set!("queryStore", |method: String, args: String| {
-        let args: Vec<Value> = serde_json::from_str(&args).unwrap_or_default();
-        match stores::query(&method, &args) {
-            Ok(value) => json!({ "value": value }),
-            Err(error) => json!({ "error": error }),
-        }
-        .to_string()
-    });
-    let owner = name.to_owned();
-    set!("addMenuItem", move |menu: String, spec: String| {
-        let added = context_menu::Menu::parse(&menu)
-            .ok_or_else(|| format!("unknown menu {menu}"))
-            .and_then(|menu| {
-                let spec = serde_json::from_str(&spec).map_err(|err| err.to_string())?;
-                context_menu::add(&owner, menu, &spec)
+    host.set(
+        "subscribe",
+        Function::new(ctx.clone(), move |kind: String, event: String| {
+            let mut subscriptions = state.subscriptions.borrow_mut();
+            let entry = subscriptions.entry((kind.clone(), event.clone())).or_insert_with(|| {
+                let id = if kind == "before" {
+                    gateway::before(state.owner, &event, super::ask)
+                } else {
+                    gateway::after(state.owner, &event, |event, data| {
+                        super::send_after(event, data);
+                    })
+                };
+                (id, Vec::new())
             });
-        match added {
-            Ok(ids) => json!({ "value": ids }),
-            Err(error) => json!({ "error": error }),
-        }
-        .to_string()
-    });
-    let owner = name.to_owned();
-    set!("removeMenuItem", move |id: u32| context_menu::remove(&owner, id));
-    let owner = name.to_owned();
-    set!("provideMenu", move |menu: String, on: bool| {
-        context_menu::Menu::parse(&menu)
-            .map(|menu| context_menu::provide(&owner, menu, on))
-            .ok_or_else(|| format!("unknown menu {menu}"))
-            .err()
-    });
-    let owner = name.to_owned();
-    set!("answerMenu", move |serial: f64, rows: String| {
-        let answered = serde_json::from_str(&rows)
-            .map_err(|err| err.to_string())
-            .and_then(|rows| context_menu::answer(&owner, serial as usize, &rows));
-        match answered {
-            Ok(ids) => json!({ "value": ids }),
-            Err(error) => json!({ "error": error }),
-        }
-        .to_string()
-    });
-    let owner = name.to_owned();
-    set!("addChatBarButton", move |icon: String, tooltip: String| {
-        match chat_bar::add(&owner, &icon, &tooltip) {
-            Ok(id) => json!({ "value": id }),
-            Err(error) => json!({ "error": error }),
-        }
-        .to_string()
-    });
-    let owner = name.to_owned();
-    set!("setChatBarActive", move |id: u32, active: bool| chat_bar::set_active(
-        &owner, id, active
-    ));
-    let owner = name.to_owned();
-    set!("removeChatBarButton", move |id: u32| chat_bar::remove(&owner, id));
-    let owner = name.to_owned();
-    set!("addPopoverButton", move |icon: String, label: String| {
-        match message_popover::add(&owner, &icon, &label) {
-            Ok(id) => json!({ "value": id }),
-            Err(error) => json!({ "error": error }),
-        }
-        .to_string()
-    });
-    let owner = name.to_owned();
-    set!("removePopoverButton", move |id: u32| message_popover::remove(
-        &owner, id
-    ));
-    let owner = name.to_owned();
-    set!("addChromeItem", move |bar: String,
-                                icon: Option<String>,
-                                text: Option<String>,
-                                tooltip: String| {
-        let added = Bar::parse(&bar)
-            .ok_or_else(|| format!("unknown bar {bar}"))
-            .and_then(|bar| chrome::add(&owner, bar, icon.as_deref(), text.as_deref(), &tooltip));
-        match added {
-            Ok(id) => json!({ "value": id }),
-            Err(error) => json!({ "error": error }),
-        }
-        .to_string()
-    });
-    let owner = name.to_owned();
-    set!("setChromeActive", move |id: u32, active: bool| chrome::set_active(
-        &owner, id, active
-    ));
-    let owner = name.to_owned();
-    set!("removeChromeItem", move |id: u32| chrome::remove(&owner, id));
+            entry.1.push(owner.clone());
+        })?,
+    )?;
     let (owner, state) = (name.to_owned(), shared.clone());
-    set!("badges", move |badges: bool| {
-        let mut badgers = state.badgers.borrow_mut();
-        if badges {
-            badgers.insert(owner.clone());
-        } else {
-            badgers.remove(&owner);
-        }
-        guild_badges::set_renderers(badgers.len());
-    });
-    set!("rebadge", |guild: Option<String>| {
-        match guild.map(|guild| guild.parse()) {
-            Some(Ok(guild)) => guild_badges::refresh(Some(guild)),
-            Some(Err(_)) => {}
-            None => guild_badges::refresh(None),
-        }
-    });
+    host.set(
+        "unsubscribe",
+        Function::new(ctx.clone(), move |kind: String, event: String| {
+            unsubscribe(&state, &owner, &kind, &event);
+        })?,
+    )?;
     let (owner, state) = (name.to_owned(), shared.clone());
-    set!("channelRenders", move |renders: bool| {
-        let mut renderers = state.channel_renderers.borrow_mut();
-        if renders {
-            renderers.insert(owner.clone());
-        } else {
-            renderers.remove(&owner);
-        }
-        channel_list::set_renderers(renderers.len());
-    });
-    set!("rerenderChannels", |channel: Option<String>| {
-        match channel.map(|channel| channel.parse()) {
-            Some(Ok(channel)) => channel_list::refresh(Some(channel)),
-            Some(Err(_)) => {}
-            None => channel_list::refresh(None),
-        }
-    });
-    let owner = name.to_owned();
-    set!("addKeybind", move |keys: String, prevent: bool| {
-        match keybinds::add(&owner, &keys, prevent) {
-            Ok(id) => json!({ "value": id }),
-            Err(error) => json!({ "error": error }),
-        }
-        .to_string()
-    });
-    let owner = name.to_owned();
-    set!("removeKeybind", move |id: u32| keybinds::remove(&owner, id));
-    set!("keyModifiers", || {
-        let held = keybinds::modifiers();
-        json!({ "ctrl": held.ctrl, "alt": held.alt, "shift": held.shift, "meta": held.meta }).to_string()
-    });
-    set!("showNotification", |title: String,
-                              body: String,
-                              icon: Option<String>| {
-        match notifications::show_desktop(&title, &body, icon) {
-            Ok(id) => json!({ "value": id }),
-            Err(error) => json!({ "error": error }),
-        }
-        .to_string()
-    });
+    host.set(
+        "setTimer",
+        Function::new(ctx.clone(), move |wait: f64| {
+            let id = state.next_timer.get().wrapping_add(1).max(1);
+            state.next_timer.set(id);
+            add_timer(&state, &owner, id, wait);
+            id
+        })?,
+    )?;
     let (owner, state) = (name.to_owned(), shared.clone());
-    set!("renders", move |renders: bool| {
-        let mut renderers = state.renderers.borrow_mut();
-        if renders {
-            renderers.insert(owner.clone());
-        } else {
-            renderers.remove(&owner);
-        }
-        message_render::set_renderers(renderers.len());
-    });
+    host.set(
+        "restartTimer",
+        Function::new(ctx.clone(), move |id: u32, wait: f64| {
+            add_timer(&state, &owner, id, wait);
+        })?,
+    )?;
     let (owner, state) = (name.to_owned(), shared.clone());
-    set!("profileRenders", move |surface: String, renders: bool| {
-        let (surface, renderers) = match surface.as_str() {
-            "profile" => (Surface::Profile, &state.profile_renderers),
-            "member" => (Surface::Member, &state.member_renderers),
-            _ => return,
-        };
-        let mut renderers = renderers.borrow_mut();
-        if renders {
-            renderers.insert(owner.clone());
-        } else {
-            renderers.remove(&owner);
-        }
-        profiles::set_renderers(surface, renderers.len());
-        if surface == Surface::Member {
-            channel_list::set_member_renderers(renderers.len());
-        }
-    });
-    set!("rerenderProfiles", |user: Option<String>| {
-        match user.map(|user| user.parse()) {
-            Some(Ok(user)) => profiles::refresh(Some(user)),
-            Some(Err(_)) => return,
-            None => profiles::refresh(None),
-        }
-        channel_list::refresh(None);
-    });
-    set!("rerender", |message: Option<String>| {
-        match message.map(|message| message.parse()) {
-            Some(Ok(message)) => message_render::refresh(Some(message)),
-            Some(Err(_)) => {}
-            None => message_render::refresh(None),
-        }
-    });
-    set!("natives", plugins::natives::names);
-    set!("callNative", |name: String, args: String| {
-        let args = serde_json::from_str(&args).unwrap_or_default();
-        match plugins::natives::call(&name, &args) {
-            Ok(value) => json!({ "value": value }),
-            Err(error) => json!({ "error": error }),
-        }
-        .to_string()
-    });
-    set!("action", |name: String, args: String| {
-        let args: Value = serde_json::from_str(&args).unwrap_or_default();
-        #[cfg(windows)]
-        let result = crate::api::actions::call(&name, &args);
-        #[cfg(not(windows))]
-        let result: Result<Value, String> = {
-            drop(args);
-            Err(format!("{name} is not available on this platform"))
-        };
-        match result {
-            Ok(value) => json!({ "value": value }),
-            Err(error) => json!({ "error": error }),
-        }
-        .to_string()
-    });
+    host.set(
+        "clearTimer",
+        Function::new(ctx.clone(), move |id: u32| {
+            state
+                .timers
+                .borrow_mut()
+                .retain(|(_, other), name| *other != id || *name != owner);
+        })?,
+    )?;
     let owner = name.to_owned();
-    set!("actionLater", move |id: u32, name: String, args: String| {
-        let args: Value = serde_json::from_str(&args).unwrap_or_default();
-        let plugin = owner.clone();
-        let done = move |result: Result<Value, String>| {
-            let json = match result {
+    host.set(
+        "readStorage",
+        Function::new(ctx.clone(), move || std::fs::read_to_string(storage_path(&owner)).ok())?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "writeStorage",
+        Function::new(ctx.clone(), move |json: String| {
+            let path = storage_path(&owner);
+            let tmp = path.with_extension("json.tmp");
+            let written = std::fs::create_dir_all(home().join("plugins-data"))
+                .and_then(|()| std::fs::write(&tmp, json))
+                .and_then(|()| std::fs::rename(&tmp, &path));
+            if let Err(err) = written {
+                log(&format!("{owner}: storage could not be saved: {err}"));
+            } else if owner == "CustomSounds" {
+                crate::api::audio::invalidate_custom_sounds_cache();
+            }
+        })?,
+    )?;
+    let state = shared.clone();
+    host.set(
+        "requestId",
+        Function::new(ctx.clone(), move || {
+            let id = state.next_request.get().wrapping_add(1).max(1);
+            state.next_request.set(id);
+            id
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "request",
+        Function::new(ctx.clone(), move |id: u32, json: String| {
+            rest::send(&json, settle(owner.clone(), id, false));
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "fetch",
+        Function::new(ctx.clone(), move |id: u32, json: String| {
+            let request: Value = serde_json::from_str(&json).unwrap_or_default();
+            if let Some(b64) = request["bodyBase64"].as_str() {
+                rest::external_raw(&request, b64_decode(b64), settle(owner.clone(), id, true));
+            } else if let Some(body) = request["body"].as_str() {
+                rest::external_raw(&request, body.as_bytes().to_vec(), settle(owner.clone(), id, true));
+            } else {
+                rest::external(&request, settle(owner.clone(), id, true));
+            }
+        })?,
+    )?;
+    host.set(
+        "getUser",
+        Function::new(ctx.clone(), |id: String| {
+            #[cfg(any(windows, target_os = "macos"))]
+            return id
+                .parse()
+                .ok()
+                .and_then(crate::api::users::get)
+                .map(|user| user.to_string());
+            #[cfg(not(any(windows, target_os = "macos")))]
+            return {
+                let _ = id;
+                None::<String>
+            };
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "pickFile",
+        Function::new(ctx.clone(), move |id: u32| {
+            let plugin = owner.clone();
+            std::thread::spawn(move || {
+                let payload = match crate::components::settings::tabs::backup_restore::pick_json_path(None) {
+                    None => json!({ "file": true, "cancelled": true }),
+                    Some(path) => match std::fs::read_to_string(&path) {
+                        Ok(text) if text.len() <= settings_model::TEXT_LIMIT * 4 => {
+                            json!({ "file": true, "text": text })
+                        }
+                        Ok(_) => json!({ "file": true, "error": "file is too large" }),
+                        Err(err) => json!({ "file": true, "error": err.to_string() }),
+                    },
+                };
+                super::send(Task::Settled {
+                    plugin,
+                    id,
+                    json: payload.to_string(),
+                });
+            });
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "saveFile",
+        Function::new(ctx.clone(), move |id: u32, default_name: String, content: String| {
+            let plugin = owner.clone();
+            std::thread::spawn(move || {
+                let payload =
+                    match crate::components::settings::tabs::backup_restore::pick_json_path(Some(&default_name)) {
+                        None => json!({ "file": true, "saved": false }),
+                        Some(path) => match std::fs::write(&path, content) {
+                            Ok(()) => json!({ "file": true, "saved": true }),
+                            Err(err) => json!({ "file": true, "error": err.to_string() }),
+                        },
+                    };
+                super::send(Task::Settled {
+                    plugin,
+                    id,
+                    json: payload.to_string(),
+                });
+            });
+        })?,
+    )?;
+    host.set(
+        "storeQuery",
+        Function::new(ctx.clone(), |op: String, arg1: String, arg2: String| {
+            if op == "activeChannelId" {
+                let channel_id = crate::api::extensions::live_context().channel_id;
+                return if channel_id != 0 {
+                    Value::String(channel_id.to_string())
+                } else {
+                    Value::Null
+                }
+                .to_string();
+            }
+            crate::api::state::query_json(&op, &arg1, &arg2)
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "registerCommand",
+        Function::new(ctx.clone(), move |cmd: String, desc: String, usage: String| {
+            crate::api::commands::register(&owner, &cmd, &desc, &usage);
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "unregisterCommand",
+        Function::new(ctx.clone(), move |cmd: String| {
+            crate::api::commands::unregister(&owner, &cmd);
+        })?,
+    )?;
+    host.set(
+        "listCommands",
+        Function::new(ctx.clone(), || crate::api::commands::list().to_string())?,
+    )?;
+    host.set(
+        "dataStoreOp",
+        Function::new(ctx.clone(), |store: Option<String>, op: String, payload: String| {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+            match crate::api::datastore::dispatch(store.as_deref(), &op, &payload) {
                 Ok(value) => json!({ "value": value }),
                 Err(error) => json!({ "error": error }),
-            };
-            super::send(Task::Settled {
-                plugin,
-                id,
-                json: json.to_string(),
-            });
-        };
-        #[cfg(windows)]
-        crate::api::actions::call_async(&name, &args, done);
-        #[cfg(not(windows))]
-        {
-            drop(args);
-            done(Err(format!("{name} is not available on this platform")));
-        }
-    });
+            }
+            .to_string()
+        })?,
+    )?;
+    host.set(
+        "notificationOp",
+        Function::new(ctx.clone(), |op: String, payload: String| {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+            match op.as_str() {
+                "show" => {
+                    crate::api::notifications::show_rich(&payload);
+                    Value::Null.to_string()
+                }
+                "log" => crate::api::notifications::log_entries().to_string(),
+                "delete" => Value::Bool(
+                    payload["id"]
+                        .as_str()
+                        .is_some_and(crate::api::notifications::delete_entry),
+                )
+                .to_string(),
+                "clear" => {
+                    crate::api::notifications::clear_log();
+                    Value::Null.to_string()
+                }
+                _ => Value::Null.to_string(),
+            }
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "badgeOp",
+        Function::new(ctx.clone(), move |op: String, payload: String| {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+            match op.as_str() {
+                "add" => match crate::api::badges::register(&owner, &payload) {
+                    Ok(()) => json!({ "ok": true }),
+                    Err(error) => json!({ "error": error }),
+                },
+                "remove" => json!({
+                    "ok": payload["id"].as_str().is_some_and(|id| crate::api::badges::unregister(&owner, id))
+                }),
+                "get" => crate::api::badges::get_for_user(payload["userId"].as_str().unwrap_or_default()),
+                "list" => crate::api::badges::list_plugin_badges(),
+                _ => Value::Null,
+            }
+            .to_string()
+        })?,
+    )?;
+    host.set(
+        "cloudOp",
+        Function::new(ctx.clone(), |op: String| {
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            match op.as_str() {
+                "status" => return crate::components::settings::tabs::cloud::status().to_string(),
+                "push" => {
+                    crate::components::settings::tabs::cloud::trigger_push();
+                    return "true".to_owned();
+                }
+                "pull" => {
+                    crate::components::settings::tabs::cloud::trigger_pull();
+                    return "true".to_owned();
+                }
+                _ => {}
+            }
+            let _ = op;
+            json!({ "authenticated": false, "settingsSync": false, "direction": "manual", "url": "", "busy": false })
+                .to_string()
+        })?,
+    )?;
+    host.set(
+        "sendGateway",
+        Function::new(ctx.clone(), |op: u8, d_json: String| {
+            let d: Value = serde_json::from_str(&d_json).unwrap_or(Value::Null);
+            match crate::api::gateway::enqueue_send(op, &d) {
+                Ok(()) => json!({ "ok": true }),
+                Err(error) => json!({ "error": error }),
+            }
+            .to_string()
+        })?,
+    )?;
+    host.set(
+        "updateMessage",
+        Function::new(ctx.clone(), |channel_id: String, message_id: String, patch_json: String| {
+            let patch: Value = serde_json::from_str(&patch_json).unwrap_or_default();
+            let updated = crate::api::state::patch_message(&channel_id, &message_id, &patch);
+            let mut event_payload = patch;
+            if let Some(obj) = event_payload.as_object_mut() {
+                obj.insert("id".to_owned(), Value::from(message_id));
+                obj.insert("channel_id".to_owned(), Value::from(channel_id));
+            }
+            super::send_after("MESSAGE_UPDATE", &event_payload.to_string());
+            updated
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "extensionOp",
+        Function::new(ctx.clone(), move |op: String, payload: String| {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+            match op.as_str() {
+                "register" => {
+                    let slot = payload["slot"].as_str().unwrap_or_default();
+                    let target = payload["target"].as_str().unwrap_or_default();
+                    let id = payload["id"].as_str().unwrap_or_default();
+                    let meta = payload["meta"].clone();
+                    match crate::api::extensions::register(&owner, slot, target, id, meta) {
+                        Ok(()) => json!({ "ok": true }),
+                        Err(error) => json!({ "error": error }),
+                    }
+                }
+                "unregister" => {
+                    let slot = payload["slot"].as_str().unwrap_or_default();
+                    let target = payload["target"].as_str().unwrap_or_default();
+                    let id = payload["id"].as_str().unwrap_or_default();
+                    json!({ "ok": crate::api::extensions::unregister(&owner, slot, target, id) })
+                }
+                "update" => {
+                    let slot = payload["slot"].as_str().unwrap_or_default();
+                    let target = payload["target"].as_str().unwrap_or_default();
+                    let id = payload["id"].as_str().unwrap_or_default();
+                    let patch = payload["patch"].clone();
+                    json!({ "ok": crate::api::extensions::update(&owner, slot, target, id, patch) })
+                }
+                "list" => crate::api::extensions::list(
+                    payload["slot"].as_str().filter(|s| !s.is_empty()),
+                    payload["target"].as_str().filter(|s| !s.is_empty()),
+                ),
+                "counts" => crate::api::extensions::counts(),
+                "setHidden" => {
+                    let slot = payload["slot"].as_str().unwrap_or_default();
+                    let target_owner = payload["owner"].as_str().unwrap_or(&owner);
+                    let id = payload["id"].as_str().unwrap_or_default();
+                    let hidden = payload["hidden"].as_bool().unwrap_or(false);
+                    crate::api::extensions::set_hidden(slot, target_owner, id, hidden);
+                    json!({ "ok": true })
+                }
+                _ => Value::Null,
+            }
+            .to_string()
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "noticeOp",
+        Function::new(ctx.clone(), move |op: String, payload: String| {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+            match op.as_str() {
+                "show" => match crate::api::notices::show(&owner, &payload) {
+                    Ok(id) => json!({ "id": id }),
+                    Err(error) => json!({ "error": error }),
+                },
+                "pop" => crate::api::notices::pop().unwrap_or(Value::Null),
+                "dismiss" => json!({
+                    "ok": payload["id"].as_str().is_some_and(crate::api::notices::dismiss)
+                }),
+                "current" => crate::api::notices::current().unwrap_or(Value::Null),
+                "list" => crate::api::notices::list(),
+                _ => Value::Null,
+            }
+            .to_string()
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "styleOp",
+        Function::new(ctx.clone(), move |op: String, payload: String| {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+            match op.as_str() {
+                "getQuickCss" => json!({ "value": crate::api::styles::get_quick_css() }),
+                "setQuickCss" => match crate::api::styles::set_quick_css(payload["css"].as_str().unwrap_or_default()) {
+                    Ok(()) => json!({ "ok": true }),
+                    Err(error) => json!({ "error": error }),
+                },
+                "listThemes" => json!({ "value": crate::api::styles::list_themes() }),
+                "readTheme" => match crate::api::styles::read_theme(payload["name"].as_str().unwrap_or_default()) {
+                    Ok(css) => json!({ "value": css }),
+                    Err(error) => json!({ "error": error }),
+                },
+                "writeTheme" => match crate::api::styles::write_theme(
+                    payload["name"].as_str().unwrap_or_default(),
+                    payload["css"].as_str().unwrap_or_default(),
+                ) {
+                    Ok(()) => json!({ "ok": true }),
+                    Err(error) => json!({ "error": error }),
+                },
+                "deleteTheme" => match crate::api::styles::delete_theme(payload["name"].as_str().unwrap_or_default()) {
+                    Ok(()) => json!({ "ok": true }),
+                    Err(error) => json!({ "error": error }),
+                },
+                "register" => match crate::api::styles::register_style(
+                    &owner,
+                    payload["id"].as_str().unwrap_or_default(),
+                    payload["css"].as_str().unwrap_or_default(),
+                ) {
+                    Ok(()) => json!({ "ok": true }),
+                    Err(error) => json!({ "error": error }),
+                },
+                "setEnabled" => json!({
+                    "ok": crate::api::styles::set_style_enabled(
+                        &owner,
+                        payload["id"].as_str().unwrap_or_default(),
+                        payload["enabled"].as_bool().unwrap_or(true),
+                    )
+                }),
+                "unregister" => json!({
+                    "ok": crate::api::styles::unregister_style(&owner, payload["id"].as_str().unwrap_or_default())
+                }),
+                "list" => json!({ "value": crate::api::styles::list_styles() }),
+                _ => Value::Null,
+            }
+            .to_string()
+        })?,
+    )?;
+    host.set(
+        "userSettingsOp",
+        Function::new(ctx.clone(), |op: String, payload: String| {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+            match op.as_str() {
+                "get" => json!({ "value": crate::api::user_settings::get(payload["key"].as_str().unwrap_or_default()) }),
+                "getAll" => json!({ "value": crate::api::user_settings::get_all() }),
+                "getProto" => json!({ "value": crate::api::user_settings::get_proto() }),
+                "applyPatch" => {
+                    crate::api::user_settings::apply_local_patch(&payload["patch"]);
+                    json!({ "ok": true })
+                }
+                _ => Value::Null,
+            }
+            .to_string()
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "audioOp",
+        Function::new(ctx.clone(), move |op: String, payload: String| {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+            match op.as_str() {
+                "create" => {
+                    let url = payload["url"].as_str().unwrap_or_default();
+                    let vol = payload["volume"].as_f64().unwrap_or(1.0);
+                    let speed = payload["speed"].as_f64().unwrap_or(1.0);
+                    let looping = payload["loop"].as_bool().unwrap_or(false);
+                    match crate::api::audio::create(&owner, url, vol, speed, looping) {
+                        Ok(id) => json!({ "id": id }),
+                        Err(error) => json!({ "error": error }),
+                    }
+                }
+                "update" => {
+                    let id = payload["id"].as_u64().unwrap_or(0);
+                    let ok = crate::api::audio::update(
+                        &owner,
+                        id,
+                        payload["url"].as_str(),
+                        payload["volume"].as_f64(),
+                        payload["speed"].as_f64(),
+                        payload["loop"].as_bool(),
+                    );
+                    json!({ "ok": ok })
+                }
+                "play" => {
+                    let id = payload["id"].as_u64().unwrap_or(0);
+                    match crate::api::audio::play(
+                        &owner,
+                        id,
+                        payload["url"].as_str(),
+                        payload["volume"].as_f64(),
+                        payload["speed"].as_f64(),
+                    ) {
+                        Ok(()) => json!({ "ok": true }),
+                        Err(error) => json!({ "error": error }),
+                    }
+                }
+                "stop" => json!({ "ok": crate::api::audio::stop(&owner, payload["id"].as_u64().unwrap_or(0)) }),
+                "delete" => json!({ "ok": crate::api::audio::delete(&owner, payload["id"].as_u64().unwrap_or(0)) }),
+                "isPlaying" => json!({ "value": crate::api::audio::is_playing(&owner, payload["id"].as_u64().unwrap_or(0)) }),
+                "list" => json!({ "value": crate::api::audio::list() }),
+                "setVolumeScale" => {
+                    crate::api::audio::set_volume_scale(&owner, payload["scale"].as_f64().unwrap_or(1.0));
+                    json!({ "ok": true })
+                }
+                "setSoundVolume" => {
+                    crate::api::audio::set_sound_volume(
+                        &owner,
+                        payload["match"].as_str().unwrap_or_default(),
+                        payload["scale"].as_f64().unwrap_or(1.0),
+                    );
+                    json!({ "ok": true })
+                }
+                "setSoundRemap" => {
+                    crate::api::audio::set_sound_remap(
+                        &owner,
+                        payload["match"].as_str().unwrap_or_default(),
+                        payload["target"].as_str().unwrap_or_default(),
+                    );
+                    json!({ "ok": true })
+                }
+                "setUrlRewrite" => match crate::api::audio::set_url_rewrite(
+                    &owner,
+                    payload["match"].as_str().unwrap_or_default(),
+                    payload["url"].as_str().unwrap_or_default(),
+                ) {
+                    Ok(()) => json!({ "ok": true }),
+                    Err(error) => json!({ "error": error }),
+                },
+                "clearRules" => {
+                    crate::api::audio::clear_rules(&owner);
+                    json!({ "ok": true })
+                }
+                _ => Value::Null,
+            }
+            .to_string()
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "localSocketOp",
+        Function::new(ctx.clone(), move |op: String, payload: String| {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+            match op.as_str() {
+                "sendUdp" => match payload["port"]
+                    .as_u64()
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|&p| p >= 1)
+                {
+                    Some(port) => {
+                        let data = payload["data"].as_str().unwrap_or_default();
+                        match crate::api::local_net::send_udp(port, data.as_bytes()) {
+                            Ok(bytes) => json!({ "ok": true, "bytes": bytes }),
+                            Err(error) => json!({ "error": error }),
+                        }
+                    }
+                    None => json!({ "error": "UDP port must be between 1 and 65535" }),
+                },
+                "connectWs" => {
+                    let url = payload["url"].as_str().unwrap_or_default();
+                    let plugin_name = owner.clone();
+                    let sink = std::sync::Arc::new(move |id: u64, kind: &str, data: Value| {
+                        super::send(Task::LocalWsEvent {
+                            plugin: plugin_name.clone(),
+                            id,
+                            kind: kind.to_owned(),
+                            data: data.to_string(),
+                        });
+                    });
+                    match crate::api::local_net::connect_ws(&owner, url, sink) {
+                        Ok(id) => json!({ "id": id }),
+                        Err(error) => json!({ "error": error }),
+                    }
+                }
+                "sendWs" => {
+                    let id = payload["id"].as_u64().unwrap_or(0);
+                    let data = payload["data"].as_str().unwrap_or_default();
+                    match crate::api::local_net::send_ws(&owner, id, data) {
+                        Ok(()) => json!({ "ok": true }),
+                        Err(error) => json!({ "error": error }),
+                    }
+                }
+                "closeWs" => json!({ "ok": crate::api::local_net::close_ws(&owner, payload["id"].as_u64().unwrap_or(0)) }),
+                _ => Value::Null,
+            }
+            .to_string()
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "modalOp",
+        Function::new(ctx.clone(), move |op: String, payload: String| {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+            let title = payload["title"].as_str().unwrap_or("Equicord").to_owned();
+            let body = payload["body"]
+                .as_str()
+                .or_else(|| payload["message"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            match op.as_str() {
+                "alert" => {
+                    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                    let opened = crate::components::gpui::open_plugin_info(title.clone(), body.clone());
+                    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+                    let opened = false;
+                    if !opened {
+                        let toast = if body.is_empty() {
+                            title
+                        } else {
+                            format!("{title}: {body}")
+                        };
+                        crate::api::notifications::show_with_kind(
+                            crate::api::notifications::intern_toast(toast),
+                            0,
+                        );
+                    }
+                    json!({ "ok": true, "native": opened })
+                }
+                "confirm" => {
+                    let id = payload["id"].as_u64().unwrap_or(0);
+                    let confirm = payload["confirmText"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("Confirm")
+                        .to_owned();
+                    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                    let opened = crate::components::gpui::open_plugin_confirm(
+                        id,
+                        owner.clone(),
+                        title.clone(),
+                        body.clone(),
+                        confirm,
+                    );
+                    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+                    let opened = false;
+                    if !opened {
+                        let toast = if body.is_empty() {
+                            title
+                        } else {
+                            format!("{title}: {body}")
+                        };
+                        crate::api::notifications::show_with_kind(
+                            crate::api::notifications::intern_toast(toast),
+                            0,
+                        );
+                    }
+                    json!({ "ok": true, "native": opened, "id": id })
+                }
+                "openCustom" => {
+                    let id = payload["id"].as_u64().unwrap_or(0);
+                    let title = payload["title"].as_str().unwrap_or("").to_owned();
+                    let size = payload["size"].as_str();
+                    let body = payload["body"].clone();
+                    let footer = payload["footer"].as_array().cloned().unwrap_or_default();
+                    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                    let opened = crate::components::plugin_modal::open_custom(
+                        id,
+                        owner.clone(),
+                        title,
+                        size,
+                        body,
+                        footer,
+                    );
+                    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+                    let opened = false;
+                    json!({ "ok": true, "native": opened, "id": id })
+                }
+                "updateCustom" => {
+                    let id = payload["id"].as_u64().unwrap_or(0);
+                    let title = payload["title"].as_str().map(str::to_owned);
+                    let size = payload["size"].as_str();
+                    let body = payload.get("body").cloned();
+                    let footer = payload["footer"].as_array().cloned();
+                    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                    let updated = crate::components::plugin_modal::update_custom(
+                        id,
+                        &owner,
+                        title,
+                        size,
+                        body,
+                        footer,
+                    );
+                    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+                    let updated = false;
+                    json!({ "ok": updated, "id": id })
+                }
+                "closeCustom" => {
+                    let id = payload["id"].as_u64().unwrap_or(0);
+                    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                    let closed = crate::components::plugin_modal::close_custom(id, &owner);
+                    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+                    let closed = false;
+                    json!({ "ok": closed, "id": id })
+                }
+                _ => Value::Null,
+            }
+            .to_string()
+        })?,
+    )?;
+    host.set("natives", Function::new(ctx.clone(), || plugins::natives::names())?)?;
+    host.set(
+        "callNative",
+        Function::new(ctx.clone(), |name: String, args: String| {
+            let args = serde_json::from_str(&args).unwrap_or_default();
+            match plugins::natives::call(&name, &args) {
+                Ok(value) => json!({ "value": value }),
+                Err(error) => json!({ "error": error }),
+            }
+            .to_string()
+        })?,
+    )?;
     Ok(host)
 }
 
@@ -590,6 +1032,18 @@ impl Drop for Engine {
     fn drop(&mut self) {
         for (id, _) in self.shared.subscriptions.borrow().values() {
             gateway::remove(*id);
+        }
+        self.shared.settings.borrow_mut().clear();
+        for loaded in &self.loaded {
+            let name = loaded.plugin.name;
+            crate::api::commands::clear_owner(name);
+            crate::api::badges::clear_owner(name);
+            crate::api::extensions::clear_owner(name);
+            crate::api::notices::clear_owner(name);
+            crate::api::styles::clear_owner(name);
+            crate::api::audio::clear_owner(name);
+            crate::api::local_net::clear_owner(name);
+            crate::components::plugin_modal::clear_owner(name);
         }
     }
 }
@@ -599,6 +1053,7 @@ impl Engine {
         let runtime = Runtime::new().map_err(|err| err.to_string())?;
         runtime.set_memory_limit(MEMORY_LIMIT);
         runtime.set_max_stack_size(STACK_LIMIT);
+        runtime.set_gc_threshold(4 << 20);
         let shared = Rc::new(Shared::default());
         let state = shared.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || {
@@ -631,16 +1086,39 @@ impl Engine {
         })
     }
 
+    pub fn active_count(&self) -> usize {
+        self.loaded.iter().filter(|l| l.live.is_some()).count()
+    }
+
+    pub fn trim_memory(&self) {
+        self.runtime.run_gc();
+        crate::utils::sys::release_memory_pressure();
+    }
+
     pub fn load(&mut self, source: Source) {
         let name = source.name.clone();
-        if let Err(err) = self.try_load(source) {
+        if let Err(err) = self.try_load(source, None, None) {
             self.release(&name);
             plugins::unregister(&name);
             log(&format!("{name}: failed to load: {err}"));
         }
     }
 
-    fn try_load(&mut self, source: Source) -> Result<(), String> {
+    pub fn load_with_cache(
+        &mut self,
+        source: Source,
+        meta_cache: &mut BTreeMap<String, Value>,
+        cache_dirty: &mut bool,
+    ) {
+        let name = source.name.clone();
+        if let Err(err) = self.try_load(source, Some(meta_cache), Some(cache_dirty)) {
+            self.release(&name);
+            plugins::unregister(&name);
+            log(&format!("{name}: failed to load: {err}"));
+        }
+    }
+
+    fn materialize(&self, source: &Source) -> Result<LiveContext, String> {
         let context = Context::full(&self.runtime).map_err(|err| err.to_string())?;
         let deadline = self.arm(TASK_LIMIT);
         let bridge = context.with(|ctx| {
@@ -650,7 +1128,7 @@ impl Engine {
                 let bridge: Object = setup.call((host(&ctx, &self.shared, &source.name)?, manifest))?;
                 let mut options = EvalOptions::default();
                 options.filename = Some(format!("{}.js", source.name));
-                ctx.eval_with_options::<(), _>(source.code.as_str(), options)?;
+                ctx.eval_with_options::<(), _>(source.code.as_ref(), options)?;
                 let ready = bridge.get::<_, Function>("ready")?.call(())?;
                 Ok((ready, Persistent::save(&ctx, bridge)))
             };
@@ -665,13 +1143,88 @@ impl Engine {
         if !ready {
             return Err("it never called definePlugin".to_owned());
         }
+        Ok(LiveContext { bridge, context })
+    }
 
-        let defined = self
-            .shared
-            .settings
-            .borrow_mut()
-            .remove(&source.name)
-            .unwrap_or_default();
+    fn ensure_live(&mut self, index: usize) -> bool {
+        if self.loaded[index].live.is_some() {
+            return true;
+        }
+        let name = self.loaded[index].plugin.name;
+        match self.materialize(&self.loaded[index].source) {
+            Ok(live) => {
+                self.shared.settings.borrow_mut().remove(name);
+                self.loaded[index].live = Some(live);
+                true
+            }
+            Err(err) => {
+                self.shared.settings.borrow_mut().remove(name);
+                self.release(name);
+                log(&format!("{name}: failed to start: {err}"));
+                false
+            }
+        }
+    }
+
+    fn try_load(
+        &mut self,
+        source: Source,
+        meta_cache: Option<&mut BTreeMap<String, Value>>,
+        cache_dirty: Option<&mut bool>,
+    ) -> Result<(), String> {
+        let wanted =
+            source.required || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled);
+
+        let (defined, live) = if !wanted && !source.userplugin {
+            if let Some(cached) = meta_cache.as_ref().and_then(|c| c.get(&source.name)) {
+                (cached.clone(), None)
+            } else {
+                // Probe once in an ephemeral Context to validate + extract settings, then drop immediately.
+                let ephemeral = self.materialize(&source)?;
+                drop(ephemeral);
+                let defined = self
+                    .shared
+                    .settings
+                    .borrow_mut()
+                    .remove(&source.name)
+                    .unwrap_or(Value::Array(Vec::new()));
+                self.release(&source.name);
+                if let (Some(cache), Some(dirty)) = (meta_cache, cache_dirty) {
+                    cache.insert(source.name.clone(), defined.clone());
+                    *dirty = true;
+                }
+                (defined, None)
+            }
+        } else if !wanted {
+            let ephemeral = self.materialize(&source)?;
+            drop(ephemeral);
+            let defined = self
+                .shared
+                .settings
+                .borrow_mut()
+                .remove(&source.name)
+                .unwrap_or(Value::Array(Vec::new()));
+            self.release(&source.name);
+            (defined, None)
+        } else {
+            let live = self.materialize(&source)?;
+            let defined = self
+                .shared
+                .settings
+                .borrow_mut()
+                .remove(&source.name)
+                .unwrap_or(Value::Array(Vec::new()));
+            if !source.userplugin {
+                if let (Some(cache), Some(dirty)) = (meta_cache, cache_dirty) {
+                    if cache.get(&source.name) != Some(&defined) {
+                        cache.insert(source.name.clone(), defined.clone());
+                        *dirty = true;
+                    }
+                }
+            }
+            (defined, Some(live))
+        };
+
         let plugin: &'static Plugin = Box::leak(Box::new(Plugin {
             name: leak(&source.name),
             description: leak(source.manifest["description"].as_str().unwrap_or("")),
@@ -686,8 +1239,8 @@ impl Engine {
         plugins::register(plugin);
         self.loaded.push(Loaded {
             plugin,
-            context,
-            bridge,
+            source,
+            live,
             running: false,
             strikes: 0,
             excused: 0,
@@ -726,17 +1279,20 @@ impl Engine {
         limit: Duration,
         run: impl for<'js> FnOnce(&Ctx<'js>, &Object<'js>) -> rquickjs::Result<T>,
     ) -> Option<T> {
+        let Some(live) = self.loaded[index].live.as_ref() else {
+            return None;
+        };
         let began = Instant::now();
         let deadline = self.arm(limit);
-        let loaded = &self.loaded[index];
-        let result = loaded.context.with(|ctx| {
-            let run = || run(&ctx, &loaded.bridge.clone().restore(&ctx)?);
+        let result = live.context.with(|ctx| {
+            let run = || run(&ctx, &live.bridge.clone().restore(&ctx)?);
             run().catch(&ctx).map_err(|err| err.to_string())
         });
         let stopped = self.shared.interrupted.get();
-        self.drain(&loaded.context, deadline);
+        self.drain(&live.context, deadline);
         let interrupted = self.shared.interrupted.get();
         self.disarm();
+        let mut retire = false;
         let loaded = &mut self.loaded[index];
         if interrupted && began.elapsed() < OWN_TIME {
             loaded.excused += 1;
@@ -747,23 +1303,34 @@ impl Engine {
                     OWN_TIME.as_millis()
                 ));
             }
-            if loaded.excused == MAX_EXCUSED {
+            if loaded.excused >= MAX_EXCUSED {
                 loaded.strikes = MAX_STRIKES;
                 log(&format!(
                     "{}: stopped until the next restart, it was interrupted {MAX_EXCUSED} times in a row",
                     loaded.plugin.name
                 ));
-                self.stop(index);
+                retire = true;
             }
         } else if interrupted {
             loaded.strikes += 1;
             log(&format!("{}: took too long and was interrupted", loaded.plugin.name));
-            if loaded.strikes == MAX_STRIKES {
+            if loaded.strikes >= MAX_STRIKES {
                 log(&format!("{}: stopped until the next restart", loaded.plugin.name));
-                self.stop(index);
+                retire = true;
             }
         } else {
             loaded.excused = 0;
+        }
+        if retire {
+            if self.loaded[index].running {
+                self.stop(index);
+            } else {
+                let name = self.loaded[index].plugin.name;
+                self.release(name);
+                if self.loaded[index].live.take().is_some() {
+                    self.trim_memory();
+                }
+            }
         }
         match result {
             Ok(value) => Some(value),
@@ -779,47 +1346,31 @@ impl Engine {
     fn release(&self, name: &str) {
         let keys: Vec<_> = self.shared.subscriptions.borrow().keys().cloned().collect();
         for (kind, event) in keys {
-            unsubscribe(&self.shared, name, kind, &event);
+            unsubscribe(&self.shared, name, &kind, &event);
         }
         self.shared.timers.borrow_mut().retain(|_, owner| owner != name);
-        context_menu::release(name);
-        plugin_ui::release(name);
-        chat_bar::release(name);
-        keybinds::release(name);
-        message_popover::release(name);
-        chrome::release(name);
-        let mut renderers = self.shared.renderers.borrow_mut();
-        if renderers.remove(name) {
-            message_render::set_renderers(renderers.len());
-        }
-        for (surface, renderers) in [
-            (Surface::Profile, &self.shared.profile_renderers),
-            (Surface::Member, &self.shared.member_renderers),
-        ] {
-            let mut renderers = renderers.borrow_mut();
-            if renderers.remove(name) {
-                profiles::set_renderers(surface, renderers.len());
-                if surface == Surface::Member {
-                    channel_list::set_member_renderers(renderers.len());
-                }
-            }
-        }
-        let mut badgers = self.shared.badgers.borrow_mut();
-        if badgers.remove(name) {
-            guild_badges::set_renderers(badgers.len());
-        }
-        let mut renderers = self.shared.channel_renderers.borrow_mut();
-        if renderers.remove(name) {
-            channel_list::set_renderers(renderers.len());
-        }
+        self.shared.settings.borrow_mut().remove(name);
+        crate::api::commands::clear_owner(name);
+        crate::api::badges::clear_owner(name);
+        crate::api::extensions::clear_owner(name);
+        crate::api::notices::clear_owner(name);
+        crate::api::styles::clear_owner(name);
+        crate::api::audio::clear_owner(name);
+        crate::api::local_net::clear_owner(name);
+        crate::components::plugin_modal::clear_owner(name);
     }
 
     fn stop(&mut self, index: usize) {
         self.loaded[index].running = false;
-        self.call(index, TASK_LIMIT, |_, bridge| {
-            bridge.get::<_, Function>("stop")?.call::<_, ()>(())
-        });
+        if self.loaded[index].live.is_some() {
+            self.call(index, TASK_LIMIT, |_, bridge| {
+                bridge.get::<_, Function>("stop")?.call::<_, ()>(())
+            });
+        }
         self.release(self.loaded[index].plugin.name);
+        if self.loaded[index].live.take().is_some() {
+            self.trim_memory();
+        }
     }
 
     fn sync(&mut self, index: usize) {
@@ -832,6 +1383,9 @@ impl Engine {
         if !wanted {
             return self.stop(index);
         }
+        if !self.ensure_live(index) {
+            return;
+        }
         self.loaded[index].running = true;
         let started = self.call(index, TASK_LIMIT, |_, bridge| {
             bridge.get::<_, Function>("start")?.call::<_, ()>(())
@@ -841,22 +1395,28 @@ impl Engine {
         }
     }
 
-    fn running(&self, name: &str) -> Option<usize> {
-        self.loaded
-            .iter()
-            .position(|loaded| loaded.plugin.name == name && loaded.running)
-    }
-
-    fn listeners(&self, kind: Kind, event: &str) -> Vec<usize> {
+    fn listeners(&self, kind: &str, event: &str) -> Vec<usize> {
         let subscriptions = self.shared.subscriptions.borrow();
-        let listed = |event: &str| subscriptions.get(&(kind, event.to_owned())).map(|(_, names)| names);
+        let listed = |event: &str| {
+            subscriptions
+                .get(&(kind.to_owned(), event.to_owned()))
+                .map(|(_, names)| names)
+        };
+        let wildcard = if event.starts_with("equicord:out:") {
+            Some("equicord:out:*")
+        } else if !event.starts_with("equicord:") {
+            Some("*")
+        } else {
+            None
+        };
         self.loaded
             .iter()
             .enumerate()
             .filter(|(_, loaded)| {
                 loaded.running
-                    && [event, "*"]
+                    && [Some(event), wildcard]
                         .into_iter()
+                        .flatten()
                         .filter_map(listed)
                         .flatten()
                         .any(|name| name == loaded.plugin.name)
@@ -866,14 +1426,15 @@ impl Engine {
     }
 
     fn before(&mut self, event: &str, data: String, deadline: Instant) -> Verdict {
-        let open = self
-            .listeners(Kind::Before, event)
-            .into_iter()
-            .map(|index| (index, deadline.saturating_duration_since(Instant::now())))
-            .take_while(|(_, left)| !left.is_zero());
-        gateway::chain(open, data, |(index, left), data| {
-            self.call(index, left, |_, bridge| {
-                let value: JsValue = bridge.get::<_, Function>("before")?.call((event, data))?;
+        let mut data = data;
+        let mut changed = false;
+        for index in self.listeners("before", event) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let result = self.call(index, left, |_, bridge| {
+                let value: JsValue = bridge.get::<_, Function>("before")?.call((event, data.as_str()))?;
                 if value.as_bool() == Some(false) {
                     return Ok(Verdict::Drop);
                 }
@@ -881,9 +1442,21 @@ impl Engine {
                     Some(text) => Ok(Verdict::Replace(text.to_string()?)),
                     None => Ok(Verdict::Pass),
                 }
-            })
-            .unwrap_or(Verdict::Pass)
-        })
+            });
+            match result {
+                Some(Verdict::Drop) => return Verdict::Drop,
+                Some(Verdict::Replace(next)) => {
+                    data = next;
+                    changed = true;
+                }
+                Some(Verdict::Pass) | None => {}
+            }
+        }
+        if changed {
+            Verdict::Replace(data)
+        } else {
+            Verdict::Pass
+        }
     }
 
     pub fn handle(&mut self, task: Task) {
@@ -900,7 +1473,7 @@ impl Engine {
                 }
             }
             Task::After { event, data } => {
-                for index in self.listeners(Kind::After, &event) {
+                for index in self.listeners("after", &event) {
                     self.call(index, TASK_LIMIT, |_, bridge| {
                         bridge
                             .get::<_, Function>("after")?
@@ -916,18 +1489,18 @@ impl Engine {
                         self.sync(index);
                     } else if let Some(setting) = plugin.settings.iter().find(|setting| setting.key == key) {
                         let name = setting.key.rsplit('.').next().unwrap_or_default();
-                        let running = self.loaded[index].running;
-                        self.call(index, TASK_LIMIT, |_, bridge| {
-                            bridge
-                                .get::<_, Function>("settingChanged")?
-                                .call::<_, ()>((name, running))
-                        });
+                        if self.loaded[index].running {
+                            self.call(index, TASK_LIMIT, |_, bridge| {
+                                bridge.get::<_, Function>("settingChanged")?.call::<_, ()>((name,))
+                            });
+                        }
                     }
                 }
             }
             Task::Reload { name, source } => {
                 let native = |name: &str| {
-                    plugins::named(name).is_some() && !self.loaded.iter().any(|loaded| loaded.plugin.name == name)
+                    plugins::all().iter().any(|plugin| plugin.name == name)
+                        && !self.loaded.iter().any(|loaded| loaded.plugin.name == name)
                 };
                 if native(&name) {
                     return log(&format!("plugins: {name} is the name of a native plugin"));
@@ -942,7 +1515,10 @@ impl Engine {
                 }
                 if let Some(host) = Image::host() {
                     let patches = source.as_ref().map_or(&[][..], |source| &source.patches[..]);
-                    let enabled = source.as_ref().is_some_and(Source::is_enabled);
+                    let enabled = source.as_ref().is_some_and(|source| {
+                        source.required
+                            || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled)
+                    });
                     if let Some(status) = declared::load(&host, &name, patches, enabled) {
                         log(&status);
                     }
@@ -955,164 +1531,125 @@ impl Engine {
                     None => log(&format!("plugins: unloaded {name}")),
                 }
             }
-            Task::Render {
-                shown,
-                generation,
-                stamp,
-            } => {
-                let context = message_render::context(&shown).to_string();
-                let mut rendered = Rendered::default();
-                for index in 0..self.loaded.len() {
-                    let name = self.loaded[index].plugin.name;
-                    if !self.loaded[index].running || !self.shared.renderers.borrow().contains(name) {
-                        continue;
-                    }
-                    let answer = self.call(index, TASK_LIMIT, |_, bridge| {
-                        bridge
-                            .get::<_, Function>("render")?
-                            .call::<_, Option<String>>((context.as_str(),))
-                    });
-                    if let Some(answer) = answer.flatten().and_then(|json| serde_json::from_str(&json).ok()) {
-                        message_render::parse(name, shown.message, &answer, &mut rendered);
-                    }
-                }
-                message_render::answer(shown.message, generation, stamp, rendered);
-            }
-            Task::Profile { shown, generation } => {
-                let context = profiles::context(&shown).to_string();
-                let mut rendered = profiles::Rendered::default();
-                let shared = self.shared.clone();
-                let renderers = match shown.surface {
-                    Surface::Profile => &shared.profile_renderers,
-                    Surface::Member => &shared.member_renderers,
-                };
-                for index in 0..self.loaded.len() {
-                    let name = self.loaded[index].plugin.name;
-                    if !self.loaded[index].running || !renderers.borrow().contains(name) {
-                        continue;
-                    }
-                    let answer = self.call(index, TASK_LIMIT, |_, bridge| {
-                        bridge
-                            .get::<_, Function>("renderProfile")?
-                            .call::<_, Option<String>>((context.as_str(),))
-                    });
-                    if let Some(answer) = answer.flatten().and_then(|json| serde_json::from_str(&json).ok()) {
-                        profiles::parse(name, &shown, &answer, &mut rendered);
-                    }
-                }
-                profiles::answer(shown, generation, rendered);
-            }
-            Task::ProfileClick(click) => {
-                if let Some(index) = self.running(&click.plugin) {
-                    self.call(index, TASK_LIMIT, |_, bridge| {
-                        bridge.get::<_, Function>("profileClick")?.call::<_, ()>((
-                            click.surface.name(),
-                            click.user.to_string(),
-                            click.key.as_str(),
-                        ))
-                    });
-                }
-            }
-            Task::Badge { guild, generation } => {
-                let (context, known) = guild_badges::context(guild);
-                let context = context.to_string();
-                let mut badge = None;
-                for index in 0..self.loaded.len() {
-                    let name = self.loaded[index].plugin.name;
-                    if badge.is_some() || !self.loaded[index].running || !self.shared.badgers.borrow().contains(name) {
-                        continue;
-                    }
-                    let found = self.call(index, TASK_LIMIT, |_, bridge| {
-                        bridge
-                            .get::<_, Function>("badge")?
-                            .call::<_, Option<String>>((context.as_str(),))
-                    });
-                    badge = found
-                        .flatten()
-                        .and_then(|json| serde_json::from_str(&json).ok())
-                        .and_then(|found| guild_badges::parse(&found));
-                }
-                guild_badges::answer(guild, generation, badge, known);
-            }
-            Task::Channel { channel, generation } => {
-                let (context, known) = channel_list::context(channel);
-                let json = context.to_string();
-                let mut rendered = channel_list::Rendered::default();
-                for index in 0..self.loaded.len() {
-                    let name = self.loaded[index].plugin.name;
-                    if !self.loaded[index].running || !self.shared.channel_renderers.borrow().contains(name) {
-                        continue;
-                    }
-                    let answer = self.call(index, TASK_LIMIT, |_, bridge| {
-                        bridge
-                            .get::<_, Function>("renderChannel")?
-                            .call::<_, Option<String>>((json.as_str(),))
-                    });
-                    if let Some(answer) = answer.flatten().and_then(|json| serde_json::from_str(&json).ok()) {
-                        channel_list::parse(&answer, &mut rendered);
-                    }
-                }
-                if let Some(user) = channel_list::recipient(&context) {
-                    let shown = profiles::Shown {
-                        surface: Surface::Member,
-                        user,
-                        guild: 0,
-                    };
-                    let member = profiles::context(&shown).to_string();
-                    let mut decorated = profiles::Rendered::default();
-                    for index in 0..self.loaded.len() {
-                        let name = self.loaded[index].plugin.name;
-                        if !self.loaded[index].running || !self.shared.member_renderers.borrow().contains(name) {
-                            continue;
-                        }
-                        let answer = self.call(index, TASK_LIMIT, |_, bridge| {
-                            bridge
-                                .get::<_, Function>("renderProfile")?
-                                .call::<_, Option<String>>((member.as_str(),))
-                        });
-                        if let Some(answer) = answer.flatten().and_then(|json| serde_json::from_str(&json).ok()) {
-                            profiles::parse(name, &shown, &answer, &mut decorated);
-                        }
-                    }
-                    rendered
-                        .decorations
-                        .extend(decorated.decorations.into_iter().map(|text| channel_list::Decoration {
-                            text,
-                            color: None,
-                            tooltip: None,
-                        }));
-                }
-                channel_list::answer(channel, generation, rendered, known);
-            }
-            Task::Click(click) => {
-                if let Some(index) = self.running(&click.plugin) {
-                    self.call(index, TASK_LIMIT, |_, bridge| {
-                        bridge
-                            .get::<_, Function>("click")?
-                            .call::<_, ()>((click.message.to_string(), click.key.as_str()))
-                    });
-                }
-            }
-            Task::Ui(ask) => {
-                let json = ask.json().to_string();
-                if let Some(index) = self.loaded.iter().position(|loaded| loaded.plugin.name == ask.plugin()) {
-                    self.call(index, TASK_LIMIT, |_, bridge| {
-                        bridge.get::<_, Function>("ui")?.call::<_, ()>((json.as_str(),))
-                    });
-                }
-            }
             Task::Settled { plugin, id, json } => {
-                if let Some(index) = self.running(&plugin) {
+                let is_file = serde_json::from_str::<Value>(&json)
+                    .ok()
+                    .is_some_and(|v| v["file"] == true);
+                let ready = |loaded: &Loaded| loaded.plugin.name == plugin && (loaded.running || is_file);
+                if let Some(index) = self.loaded.iter().position(ready) {
                     self.call(index, TASK_LIMIT, |_, bridge| {
                         bridge.get::<_, Function>("settled")?.call::<_, ()>((id, json.as_str()))
                     });
                 }
             }
+            Task::RenderUi {
+                plugin,
+                key,
+                deadline,
+                reply,
+            } => {
+                if Instant::now() > deadline {
+                    let _ = reply.try_send(None);
+                    return;
+                }
+                let rendered = self
+                    .loaded
+                    .iter()
+                    .position(|loaded| loaded.plugin.name == plugin)
+                    .and_then(|index| {
+                        if !self.ensure_live(index) {
+                            return None;
+                        }
+                        self.call(index, TASK_LIMIT, |_, bridge| {
+                            let value: JsValue = bridge.get::<_, Function>("renderUi")?.call((key.as_str(),))?;
+                            Ok(value.as_string().and_then(|s| s.to_string().ok()))
+                        })
+                        .flatten()
+                    });
+                let _ = reply.try_send(rendered);
+            }
+            Task::UiAction {
+                plugin,
+                key,
+                action,
+                value,
+                reply,
+            } => {
+                if let Some(index) = self.loaded.iter().position(|loaded| loaded.plugin.name == plugin) {
+                    if self.ensure_live(index) {
+                        self.call(index, TASK_LIMIT, |_, bridge| {
+                            bridge
+                                .get::<_, Function>("uiAction")?
+                                .call::<_, ()>((key.as_str(), action.as_str(), value.as_deref()))
+                        });
+                    }
+                }
+                let _ = reply.try_send(());
+            }
+            Task::LocalWsEvent { plugin, id, kind, data } => {
+                if let Some(index) = self
+                    .loaded
+                    .iter()
+                    .position(|loaded| loaded.plugin.name == plugin && loaded.running)
+                {
+                    self.call(index, TASK_LIMIT, |_, bridge| {
+                        bridge
+                            .get::<_, Function>("localWsEvent")?
+                            .call::<_, ()>((id as f64, kind.as_str(), data.as_str()))
+                    });
+                }
+            }
+            Task::Wake => {}
         }
     }
 
+    #[cfg(test)]
+    pub fn fire_all_timers(&mut self) {
+        let pending: Vec<_> = std::mem::take(&mut *self.shared.timers.borrow_mut())
+            .into_iter()
+            .collect();
+        for ((_, id), name) in pending {
+            if let Some(index) = self
+                .loaded
+                .iter()
+                .position(|loaded| loaded.plugin.name == name && loaded.running)
+            {
+                self.call(index, TASK_LIMIT, |_, bridge| {
+                    bridge.get::<_, Function>("timer")?.call::<_, ()>((id,))
+                });
+            }
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn run(&mut self, tasks: &Receiver<Task>) {
+        self.run_inner(None, tasks);
+    }
+
+    pub fn run_prioritized(&mut self, high: &Receiver<Task>, tasks: &Receiver<Task>) {
+        self.run_inner(Some(high), tasks);
+    }
+
+    fn drain_high(&mut self, high: Option<&Receiver<Task>>) -> bool {
+        let Some(high) = high else {
+            return false;
+        };
+        let mut drained = false;
+        while let Ok(task) = high.try_recv() {
+            if matches!(task, Task::Wake) {
+                continue;
+            }
+            self.handle(task);
+            super::task_done();
+            drained = true;
+        }
+        drained
+    }
+
+    fn run_inner(&mut self, high: Option<&Receiver<Task>>, tasks: &Receiver<Task>) {
         loop {
+            self.drain_high(high);
+
             let now = Instant::now();
             let due: Vec<_> = {
                 let mut timers = self.shared.timers.borrow_mut();
@@ -1120,18 +1657,55 @@ impl Engine {
                 std::mem::replace(&mut *timers, later).into_iter().collect()
             };
             for ((_, id), name) in due {
-                if let Some(index) = self.running(&name) {
+                self.drain_high(high);
+                if let Some(index) = self
+                    .loaded
+                    .iter()
+                    .position(|loaded| loaded.plugin.name == name && loaded.running)
+                {
                     self.call(index, TASK_LIMIT, |_, bridge| {
                         bridge.get::<_, Function>("timer")?.call::<_, ()>((id,))
                     });
                 }
             }
+
+            if self.drain_high(high) {
+                continue;
+            }
+
+            match tasks.try_recv() {
+                Ok(Task::Wake) => {
+                    super::clear_wake();
+                    continue;
+                }
+                Ok(task) => {
+                    if matches!(task, Task::After { .. }) {
+                        super::after_taken();
+                    }
+                    self.handle(task);
+                    super::task_done();
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => return,
+                Err(TryRecvError::Empty) => {}
+            }
+
+            if high.is_some() {
+                super::clear_wake();
+                if self.drain_high(high) {
+                    continue;
+                }
+            }
+
             let next = self.shared.timers.borrow().keys().next().map(|(at, _)| *at);
             let task = match next {
                 Some(at) => tasks.recv_timeout(at.saturating_duration_since(Instant::now())),
                 None => tasks.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match task {
+                Ok(Task::Wake) => {
+                    super::clear_wake();
+                }
                 Ok(task) => {
                     if matches!(task, Task::After { .. }) {
                         super::after_taken();

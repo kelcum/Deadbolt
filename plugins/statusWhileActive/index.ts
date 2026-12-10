@@ -1,97 +1,46 @@
-import { Route, type UserSettingsProtoUpdate, type VoiceStateUpdate } from "../shared/discord";
-
-const { OptionType, RestAPI, actions, definePlugin, definePluginSettings, stores } = equicord;
-
-type Status = "online" | "idle" | "dnd" | "invisible";
-
-let savedStatus: Status | null;
-let currentStatus: Status | undefined;
+const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, userSettings } = equicord;
 
 const settings = definePluginSettings({
     statusToSet: {
         type: OptionType.SELECT,
         description: "Status to set while in a voice channel.",
         options: [
-            {
-                label: "Online",
-                value: "online",
-            },
-            {
-                label: "Idle",
-                value: "idle",
-            },
-            {
-                label: "Do Not Disturb",
-                value: "dnd",
-                default: true,
-            },
-            {
-                label: "Invisible",
-                value: "invisible",
-            },
+            { label: "Online", value: "online" },
+            { label: "Idle", value: "idle" },
+            { label: "Do Not Disturb", value: "dnd", default: true },
+            { label: "Invisible", value: "invisible" },
         ],
     },
 });
 
-// PreloadedUserSettings.status (11) .status (1) .value (1), from the base64 protobuf.
-function readStatus(proto: string) {
-    let bytes: Uint8Array = Uint8Array.from(atob(proto), char => char.charCodeAt(0));
-    for (const wanted of [11, 1, 1]) {
-        let at = 0;
-        let found: Uint8Array | undefined;
-        const varint = () => {
-            let value = 0;
-            for (let shift = 0; at < bytes.length; shift += 7) {
-                const byte = bytes[at++];
-                value += (byte & 0x7f) * 2 ** shift;
-                if (byte < 0x80) break;
-            }
-            return value;
-        };
-        while (!found && at < bytes.length) {
-            const key = varint();
-            const type = key % 8;
-            if (type === 0) varint();
-            else if (type === 1) at += 8;
-            else if (type === 5) at += 4;
-            else if (type !== 2) return;
-            else {
-                const length = varint();
-                if (Math.floor(key / 8) === wanted) found = bytes.subarray(at, at + length);
-                at += length;
-            }
-        }
-        if (!found) return;
-        bytes = found;
-    }
-    return new TextDecoder().decode(bytes) as Status;
+let selfId: string | null = null;
+let currentStatus = "online";
+let savedStatus: string | null = null;
+let inVoice = false;
+
+function getSelfId(): string | null {
+    return selfId ?? stores.me()?.id ?? null;
 }
 
-// Phoenix's READY has no user_settings_proto, so the status comes from the API.
-function fetchStatus() {
-    RestAPI.get(Route.PreloadedUserSettings).then(res => currentStatus = readStatus(res.body.settings) ?? currentStatus, () => {});
+function applyStatus(next: string): void {
+    currentStatus = next;
+    RestAPI.patch({ url: "/users/@me/settings", body: { status: next } }).catch(() => {});
 }
 
-function updateSetting(status: Status) {
-    currentStatus = status;
-    actions.setStatus(status);
-}
+function syncVoiceStatus(nowInVoice: boolean): void {
+    if (nowInVoice === inVoice) return;
+    inVoice = nowInVoice;
 
-function setStatus(preq: boolean, status: Status | undefined) {
-    if (preq) {
-        if (status !== settings.store.statusToSet) {
-            savedStatus = status ?? null;
-            updateSetting(settings.store.statusToSet);
+    if (nowInVoice) {
+        if (currentStatus !== settings.store.statusToSet) {
+            savedStatus = currentStatus;
+            applyStatus(settings.store.statusToSet);
         }
     } else if (savedStatus && savedStatus !== settings.store.statusToSet) {
-        updateSetting(savedStatus);
+        const restore = savedStatus;
         savedStatus = null;
+        applyStatus(restore);
     }
-}
-
-function update() {
-    const userId = stores.currentUser()?.id;
-    if (userId) setStatus(!!stores.voiceState(userId)?.channel_id, currentStatus);
 }
 
 definePlugin({
@@ -100,17 +49,61 @@ definePlugin({
     authors: [{ name: "smuki", id: "691517398523576331" }],
     tags: ["Activity", "Customisation", "Voice"],
     settings,
+
     start() {
-        if (stores.currentUser()) fetchStatus();
+        selfId = stores.me()?.id ?? null;
+        const storedStatus = userSettings.get<string>("status") || stores.status()?.status;
+        if (typeof storedStatus === "string" && storedStatus) currentStatus = storedStatus;
+        if (selfId) {
+            inVoice = Boolean(stores.voiceState(selfId)?.channel_id);
+        }
     },
+
+    stop() {
+        if (savedStatus && inVoice) {
+            applyStatus(savedStatus);
+        }
+        selfId = null;
+        currentStatus = "online";
+        savedStatus = null;
+        inVoice = false;
+    },
+
     gateway: {
-        READY: fetchStatus,
-        USER_SETTINGS_PROTO_UPDATE({ settings: { type, proto } }: UserSettingsProtoUpdate) {
-            if (type === 1) currentStatus = readStatus(proto) ?? currentStatus;
+        READY(data: { user?: { id?: string }; sessions?: { status?: string }[]; user_settings?: { status?: string } }) {
+            if (typeof data?.user?.id === "string") selfId = data.user.id;
+            if (Array.isArray(data?.sessions) && typeof data.sessions[0]?.status === "string") {
+                currentStatus = data.sessions[0].status;
+            } else if (typeof data?.user_settings?.status === "string") {
+                currentStatus = data.user_settings.status;
+            }
         },
-        VOICE_STATE_UPDATE(state: VoiceStateUpdate) {
-            if (state.user_id === stores.currentUser()?.id) update();
+        SESSIONS_REPLACE(data: { status?: string }[] | { sessions?: { status?: string }[] }) {
+            const sessions = Array.isArray(data) ? data : data?.sessions;
+            if (Array.isArray(sessions) && typeof sessions[0]?.status === "string") {
+                currentStatus = sessions[0].status;
+            }
         },
-        VOICE_CHANNEL_STATUS_UPDATE: update,
+        USER_SETTINGS_UPDATE(data: { status?: string }) {
+            if (typeof data?.status === "string") {
+                currentStatus = data.status;
+            }
+        },
+        PRESENCE_UPDATE(data: { user?: { id?: string }; status?: string }) {
+            const me = getSelfId();
+            if (me && data?.user?.id === me && typeof data.status === "string") {
+                currentStatus = data.status;
+            }
+        },
+        VOICE_STATE_UPDATE(vs: { user_id?: string; channel_id?: string | null }) {
+            const me = getSelfId();
+            if (!me || vs?.user_id !== me) return;
+            syncVoiceStatus(Boolean(vs.channel_id));
+        },
+        VOICE_CHANNEL_STATUS_UPDATE() {
+            const me = getSelfId();
+            if (!me) return;
+            syncVoiceStatus(Boolean(stores.voiceState(me)?.channel_id));
+        },
     },
 });

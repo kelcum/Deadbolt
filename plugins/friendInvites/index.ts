@@ -1,76 +1,91 @@
-const { definePlugin, RestAPI } = equicord;
-const { ApplicationCommandInputType, ApplicationCommandOptionType, sendBotMessage } = equicord.commands;
+const { definePlugin, RestAPI, messages } = equicord;
 
 interface FriendInvite {
     code: string;
-    expires_at: string;
+    expires_at?: string;
     uses: number;
     max_uses: number;
 }
 
-// Command names cannot hold spaces here, so the rest of the original name is a required choice.
-function rest(name: string): Equicord.CommandOption[] {
-    return [{ name: "name", description: name, type: ApplicationCommandOptionType.STRING, required: true, choices: [{ name, value: name }] }];
+function formatExpiry(expiresAt?: string): string {
+    const ms = expiresAt ? Date.parse(expiresAt) : NaN;
+    return Number.isFinite(ms) ? `<t:${Math.round(ms / 1000)}:R>` : "unknown";
+}
+
+function runCreateFriendInvite(channelId: string) {
+    void RestAPI.post<FriendInvite>({ url: "/users/@me/invites", body: {} })
+        .then(res => {
+            const inv = res.body;
+            messages.sendBotMessage(channelId, {
+                content: `discord.gg/${inv?.code} · Expires: ${formatExpiry(inv?.expires_at)} · Max uses: \`${inv?.max_uses ?? "?"}\``,
+            });
+        })
+        .catch(err => messages.sendBotMessage(channelId, { content: `Failed to create friend invite: ${err?.message ?? err}` }));
+    return { cancel: true };
+}
+
+function runViewFriendInvites(channelId: string) {
+    void RestAPI.get<FriendInvite[]>({ url: "/users/@me/invites" })
+        .then(res => {
+            const list = Array.isArray(res.body) ? res.body : [];
+            const lines = list.map(i =>
+                `_discord.gg/${i.code}_ · Expires: ${formatExpiry(i.expires_at)} · Times used: \`${i.uses}/${i.max_uses}\``,
+            );
+            messages.sendBotMessage(channelId, {
+                content: lines.join("\n") || "You have no active friend invites!",
+            });
+        })
+        .catch(err => messages.sendBotMessage(channelId, { content: `Failed to load friend invites: ${err?.message ?? err}` }));
+    return { cancel: true };
+}
+
+function runRevokeFriendInvites(channelId: string) {
+    void RestAPI.del({ url: "/users/@me/invites" })
+        .then(() => messages.sendBotMessage(channelId, { content: "All friend invites have been revoked." }))
+        .catch(err => messages.sendBotMessage(channelId, { content: `Failed to revoke friend invites: ${err?.message ?? err}` }));
+    return { cancel: true };
 }
 
 definePlugin({
     name: "FriendInvites",
-    description: "Create and manage friend invite links via slash commands (/create friend invite, /view friend invites, /revoke friend invites).",
-    tags: ["Friends", "Commands"],
+    description: "Create and manage friend invite links via slash commands (/create-friend-invite, /view-friend-invites, /revoke-friend-invites).",
     authors: [
         { name: "afn", id: "420043923822608384" },
         { name: "Dziurwa", id: "1001086404203389018" },
     ],
+    tags: ["Friends", "Commands"],
+
+    onBeforeMessageSend(channelId, message) {
+        const raw = typeof message.content === "string" ? message.content.trim().toLowerCase() : "";
+        if (raw === "/create friend invite") return runCreateFriendInvite(channelId);
+        if (raw === "/view friend invites") return runViewFriendInvites(channelId);
+        if (raw === "/revoke friend invites") return runRevokeFriendInvites(channelId);
+    },
+
     commands: [
         {
-            name: "create",
+            name: "create-friend-invite",
             description: "Generates a friend invite link.",
-            inputType: ApplicationCommandInputType.BUILT_IN,
-            options: rest("friend invite"),
-            execute: async (args, ctx) => {
-                const { body: invite } = await RestAPI.post<FriendInvite>({ url: "/users/@me/invites", body: {} });
-
-                sendBotMessage(ctx.channel.id, {
-                    content: `
-                        discord.gg/${invite.code} ·
-                        Expires: <t:${Math.round(new Date(invite.expires_at).getTime() / 1000)}:R> ·
-                        Max uses: \`${invite.max_uses}\`
-                    `.trim().replace(/\s+/g, " ")
-                });
-            }
+            usage: "/create-friend-invite",
+            execute(ctx) {
+                return runCreateFriendInvite(ctx.channelId);
+            },
         },
         {
-            name: "view",
+            name: "view-friend-invites",
             description: "View a list of all generated friend invites.",
-            inputType: ApplicationCommandInputType.BUILT_IN,
-            options: rest("friend invites"),
-            execute: async (_, ctx) => {
-                const { body: invites } = await RestAPI.get<FriendInvite[]>("/users/@me/invites");
-                const friendInviteList = invites.map(i =>
-                    `
-                    _discord.gg/${i.code}_ ·
-                    Expires: <t:${Math.round(new Date(i.expires_at).getTime() / 1000)}:R> ·
-                    Times used: \`${i.uses}/${i.max_uses}\`
-                    `.trim().replace(/\s+/g, " ")
-                );
-
-                sendBotMessage(ctx.channel.id, {
-                    content: friendInviteList.join("\n") || "You have no active friend invites!"
-                });
+            usage: "/view-friend-invites",
+            execute(ctx) {
+                return runViewFriendInvites(ctx.channelId);
             },
         },
         {
-            name: "revoke",
+            name: "revoke-friend-invites",
             description: "Revokes all generated friend invites.",
-            inputType: ApplicationCommandInputType.BUILT_IN,
-            options: rest("friend invites"),
-            execute: async (_, ctx) => {
-                await RestAPI.del("/users/@me/invites");
-
-                sendBotMessage(ctx.channel.id, {
-                    content: "All friend invites have been revoked."
-                });
+            usage: "/revoke-friend-invites",
+            execute(ctx) {
+                return runRevokeFriendInvites(ctx.channelId);
             },
         },
-    ]
+    ],
 });

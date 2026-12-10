@@ -1,11 +1,46 @@
-const { definePlugin } = equicord;
+const { definePlugin, ui } = equicord;
+
+const BUTTON_ID = "talk-in-reverse-toggle";
+let enabled = true;
+let removeChatButton: (() => void) | null = null;
+
+function buttonMeta(): Omit<Equicord.UiSlotMeta, "onClick"> {
+    return {
+        label: "Reverse",
+        icon: "icons/Refresh.svg",
+        tooltip: enabled ? "Disable Reverse Message" : "Enable Reverse Message",
+        active: enabled,
+        color: enabled ? "positive" : "default",
+    };
+}
 
 definePlugin({
     name: "TalkInReverse",
     description: "Reverses the message content before sending it.",
     authors: [{ name: "✨Tolgchu✨", id: "329671025312923648" }],
     tags: ["Chat", "Fun"],
+
+    start() {
+        enabled = true;
+        removeChatButton = ui.chatButtons.add(BUTTON_ID, {
+            ...buttonMeta(),
+            onClick() {
+                enabled = !enabled;
+                ui.chatButtons.update(BUTTON_ID, buttonMeta());
+            },
+        });
+    },
+
+    stop() {
+        removeChatButton?.();
+        removeChatButton = null;
+        enabled = true;
+    },
+
     onBeforeMessageSend(_, message) {
-        message.content = message.content.split("").reverse().join("");
+        if (message.content.trim().startsWith("/")) return;
+        if (enabled && message.content) {
+            message.content = [...message.content].reverse().join("");
+        }
     },
 });

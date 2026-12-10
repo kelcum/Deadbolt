@@ -11,9 +11,25 @@ extern "system" {
     fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn PostThreadMessageW(thread: u32, message: u32, wparam: usize, lparam: isize) -> i32;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+static PRELOAD: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+pub fn remember_preload() {
+    if let Some(value) = std::env::var_os("DYLD_INSERT_LIBRARIES") {
+        let _ = PRELOAD.set(value);
+    }
 }
 
 #[cfg(windows)]
@@ -21,14 +37,10 @@ const PREVIOUS: &str = "EQUICORD_RELAUNCH_AFTER";
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
-fn give_up(why: impl std::fmt::Display) {
-    log(&format!("relaunch: {why}"));
-    REQUESTED.store(false, Ordering::Relaxed);
-}
-
 // The patched Discord.exe loads us again, and waits in DllMain until this process is gone.
 #[cfg(windows)]
 pub fn request() {
+    const WM_QUIT: u32 = 0x0012;
     if REQUESTED.swap(true, Ordering::Relaxed) {
         return;
     }
@@ -44,13 +56,18 @@ pub fn request() {
         });
         match result {
             Ok(mut child) => {
-                if let Err(error) = crate::utils::sys::quit_thread(ui_thread) {
+                // SAFETY: WM_QUIT is a thread message and carries no pointers.
+                if unsafe { PostThreadMessageW(ui_thread, WM_QUIT, 0, 0) } == 0 {
+                    log(&format!("relaunch: {}", std::io::Error::last_os_error()));
                     let _ = child.kill();
                     let _ = child.wait();
-                    give_up(error);
+                    REQUESTED.store(false, Ordering::Relaxed);
                 }
             }
-            Err(error) => give_up(error),
+            Err(error) => {
+                log(&format!("relaunch: {error}"));
+                REQUESTED.store(false, Ordering::Relaxed);
+            }
         }
     });
 }
@@ -81,18 +98,26 @@ pub fn request() {
     if REQUESTED.swap(true, Ordering::Relaxed) {
         return;
     }
+    let ld_preload = std::env::var_os("LD_PRELOAD");
     let mut command = std::process::Command::new("/bin/sh");
     command
+        .env_remove("DYLD_INSERT_LIBRARIES")
+        .env_remove("LD_PRELOAD")
+        .env_remove("EQUICORD_RELAUNCH_LD_PRELOAD")
         .args([
             "-c",
-            "while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; exec \"$@\"",
+            "i=0; while [ \"$i\" -lt 150 ] && kill -0 \"$0\" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done; v=\"$EQUICORD_RELAUNCH_LD_PRELOAD\"; unset EQUICORD_RELAUNCH_LD_PRELOAD; if [ -n \"$v\" ]; then LD_PRELOAD=\"$v\" exec \"$@\"; else exec \"$@\"; fi",
         ])
         .arg(std::process::id().to_string());
+    if let Some(preload) = ld_preload {
+        command.env("EQUICORD_RELAUNCH_LD_PRELOAD", preload);
+    }
     match (std::env::var_os("APPIMAGE"), std::env::current_exe()) {
         (Some(appimage), _) => command.arg(appimage).arg("--appimage-extract-and-run"),
         (None, Ok(exe)) => command.arg(exe),
         (None, Err(error)) => {
-            give_up(error);
+            log(&format!("relaunch: {error}"));
+            REQUESTED.store(false, Ordering::Relaxed);
             return;
         }
     };
@@ -101,6 +126,52 @@ pub fn request() {
         Ok(_) => unsafe {
             kill(std::process::id() as i32, SIGTERM);
         },
-        Err(error) => give_up(error),
+        Err(error) => {
+            log(&format!("relaunch: {error}"));
+            REQUESTED.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn request() {
+    use std::os::unix::process::CommandExt;
+    const SIGTERM: i32 = 15;
+    if REQUESTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => {
+            log(&format!("relaunch: {error}"));
+            REQUESTED.store(false, Ordering::Relaxed);
+            return;
+        }
+    };
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .env_remove("DYLD_INSERT_LIBRARIES")
+        .env_remove("LD_PRELOAD")
+        .env_remove("EQUICORD_RELAUNCH_DYLD")
+        .args([
+            "-c",
+            "i=0; while [ \"$i\" -lt 150 ] && kill -0 \"$0\" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done; v=\"$EQUICORD_RELAUNCH_DYLD\"; unset EQUICORD_RELAUNCH_DYLD; if [ -n \"$v\" ]; then DYLD_INSERT_LIBRARIES=\"$v\" exec \"$@\"; else exec \"$@\"; fi",
+        ])
+        .arg(std::process::id().to_string())
+        .arg(exe)
+        .args(std::env::args_os().skip(1))
+        .env("DISCORD_DESKTOP_MALLOC_REEXEC", "1");
+    if let Some(preload) = PRELOAD.get() {
+        command.env("EQUICORD_RELAUNCH_DYLD", preload);
+    }
+    match command.process_group(0).spawn() {
+        // SAFETY: Phoenix quits normally on SIGTERM.
+        Ok(_) => unsafe {
+            kill(std::process::id() as i32, SIGTERM);
+        },
+        Err(error) => {
+            log(&format!("relaunch: {error}"));
+            REQUESTED.store(false, Ordering::Relaxed);
+        }
     }
 }

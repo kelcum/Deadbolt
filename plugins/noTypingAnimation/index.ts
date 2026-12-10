@@ -1,0 +1,30 @@
+const { definePlugin, styles } = equicord;
+
+const STYLE_ID = "no-typing-animation";
+const STYLE_CSS = [
+    '[class*="typingDots"] *,',
+    '[class*="ellipsis"] [class*="pulsingEllipsisItem"],',
+    '[class*="dotCycle"] {',
+    "    animation: none !important;",
+    "    transition: none !important;",
+    "}",
+].join("\n");
+
+let removeStyle: (() => void) | null = null;
+
+definePlugin({
+    name: "NoTypingAnimation",
+    description: "Disables the CPU-intensive typing dots animation",
+    tags: ["Appearance"],
+    authors: [{ name: "AutumnVN", id: "393694671383166998" }],
+
+    start() {
+        removeStyle?.();
+        removeStyle = styles.register(STYLE_ID, STYLE_CSS);
+    },
+
+    stop() {
+        removeStyle?.();
+        removeStyle = null;
+    },
+});

@@ -1,12 +1,49 @@
-const { OptionType, definePlugin, definePluginSettings } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
 
 const settings = definePluginSettings({
+    showIcon: {
+        type: OptionType.BOOLEAN,
+        default: true,
+        description: "Show a button to toggle the Ingtoninator plugin",
+        restartNeeded: true,
+        onChange: syncButton,
+    },
     isEnabled: {
         type: OptionType.BOOLEAN,
         description: "Enable or disable the Ingtoninator",
         default: true,
+        onChange: refreshButton,
     },
 });
+
+let removeButton: (() => void) | undefined;
+let running = false;
+
+function buttonState() {
+    const active = settings.store.isEnabled;
+    return { icon: "icons/PencilSparkle.svg", active, color: active ? "default" : "danger", tooltip: active ? "Ingtoninator Enabled" : "Ingtoninator Disabled" };
+}
+
+function refreshButton() {
+    if (running && removeButton) ui.chatButtons.update("ingtoninator", buttonState());
+}
+
+function syncButton() {
+    if (!running) return;
+    if (settings.store.showIcon && !removeButton) {
+        removeButton = ui.chatButtons.add("ingtoninator", {
+            ...buttonState(),
+            onClick() {
+                settings.store.isEnabled = !settings.store.isEnabled;
+                refreshButton();
+            },
+        });
+    } else if (!settings.store.showIcon && removeButton) {
+        removeButton();
+        removeButton = undefined;
+    }
+}
+
 
 definePlugin({
     name: "Ingtoninator",
@@ -17,7 +54,17 @@ definePlugin({
     ],
     tags: ["Fun"],
     settings,
+    start() {
+        running = true;
+        syncButton();
+    },
+    stop() {
+        running = false;
+        removeButton?.();
+        removeButton = undefined;
+    },
     onBeforeMessageSend(_, message) {
+        if (message.content.trim().startsWith("/")) return;
         const text = message.content;
         if (!settings.store.isEnabled || !text.trim()) return;
 

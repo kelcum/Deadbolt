@@ -24,6 +24,25 @@ fn main() {
     out.push_str("];\n");
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("builtin.rs"), out).unwrap();
 
+    // Strip blank lines, indentation, and full-line comments from prelude.js to shrink binary size & JS parse time.
+    let prelude_path = Path::new(&root).join("src/bridge/prelude.js");
+    println!("cargo:rerun-if-changed={}", prelude_path.display());
+    let prelude_src = fs::read_to_string(&prelude_path).expect("read src/bridge/prelude.js");
+    let mut prelude_min = String::with_capacity(prelude_src.len());
+    for line in prelude_src.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("//") {
+            continue;
+        }
+        prelude_min.push_str(trimmed);
+        prelude_min.push('\n');
+    }
+    fs::write(
+        Path::new(&env::var("OUT_DIR").unwrap()).join("prelude.min.js"),
+        prelude_min,
+    )
+    .unwrap();
+
     let git = Path::new(&root).join("../../.git");
     for path in ["HEAD", "refs/heads", "packed-refs"] {
         println!("cargo:rerun-if-changed={}", git.join(path).display());

@@ -20,9 +20,14 @@ fn main() {
     );
 
     #[cfg(target_os = "macos")]
-    let target = args
-        .next()
-        .unwrap_or_else(|| PathBuf::from("/Applications/Discord Phoenix.app"));
+    let target = args.next().unwrap_or_else(|| {
+        let dev = PathBuf::from("/Applications/Discord Development.app");
+        if dev.exists() {
+            dev
+        } else {
+            PathBuf::from("/Applications/Discord Phoenix.app")
+        }
+    });
     #[cfg(not(target_os = "macos"))]
     let Some(target) = args.next() else {
         fail("usage: equicord-inject [LIBRARY] <discord-binary> [args...]");
@@ -39,11 +44,15 @@ fn main() {
             .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
             .join("Applications");
         let copy = apps.join("Equicord Phoenix.app");
-        let meta = match std::fs::metadata(target.join("Contents/MacOS/Discord")) {
+        let exe_rel = ["Contents/MacOS/Discord Development", "Contents/MacOS/Discord"]
+            .into_iter()
+            .find(|rel| target.join(rel).exists())
+            .unwrap_or("Contents/MacOS/Discord");
+        let meta = match std::fs::metadata(target.join(exe_rel)) {
             Ok(meta) => meta,
             Err(err) => fail(format_args!("{} is not Discord Phoenix: {err}", target.display())),
         };
-        let stamp = format!("{} {} {}", meta.size(), meta.mtime(), lib.display());
+        let stamp = format!("{} {} {} {}", meta.size(), meta.mtime(), exe_rel, lib.display());
         let stamp_file = copy.join("Contents/Resources/equicord-source");
         let adhoc = Command::new("/usr/bin/codesign")
             .arg("-dv")
@@ -90,7 +99,7 @@ fn main() {
                 fail(format_args!("could not prepare {}", copy.display()));
             }
         }
-        copy.join("Contents/MacOS/Discord")
+        copy.join(exe_rel)
     } else {
         target
     };

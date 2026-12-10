@@ -6,7 +6,7 @@ macro_rules! define_plugin {
 }
 
 pub mod build_expiry;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod devtools;
 pub mod natives;
 pub mod notrack;
@@ -48,16 +48,12 @@ impl Plugin {
     };
 
     pub fn key(&self) -> String {
-        setting_key(self.name, "enabled")
+        format!("plugins.{}.enabled", self.name)
     }
 
     pub fn enabled(&self) -> bool {
         self.required || crate::api::settings_model::get_or(&self.key(), self.enabled_by_default)
     }
-}
-
-pub fn setting_key(plugin: &str, key: &str) -> String {
-    format!("plugins.{plugin}.{key}")
 }
 
 static PLUGINS: RwLock<Vec<&'static Plugin>> = RwLock::new(Vec::new());
@@ -81,10 +77,6 @@ pub fn all() -> Vec<&'static Plugin> {
     PLUGINS.read().map(|plugins| plugins.clone()).unwrap_or_default()
 }
 
-pub fn named(name: &str) -> Option<&'static Plugin> {
-    PLUGINS.read().ok()?.iter().find(|plugin| plugin.name == name).copied()
-}
-
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn setting_keys() -> Vec<(String, Literal)> {
     let mut keys = Vec::new();
@@ -94,7 +86,7 @@ pub fn setting_keys() -> Vec<(String, Literal)> {
             plugin
                 .settings
                 .iter()
-                .filter(|setting| setting.stored())
+                .filter(|setting| !matches!(setting.default, Literal::Component))
                 .map(|setting| (setting.key.to_owned(), setting.default)),
         );
     }
@@ -102,8 +94,9 @@ pub fn setting_keys() -> Vec<(String, Literal)> {
 }
 
 pub fn register_native() {
+    natives::register_os();
     register(&notrack::PLUGIN);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     register(&devtools::PLUGIN);
     register(&build_expiry::PLUGIN);
 }

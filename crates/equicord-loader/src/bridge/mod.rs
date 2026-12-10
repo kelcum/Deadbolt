@@ -1,5 +1,6 @@
 mod engine;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -10,10 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 
 use crate::api::gateway::Verdict;
-use crate::api::message_render::{self, Click, Shown};
 use crate::api::settings_model;
-use crate::api::{channel_list, guild_badges};
-use crate::api::{plugin_ui, profiles};
 use crate::patches::declared;
 use crate::plugins::{self, Dev};
 use crate::utils::image::Image;
@@ -22,7 +20,17 @@ use crate::{home, log};
 include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
 
 // How long a Phoenix thread may wait on plugins before its data goes through unchanged.
+// One-time multi-megabyte session bootstrap payloads (READY / READY_SUPPLEMENTAL) need more
+// headroom for JSON parse/stringify across plugins than hot-path message events.
 const BEFORE_LIMIT: Duration = Duration::from_millis(100);
+const READY_BEFORE_LIMIT: Duration = Duration::from_millis(1500);
+
+fn before_limit(event: &str) -> Duration {
+    match event {
+        "READY" | "READY_SUPPLEMENTAL" => READY_BEFORE_LIMIT,
+        _ => BEFORE_LIMIT,
+    }
+}
 
 pub enum Task {
     Before {
@@ -43,35 +51,32 @@ pub enum Task {
         id: u32,
         json: String,
     },
-    // Asks the plugins that render messages about one message Phoenix shows.
-    Render {
-        shown: Shown,
-        generation: u64,
-        stamp: u64,
-    },
-    Click(Click),
-    // Asks the plugins that render profiles or member rows about one user Phoenix shows.
-    Profile {
-        shown: profiles::Shown,
-        generation: u64,
-    },
-    ProfileClick(profiles::Click),
-    // Asks the plugins that badge the server list about one guild.
-    Badge {
-        guild: u64,
-        generation: u64,
-    },
-    // Asks the plugins that render channel list rows about one channel.
-    Channel {
-        channel: u64,
-        generation: u64,
-    },
-    Ui(plugin_ui::Ask),
     // Unloads the plugin with this name, then loads the source if there is one.
     Reload {
         name: String,
         source: Option<Source>,
     },
+    RenderUi {
+        plugin: String,
+        key: String,
+        deadline: Instant,
+        reply: SyncSender<Option<String>>,
+    },
+    UiAction {
+        plugin: String,
+        key: String,
+        action: String,
+        value: Option<String>,
+        reply: SyncSender<()>,
+    },
+    LocalWsEvent {
+        plugin: String,
+        id: u64,
+        kind: String,
+        data: String,
+    },
+    // Internal wake sentinel pushed to TASKS to wake a sleeping engine when HIGH_TASKS receives work.
+    Wake,
 }
 
 pub struct Source {
@@ -83,20 +88,34 @@ pub struct Source {
     required: bool,
     userplugin: bool,
     patches: Vec<Value>,
-    code: String,
-}
-
-impl Source {
-    fn is_enabled(&self) -> bool {
-        self.required || settings_model::get_or(&plugins::setting_key(&self.name, "enabled"), self.enabled)
-    }
+    code: Cow<'static, str>,
 }
 
 static TASKS: Mutex<Option<Sender<Task>>> = Mutex::new(None);
+static HIGH_TASKS: Mutex<Option<Sender<Task>>> = Mutex::new(None);
+static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 
 fn send(task: Task) -> bool {
     let sender = TASKS.lock().ok().and_then(|tasks| tasks.clone());
     sender.is_some_and(|sender| sender.send(task).is_ok())
+}
+
+fn send_priority(task: Task) -> bool {
+    let high = HIGH_TASKS.lock().ok().and_then(|tasks| tasks.clone());
+    if let Some(high_sender) = high {
+        if high_sender.send(task).is_ok() {
+            if !WAKE_PENDING.swap(true, Ordering::SeqCst) {
+                let _ = send(Task::Wake);
+            }
+            return true;
+        }
+        return false;
+    }
+    send(task)
+}
+
+fn clear_wake() {
+    WAKE_PENDING.store(false, Ordering::SeqCst);
 }
 
 const AFTER_QUEUE: usize = 4096;
@@ -148,13 +167,18 @@ fn task_done() {
     }
 }
 
+pub fn dispatch_event(event: &str, data: Value) {
+    send_after(event, &data.to_string());
+}
+
 fn ask(event: &str, data: &str) -> Verdict {
     if STALLED.load(Ordering::Relaxed) {
         return Verdict::Pass;
     }
     let (reply, answer) = sync_channel(1);
-    let deadline = Instant::now() + BEFORE_LIMIT;
-    if !send(Task::Before {
+    let limit = before_limit(event);
+    let deadline = Instant::now() + limit;
+    if !send_priority(Task::Before {
         event: event.to_owned(),
         data: data.to_owned(),
         deadline,
@@ -162,18 +186,49 @@ fn ask(event: &str, data: &str) -> Verdict {
     }) {
         return Verdict::Pass;
     }
-    answer.recv_timeout(BEFORE_LIMIT).unwrap_or_else(|_| {
+    answer.recv_timeout(limit).unwrap_or_else(|_| {
         if !STALLED.swap(true, Ordering::Relaxed) {
             log(&format!(
                 "gateway: plugins took too long on {event}, gateway data goes through unchanged until the JS thread answers"
             ));
-            send(Task::Alive);
+            send_priority(Task::Alive);
         }
         Verdict::Pass
     })
 }
 
-fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
+pub fn render_ui(plugin: &str, key: &str) -> Option<Value> {
+    if STALLED.load(Ordering::Relaxed) {
+        return None;
+    }
+    let (reply, answer) = sync_channel(1);
+    let deadline = Instant::now() + BEFORE_LIMIT;
+    if !send_priority(Task::RenderUi {
+        plugin: plugin.to_owned(),
+        key: key.to_owned(),
+        deadline,
+        reply,
+    }) {
+        return None;
+    }
+    let json = answer.recv_timeout(BEFORE_LIMIT).ok()??;
+    serde_json::from_str(&json).ok()
+}
+
+pub fn ui_action(plugin: &str, key: &str, action: &str, value: Option<String>) {
+    let (reply, answer) = sync_channel(1);
+    if send_priority(Task::UiAction {
+        plugin: plugin.to_owned(),
+        key: key.to_owned(),
+        action: action.to_owned(),
+        value,
+        reply,
+    }) {
+        let _ = answer.recv_timeout(BEFORE_LIMIT);
+    }
+}
+
+fn parse_cow(code: Cow<'static, str>, userplugin: bool) -> Result<Source, String> {
     let mut manifest = json!({ "name": "", "description": "", "authors": [] });
     let mut authors = Vec::new();
     let mut enabled = false;
@@ -236,15 +291,80 @@ fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
         required,
         userplugin,
         patches,
-        code: code.to_owned(),
+        code,
     })
+}
+
+#[allow(dead_code)]
+fn parse(code: &str, userplugin: bool) -> Result<Source, String> {
+    parse_cow(Cow::Owned(code.to_owned()), userplugin)
+}
+
+fn parse_static(code: &'static str) -> Result<Source, String> {
+    parse_cow(Cow::Borrowed(code), false)
+}
+
+fn builtin_fingerprint() -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &(label, code) in BUILTIN {
+        for &b in label.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h ^= code.len() as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+        for &b in code.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
+fn meta_cache_path() -> PathBuf {
+    let git = env!("EQUICORD_GIT_HASH");
+    let short_git = &git[..git.len().min(12)];
+    home()
+        .join("cache")
+        .join(format!("plugin-meta-{short_git}-{:016x}.json", builtin_fingerprint()))
+}
+
+fn load_meta_cache(path: &PathBuf) -> BTreeMap<String, Value> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save_meta_cache(path: &PathBuf, cache: &BTreeMap<String, Value>) {
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec(cache) else {
+        return;
+    };
+    let staged = path.with_extension(format!("{}.new", std::process::id()));
+    if std::fs::write(&staged, &bytes).and_then(|()| std::fs::rename(&staged, path)).is_err() {
+        let _ = std::fs::remove_file(&staged);
+        return;
+    }
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("plugin-meta-") && name.ends_with(".json") && entry.path() != *path {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 // A user plugin replaces a built-in one with the same name. Rust plugins are never replaced.
 fn sources() -> Vec<Source> {
-    let mut sources: Vec<Source> = Vec::new();
-    let mut add = |label: &str, code: &str, userplugin: bool| match parse(code, userplugin) {
-        Ok(source) if plugins::named(&source.name).is_some() => {
+    let mut sources: Vec<Source> = Vec::with_capacity(BUILTIN.len());
+    let mut add = |label: &str, parsed: Result<Source, String>| match parsed {
+        Ok(source) if plugins::all().iter().any(|plugin| plugin.name == source.name) => {
             log(&format!(
                 "plugins: {label} uses the name of a native plugin, {}",
                 source.name
@@ -256,12 +376,12 @@ fn sources() -> Vec<Source> {
         },
         Err(err) => log(&format!("plugins: {label} could not be read: {err}")),
     };
-    for (label, code) in BUILTIN {
-        add(label, code, false);
+    for &(label, code) in BUILTIN {
+        add(label, parse_static(code));
     }
     for path in plugin_files().into_keys() {
         match std::fs::read_to_string(&path) {
-            Ok(code) => add(&path.display().to_string(), &code, true),
+            Ok(code) => add(&path.display().to_string(), parse_cow(Cow::Owned(code), true)),
             Err(err) => log(&format!("plugins: {} could not be read: {err}", path.display())),
         }
     }
@@ -272,8 +392,13 @@ fn sources() -> Vec<Source> {
 pub fn patch_builtins(image: &Image) -> Vec<String> {
     BUILTIN
         .iter()
-        .filter_map(|(_, code)| parse(code, false).ok())
-        .filter_map(|source| declared::load(image, &source.name, &source.patches, source.is_enabled()))
+        .filter_map(|&(_, code)| parse_static(code).ok())
+        .filter(|source| !source.patches.is_empty())
+        .filter_map(|source| {
+            let enabled =
+                source.required || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled);
+            declared::load(image, &source.name, &source.patches, enabled)
+        })
         .collect()
 }
 
@@ -322,12 +447,12 @@ fn watch() {
                             .insert(path.clone(), source.name.clone())
                             .filter(|old| *old != source.name)
                         {
-                            send(Task::Reload {
+                            send_priority(Task::Reload {
                                 name: old.clone(),
                                 source: builtin(&old),
                             });
                         }
-                        send(Task::Reload {
+                        send_priority(Task::Reload {
                             name: source.name.clone(),
                             source: Some(source),
                         });
@@ -337,7 +462,7 @@ fn watch() {
             }
             for path in seen.keys().filter(|path| !now.contains_key(*path)) {
                 if let Some(name) = names.remove(path) {
-                    send(Task::Reload {
+                    send_priority(Task::Reload {
                         source: builtin(&name),
                         name,
                     });
@@ -353,74 +478,69 @@ fn watch() {
 fn builtin(name: &str) -> Option<Source> {
     BUILTIN
         .iter()
-        .filter_map(|(_, code)| parse(code, false).ok())
+        .filter_map(|&(_, code)| parse_static(code).ok())
         .find(|source| source.name == name)
 }
 
 pub fn start() {
+    let (high_sender, high_tasks) = channel();
     let (sender, tasks) = channel();
+    if let Ok(mut slot) = HIGH_TASKS.lock() {
+        *slot = Some(high_sender);
+    }
     if let Ok(mut slot) = TASKS.lock() {
         *slot = Some(sender);
     }
-    message_render::connect(
-        |shown, generation, stamp| {
-            send(Task::Render {
-                shown,
-                generation,
-                stamp,
-            });
-        },
-        |click| {
-            send(Task::Click(click));
-        },
-    );
-    profiles::connect(
-        |shown, generation| {
-            send(Task::Profile { shown, generation });
-        },
-        |click| {
-            send(Task::ProfileClick(click));
-        },
-    );
-    guild_badges::connect(|guild, generation| {
-        send(Task::Badge { guild, generation });
-    });
-    channel_list::connect(|channel, generation| {
-        send(Task::Channel { channel, generation });
-    });
-    plugin_ui::connect(|ask| {
-        send(Task::Ui(ask));
-    });
     settings_model::on_change(|key| {
         if key.starts_with("plugins.") {
-            send(Task::Setting(key.to_owned()));
+            send_priority(Task::Setting(key.to_owned()));
         }
     });
     let spawned = std::thread::Builder::new()
         .name("equicord-js".to_owned())
-        .stack_size(8 << 20)
+        .stack_size(2 << 20)
         .spawn(move || {
             let mut engine = match engine::Engine::new() {
                 Ok(engine) => engine,
                 Err(err) => return log(&format!("plugins: the JS engine could not start: {err}")),
             };
-            let host = Image::host();
-            for source in sources() {
+            let list = sources();
+            let has_userplugins = list.iter().any(|s| s.userplugin && !s.patches.is_empty());
+            let host = has_userplugins.then(Image::host).flatten();
+            let cache_path = meta_cache_path();
+            let mut meta_cache = load_meta_cache(&cache_path);
+            let mut cache_dirty = false;
+            for source in list {
                 if let (true, Some(host)) = (source.userplugin, &host) {
-                    if let Some(status) = declared::load(host, &source.name, &source.patches, source.is_enabled()) {
+                    let enabled = source.required
+                        || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled);
+                    if let Some(status) = declared::load(host, &source.name, &source.patches, enabled) {
                         log(&status);
                     }
                 }
-                engine.load(source);
+                engine.load_with_cache(source, &mut meta_cache, &mut cache_dirty);
             }
-            log(&format!("plugins: {} loaded", plugins::all().len()));
-            watch();
-            engine.run(&tasks);
+            drop(host);
+            if cache_dirty {
+                save_meta_cache(&cache_path, &meta_cache);
+            }
+            engine.trim_memory();
+            log(&format!(
+                "plugins: {} loaded ({} active)",
+                plugins::all().len(),
+                engine.active_count()
+            ));
+            if cfg!(feature = "dev") {
+                watch();
+            }
+            engine.run_prioritized(&high_tasks, &tasks);
         });
     if let Err(err) = spawned {
         log(&format!("plugins: the JS thread could not start: {err}"));
     }
 }
 
+#[cfg(test)]
+mod simulator;
 #[cfg(test)]
 mod tests;

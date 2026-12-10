@@ -17,11 +17,20 @@ definePlugin({
     ],
     tags: ["Appearance", "Customisation", "Chat"],
     settings,
+
     onBeforeMessageSend(_, message) {
-        const blocked = settings.store.blockedWords.split(", ").map(word => word.toLowerCase());
+        if (!message.content || message.content.trim().startsWith("/")) return;
+        const blocked = settings.store.blockedWords
+            .split(",")
+            .map(word => word.trim().toLowerCase())
+            .filter(Boolean);
         message.content = message.content
             .split(/(?<=[.!?]+['")\]]*)(\s+)/)
-            .map((part, i) => i % 2 || blocked.some(word => part.toLowerCase().startsWith(word)) ? part : part.charAt(0).toUpperCase() + part.slice(1))
+            .map((part, i) =>
+                i % 2 === 1 || blocked.some(word => part.toLowerCase().startsWith(word))
+                    ? part
+                    : part.charAt(0).toUpperCase() + part.slice(1),
+            )
             .join("");
     },
 });

@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/discord-types",
     "crates/equicord-inject",
     "crates/equicord-loader",
 ]
@@ -20,5 +19,7 @@ unimplemented = "warn"
 self_named_module_files = "warn"
 
 [profile.release]
-opt-level = 2
+opt-level = 3
+lto = "thin"
+codegen-units = 1
 strip = true

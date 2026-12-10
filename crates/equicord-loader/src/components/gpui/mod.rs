@@ -8,21 +8,23 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use crate::components::artwork;
+use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::image::{choose, Image, Survivors};
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
-use locate::direct_calls;
-pub use locate::{abi, anchor, asset_loader, call_target, install, readiness, sidebar, SharedString, Sidebar};
+use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
+pub use locate::{anchor, asset_loader, install, mana_asset_loader, readiness, sidebar, SharedString, Sidebar};
 use locate::{Basics, Builders, RasterArg, Style, BASICS, PREPARED};
-#[cfg(windows)]
-pub use modal::{close_panel, open_panel, redraw_all, redraw_view, set_panel, ViewRefusal};
-pub use modal::{prepare_modals, remember_workspace, Ask, ModalSize};
+pub use modal::{
+    close_view_modal, open_custom_view_modal, open_plugin_confirm, open_plugin_info, open_view_modal, prepare_modals,
+    redraw_view, remember_workspace, set_view_modal_meta, Ask, ViewRefusal, MODAL_SIZE_LG, MODAL_SIZE_MD,
+    MODAL_SIZE_SM, MODAL_SIZE_XL,
+};
 pub use widgets::Choice;
 
-#[repr(C, align(16))]
+#[repr(C, align(8))]
 pub struct Div([u8; 0x88]);
-pub type Action = (&'static str, &'static str, f32, fn());
 
-#[repr(C, align(16))]
+#[repr(C, align(8))]
 struct Switch([u8; 0x258]);
 
 #[repr(C, align(16))]
@@ -38,9 +40,11 @@ struct Callback {
     action: [usize; 3],
 }
 
+unsafe extern "C" fn noop_drop(_: *mut c_void) {}
+
 #[repr(C)]
 struct CallbackVtable {
-    drop: usize,
+    drop: unsafe extern "C" fn(*mut c_void),
     size: usize,
     align: usize,
     call_once: *const c_void,
@@ -54,7 +58,7 @@ unsafe impl Sync for CallbackVtable {}
 impl CallbackVtable {
     const fn new(call: *const c_void) -> Self {
         Self {
-            drop: 0,
+            drop: noop_drop,
             size: size_of::<[usize; 3]>(),
             align: align_of::<usize>(),
             call_once: call,
@@ -64,100 +68,51 @@ impl CallbackVtable {
     }
 }
 
-#[repr(u8)]
-pub enum Variant {
-    Primary = 0,
-    Secondary = 1,
-    Danger = 2,
-    DangerSecondary = 3,
-    Positive = 4,
-    #[cfg_attr(not(windows), allow(dead_code))]
-    IconOnly = 8,
-}
-
-#[repr(u8)]
-pub enum Size {
-    Sm = 1,
-    Md = 2,
-}
-
-#[repr(u8)]
-pub enum AlignItems {
-    Center = 4,
-    Stretch = 6,
-}
-
-#[repr(u8)]
-pub enum Align {
-    Start = 0,
-    FlexEnd = 3,
-    Center = 4,
-    SpaceBetween = 6,
-    SpaceEvenly = 7,
-}
-
-#[derive(Clone, Copy)]
-pub enum Ink {
-    Light,
-    Dark,
-}
-
-#[derive(Clone, Copy)]
-pub enum Access {
-    Enabled,
-    Disabled,
-}
-
-#[repr(C)]
-struct StrAction {
-    call: usize,
-    arg: *const u8,
-    len: usize,
-}
-
-impl StrAction {
-    fn words(call: usize, arg: &'static str) -> [usize; 3] {
-        [call, arg.as_ptr() as usize, arg.len()]
-    }
-
-    /// # Safety
-    ///
-    /// These words were written by `words`, which takes them from a `&'static str`.
-    unsafe fn arg(&self) -> &'static str {
-        std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.arg, self.len))
-    }
-}
-
 static SWITCH_CALLBACK: CallbackVtable = CallbackVtable::new(on_switch as *const c_void);
 static BUTTON_CALLBACK: CallbackVtable = CallbackVtable::new(on_button as *const c_void);
 static BUTTON_FOR_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_for as *const c_void);
 
-unsafe extern "C" fn on_switch(action: *const StrAction, checked: bool, _window: *mut c_void, _app: *mut c_void) {
-    // SAFETY: our GPUI closure captures a change handler and the id it is called with, written by StrAction::words.
-    let (change, id) = unsafe {
-        (
-            transmute::<usize, fn(&'static str, bool)>((*action).call),
-            (*action).arg(),
-        )
-    };
-    change(id, checked);
+unsafe extern "C-unwind" fn on_switch(action: *const [usize; 3], checked: bool, _window: *mut c_void, _app: *mut c_void) {
+    // SAFETY: our GPUI closure captures a change handler and the &'static str id it is called with.
+    unsafe {
+        let [change, id, len] = *action;
+        let change: fn(&'static str, bool) = transmute(change);
+        change(
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(id as *const u8, len)),
+            checked,
+        );
+    }
 }
 
-unsafe extern "C" fn on_button(action: *const usize, _event: *const c_void, _window: *mut c_void, _app: *mut c_void) {
+unsafe extern "C-unwind" fn on_button(action: *const usize, _event: *const c_void, _window: *mut c_void, _app: *mut c_void) {
     // SAFETY: our GPUI closure captures one function pointer of this type.
     let click: fn() = unsafe { transmute(*action) };
     click();
 }
 
-unsafe extern "C" fn on_button_for(
-    action: *const StrAction,
+unsafe extern "C-unwind" fn on_button_for(
+    action: *const [usize; 3],
     _event: *const c_void,
     _window: *mut c_void,
     app: *mut c_void,
 ) {
-    // SAFETY: our GPUI closure captures a click handler and the arg it is called with, written by StrAction::words.
-    let (click, arg) = unsafe { (transmute::<usize, fn(&'static str)>((*action).call), (*action).arg()) };
-    scoped(&[(&CLICK_APP, app as usize)], || click(arg));
+    struct ClickAppGuard;
+    impl Drop for ClickAppGuard {
+        fn drop(&mut self) {
+            CLICK_APP.store(0, Ordering::Relaxed);
+        }
+    }
+    CLICK_APP.store(app as usize, Ordering::Relaxed);
+    let _guard = ClickAppGuard;
+    // SAFETY: our GPUI closure captures a click handler and the &'static str it is called with.
+    unsafe {
+        let [click, arg, len] = *action;
+        let click: fn(&'static str) = transmute(click);
+        click(std::str::from_utf8_unchecked(std::slice::from_raw_parts(
+            arg as *const u8,
+            len,
+        )));
+    }
 }
 
 struct Controls {
@@ -170,114 +125,50 @@ struct Controls {
 
 static CONTROLS: OnceLock<Controls> = OnceLock::new();
 // StyleRefinement::default and the Interactivity hover_style, hitbox behaviour and
-// scroll_offset offsets.
-static HOVER: OnceLock<Hover> = OnceLock::new();
-// Deferred's into_any and the Div's Interactivity box offset.
-static OVERLAY: OnceLock<Overlay> = OnceLock::new();
+// scroll_offset offsets. See docs/re/hover.md and docs/re/select.md.
+static HOVER: OnceLock<(usize, usize, usize, Option<usize>)> = OnceLock::new();
+// Deferred's into_any and the Div's Interactivity box offset. See docs/re/select.md.
+static OVERLAY: OnceLock<(usize, usize)> = OnceLock::new();
 // Interactivity mouse_down_listeners and element_id offsets, the Window rendered view stack
-// (ptr, len) offsets and App::notify.
+// (ptr, len) offsets and App::notify. See docs/re/select.md.
 static DISMISS: OnceLock<(usize, usize, [usize; 2], usize)> = OnceLock::new();
 const STYLE_REFINEMENT_SIZE: usize = 0x280;
 // App's clipboard read, ClipboardItem::text and the drops of the item and the text.
-static CLIPBOARD: OnceLock<Clipboard> = OnceLock::new();
+static CLIPBOARD: OnceLock<(usize, usize, [usize; 2], [usize; 2])> = OnceLock::new();
 // Mana Button icon (Option<IconName> u16) and disabled offsets, Switch disabled offset,
 // and every IconName path with its id.
-static BUTTON_FIELDS: OnceLock<ButtonFields> = OnceLock::new();
+static BUTTON_FIELDS: OnceLock<(usize, usize)> = OnceLock::new();
 static SWITCH_DISABLED: OnceLock<usize> = OnceLock::new();
-// Mana Button tooltip text (Option<SharedString>) and position (Option<u8>) offsets.
-static TOOLTIP_FIELDS: OnceLock<(usize, usize)> = OnceLock::new();
-struct Hover {
-    default: usize,
-    style: usize,
-    behaviour: usize,
-    scroll: Option<usize>,
-}
-struct Overlay {
-    into_any: usize,
-    interactivity: usize,
-}
-struct Clipboard {
-    read: usize,
-    text: usize,
-    item_drops: [usize; 2],
-    text_drops: [usize; 2],
-}
-struct ButtonFields {
-    icon: usize,
-    disabled: usize,
-}
 static ICONS: OnceLock<Vec<(String, u16)>> = OnceLock::new();
+static ICON_SET: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
 static CLICK_APP: AtomicUsize = AtomicUsize::new(0);
 static IMAGE_APP: AtomicUsize = AtomicUsize::new(0);
-static IMAGE_SKIP_LOGGED: crate::LogOnce = crate::LogOnce::new();
+static DIV_VTABLE: AtomicUsize = AtomicUsize::new(0);
+static IMAGE_SKIP_LOGGED: OnceLock<()> = OnceLock::new();
 
 pub use modal::with_window;
 
+pub fn is_ready() -> bool {
+    BASICS.get().is_some() && CONTROLS.get().is_some()
+}
+
+/// Returns the live GPUI `&mut App` pointer while inside a `button_for` / `slot_icon_button`
+/// click handler on the main thread, or null outside of a click callback.
+pub fn click_app() -> *mut c_void {
+    CLICK_APP.load(Ordering::Relaxed) as *mut c_void
+}
+
 pub fn render_with_app<R>(app: *mut c_void, render: impl FnOnce() -> R) -> R {
-    scoped(&[(&IMAGE_APP, app as usize)], render)
+    IMAGE_APP.store(app as usize, Ordering::Relaxed);
+    let rendered = render();
+    IMAGE_APP.store(0, Ordering::Relaxed);
+    rendered
 }
 
-fn scoped<R>(values: &[(&AtomicUsize, usize)], run: impl FnOnce() -> R) -> R {
-    struct Clear<'a>(&'a [(&'a AtomicUsize, usize)]);
-    impl Drop for Clear<'_> {
-        fn drop(&mut self) {
-            for (cell, _) in self.0 {
-                cell.store(0, Ordering::Relaxed);
-            }
-        }
+fn prepare_clipboard(image: &Image) -> Result<(usize, usize, [usize; 2], [usize; 2]), String> {
+    if image.arm64 {
+        return prepare_clipboard_arm64(image);
     }
-    for (cell, value) in values {
-        cell.store(*value, Ordering::Relaxed);
-    }
-    let _clear = Clear(values);
-    run()
-}
-
-pub fn read_clipboard(app: *mut c_void) -> Option<String> {
-    let clipboard = CLIPBOARD.get()?;
-    let (mut item, mut string) = ([0usize; 3], [0usize; 3]);
-    // SAFETY: the calls Phoenix's text input pastes with. Both write an Option whose
-    // None is a first word of usize::MAX. Phoenix's own drops free the item and text,
-    // since only Phoenix's allocator can.
-    unsafe {
-        let read: extern "C" fn(*mut [usize; 3], usize) = transmute(clipboard.read);
-        read(&mut item, app as usize);
-        if item[0] == usize::MAX {
-            return None;
-        }
-        let text: extern "C" fn(*mut [usize; 3], *const [usize; 3]) = transmute(clipboard.text);
-        text(&mut string, &item);
-        let pasted = (string[0] != usize::MAX).then(|| {
-            let pasted =
-                String::from_utf8_lossy(std::slice::from_raw_parts(string[1] as *const u8, string[2])).into_owned();
-            for drop in clipboard.text_drops {
-                transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut string);
-            }
-            pasted
-        });
-        for drop in clipboard.item_drops {
-            transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut item);
-        }
-        pasted
-    }
-}
-
-// Native text borrows its string for as long as Phoenix keeps the element.
-pub fn intern(text: String) -> &'static str {
-    static TEXTS: std::sync::Mutex<Option<std::collections::HashSet<&'static str>>> = std::sync::Mutex::new(None);
-    let mut texts = crate::utils::sync::lock(&TEXTS);
-    let texts = texts.get_or_insert_default();
-    match texts.get(text.as_str()) {
-        Some(text) => text,
-        None => {
-            let text: &'static str = Box::leak(text.into_boxed_str());
-            texts.insert(text);
-            text
-        }
-    }
-}
-
-fn prepare_clipboard(image: &Image) -> Result<Clipboard, String> {
     let calls = |function: usize| -> Vec<usize> {
         image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
             direct_calls(image, start, end - start, false).unwrap_or_default()
@@ -289,7 +180,7 @@ fn prepare_clipboard(image: &Image) -> Result<Clipboard, String> {
             if found.len() == count {
                 return Some(found);
             }
-            let ins = image.decoder(ip, 16)?.decode();
+            let ins = Decoder::with_ip(64, image.read(ip, 16)?, ip as u64, DecoderOptions::NONE).decode();
             ip = match ins.mnemonic() {
                 Mnemonic::Jmp if ins.op0_kind() == OpKind::NearBranch64 => ins.near_branch_target() as usize,
                 Mnemonic::Jmp | Mnemonic::Ret | Mnemonic::Ud2 => return None,
@@ -303,15 +194,18 @@ fn prepare_clipboard(image: &Image) -> Result<Clipboard, String> {
         None
     };
     let decode = |function: usize| -> Vec<Instruction> {
-        image
-            .function_bounds(function)
-            .and_then(|(start, end)| image.instructions(start, end - start))
-            .unwrap_or_default()
+        image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
+            image.read(start, end - start).map_or_else(Vec::new, |code| {
+                Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .collect()
+            })
+        })
     };
     let glue = |mut ip: usize| -> Option<[usize; 2]> {
         let mut drop = None;
         for _ in 0..16 {
-            let ins = image.decoder(ip, 16)?.decode();
+            let ins = Decoder::with_ip(64, image.read(ip, 16)?, ip as u64, DecoderOptions::NONE).decode();
             match ins.mnemonic() {
                 Mnemonic::Call if drop.is_none() => {
                     drop = Some(*direct_calls(image, ip, ins.len(), false).ok()?.first()?)
@@ -341,8 +235,9 @@ fn prepare_clipboard(image: &Image) -> Result<Clipboard, String> {
         follow(after, 2)?.try_into().ok()
     };
     let from_paste_error = image
-        .string_refs(b"the clipboard holds no text")
+        .find(b"the clipboard holds no text")
         .into_iter()
+        .flat_map(|at| image.lea_refs(at))
         .filter_map(|site| image.function_start(site))
         .flat_map(|function| {
             let code: Vec<Instruction> = decode(function)
@@ -366,7 +261,7 @@ fn prepare_clipboard(image: &Image) -> Result<Clipboard, String> {
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    let found: Vec<(usize, usize, [usize; 2], [usize; 2])> = image
+    let mut found: Vec<(usize, usize, [usize; 2], [usize; 2])> = image
         .find(b"failed to read the clipboard for paste: ")
         .into_iter()
         // The format template starts with the piece's length byte.
@@ -380,12 +275,12 @@ fn prepare_clipboard(image: &Image) -> Result<Clipboard, String> {
             let paste = *spawner.get(1)?;
             let (start, end) = image.function_bounds(paste)?;
             // After ClipboardItem::text, no text drops the item and empty text drops the text, then the item.
-            let mut branches = image
-                .decoder(start, end - start)?
-                .into_iter()
-                .skip_while(|ins| ins.mnemonic() != Mnemonic::Call)
-                .filter(|ins| ins.mnemonic() == Mnemonic::Je)
-                .map(|ins| ins.near_branch_target() as usize);
+            let mut branches =
+                Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .skip_while(|ins| ins.mnemonic() != Mnemonic::Call)
+                    .filter(|ins| ins.mnemonic() == Mnemonic::Je)
+                    .map(|ins| ins.near_branch_target() as usize);
             let (item, both) = (follow(branches.next()?, 2)?, follow(branches.next()?, 4)?);
             (both[2..] == item[..]).then_some((
                 *spawner.first()?,
@@ -396,16 +291,180 @@ fn prepare_clipboard(image: &Image) -> Result<Clipboard, String> {
         })
         .chain(from_paste_error)
         .collect();
-    let (read, text, item_drops, text_drops) = crate::utils::image::unique(found, "clipboard read")?;
-    Ok(Clipboard {
-        read,
-        text,
-        item_drops,
-        text_drops,
-    })
+    found.sort_unstable();
+    found.dedup();
+    match found[..] {
+        [clipboard] => Ok(clipboard),
+        _ => Err(format!("clipboard read not unique ({} matches)", found.len())),
+    }
 }
 
-fn prepare_hover(image: &Image, text_block: usize) -> Result<Hover, String> {
+fn prepare_clipboard_arm64(image: &Image) -> Result<(usize, usize, [usize; 2], [usize; 2]), String> {
+    let calls = |function: usize| -> Vec<usize> {
+        image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
+            direct_calls(image, start, end - start, false).unwrap_or_default()
+        })
+    };
+    let follow = |mut pc: usize, count: usize| -> Option<Vec<usize>> {
+        let mut found = Vec::new();
+        for _ in 0..64 {
+            if found.len() == count {
+                return Some(found);
+            }
+            let bytes = image.read(pc, 4)?;
+            let word = u32::from_le_bytes(bytes.try_into().ok()?);
+            match arm64::decode(word, pc) {
+                Ins::B(target) => pc = target,
+                Ins::Ret | Ins::Udf | Ins::Brk => return None,
+                Ins::Bl(target) => {
+                    if let Some(real) = unwrap_arm64_call(image, pc, target) {
+                        found.push(real);
+                    }
+                    pc += 4;
+                }
+                _ => pc += 4,
+            }
+        }
+        None
+    };
+    let glue_arm64 = |item: usize| -> Option<[usize; 2]> {
+        let mut drop = None;
+        for (pc, ins) in decode_arm64(image, item, 0x40).ok()? {
+            match ins {
+                Ins::Bl(target) if drop.is_none() => {
+                    if let Some(real) = unwrap_arm64_call(image, pc, target) {
+                        drop = Some(real);
+                    }
+                }
+                Ins::B(target) => {
+                    let second = unwrap_arm64_call(image, pc, target)?;
+                    return Some([drop?, second]);
+                }
+                Ins::Ret | Ins::Udf | Ins::Brk => return None,
+                _ => {}
+            }
+        }
+        None
+    };
+    let text_drops_arm64 = |text: usize| -> Option<[usize; 2]> {
+        let (start, end) = image.function_bounds(text)?;
+        let insns = decode_arm64(image, start, end - start).ok()?;
+        let stores: Vec<usize> = insns
+            .windows(2)
+            .filter_map(|w| {
+                let [(_, Ins::Mov { rd, imm: u64::MAX }), (store_pc, Ins::Store {
+                    rt,
+                    size: 8,
+                    simd: false,
+                    ..
+                })] = w
+                else {
+                    return None;
+                };
+                (*rt == *rd).then_some(store_pc + 4)
+            })
+            .collect();
+        let [after] = stores[..] else { return None };
+        follow(after, 2)?.try_into().ok()
+    };
+    let is_cmn_one = |pc: usize, ins: Ins| -> bool {
+        match ins {
+            Ins::Add {
+                rd: 31,
+                imm: 1,
+                flags: true,
+                ..
+            } => true,
+            Ins::Bl(helper) => decode_arm64(image, helper, 24).is_ok_and(|h| {
+                let Some(ret) = h.iter().position(|&(_, hi)| matches!(hi, Ins::Ret)) else {
+                    return false;
+                };
+                let _ = pc;
+                h[..ret].iter().any(|&(_, hi)| {
+                    matches!(
+                        hi,
+                        Ins::Add {
+                            rd: 31,
+                            imm: 1,
+                            flags: true,
+                            ..
+                        }
+                    )
+                })
+            }),
+            _ => false,
+        }
+    };
+    let from_paste_error: Vec<(usize, usize, [usize; 2], [usize; 2])> = image
+        .find(b"the clipboard holds no text")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|site| image.function_start(site))
+        .flat_map(|function| {
+            let Some((start, end)) = image.function_bounds(function) else {
+                return Vec::new();
+            };
+            let Ok(insns) = decode_arm64(image, start, end - start) else {
+                return Vec::new();
+            };
+            insns
+                .windows(3)
+                .filter_map(|w| {
+                    let [(read_pc, Ins::Bl(read_target)), (cmp_pc, cmp_ins), (br_pc, Ins::BCond { cond: 0, .. })] = w
+                    else {
+                        return None;
+                    };
+                    if !is_cmn_one(*cmp_pc, *cmp_ins) {
+                        return None;
+                    }
+                    let read = unwrap_arm64_call(image, *read_pc, *read_target)?;
+                    let [text, item] = follow(br_pc + 4, 2)?[..] else {
+                        return None;
+                    };
+                    Some((read, text, glue_arm64(item)?, text_drops_arm64(text)?))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut found: Vec<(usize, usize, [usize; 2], [usize; 2])> = image
+        .find(b"failed to read the clipboard for paste: ")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at - 1))
+        .filter_map(|site| image.function_start(site))
+        .flat_map(|poll| image.pointer_refs(poll))
+        .flat_map(|slot| image.lea_refs(slot - 0x18))
+        .filter_map(|site| {
+            let spawner = calls(image.function_start(site)?);
+            let paste = *spawner.get(1)?;
+            let (start, end) = image.function_bounds(paste)?;
+            let insns = decode_arm64(image, start, end - start).ok()?;
+            let first_bl = insns.iter().position(|&(_, ins)| matches!(ins, Ins::Bl(_)))?;
+            let mut branches = insns[first_bl + 1..].iter().filter_map(|&(_, ins)| match ins {
+                Ins::BCond { cond: 0, target } | Ins::Cbz { nonzero: false, target, .. } => Some(target),
+                _ => None,
+            });
+            let (item, both) = (follow(branches.next()?, 2)?, follow(branches.next()?, 4)?);
+            (both[2..] == item[..]).then_some((
+                *spawner.first()?,
+                *calls(paste).first()?,
+                [item[0], item[1]],
+                [both[0], both[1]],
+            ))
+        })
+        .chain(from_paste_error)
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    match found[..] {
+        [clipboard] => Ok(clipboard),
+        _ => Err(format!("clipboard read not unique ({} matches)", found.len())),
+    }
+}
+
+fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize, usize, Option<usize>), String> {
+    if image.arm64 {
+        return prepare_hover_arm64(image, text_block);
+    }
     let (_, args) = locate::abi(image);
     let calls = |function: usize| -> Vec<usize> {
         image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
@@ -422,10 +481,14 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<Hover, String> {
         .filter_map(|element| {
             let default = *calls(element).first()?;
             let (start, end) = image.function_bounds(element)?;
-            image
-                .decoder(start, end - start)?
+            Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE)
                 .into_iter()
-                .any(|ins| locate::mov_imm32(&ins, args[2]) == Some(STYLE_REFINEMENT_SIZE))
+                .any(|ins| {
+                    ins.mnemonic() == Mnemonic::Mov
+                        && ins.op0_register() == args[2]
+                        && ins.op1_kind() == OpKind::Immediate32
+                        && ins.immediate32() as usize == STYLE_REFINEMENT_SIZE
+                })
                 .then_some(default)
         })
         .collect();
@@ -449,11 +512,11 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<Hover, String> {
     let offsets: Vec<(usize, usize, Option<usize>)> = reached
         .into_iter()
         .filter_map(|function| {
-            let code: Vec<Instruction> = image
-                .decoder(function, 0x100)?
-                .into_iter()
-                .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
-                .collect();
+            let code: Vec<Instruction> =
+                Decoder::with_ip(64, image.read(function, 0x100)?, function as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
+                    .collect();
             // It first checks hitbox_behavior != Normal.
             let behaviour = code.first().filter(|ins| {
                 ins.mnemonic() == Mnemonic::Cmp
@@ -502,46 +565,206 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<Hover, String> {
     if offset + 8 > size_of::<Svg>() {
         return Err("hover style outside the svg".to_owned());
     }
-    Ok(Hover {
-        default,
-        style: offset,
-        behaviour,
-        scroll,
-    })
+    Ok((default, offset, behaviour, scroll))
 }
 
-fn prepare_overlay(image: &Image, style_mut: usize) -> Result<Overlay, String> {
+fn prepare_hover_arm64(image: &Image, text_block: usize) -> Result<(usize, usize, usize, Option<usize>), String> {
+    let calls = |function: usize| -> Vec<usize> {
+        image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
+            direct_calls(image, start, end - start, false)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|target| !(start..end).contains(target))
+                .collect()
+        })
+    };
+    let mut defaults: Vec<usize> = calls(text_block)
+        .into_iter()
+        .filter_map(|element| {
+            let default = *calls(element).first()?;
+            let (start, end) = image.function_bounds(element)?;
+            let insns = decode_arm64(image, start, end - start).ok()?;
+            // Element constructor allocates or copies StyleRefinement (size 0x280) or passes &mut StyleRefinement to default.
+            let is_style = insns.iter().any(|&(_, ins)| matches!(ins, Ins::Mov { imm, .. } if imm as usize == STYLE_REFINEMENT_SIZE))
+                || decode_arm64(image, default, 0x60).ok()?.iter().any(|&(_, ins)| {
+                    matches!(
+                        ins,
+                        Ins::Store {
+                            rn: 8,
+                            offset: 0x270,
+                            ..
+                        }
+                    )
+                });
+            is_style.then_some(default)
+        })
+        .collect();
+    defaults.sort_unstable();
+    defaults.dedup();
+    let [default] = defaults[..] else {
+        return Err(format!(
+            "StyleRefinement::default not unique ({} matches)",
+            defaults.len()
+        ));
+    };
+
+    // should_insert_hitbox is 3 calls under Interactivity::prepaint (div.rs:59).
+    let mut reached: Vec<usize> = image
+        .functions_at_column(b"div.rs", 59)
+        .into_iter()
+        .map(|(start, _)| start)
+        .collect();
+    for _ in 0..3 {
+        reached = reached.into_iter().flat_map(calls).collect();
+        reached.sort_unstable();
+        reached.dedup();
+    }
+    let ccmp_imm = |word: u32| -> Option<(u8, u8)> {
+        // CCMP (immediate): sf[31] 1 1 1 1010010 imm5[20:16] cond[15:12] 1 0 Rn[9:5] 0 nzcv[3:0]
+        ((word & 0x7FE0_0C10) == 0x7A40_0800).then_some((((word >> 5) & 31) as u8, ((word >> 16) & 31) as u8))
+    };
+    let offsets: Vec<(usize, usize, Option<usize>)> = reached
+        .into_iter()
+        .filter_map(|function| {
+            let bytes = image.read(function, 0x100)?;
+            let mut raw = Vec::new();
+            for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+                let pc = function + i * 4;
+                let word = u32::from_le_bytes(chunk.try_into().unwrap());
+                let ins = arm64::decode(word, pc);
+                if matches!(ins, Ins::Ret) {
+                    break;
+                }
+                raw.push((word, ins));
+            }
+            // First check: `ldrb wN, [x0, #behaviour]` followed shortly by `cbnz wN`.
+            let behaviour = raw.iter().take(4).find_map(|&(_, ins)| match ins {
+                Ins::Load {
+                    rn: 0,
+                    offset,
+                    size: 1,
+                    mode: Addressing::Offset,
+                    simd: false,
+                    ..
+                } if offset > 0 => Some(offset as usize),
+                _ => None,
+            })?;
+            // Track base register copy (`mov x8, x0`) and loaded fields per register: reg -> (offset, size).
+            let mut bases = vec![0u8];
+            let mut loaded: [Option<(usize, u8)>; 32] = [None; 32];
+            let mut events: Vec<(usize, u8, u64)> = Vec::new();
+            for &(word, ins) in &raw {
+                match ins {
+                    Ins::MovReg { rd, rm } if bases.contains(&rm) && rd < 31 => bases.push(rd),
+                    Ins::Load {
+                        rt,
+                        rn,
+                        offset,
+                        size,
+                        mode: Addressing::Offset,
+                        simd: false,
+                    } if bases.contains(&rn) && offset >= 0 => {
+                        loaded[usize::from(rt)] = Some((offset as usize, size));
+                    }
+                    Ins::Add {
+                        rd: 31,
+                        rn,
+                        imm,
+                        flags: true,
+                    } if imm <= 0 => {
+                        if let Some((off, sz)) = loaded[usize::from(rn)] {
+                            events.push((off, sz, (-imm) as u64));
+                        }
+                    }
+                    Ins::Cbz { rt, .. } => {
+                        if let Some((off, sz)) = loaded[usize::from(rt)] {
+                            events.push((off, sz, 0));
+                        }
+                    }
+                    _ => {
+                        if let Some((rn, imm5)) = ccmp_imm(word) {
+                            if let Some((off, sz)) = loaded[usize::from(rn)] {
+                                events.push((off, sz, u64::from(imm5)));
+                            }
+                        }
+                    }
+                }
+            }
+            // scroll_offset (u64 == 0) right before tracked_focus_handle (u8 == 2).
+            let scroll = events.windows(2).find_map(|pair| {
+                let [(scroll_off, 8, 0), (_, 1, 2)] = pair else {
+                    return None;
+                };
+                Some(*scroll_off)
+            });
+            // hover_style (u64 == 0) right before group_hover (u8 == 0xff).
+            let hover = events.windows(2).find_map(|pair| {
+                let [(hover_off, 8, 0), (_, 1, 0xff)] = pair else {
+                    return None;
+                };
+                Some(*hover_off)
+            })?;
+            Some((hover, behaviour, scroll))
+        })
+        .collect();
+    let [(offset, behaviour, scroll)] = offsets[..] else {
+        return Err(format!("should_insert_hitbox not unique ({} matches)", offsets.len()));
+    };
+    if offset + 8 > size_of::<Svg>() {
+        return Err("hover style outside the svg".to_owned());
+    }
+    Ok((default, offset, behaviour, scroll))
+}
+
+fn prepare_overlay(image: &Image, style_mut: usize) -> Result<(usize, usize), String> {
     // Phoenix calls deferred() out of line once and boxes the result right after.
     let sites: Vec<usize> = image
         .locations_at_column(b"elements/deferred.rs", 27)
         .into_iter()
         .flat_map(|location| image.lea_refs(location))
         .filter_map(|site| image.function_start(site))
-        .flat_map(|deferred| image.callers(deferred))
+        .flat_map(|deferred| modal::callers(image, deferred))
         .collect();
     let [site] = sites[..] else {
         return Err(format!("deferred() caller not unique ({} matches)", sites.len()));
     };
-    let into_any = image
-        .decoder(site, 0x40)
-        .ok_or("deferred() caller outside image")?
+    if image.arm64 {
+        let into_any = *direct_calls(image, site + 4, 0x3c, false)?
+            .first()
+            .ok_or("Deferred into_any missing")?;
+        let loads: Vec<usize> = decode_arm64(image, style_mut, 0x40)?
+            .into_iter()
+            .take_while(|&(_, ins)| !matches!(ins, Ins::Ret))
+            .filter_map(|(_, ins)| match ins {
+                Ins::Load {
+                    offset,
+                    mode: Addressing::Offset,
+                    simd: false,
+                    ..
+                } if offset >= 0 => Some(offset as usize),
+                _ => None,
+            })
+            .collect();
+        return match loads[..] {
+            [.., interactivity, _] if interactivity + 8 <= size_of::<Div>() => Ok((into_any, interactivity)),
+            _ => Err("Div style accessor changed".to_owned()),
+        };
+    }
+    let code = image.read(site, 0x40).ok_or("deferred() caller outside image")?;
+    let into_any = Decoder::with_ip(64, code, site as u64, DecoderOptions::NONE)
         .into_iter()
         .skip(1)
         .find_map(|ins| locate::call_target(image, &ins))
         .ok_or("Deferred into_any missing")?;
-    let loads: Vec<usize> = image
-        .decoder(style_mut, 0x40)
-        .ok_or("Div style accessor outside image")?
+    let code = image.read(style_mut, 0x40).ok_or("Div style accessor outside image")?;
+    let loads: Vec<usize> = Decoder::with_ip(64, code, style_mut as u64, DecoderOptions::NONE)
         .into_iter()
         .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
         .filter(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Memory)
         .map(|ins| ins.memory_displacement64() as usize)
         .collect();
     match loads[..] {
-        [.., interactivity, _] if interactivity + 8 <= size_of::<Div>() => Ok(Overlay {
-            into_any,
-            interactivity,
-        }),
+        [.., interactivity, _] if interactivity + 8 <= size_of::<Div>() => Ok((into_any, interactivity)),
         _ => Err("Div style accessor changed".to_owned()),
     }
 }
@@ -583,6 +806,9 @@ fn entity_id_halves(code: &[Instruction], args: [Register; 4], args32: [Register
 }
 
 fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usize; 2], usize), String> {
+    if image.arm64 {
+        return prepare_dismiss_arm64(image, into_any);
+    }
     let (args, args32) = locate::abi(image);
     let functions = |what: &str, file: &[u8], col: u32| -> Result<Vec<usize>, String> {
         let file_name = String::from_utf8_lossy(file);
@@ -623,7 +849,7 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
     )
     .named("App::notify")?;
     // Window::current_view reads the rendered view stack's len, then its ptr.
-    let views: Vec<[usize; 2]> = functions("Window::current_view", b"src/window.rs", 52)?
+    let mut views: Vec<[usize; 2]> = functions("Window::current_view", b"src/window.rs", 52)?
         .into_iter()
         .filter_map(|function| {
             let loads: Vec<usize> = body(function)
@@ -643,7 +869,11 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
             }
         })
         .collect();
-    let views = crate::utils::image::unique(views, "Window::current_view")?;
+    views.sort_unstable();
+    views.dedup();
+    let [views] = views[..] else {
+        return Err(format!("Window::current_view not unique ({} matches)", views.len()));
+    };
     // Interactivity::paint drains mouse_down_listeners first: lea of the Vec, then its len.
     let paints = functions("Interactivity::paint", b"elements/div.rs", 35)?;
     let [paint] = paints[..] else {
@@ -669,18 +899,20 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
         .filter(|ins| ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand())
         .filter_map(|ins| {
             let vtable = ins.ip_rel_memory_address() as usize;
-            let mut layout = image
-                .read_usize(vtable + 0x20)
-                .filter(|_| image.read_usize(vtable + 0x10) == Some(8))?;
+            let word = |at: usize| {
+                image
+                    .read(at, 8)
+                    .map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()))
+            };
+            let mut layout = word(vtable + 0x20).filter(|_| word(vtable + 0x10) == Some(8))?;
             if !(code.base..code.base + code.size).contains(&layout) {
                 return None;
             }
-            let thunk = image.decoder(layout, 0x10)?.decode();
-            if thunk.mnemonic() == Mnemonic::Jmp {
-                layout = locate::branch_target(image, &thunk)?;
+            let thunk = Decoder::with_ip(64, image.read(layout, 0x10)?, layout as u64, DecoderOptions::NONE).decode();
+            if thunk.mnemonic() == Mnemonic::Jmp && thunk.op0_kind() == OpKind::NearBranch64 {
+                layout = thunk.near_branch_target() as usize;
             }
-            image
-                .decoder(layout, 0x100)?
+            Decoder::with_ip(64, image.read(layout, 0x100)?, layout as u64, DecoderOptions::NONE)
                 .into_iter()
                 .find(|ins| {
                     ins.mnemonic() == Mnemonic::Cmp
@@ -689,58 +921,229 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
                         && ins.immediate8() == 0xff
                         && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
                 })
-                .map(|ins| ins.memory_displacement64() as usize)
+                .map(|ins| (vtable, ins.memory_displacement64() as usize))
         })
         .next()
         .ok_or("Div element_id missing")?;
+    let (div_vtable, element_id) = element_id;
+    DIV_VTABLE.store(div_vtable, Ordering::Release);
     Ok((mouse_down, element_id, views, notify))
 }
 
-fn prepare_button_fields(image: &Image, button_size: usize) -> Result<ButtonFields, String> {
+fn prepare_dismiss_arm64(image: &Image, into_any: usize) -> Result<(usize, usize, [usize; 2], usize), String> {
+    let functions = |what: &str, file: &[u8], col: u32| -> Result<Vec<usize>, String> {
+        let file_name = String::from_utf8_lossy(file);
+        let locations = image.locations_at_column(file, col);
+        if locations.is_empty() {
+            return Err(format!("{what}: no {file_name} column {col} location"));
+        }
+        let mut functions: Vec<usize> = locations
+            .into_iter()
+            .flat_map(|location| image.lea_refs(location))
+            .filter_map(|site| image.function_start(site))
+            .collect();
+        functions.sort_unstable();
+        functions.dedup();
+        if functions.is_empty() {
+            return Err(format!(
+                "{what}: no function references a {file_name} column {col} location"
+            ));
+        }
+        Ok(functions)
+    };
+    let body = |function: usize| -> Vec<(usize, Ins)> {
+        image
+            .function_bounds(function)
+            .and_then(|(start, end)| decode_arm64(image, start, end - start).ok())
+            .unwrap_or_default()
+    };
+    // App::notify may inline WindowInvalidator::invalidate_view or call it directly; check both.
+    let direct = functions("App::notify", b"src/window.rs", 36)?;
+    let mut notify_cands: Vec<usize> = direct.clone();
+    for &f in &direct {
+        for site in modal::callers(image, f) {
+            if let Some(caller) = image.function_start(site) {
+                notify_cands.push(caller);
+            }
+        }
+    }
+    notify_cands.sort_unstable();
+    notify_cands.dedup();
+    let notify = choose(notify_cands, Survivors::One, |function| {
+        let insns = body(function);
+        let mut has_pair = false;
+        let mut reads_x3 = false;
+        for &(_, ins) in insns.iter().take_while(|&&(_, ins)| !matches!(ins, Ins::Bl(_))) {
+            match ins {
+                Ins::StorePair {
+                    rt: 1,
+                    rt2: 2,
+                    size: 4,
+                    simd: false,
+                    ..
+                } => has_pair = true,
+                Ins::MovReg { rm: 3, .. } | Ins::Store { rt: 3, .. } | Ins::StorePair { rt: 3, .. } | Ins::StorePair { rt2: 3, .. } => {
+                    reads_x3 = true;
+                }
+                _ => {}
+            }
+        }
+        if has_pair && !reads_x3 {
+            Ok(function)
+        } else {
+            Err(format!("{function:#x} does not take (app, w1, w2)"))
+        }
+    })
+    .named("App::notify")?;
+
+    // Window::current_view reads rendered view stack len then ptr from x0.
+    let mut views: Vec<[usize; 2]> = functions("Window::current_view", b"src/window.rs", 52)?
+        .into_iter()
+        .filter_map(|function| {
+            let loads: Vec<usize> = body(function)
+                .into_iter()
+                .take_while(|&(_, ins)| !matches!(ins, Ins::Ret | Ins::B(_)))
+                .filter_map(|(_, ins)| match ins {
+                    Ins::Load {
+                        rn: 0,
+                        offset,
+                        size: 8,
+                        mode: Addressing::Offset,
+                        simd: false,
+                        ..
+                    } if offset >= 0 => Some(offset as usize),
+                    _ => None,
+                })
+                .collect();
+            match loads[..] {
+                [len, ptr] if ptr + 8 == len => Some([ptr, len]),
+                _ => None,
+            }
+        })
+        .collect();
+    views.sort_unstable();
+    views.dedup();
+    let [views] = views[..] else {
+        return Err(format!("Window::current_view not unique ({} matches)", views.len()));
+    };
+
+    // Interactivity::paint drains mouse_down_listeners first: `add xD, xBase, #off; ldr xL, [xBase, #off+0x10]`.
+    let paints = functions("Interactivity::paint", b"elements/div.rs", 35)?;
+    let [paint] = paints[..] else {
+        return Err(format!("Interactivity::paint not unique ({} functions)", paints.len()));
+    };
+    let mouse_down = body(paint)
+        .windows(2)
+        .find_map(|pair| {
+            let [(_, Ins::Add {
+                rn: base,
+                imm,
+                flags: false,
+                ..
+            }), (_, Ins::Load {
+                rn: lbase,
+                offset,
+                size: 8,
+                mode: Addressing::Offset,
+                simd: false,
+                ..
+            })] = pair
+            else {
+                return None;
+            };
+            (*base < 29 && *imm > 0 && *lbase == *base && *offset == *imm + 0x10).then_some(*imm as usize)
+        })
+        .ok_or("mouse_down_listeners missing")?;
+
+    // Drawable<Div>::request_layout first checks the Div's element_id for None (`ldrb wN, [xB, #off]; cmp wN, #0xff`).
+    let code = image.code().ok_or("code section missing")?;
+    let into_body = body(into_any);
+    let element_id = into_body
+        .windows(2)
+        .filter_map(|pair| {
+            let [(_, Ins::Adrp { rd, page }), (_, Ins::Add {
+                rn,
+                imm,
+                flags: false,
+                ..
+            })] = pair
+            else {
+                return None;
+            };
+            (rn == rd && *imm >= 0).then(|| page.wrapping_add(*imm as usize))
+        })
+        .filter_map(|vtable| {
+            let word = |at: usize| {
+                image
+                    .read(at, 8)
+                    .map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()))
+            };
+            let mut layout = word(vtable + 0x20).filter(|_| word(vtable + 0x10) == Some(8))?;
+            if !(code.base..code.base + code.size).contains(&layout) {
+                return None;
+            }
+            if let Ok(first) = decode_arm64(image, layout, 4) {
+                if let [(_, Ins::B(target))] = first[..] {
+                    layout = target;
+                }
+            }
+            let insns = decode_arm64(image, layout, 0x100).ok()?;
+            insns.windows(2).find_map(|pair| {
+                let [(_, Ins::Load {
+                    rt,
+                    rn,
+                    offset,
+                    size: 1,
+                    mode: Addressing::Offset,
+                    simd: false,
+                }), (_, Ins::Add {
+                    rd: 31,
+                    rn: crn,
+                    imm: -0xff,
+                    flags: true,
+                })] = pair
+                else {
+                    return None;
+                };
+                (*rn < 29 && *offset > 0 && *crn == *rt).then_some((vtable, *offset as usize))
+            })
+        })
+        .next()
+        .ok_or("Div element_id missing")?;
+    let (div_vtable, element_id) = element_id;
+    DIV_VTABLE.store(div_vtable, Ordering::Release);
+    Ok((mouse_down, element_id, views, notify))
+}
+
+fn prepare_button_fields(image: &Image, button_size: usize) -> Result<(usize, usize), String> {
+    if image.arm64 {
+        return prepare_button_fields_arm64(image, button_size);
+    }
     let stack = |ins: &Instruction| matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP);
-    // icon_button(id, IconName, label) right after a translated label: the sessions page's
-    // log out button, and the Clear button (its English label sits right before its key).
-    // A build can inline either one, so each that still calls it must agree on the field.
-    let icon_field = |icon_button: usize| {
-        let code = image.instructions(icon_button, 0x90)?;
-        let at = code.iter().position(|ins| {
+    // The sessions page's log out button: the translated label, then icon_button(id, IconName, label).
+    let site = anchor(image, b"AUTH_SESSIONS_SESSION_LOG_OUT")?;
+    let [_, icon_button, ..] = direct_calls(image, site, 0x50, false)?[..] else {
+        return Err("icon button builder missing".to_owned());
+    };
+    let icon = image.read(icon_button, 0x90).ok_or("icon button outside image")?;
+    let icon = Decoder::with_ip(64, icon, icon_button as u64, DecoderOptions::NONE)
+        .into_iter()
+        .find(|ins| {
             ins.mnemonic() == Mnemonic::Mov
                 && ins.op0_kind() == OpKind::Memory
                 && ins.memory_size() == MemorySize::UInt16
                 && ins.op1_kind() == OpKind::Register
                 && !stack(ins)
-        })?;
-        let icon = &code[at];
-        let field = icon.memory_displacement64();
-        let some = code[at + 1..].iter().take(3).any(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_kind() == OpKind::Memory
-                && ins.memory_size() == MemorySize::UInt8
-                && ins.memory_base() == icon.memory_base()
-                && ins.memory_displacement64() == field + 2
-                && ins.try_immediate(1).ok() == Some(1)
-        });
-        some.then_some(field as usize)
-    };
-    let mut icons: Vec<usize> = [&b"AUTH_SESSIONS_SESSION_LOG_OUT"[..], b"ClearCLEAR"]
-        .into_iter()
-        .flat_map(|key| image.string_refs(key))
-        .filter_map(|site| match direct_calls(image, site, 0x80, false).ok()?[..] {
-            [_, icon_button, ..] => icon_field(icon_button),
-            _ => None,
         })
-        .collect();
-    icons.sort_unstable();
-    icons.dedup();
-    let [icon] = icons[..] else {
-        return Err(format!("icon button icon field not unique ({icons:x?})"));
-    };
+        .ok_or("icon button icon field missing")?
+        .memory_displacement64() as usize;
     // The payment flow's subscribe button is disabled by the flag that also gives it its tooltip.
     let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
     let start = image.function_start(site).ok_or("payment flow outside a function")?;
-    let code = image
-        .instructions(start, site - start)
-        .ok_or("payment flow outside image")?;
+    let code = image.read(start, site - start).ok_or("payment flow outside image")?;
+    let code: Vec<Instruction> = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
+        .into_iter()
+        .collect();
     let test = code
         .windows(2)
         .rposition(|pair| {
@@ -773,48 +1176,153 @@ fn prepare_button_fields(image: &Image, button_size: usize) -> Result<ButtonFiel
     if icon + 2 > button_size || disabled >= button_size {
         return Err("button icon or disabled field outside the button".to_owned());
     }
-    Ok(ButtonFields { icon, disabled })
+    Ok((icon, disabled))
 }
 
-// Discord gives the devtools "Already subscribed" button a tooltip with tooltip_text then tooltip,
-// whose stores give the field offsets.
-fn prepare_tooltip_fields(image: &Image, button_size: usize) -> Result<(usize, usize), String> {
-    let (args, _) = locate::abi(image);
-    let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
-    let [_, text, position, ..] = direct_calls(image, site, 0x70, false)?[..] else {
-        return Err("tooltip setters missing".to_owned());
+fn prepare_button_fields_arm64(image: &Image, button_size: usize) -> Result<(usize, usize), String> {
+    // The sessions page's log out button: the translated label, then icon_button(id, IconName, label).
+    let site = anchor(image, b"AUTH_SESSIONS_SESSION_LOG_OUT")?;
+    let [_, icon_button, ..] = direct_calls(image, site, 0x50, false)?[..] else {
+        return Err("icon button builder missing".to_owned());
     };
-    let text = image
-        .instructions(text, 0x40)
-        .ok_or("tooltip text setter outside image")?
-        .iter()
-        .find(|ins| ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == args[1])
-        .ok_or("tooltip text field missing")?
-        .memory_displacement64() as usize;
-    let position = image
-        .instructions(position, 0x60)
-        .ok_or("tooltip setter outside image")?
-        .iter()
-        .find(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_kind() == OpKind::Memory
-                && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
-                && ins.op1_kind() == OpKind::Immediate8
-                && ins.immediate8() == 0
+    let inner = direct_calls(image, icon_button, 0x40, true)?;
+    let icon = [icon_button]
+        .into_iter()
+        .chain(inner.into_iter())
+        .find_map(|func| {
+            decode_arm64(image, func, 0x90)
+                .ok()?
+                .into_iter()
+                .find_map(|(_, ins)| match ins {
+                    Ins::Store {
+                        rn,
+                        offset,
+                        size: 2,
+                        mode: Addressing::Offset,
+                        simd: false,
+                        ..
+                    } if rn < 29 && offset > 0 && (offset as usize) + 2 <= button_size => Some(offset as usize),
+                    _ => None,
+                })
         })
-        .ok_or("tooltip position field missing")?
-        .memory_displacement64() as usize;
-    if text + size_of::<SharedString>() > button_size || position >= button_size {
-        return Err("tooltip fields outside the button".to_owned());
+        .ok_or("icon button icon field missing")?;
+
+    // The payment flow's subscribe button is disabled by the flag that also gives it its tooltip.
+    let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
+    let start = image.function_start(site).ok_or("payment flow outside a function")?;
+    let insns = decode_arm64(image, start, site - start)?;
+    // Find the last `tbz wFlag, #0, ...` before the tooltip anchor.
+    let (test_idx, flag) = insns
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, &(_, ins))| match ins {
+            Ins::Tbz { rt, bit: 0, nonzero: false, .. } => Some((i, rt)),
+            _ => None,
+        })
+        .ok_or("subscribed flag test missing")?;
+    // Find `strb wFlag, [sp, #abs_off]` before the test, and subtract the button base (`add x24, sp, #base` right before).
+    let store_idx = insns[..test_idx]
+        .iter()
+        .rposition(|&(_, ins)| {
+            matches!(
+                ins,
+                Ins::Store {
+                    rt,
+                    size: 1,
+                    mode: Addressing::Offset,
+                    simd: false,
+                    ..
+                } if rt == flag
+            )
+        })
+        .ok_or("button disabled field missing")?;
+    let (_, Ins::Store { rn: store_base, offset: store_off, .. }) = insns[store_idx] else {
+        unreachable!();
+    };
+    let disabled = if store_base == 31 {
+        // Button sits on the stack; find the nearest `add xR, sp, #buf` strictly below `store_off` within `button_size`.
+        insns[..store_idx]
+            .iter()
+            .rev()
+            .filter_map(|&(_, ins)| match ins {
+                Ins::Add {
+                    rn: 31,
+                    imm,
+                    flags: false,
+                    ..
+                } if imm > 0 && imm < store_off && ((store_off - imm) as usize) < button_size => {
+                    Some((store_off - imm) as usize)
+                }
+                _ => None,
+            })
+            .min()
+            .ok_or("button stack buffer missing")?
+    } else {
+        store_off as usize
+    };
+    if icon + 2 > button_size || disabled >= button_size {
+        return Err("button icon or disabled field outside the button".to_owned());
     }
-    Ok((text, position))
+    Ok((icon, disabled))
 }
 
 // Switch::new clears the two flags after the checked byte with one word store; disabled is the first.
 fn prepare_switch_disabled(image: &Image, switch_new: usize, switch_size: usize) -> Result<usize, String> {
-    let disabled = image
-        .decoder(switch_new, 0x110)
-        .ok_or("switch builder outside image")?
+    if image.arm64 {
+        let mut funcs = vec![switch_new];
+        if let Ok(insns) = decode_arm64(image, switch_new, 0x80) {
+            for (_, ins) in insns {
+                if let Ins::Bl(target) = ins {
+                    funcs.push(target);
+                }
+            }
+        }
+        let disabled = funcs
+            .into_iter()
+            .find_map(|func| {
+                let insns = decode_arm64(image, func, 0x90).ok()?;
+                let mut add_bases: [Option<(u8, usize)>; 32] = [None; 32];
+                for &(_, ins) in &insns {
+                    match ins {
+                        Ins::Ret => break,
+                        Ins::Add {
+                            rd,
+                            rn,
+                            imm,
+                            flags: false,
+                        } if rd < 31 && rn < 29 && imm > 0 => {
+                            add_bases[usize::from(rd)] = Some((rn, imm as usize));
+                        }
+                        Ins::Store {
+                            rt: 31,
+                            rn,
+                            offset,
+                            size: 2,
+                            mode: Addressing::Offset,
+                            simd: false,
+                        } => {
+                            if offset > 0 && rn < 29 && (offset as usize) + 2 <= switch_size {
+                                return Some(offset as usize);
+                            }
+                            if offset == 0 {
+                                if let Some((_, base_off)) = add_bases[usize::from(rn)] {
+                                    if base_off + 2 <= switch_size {
+                                        return Some(base_off);
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                None
+            })
+            .ok_or("switch disabled field missing")?;
+        return Ok(disabled);
+    }
+    let code = image.read(switch_new, 0x110).ok_or("switch builder outside image")?;
+    let disabled = Decoder::with_ip(64, code, switch_new as u64, DecoderOptions::NONE)
         .into_iter()
         .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
         .find(|ins| {
@@ -833,21 +1341,9 @@ fn prepare_switch_disabled(image: &Image, switch_new: usize, switch_size: usize)
     Ok(disabled)
 }
 
-fn keep<T>(cell: &OnceLock<T>, found: Result<T, String>, off: &str) {
-    match found {
-        Ok(found) => {
-            let _ = cell.set(found);
-        }
-        Err(err) => crate::log(&format!("settings: {off}: {err}")),
-    }
-}
-
 pub fn prepare(image: &Image, developer_mode: usize) -> Result<(), String> {
     let result = prepare_controls(image, developer_mode);
-    let _ = PREPARED.set(match result {
-        Ok(()) => locate::Readiness::Ready,
-        Err(_) => locate::Readiness::Unavailable,
-    });
+    let _ = PREPARED.set(result.is_ok());
     result
 }
 
@@ -855,42 +1351,50 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
     let basics = BASICS.get().ok_or("GPUI builders not located")?;
     let controls = controls(image, developer_mode, basics)?;
     artwork::ready(controls.builders.allocate);
-    keep(
-        &HOVER,
-        prepare_hover(image, basics.text_block),
-        "hover styles unavailable",
-    );
-    keep(
-        &OVERLAY,
-        prepare_overlay(image, basics.style_mut),
-        "dropdown overlays off",
-    );
-    keep(
-        &DISMISS,
-        prepare_dismiss(image, basics.into_any),
-        "dropdown outside clicks and scrolling off",
-    );
-    keep(&CLIPBOARD, prepare_clipboard(image), "clipboard unavailable");
-    keep(
-        &BUTTON_FIELDS,
-        prepare_button_fields(image, controls.builders.button_size),
-        "button icons and disabled buttons off",
-    );
-    keep(
-        &TOOLTIP_FIELDS,
-        prepare_tooltip_fields(image, controls.builders.button_size),
-        "button tooltips unavailable",
-    );
-    keep(
-        &SWITCH_DISABLED,
-        prepare_switch_disabled(image, controls.builders.switch_new, controls.builders.switch_size),
-        "disabled switches unavailable",
-    );
-    keep(
-        &ICONS,
-        locate::icon_names(image, "icons/Settings.svg"),
-        "native icon names unavailable",
-    );
+    match prepare_hover(image, basics.text_block) {
+        Ok(hover) => {
+            let _ = HOVER.set(hover);
+        }
+        Err(err) => crate::log(&format!("settings: hover styles unavailable: {err}")),
+    }
+    match prepare_overlay(image, basics.style_mut) {
+        Ok(overlay) => {
+            let _ = OVERLAY.set(overlay);
+        }
+        Err(err) => crate::log(&format!("settings: dropdown overlays off: {err}")),
+    }
+    match prepare_dismiss(image, basics.into_any) {
+        Ok(dismiss) => {
+            let _ = DISMISS.set(dismiss);
+        }
+        Err(err) => crate::log(&format!("settings: dropdown outside clicks and scrolling off: {err}")),
+    }
+    match prepare_clipboard(image) {
+        Ok(clipboard) => {
+            let _ = CLIPBOARD.set(clipboard);
+        }
+        Err(err) => crate::log(&format!("settings: clipboard unavailable: {err}")),
+    }
+    match prepare_button_fields(image, controls.builders.button_size) {
+        Ok(fields) => {
+            let _ = BUTTON_FIELDS.set(fields);
+        }
+        Err(err) => crate::log(&format!("settings: button icons and disabled buttons off: {err}")),
+    }
+    match prepare_switch_disabled(image, controls.builders.switch_new, controls.builders.switch_size) {
+        Ok(disabled) => {
+            let _ = SWITCH_DISABLED.set(disabled);
+        }
+        Err(err) => crate::log(&format!("settings: disabled switches unavailable: {err}")),
+    }
+    match locate::icon_names(image, "icons/Settings.svg") {
+        Ok(icons) => {
+            let set: std::collections::HashSet<String> = icons.iter().map(|(name, _)| name.clone()).collect();
+            let _ = ICON_SET.set(set);
+            let _ = ICONS.set(icons);
+        }
+        Err(err) => crate::log(&format!("settings: native icon names unavailable: {err}")),
+    }
     if let Err(err) = &controls.builders.svg {
         crate::log(&format!("settings: vector artwork off: {err}"));
     }
@@ -922,20 +1426,47 @@ fn controls(image: &Image, developer_mode: usize, basics: &Basics) -> Result<Con
             .into_iter()
             .chain(inner.first().copied())
             .find_map(|function| {
-                let code: Vec<Instruction> = image
-                    .decoder(function, 0x150)?
-                    .into_iter()
-                    .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
-                    .collect();
-                code.windows(2).find_map(|window| {
-                    let [tag, check] = window else { return None };
-                    (tag.mnemonic() == Mnemonic::Movzx
-                        && tag.memory_size() == MemorySize::UInt8
-                        && check.mnemonic() == Mnemonic::Cmp
-                        && check.op1_kind() == OpKind::Immediate8
-                        && check.immediate8() == 0xff)
-                        .then(|| tag.memory_displacement64() as usize)
-                })
+                if image.arm64 {
+                    let insns: Vec<_> = decode_arm64(image, function, 0x150)
+                        .ok()?
+                        .into_iter()
+                        .take_while(|&(_, ins)| !matches!(ins, Ins::Ret))
+                        .collect();
+                    insns.windows(2).find_map(|window| {
+                        let [(_, Ins::Load {
+                            rt,
+                            rn,
+                            offset,
+                            size: 1,
+                            simd: false,
+                            ..
+                        }), (_, Ins::Add {
+                            rd: 31,
+                            rn: crn,
+                            imm: -0xff,
+                            flags: true,
+                        })] = window
+                        else {
+                            return None;
+                        };
+                        (*rn < 29 && *offset > 0 && *crn == *rt).then_some(*offset as usize)
+                    })
+                } else {
+                    let code: Vec<Instruction> =
+                        Decoder::with_ip(64, image.read(function, 0x150)?, function as u64, DecoderOptions::NONE)
+                            .into_iter()
+                            .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
+                            .collect();
+                    code.windows(2).find_map(|window| {
+                        let [tag, check] = window else { return None };
+                        (tag.mnemonic() == Mnemonic::Movzx
+                            && tag.memory_size() == MemorySize::UInt8
+                            && check.mnemonic() == Mnemonic::Cmp
+                            && check.op1_kind() == OpKind::Immediate8
+                            && check.immediate8() == 0xff)
+                            .then(|| tag.memory_displacement64() as usize)
+                    })
+                }
             })
             .ok_or_else(|| "GPUI setter field missing".to_owned())
     };
@@ -945,37 +1476,120 @@ fn controls(image: &Image, developer_mode: usize, basics: &Basics) -> Result<Con
         return Err("Developer Mode switch layout changed".to_owned());
     }
     let remove = anchor(image, b"forum-reaction-remove")?;
-    let button_scale = image
-        .decoder(remove, 0x40)
-        .ok_or("forum reaction button outside image")?
-        .into_iter()
-        .find(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.memory_size() == MemorySize::UInt8
-                && ins.op1_kind() == OpKind::Immediate8
-                && ins.immediate8() == 1
-        })
-        .ok_or("forum reaction button size missing")?
-        .memory_displacement64() as usize;
+    let arm64_button_byte_store = |site: usize| -> Option<usize> {
+        let insns = decode_arm64(image, site, 0x40).ok()?;
+        let mut buf: Option<i64> = None;
+        let mut saw_new = false;
+        let mut one_regs: Vec<u8> = Vec::new();
+        for &(pc, ins) in &insns {
+            match ins {
+                Ins::Add {
+                    rd: 8,
+                    rn: 31,
+                    imm,
+                    flags: false,
+                } if !saw_new && imm > 0 => buf = Some(imm),
+                Ins::Bl(target) => {
+                    if !saw_new {
+                        if let Ok(h) = decode_arm64(image, target, 24) {
+                            for &(_, hins) in &h {
+                                if let Ins::Add {
+                                    rd: 8,
+                                    rn: 31,
+                                    imm,
+                                    flags: false,
+                                } = hins
+                                {
+                                    buf = Some(imm);
+                                }
+                            }
+                        }
+                        if unwrap_arm64_call(image, pc, target) == Some(builders.button_new) {
+                            saw_new = true;
+                        }
+                    } else if let Ok(h) = decode_arm64(image, target, 24) {
+                        let mut h_one = Vec::new();
+                        for &(_, hins) in &h {
+                            match hins {
+                                Ins::Mov { rd, imm: 1 } => h_one.push(rd),
+                                Ins::Store {
+                                    rt,
+                                    rn: 31,
+                                    offset,
+                                    size: 1,
+                                    mode: Addressing::Offset,
+                                    simd: false,
+                                } if h_one.contains(&rt) => {
+                                    if let Some(b) = buf {
+                                        if offset > b && ((offset - b) as usize) < builders.button_size {
+                                            return Some((offset - b) as usize);
+                                        }
+                                    }
+                                }
+                                Ins::Ret | Ins::B(_) => break,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                Ins::Mov { rd, imm: 1 } if saw_new => one_regs.push(rd),
+                Ins::Store {
+                    rt,
+                    rn: 31,
+                    offset,
+                    size: 1,
+                    mode: Addressing::Offset,
+                    simd: false,
+                } if saw_new && one_regs.contains(&rt) => {
+                    if let Some(b) = buf {
+                        if offset > b && ((offset - b) as usize) < builders.button_size {
+                            return Some((offset - b) as usize);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    };
+    let button_scale = if image.arm64 {
+        arm64_button_byte_store(remove).ok_or("forum reaction button size missing")?
+    } else {
+        let code = image.read(remove, 0x40).ok_or("forum reaction button outside image")?;
+        Decoder::with_ip(64, code, remove as u64, DecoderOptions::NONE)
+            .into_iter()
+            .find(|ins| {
+                ins.mnemonic() == Mnemonic::Mov
+                    && ins.memory_size() == MemorySize::UInt8
+                    && ins.op1_kind() == OpKind::Immediate8
+                    && ins.immediate8() == 1
+            })
+            .ok_or("forum reaction button size missing")?
+            .memory_displacement64() as usize
+    };
     if button_scale >= builders.button_size {
         return Err("forum reaction button size outside its buffer".to_owned());
     }
-    // The add payment and invite auth submit buttons are full width Mana buttons.
-    let mut wide: Vec<usize> = [&b"subs-add-payment"[..], b"invite-auth-submit"]
+    // The add payment, invite auth, and register submit buttons are full width Mana buttons.
+    let mut wide: Vec<usize> = [&b"subs-add-payment"[..], b"invite-auth-submit", b"register-submit"]
         .into_iter()
-        .flat_map(|id| image.string_refs(id))
+        .flat_map(|id| image.find(id))
+        .flat_map(|at| image.lea_refs(at))
         .filter_map(|site| {
-            image
-                .decoder(site, 0x40)?
-                .into_iter()
-                .skip_while(|ins| locate::call_target(image, ins) != Some(builders.button_new))
-                .find(|ins| {
-                    ins.mnemonic() == Mnemonic::Mov
-                        && ins.memory_size() == MemorySize::UInt8
-                        && ins.op1_kind() == OpKind::Immediate8
-                        && ins.immediate8() == 1
-                })
-                .map(|ins| ins.memory_displacement64() as usize)
+            if image.arm64 {
+                arm64_button_byte_store(site)
+            } else {
+                Decoder::with_ip(64, image.read(site, 0x40)?, site as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .skip_while(|ins| locate::call_target(image, ins) != Some(builders.button_new))
+                    .find(|ins| {
+                        ins.mnemonic() == Mnemonic::Mov
+                            && ins.memory_size() == MemorySize::UInt8
+                            && ins.op1_kind() == OpKind::Immediate8
+                            && ins.immediate8() == 1
+                    })
+                    .map(|ins| ins.memory_displacement64() as usize)
+            }
         })
         .filter(|&at| at < builders.button_size && at != button_scale)
         .collect();
@@ -997,45 +1611,19 @@ fn controls(image: &Image, developer_mode: usize, basics: &Basics) -> Result<Con
     })
 }
 
-impl Div {
-    const EMPTY: Div = Div([0; 0x88]);
-
-    unsafe fn interactivity(&mut self, overlay: &Overlay) -> *mut u8 {
-        // SAFETY: the caller's Div boxes its Interactivity at the located offset.
-        unsafe {
-            self.0
-                .as_mut_ptr()
-                .add(overlay.interactivity)
-                .cast::<*mut u8>()
-                .read_unaligned()
-        }
-    }
-}
-
-unsafe fn allocate<T>(align: usize, size: usize) -> *mut T {
-    // SAFETY: the located allocator takes an alignment and a size, as Phoenix's own callers pass them.
-    let allocate: extern "C" fn(usize, usize) -> *mut T =
-        unsafe { transmute(CONTROLS.get().unwrap().builders.allocate) };
-    allocate(align, size)
-}
-
-// The IconName id of a path such as "icons/Bell.svg".
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn icon(path: &str) -> Option<u16> {
-    ICONS.get()?.iter().find(|(name, _)| name == path).map(|&(_, id)| id)
-}
-
-pub fn allocator() -> Option<usize> {
-    CONTROLS.get().map(|controls| controls.builders.allocate)
-}
-
 pub struct Gpui;
 
 impl Gpui {
+    pub fn new(_base: usize) -> Gpui {
+        Gpui
+    }
+
     fn callback(&self, target: *mut u8, action: [usize; 3], vtable: &'static CallbackVtable) {
+        let controls = &CONTROLS.get().unwrap().builders;
         // SAFETY: Phoenix allocates and later drops this Rc using its own allocator.
         unsafe {
-            let rc = allocate::<Callback>(align_of::<Callback>(), size_of::<Callback>());
+            let allocate: extern "C" fn(usize, usize) -> *mut Callback = transmute(controls.allocate);
+            let rc = allocate(align_of::<Callback>(), size_of::<Callback>());
             rc.write(Callback {
                 strong: 1,
                 weak: 1,
@@ -1049,7 +1637,7 @@ impl Gpui {
         }
     }
 
-    pub fn button(&self, parent: Div, label: &'static str, variant: Variant, click: fn()) -> Div {
+    pub fn button(&self, parent: Div, label: &'static str, variant: u8, click: fn()) -> Div {
         let id = if cfg!(windows) {
             label.trim()
         } else {
@@ -1064,74 +1652,11 @@ impl Gpui {
         parent: Div,
         arg: &'static str,
         label: &'static str,
-        variant: Variant,
+        variant: u8,
         click: fn(&'static str),
     ) -> Div {
-        let action = StrAction::words(click as usize, arg);
+        let action = [click as usize, arg.as_ptr() as usize, arg.len()];
         self.any_button(parent, arg, label, variant, action, &BUTTON_FOR_CALLBACK)
-    }
-
-    // Like button_for, with Phoenix's tooltip when this build has its fields. No click leaves it inert.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn tooltip_button(
-        &self,
-        parent: Div,
-        arg: &'static str,
-        label: &'static str,
-        variant: Variant,
-        tooltip: &'static str,
-        click: Option<fn(&'static str)>,
-    ) -> Div {
-        let click = click.map(|click| (StrAction::words(click as usize, arg), &BUTTON_FOR_CALLBACK));
-        self.native_button(parent, arg, label, variant, Size::Sm, click, |button| {
-            if let Some(&(text, position)) = TOOLTIP_FIELDS.get() {
-                // SAFETY: on a fresh button both tooltip fields are None, so writing them drops nothing.
-                // The offsets were checked against the button size.
-                unsafe {
-                    button
-                        .0
-                        .as_mut_ptr()
-                        .add(text)
-                        .cast::<SharedString>()
-                        .write_unaligned(SharedString::new(tooltip));
-                }
-                button.0[position] = 0;
-            }
-        })
-    }
-
-    // An icon-only Mana button that shows its label as a tooltip, or nothing when the icon is unknown.
-    // arg doubles as the element ID, so it must be unique on the page.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn icon_button(
-        &self,
-        parent: Div,
-        arg: &'static str,
-        icon: &str,
-        label: &'static str,
-        active: bool,
-        click: fn(&'static str),
-    ) -> Div {
-        let (Some(fields), Some(icon)) = (BUTTON_FIELDS.get(), self::icon(icon)) else {
-            return parent;
-        };
-        let variant = if active { Variant::Primary } else { Variant::IconOnly };
-        let action = StrAction::words(click as usize, arg);
-        self.native_button(
-            parent,
-            arg,
-            label,
-            variant,
-            Size::Sm,
-            Some((action, &BUTTON_FOR_CALLBACK)),
-            |button| {
-                button.0[fields.icon..fields.icon + 2].copy_from_slice(&icon.to_le_bytes());
-                button.0[fields.icon + 2] = 1;
-                if let Some(&(_, position)) = TOOLTIP_FIELDS.get() {
-                    button.0[position] = 0;
-                }
-            },
-        )
     }
 
     pub fn can_paste(&self) -> bool {
@@ -1140,21 +1665,61 @@ impl Gpui {
 
     // Only inside a button_for click, which provides the app.
     pub fn clipboard_text(&self) -> Option<String> {
-        match CLICK_APP.load(Ordering::Relaxed) {
-            0 => None,
-            app => read_clipboard(app as *mut c_void),
+        let &(read, text, item_drops, text_drops) = CLIPBOARD.get()?;
+        let app = CLICK_APP.load(Ordering::Relaxed);
+        if app == 0 {
+            return None;
+        }
+        let (mut item, mut string) = ([0usize; 3], [0usize; 3]);
+        // SAFETY: the calls Phoenix's text input pastes with. Both write an Option whose
+        // None is a first word of usize::MAX. Phoenix's own drops free the item and text,
+        // since only Phoenix's allocator can.
+        unsafe {
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let read: extern "C" fn(*mut [usize; 3], usize) = transmute(read);
+                read(&mut item, app);
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(read, item.as_mut_ptr().cast(), [app, 0, 0, 0, 0, 0, 0, 0]);
+            if item[0] == usize::MAX {
+                return None;
+            }
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let text: extern "C" fn(*mut [usize; 3], *const [usize; 3]) = transmute(text);
+                text(&mut string, &item);
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(
+                text,
+                string.as_mut_ptr().cast(),
+                [item.as_ptr() as usize, 0, 0, 0, 0, 0, 0, 0],
+            );
+            let pasted = (string[0] != usize::MAX).then(|| {
+                let pasted =
+                    String::from_utf8_lossy(std::slice::from_raw_parts(string[1] as *const u8, string[2])).into_owned();
+                for drop in text_drops {
+                    transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut string);
+                }
+                pasted
+            });
+            for drop in item_drops {
+                transmute::<usize, extern "C" fn(*mut [usize; 3])>(drop)(&mut item);
+            }
+            pasted
         }
     }
 
     // A Mana button with a leading icon (an IconName path such as "icons/Trash.svg").
-    // A disabled button never calls click. wide fills the parent.
+    // A disabled button never calls click. size is Mana's Xs 0, Sm 1 or Md 2, wide fills the parent.
     #[allow(clippy::too_many_arguments)]
     pub fn button_with(
         &self,
         parent: Div,
         label: &'static str,
-        variant: Variant,
-        size: Size,
+        variant: u8,
+        size: u8,
         wide: bool,
         icon: Option<&'static str>,
         disabled: bool,
@@ -1175,26 +1740,78 @@ impl Gpui {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn button_for_icon(
+        &self,
+        parent: Div,
+        arg: &'static str,
+        label: &'static str,
+        variant: u8,
+        size: u8,
+        icon: Option<&'static str>,
+        click: fn(&'static str),
+    ) -> Div {
+        let action = [click as usize, arg.as_ptr() as usize, arg.len()];
+        self.any_button_with(
+            parent,
+            arg,
+            label,
+            variant,
+            size,
+            false,
+            icon,
+            false,
+            action,
+            &BUTTON_FOR_CALLBACK,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn button_for_with(
+        &self,
+        parent: Div,
+        arg: &'static str,
+        label: &'static str,
+        variant: u8,
+        size: u8,
+        disabled: bool,
+        click: fn(&'static str),
+    ) -> Div {
+        let action = [click as usize, arg.as_ptr() as usize, arg.len()];
+        self.any_button_with(
+            parent,
+            arg,
+            label,
+            variant,
+            size,
+            false,
+            None,
+            disabled,
+            action,
+            &BUTTON_FOR_CALLBACK,
+        )
+    }
+
     fn any_button(
         &self,
         parent: Div,
         id: &'static str,
         label: &'static str,
-        variant: Variant,
+        variant: u8,
         action: [usize; 3],
         vtable: &'static CallbackVtable,
     ) -> Div {
-        self.any_button_with(parent, id, label, variant, Size::Sm, false, None, false, action, vtable)
+        self.any_button_with(parent, id, label, variant, 1, false, None, false, action, vtable)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn any_button_with(
         &self,
-        parent: Div,
+        mut parent: Div,
         id: &'static str,
         label: &'static str,
-        variant: Variant,
-        size: Size,
+        variant: u8,
+        size: u8,
         wide: bool,
         icon: Option<&'static str>,
         disabled: bool,
@@ -1202,67 +1819,115 @@ impl Gpui {
         vtable: &'static CallbackVtable,
     ) -> Div {
         let controls = CONTROLS.get().unwrap();
-        let fields = BUTTON_FIELDS.get();
+        let builders = &controls.builders;
+        let mut button = Button([0; 0x400]);
+        let mut out = Div([0; 0x88]);
+        let text = SharedString::new(label);
         let icon = icon.and_then(|path| ICONS.get()?.iter().find(|(name, _)| name == path).map(|&(_, id)| id));
-        let extra = |button: &mut Button| {
+        // SAFETY: prepared builders consume native button and div buffers. The icon,
+        // disabled and full width offsets were checked against the button size.
+        unsafe {
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
+                new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &text);
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(
+                builders.button_new,
+                button.0.as_mut_ptr(),
+                [
+                    id.as_ptr() as usize,
+                    id.len(),
+                    &text as *const SharedString as usize,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+            );
+            button.0[builders.button_variant] = variant;
+            button.0[controls.button_scale] = size;
             if let (true, Some(at)) = (wide, controls.button_wide) {
                 button.0[at] = 1;
             }
-            if let (Some(icon), Some(&ButtonFields { icon: at, .. })) = (icon, fields) {
+            if let (Some(icon), Some(&(at, _))) = (icon, BUTTON_FIELDS.get()) {
                 button.0[at..at + 2].copy_from_slice(&icon.to_le_bytes());
             }
-            if let (true, Some(&ButtonFields { disabled: at, .. })) = (disabled, fields) {
+            if let (true, Some(&(_, at))) = (disabled, BUTTON_FIELDS.get()) {
                 button.0[at] = 1;
             }
-        };
-        let click = (!disabled).then_some((action, vtable));
-        if disabled && fields.is_none() {
-            let dimmed = self.style(self.div(), |style| style.opacity(0.5));
-            return self.child(
-                parent,
-                self.native_button(dimmed, id, label, variant, size, click, extra),
-            );
-        }
-        self.native_button(parent, id, label, variant, size, click, extra)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn native_button(
-        &self,
-        mut parent: Div,
-        id: &'static str,
-        label: &'static str,
-        variant: Variant,
-        size: Size,
-        click: Option<([usize; 3], &'static CallbackVtable)>,
-        extra: impl FnOnce(&mut Button),
-    ) -> Div {
-        let controls = CONTROLS.get().unwrap();
-        let builders = &controls.builders;
-        let mut button = Button([0; 0x400]);
-        let mut out = Div::EMPTY;
-        // SAFETY: prepared builders consume native button and div buffers.
-        unsafe {
-            let new: extern "C" fn(*mut u8, *const u8, usize, &SharedString) = transmute(builders.button_new);
-            new(button.0.as_mut_ptr(), id.as_ptr(), id.len(), &SharedString::new(label));
-            button.0[builders.button_variant] = variant as u8;
-            button.0[controls.button_scale] = size as u8;
-            extra(&mut button);
-            if let Some((action, vtable)) = click {
+            if !disabled {
                 self.callback(button.0.as_mut_ptr().add(builders.button_click), action, vtable);
             }
-            let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_child_button);
-            child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
+            let child_fn = BASICS.get().unwrap().div_child_button;
+            if disabled && BUTTON_FIELDS.get().is_none() {
+                let mut dimmed = self.style(self.div(), |style| {
+                    style.put(style.layout.opacity, 1u32);
+                    style.put(style.layout.opacity + 4, 0.5f32);
+                });
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(child_fn);
+                    child(out.0.as_mut_ptr(), dimmed.0.as_mut_ptr(), button.0.as_mut_ptr());
+                }
+                #[cfg(target_arch = "aarch64")]
+                arm64::call_sret(
+                    child_fn,
+                    out.0.as_mut_ptr(),
+                    [
+                        dimmed.0.as_mut_ptr() as usize,
+                        button.0.as_mut_ptr() as usize,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ],
+                );
+                return self.child(parent, out);
+            }
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(child_fn);
+                child(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), button.0.as_mut_ptr());
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(
+                child_fn,
+                out.0.as_mut_ptr(),
+                [
+                    parent.0.as_mut_ptr() as usize,
+                    button.0.as_mut_ptr() as usize,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+            );
         }
         out
     }
 
     pub fn flex(&self, mut div: Div) -> Div {
-        let mut out = Div::EMPTY;
+        let mut out = Div([0; 0x88]);
         // SAFETY: the native builder moves the div into the return buffer.
         unsafe {
-            let flex: extern "C" fn(*mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_flex);
-            flex(out.0.as_mut_ptr(), div.0.as_mut_ptr());
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let flex: extern "C" fn(*mut u8, *mut u8) = transmute(BASICS.get().unwrap().div_flex);
+                flex(out.0.as_mut_ptr(), div.0.as_mut_ptr());
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(
+                BASICS.get().unwrap().div_flex,
+                out.0.as_mut_ptr(),
+                [div.0.as_mut_ptr() as usize, 0, 0, 0, 0, 0, 0, 0],
+            );
         }
         out
     }
@@ -1277,17 +1942,6 @@ impl Gpui {
             });
         }
         div
-    }
-
-    /// # Safety
-    ///
-    /// `refinement` points to a live GPUI StyleRefinement the caller may change.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub unsafe fn refine(&self, refinement: *mut u8, apply: impl FnOnce(Style)) {
-        apply(Style {
-            ptr: refinement,
-            layout: &CONTROLS.get().unwrap().builders.layout,
-        });
     }
 
     pub fn gap(&self, div: Div, gap: f32) -> Div {
@@ -1306,11 +1960,11 @@ impl Gpui {
     pub fn center(&self, content: Div) -> Div {
         let content = self.style(content, |style| {
             style.width(1.0);
-            style.px::<1>(style.layout.max_size, if cfg!(windows) { 696.0 } else { 640.0 });
+            style.px::<1>(style.layout.max_size, 696.0);
         });
         let root = self.style(self.stack(0.0), |style| {
             style.width(1.0);
-            style.align_items(AlignItems::Center);
+            style.put(style.layout.align_items, 4u8);
         });
         self.child(root, content)
     }
@@ -1331,33 +1985,6 @@ impl Gpui {
             style.px::<1>(style.layout.size + 8, 1.0);
             style.background([0.65, 0.05, 0.65, 0.18]);
         })
-    }
-
-    /// # Safety
-    ///
-    /// `element` holds an AnyElement that Phoenix's into_any built and nothing else owns.
-    unsafe fn push_element(&self, div: &mut Div, element: &mut [u64; 4]) {
-        let basics = BASICS.get().unwrap();
-        // SAFETY: the Div's children Vec takes the AnyElement over.
-        unsafe {
-            let push: extern "C" fn(*mut u8, *mut u64) = transmute(basics.push);
-            push(div.0.as_mut_ptr().add(basics.children), element.as_mut_ptr());
-        }
-    }
-
-    fn hover_refinement(&self, hover: &Hover, apply: impl FnOnce(&Style)) -> *mut u8 {
-        // SAFETY: StyleRefinement::default fills a block of its size from Phoenix's allocator. gpui owns
-        // the Box<StyleRefinement> once it is written into an element and frees it with that element.
-        unsafe {
-            let refinement = allocate::<u8>(8, STYLE_REFINEMENT_SIZE);
-            let default: extern "C" fn(*mut u8) = transmute(hover.default);
-            default(refinement);
-            apply(&Style {
-                ptr: refinement,
-                layout: &CONTROLS.get().unwrap().builders.layout,
-            });
-            refinement
-        }
     }
 
     fn svg_layer(&self, div: Div, asset: &'static str, layout: impl FnOnce(&Style)) -> Div {
@@ -1382,31 +2009,77 @@ impl Gpui {
         let mut element = [0u64; 4];
         // SAFETY: all builders and their buffers follow the native bundled SVG path.
         unsafe {
-            let new: extern "C" fn(*mut u8, *const u8) = transmute(svg.new);
-            let path: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(svg.path);
-            let into_any: extern "C" fn(*mut u64, *mut u8) = transmute(svg.into_any);
-            new(initial.0.as_mut_ptr(), basics.location as *const u8);
-            path(art.0.as_mut_ptr(), initial.0.as_mut_ptr(), asset.as_ptr(), asset.len());
+            let push: extern "C" fn(*mut u8, *mut u64) = transmute(basics.push);
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let new: extern "C" fn(*mut u8, *const u8) = transmute(svg.new);
+                let path: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(svg.path);
+                new(initial.0.as_mut_ptr(), basics.location as *const u8);
+                path(art.0.as_mut_ptr(), initial.0.as_mut_ptr(), asset.as_ptr(), asset.len());
+            }
+            #[cfg(target_arch = "aarch64")]
+            {
+                arm64::call_sret(svg.new, initial.0.as_mut_ptr(), [basics.location, 0, 0, 0, 0, 0, 0, 0]);
+                arm64::call_sret(
+                    svg.path,
+                    art.0.as_mut_ptr(),
+                    [
+                        initial.0.as_mut_ptr() as usize,
+                        asset.as_ptr() as usize,
+                        asset.len(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ],
+                );
+            }
             let ptr = art.0.as_ptr().add(svg.style_box).cast::<*mut u8>().read_unaligned();
             let style = Style {
                 ptr,
                 layout: &controls.layout,
             };
             style.put(style.layout.position, 1u8);
-            style.some(style.layout.text_color, [0.0f32, 0.0, 1.0, 1.0]);
+            style.put(style.layout.text_color, 1u32);
+            style.put(style.layout.text_color + 4, [0.0f32, 0.0, 1.0, 1.0]);
             layout(&style);
-            if let (Some(color), Some(hover)) = (hover, HOVER.get()) {
-                let refinement = self.hover_refinement(hover, |style| style.some(style.layout.text_color, color));
+            if let (Some(color), Some(&(default, offset, _, _))) = (hover, HOVER.get()) {
+                // gpui owns the Box<StyleRefinement> and frees it with the element.
+                let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
+                let refinement = allocate(8, STYLE_REFINEMENT_SIZE);
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    let default: extern "C" fn(*mut u8) = transmute(default);
+                    default(refinement);
+                }
+                #[cfg(target_arch = "aarch64")]
+                arm64::call_sret(default, refinement, [0; 8]);
+                let hover = Style {
+                    ptr: refinement,
+                    layout: &controls.layout,
+                };
+                hover.put(hover.layout.text_color, 1u32);
+                hover.put(hover.layout.text_color + 4, color);
                 art.0
                     .as_mut_ptr()
-                    .add(hover.style)
+                    .add(offset)
                     .cast::<*mut u8>()
                     .write_unaligned(refinement);
             }
-            into_any(element.as_mut_ptr(), art.0.as_mut_ptr());
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let into_any: extern "C" fn(*mut u64, *mut u8) = transmute(svg.into_any);
+                into_any(element.as_mut_ptr(), art.0.as_mut_ptr());
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(
+                svg.into_any,
+                element.as_mut_ptr().cast(),
+                [art.0.as_mut_ptr() as usize, 0, 0, 0, 0, 0, 0, 0],
+            );
+            push(div.0.as_mut_ptr().add(basics.children), element.as_mut_ptr());
         }
-        // SAFETY: into_any just built the AnyElement in element, and the Div takes it over.
-        unsafe { self.push_element(&mut div, &mut element) };
         div
     }
 
@@ -1420,13 +2093,14 @@ impl Gpui {
             },
         );
         let card = self.svg_layer(card, pattern, |style| {
+            let percent = |fraction: f32| (u64::from(fraction.to_bits()) << 32) | 2;
             // GPUI fits SVGs inside their bounds. Extend the donation art into the clipped edges.
             if donations {
-                style.lengths::<4>(style.layout.inset, locate::Length::Percent(-0.05));
-                style.lengths::<2>(style.layout.size, locate::Length::Percent(1.1));
+                style.put(style.layout.inset, [percent(-0.05); 4]);
+                style.put(style.layout.size, [percent(1.1); 2]);
             } else {
                 style.px::<4>(style.layout.inset, 0.0);
-                style.lengths::<2>(style.layout.size, locate::Length::Percent(1.0));
+                style.put(style.layout.size, [percent(1.0); 2]);
             }
             style.put(style.layout.text_color + 4, [0.0f32, 0.0, 1.0, 0.70]);
         });
@@ -1446,6 +2120,10 @@ impl Gpui {
         self.raster(asset, size, size / 2.0)
     }
 
+    pub fn rounded_image_with_radius(&self, asset: &'static str, size: f32, radius: f32) -> Div {
+        self.raster(asset, size, radius)
+    }
+
     fn raster(&self, asset: &'static str, size: f32, radius: f32) -> Div {
         let mut layer = self.style(self.div(), |style| style.px::<2>(style.layout.size, size));
         let controls = &CONTROLS.get().unwrap().builders;
@@ -1457,17 +2135,27 @@ impl Gpui {
             RasterArg::App => IMAGE_APP.load(Ordering::Relaxed),
         };
         if fourth == 0 {
-            IMAGE_SKIP_LOGGED.log(|| "settings: images skipped, no app outside a native render".to_owned());
+            if IMAGE_SKIP_LOGGED.set(()).is_ok() {
+                crate::log("settings: images skipped, no app outside a native render");
+            }
             return layer;
         }
         let mut img = Svg([0; 0x600]);
-        let mut out = Div::EMPTY;
+        let mut out = Div([0; 0x88]);
         // SAFETY: the decoded builders construct and consume the host Img. The last
         // argument is what the balance card passes there: its Location, or the App.
         unsafe {
-            let new: extern "C" fn(*mut u8, *const u8, usize, usize) = transmute(raster.construct);
-            let add: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(raster.add);
-            new(img.0.as_mut_ptr(), asset.as_ptr(), asset.len(), fourth);
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let new: extern "C" fn(*mut u8, *const u8, usize, usize) = transmute(raster.construct);
+                new(img.0.as_mut_ptr(), asset.as_ptr(), asset.len(), fourth);
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(
+                raster.construct,
+                img.0.as_mut_ptr(),
+                [asset.as_ptr() as usize, asset.len(), fourth, 0, 0, 0, 0, 0],
+            );
             let ptr = img.0.as_ptr().add(raster.style_box).cast::<*mut u8>().read_unaligned();
             let style = Style {
                 ptr,
@@ -1477,7 +2165,26 @@ impl Gpui {
             if radius > 0.0 {
                 style.px::<4>(controls.layout.corner_radii, radius);
             }
-            add(out.0.as_mut_ptr(), layer.0.as_mut_ptr(), img.0.as_mut_ptr());
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let add: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(raster.add);
+                add(out.0.as_mut_ptr(), layer.0.as_mut_ptr(), img.0.as_mut_ptr());
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(
+                raster.add,
+                out.0.as_mut_ptr(),
+                [
+                    layer.0.as_mut_ptr() as usize,
+                    img.0.as_mut_ptr() as usize,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+            );
         }
         out
     }
@@ -1491,12 +2198,156 @@ impl Gpui {
         })
     }
 
-    pub fn card_text(&self, text: &'static str, size: f32, bold: bool, ink: Ink) -> Div {
-        let lightness = match ink {
-            Ink::Light => 1.0,
-            Ink::Dark => 0.10,
+    pub fn has_icon(&self, path: &str) -> bool {
+        if !(path.starts_with("icons/") && path.ends_with(".svg")) {
+            return false;
+        }
+        match ICON_SET.get() {
+            Some(set) => set.contains(path),
+            None => true,
+        }
+    }
+
+    pub fn valid_icon<'a>(&self, meta: &'a serde_json::Value) -> Option<&'a str> {
+        meta["icon"].as_str().filter(|path| self.has_icon(path))
+    }
+
+    /// Resolve Discord-native HSLA `(base, hover, optional_bg)` colors from plugin slot metadata
+    /// (`active?: boolean`, `color?: "default" | "brand" | "danger" | "positive" | "muted"`).
+    pub fn slot_icon_colors(meta: &serde_json::Value) -> ([f32; 4], [f32; 4], Option<[f32; 4]>) {
+        let active = meta["active"].as_bool().unwrap_or(false);
+        let color = meta["color"].as_str().unwrap_or("");
+        match color {
+            "danger" | "red" => (
+                [0.0, 0.82, 0.64, 1.0],
+                [0.0, 0.90, 0.74, 1.0],
+                if active { Some([0.0, 0.78, 0.56, 0.18]) } else { None },
+            ),
+            "positive" | "success" | "green" => (
+                [0.40, 0.66, 0.52, 1.0],
+                [0.40, 0.74, 0.64, 1.0],
+                if active { Some([0.40, 0.65, 0.45, 0.18]) } else { None },
+            ),
+            "brand" | "primary" => (
+                [0.65, 0.86, 0.68, 1.0],
+                [0.65, 0.92, 0.78, 1.0],
+                if active { Some([0.65, 0.72, 0.60, 0.20]) } else { None },
+            ),
+            "muted" => ([0.0, 0.0, 0.52, 1.0], [0.0, 0.0, 0.82, 1.0], None),
+            _ if active => (
+                [0.65, 0.86, 0.68, 1.0],
+                [0.0, 0.0, 1.0, 1.0],
+                Some([0.65, 0.72, 0.60, 0.18]),
+            ),
+            _ => ([0.0, 0.0, 0.73, 1.0], [0.0, 0.0, 1.0, 1.0], None),
+        }
+    }
+
+    /// Resolve Mana button variant for labeled fallback buttons from slot metadata.
+    /// Mana variants: 0 = Primary (brand), 1 = Secondary, 2 = Danger, 4 = Positive.
+    pub fn slot_button_variant(meta: &serde_json::Value) -> u8 {
+        match meta["color"].as_str().unwrap_or("") {
+            "danger" | "red" => 2,
+            "positive" | "success" | "green" => 4,
+            "brand" | "primary" => 0,
+            _ if meta["active"].as_bool() == Some(true) => 0,
+            _ => 1,
+        }
+    }
+
+    /// Render a crisp Discord-native icon-only button matching Phoenix's toolbar/rail controls.
+    /// An invisible Mana button covers the full `box_size x box_size` hitbox for reliable click
+    /// dispatch while the bundled Discord SVG icon renders centered on top with hover tinting.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slot_icon_button(
+        &self,
+        arg: &'static str,
+        tooltip: &'static str,
+        icon: &'static str,
+        box_size: f32,
+        icon_size: f32,
+        radius: f32,
+        color: [f32; 4],
+        hover: [f32; 4],
+        bg: Option<[f32; 4]>,
+        click: fn(&'static str),
+    ) -> Div {
+        let btn_size = if box_size >= 36.0 {
+            2
+        } else if box_size >= 28.0 {
+            1
+        } else {
+            0
         };
-        let color = [0.0, 0.0, lightness, 1.0];
+        let action = [click as usize, arg.as_ptr() as usize, arg.len()];
+        let button = self.any_button_with(
+            self.div(),
+            arg,
+            tooltip,
+            1,
+            btn_size,
+            true,
+            None,
+            false,
+            action,
+            &BUTTON_FOR_CALLBACK,
+        );
+        let button = self.style(self.flex(button), |style| {
+            style.put(style.layout.align_items, 4u8); // Center
+            style.put(style.layout.justify_content, 4u8); // Center
+            style.put(style.layout.position, 1u8); // Absolute
+            style.px::<4>(style.layout.inset, 0.0);
+            style.put(style.layout.overflow, [2u8; 2]); // Hidden
+            style.put(style.layout.opacity, 1u32);
+            style.put(style.layout.opacity + 4, 0.0f32);
+        });
+        let glyph = self.hover_icon(icon, icon_size, color, hover);
+        let area = self.style(self.flex(self.div()), |style| {
+            style.px::<2>(style.layout.size, box_size);
+            style.flex_shrink(0.0);
+            style.put(style.layout.align_items, 4u8); // Center
+            style.put(style.layout.justify_content, 4u8); // Center
+            if radius > 0.0 {
+                style.px::<4>(style.layout.corner_radii, radius);
+            }
+            if let Some(bg) = bg {
+                style.background(bg);
+            }
+        });
+        let area = self.hover_background(area, [0.0, 0.0, 1.0, 0.10]);
+        self.child(self.child(area, button), glyph)
+    }
+
+    /// Same as `slot_icon_button`, with an optional diagonal `icons/Slash.svg` overlay drawn on top
+    /// (matches Stable's red slashed game controller when GameActivityToggle is disabled).
+    #[allow(clippy::too_many_arguments)]
+    pub fn slot_icon_button_slashed(
+        &self,
+        arg: &'static str,
+        tooltip: &'static str,
+        icon: &'static str,
+        slashed: bool,
+        box_size: f32,
+        icon_size: f32,
+        radius: f32,
+        color: [f32; 4],
+        hover: [f32; 4],
+        bg: Option<[f32; 4]>,
+        click: fn(&'static str),
+    ) -> Div {
+        let mut area = self.slot_icon_button(arg, tooltip, icon, box_size, icon_size, radius, color, hover, bg, click);
+        if slashed {
+            let slash = self.style(self.hover_icon("icons/Slash.svg", icon_size, color, hover), |style| {
+                style.put(style.layout.position, 1u8);
+                style.px::<4>(style.layout.inset, (box_size - icon_size) * 0.5);
+            });
+            area = self.child(area, slash);
+        }
+        area
+    }
+
+    pub fn card_text(&self, text: &'static str, size: f32, bold: bool, dark: bool) -> Div {
+        let color = [0.0, 0.0, if dark { 0.10 } else { 1.0 }, 1.0];
         let line = self.text(
             text,
             if cfg!(windows) { size } else { size + 3.0 },
@@ -1507,45 +2358,54 @@ impl Gpui {
     }
 
     pub fn text(&self, text: &'static str, size: f32, weight: f32, color: [f32; 4]) -> Div {
+        self.text_shared(&SharedString::new(text), size, weight, color)
+    }
+
+    fn text_shared(&self, text: &SharedString, size: f32, weight: f32, color: [f32; 4]) -> Div {
         let mut line = self.style(self.div(), |style| {
             style.px::<1>(style.layout.font_size, size);
             if weight > 0.0 {
-                style.some(style.layout.font_weight, weight);
+                style.put(style.layout.font_weight, 1u32);
+                style.put(style.layout.font_weight + 4, weight);
             }
-            style.some(style.layout.text_color, color);
+            style.put(style.layout.text_color, 1u32);
+            style.put(style.layout.text_color + 4, color);
         });
-        let mut out = Div::EMPTY;
-        let mut child = SharedString::new(text);
+        let mut out = Div([0; 0x88]);
+        let mut child = *text;
         // SAFETY: the native builder appends the borrowed string element and moves the Div to out.
         unsafe {
-            let add: extern "C" fn(*mut u8, *mut u8, *mut SharedString) =
-                transmute(BASICS.get().unwrap().div_child_text);
-            add(out.0.as_mut_ptr(), line.0.as_mut_ptr(), &mut child);
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let add: extern "C" fn(*mut u8, *mut u8, *mut SharedString) =
+                    transmute(BASICS.get().unwrap().div_child_text);
+                add(out.0.as_mut_ptr(), line.0.as_mut_ptr(), &mut child);
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(
+                BASICS.get().unwrap().div_child_text,
+                out.0.as_mut_ptr(),
+                [
+                    line.0.as_mut_ptr() as usize,
+                    &mut child as *mut SharedString as usize,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+            );
         }
         out
     }
 
-    // Without a color the text takes its parent's.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn inline_text(&self, text: &'static str, size: f32, color: Option<[f32; 4]>) -> Div {
-        let mut line = self.style(self.div(), |style| {
-            style.px::<1>(style.layout.font_size, size);
-            if let Some(color) = color {
-                style.some(style.layout.text_color, color);
-            }
-        });
-        let mut out = Div::EMPTY;
-        let mut child = SharedString::new(text);
-        // SAFETY: the native builder appends the borrowed string element and moves the Div to out.
-        unsafe {
-            let add: extern "C" fn(*mut u8, *mut u8, *mut SharedString) =
-                transmute(BASICS.get().unwrap().div_child_text);
-            add(out.0.as_mut_ptr(), line.0.as_mut_ptr(), &mut child);
-        }
-        out
-    }
-
-    pub fn action_row(&self, equal_width: bool, backplate: Option<[f32; 4]>, actions: &[Action]) -> Div {
+    pub fn action_row(
+        &self,
+        equal_width: bool,
+        backplate: Option<[f32; 4]>,
+        actions: &[(&'static str, &'static str, f32, fn())],
+    ) -> Div {
         let mut row = self.style(self.flex(self.div()), |style| {
             if cfg!(windows) {
                 style.px::<2>(style.layout.gap, if equal_width { 0.0 } else { 8.0 });
@@ -1566,7 +2426,7 @@ impl Gpui {
                         style.px::<4>(style.layout.padding, 3.0);
                     } else {
                         style.px::<1>(style.layout.flex_basis, 0.0);
-                        style.grow();
+                        style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
                         style.px::<1>(style.layout.min_size, 200.0);
                     }
                 });
@@ -1577,7 +2437,7 @@ impl Gpui {
                     style.background(color);
                 });
             }
-            let button = self.button(cell, label, Variant::Secondary, click);
+            let button = self.button(cell, label, 1, click);
             if icon.is_empty() {
                 row = self.child(row, button);
                 continue;
@@ -1585,8 +2445,8 @@ impl Gpui {
             let layer = self.style(self.flex(self.div()), |style| {
                 style.put(style.layout.position, 1u8);
                 style.px::<4>(style.layout.inset, 0.0);
-                style.align_items(AlignItems::Center);
-                style.justify_content(Align::Center);
+                style.put(style.layout.align_items, 4u8);
+                style.put(style.layout.justify_content, 4u8);
             });
             let group = self.style(self.div(), |style| {
                 style.px::<1>(style.layout.size, label_width + icon_width);
@@ -1615,7 +2475,7 @@ impl Gpui {
         checked: bool,
         change: fn(&'static str, bool),
     ) -> Div {
-        self.switch_with(id, title, description, checked, Access::Enabled, change)
+        self.switch_with(id, title, description, checked, false, change)
     }
 
     // A disabled switch never calls change. Without the native flag it is dimmed instead.
@@ -1625,22 +2485,28 @@ impl Gpui {
         title: &'static str,
         description: &'static str,
         checked: bool,
-        access: Access,
+        disabled: bool,
         change: fn(&'static str, bool),
     ) -> Div {
-        let disabled = match access {
-            Access::Enabled => false,
-            Access::Disabled => true,
-        };
         let change: fn(&'static str, bool) = if disabled { |_, _| {} } else { change };
         let controls = CONTROLS.get().unwrap();
         let mut switch = Switch([0; 0x258]);
-        let mut out = Div::EMPTY;
+        let mut out = Div([0; 0x88]);
         let ptr = switch.0.as_mut_ptr();
         // SAFETY: the identified optional strings and callback are empty in Switch::new.
         unsafe {
-            let new: extern "C" fn(*mut u8, *const u8, usize, u8) -> *mut u8 = transmute(controls.builders.switch_new);
-            new(ptr, id.as_ptr(), id.len(), checked as u8);
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let new: extern "C" fn(*mut u8, *const u8, usize, u8) -> *mut u8 =
+                    transmute(controls.builders.switch_new);
+                new(ptr, id.as_ptr(), id.len(), checked as u8);
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(
+                controls.builders.switch_new,
+                ptr,
+                [id.as_ptr() as usize, id.len(), usize::from(checked), 0, 0, 0, 0, 0],
+            );
             if !title.is_empty() {
                 ptr.add(controls.switch_label)
                     .cast::<SharedString>()
@@ -1654,89 +2520,160 @@ impl Gpui {
             }
             self.callback(
                 ptr.add(controls.builders.switch_change),
-                StrAction::words(change as usize, id),
+                [change as usize, id.as_ptr() as usize, id.len()],
                 &SWITCH_CALLBACK,
             );
-            let into_div: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(controls.builders.switch_into_div);
-            into_div(out.0.as_mut_ptr(), ptr);
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let into_div: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(controls.builders.switch_into_div);
+                into_div(out.0.as_mut_ptr(), ptr);
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(
+                controls.builders.switch_into_div,
+                out.0.as_mut_ptr(),
+                [ptr as usize, 0, 0, 0, 0, 0, 0, 0],
+            );
         }
         if !disabled || SWITCH_DISABLED.get().is_some() {
             return out;
         }
-        self.style(out, |style| style.opacity(0.5))
+        self.style(out, |style| {
+            style.put(style.layout.opacity, 1u32);
+            style.put(style.layout.opacity + 4, 0.5f32);
+        })
     }
 
     pub fn div(&self) -> Div {
         let basics = BASICS.get().unwrap();
-        let mut d = Div::EMPTY;
+        let mut d = Div([0u8; 0x88]);
         // SAFETY: calling Discord's div_new with its native ABI.
         unsafe {
-            let f: extern "C" fn(*mut u8, *const u8) -> *mut u8 = transmute(basics.div_new);
-            f(d.0.as_mut_ptr(), basics.location as *const u8);
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let f: extern "C" fn(*mut u8, *const u8) -> *mut u8 = transmute(basics.div_new);
+                f(d.0.as_mut_ptr(), basics.location as *const u8);
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(basics.div_new, d.0.as_mut_ptr(), [basics.location, 0, 0, 0, 0, 0, 0, 0]);
         }
         d
     }
 
     pub fn flex_col(&self, mut d: Div) -> Div {
-        let mut out = Div::EMPTY;
+        let mut out = Div([0u8; 0x88]);
         // SAFETY: div_flex_col(sret, self); copies the 0x88 handle self->sret.
         unsafe {
-            let f: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(BASICS.get().unwrap().flex_col);
-            f(out.0.as_mut_ptr(), d.0.as_mut_ptr());
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let f: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(BASICS.get().unwrap().flex_col);
+                f(out.0.as_mut_ptr(), d.0.as_mut_ptr());
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(
+                BASICS.get().unwrap().flex_col,
+                out.0.as_mut_ptr(),
+                [d.0.as_mut_ptr() as usize, 0, 0, 0, 0, 0, 0, 0],
+            );
         }
         out
     }
 
-    pub fn text_block(&self, title: &'static str, subtitle: &'static str) -> Div {
-        let (title, subtitle) = (SharedString::new(title), SharedString::new(subtitle));
+    pub fn text_block(&self, title: &SharedString, subtitle: &SharedString) -> Div {
         if !cfg!(windows) {
-            let mut parent = self.flex_col(self.flex(self.div()));
-            for mut text in [title, subtitle] {
-                let mut out = Div::EMPTY;
-                unsafe {
-                    let add: extern "C" fn(*mut u8, *mut u8, *mut SharedString) =
-                        transmute(BASICS.get().unwrap().div_child_text);
-                    add(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), &mut text);
-                }
-                parent = out;
-            }
-            return parent;
+            let mut block = self.stack(4.0);
+            block = self.child(block, self.text_shared(title, 16.0, 700.0, [0.0, 0.0, 1.0, 1.0]));
+            block = self.child(block, self.text_shared(subtitle, 13.0, 0.0, [0.0, 0.0, 0.72, 1.0]));
+            return block;
         }
-        let mut out = Div::EMPTY;
+        let mut out = Div([0u8; 0x88]);
         // SAFETY: text_block(sret, *const SharedString, *const SharedString).
         unsafe {
-            let f: extern "C" fn(*mut u8, *const SharedString, *const SharedString) -> *mut u8 =
-                transmute(BASICS.get().unwrap().text_block);
-            f(out.0.as_mut_ptr(), &title, &subtitle);
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let f: extern "C" fn(*mut u8, *const SharedString, *const SharedString) -> *mut u8 =
+                    transmute(BASICS.get().unwrap().text_block);
+                f(out.0.as_mut_ptr(), title, subtitle);
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(
+                BASICS.get().unwrap().text_block,
+                out.0.as_mut_ptr(),
+                [
+                    title as *const SharedString as usize,
+                    subtitle as *const SharedString as usize,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+            );
         }
         out
     }
 
     pub fn child(&self, mut parent: Div, mut child: Div) -> Div {
-        let mut out = Div::EMPTY;
+        let mut out = Div([0u8; 0x88]);
         // SAFETY: div_child_div(sret, self, child); child is converted and pushed
         // into self's children, then self is copied to sret.
         unsafe {
-            let f: extern "C" fn(*mut u8, *mut u8, *mut u8) -> *mut u8 = transmute(BASICS.get().unwrap().div_child);
-            f(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), child.0.as_mut_ptr());
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let f: extern "C" fn(*mut u8, *mut u8, *mut u8) -> *mut u8 = transmute(BASICS.get().unwrap().div_child);
+                f(out.0.as_mut_ptr(), parent.0.as_mut_ptr(), child.0.as_mut_ptr());
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(
+                BASICS.get().unwrap().div_child,
+                out.0.as_mut_ptr(),
+                [
+                    parent.0.as_mut_ptr() as usize,
+                    child.0.as_mut_ptr() as usize,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+            );
         }
         out
     }
 
-    // element holds an AnyElement Phoenix built, which the Div takes over.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn push_any(&self, mut div: Div, element: &mut [u64; 4]) -> Div {
-        // SAFETY: the caller passes an AnyElement that Phoenix's into_any built and nothing else owns.
-        unsafe { self.push_element(&mut div, element) };
-        div
+    pub fn push_any(&self, mut parent: Div, mut element: [u64; 4]) -> Div {
+        let basics = BASICS.get().unwrap();
+        // SAFETY: `element` is an initialized 32-byte GPUI AnyElement moved into `parent`'s
+        // children vector via Phoenix's native `Vec<AnyElement>::push`.
+        unsafe {
+            let push: extern "C" fn(*mut u8, *mut u64) = transmute(basics.push);
+            push(parent.0.as_mut_ptr().add(basics.children), element.as_mut_ptr());
+        }
+        parent
     }
 
-    #[allow(clippy::wrong_self_convention)]
     pub fn into_any(&self, mut d: Div, sret: *mut u8) {
         // SAFETY: sret points at the 32-byte AnyElement slot handed to the hook.
         unsafe {
-            let f: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(BASICS.get().unwrap().into_any);
-            f(sret, d.0.as_mut_ptr());
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let f: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(BASICS.get().unwrap().into_any);
+                f(sret, d.0.as_mut_ptr());
+            }
+            #[cfg(target_arch = "aarch64")]
+            arm64::call_sret(
+                BASICS.get().unwrap().into_any,
+                sret,
+                [d.0.as_mut_ptr() as usize, 0, 0, 0, 0, 0, 0, 0],
+            );
+            if DIV_VTABLE.load(Ordering::Relaxed) == 0 {
+                let vt = sret.cast::<u64>().add(2).read_unaligned() as usize;
+                if vt != 0 {
+                    DIV_VTABLE.store(vt, Ordering::Release);
+                }
+            }
         }
     }
 }
@@ -1744,7 +2681,6 @@ impl Gpui {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::image::testing::decoded;
     use crate::utils::pins::{Id, Offset, Pins};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1770,31 +2706,17 @@ mod tests {
 
     #[test]
     fn locates_hover_style() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
             let basics = locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
-            let hover = prepare_hover(&image, basics.text_block).unwrap();
+            let (default, style, behaviour, scroll) = prepare_hover(&image, basics.text_block).unwrap();
             let mut pins = Pins::open(&image, "gpui.hover");
-            pins.address("default_style", hover.default);
-            pins.pin("style_offset", Offset(hover.style));
-            pins.pin("behaviour_offset", Offset(hover.behaviour));
-            pins.pin("scroll_offset", hover.scroll.map(Offset));
-        }
-    }
-
-    #[test]
-    fn locates_the_button_tooltip_fields() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
-            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
-                continue;
-            };
-            let (text, position) =
-                prepare_tooltip_fields(&image, size_of::<Button>()).unwrap_or_else(|err| panic!("{variable}: {err}"));
-            let mut pins = Pins::open(&image, "gpui.tooltip");
-            pins.pin("text_offset", Offset(text));
-            pins.pin("position_offset", Offset(position));
+            pins.address("default_style", default);
+            pins.pin("style_offset", Offset(style));
+            pins.pin("behaviour_offset", Offset(behaviour));
+            pins.pin("scroll_offset", scroll.map(Offset));
         }
     }
 
@@ -1804,7 +2726,10 @@ mod tests {
         let args = [Register::RCX, Register::RDX, Register::R8, Register::R9];
         let args32 = [Register::ECX, Register::EDX, Register::R8D, Register::R9D];
         let check = |head: &[u8]| {
-            let code = decoded(0x1000, &[head, &CALL[..]].concat());
+            let code: Vec<Instruction> =
+                Decoder::with_ip(64, &[head, &CALL[..]].concat(), 0x1000, DecoderOptions::NONE)
+                    .into_iter()
+                    .collect();
             entity_id_halves(&code, args, args32)
         };
         let copies = [0x45, 0x89, 0xC6, 0x41, 0x89, 0xD7, 0x48, 0x89, 0xCF];
@@ -1830,7 +2755,7 @@ mod tests {
 
     #[test]
     fn locates_dismiss() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
@@ -1847,36 +2772,36 @@ mod tests {
 
     #[test]
     fn locates_overlay() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
             let basics = locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
-            let overlay = prepare_overlay(&image, basics.style_mut).unwrap();
+            let (into_any, interactivity) = prepare_overlay(&image, basics.style_mut).unwrap();
             let mut pins = Pins::open(&image, "gpui.overlay");
-            pins.address("deferred_into_any", overlay.into_any);
-            pins.pin("interactivity_offset", Offset(overlay.interactivity));
+            pins.address("deferred_into_any", into_any);
+            pins.pin("interactivity_offset", Offset(interactivity));
         }
     }
 
     #[test]
     fn locates_clipboard() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let clipboard = prepare_clipboard(&image).unwrap();
+            let (read, text, item_drops, text_drops) = prepare_clipboard(&image).unwrap();
             let mut pins = Pins::open(&image, "gpui.clipboard");
-            pins.address("read", clipboard.read);
-            pins.address("text", clipboard.text);
-            pins.addresses("item_drops", clipboard.item_drops);
-            pins.addresses("text_drops", clipboard.text_drops);
+            pins.address("read", read);
+            pins.address("text", text);
+            pins.addresses("item_drops", item_drops);
+            pins.addresses("text_drops", text_drops);
         }
     }
 
     #[test]
     fn locates_controls() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
@@ -1893,7 +2818,7 @@ mod tests {
 
     #[test]
     fn locates_button_and_switch_fields() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
@@ -1901,12 +2826,12 @@ mod tests {
             let basics = locate::basics(&image, developer_mode).unwrap();
             let controls = controls(&image, developer_mode, &basics).unwrap();
             let builders = &controls.builders;
-            let fields = prepare_button_fields(&image, builders.button_size).unwrap();
+            let (icon, button_disabled) = prepare_button_fields(&image, builders.button_size).unwrap();
             let disabled = prepare_switch_disabled(&image, builders.switch_new, builders.switch_size).unwrap();
             let names = locate::icon_names(&image, "icons/Settings.svg").unwrap();
             let mut pins = Pins::open(&image, "gpui.fields");
-            pins.pin("button_icon_offset", Offset(fields.icon));
-            pins.pin("button_disabled_offset", Offset(fields.disabled));
+            pins.pin("button_icon_offset", Offset(icon));
+            pins.pin("button_disabled_offset", Offset(button_disabled));
             pins.pin("switch_disabled_offset", Offset(disabled));
             for (pin, path) in [
                 ("icons.refresh", "icons/Refresh.svg"),

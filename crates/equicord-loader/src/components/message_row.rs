@@ -1,0 +1,1324 @@
+//! Live native Message Decorations (`equicord.ui.messageDecorations`) and
+//! Message Accessories (`equicord.ui.messageAccessories`) injection hook.
+//!
+//! Hooks Phoenix's `MessageRow::render` (located uniquely via the intersection
+//! of `"msg-flash-top"` and `"useMessageConversation"` — zero hex byte patterns).
+//! When visible `message_decoration` and/or `message_accessory` entries exist
+//! in `api::extensions`, wraps the rendered 32-byte `AnyElement` in a full-width
+//! `flex_col` with a compact decoration badge bar above and an accessory strip
+//! below the message row, both dispatching `equicord:extension-click` on click.
+
+use core::ffi::c_void;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use serde_json::json;
+
+use crate::components::gpui::{self, Gpui};
+use crate::utils::arm64::{self, Ins};
+use crate::utils::image::Image;
+
+#[cfg(target_arch = "aarch64")]
+static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
+static ROW_THEME_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
+static ROW_THEME_PALETTE_OFF: AtomicUsize = AtomicUsize::new(0x50);
+#[cfg(target_arch = "aarch64")]
+static ROW_THEME_SECONDARY_OFF: AtomicUsize = AtomicUsize::new(0x60);
+#[cfg(target_arch = "aarch64")]
+static ROW_THEME_FLAG1_OFF: AtomicUsize = AtomicUsize::new(0x166);
+#[cfg(target_arch = "aarch64")]
+static ROW_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+const MAX_DECORATIONS: usize = 6;
+const MAX_NICKNAME_ICONS: usize = 4;
+const MAX_ACCESSORIES: usize = 4;
+const ROW_ID_SLOTS: usize = 1024;
+
+#[cfg(target_arch = "aarch64")]
+static ROW_MSG_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
+#[cfg(target_arch = "aarch64")]
+static ROW_CH_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
+#[cfg(target_arch = "aarch64")]
+static ROW_AUTHOR_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
+static HOVERED_ROW_MSG_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Returns the snowflake of the `MessageRow` currently under the pointer, or `0` when none.
+pub fn hovered_message_id() -> u64 {
+    HOVERED_ROW_MSG_ID.load(Ordering::Acquire)
+}
+
+#[cfg(target_arch = "aarch64")]
+fn on_row_hover_change(msg_id: u64, entered: bool, app: *mut c_void) {
+    if entered && msg_id != 0 {
+        let mut ch_id = 0u64;
+        let direct = (msg_id as usize) % ROW_ID_SLOTS;
+        if ROW_MSG_IDS[direct].load(Ordering::Relaxed) == msg_id {
+            ch_id = ROW_CH_IDS[direct].load(Ordering::Relaxed);
+        } else {
+            for idx in 0..ROW_ID_SLOTS {
+                if ROW_MSG_IDS[idx].load(Ordering::Relaxed) == msg_id {
+                    ch_id = ROW_CH_IDS[idx].load(Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
+        let guild_id = crate::api::extensions::live_context().guild_id;
+        crate::api::extensions::record_hovered_message(msg_id, ch_id, guild_id);
+    }
+    Gpui::notify_current_view(app);
+}
+
+// Offsets verified in Phoenix's `MessageRow::render` (`0x3ff4590` / `0x3ff5204`):
+// `self + 0x7d0` -> `Arc<Message>`, `+ 0x1e8` -> `message_id`, `+ 0x1f0` -> `channel_id`.
+#[cfg(target_arch = "aarch64")]
+const ROW_MSG_ARC_OFFSET: usize = 0x7d0;
+#[cfg(target_arch = "aarch64")]
+const MSG_ID_OFFSET: usize = 0x1e8;
+#[cfg(target_arch = "aarch64")]
+const MSG_CHANNEL_ID_OFFSET: usize = 0x1f0;
+
+static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+
+fn intern(s: &str) -> &'static str {
+    let mut guard = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
+    let set = guard.get_or_insert_with(HashSet::new);
+    if let Some(&existing) = set.get(s) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
+    set.insert(leaked);
+    leaked
+}
+
+fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
+    image
+        .find(needle)
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|site| image.function_start(site))
+        .collect()
+}
+
+/// Locate Phoenix's `MessageRow::render` via `"msg-flash-top"` ∩ `"useMessageConversation"`.
+pub fn locate_message_row_render(image: &Image) -> Result<usize, String> {
+    let flash = functions_referencing(image, b"msg-flash-top");
+    let conv = functions_referencing(image, b"useMessageConversation");
+    let hits: Vec<usize> = flash.intersection(&conv).copied().collect();
+    match hits[..] {
+        [target] => Ok(target),
+        _ => Err(format!(
+            "MessageRow::render not unique ({} matches; flash={}, conv={})",
+            hits.len(),
+            flash.len(),
+            conv.len()
+        )),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageRowThemeTarget {
+    pub addr: usize,
+    pub palette_off: usize,
+    pub secondary_off: usize,
+    pub flag1_off: usize,
+}
+
+/// Locate Phoenix's `MessageRowTheme::with_flags(&Rc<MessageRowTheme>, flag1, flag2) -> Rc<MessageRowTheme>`
+/// among the direct callees of `MessageRow::render` using pure structural ARM64 decode (zero hex
+/// patterns): the unique callee whose prologue compares two consecutive byte flags (`f` and `f+1`)
+/// and clones a `Cow<Palette>` + `Option<Cow<Palette>>` pair (`pal_off` and `pal_off + 0x10`) via
+/// the same clone helper.
+pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Result<MessageRowThemeTarget, String> {
+    if !image.arm64 {
+        return Err("MessageRowTheme::with_flags locator is arm64-only".to_owned());
+    }
+    let Some((from, to)) = image.function_bounds(row_render) else {
+        return Err("MessageRow::render bounds missing".to_owned());
+    };
+    let mut callees: Vec<usize> = image.calls_in(from, to).into_iter().map(|(_, t)| t).collect();
+    callees.sort_unstable();
+    callees.dedup();
+
+    let mut matches = Vec::new();
+    for callee in callees {
+        let Some((cf, ct)) = image.function_bounds(callee) else {
+            continue;
+        };
+        if cf != callee || ct <= cf || ct - cf < 0x100 || ct - cf > 0x1000 {
+            continue;
+        }
+        let scan_len = (ct - cf).min(48 * 4);
+        let Some(bytes) = image.read(cf, scan_len) else {
+            continue;
+        };
+        let insns: Vec<Ins> = bytes
+            .chunks_exact(4)
+            .enumerate()
+            .map(|(i, c)| arm64::decode(u32::from_le_bytes(c.try_into().unwrap()), cf + i * 4))
+            .collect();
+
+        // 1. Find two consecutive 1-byte loads `[base, #f]` and `[base, #(f+1)]` (`f >= 0x100`)
+        //    in the first 24 instructions (the fast-path flag comparison).
+        let mut byte_loads: Vec<(u8, usize)> = Vec::new();
+        for ins in insns.iter().take(24) {
+            if let Ins::Load {
+                rn,
+                offset,
+                size: 1,
+                simd: false,
+                ..
+            } = *ins
+            {
+                if offset >= 0x100 && offset < 0x400 {
+                    byte_loads.push((rn, offset as usize));
+                }
+            }
+        }
+        let flag_pair = byte_loads.iter().find_map(|&(rn, off)| {
+            byte_loads
+                .iter()
+                .any(|&(rn2, off2)| rn2 == rn && off2 == off + 1)
+                .then_some((rn, off))
+        });
+        let Some((base_reg, flag1_off)) = flag_pair else {
+            continue;
+        };
+
+        // 2. Find `add x0, base_reg, #pal_off` followed by `bl clone_fn`, and a second `bl clone_fn`
+        //    after loading `[reg, #(pal_off + 0x10)]` (the `Option<Cow<Palette>>` secondary field).
+        let mut found_pal = None;
+        for (idx, ins) in insns.iter().enumerate() {
+            let Ins::Add { rd: 0, rn, imm, .. } = *ins else {
+                continue;
+            };
+            if rn != base_reg || imm < 0x10 || imm > 0x120 {
+                continue;
+            }
+            let Some(&Ins::Bl(clone_fn)) = insns.get(idx + 1) else {
+                continue;
+            };
+            let sec_off = imm + 0x10;
+            let tail = &insns[idx + 2..];
+            let loads_sec = tail.iter().any(|&i| {
+                matches!(
+                    i,
+                    Ins::Load {
+                        offset,
+                        size: 8,
+                        simd: false,
+                        ..
+                    } if offset == sec_off
+                )
+            });
+            let clones_twice = tail.iter().any(|&i| i == Ins::Bl(clone_fn));
+            if loads_sec && clones_twice {
+                found_pal = Some((imm as usize, sec_off as usize));
+                break;
+            }
+        }
+        if let Some((palette_off, secondary_off)) = found_pal {
+            matches.push(MessageRowThemeTarget {
+                addr: callee,
+                palette_off,
+                secondary_off,
+                flag1_off,
+            });
+        }
+    }
+    match matches[..] {
+        [only] => Ok(only),
+        _ => Err(format!(
+            "MessageRowTheme::with_flags not unique ({} matches)",
+            matches.len()
+        )),
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn hash_row_theme_non_palette(orig_rc: *const u8, pal_off: usize, sec_off: usize, flag1_off: usize) -> u64 {
+    const ROW_THEME_RCBOX_SIZE: usize = 0x178;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |start: usize, end: usize| {
+        if end <= start {
+            return;
+        }
+        // SAFETY: `orig_rc` is a live `RcBox<MessageRowTheme>` of size `0x178`.
+        let slice = unsafe { core::slice::from_raw_parts(orig_rc.add(start), end - start) };
+        for &b in slice {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    feed(0x10, pal_off);
+    feed(sec_off + 0x10, flag1_off);
+    feed(flag1_off + 2, ROW_THEME_RCBOX_SIZE);
+    h
+}
+
+#[cfg(target_arch = "aarch64")]
+extern "C-unwind" fn eq_message_row_theme_detour(theme_rc_ptr: *const *mut u8, flag1: u8, flag2: u8) -> *mut u8 {
+    let tramp = ROW_THEME_TRAMP.load(Ordering::Acquire);
+    let orig: extern "C-unwind" fn(*const *mut u8, u8, u8) -> *mut u8 = unsafe { core::mem::transmute(tramp) };
+    if !crate::components::theme_engine::is_deleted_text_override() || theme_rc_ptr.is_null() {
+        return orig(theme_rc_ptr, flag1, flag2);
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `theme_rc_ptr` is Phoenix's `&Rc<MessageRowTheme>`.
+        let orig_rc = unsafe { *theme_rc_ptr };
+        if !is_plausible_ptr(orig_rc as usize) {
+            return orig(theme_rc_ptr, flag1, flag2);
+        }
+        let pal_off = ROW_THEME_PALETTE_OFF.load(Ordering::Relaxed);
+        let sec_off = ROW_THEME_SECONDARY_OFF.load(Ordering::Relaxed);
+        let flag1_off = ROW_THEME_FLAG1_OFF.load(Ordering::Relaxed);
+        let pal_tag = unsafe { orig_rc.add(pal_off).cast::<u64>().read_unaligned() };
+        let pal_raw = unsafe { orig_rc.add(pal_off + 8).cast::<usize>().read_unaligned() };
+        let src_palette_addr = match pal_tag {
+            0 => pal_raw,
+            1 => pal_raw.wrapping_add(0x40),
+            2 => pal_raw.wrapping_add(0x10),
+            _ => return orig(theme_rc_ptr, flag1, flag2),
+        };
+        if !is_plausible_ptr(src_palette_addr) {
+            return orig(theme_rc_ptr, flag1, flag2);
+        }
+        let is_light = crate::api::styles::host_light_mode();
+        let red_palette = crate::components::theme_engine::deleted_text_palette(
+            src_palette_addr as *const crate::components::theme_engine::Palette,
+            is_light,
+        );
+        if red_palette.is_null() {
+            return orig(theme_rc_ptr, flag1, flag2);
+        }
+        let meta_hash = hash_row_theme_non_palette(orig_rc, pal_off, sec_off, flag1_off);
+        let key = (red_palette as usize, flag1, flag2, meta_hash);
+
+        static CACHE: Mutex<Option<HashMap<(usize, u8, u8, u64), usize>>> = Mutex::new(None);
+        {
+            let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(&cached_addr) = guard.as_ref().and_then(|m| m.get(&key)) {
+                let red_rc = cached_addr as *mut u8;
+                // SAFETY: `red_rc` is a cached immortal `RcBox<MessageRowTheme>` created by Phoenix's own clone path.
+                unsafe {
+                    let strong = red_rc.cast::<usize>();
+                    if strong.read() < (1usize << 30) {
+                        strong.write(1usize << 40);
+                    }
+                }
+                return red_rc;
+            }
+        }
+
+        // Force Phoenix's slow-clone path (`flag1 ^ 1`) so Phoenix allocates and clones every field
+        // of `RcBox<MessageRowTheme>` using its own allocator, then restore `flag1` and swap the
+        // palette pointer to our leaked `&'static Palette` (`tag = 0`).
+        let red_rc = orig(theme_rc_ptr, flag1 ^ 1, flag2);
+        if !is_plausible_ptr(red_rc as usize) || red_rc == orig_rc {
+            return orig(theme_rc_ptr, flag1, flag2);
+        }
+        // SAFETY: `red_rc` is a freshly allocated unique `RcBox<MessageRowTheme>` (`strong == 1`).
+        unsafe {
+            red_rc.add(flag1_off).write(flag1);
+            red_rc.add(pal_off).cast::<u64>().write_unaligned(0u64);
+            red_rc
+                .add(pal_off + 8)
+                .cast::<usize>()
+                .write_unaligned(red_palette as usize);
+            red_rc.add(sec_off).cast::<usize>().write_unaligned(usize::MAX);
+            red_rc.add(sec_off + 8).cast::<usize>().write_unaligned(0usize);
+            red_rc.cast::<usize>().write(1usize << 40);
+        }
+        let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let map = guard.get_or_insert_with(HashMap::new);
+        if map.len() >= 32 {
+            map.clear();
+        }
+        map.insert(key, red_rc as usize);
+        red_rc
+    }))
+    .unwrap_or_else(|_| orig(theme_rc_ptr, flag1, flag2))
+}
+
+fn dispatch_message_slot_event(event: &str, arg: &'static str) {
+    let mut parts = arg.split('\x1f');
+    let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
+        return;
+    };
+    let row_slot = parts.next().and_then(|s| s.parse::<usize>().ok());
+    let target = parts.next().unwrap_or("");
+    let ctx = crate::api::extensions::live_context();
+    #[cfg(target_arch = "aarch64")]
+    let (row_msg_id, row_ch_id, row_author_id) = match row_slot {
+        Some(idx) if idx < ROW_ID_SLOTS => (
+            ROW_MSG_IDS[idx].load(Ordering::Relaxed),
+            ROW_CH_IDS[idx].load(Ordering::Relaxed),
+            ROW_AUTHOR_IDS[idx].load(Ordering::Relaxed),
+        ),
+        _ => (0, 0, 0),
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let (row_msg_id, row_ch_id, row_author_id) = {
+        let _ = row_slot;
+        (0u64, 0u64, 0u64)
+    };
+    let msg_id = if row_msg_id != 0 { row_msg_id } else { ctx.message_id };
+    let ch_id = if row_ch_id != 0 { row_ch_id } else { ctx.channel_id };
+    let user_id = if row_author_id != 0 { row_author_id } else { ctx.user_id };
+    let mut payload = json!({
+        "slot": slot,
+        "owner": owner,
+        "id": id,
+    });
+    if !target.is_empty() {
+        payload["target"] = json!(target);
+    }
+    if msg_id != 0 {
+        payload["messageId"] = json!(msg_id.to_string());
+    }
+    if ch_id != 0 {
+        payload["channelId"] = json!(ch_id.to_string());
+    }
+    if ctx.guild_id != 0 {
+        payload["guildId"] = json!(ctx.guild_id.to_string());
+    }
+    if user_id != 0 {
+        payload["userId"] = json!(user_id.to_string());
+    }
+    crate::bridge::dispatch_event(event, payload);
+}
+
+fn on_message_slot_click(arg: &'static str) {
+    dispatch_message_slot_event("equicord:extension-click", arg);
+}
+
+#[cfg(target_arch = "aarch64")]
+fn on_message_slot_left_click(arg: &'static str, _app: *mut c_void) {
+    dispatch_message_slot_event("equicord:extension-click", arg);
+}
+
+#[cfg(target_arch = "aarch64")]
+fn on_message_slot_right_click(arg: &'static str, _app: *mut c_void) {
+    dispatch_message_slot_event("equicord:extension-context", arg);
+}
+
+#[cfg(target_arch = "aarch64")]
+fn on_toggle_collapsed_deleted(arg: &'static str, app: *mut c_void) {
+    if let Ok(msg_id) = arg.parse::<u64>() {
+        crate::api::state::toggle_deleted_collapsed(msg_id);
+        Gpui::notify_current_view(app);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn on_edit_history_click(arg: &'static str, _app: *mut c_void) {
+    let mut parts = arg.split('\x1f');
+    let (Some(msg_id), Some(ch_id)) = (parts.next(), parts.next()) else {
+        return;
+    };
+    let mut payload = json!({
+        "slot": "message_edit_history",
+        "owner": "MessageLogger",
+        "id": "open-history-modal",
+        "messageId": msg_id,
+    });
+    if !ch_id.is_empty() && ch_id != "0" {
+        payload["channelId"] = json!(ch_id);
+    }
+    crate::bridge::dispatch_event("equicord:extension-click", payload);
+}
+
+/// Split a diff segment's text into word/whitespace runs so GPUI `flex_wrap: Wrap` wraps
+/// multi-word edited messages naturally across lines while preserving exact spacing.
+#[cfg(target_arch = "aarch64")]
+fn split_diff_chunks(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            if i > start {
+                out.push(&text[start..i]);
+            }
+            out.push("\n");
+            i += 1;
+            start = i;
+            continue;
+        }
+        if bytes[i] == b' ' || bytes[i] == b'\t' {
+            while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+                i += 1;
+            }
+            out.push(&text[start..i]);
+            start = i;
+            continue;
+        }
+        i += 1;
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+/// Build native GPUI inline edit history lines with exact Original Equicord `messageLogger.css`
+/// diff colors (`#85e89d` added green, `#f47068` removed red, 80% brightness unchanged gray)
+/// and a clickable `(edited)` marker opening `HistoryModal`.
+#[cfg(target_arch = "aarch64")]
+fn render_edit_history_lines(
+    g: &Gpui,
+    lines: &[crate::api::state::EditHistoryLine],
+    row_msg_id: u64,
+    row_ch_id: u64,
+) -> gpui::Div {
+    let click_arg = intern(&format!("{row_msg_id}\x1f{row_ch_id}"));
+    let mut col = g.style(g.flex_col(g.flex(g.div())), |style| {
+        style.width(1.0);
+        style.px::<1>(style.layout.padding + 24, 72.0); // align with message body column
+        style.px::<1>(style.layout.padding + 8, 16.0);
+        style.px::<1>(style.layout.padding + 16, 2.0);
+        style.px::<2>(style.layout.gap, 2.0);
+    });
+    for line in lines {
+        let mut row = g.style(g.flex(g.div()), |style| {
+            style.width(1.0);
+            style.put(style.layout.flex_wrap, 1u8); // Wrap
+            style.put(style.layout.align_items, 4u8); // Center
+            style.px::<2>(style.layout.gap, 0.0);
+        });
+        for seg in &line.segments {
+            // Exact colors from Original Equicord `messageLogger.css`:
+            // .messagelogger-diff-added { color: #85e89d; } -> HSLA(135/360, 0.68, 0.72, 1.0)
+            // .messagelogger-diff-removed { color: #f47068; } -> HSLA(3/360, 0.87, 0.68, 1.0)
+            // .theme-dark .messagelogger-edited { filter: brightness(80%); } -> muted light gray
+            let color = match seg.kind.as_str() {
+                "added" => [0.375, 0.68, 0.72, 1.0],
+                "removed" => [0.009, 0.87, 0.68, 1.0],
+                _ => [0.59, 0.08, 0.72, 1.0],
+            };
+            for chunk in split_diff_chunks(&seg.text) {
+                if chunk == "\n" {
+                    let br = g.style(g.div(), |style| {
+                        style.width(1.0);
+                        style.px::<1>(style.layout.size + 8, 0.0);
+                    });
+                    row = g.child(row, br);
+                    continue;
+                }
+                let span = g.text(intern(chunk), 15.0, 400.0, color);
+                row = g.child(row, span);
+            }
+        }
+        if !line.suffix.is_empty() {
+            let suffix_label = intern(&format!(" {}", line.suffix));
+            let marker = g.style(g.flex(g.div()), |style| {
+                style.px::<1>(style.layout.padding + 24, 2.0);
+                style.px::<4>(style.layout.corner_radii, 3.0);
+            });
+            let marker = g.hover_background(marker, [0.0, 0.0, 1.0, 0.06]);
+            let marker = g.attach_left_click(marker, click_arg, on_edit_history_click);
+            let marker = g.child(marker, g.text(suffix_label, 12.0, 400.0, [0.61, 0.06, 0.56, 1.0]));
+            row = g.child(row, marker);
+        }
+        col = g.child(col, row);
+    }
+    col
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn is_plausible_ptr(addr: usize) -> bool {
+    addr >= 0x10000 && addr < 0x0001_0000_0000_0000 && (addr & 7) == 0
+}
+
+/// Wrap an `AnyElement` inside a collapsed 0x0 `overflow: Hidden` / `opacity: 0` `Div`
+/// so GPUI retains ownership and drops its `Rc<ArenaCell>` cleanly instead of leaking it.
+#[cfg(target_arch = "aarch64")]
+fn hidden_wrapper(g: &Gpui, orig: [u64; 4]) -> gpui::Div {
+    let wrap = g.style(g.div(), |style| {
+        style.px::<2>(style.layout.size, 0.0);
+        style.px::<2>(style.layout.min_size, 0.0);
+        style.put(style.layout.overflow, [2u8; 2]); // Hidden
+        style.put(style.layout.opacity, 1u32);
+        style.put(style.layout.opacity + 4, 0.0f32);
+    });
+    g.push_any(wrap, orig)
+}
+
+fn has_explicit_row_scope(entry: &crate::api::extensions::ExtensionEntry) -> bool {
+    if !entry.target.trim().is_empty() {
+        return true;
+    }
+    for key in ["messageId", "channelId", "authorId", "userId"] {
+        if entry.meta[key].as_str().map(str::trim).is_some_and(|s| !s.is_empty()) {
+            return true;
+        }
+    }
+    crate::api::extensions::trailing_snowflake(&entry.id).is_some()
+}
+
+/// Determine whether a `message_decoration`, `message_accessory`, `nickname_icon`, or
+/// `message_popover` entry applies to a specific rendered `MessageRow`.
+///
+/// `message_decoration`, `nickname_icon`, and `message_accessory` require explicit entity
+/// scoping (`target`, `meta.messageId`, `meta.channelId`, `meta.authorId`/`userId`, or a
+/// trailing snowflake ID) so unscoped global entries never spam every message row in chat.
+fn entry_matches_row(
+    entry: &crate::api::extensions::ExtensionEntry,
+    row_msg_id: &str,
+    row_ch_id: &str,
+    row_author_id: &str,
+) -> bool {
+    let require_scope = matches!(
+        entry.slot.as_str(),
+        "message_decoration" | "nickname_icon" | "message_accessory"
+    );
+    if require_scope && !has_explicit_row_scope(entry) {
+        return false;
+    }
+    if let Some(aid) = entry.meta["authorId"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        if row_author_id.is_empty() || aid != row_author_id {
+            return false;
+        }
+    }
+    crate::api::extensions::entry_matches_context(entry, row_msg_id, row_ch_id, "", row_author_id)
+}
+
+#[cfg(target_arch = "aarch64")]
+fn truncate_text(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > max_chars {
+        let mut s: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        s
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize) -> String {
+    let raw = entry.meta["label"]
+        .as_str()
+        .or_else(|| entry.meta["text"].as_str())
+        .or_else(|| entry.meta["tooltip"].as_str())
+        .or_else(|| entry.meta["title"].as_str())
+        .unwrap_or(&entry.id)
+        .trim();
+    if raw.is_empty() {
+        entry.id.clone()
+    } else if raw.chars().count() > max_chars {
+        let mut s: String = raw.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        s
+    } else {
+        raw.to_owned()
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn extract_row_ids(row_self: *const u8) -> (u64, u64) {
+    let mut row_msg_id = 0u64;
+    let mut row_ch_id = 0u64;
+    if is_plausible_ptr(row_self as usize) {
+        // SAFETY: `row_self` is the live `&MessageRow` passed to `MessageRow::render`;
+        // verify 8-byte alignment and canonical user-space address range before dereferencing.
+        let msg_arc = unsafe { *(row_self.add(ROW_MSG_ARC_OFFSET).cast::<usize>()) };
+        if is_plausible_ptr(msg_arc) {
+            let msg_ptr = msg_arc as *const u8;
+            let cand_msg = unsafe { *(msg_ptr.add(MSG_ID_OFFSET).cast::<u64>()) };
+            let cand_ch = unsafe { *(msg_ptr.add(MSG_CHANNEL_ID_OFFSET).cast::<u64>()) };
+            if crate::api::extensions::is_snowflake(cand_msg) {
+                row_msg_id = cand_msg;
+            }
+            if crate::api::extensions::is_snowflake(cand_ch) {
+                row_ch_id = cand_ch;
+            }
+        }
+    }
+    (row_msg_id, row_ch_id)
+}
+
+#[cfg(target_arch = "aarch64")]
+fn eq_message_row_pre(row_self: *const u8) -> bool {
+    let (row_msg_id, _) = extract_row_ids(row_self);
+    if row_msg_id == 0 {
+        return false;
+    }
+    if let Some(ov) = crate::api::state::message_override(row_msg_id) {
+        if ov.deleted && !ov.highlight_hidden && ov.delete_style != "overlay" {
+            crate::components::theme_engine::set_deleted_text_override(true);
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_arch = "aarch64")]
+fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
+    if out.is_null() || !gpui::is_ready() {
+        return;
+    }
+    // SAFETY: `out` holds the initialized 32-byte `AnyElement` written by `MessageRow::render`.
+    let orig = unsafe { *out };
+    if orig[0] == 0 {
+        return;
+    }
+    let all_decorations = crate::api::extensions::visible_for_slot("message_decoration");
+    let all_nickname_icons = crate::api::extensions::visible_for_slot("nickname_icon");
+    let all_accessories = crate::api::extensions::visible_for_slot("message_accessory");
+    let all_popovers = crate::api::extensions::visible_for_slot("message_popover");
+
+    // Extract this row's own message & channel snowflakes from `MessageRow` (`self + 0x7d0`).
+    let (row_msg_id, row_ch_id) = extract_row_ids(row_self);
+
+    let msg_override = crate::api::state::message_override(row_msg_id);
+    if let Some(ref ov) = msg_override {
+        if ov.hidden {
+            let g = Gpui;
+            // Move `orig` into a zero-size hidden wrapper so GPUI drops its `Rc<ArenaCell>` cleanly.
+            g.into_any(hidden_wrapper(&g, orig), out.cast());
+            return;
+        }
+        if ov.deleted && ov.collapsed && !ov.collapsed_expanded {
+            let g = Gpui;
+            let toggle_arg = intern(&row_msg_id.to_string());
+            let mut bar = g.style(g.flex(g.div()), |style| {
+                style.width(1.0);
+                style.px::<1>(style.layout.padding + 24, 72.0);
+                style.px::<1>(style.layout.padding, 4.0);
+                style.px::<1>(style.layout.padding + 16, 4.0);
+                style.px::<2>(style.layout.gap, 8.0);
+                style.put(style.layout.align_items, 4u8);
+            });
+            bar = g.hover_background(bar, [0.0, 0.0, 1.0, 0.04]);
+            bar = g.attach_left_click(bar, toggle_arg, on_toggle_collapsed_deleted);
+            bar = g.child(bar, g.text("1 deleted message", 13.0, 500.0, [0.0, 0.85, 0.61, 0.9]));
+            bar = g.child(bar, g.text("— Show message", 13.0, 400.0, [0.61, 0.06, 0.62, 1.0]));
+            let mut wrap = g.style(g.flex_col(g.flex(g.div())), |style| {
+                style.width(1.0);
+            });
+            wrap = g.child(wrap, hidden_wrapper(&g, orig));
+            wrap = g.child(wrap, bar);
+            g.into_any(wrap, out.cast());
+            return;
+        }
+    }
+
+    let has_visual_override = msg_override.as_ref().is_some_and(|ov| {
+        ov.hide_media
+            || ov.content.is_some()
+            || ov.embed_title.is_some()
+            || ov.embed_description.is_some()
+            || !ov.edit_lines.is_empty()
+            || (ov.deleted && !ov.highlight_hidden && ov.delete_style == "overlay")
+    });
+
+    if all_decorations.is_empty()
+        && all_nickname_icons.is_empty()
+        && all_accessories.is_empty()
+        && all_popovers.is_empty()
+        && !has_visual_override
+    {
+        return;
+    }
+
+    let row_msg_str = if row_msg_id != 0 { row_msg_id.to_string() } else { String::new() };
+    let row_ch_str = if row_ch_id != 0 { row_ch_id.to_string() } else { String::new() };
+    let row_author_str = if row_msg_id != 0 && row_ch_id != 0 {
+        crate::api::state::query("message", &row_ch_str, &row_msg_str)["author"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        String::new()
+    };
+    let row_author_id = row_author_str.parse::<u64>().unwrap_or(0);
+
+    let decorations: Vec<_> = all_decorations
+        .into_iter()
+        .filter(|e| entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str))
+        .collect();
+    let nickname_icons: Vec<_> = all_nickname_icons
+        .into_iter()
+        .filter(|e| entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str))
+        .filter(|e| !decorations.iter().any(|d| d.owner == e.owner && d.id == e.id))
+        .collect();
+    let accessories: Vec<_> = all_accessories
+        .into_iter()
+        .filter(|e| entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str))
+        .collect();
+    let popovers: Vec<_> = all_popovers
+        .into_iter()
+        .filter(|e| entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str))
+        .collect();
+    if decorations.is_empty()
+        && nickname_icons.is_empty()
+        && accessories.is_empty()
+        && popovers.is_empty()
+        && !has_visual_override
+    {
+        return;
+    }
+
+    let row_slot = if row_msg_id != 0 {
+        (row_msg_id as usize) % ROW_ID_SLOTS
+    } else {
+        ROW_SEQ.fetch_add(1, Ordering::Relaxed) % ROW_ID_SLOTS
+    };
+    ROW_MSG_IDS[row_slot].store(row_msg_id, Ordering::Relaxed);
+    ROW_CH_IDS[row_slot].store(row_ch_id, Ordering::Relaxed);
+    ROW_AUTHOR_IDS[row_slot].store(row_author_id, Ordering::Relaxed);
+
+    let g = Gpui;
+    let is_overlay_deleted = msg_override
+        .as_ref()
+        .is_some_and(|ov| ov.deleted && !ov.highlight_hidden && ov.delete_style == "overlay");
+    let has_flow_extras = !nickname_icons.is_empty()
+        || !decorations.is_empty()
+        || !accessories.is_empty()
+        || has_visual_override;
+    let mut outer = g.style(g.flex_col(g.flex(g.div())), |style| {
+        style.width(1.0);
+        if has_flow_extras {
+            style.px::<2>(style.layout.gap, 2.0);
+        }
+        if is_overlay_deleted {
+            // Exact `deleteStyleOverlay.css`: `hsl(var(--red-430-hsl, 0 85% 61%) / 15%)`
+            style.background([0.0, 0.85, 0.61, 0.15]);
+            style.px::<4>(style.layout.corner_radii, 4.0);
+        }
+    });
+    if !popovers.is_empty() && row_msg_id != 0 {
+        outer = g.attach_hover_id(outer, row_msg_id, &HOVERED_ROW_MSG_ID, on_row_hover_change);
+    }
+
+    if !nickname_icons.is_empty() || !decorations.is_empty() {
+        let right_aligned = nickname_icons.is_empty()
+            && !decorations.is_empty()
+            && decorations.iter().all(|d| d.owner == "PinIcon" || d.meta["align"].as_str() == Some("right"));
+        let mut strip = g.style(g.flex(g.div()), |style| {
+            style.width(1.0);
+            style.put(style.layout.flex_wrap, 1u8);
+            style.px::<2>(style.layout.gap, 4.0);
+            if right_aligned {
+                style.px::<1>(style.layout.padding + 8, 12.0);
+                style.put(style.layout.justify_content, 3u8); // FlexEnd (top-right, matching Stable PinIcon)
+            } else {
+                style.px::<1>(style.layout.padding + 24, 72.0); // align with message body column
+            }
+            style.put(style.layout.align_items, 4u8);
+        });
+        for entry in nickname_icons.iter().take(MAX_NICKNAME_ICONS) {
+            if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
+                let owner = intern(&entry.owner);
+                let id = intern(&entry.id);
+                let rendered = crate::components::settings::tabs::plugins::render_extension_node(
+                    &g,
+                    "nickname_icon",
+                    owner,
+                    id,
+                    &entry.meta["node"],
+                );
+                strip = g.child(strip, rendered);
+                continue;
+            }
+            let arg = intern(&format!("nickname_icon\x1f{}\x1f{}\x1f{row_slot}", entry.owner, entry.id));
+            let icon = g.valid_icon(&entry.meta).map(intern);
+            let has_label = entry.meta["label"]
+                .as_str()
+                .or_else(|| entry.meta["text"].as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            let icon_only = entry.meta["iconOnly"].as_bool().unwrap_or(!has_label)
+                && entry.meta["showLabel"].as_bool() != Some(true);
+            if let (Some(icon_path), true) = (icon, icon_only) {
+                let tooltip = intern(&short_label(entry, 32));
+                let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
+                let btn = g.slot_icon_button(
+                    arg,
+                    tooltip,
+                    icon_path,
+                    20.0,
+                    14.0,
+                    4.0,
+                    color,
+                    hover,
+                    bg,
+                    on_message_slot_click,
+                );
+                strip = g.child(strip, btn);
+            } else {
+                let label = intern(&short_label(entry, 18));
+                let variant = Gpui::slot_button_variant(&entry.meta);
+                strip = g.button_for_icon(strip, arg, label, variant, 0, icon, on_message_slot_click);
+            }
+        }
+        for entry in decorations.iter().take(MAX_DECORATIONS) {
+            if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
+                let owner = intern(&entry.owner);
+                let id = intern(&entry.id);
+                let rendered = crate::components::settings::tabs::plugins::render_extension_node(
+                    &g,
+                    "message_decoration",
+                    owner,
+                    id,
+                    &entry.meta["node"],
+                );
+                strip = g.child(strip, rendered);
+                continue;
+            }
+            let arg = intern(&format!("message_decoration\x1f{}\x1f{}\x1f{row_slot}", entry.owner, entry.id));
+            let icon = g.valid_icon(&entry.meta).map(intern);
+            let has_label = entry.meta["label"]
+                .as_str()
+                .or_else(|| entry.meta["text"].as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            let icon_only = entry.meta["iconOnly"].as_bool().unwrap_or(!has_label)
+                && entry.meta["showLabel"].as_bool() != Some(true);
+            if let (Some(icon_path), true) = (icon, icon_only) {
+                let tooltip = intern(&short_label(entry, 32));
+                let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
+                let btn = g.slot_icon_button(
+                    arg,
+                    tooltip,
+                    icon_path,
+                    22.0,
+                    14.0,
+                    4.0,
+                    color,
+                    hover,
+                    bg,
+                    on_message_slot_click,
+                );
+                strip = g.child(strip, btn);
+            } else {
+                let label = intern(&short_label(entry, 18));
+                let variant = Gpui::slot_button_variant(&entry.meta);
+                strip = g.button_for_icon(strip, arg, label, variant, 0, icon, on_message_slot_click);
+            }
+        }
+        outer = g.child(outer, strip);
+    }
+
+    if let Some(ref ov) = msg_override {
+        if ov.hide_media {
+            // Render a compact "Media Hidden" replacement card instead of the original media-bearing row.
+            let mut card = g.style(g.flex(g.div()), |style| {
+                style.width(1.0);
+                style.px::<4>(style.layout.padding, 8.0);
+                style.px::<1>(style.layout.padding + 24, 72.0);
+                style.px::<2>(style.layout.gap, 8.0);
+                style.put(style.layout.align_items, 4u8);
+            });
+            let text_card = g.card(2.0, 8.0, [0.64, 0.08, 0.16, 0.72], true);
+            let text_card = g.child(
+                text_card,
+                g.text_block(
+                    &gpui::SharedString::new("Media Hidden"),
+                    &gpui::SharedString::new(
+                        ov.content
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .map(intern)
+                            .unwrap_or("Attachments and embeds hidden locally by HideMedia."),
+                    ),
+                ),
+            );
+            card = g.child(card, text_card);
+            // Keep `orig` owned by a zero-size hidden wrapper so GPUI drops its `Rc<ArenaCell>`.
+            outer = g.child(outer, hidden_wrapper(&g, orig));
+            outer = g.child(outer, card);
+        } else {
+            outer = g.push_any(outer, orig);
+            if !ov.edit_lines.is_empty() {
+                outer = g.child(outer, render_edit_history_lines(&g, &ov.edit_lines, row_msg_id, row_ch_id));
+            }
+            if ov.content.is_some() || ov.embed_title.is_some() || ov.embed_description.is_some() {
+                let title = ov
+                    .embed_title
+                    .as_deref()
+                    .or(ov.embed_url.as_deref())
+                    .unwrap_or("Updated Message");
+                let body = ov
+                    .embed_description
+                    .as_deref()
+                    .or(ov.content.as_deref())
+                    .unwrap_or("");
+                let mut wrap = g.style(g.flex_col(g.flex(g.div())), |style| {
+                    style.width(1.0);
+                    style.px::<1>(style.layout.padding + 24, 72.0);
+                    style.px::<1>(style.layout.padding + 16, 2.0);
+                });
+                let card = g.card(2.0, 8.0, [0.64, 0.08, 0.16, 0.72], true);
+                let card = g.child(
+                    card,
+                    g.text_block(
+                        &gpui::SharedString::new(intern(title)),
+                        &gpui::SharedString::new(intern(body)),
+                    ),
+                );
+                wrap = g.child(wrap, card);
+                outer = g.child(outer, wrap);
+            }
+        }
+    } else {
+        outer = g.push_any(outer, orig);
+    }
+
+    if !accessories.is_empty() {
+        let mut strip = g.style(g.flex(g.div()), |style| {
+            style.width(1.0);
+            style.put(style.layout.flex_wrap, 1u8);
+            style.px::<2>(style.layout.gap, 6.0);
+            style.px::<1>(style.layout.padding + 24, 72.0); // align with message body column
+            style.px::<1>(style.layout.padding + 16, 2.0);
+            style.put(style.layout.align_items, 4u8);
+        });
+        for entry in accessories.iter().take(MAX_ACCESSORIES) {
+            if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
+                let owner = intern(&entry.owner);
+                let id = intern(&entry.id);
+                let rendered = crate::components::settings::tabs::plugins::render_extension_node(
+                    &g,
+                    "message_accessory",
+                    owner,
+                    id,
+                    &entry.meta["node"],
+                );
+                strip = g.child(strip, rendered);
+                continue;
+            }
+            let arg = intern(&format!("message_accessory\x1f{}\x1f{}\x1f{row_slot}", entry.owner, entry.id));
+            let icon = g.valid_icon(&entry.meta).map(intern);
+            let body_text = entry.meta["text"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(raw_text) = body_text {
+                // Render text-bearing accessories (Translate, Translate+, VoiceMessageTranscriber,
+                // UnitConverter, ToneIndicators, ZipPreview, etc.) as clean inline muted subtext
+                // with a small icon rather than a 24-char truncated Mana button.
+                let mut display = truncate_text(raw_text, 240);
+                if let Some(lbl) = entry.meta["label"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !raw_text.contains(*l))
+                {
+                    if lbl.chars().count() <= 40 && !lbl.eq_ignore_ascii_case("Preview ZIP") {
+                        display = format!("{display} · {lbl}");
+                    }
+                }
+                let mut sub = g.style(g.flex(g.div()), |style| {
+                    style.px::<1>(style.layout.padding, 2.0);
+                    style.px::<1>(style.layout.padding + 8, 6.0);
+                    style.px::<1>(style.layout.padding + 16, 2.0);
+                    style.px::<1>(style.layout.padding + 24, 4.0);
+                    style.px::<2>(style.layout.gap, 5.0);
+                    style.put(style.layout.align_items, 4u8); // Center
+                    style.px::<4>(style.layout.corner_radii, 4.0);
+                });
+                sub = g.hover_background(sub, [0.0, 0.0, 1.0, 0.06]);
+                sub = g.attach_left_click(sub, arg, on_message_slot_left_click);
+                if let Some(icon_path) = icon {
+                    let (color, hover, _) = Gpui::slot_icon_colors(&entry.meta);
+                    let glyph = g.hover_icon(icon_path, 14.0, color, hover);
+                    sub = g.child(sub, glyph);
+                }
+                let txt = g.style(
+                    g.text(intern(&display), 12.5, 400.0, [0.65, 0.06, 0.72, 1.0]),
+                    |style| {
+                        style.flex_shrink(1.0);
+                        style.px::<1>(style.layout.min_size, 0.0);
+                    },
+                );
+                sub = g.child(sub, txt);
+                strip = g.child(strip, sub);
+                continue;
+            }
+            let has_label = entry.meta["label"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty());
+            let icon_only = entry.meta["iconOnly"].as_bool().unwrap_or(!has_label)
+                && entry.meta["showLabel"].as_bool() != Some(true);
+            if let (Some(icon_path), true) = (icon, icon_only) {
+                let tooltip = intern(&short_label(entry, 32));
+                let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
+                let btn = g.slot_icon_button(
+                    arg,
+                    tooltip,
+                    icon_path,
+                    24.0,
+                    16.0,
+                    4.0,
+                    color,
+                    hover,
+                    bg,
+                    on_message_slot_click,
+                );
+                strip = g.child(strip, btn);
+            } else {
+                let label = intern(&short_label(entry, 24));
+                let variant = Gpui::slot_button_variant(&entry.meta);
+                strip = g.button_for_icon(strip, arg, label, variant, 0, icon, on_message_slot_click);
+            }
+        }
+        outer = g.child(outer, strip);
+    }
+
+    // Render `equicord.ui.messagePopover` buttons ONLY on the single hovered message row as a
+    // floating top-right dark pill beside Phoenix's native hover bar (zero unhovered clutter and
+    // zero vertical layout shift).
+    if !popovers.is_empty() && row_msg_id != 0 && HOVERED_ROW_MSG_ID.load(Ordering::Acquire) == row_msg_id {
+        let no_quick_reacts = crate::api::settings_model::get_or("plugins.ShowAllMessageButtons.enabled", false)
+            && crate::api::settings_model::get_or("plugins.ShowAllMessageButtons.noQuickReacts", true);
+        let right_offset = if no_quick_reacts { 172.0 } else { 244.0 };
+        let mut bar = g.style(g.flex(g.div()), |style| {
+            style.put(style.layout.position, 1u8); // Absolute
+            style.px::<1>(style.layout.inset, 0.0); // top: keep strictly inside `outer` hover hitbox
+            style.px::<1>(style.layout.inset + 8, right_offset); // right: clear of native hover bar
+            style.px::<4>(style.layout.padding, 2.0);
+            style.px::<2>(style.layout.gap, 2.0);
+            style.put(style.layout.align_items, 4u8); // Center
+            style.px::<4>(style.layout.corner_radii, 8.0);
+            style.background([0.65, 0.07, 0.13, 0.98]);
+            style.border();
+        });
+        bar = g.block_mouse(bar);
+        for entry in popovers.iter().take(6) {
+            if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
+                let owner = intern(&entry.owner);
+                let id = intern(&entry.id);
+                let rendered = crate::components::settings::tabs::plugins::render_extension_node(
+                    &g,
+                    "message_popover",
+                    owner,
+                    id,
+                    &entry.meta["node"],
+                );
+                bar = g.child(bar, rendered);
+                continue;
+            }
+            let arg = if entry.target.is_empty() {
+                intern(&format!("message_popover\x1f{}\x1f{}\x1f{row_slot}", entry.owner, entry.id))
+            } else {
+                intern(&format!(
+                    "message_popover\x1f{}\x1f{}\x1f{row_slot}\x1f{}",
+                    entry.owner, entry.id, entry.target
+                ))
+            };
+            let icon = g.valid_icon(&entry.meta).map(intern);
+            let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
+            if let (Some(icon_path), false) = (icon, show_label) {
+                let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
+                let glyph = g.hover_icon(icon_path, 16.0, color, hover);
+                let btn = g.style(g.flex(g.div()), |style| {
+                    style.px::<2>(style.layout.size, 28.0);
+                    style.flex_shrink(0.0);
+                    style.put(style.layout.align_items, 4u8); // Center
+                    style.put(style.layout.justify_content, 4u8); // Center
+                    style.px::<4>(style.layout.corner_radii, 6.0);
+                    if let Some(bg) = bg {
+                        style.background(bg);
+                    }
+                });
+                let btn = g.hover_background(btn, [0.0, 0.0, 1.0, 0.10]);
+                let btn = g.attach_left_click(btn, arg, on_message_slot_left_click);
+                // Put right-click on a separate tight wrapper so `mouse_down_listeners`
+                // on `btn` (left-click) is not overwritten.
+                let wrap = g.attach_right_click(g.child(g.div(), g.child(btn, glyph)), arg, on_message_slot_right_click);
+                bar = g.child(bar, wrap);
+            } else {
+                let label = intern(&short_label(entry, 16));
+                let variant = Gpui::slot_button_variant(&entry.meta);
+                let btn = g.button_for_icon(g.div(), arg, label, variant, 0, icon, on_message_slot_click);
+                let btn = g.attach_right_click(btn, arg, on_message_slot_right_click);
+                bar = g.child(bar, btn);
+            }
+        }
+        outer = g.deferred_overlay(outer, bar, None);
+    }
+
+    // SAFETY: `orig` was moved into `outer`; `into_any` writes the replacement `AnyElement` into `out`.
+    g.into_any(outer, out.cast());
+}
+
+#[cfg(target_arch = "aarch64")]
+#[no_mangle]
+unsafe extern "C-unwind" fn eq_message_row_render_wrapper(out: *mut [u64; 4], args: *const [usize; 8]) {
+    struct DeletedOverrideGuard(bool);
+    impl Drop for DeletedOverrideGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                crate::components::theme_engine::set_deleted_text_override(false);
+            }
+        }
+    }
+    let saved = unsafe { *args };
+    let row_self = saved[0] as *const u8;
+    let did_override = eq_message_row_pre(row_self);
+    let override_guard = DeletedOverrideGuard(did_override);
+    let tramp = MESSAGE_ROW_TRAMP.load(Ordering::Acquire);
+    // SAFETY: `tramp` is Phoenix's `MessageRow::render` (zero stack args, `x0..x7`, `x8` sret);
+    // `call_sret` tail-branches without pushing a frame, so unwinds drop `override_guard` cleanly.
+    unsafe { crate::utils::arm64::call_sret(tramp, out.cast(), saved) };
+    drop(override_guard);
+    eq_message_row_post(out, row_self);
+}
+
+#[cfg(target_arch = "aarch64")]
+extern "C" {
+    fn eq_message_row_entry();
+}
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(
+    ".globl _eq_message_row_entry",
+    ".p2align 2",
+    "_eq_message_row_entry:",
+    "    .cfi_startproc",
+    "    stp x29, x30, [sp, #-80]!",
+    "    .cfi_def_cfa_offset 80",
+    "    .cfi_offset x29, -80",
+    "    .cfi_offset x30, -72",
+    "    mov x29, sp",
+    "    .cfi_def_cfa_register x29",
+    "    stp x0, x1, [sp, #16]",
+    "    stp x2, x3, [sp, #32]",
+    "    stp x4, x5, [sp, #48]",
+    "    stp x6, x7, [sp, #64]",
+    "    mov x0, x8",
+    "    add x1, sp, #16",
+    "    bl {wrapper}",
+    "    ldp x29, x30, [sp], #80",
+    "    .cfi_def_cfa sp, 0",
+    "    .cfi_restore x30",
+    "    .cfi_restore x29",
+    "    ret",
+    "    .cfi_endproc",
+    wrapper = sym eq_message_row_render_wrapper,
+);
+
+#[cfg(target_arch = "aarch64")]
+pub fn install(image: &Image) -> String {
+    use crate::utils::hook::Hook;
+    let target = match locate_message_row_render(image) {
+        Ok(t) => t,
+        Err(err) => return format!("message_row: {err}"),
+    };
+    // SAFETY: `target` is Phoenix's `MessageRow::render` (zero stack args, `x0..x7`, `x8` sret
+    // `AnyElement`); `_eq_message_row_entry` preserves all registers before `blr x16`.
+    let hook = match unsafe { Hook::install(target, eq_message_row_entry as *const () as usize, &MESSAGE_ROW_TRAMP) } {
+        Ok(h) => h,
+        Err(err) => return format!("message_row: hook install failed at {target:#x}: {err}"),
+    };
+    std::mem::forget(hook);
+    let mut msg = format!("message_row: hooked MessageRow::render at {:#x}", target - image.base);
+    if let Ok(theme_t) = locate_message_row_theme_resolve(image, target) {
+        ROW_THEME_PALETTE_OFF.store(theme_t.palette_off, Ordering::Relaxed);
+        ROW_THEME_SECONDARY_OFF.store(theme_t.secondary_off, Ordering::Relaxed);
+        ROW_THEME_FLAG1_OFF.store(theme_t.flag1_off, Ordering::Relaxed);
+        // SAFETY: `theme_t.addr` begins with 4 relocatable `stp` instructions and uses standard C ABI `(x0, w1, w2) -> x0`.
+        if let Ok(th) = unsafe {
+            Hook::install(
+                theme_t.addr,
+                eq_message_row_theme_detour as *const () as usize,
+                &ROW_THEME_TRAMP,
+            )
+        } {
+            std::mem::forget(th);
+            msg.push_str(&format!(
+                " (+ theme_resolve={:#x}, pal=+{:#x}, flag=+{:#x})",
+                theme_t.addr - image.base,
+                theme_t.palette_off,
+                theme_t.flag1_off
+            ));
+        }
+    }
+    msg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::extensions::ExtensionEntry;
+
+    fn entry(slot: &str, target: &str, id: &str, meta: serde_json::Value) -> ExtensionEntry {
+        ExtensionEntry {
+            slot: slot.to_owned(),
+            target: target.to_owned(),
+            id: id.to_owned(),
+            owner: "TestPlugin".to_owned(),
+            meta,
+            hidden: false,
+        }
+    }
+
+    #[test]
+    fn filters_message_row_entries_by_target_and_snowflake() {
+        let m1 = "123456789012345678";
+        let m2 = "987654321098765432";
+        let ch = "222222222222222222";
+        let author = "333333333333333333";
+
+        // Unscoped global decorations/nickname_icons/accessories MUST NOT spam every message row
+        let global_dec = entry("message_decoration", "", "pin-icon", json!({}));
+        assert!(!entry_matches_row(&global_dec, m1, ch, author));
+        assert!(!entry_matches_row(&global_dec, m2, ch, author));
+
+        let global_nick = entry("nickname_icon", "", "platform", json!({}));
+        assert!(!entry_matches_row(&global_nick, m1, ch, author));
+
+        let global_acc = entry("message_accessory", "", "global-spam", json!({}));
+        assert!(!entry_matches_row(&global_acc, m1, ch, author));
+
+        // Unscoped `message_popover` buttons still appear on hovered message rows
+        let global_pop = entry("message_popover", "", "view-raw", json!({}));
+        assert!(entry_matches_row(&global_pop, m1, ch, author));
+
+        // Explicit meta.authorId matches ONLY that author's rows
+        let author_scoped = entry("nickname_icon", "", "platform", json!({ "authorId": author }));
+        assert!(entry_matches_row(&author_scoped, m1, ch, author));
+        assert!(!entry_matches_row(&author_scoped, m1, ch, "444444444444444444"));
+
+        // Explicit target=messageId matches ONLY that message row
+        let targeted = entry("message_accessory", m1, "zip-preview", json!({}));
+        assert!(entry_matches_row(&targeted, m1, ch, author));
+        assert!(!entry_matches_row(&targeted, m2, ch, author));
+
+        // Trailing snowflake in id (e.g. `songlink-<msgId>`) matches ONLY that message row
+        let id_scoped = entry("message_accessory", "", &format!("songlink-{m1}"), json!({}));
+        assert!(entry_matches_row(&id_scoped, m1, ch, author));
+        assert!(!entry_matches_row(&id_scoped, m2, ch, author));
+
+        // Explicit target=authorId (`nickname_icon`) matches ONLY that author's rows
+        let nick = entry("nickname_icon", author, "owner-crown", json!({}));
+        assert!(entry_matches_row(&nick, m1, ch, author));
+        assert!(!entry_matches_row(&nick, m1, ch, "444444444444444444"));
+
+        // Explicit meta.messageId matches ONLY that message row
+        let meta_scoped = entry("message_accessory", "", "custom", json!({ "messageId": m2 }));
+        assert!(!entry_matches_row(&meta_scoped, m1, ch, author));
+        assert!(entry_matches_row(&meta_scoped, m2, ch, author));
+
+        // Explicit target=channelId matches messages in that channel only
+        let ch_scoped = entry("message_accessory", ch, "phantom", json!({}));
+        assert!(entry_matches_row(&ch_scoped, m1, ch, author));
+        assert!(!entry_matches_row(&ch_scoped, m1, "555555555555555555", author));
+    }
+
+    #[test]
+    fn locates_message_row_hook() {
+        let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
+            return;
+        };
+        let target = locate_message_row_render(&image).expect("MessageRow::render");
+        assert!(target > image.base);
+        let theme_t = locate_message_row_theme_resolve(&image, target).expect("MessageRowTheme::with_flags");
+        assert!(theme_t.addr > image.base);
+        assert_eq!(theme_t.palette_off, 0x50);
+        assert_eq!(theme_t.secondary_off, 0x60);
+        assert_eq!(theme_t.flag1_off, 0x166);
+    }
+}

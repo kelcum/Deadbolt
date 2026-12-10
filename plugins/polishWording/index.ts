@@ -104,15 +104,21 @@ definePlugin({
     tags: ["Chat"],
     settings,
     onBeforeMessageSend(_, message) {
+        if (message.content.trim().startsWith("/")) return;
         const store = settings.store;
         if (store.quickDisable) return;
 
         const blocks: string[] = [];
         let text = message.content.replace(/```[\s\S]*?```|`[\s\S]*?`/g, block => `__CODE_BLOCK_${blocks.push(block) - 1}__`);
 
-        if (store.fixApostrophes || store.expandContractions) text = text.replace(missingWords, word => matchCase(missing[word.toLowerCase()], word));
+        if (store.fixApostrophes || store.expandContractions) {
+            text = text.replace(missingWords, word => {
+                const lower = word.toLowerCase();
+                return Object.prototype.hasOwnProperty.call(missing, lower) ? matchCase(missing[lower], word) : word;
+            });
+        }
         if (store.fixCapitalization) {
-            const blocked = store.blockedWords.split(/,\s?/).filter(Boolean).map(word => word.toLowerCase());
+            const blocked = (store.blockedWords || "").split(/,\s?/).filter(Boolean).map(word => word.toLowerCase());
             text = text
                 .split(/((?<!\w\.\w.)(?<!\b[A-Z][a-z]\.)(?<![A-Z]\.)(?<!\.)(?<=[.?!])\s+|\n+)/)
                 .map((part, i) => i % 2 || part.startsWith("http") || blocked.includes(part.match(/^\s*([\w'-]+)/)?.[1].toLowerCase() ?? "")
@@ -129,8 +135,13 @@ definePlugin({
                 return [/[A-Za-z0-9]$/.test(trimmed) && !/https?:\/\/\S+$|www\.\S+$/.test(trimmed) ? trimmed + "." : trimmed];
             }).join("\n");
         }
-        if (store.expandContractions) text = text.replace(contracted, word => matchCase(contractions[word.toLowerCase()], word));
+        if (store.expandContractions) {
+            text = text.replace(contracted, word => {
+                const lower = word.toLowerCase();
+                return Object.prototype.hasOwnProperty.call(contractions, lower) ? matchCase(contractions[lower], word) : word;
+            });
+        }
 
-        message.content = text.replace(/__CODE_BLOCK_(\d+)__/g, (_, i) => blocks[i]);
+        message.content = text.replace(/__CODE_BLOCK_(\d+)__/g, (_, i) => blocks[Number(i)]);
     },
 });

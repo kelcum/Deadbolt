@@ -4,48 +4,28 @@
 use core::ffi::c_void;
 use core::mem::transmute;
 use core::ptr::NonNull;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use iced_x86::Code;
 use serde_json::{json, Value};
 
-use crate::api::gateway;
-use crate::components::gpui::SharedString;
+use crate::api::{datastore, settings_model, SharedString};
 use crate::log;
 use crate::plugins::natives;
-use crate::utils::hook::{Hook, Trampoline};
-use crate::utils::image::{unique, Format, Image};
-use crate::utils::sync::lock;
+use crate::utils::arm64::{self, Ins};
+use crate::utils::hook::Hook;
+use crate::utils::image::Image;
+
+type AppTask = Box<dyn FnOnce(*mut c_void) + Send>;
 
 static TOAST: AtomicUsize = AtomicUsize::new(0);
 static DEFER: AtomicUsize = AtomicUsize::new(0);
-static TRAMPOLINE: Trampoline<PushEffect> = Trampoline::new();
-static CLICK_TRAMPOLINE: Trampoline<ToastClick> = Trampoline::new();
+static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static PENDING: AtomicBool = AtomicBool::new(false);
-static QUEUE: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+static QUEUE: Mutex<Vec<(&'static str, u8)>> = Mutex::new(Vec::new());
+static APP_TASKS: Mutex<Vec<AppTask>> = Mutex::new(Vec::new());
 static TASKS: Mutex<Vec<fn(*mut c_void)>> = Mutex::new(Vec::new());
-static DESKTOP: AtomicUsize = AtomicUsize::new(0);
-static DESKTOP_QUEUE: Mutex<Vec<Desktop>> = Mutex::new(Vec::new());
-static NEXT_DESKTOP: AtomicU32 = AtomicU32::new(1);
-
-pub const CLICK_EVENT: &str = "equicord:notificationClick";
-const TITLE_LIMIT: usize = 200;
-const BODY_LIMIT: usize = 2000;
-// os_notifications::Notification, moved into show.
-const NOTIFICATION: usize = 0x1b8;
-const ICON: usize = 0x40;
-const TAG: usize = 0x90;
-const TITLE: usize = 0xa8;
-const BODY: usize = 0xc0;
-
-struct Desktop {
-    id: u32,
-    title: String,
-    body: String,
-    icon: Option<PathBuf>,
-}
 
 // Box<dyn FnOnce(&mut App)> of a zero-sized closure.
 #[repr(C)]
@@ -66,40 +46,28 @@ static SHOW: Vtable = Vtable {
     call_once: show_queued as *const c_void,
 };
 
-// Box<dyn FnOnce(bool, &mut App)> Phoenix calls once the notification is posted, with true when
-// the system showed it.
-static POSTED: Vtable = Vtable {
-    drop: 0,
-    size: 0,
-    align: 1,
-    call_once: posted as *const c_void,
-};
-
 type PushEffect = extern "C-unwind" fn(*mut c_void, *mut c_void);
-// os_notifications::show: &Session, the Notification it moves, the posted callback's data and
-// vtable, &mut App.
-type ShowDesktop = extern "C-unwind" fn(*const u8, *mut u8, usize, *const Vtable, *mut c_void);
-// The toast click handler: the launch argument as a &str, then the typed reply.
-type ToastClick = extern "C-unwind" fn(*const u8, usize, *mut c_void);
-
-extern "C-unwind" fn posted(_id: usize, _shown: bool, _app: *mut c_void) {}
-
-extern "C-unwind" fn toast_clicked(launch: *const u8, len: usize, reply: *mut c_void) {
-    // SAFETY: Phoenix passes the launch argument as a valid &str.
-    let launch = unsafe { core::slice::from_raw_parts(launch, len) };
-    let id = core::str::from_utf8(launch)
-        .ok()
-        .and_then(|launch| launch.split('|').next()?.strip_prefix("equicord-")?.parse::<u32>().ok());
-    if let Some(id) = id {
-        gateway::emit(CLICK_EVENT, &json!({ "id": id }).to_string());
-    }
-    // SAFETY: set before the entry is patched.
-    let original = unsafe { CLICK_TRAMPOLINE.original() };
-    original(launch.as_ptr(), len, reply);
-}
 
 extern "C-unwind" fn detour(app: *mut c_void, effect: *mut c_void) {
+    // SAFETY: set before the entry is patched.
+    let original: PushEffect = unsafe { transmute(TRAMPOLINE.load(Ordering::Acquire)) };
     if PENDING.load(Ordering::Relaxed) && PENDING.swap(false, Ordering::Acquire) {
+        #[cfg(target_arch = "aarch64")]
+        {
+            // On macOS arm64, App::defer is inlined as Effect::Defer (tag 4, 64-byte Effect) -> App::push_effect.
+            let mut deferred: [usize; 8] = [
+                4,
+                NonNull::<u8>::dangling().as_ptr() as usize,
+                &SHOW as *const Vtable as usize,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ];
+            original(app, deferred.as_mut_ptr().cast());
+        }
+        #[cfg(not(target_arch = "aarch64"))]
         // SAFETY: App::defer takes the app and a boxed FnOnce(&mut App), which runs
         // when effects flush, after any leased window is back.
         unsafe {
@@ -108,152 +76,28 @@ extern "C-unwind" fn detour(app: *mut c_void, effect: *mut c_void) {
             defer(app, NonNull::dangling().as_ptr(), &SHOW);
         }
     }
-    // SAFETY: set before the entry is patched.
-    let original = unsafe { TRAMPOLINE.original() };
     original(app, effect);
 }
 
 extern "C-unwind" fn show_queued(_closure: *mut u8, app: *mut c_void) {
-    let texts = std::mem::take(&mut *lock(&QUEUE));
-    // SAFETY: the helper takes a target (tag 0 is every window), the app, a
-    // SharedString it moves and the toast kind.
-    let toast: extern "C-unwind" fn(*const [usize; 3], *mut c_void, *const SharedString, u8) =
-        unsafe { transmute(TOAST.load(Ordering::Relaxed)) };
-    for text in texts {
-        toast(&[0; 3], app, &SharedString::new(text), 0);
+    let items = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|err| err.into_inner()));
+    let tasks = std::mem::take(&mut *APP_TASKS.lock().unwrap_or_else(|err| err.into_inner()));
+    let fn_tasks = std::mem::take(&mut *TASKS.lock().unwrap_or_else(|err| err.into_inner()));
+    let toast_fn = TOAST.load(Ordering::Relaxed);
+    if toast_fn != 0 && !items.is_empty() {
+        // SAFETY: the helper takes a target (tag 0 is every window), the app, a
+        // SharedString it moves and the toast kind.
+        let toast: extern "C-unwind" fn(*const [usize; 3], *mut c_void, *const SharedString, u8) =
+            unsafe { transmute(toast_fn) };
+        for (text, kind) in items {
+            toast(&[0; 3], app, &SharedString::new(text), kind);
+        }
     }
-    let tasks = std::mem::take(&mut *lock(&TASKS));
     for task in tasks {
-        task(app);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task(app)));
     }
-}
-
-// SmolStr: up to 23 bytes inline after their length, or 0x18 and a &'static str.
-fn smol(text: &str) -> [u8; 24] {
-    let mut out = [0; 24];
-    if text.len() < 24 {
-        out[0] = text.len() as u8;
-        out[1..=text.len()].copy_from_slice(text.as_bytes());
-    } else {
-        let text = crate::components::gpui::intern(text.to_owned());
-        out[0] = 0x18;
-        out[8..16].copy_from_slice(&(text.as_ptr() as usize).to_le_bytes());
-        out[16..].copy_from_slice(&text.len().to_le_bytes());
-    }
-    out
-}
-
-// What Phoenix's own restricted hours warning passes: no header, actions, reply, deep link or icon.
-fn notification(desktop: &Desktop) -> [u8; NOTIFICATION] {
-    let mut out = [0; NOTIFICATION];
-    for vec in [0x10, 0x28] {
-        out[vec + 8] = 8;
-    }
-    for none in [ICON, 0x60, 0x78] {
-        out[none..none + 8].fill(0xff);
-    }
-    for none in [0xd8, 0xf0, 0x108, 0x120, 0x138, 0x150, 0x198] {
-        out[none] = 0xff;
-    }
-    out[TAG..TAG + 24].copy_from_slice(&smol(&format!("equicord-{}", desktop.id)));
-    out[TITLE..TITLE + 24].copy_from_slice(&smol(&desktop.title));
-    out[BODY..BODY + 24].copy_from_slice(&smol(&desktop.body));
-    out
-}
-
-fn show_desktop_queued(app: *mut c_void) {
-    let queued = std::mem::take(&mut *lock(&DESKTOP_QUEUE));
-    #[cfg(windows)]
-    let session = crate::api::actions::session(app);
-    #[cfg(not(windows))]
-    let session = core::ptr::null::<u8>();
-    if session.is_null() {
-        return log("notifications: nobody is signed in, a desktop notification was dropped");
-    }
-    // SAFETY: located as os_notifications::show, whose arguments ShowDesktop spells out.
-    let show: ShowDesktop = unsafe { transmute(DESKTOP.load(Ordering::Relaxed)) };
-    for desktop in queued {
-        let mut notification = notification(&desktop);
-        if let (Some(icon), Some(allocate)) = (&desktop.icon, crate::components::gpui::allocator()) {
-            let path = icon.to_string_lossy();
-            // SAFETY: Phoenix's allocator takes an alignment and a size, and Phoenix frees the
-            // PathBuf it moves with the same allocator.
-            unsafe {
-                let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(allocate);
-                let bytes = allocate(1, path.len());
-                if !bytes.is_null() {
-                    core::ptr::copy_nonoverlapping(path.as_ptr(), bytes, path.len());
-                    notification[ICON..ICON + 8].copy_from_slice(&path.len().to_le_bytes());
-                    notification[ICON + 8..ICON + 16].copy_from_slice(&(bytes as usize).to_le_bytes());
-                    notification[ICON + 16..ICON + 24].copy_from_slice(&path.len().to_le_bytes());
-                    notification[ICON + 24] = 1;
-                }
-            }
-        }
-        show(session, notification.as_mut_ptr(), desktop.id as usize, &POSTED, app);
-    }
-}
-
-// Queues a desktop notification and returns its id, which CLICK_EVENT carries when it is clicked.
-pub fn show_desktop(title: &str, body: &str, icon: Option<String>) -> Result<u32, String> {
-    if DESKTOP.load(Ordering::Relaxed) == 0 {
-        return Err("desktop notifications are not available on this build".to_owned());
-    }
-    let title = title.trim();
-    if title.is_empty() || title.chars().count() > TITLE_LIMIT || title.chars().any(char::is_control) {
-        return Err(format!(
-            "a notification title needs 1 to {TITLE_LIMIT} characters and no control characters"
-        ));
-    }
-    if body.chars().count() > BODY_LIMIT || body.chars().any(|c| c.is_control() && c != '\n') {
-        return Err(format!(
-            "a notification body takes at most {BODY_LIMIT} characters and no control characters but line breaks"
-        ));
-    }
-    let id = NEXT_DESKTOP.fetch_add(1, Ordering::Relaxed);
-    let desktop = Desktop {
-        id,
-        title: title.to_owned(),
-        body: body.to_owned(),
-        icon: None,
-    };
-    let Some(url) = icon else {
-        queue_desktop(desktop);
-        return Ok(id);
-    };
-    if !url.starts_with("https://") {
-        return Err("a notification icon has to be an https URL".to_owned());
-    }
-    let request = json!({ "method": "GET", "path": url, "headers": {} });
-    crate::api::rest::external(&request, move |response| {
-        let mut desktop = desktop;
-        match response {
-            Ok(response) if (200..300).contains(&response.status) => {
-                let path = crate::home()
-                    .join("cache")
-                    .join(format!("notification-{}.png", desktop.id % 32));
-                match crate::utils::files::replace(&path, response.bytes) {
-                    Ok(()) => desktop.icon = Some(path),
-                    Err(err) => log(&format!("notifications: the icon could not be saved: {err}")),
-                }
-            }
-            Ok(response) => log(&format!(
-                "notifications: the icon request failed with status {}",
-                response.status
-            )),
-            Err(err) => log(&format!("notifications: the icon request failed: {err}")),
-        }
-        queue_desktop(desktop);
-    });
-    Ok(id)
-}
-
-fn queue_desktop(desktop: Desktop) {
-    lock(&DESKTOP_QUEUE).push(desktop);
-    if let Err(refusal) = on_app(show_desktop_queued) {
-        log(&format!(
-            "notifications: a desktop notification was dropped: {refusal:?}"
-        ));
+    for task in fn_tasks {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task(app)));
     }
 }
 
@@ -266,16 +110,12 @@ pub enum AppRefusal {
     Full,
 }
 
-pub fn on_app_ready() -> bool {
-    TRAMPOLINE.has_trampoline()
-}
-
 // Runs task on the main thread with &mut App when effects next flush.
 pub fn on_app(task: fn(*mut c_void)) -> Result<(), AppRefusal> {
-    if !TRAMPOLINE.has_trampoline() {
+    if TRAMPOLINE.load(Ordering::Acquire) == 0 {
         return Err(AppRefusal::NotHooked);
     }
-    queue_task(&mut lock(&TASKS), task)?;
+    queue_task(&mut TASKS.lock().unwrap_or_else(|err| err.into_inner()), task)?;
     PENDING.store(true, Ordering::Release);
     Ok(())
 }
@@ -288,88 +128,351 @@ fn queue_task(tasks: &mut Vec<fn(*mut c_void)>, task: fn(*mut c_void)) -> Result
     Ok(())
 }
 
-pub fn show(text: &'static str) {
-    if !TRAMPOLINE.has_trampoline() {
-        return log(&format!("notification: {text}"));
+pub fn run_on_app(task: impl FnOnce(*mut c_void) + Send + 'static) -> bool {
+    if TRAMPOLINE.load(Ordering::Acquire) == 0 {
+        return false;
     }
-    lock(&QUEUE).push(text);
+    APP_TASKS
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .push(Box::new(task));
+    PENDING.store(true, Ordering::Release);
+    true
+}
+
+const LOG_KEY: &str = "notification-log";
+const DEFAULT_LOG_LIMIT: usize = 50;
+static NEXT_LOG_ID: AtomicU64 = AtomicU64::new(1);
+
+fn log_limit() -> usize {
+    settings_model::value("notifications.logLimit")
+        .and_then(|v| v.as_u64())
+        .map_or(DEFAULT_LOG_LIMIT, |n| n as usize)
+}
+
+fn persist_entry(title: &str, body: &str, icon: Option<&str>, image: Option<&str>, color: Option<&str>) {
+    let limit = log_limit();
+    if limit == 0 {
+        return;
+    }
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let seq = NEXT_LOG_ID.fetch_add(1, Ordering::Relaxed);
+    let id = format!("{timestamp}-{seq}");
+    let mut entries = datastore::get(None, LOG_KEY)
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    let mut entry = json!({
+        "id": id,
+        "title": title,
+        "body": body,
+        "timestamp": timestamp,
+    });
+    if let Some(icon) = icon.filter(|s| !s.is_empty()) {
+        entry["icon"] = Value::from(icon);
+    }
+    if let Some(image) = image.filter(|s| !s.is_empty()) {
+        entry["image"] = Value::from(image);
+    }
+    if let Some(color) = color.filter(|s| !s.is_empty()) {
+        entry["color"] = Value::from(color);
+    }
+    entries.insert(0, entry);
+    // Original Equicord treats logLimit == 200 as unlimited.
+    if limit != 200 && entries.len() > limit {
+        entries.truncate(limit);
+    }
+    let _ = datastore::set(None, LOG_KEY.to_owned(), Value::Array(entries));
+}
+
+pub fn parse_kind(value: &Value) -> u8 {
+    if let Some(n) = value.as_u64() {
+        return (n as u8).min(3);
+    }
+    match value.as_str().map(str::to_ascii_lowercase).as_deref() {
+        Some("success" | "positive") => 1,
+        Some("warning" | "warn") => 2,
+        Some("critical" | "danger" | "error") => 3,
+        _ => 0,
+    }
+}
+
+pub(crate) fn intern_toast(mut text: String) -> &'static str {
+    const MAX_TOAST_BYTES: usize = 512;
+    const MAX_INTERNED: usize = 256;
+    static INTERNED: Mutex<Option<std::collections::HashSet<&'static str>>> = Mutex::new(None);
+    if text.len() > MAX_TOAST_BYTES {
+        let mut end = MAX_TOAST_BYTES;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    let mut guard = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
+    let set = guard.get_or_insert_with(std::collections::HashSet::new);
+    if let Some(&existing) = set.get(text.as_str()) {
+        return existing;
+    }
+    if set.len() >= MAX_INTERNED {
+        return "Equicord notification";
+    }
+    let leaked: &'static str = Box::leak(text.into_boxed_str());
+    set.insert(leaked);
+    leaked
+}
+
+pub fn show_with_kind(text: &'static str, kind: u8) {
+    if TRAMPOLINE.load(Ordering::Acquire) == 0 {
+        return log(&format!("notification[{kind}]: {text}"));
+    }
+    QUEUE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .push((text, kind.min(3)));
     PENDING.store(true, Ordering::Release);
 }
 
-// The functions called from site to the end of its function. ELF builds also call through GOT slots.
-fn callees_after(image: &Image, site: usize) -> Vec<usize> {
-    let (start, end) = image.function_bounds(site).unwrap_or((site, site));
-    let slots = matches!(image.format, Format::Elf);
-    image
-        .instructions(site, end - site)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|ins| match ins.code() {
-            Code::Call_rel32_64 | Code::Jmp_rel32_64 => Some(ins.near_branch_target() as usize),
-            Code::Call_rm64 | Code::Jmp_rm64 if slots && ins.is_ip_rel_memory_operand() => {
-                image.read_usize(ins.ip_rel_memory_address() as usize)
-            }
-            _ => None,
-        })
-        .filter(|target| !(start..end).contains(target))
-        .collect()
+pub fn show(text: &'static str) {
+    show_with_kind(text, 0);
+}
+
+pub fn show_rich(data: &Value) {
+    let (title, body, icon, image, color, no_persist) = if let Some(text) = data.as_str() {
+        ("Equicord", text, None, None, None, false)
+    } else {
+        (
+            data["title"].as_str().unwrap_or_default(),
+            data["body"].as_str().unwrap_or_default(),
+            data["icon"].as_str(),
+            data["image"].as_str(),
+            data["color"].as_str(),
+            data["noPersist"].as_bool().unwrap_or(false),
+        )
+    };
+    let display = match (title.is_empty(), body.is_empty()) {
+        (false, false) => format!("{title}: {body}"),
+        (false, true) => title.to_owned(),
+        (true, false) => body.to_owned(),
+        (true, true) => return,
+    };
+    if !no_persist {
+        persist_entry(title, body, icon, image, color);
+    }
+    show(intern_toast(display));
+}
+
+pub fn log_entries() -> Value {
+    datastore::get(None, LOG_KEY)
+        .filter(Value::is_array)
+        .unwrap_or_else(|| Value::Array(Vec::new()))
+}
+
+pub fn delete_entry(id: &str) -> bool {
+    let mut entries = datastore::get(None, LOG_KEY)
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    let before = entries.len();
+    entries.retain(|entry| entry["id"].as_str() != Some(id));
+    if entries.len() != before {
+        let _ = datastore::set(None, LOG_KEY.to_owned(), Value::Array(entries));
+        true
+    } else {
+        false
+    }
+}
+
+pub fn clear_log() {
+    let _ = datastore::set(None, LOG_KEY.to_owned(), Value::Array(Vec::new()));
 }
 
 // Boot warning -> toast helper -> push -> boxed closure -> App::defer -> App::push_effect.
 fn locate(image: &Image) -> Result<[usize; 3], String> {
-    let sites: Vec<usize> = image.string_refs(b"DESKTOP_SECRETS_SESSION_ONLY_WARNING");
+    if image.arm64 {
+        return locate_arm64(image);
+    }
+    let calls = |at: usize| -> Vec<usize> {
+        let (start, end) = image.function_bounds(at).unwrap_or((at, at));
+        image
+            .calls_in(at, end)
+            .into_iter()
+            .map(|(_, target)| target)
+            .filter(|target| !(start..end).contains(target))
+            .collect()
+    };
+    let sites: Vec<usize> = image
+        .find(b"DESKTOP_SECRETS_SESSION_ONLY_WARNING")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .collect();
     let [site] = sites[..] else {
         return Err(format!("boot warning not unique ({} matches)", sites.len()));
     };
-    let [_, toast, ..] = callees_after(image, site)[..] else {
+    let [_, toast, ..] = calls(site)[..] else {
         return Err("toast helper not found".to_owned());
     };
-    let [_, push] = callees_after(image, toast)[..] else {
+    let [_, push] = calls(toast)[..] else {
         return Err("toast push not found".to_owned());
     };
-    let [_, boxed, ..] = callees_after(image, push)[..] else {
+    let [_, boxed] = calls(push)[..] else {
         return Err("toast defer not found".to_owned());
     };
-    let [_, defer, ..] = callees_after(image, boxed)[..] else {
+    let [_, defer] = calls(boxed)[..] else {
         return Err("App::defer not found".to_owned());
     };
-    let [push_effect, ..] = callees_after(image, defer)[..] else {
+    let [push_effect, ..] = calls(defer)[..] else {
         return Err("App::push_effect not found".to_owned());
     };
     Ok([toast, defer, push_effect])
 }
 
-// Friend request alert -> os_notifications::show -> post, which logs at column 42 of
-// os_notifications/mod.rs.
-fn locate_desktop(image: &Image) -> Result<usize, String> {
-    let posts = image.functions_at_column(b"os_notifications/mod.rs", 42);
-    let [(post, _)] = posts[..] else {
-        return Err(format!("notification post not unique ({} matches)", posts.len()));
+fn locate_arm64(image: &Image) -> Result<[usize; 3], String> {
+    let sites: Vec<usize> = image
+        .find(b"DESKTOP_SECRETS_SESSION_ONLY_WARNING")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .collect();
+    let [site] = sites[..] else {
+        return Err(format!("boot warning not unique ({} matches)", sites.len()));
     };
-    let posters: Vec<usize> = image
-        .call_refs(post)
+    let (_, end) = image.function_bounds(site).ok_or("boot warning has no bounds")?;
+    // The toast call takes toast kind `2` (warning) in w3 shortly before `bl toast`.
+    let toast = image
+        .calls_in(site, end)
         .into_iter()
-        .filter_map(|site| image.function_start(site))
-        .collect();
-    let shows: Vec<usize> = image
-        .string_refs(b"friend request alert")
-        .into_iter()
-        .filter_map(|site| image.function_bounds(site))
-        .flat_map(|(start, end)| image.calls_in(start, end))
-        .map(|(_, target)| target)
-        .filter(|target| posters.contains(target))
-        .collect();
-    unique(shows, "notification show")
-}
+        .find_map(|(call_at, target)| {
+            let back = call_at.saturating_sub(24).max(site);
+            let bytes = image.read(back, call_at - back)?;
+            let sets_warning = bytes.chunks_exact(4).enumerate().any(|(i, chunk)| {
+                let word = u32::from_le_bytes(chunk.try_into().unwrap());
+                matches!(arm64::decode(word, back + i * 4), Ins::Mov { rd: 3, imm: 2 })
+            });
+            sets_warning.then_some(target)
+        })
+        .ok_or("toast helper not found")?;
 
-// The tag before the first | of a toast's launch argument comes back to this handler on a click.
-fn locate_click(image: &Image) -> Result<usize, String> {
-    let handlers = image
-        .string_refs(b"toast click routed")
-        .into_iter()
-        .filter_map(|site| image.function_start(site))
-        .collect();
-    unique(handlers, "toast click handler")
+    // Walk callees from `toast` (handling LLVM AArch64 outlined epilogue/tail-call helpers) to
+    // find App::defer, which constructs Effect::Defer (discriminant 4 on the stack) and passes it
+    // to App::push_effect.
+    let code_range = image.code().map(|c| c.base..c.base + c.size);
+    let unwrap_tail = |mut target: usize| -> usize {
+        for _ in 0..3 {
+            let Some(range) = code_range.as_ref().filter(|r| r.contains(&target)) else {
+                break;
+            };
+            if image.function_bounds(target).is_some_and(|(from, _)| from == target) {
+                // Still follow a 1-instruction branch island.
+                let Some(bytes) = image.read(target, 4) else { break };
+                let word = u32::from_le_bytes(bytes.try_into().unwrap());
+                if let Ins::B(dest) = arm64::decode(word, target) {
+                    target = dest;
+                    continue;
+                }
+                break;
+            }
+            let len = (range.end - target).min(40);
+            let Some(bytes) = image.read(target, len) else { break };
+            let mut jumped = None;
+            for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+                let pc = target + i * 4;
+                let word = u32::from_le_bytes(chunk.try_into().unwrap());
+                match arm64::decode(word, pc) {
+                    Ins::B(dest) => {
+                        jumped = Some(dest);
+                        break;
+                    }
+                    Ins::Ret | Ins::Bl(_) | Ins::Blr(_) | Ins::Br(_) => break,
+                    _ => {}
+                }
+            }
+            match jumped {
+                Some(dest) => target = dest,
+                None => break,
+            }
+        }
+        target
+    };
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::from([(toast, 0usize)]);
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    while let Some((func, depth)) = queue.pop_front() {
+        if depth > 4 || !visited.insert(func) {
+            continue;
+        }
+        let Some((from, to)) = image.function_bounds(func).filter(|&(from, _)| from == func) else {
+            continue;
+        };
+        let Some(bytes) = image.read(from, to - from) else {
+            continue;
+        };
+        let words: Vec<(usize, Ins)> = bytes
+            .chunks_exact(4)
+            .enumerate()
+            .map(|(i, chunk)| {
+                let at = from + i * 4;
+                (at, arm64::decode(u32::from_le_bytes(chunk.try_into().unwrap()), at))
+            })
+            .collect();
+        // App::defer writes discriminant 4 into Effect on the stack, sets x1 = sp (+ imm), and
+        // calls or tail-branches to App::push_effect.
+        let mut matched = false;
+        if words.len() <= 16
+            && words.iter().any(|&(_, ins)| matches!(ins, Ins::Mov { rd: 8, imm: 4 }))
+        {
+            if let Some(&(_, Ins::B(push_effect))) = words.last() {
+                if !(from..to).contains(&push_effect) {
+                    found.push((func, unwrap_tail(push_effect)));
+                    matched = true;
+                }
+            }
+        }
+        if !matched {
+            for (i, &(_, ins)) in words.iter().enumerate() {
+                if !matches!(ins, Ins::Mov { rd: 8, imm: 4 }) {
+                    continue;
+                }
+                let window = &words[i + 1..words.len().min(i + 7)];
+                let passes_sp = window.iter().any(|&(_, w)| {
+                    matches!(
+                        w,
+                        Ins::Add {
+                            rd: 1,
+                            rn: 31,
+                            flags: false,
+                            ..
+                        }
+                    )
+                });
+                if !passes_sp {
+                    continue;
+                }
+                if let Some(push_effect) = window.iter().find_map(|&(_, w)| match w {
+                    Ins::Bl(t) | Ins::B(t) if !(from..to).contains(&t) => Some(unwrap_tail(t)),
+                    _ => None,
+                }) {
+                    found.push((func, push_effect));
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if matched {
+            continue;
+        }
+        for (_, target) in image.calls_in(from, to) {
+            let target = unwrap_tail(target);
+            if !(from..to).contains(&target) {
+                queue.push_back((target, depth + 1));
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    let [(defer, push_effect)] = found[..] else {
+        return Err(format!("App::push_effect not unique ({} matches)", found.len()));
+    };
+    Ok([toast, defer, push_effect])
 }
 
 pub fn install(image: &Image) -> String {
@@ -381,27 +484,15 @@ pub fn install(image: &Image) -> String {
     DEFER.store(defer, Ordering::Relaxed);
     // SAFETY: the target starts App::push_effect(&mut App, Effect), and the detour
     // matches its ABI.
-    match unsafe { Hook::install(push_effect, &TRAMPOLINE, detour) } {
+    match unsafe { Hook::install(push_effect, detour as *const () as usize, &TRAMPOLINE) } {
         Ok(_) => {
             natives::register("showToast", |args| {
                 let text = args[0].as_str().ok_or("expected a string")?;
-                show(crate::components::gpui::intern(text.to_owned()));
+                let kind = parse_kind(&args[1]);
+                show_with_kind(intern_toast(text.to_owned()), kind);
                 Ok(Value::Null)
             });
-            let desktop = match (locate_desktop(image), locate_click(image)) {
-                (Ok(show), Ok(click)) => {
-                    // SAFETY: click starts the toast click handler, whose ABI ToastClick matches.
-                    match unsafe { Hook::install(click, &CLICK_TRAMPOLINE, toast_clicked) } {
-                        Ok(_) => {
-                            DESKTOP.store(show, Ordering::Relaxed);
-                            format!("desktop notifications at {show:#x}, clicks at {click:#x}")
-                        }
-                        Err(err) => format!("desktop notifications: click hook failed: {err}"),
-                    }
-                }
-                (Err(err), _) | (_, Err(err)) => format!("desktop notifications: {err}"),
-            };
-            format!("notifications: hooked at {push_effect:#x}, {desktop}")
+            format!("notifications: hooked at {push_effect:#x}")
         }
         Err(err) => format!("notifications: hook failed: {err}"),
     }
@@ -425,23 +516,26 @@ mod tests {
     }
 
     #[test]
+    fn parses_toast_kinds() {
+        use serde_json::json;
+        assert_eq!(super::parse_kind(&json!(null)), 0);
+        assert_eq!(super::parse_kind(&json!(1)), 1);
+        assert_eq!(super::parse_kind(&json!(2)), 2);
+        assert_eq!(super::parse_kind(&json!(99)), 3);
+        assert_eq!(super::parse_kind(&json!("success")), 1);
+        assert_eq!(super::parse_kind(&json!("warning")), 2);
+        assert_eq!(super::parse_kind(&json!("critical")), 3);
+        assert_eq!(super::parse_kind(&json!("danger")), 3);
+    }
+
+    #[test]
     fn locates_the_toast_path() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
             let found = super::locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
             Pins::open(&image, "notifications").addresses("toast_path", found);
         }
-    }
-
-    #[test]
-    fn locates_the_desktop_notification() {
-        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
-            return;
-        };
-        let mut pins = Pins::open(&image, "desktop_notifications");
-        pins.address("show", super::locate_desktop(&image).unwrap());
-        pins.address("click", super::locate_click(&image).unwrap());
     }
 }

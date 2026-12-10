@@ -218,7 +218,7 @@ pub fn parse_phoenix_index(bytes: &[u8], target: crate::target::Target) -> Resul
     let version = Version(parts.ok_or(ManifestError::InvalidPhoenixVersion)?);
     Ok(Package {
         version,
-        url: entry.url,
+        url: entry.url.clone(),
         size: None,
         sha256: None,
     })

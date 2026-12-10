@@ -25,10 +25,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "discord-types"
-version = "0.1.0"
-
-[[package]]
 name = "equicord-inject"
 version = "0.1.0"
 
@@ -36,7 +32,6 @@ version = "0.1.0"
 name = "equicord-loader"
 version = "0.1.0"
 dependencies = [
- "discord-types",
  "iced-x86",
  "memchr",
  "miniz_oxide",

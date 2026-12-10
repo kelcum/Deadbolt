@@ -1,17 +1,17 @@
 // Every typing indicator Phoenix sends starts in one function, which returns
-// nothing. Returning early is the same exit its throttle takes.
+// nothing. Returning early is the same exit its throttle takes. See docs/re/typing.md.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::Value;
 
 use crate::plugins::natives;
 use crate::utils::arguments;
-use crate::utils::hook::{Hook, Trampoline};
+use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
 static SILENT: AtomicBool = AtomicBool::new(false);
-static TRAMPOLINE: Trampoline<Entry> = Trampoline::new();
+static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 
 type Entry = extern "C-unwind" fn(usize, usize, usize, usize, usize, usize);
 
@@ -20,7 +20,7 @@ extern "C-unwind" fn detour(handle: usize, arg1: usize, arg2: usize, arg3: usize
         return;
     }
     // SAFETY: set before the entry is patched.
-    let original = unsafe { TRAMPOLINE.original() };
+    let original: Entry = unsafe { std::mem::transmute(TRAMPOLINE.load(Ordering::Acquire)) };
     original(handle, arg1, arg2, arg3, arg4, arg5);
 }
 
@@ -70,7 +70,7 @@ pub fn install(image: &Image) -> String {
     };
     // SAFETY: target starts the function that spawns the ops/typing.rs column 14 task,
     // and the detour forwards every argument it takes.
-    match unsafe { Hook::install(target, &TRAMPOLINE, detour) } {
+    match unsafe { Hook::install(target, detour as *const () as usize, &TRAMPOLINE) } {
         Ok(_) => {
             natives::register("setSilentTyping", |args| {
                 let enabled = args[0].as_bool().ok_or("expected a boolean")?;
@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn locates_the_entry() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
@@ -102,20 +102,23 @@ mod tests {
 
     #[test]
     fn the_entry_reads_six_arguments() {
-        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
-            return;
-        };
-        let (start, end) = super::locate(&image).unwrap();
-        let abi = arguments::abi(&image).unwrap();
-        assert_eq!(
-            arguments::read(
-                image.read(start, end - start).unwrap(),
-                start,
-                abi,
-                arguments::stack_probe(&image, abi)
-            ),
-            Ok(6)
-        );
-        assert_eq!(super::entry(&image), Ok(start));
+        for (variable, expected) in [("EQUICORD_TEST_PE", 6), ("EQUICORD_TEST_MACHO", 8)] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            let (start, end) = super::locate(&image).unwrap();
+            let abi = arguments::abi(&image).unwrap();
+            assert_eq!(
+                arguments::read(
+                    image.read(start, end - start).unwrap(),
+                    start,
+                    abi,
+                    arguments::stack_probe(&image, abi)
+                ),
+                Ok(expected),
+                "{variable}"
+            );
+            assert_eq!(super::entry(&image), Ok(start), "{variable}");
+        }
     }
 }

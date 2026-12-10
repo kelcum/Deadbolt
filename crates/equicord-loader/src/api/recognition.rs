@@ -6,27 +6,18 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
-use discord_types::shared::ids::{GuildId, RoleId, UserId};
-use discord_types::stores::cache::member_key;
-
 const CONTRIBUTORS: &[u64] = include!("contributors.rs");
 pub const CONTRIBUTOR: u8 = 1;
 pub const EQUICORD_DONOR: u8 = 2;
 pub const VENCORD_DONOR: u8 = 4;
-const EQUICORD_GUILD: GuildId = GuildId::new(1173279886065029291);
-const EQUICORD_DONOR_ROLE: RoleId = RoleId::new(1173316879083896912);
-const VENCORD_GUILD: GuildId = GuildId::new(1015060230222131221);
-const VENCORD_DONOR_ROLE: RoleId = RoleId::new(1042507929485586532);
 static FLAGS: AtomicU8 = AtomicU8::new(0);
-pub(crate) const SQLITE_OPEN_READONLY: i32 = 1;
-const SQLITE_OPEN_READWRITE: i32 = 2;
-const SQLITE_OPEN_CREATE: i32 = 4;
 
 #[cfg_attr(windows, link(name = "winsqlite3"))]
 #[cfg_attr(
     target_os = "linux",
     link(name = "libsqlite3.so.0", kind = "dylib", modifiers = "+verbatim")
 )]
+#[cfg_attr(target_os = "macos", link(name = "sqlite3"))]
 extern "C" {
     fn sqlite3_open_v2(path: *const c_char, db: *mut *mut c_void, flags: i32, vfs: *const c_char) -> i32;
     fn sqlite3_close(db: *mut c_void) -> i32;
@@ -40,8 +31,6 @@ extern "C" {
     fn sqlite3_bind_text(stmt: *mut c_void, index: i32, text: *const c_char, len: i32, destroy: *const c_void) -> i32;
     fn sqlite3_step(stmt: *mut c_void) -> i32;
     fn sqlite3_column_int64(stmt: *mut c_void, index: i32) -> i64;
-    fn sqlite3_column_blob(stmt: *mut c_void, index: i32) -> *const u8;
-    fn sqlite3_column_bytes(stmt: *mut c_void, index: i32) -> i32;
     fn sqlite3_finalize(stmt: *mut c_void) -> i32;
 }
 
@@ -58,7 +47,7 @@ extern "system" {
     ) -> i32;
 }
 
-pub(crate) struct Db(*mut c_void);
+struct Db(*mut c_void);
 
 impl Drop for Db {
     fn drop(&mut self) {
@@ -68,7 +57,7 @@ impl Drop for Db {
 }
 
 impl Db {
-    pub(crate) fn open(path: &CStr, flags: i32) -> Option<Self> {
+    fn open(path: &CStr, flags: i32) -> Option<Self> {
         let mut db = std::ptr::null_mut();
         // SAFETY: the SQLite output slot and NUL-terminated path live through the call.
         let result = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db, flags, std::ptr::null()) };
@@ -77,27 +66,6 @@ impl Db {
     }
 
     fn int(&self, sql: &CStr, args: &[&[u8]]) -> Option<i64> {
-        // SAFETY: the column is read while the statement is on its row.
-        self.query(sql, args, |stmt| unsafe { sqlite3_column_int64(stmt, 0) })?
-            .into_iter()
-            .next()
-    }
-
-    pub(crate) fn values(&self, sql: &CStr, args: &[&[u8]]) -> Vec<Vec<u8>> {
-        // SAFETY: the column is read while the statement is on its row, and SQLite
-        // returns the length of the bytes it points at.
-        let read = |stmt: *mut c_void| unsafe {
-            let bytes = sqlite3_column_blob(stmt, 0);
-            let len = usize::try_from(sqlite3_column_bytes(stmt, 0)).unwrap_or(0);
-            match bytes.is_null() || len == 0 {
-                true => Vec::new(),
-                false => std::slice::from_raw_parts(bytes, len).to_vec(),
-            }
-        };
-        self.query(sql, args, read).unwrap_or_default()
-    }
-
-    fn query<T>(&self, sql: &CStr, args: &[&[u8]], mut read: impl FnMut(*mut c_void) -> T) -> Option<Vec<T>> {
         const SQLITE_ROW: i32 = 100;
         let mut stmt = std::ptr::null_mut();
         // SAFETY: the arguments outlive the statement since it is finalized here.
@@ -111,17 +79,14 @@ impl Db {
                 };
                 sqlite3_bind_text(stmt, i as i32 + 1, value.as_ptr().cast(), len, std::ptr::null()) == 0
             });
-            let mut rows = Vec::new();
-            while bound && sqlite3_step(stmt) == SQLITE_ROW {
-                rows.push(read(stmt));
-            }
+            let result = (bound && sqlite3_step(stmt) == SQLITE_ROW).then(|| sqlite3_column_int64(stmt, 0));
             sqlite3_finalize(stmt);
-            bound.then_some(rows)
+            result
         }
     }
 }
 
-fn local_flags(root: PathBuf, memory: &Db) -> Option<(UserId, u8)> {
+fn local_flags(root: PathBuf, memory: &Db) -> Option<(u64, u8)> {
     let accounts = std::fs::read(root.join("accounts.json")).ok()?;
     // Phoenix's public account list contains profile fields, not credentials.
     // With multiple saved accounts this file does not identify the active one.
@@ -129,23 +94,22 @@ fn local_flags(root: PathBuf, memory: &Db) -> Option<(UserId, u8)> {
         c"SELECT json_extract(?1, '$[0].id') WHERE json_array_length(?1) = 1",
         &[&accounts],
     )?;
-    let id = u64::try_from(id).ok().filter(|id| *id != 0).map(UserId::new)?;
-    let mut flags = if CONTRIBUTORS.binary_search(&id.get()).is_ok() {
+    let id = u64::try_from(id).ok().filter(|id| *id != 0)?;
+    let mut flags = if CONTRIBUTORS.binary_search(&id).is_ok() {
         CONTRIBUTOR
     } else {
         0
     };
     let db_path = root.join("store").join(id.to_string()).join("cache.sqlite");
     let path = std::ffi::CString::new(db_path.to_str()?).ok()?;
-    if let Some(cache) = Db::open(&path, SQLITE_OPEN_READONLY) {
+    if let Some(cache) = Db::open(&path, 1) {
         const MEMBER_ROLE: &CStr = c"SELECT EXISTS(SELECT 1 FROM members, json_each(CAST(members.v AS TEXT), '$.roles') WHERE members.k=?1 AND CAST(json_each.value AS TEXT)=?2)";
         for (guild, role, flag) in [
-            (EQUICORD_GUILD, EQUICORD_DONOR_ROLE, EQUICORD_DONOR),
-            (VENCORD_GUILD, VENCORD_DONOR_ROLE, VENCORD_DONOR),
+            (1173279886065029291u64, b"1173316879083896912", EQUICORD_DONOR),
+            (1015060230222131221u64, b"1042507929485586532", VENCORD_DONOR),
         ] {
-            let key = member_key(guild, id);
-            let role = role.to_string();
-            if cache.int(MEMBER_ROLE, &[key.as_bytes(), role.as_bytes()]) == Some(1) {
+            let key = format!("{guild:020}:{id:020}");
+            if cache.int(MEMBER_ROLE, &[key.as_bytes(), role]) == Some(1) {
                 flags |= flag;
             }
         }
@@ -155,7 +119,7 @@ fn local_flags(root: PathBuf, memory: &Db) -> Option<(UserId, u8)> {
 
 #[cfg(windows)]
 pub fn download(url: &str) -> Option<Vec<u8>> {
-    let url = crate::utils::sys::wide(url);
+    let url: Vec<u16> = url.encode_utf16().chain([0]).collect();
     let mut path = [0u16; 1024];
     // SAFETY: URLMon fills the caller-owned UTF-16 path with its cached download.
     let result = unsafe {
@@ -175,38 +139,67 @@ pub fn download(url: &str) -> Option<Vec<u8>> {
     std::fs::read(OsString::from_wide(&path[..len])).ok()
 }
 
+#[cfg(target_os = "macos")]
+pub fn download(url: &str) -> Option<Vec<u8>> {
+    crate::api::rest::download_https(url)
+}
+
 pub fn start() {
-    let Some(root) = crate::phoenix_dir() else {
-        return;
-    };
-    let Some(memory) = Db::open(c":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) else {
-        return;
-    };
-    let Some((_id, flags)) = local_flags(root, &memory) else {
-        return;
-    };
-    FLAGS.store(flags, Ordering::Relaxed);
-    // Public registries are downloaded whole. The account ID stays in this process.
     #[cfg(windows)]
-    std::thread::spawn(move || {
-        let Some(memory) = Db::open(c":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) else {
+    let root = {
+        let Some(root) = std::env::var_os("LOCALAPPDATA") else {
             return;
         };
-        let id = _id.to_string();
-        for (url, flag) in [
-            ("https://badge.equicord.org/badges.json", EQUICORD_DONOR),
-            ("https://badges.vencord.dev/badges.json", VENCORD_DONOR),
+        PathBuf::from(root).join("DiscordPhoenix")
+    };
+    #[cfg(target_os = "linux")]
+    let root = {
+        let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        else {
+            return;
+        };
+        config.join("discord-phoenix")
+    };
+    #[cfg(target_os = "macos")]
+    let root = {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        PathBuf::from(home).join("Library/Application Support/libdiscord")
+    };
+    let local = Db::open(c":memory:", 2 | 4).and_then(|memory| local_flags(root, &memory));
+    let (local_id, flags) = local.map_or((None, 0u8), |(id, f)| (Some(id), f));
+    if flags != 0 {
+        FLAGS.store(flags, Ordering::Relaxed);
+    }
+    // Always download public donor badge registries even when `accounts.json` has 0 or
+    // multiple saved accounts so Equicord/Vencord donor badges show on all profiles.
+    #[cfg(any(windows, target_os = "macos"))]
+    std::thread::spawn(move || {
+        let memory = Db::open(c":memory:", 2 | 4);
+        let id = local_id.map(|v| v.to_string());
+        for (url, flag, is_equicord) in [
+            ("https://badge.equicord.org/badges.json", EQUICORD_DONOR, true),
+            ("https://badges.vencord.dev/badges.json", VENCORD_DONOR, false),
         ] {
-            if flags & flag != 0 {
-                continue;
-            }
             if let Some(data) = download(url) {
-                if memory.int(
-                    c"SELECT EXISTS(SELECT 1 FROM json_each(?1) WHERE key=?2)",
-                    &[&data, id.as_bytes()],
-                ) == Some(1)
-                {
-                    FLAGS.fetch_or(flag, Ordering::Relaxed);
+                if is_equicord {
+                    crate::api::badges::ingest_equicord_donors(&data);
+                } else {
+                    crate::api::badges::ingest_vencord_donors(&data);
+                }
+                if let (Some(ref memory), Some(ref id_str)) = (&memory, &id) {
+                    if flags & flag == 0
+                        && memory.int(
+                            c"SELECT EXISTS(SELECT 1 FROM json_each(?1) WHERE key=?2)",
+                            &[&data, id_str.as_bytes()],
+                        ) == Some(1)
+                    {
+                        FLAGS.fetch_or(flag, Ordering::Relaxed);
+                    }
                 }
             }
         }

@@ -5,32 +5,52 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use super::github::{self, short, HASH, REPO, REPO_URL};
-use super::{LINK, MUTED, TEXT};
-use crate::api::settings_model::{self, AUTO_UPDATE, AUTO_UPDATE_NOTIFICATION};
-use crate::api::{notifications, rest};
-use crate::components::gpui::{intern, Access, Div, Gpui, Variant};
+use super::plugins::intern;
+use crate::api::{notifications, rest, settings_model};
+use crate::components::gpui::{Div, Gpui, SharedString};
 use crate::log;
 use crate::patches::relaunch;
-use crate::utils::sync::lock;
 
+const REPO: &str = "Equicord/Equicord-2";
+const REPO_URL: &str = "https://github.com/Equicord/Equicord-2";
+const HASH: &str = env!("EQUICORD_GIT_HASH");
 const SOURCE: &str = env!("EQUICORD_SOURCE_DIR");
 #[cfg(windows)]
 const ASSET: &str = "equicord.dll";
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+const ASSET: &str = "libequicord.dylib";
+#[cfg(target_os = "linux")]
 const ASSET: &str = "libequicord.so";
 #[cfg(windows)]
 const MAGIC: &[u8] = b"MZ";
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 const MAGIC: &[u8] = b"\x7fELF";
+const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
+const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+const LINK: [f32; 4] = [0.6, 0.85, 0.62, 1.0];
+const RED: [f32; 4] = [0.0, 0.8, 0.65, 1.0];
 
-type Commits = Vec<(&'static str, &'static str)>;
+// Mana button variants and size.
+const PRIMARY: u8 = 0;
+const SECONDARY: u8 = 1;
+const SMALL: u8 = 1;
 
+#[derive(Clone, Copy)]
+struct Commit {
+    short: &'static str,
+    url: &'static str,
+    by: &'static str,
+    message: &'static str,
+}
+
+type Commits = Vec<Commit>;
+
+#[derive(Clone)]
 enum State {
     Idle,
     Checking,
@@ -53,7 +73,7 @@ extern "system" {
     fn GetModuleFileNameW(module: *mut c_void, name: *mut u16, size: u32) -> u32;
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[repr(C)]
 struct DlInfo {
     file: *const core::ffi::c_char,
@@ -62,7 +82,7 @@ struct DlInfo {
     address: *mut core::ffi::c_void,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[link(name = "dl")]
 extern "C" {
     fn dladdr(address: *const core::ffi::c_void, info: *mut DlInfo) -> i32;
@@ -73,8 +93,8 @@ fn set(state: State) {
         State::Updated | State::Failed(_) => AUTO.swap(false, Ordering::Relaxed) && matches!(state, State::Updated),
         _ => false,
     };
-    *lock(&STATE) = state;
-    if notify && AUTO_UPDATE_NOTIFICATION.get() {
+    *STATE.lock().unwrap_or_else(|err| err.into_inner()) = state;
+    if notify && settings_model::get("autoUpdateNotification") {
         notifications::show("Equicord has been updated!");
     }
 }
@@ -99,7 +119,7 @@ fn module() -> Result<PathBuf, &'static str> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn module() -> Result<PathBuf, &'static str> {
     use std::os::unix::ffi::OsStringExt;
     let mut info = DlInfo {
@@ -118,7 +138,11 @@ fn module() -> Result<PathBuf, &'static str> {
     };
     file.map(|file| PathBuf::from(OsString::from_vec(file)))
         .filter(|path| path.is_absolute())
-        .ok_or("Could not find the loaded libequicord.so.")
+        .ok_or(if cfg!(target_os = "macos") {
+            "Could not find the loaded libequicord.dylib."
+        } else {
+            "Could not find the loaded libequicord.so."
+        })
 }
 
 fn aside(path: &Path) -> std::io::Result<PathBuf> {
@@ -136,6 +160,11 @@ fn replace(live: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut staged = live.as_os_str().to_owned();
     staged.push(".new");
     fs::write(&staged, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
+    }
     let moved = aside(live).ok();
     fs::rename(&staged, live).inspect_err(|_| {
         let _ = fs::remove_file(&staged);
@@ -159,6 +188,7 @@ fn run(dir: &Path, argv: &[&str]) -> Result<String, &'static str> {
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("LD_PRELOAD")
+        .env_remove("DYLD_INSERT_LIBRARIES")
         .stdin(Stdio::null());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
@@ -180,11 +210,14 @@ fn run(dir: &Path, argv: &[&str]) -> Result<String, &'static str> {
     Err(intern(format!("{name} failed: {reason}")))
 }
 
-fn failure(result: Result<rest::Response, rest::RestError>) -> State {
-    if let Err(err) = &result {
-        log(&format!("updater: {err}"));
-    }
-    State::Failed(intern(github::failure(&result)))
+fn failure(result: Result<rest::Response, String>) -> State {
+    State::Failed(match result {
+        Ok(response) => intern(format!("GitHub returned status {}.", response.status)),
+        Err(err) => {
+            log(&format!("updater: {err}"));
+            intern(format!("Could not reach GitHub: {err}"))
+        }
+    })
 }
 
 fn outdated(commits: Commits, download: Option<(String, usize)>) -> State {
@@ -200,7 +233,7 @@ fn finish(state: State) {
     set(state);
     if !outdated || !AUTO.load(Ordering::Relaxed) {
         AUTO.store(false, Ordering::Relaxed);
-    } else if AUTO_UPDATE.get() && !cfg!(feature = "dev") {
+    } else if settings_model::get("autoUpdate") && !cfg!(feature = "dev") {
         update();
     } else {
         AUTO.store(false, Ordering::Relaxed);
@@ -218,7 +251,7 @@ fn may_check(state: &State) -> bool {
 }
 
 fn check() {
-    let mut state = lock(&STATE);
+    let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
     if !may_check(&state) {
         return;
     }
@@ -228,12 +261,18 @@ fn check() {
         std::thread::spawn(|| {
             let root = Path::new(SOURCE);
             let commits = |range: &str| {
-                run(root, &["git", "log", range, "--pretty=format:%h%x00%an%x00%s"]).map(|out| {
+                run(root, &["git", "log", range, "--pretty=format:%H%x00%an%x00%s"]).map(|out| {
                     out.lines()
                         .filter_map(|line| {
                             let mut fields = line.splitn(3, '\0');
                             let (sha, author, message) = (fields.next()?, fields.next()?, fields.next()?);
-                            Some((intern(message.to_owned()), intern(format!("{sha} by {author}"))))
+                            let short = sha.get(..7).unwrap_or(sha);
+                            Some(Commit {
+                                short: intern(short.to_owned()),
+                                url: intern(format!("https://github.com/{REPO}/commit/{sha}")),
+                                by: intern(format!("by {author}")),
+                                message: intern(message.to_owned()),
+                            })
                         })
                         .collect::<Commits>()
                 })
@@ -254,15 +293,23 @@ fn check() {
     let request = serde_json::json!({
         "method": "GET",
         "path": format!("https://api.github.com/repos/{REPO}/releases/latest"),
-        "headers": { "Accept": "application/vnd.github+json" },
+        "headers": {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "Equicord/2.0",
+        },
     });
     rest::external(&request, |result| {
         let release: Value = match result {
-            Ok(response) if response.status == 200 => response.json(),
+            Ok(response) if response.status == 200 => match serde_json::from_str(&response.text) {
+                Ok(val) => val,
+                Err(_) => return finish(State::Failed("GitHub returned unreadable release data.")),
+            },
             Ok(response) if response.status == 404 => return finish(State::Failed("No release found on GitHub.")),
             other => return finish(failure(other)),
         };
-        let tag = release["tag_name"].as_str().unwrap_or_default();
+        let Some(tag) = release["tag_name"].as_str().filter(|s| !s.is_empty()) else {
+            return finish(State::Failed("GitHub release is missing a tag name."));
+        };
         let download = release["assets"]
             .as_array()
             .into_iter()
@@ -277,49 +324,60 @@ fn check() {
         let request = serde_json::json!({
             "method": "GET",
             "path": format!("https://api.github.com/repos/{REPO}/compare/{HASH}...{tag}"),
-            "headers": { "Accept": "application/vnd.github+json" },
+            "headers": {
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "Equicord/2.0",
+            },
         });
         rest::external(&request, move |result| {
             finish(match result {
-                Ok(response) if response.status == 200 => {
-                    let json = response.json();
-                    let commits = json["commits"].as_array().into_iter().flatten().rev().map(|commit| {
-                        let message = commit["commit"]["message"].as_str().unwrap_or_default();
-                        let sha = commit["sha"].as_str().unwrap_or_default();
-                        let author = commit["author"]["login"]
-                            .as_str()
-                            .or(commit["commit"]["author"]["name"].as_str())
-                            .unwrap_or("Unknown");
-                        (
-                            intern(message.lines().next().unwrap_or_default().to_owned()),
-                            intern(format!("{} by {author}", short(sha))),
-                        )
-                    });
-                    match (json["ahead_by"].as_u64(), download) {
-                        (Some(0), _) => State::UpToDate,
-                        (_, None) => State::Failed(intern(format!("The latest release has no {ASSET}."))),
-                        (_, download) => outdated(commits.collect(), download),
+                Ok(response) if response.status == 200 => match serde_json::from_str::<Value>(&response.text) {
+                    Ok(json) => {
+                        let commits = json["commits"].as_array().into_iter().flatten().rev().map(|commit| {
+                            let message = commit["commit"]["message"].as_str().unwrap_or_default();
+                            let sha = commit["sha"].as_str().unwrap_or_default();
+                            let author = commit["author"]["login"]
+                                .as_str()
+                                .or(commit["commit"]["author"]["name"].as_str())
+                                .unwrap_or("Unknown");
+                            Commit {
+                                short: intern(sha.get(..7).unwrap_or(sha).to_owned()),
+                                url: intern(format!("https://github.com/{REPO}/commit/{sha}")),
+                                by: intern(format!("by {author}")),
+                                message: intern(message.lines().next().unwrap_or_default().to_owned()),
+                            }
+                        });
+                        let list: Vec<Commit> = commits.collect();
+                        match (json["ahead_by"].as_u64(), download) {
+                            (Some(0), _) => State::UpToDate,
+                            (None, _) => State::Failed("GitHub returned incomplete comparison data."),
+                            (_, None) => State::Failed(intern(format!("The latest release has no {ASSET}."))),
+                            (_, download) => outdated(list, download),
+                        }
                     }
-                }
-                Ok(response) if response.status == 404 => State::Failed(github::NOT_ON_GITHUB),
+                    Err(_) => State::Failed("GitHub returned unreadable comparison data."),
+                },
+                Ok(response) if response.status == 404 => State::Failed("This build's commit is not on GitHub."),
                 other => failure(other),
             });
         });
     });
 }
 
-fn update() {
-    let mut state = lock(&STATE);
-    let State::Outdated(_, _, download) = &*state else {
-        return;
-    };
-    let download = download.clone();
-    *state = State::Updating("Updating...");
-    drop(state);
-    let Some((url, size)) = download else {
-        std::thread::spawn(rebuild);
-        return;
-    };
+fn is_valid_binary(bytes: &[u8]) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        bytes.starts_with(b"\xcf\xfa\xed\xfe")
+            || bytes.starts_with(b"\xca\xfe\xba\xbe")
+            || bytes.starts_with(b"\xbe\xba\xfe\xca")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        bytes.starts_with(MAGIC)
+    }
+}
+
+fn download_update(url: String, size: usize, redirects_left: u8) {
     let request = serde_json::json!({
         "method": "GET",
         "path": url,
@@ -327,9 +385,19 @@ fn update() {
     });
     rest::external(&request, move |result| match result {
         Ok(response) if (300..400).contains(&response.status) => {
-            set(State::Failed("Could not download the update (redirect)."))
+            let loc = response
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+                .map(|(_, v)| v.clone());
+            match loc {
+                Some(next) if redirects_left > 0 && next.starts_with("https://") => {
+                    download_update(next, size, redirects_left - 1);
+                }
+                _ => set(State::Failed("Could not download the update (redirect).")),
+            }
         }
-        Ok(response) if response.status == 200 && response.bytes.len() == size && response.bytes.starts_with(MAGIC) => {
+        Ok(response) if response.status == 200 && response.bytes.len() == size && is_valid_binary(&response.bytes) => {
             std::thread::spawn(move || {
                 let installed = module().and_then(|live| {
                     replace(&live, &response.bytes)
@@ -346,6 +414,21 @@ fn update() {
         }
         other => set(failure(other)),
     });
+}
+
+fn update() {
+    let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+    let State::Outdated(_, _, download) = &*state else {
+        return;
+    };
+    let download = download.clone();
+    *state = State::Updating("Updating...");
+    drop(state);
+    let Some((url, size)) = download else {
+        std::thread::spawn(rebuild);
+        return;
+    };
+    download_update(url, size, 4);
 }
 
 fn rebuild() {
@@ -436,7 +519,7 @@ pub fn start() {
             }
         }
     }
-    if cfg!(feature = "dev") && !AUTO_UPDATE.get() {
+    if cfg!(feature = "dev") && !settings_model::get("autoUpdate") {
         return;
     }
     AUTO.store(true, Ordering::Relaxed);
@@ -451,42 +534,57 @@ pub fn start() {
 }
 
 pub fn render(g: &Gpui) -> Div {
-    if matches!(*lock(&STATE), State::Idle) {
+    if matches!(*STATE.lock().unwrap_or_else(|err| err.into_inner()), State::Idle) {
         check();
     }
     let page = g.child(
         g.stack(16.0),
         g.text_block(
-            "Update Preferences",
-            "Control how Equicord keeps itself up to date. You can choose to update automatically in the background or be notified when new updates are available.",
+            &SharedString::new("Update Preferences"),
+            &SharedString::new("Control how Equicord keeps itself up to date. You can choose to update automatically in the background or be notified when new updates are available."),
         ),
     );
     let page = g.child(
         page,
         g.switch_row(
-            AUTO_UPDATE.key,
+            "autoUpdate",
             "Automatically update",
             if cfg!(feature = "dev") {
                 "When enabled, Equicord checks for new commits when Discord starts. Dev builds are never rebuilt automatically."
             } else {
                 "When enabled, Equicord will automatically download and install updates in the background without asking for confirmation. You'll need to restart Discord to apply the changes."
             },
-            AUTO_UPDATE.get(),
+            settings_model::get("autoUpdate"),
             settings_model::set,
         ),
     );
     let page = g.child(
         page,
         g.switch_with(
-            AUTO_UPDATE_NOTIFICATION.key,
-            AUTO_UPDATE_NOTIFICATION.label,
+            "autoUpdateNotification",
+            "Get notified when an automatic update completes",
             "Receive a notification when Equicord finishes downloading an update in the background, so you know when to restart Discord.",
-            AUTO_UPDATE_NOTIFICATION.get(),
-            if AUTO_UPDATE.get() { Access::Enabled } else { Access::Disabled },
+            settings_model::get("autoUpdateNotification"),
+            !settings_model::get("autoUpdate"),
             settings_model::set,
         ),
     );
-    let [hash, commit] = github::build();
+    static COMMIT: OnceLock<[&'static str; 2]> = OnceLock::new();
+    let [hash, commit] = *COMMIT.get_or_init(|| {
+        if HASH.is_empty() {
+            [
+                format!("(v{})", env!("CARGO_PKG_VERSION")),
+                format!("commit\x1f{REPO_URL}"),
+            ]
+            .map(intern)
+        } else {
+            [
+                format!("({})", HASH.get(..7).unwrap_or(HASH)),
+                format!("https://github.com/{REPO}/commit/{HASH}"),
+            ]
+            .map(intern)
+        }
+    });
     let source = match cfg!(feature = "dev") {
         true => (SOURCE, None),
         false => (REPO, Some(REPO_URL)),
@@ -495,53 +593,81 @@ pub fn render(g: &Gpui) -> Div {
     let page = g.child(
         page,
         g.text_block(
-            "Repository",
-            if cfg!(feature = "dev") {
+            &SharedString::new("Repository"),
+            &SharedString::new(if cfg!(feature = "dev") {
                 "This is the source checkout Equicord rebuilds from."
             } else {
                 "This is the GitHub repository where Equicord fetches updates from."
-            },
+            }),
         ),
     );
-    let page = g.child(
-        page,
-        g.rich_text(&[source, (hash, Some(commit))], 14.0, LINK, |url| {
-            super::equicord::open(OsStr::new(url))
-        }),
-    );
+    let open_url = |arg: &'static str| {
+        let url = arg.split_once('\x1f').map_or(arg, |(_, url)| url);
+        super::equicord::open(OsStr::new(url));
+    };
+    let page = g.child(page, g.rich_text(&[source, (hash, Some(commit))], 14.0, LINK, open_url));
     let page = g.child(page, g.divider());
-    let state = lock(&STATE);
-    let status = match &*state {
+    let state = STATE.lock().unwrap_or_else(|err| err.into_inner()).clone();
+    let status = match &state {
         State::Idle | State::Checking => "Checking for updates...",
         State::UpToDate => "You're running the latest version of Equicord.",
         State::Newer(_) => "Your local copy has more recent commits than the remote repository. This usually happens when you've made local changes. Please stash or reset them before updating.",
         State::Outdated(text, ..) => text,
         State::Updating(status) => status,
         State::Updated => "Successfully updated. Restart now to apply the changes?",
-        State::Failed(message) => message,
+        State::Failed(_) => "Could not complete the update check.",
     };
-    let page = g.child(page, g.text_block("Updates", status));
-    let page = match &*state {
-        State::Idle | State::Checking | State::Updating(_) => page,
-        State::Updated => g.child(page, g.button(g.div(), "Restart", Variant::Primary, relaunch::request)),
-        State::Outdated(..) => g.child(
+    let page = g.child(
+        page,
+        g.text_block(&SharedString::new("Updates"), &SharedString::new(status)),
+    );
+    let page = if let State::Failed(message) = &state {
+        let notice = g.rich_text(&[(message, None)], 14.0, RED, open_url);
+        g.child(page, g.notice("icons/Warning.svg", RED, notice))
+    } else {
+        page
+    };
+    let row = g.style(g.flex(g.div()), |style| style.px::<2>(style.layout.gap, 8.0));
+    let page = match &state {
+        State::Idle | State::Checking => g.child(
             page,
-            g.action_row(
-                false,
-                None,
-                &[("Check for Updates", "", 0.0, check), ("Update Now", "", 0.0, update)],
-            ),
+            g.button_with(row, "Checking...", PRIMARY, SMALL, false, None, true, check),
         ),
+        State::Updating(label) => {
+            let row = g.button_with(row, "Check for Updates", SECONDARY, SMALL, false, None, true, check);
+            g.child(
+                page,
+                g.button_with(row, label, PRIMARY, SMALL, false, None, true, update),
+            )
+        }
+        State::Updated => g.child(
+            page,
+            g.button_with(row, "Restart", PRIMARY, SMALL, false, None, false, relaunch::request),
+        ),
+        State::Outdated(..) => {
+            let row = g.button_with(row, "Check for Updates", SECONDARY, SMALL, false, None, false, check);
+            g.child(
+                page,
+                g.button_with(row, "Update Now", PRIMARY, SMALL, false, None, false, update),
+            )
+        }
         _ => g.child(
             page,
-            g.action_row(false, None, &[("Check for Updates", "", 0.0, check)]),
+            g.button_with(row, "Check for Updates", PRIMARY, SMALL, false, None, false, check),
         ),
     };
-    let page = match &*state {
+    let page = match &state {
         State::Newer(commits) | State::Outdated(_, commits, _) => {
-            let list = commits.iter().fold(g.stack(12.0), |list, &(message, detail)| {
-                let commit = g.child(g.stack(2.0), g.text(message, 14.0, 600.0, TEXT));
-                g.child(list, g.child(commit, g.text(detail, 12.0, 0.0, MUTED)))
+            let list = commits.iter().fold(g.stack(8.0), |list, entry| {
+                let target = intern(format!("commit\x1f{}", entry.url));
+                let header = g.rich_text(
+                    &[(entry.short, Some(target)), (entry.by, None)],
+                    12.0,
+                    LINK,
+                    open_url,
+                );
+                let card = g.child(g.card(4.0, 12.0, SURFACE, true), header);
+                g.child(list, g.child(card, g.text(entry.message, 14.0, 0.0, TEXT)))
             });
             g.child(page, list)
         }
@@ -561,32 +687,17 @@ mod tests {
         fn FreeLibrary(module: *mut c_void) -> i32;
     }
 
-    #[test]
-    fn no_check_runs_while_one_is_under_way_or_an_update_waits_for_its_restart() {
-        for state in [State::Checking, State::Updating("Downloading"), State::Updated] {
-            assert!(!may_check(&state));
-        }
-        for state in [
-            State::Idle,
-            State::UpToDate,
-            State::Newer(Vec::new()),
-            State::Outdated("1 update available", Vec::new(), None),
-            State::Failed("made-up failure"),
-        ] {
-            assert!(may_check(&state));
-        }
-    }
-
     #[cfg(windows)]
     #[test]
     fn a_loaded_dll_is_replaced_and_its_leftover_kept_aside() {
+        use std::os::windows::ffi::OsStrExt;
         let dir = std::env::temp_dir().join(format!("eq-updater-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let live = dir.join("version.dll");
         let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
         fs::copy(system.join("version.dll"), &live).unwrap();
-        let name = crate::utils::sys::wide(&live);
+        let name: Vec<u16> = live.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: a copy of a system DLL with no side effects on load, freed below.
         let handle = unsafe { LoadLibraryW(name.as_ptr()) };
         assert!(!handle.is_null());
@@ -607,6 +718,22 @@ mod tests {
         // SAFETY: the handle came from LoadLibraryW above.
         unsafe { FreeLibrary(handle) };
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_check_runs_while_one_is_under_way_or_an_update_waits_for_its_restart() {
+        for state in [State::Checking, State::Updating("Downloading"), State::Updated] {
+            assert!(!may_check(&state));
+        }
+        for state in [
+            State::Idle,
+            State::UpToDate,
+            State::Newer(Vec::new()),
+            State::Outdated("1 update available", Vec::new(), None),
+            State::Failed("made-up failure"),
+        ] {
+            assert!(may_check(&state));
+        }
     }
 
     #[test]

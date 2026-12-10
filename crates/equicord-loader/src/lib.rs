@@ -1,10 +1,7 @@
 mod api;
-#[cfg(any(windows, target_os = "linux"))]
 mod bridge;
-#[cfg(any(windows, target_os = "linux"))]
 mod components;
 mod patches;
-#[cfg(any(windows, target_os = "linux"))]
 mod plugins;
 #[cfg(windows)]
 mod proxy;
@@ -20,14 +17,12 @@ const SAVED_ANSWERS_MAX: u64 = 4 << 20;
 const STALE_ANSWERS: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
 const SAVE_ANSWERS_AFTER: [std::time::Duration; 3] = [
     std::time::Duration::ZERO,
-    std::time::Duration::from_secs(60),
-    std::time::Duration::from_secs(600),
+    std::time::Duration::from_secs(15),
+    std::time::Duration::from_secs(120),
 ];
 
 fn restore_answers(host: &Image) -> Option<(PathBuf, String)> {
-    let path = home()
-        .join("cache")
-        .join(format!("locate-{}.bin", host.build()?.cache_name()));
+    let path = home().join("cache").join(format!("locate-{}.bin", host.build()?));
     let saved = std::fs::File::open(&path).and_then(|file| {
         let mut saved = Vec::new();
         file.take(SAVED_ANSWERS_MAX + 1).read_to_end(&mut saved)?;
@@ -75,142 +70,213 @@ fn save_answers(host: &Image, path: &Path) -> Option<String> {
     Some(format!("locate cache: saved {} bytes for the next launch", saved.len()))
 }
 
-fn on_host(host: Option<&Image>, name: &str, install: impl FnOnce(&Image) -> String) -> String {
-    host.map_or_else(|| format!("{name}: host image not found"), install)
-}
-
 fn on_attach() {
     let host = Image::host();
     let answers = host.as_ref().and_then(restore_answers);
-    #[cfg(any(windows, target_os = "linux"))]
     plugins::register_native();
-    let mut status = vec![on_host(host.as_ref(), "gate", patches::gate::open)];
+    let mut status = vec![host
+        .as_ref()
+        .map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open)];
     status.extend(answers.iter().map(|(_, restored)| restored.clone()));
-    #[cfg(any(windows, target_os = "linux"))]
     status.extend(host.as_ref().map(bridge::patch_builtins).unwrap_or_default());
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if plugins::devtools::PLUGIN.enabled() {
-        status.push(on_host(host.as_ref(), "devtools", plugins::devtools::enable));
+        status.push(host.as_ref().map_or_else(
+            || "devtools: host image not found".to_owned(),
+            plugins::devtools::enable,
+        ));
     }
-    #[cfg(any(windows, target_os = "linux"))]
-    status.push(api::stores::install());
-    #[cfg(any(windows, target_os = "linux"))]
-    status.push(on_host(host.as_ref(), "gateway", patches::gateway::install));
-    #[cfg(any(windows, target_os = "linux"))]
-    status.push(on_host(host.as_ref(), "input", patches::input::install));
-    #[cfg(windows)]
-    status.push(on_host(host.as_ref(), "rest", api::rest::install));
-    #[cfg(windows)]
-    status.push(on_host(host.as_ref(), "typing", patches::typing::install));
-    #[cfg(any(windows, target_os = "linux"))]
-    status.push(on_host(host.as_ref(), "notifications", api::notifications::install));
-    #[cfg(windows)]
-    status.push(on_host(host.as_ref(), "messages", patches::messages::install));
-    #[cfg(windows)]
-    status.push(on_host(host.as_ref(), "context menus", patches::context_menus::install));
-    #[cfg(windows)]
-    status.push(on_host(host.as_ref(), "chat bar", patches::chat_bar::install));
-    #[cfg(windows)]
-    status.push(on_host(
-        host.as_ref(),
-        "message popover",
-        patches::message_popover::install,
+    status.push(
+        host.as_ref()
+            .map_or_else(|| "gateway: host image not found".to_owned(), patches::gateway::install),
+    );
+    #[cfg(any(windows, target_os = "macos"))]
+    status.push(
+        host.as_ref()
+            .map_or_else(|| "rest: host image not found".to_owned(), api::rest::install),
+    );
+    #[cfg(any(windows, target_os = "macos"))]
+    status.push(
+        host.as_ref()
+            .map_or_else(|| "typing: host image not found".to_owned(), patches::typing::install),
+    );
+    #[cfg(any(windows, target_os = "macos"))]
+    status.push(host.as_ref().map_or_else(
+        || "notifications: host image not found".to_owned(),
+        api::notifications::install,
     ));
-    #[cfg(windows)]
-    status.push(on_host(
-        host.as_ref(),
-        "message render",
-        patches::message_render::install,
+    #[cfg(target_arch = "aarch64")]
+    status.push(host.as_ref().map_or_else(
+        || "context_menu: host image not found".to_owned(),
+        components::context_menu::install,
     ));
-    #[cfg(windows)]
-    status.push(on_host(host.as_ref(), "profiles", patches::profiles::install));
-    #[cfg(windows)]
-    status.push(on_host(host.as_ref(), "member list", patches::member_list::install));
-    #[cfg(windows)]
-    status.push(on_host(host.as_ref(), "header bar", patches::header_bar::install));
-    #[cfg(windows)]
-    status.push(on_host(host.as_ref(), "user area", patches::user_area::install));
-    #[cfg(windows)]
-    status.push(on_host(host.as_ref(), "server list", patches::server_list::install));
-    #[cfg(windows)]
-    status.push(on_host(host.as_ref(), "channel list", patches::channel_list::install));
-    #[cfg(any(windows, target_os = "linux"))]
-    status.push(on_host(host.as_ref(), "notrack", plugins::notrack::events::install));
+    #[cfg(target_arch = "aarch64")]
+    status.push(host.as_ref().map_or_else(
+        || "commands: host image not found".to_owned(),
+        components::commands::install,
+    ));
+    #[cfg(target_arch = "aarch64")]
+    status.push(host.as_ref().map_or_else(
+        || "badges: host image not found".to_owned(),
+        components::badges::install,
+    ));
+    #[cfg(target_arch = "aarch64")]
+    status.push(host.as_ref().map_or_else(
+        || "banner: host image not found".to_owned(),
+        components::banner::install,
+    ));
+    #[cfg(target_arch = "aarch64")]
+    status.push(host.as_ref().map_or_else(
+        || "chat_bar: host image not found".to_owned(),
+        components::chat_bar::install,
+    ));
+    #[cfg(target_arch = "aarch64")]
+    status.push(host.as_ref().map_or_else(
+        || "header_bar: host image not found".to_owned(),
+        components::header_bar::install,
+    ));
+    #[cfg(target_arch = "aarch64")]
+    status.push(host.as_ref().map_or_else(
+        || "user_area: host image not found".to_owned(),
+        components::user_area::install,
+    ));
+    #[cfg(target_arch = "aarch64")]
+    status.push(host.as_ref().map_or_else(
+        || "message_popover: host image not found".to_owned(),
+        components::message_popover::install,
+    ));
+    #[cfg(target_arch = "aarch64")]
+    status.push(host.as_ref().map_or_else(
+        || "profile_sections: host image not found".to_owned(),
+        components::profile_sections::install,
+    ));
+    #[cfg(target_arch = "aarch64")]
+    status.push(host.as_ref().map_or_else(
+        || "server_list: host image not found".to_owned(),
+        components::server_list::install,
+    ));
+    #[cfg(target_arch = "aarch64")]
+    status.push(host.as_ref().map_or_else(
+        || "member_list: host image not found".to_owned(),
+        components::member_list::install,
+    ));
+    #[cfg(target_arch = "aarch64")]
+    status.push(host.as_ref().map_or_else(
+        || "message_row: host image not found".to_owned(),
+        components::message_row::install,
+    ));
+    #[cfg(target_arch = "aarch64")]
+    status.push(host.as_ref().map_or_else(
+        || "theme_engine: host image not found".to_owned(),
+        components::theme_engine::install,
+    ));
+    #[cfg(target_arch = "aarch64")]
+    status.extend(host.as_ref().map_or_else(
+        || vec!["native_plugins: host image not found".to_owned()],
+        patches::native_plugins::install,
+    ));
+    #[cfg(any(windows, target_os = "macos"))]
+    status.push(host.as_ref().map_or_else(
+        || "messages: host image not found".to_owned(),
+        patches::messages::install,
+    ));
+    status.push(host.as_ref().map_or_else(
+        || "notrack: host image not found".to_owned(),
+        plugins::notrack::events::install,
+    ));
     // Install the sidebar before Phoenix can open settings.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let settings = host.as_ref().map(components::settings::install);
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if let (Some(host), Some(Ok(_))) = (&host, &settings) {
         status.push(components::artwork::install(host));
     }
     #[cfg(target_os = "linux")]
     status.push(plugins::notrack::install());
-    #[cfg(target_os = "macos")]
-    status.push("themes: off, Equicord runs nothing on Phoenix's main thread on macOS yet".to_owned());
-    #[cfg(any(windows, target_os = "linux"))]
     if let (Some(host), true) = (&host, plugins::build_expiry::PLUGIN.enabled()) {
         status.push(plugins::build_expiry::disable(host));
     }
     std::thread::spawn(move || {
-        log(&format!(
-            "loaded into {}",
-            std::env::current_exe().map_or_else(|_| "the host".into(), |p| p.display().to_string())
-        ));
-        log(&format!(
-            "Equicord {} on {} {}",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        ));
-        for line in status {
-            log(&line);
-        }
-        log(&utils::hook::self_test());
-        #[cfg(any(windows, target_os = "linux"))]
-        {
-            match &settings {
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            log(&format!(
+                "loaded into {}",
+                std::env::current_exe().map_or_else(|_| "the host".into(), |p| p.display().to_string())
+            ));
+            log(&format!(
+                "Equicord {} on {} {}",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ));
+            for line in status {
+                log(&line);
+            }
+            run_startup_step("hook::self_test", || log(&utils::hook::self_test()));
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            run_startup_step("settings", || match &settings {
                 Some(Ok(installed)) => {
                     log(&installed.status);
                     api::recognition::start();
+                    api::styles::sync_online_themes_async();
+                    api::styles::start_watcher();
                     components::settings::tabs::updater::start();
+                    components::settings::tabs::cloud::start();
                 }
                 Some(Err(err)) => log(&format!("settings: {err}")),
                 None => {}
-            }
+            });
+            #[cfg(not(target_os = "linux"))]
+            run_startup_step("notrack", || log(&plugins::notrack::install()));
+            #[cfg(target_os = "macos")]
+            run_startup_step("macos_appkit", || log(&patches::macos_appkit::install()));
             #[cfg(windows)]
-            log(&plugins::notrack::install());
-            bridge::start();
-        }
-        #[cfg(windows)]
-        {
-            log(&patches::krisp::install());
-            log(&on_host(host.as_ref(), "actions", api::actions::install));
-            log(&on_host(host.as_ref(), "composer", api::composer::install));
-            patches::ctrl_q::install();
-        }
-        #[cfg(any(windows, target_os = "linux"))]
-        if let (Some(host), Some(Ok(installed))) = (&host, settings) {
-            if let Err(err) = components::gpui::prepare(host, installed.developer_mode) {
-                log(&format!("settings: GPUI controls unavailable: {err}"));
+            run_startup_step("windows_patches", || {
+                log(&patches::krisp::install());
+                patches::ctrl_q::install();
+            });
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            if let (Some(host), Some(Ok(installed))) = (&host, &settings) {
+                run_startup_step("gpui::prepare", || {
+                    if let Err(err) = components::gpui::prepare(host, installed.developer_mode) {
+                        log(&format!("settings: GPUI controls unavailable: {err}"));
+                    }
+                });
             }
-        }
-        #[cfg(windows)]
-        if let Some(host) = &host {
-            api::users::prepare(host);
-        }
-        #[cfg(any(windows, target_os = "linux"))]
-        if let Some(host) = &host {
-            log(&patches::themes::start(host));
-        }
-        if let (Some(host), Some((path, _))) = (&host, &answers) {
-            for wait in SAVE_ANSWERS_AFTER {
-                std::thread::sleep(wait);
-                if let Some(saved) = save_answers(host, path) {
-                    log(&saved);
+            #[cfg(any(windows, target_os = "macos"))]
+            if let Some(host) = &host {
+                run_startup_step("users::prepare", || api::users::prepare(host));
+            }
+            run_startup_step("bridge::start", bridge::start);
+            if let Some(host) = &host {
+                run_startup_step("release_tables", || {
+                    host.release_tables();
+                    utils::sys::release_memory_pressure();
+                });
+            }
+            if let (Some(host), Some((path, _))) = (&host, &answers) {
+                for wait in SAVE_ANSWERS_AFTER {
+                    std::thread::sleep(wait);
+                    run_startup_step("save_answers", || {
+                        if let Some(saved) = save_answers(host, path) {
+                            log(&saved);
+                        }
+                        host.release_tables();
+                        utils::sys::release_memory_pressure();
+                    });
                 }
             }
+        })) {
+            let why = panic_text(panic.as_ref());
+            log(&format!("startup thread stopped by a panic: {why}"));
         }
     });
+}
+
+fn run_startup_step(name: &str, f: impl FnOnce()) {
+    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        let why = panic_text(panic.as_ref());
+        log(&format!("startup step `{name}` panicked: {why}"));
+    }
 }
 
 fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
@@ -255,7 +321,9 @@ fn first_loader_in_this_process() -> bool {
         fn GetLastError() -> u32;
     }
     const ERROR_ALREADY_EXISTS: u32 = 183;
-    let name = utils::sys::wide(format!("Local\\Equicord-loader-{}", std::process::id()));
+    let name: Vec<u16> = format!("Local\\Equicord-loader-{}\0", std::process::id())
+        .encode_utf16()
+        .collect();
     // SAFETY: the name is null-terminated, and the handle is kept open for the life of the process on purpose.
     unsafe {
         CreateMutexW(std::ptr::null(), 0, name.as_ptr());
@@ -295,7 +363,8 @@ static CTOR: extern "C" fn() = {
 static CTOR: extern "C" fn() = {
     extern "C" fn ctor() {
         if !std::env::current_exe().is_ok_and(|path| {
-            path.file_name().is_some_and(|name| name == "Discord")
+            path.file_name()
+                .is_some_and(|name| name == "Discord" || name == "Discord Development")
                 && path.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS"))
         }) {
             return;
@@ -305,6 +374,7 @@ static CTOR: extern "C" fn() = {
             log("macOS: skipping the image before Phoenix's malloc re-exec");
             return;
         }
+        patches::relaunch::remember_preload();
         std::env::remove_var("DYLD_INSERT_LIBRARIES");
         log("macOS: attaching to the re-exec'd Phoenix image");
         attach();
@@ -331,19 +401,6 @@ pub(crate) fn home() -> PathBuf {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
-pub(crate) fn phoenix_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("DiscordPhoenix");
-    #[cfg(target_os = "linux")]
-    let dir = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?
-        .join("discord-phoenix");
-    Some(dir)
-}
-
 pub(crate) fn log(message: &str) {
     let dir = home();
     let _ = std::fs::create_dir_all(&dir);
@@ -358,22 +415,6 @@ pub(crate) fn log(message: &str) {
             .as_millis();
         let line = format!("[loader] {message} (pid {}, unix_ms {timestamp})\n", std::process::id());
         let _ = file.write_all(line.as_bytes());
-    }
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-pub(crate) struct LogOnce(std::sync::OnceLock<()>);
-
-#[cfg(any(windows, target_os = "linux"))]
-impl LogOnce {
-    pub(crate) const fn new() -> LogOnce {
-        LogOnce(std::sync::OnceLock::new())
-    }
-
-    pub(crate) fn log(&self, message: impl FnOnce() -> String) {
-        if self.0.set(()).is_ok() {
-            log(&message());
-        }
     }
 }
 
