@@ -20,11 +20,13 @@ the binaries.
 
 ## Setup
 
-The update server's address is not in the repository. Put the manifest address
-template in `tools/equicord-images/manifest-url.local` (git ignores that file)
-as one line, with `{platform}`, `{arch}` and `{channel}` where those values
-go. `EQUICORD_IMAGES_MANIFEST_URL` overrides
-the file. Without either, the tool stops and says which file to create.
+The update server's address is not in the repository. Put its address in
+`tools/equicord-images/manifest-url.local` (git ignores that file), or set
+`EQUICORD_IMAGES_MANIFEST_URL`. Use either a manifest template with
+`{platform}`, `{arch}` and `{channel}`, or a direct Discord Tracker index URL.
+For the tracker, the tool reads `latest.phoenix` and selects the requested
+platform and architecture. Without either address, the tool stops and says
+which file to create.
 
 The loader build needs the bundled plugins, so run `pnpm install` and
 `pnpm run bundle` in `plugins/` once first.
@@ -74,16 +76,20 @@ starts do not get the address. A failed run is the alert.
 ## What it checks
 
 Each package goes to `phoenix-images/<platform>-<arch>/` in the repository
-root, which git ignores. The download is https only, capped at the size the
-manifest gives and checked against its sha256. The package is a Brotli tar
-holding `delta_manifest.json` and a `files` folder. Unpacking refuses links,
-devices, absolute paths, `..`, names Windows cannot hold and anything outside
+root, which git ignores. The download is https only and capped at 2 GiB. A
+manifest template supplies the package size and sha256, which the tool checks.
+A Discord Tracker index does not supply those values, so the tool computes a
+local sha256 for caching; this does not authenticate the package. The package
+is a Brotli tar holding `delta_manifest.json` and a `files` folder. Unpacking
+refuses links, devices, absolute paths, `..`, names Windows cannot hold and anything outside
 those two entries, stops at 3 GiB, and every file must match its hash in the
 manifest with nothing missing or extra. It unpacks into a temporary folder and
 renames it to the version only when all of that passed, with a marker holding
-the package sha256, then drops the package. A later run reuses a version folder
-only when its marker matches the manifest. A missing marker or another hash
-means a fresh fetch, a matching marker without the binary is reported as such.
+the package sha256, then drops the package. A manifest template lets a later
+run compare that marker with the publisher's hash. The tracker supplies no
+publisher hash, so its cache uses the version and a valid local marker instead.
+A missing marker means a fresh fetch; a matching marker without the binary is
+reported as such.
 
 Old versions are not cleaned up. Delete `phoenix-images/` to get the space
 back (about 2.5 GB for the three platforms).

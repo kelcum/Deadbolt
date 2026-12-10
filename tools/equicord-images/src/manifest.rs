@@ -89,8 +89,8 @@ impl<'de> Deserialize<'de> for Version {
 pub struct Package {
     pub version: Version,
     pub url: String,
-    pub size: u64,
-    pub sha256: Sha256,
+    pub size: Option<u64>,
+    pub sha256: Option<Sha256>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -105,6 +105,8 @@ pub enum ManifestError {
     EmptyPackage,
     PackageTooLarge(u64),
     UnsupportedVersion(u32),
+    MissingPhoenixTarget(String),
+    InvalidPhoenixVersion,
 }
 
 impl fmt::Display for ManifestError {
@@ -135,6 +137,10 @@ impl fmt::Display for ManifestError {
             ManifestError::UnsupportedVersion(version) => {
                 write!(f, "delta_manifest.json has manifest_version {version}, only 1 is known")
             }
+            ManifestError::MissingPhoenixTarget(target) => {
+                write!(f, "the tracker has no Phoenix image for {target}")
+            }
+            ManifestError::InvalidPhoenixVersion => write!(f, "the tracker has an invalid Phoenix version"),
         }
     }
 }
@@ -171,8 +177,50 @@ pub fn parse_update(bytes: &[u8]) -> Result<Package, ManifestError> {
     Ok(Package {
         version: full.host_version,
         url: full.url,
-        size: full.package_size,
-        sha256: full.package_sha256,
+        size: Some(full.package_size),
+        sha256: Some(full.package_sha256),
+    })
+}
+
+#[derive(Deserialize)]
+struct RawPhoenixIndex {
+    latest: RawLatest,
+}
+
+#[derive(Deserialize)]
+struct RawLatest {
+    phoenix: BTreeMap<String, BTreeMap<String, RawPhoenixTarget>>,
+}
+
+#[derive(Deserialize)]
+struct RawPhoenixTarget {
+    version: String,
+    url: String,
+}
+
+pub fn parse_phoenix_index(bytes: &[u8], target: crate::target::Target) -> Result<Package, ManifestError> {
+    let raw: RawPhoenixIndex = serde_json::from_slice(bytes).map_err(|err| ManifestError::Answer {
+        category: err.classify(),
+        line: err.line(),
+        column: err.column(),
+    })?;
+    let entry = raw
+        .latest
+        .phoenix
+        .get(target.os.server_name())
+        .and_then(|arches| arches.get(target.arch.server_name()))
+        .ok_or_else(|| ManifestError::MissingPhoenixTarget(target.to_string()))?;
+    if !entry.url.starts_with("https://") {
+        return Err(ManifestError::NotHttps);
+    }
+    let parts: Option<Vec<u32>> = entry.version.split('.').map(|part| part.parse().ok()).collect();
+    let parts = parts.filter(|parts| !parts.is_empty() && parts.len() <= MAX_VERSION_PARTS);
+    let version = Version(parts.ok_or(ManifestError::InvalidPhoenixVersion)?);
+    Ok(Package {
+        version,
+        url: entry.url,
+        size: None,
+        sha256: None,
     })
 }
 
@@ -252,8 +300,8 @@ mod tests {
         let package = parse_update(update("https://example.invalid/pkg/full.distro", 246205679).as_bytes()).unwrap();
         assert_eq!(package.version.to_string(), "2.0.4242");
         assert_eq!(package.url, "https://example.invalid/pkg/full.distro");
-        assert_eq!(package.size, 246205679);
-        assert_eq!(package.sha256.to_string(), ABC);
+        assert_eq!(package.size, Some(246205679));
+        assert_eq!(package.sha256, Some(Sha256::parse_hex(ABC).unwrap()));
     }
 
     #[test]

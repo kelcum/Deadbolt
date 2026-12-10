@@ -28,6 +28,12 @@ pub enum TemplateError {
 #[derive(Debug)]
 pub struct ManifestTemplate(String);
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Targeted,
+    PhoenixIndex,
+}
+
 impl ManifestTemplate {
     pub fn load(file: &Path, env: Option<OsString>) -> Result<Self, TemplateError> {
         if let Some(value) = env.filter(|value| !value.is_empty()) {
@@ -53,13 +59,30 @@ impl ManifestTemplate {
         if !text.starts_with("https://") {
             return Err(TemplateError::NotHttps(source));
         }
-        if let Some(placeholder) = PLACEHOLDERS.into_iter().find(|placeholder| !text.contains(placeholder)) {
-            return Err(TemplateError::MissingPlaceholder { source, placeholder });
+        let placeholders = PLACEHOLDERS
+            .iter()
+            .filter(|placeholder| text.contains(**placeholder))
+            .count();
+        if placeholders != 0 && placeholders != PLACEHOLDERS.len() {
+            if let Some(placeholder) = PLACEHOLDERS.into_iter().find(|placeholder| !text.contains(placeholder)) {
+                return Err(TemplateError::MissingPlaceholder { source, placeholder });
+            }
         }
         Ok(ManifestTemplate(text.to_owned()))
     }
 
+    pub fn kind(&self) -> Kind {
+        if PLACEHOLDERS.iter().all(|placeholder| self.0.contains(placeholder)) {
+            Kind::Targeted
+        } else {
+            Kind::PhoenixIndex
+        }
+    }
+
     pub fn address(&self, target: Target) -> String {
+        if self.kind() == Kind::PhoenixIndex {
+            return self.0.clone();
+        }
         self.0
             .replace("{platform}", target.os.server_name())
             .replace("{arch}", target.arch.server_name())

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sha2::Digest;
 
-use crate::manifest::{Package, Sha256};
+use crate::manifest::{Package, Sha256, MAX_PACKAGE_SIZE};
 use crate::path_error::PathError;
 
 const MAX_MANIFEST_ANSWER: u64 = 1 << 20;
@@ -19,6 +19,13 @@ pub enum FetchError {
     Io(PathError),
     Verify(VerifyError),
     ContentLength { expected: u64, announced: u64 },
+    PackageTooLarge { limit: u64 },
+}
+
+#[derive(Clone, Copy)]
+pub struct DownloadInfo {
+    pub size: u64,
+    pub sha256: Sha256,
 }
 
 #[derive(Debug)]
@@ -62,28 +69,83 @@ impl Client {
             .map_err(FetchError::Http)
     }
 
-    pub fn package(&self, package: &Package, part: &Path, dest: &Path) -> Result<(), FetchError> {
+    pub fn package(&self, package: &Package, part: &Path, dest: &Path) -> Result<DownloadInfo, FetchError> {
         let response = self.0.get(&package.url).call().map_err(FetchError::Http)?;
         let body = response.into_body();
-        if let Some(announced) = body.content_length().filter(|announced| *announced != package.size) {
-            return Err(FetchError::ContentLength {
-                expected: package.size,
-                announced,
-            });
+        if let Some(announced) = body.content_length() {
+            if let Some(expected) = package.size.filter(|expected| *expected != announced) {
+                return Err(FetchError::ContentLength { expected, announced });
+            }
+            if package.size.is_none() && announced > MAX_PACKAGE_SIZE {
+                return Err(FetchError::PackageTooLarge {
+                    limit: MAX_PACKAGE_SIZE,
+                });
+            }
         }
         let file = File::create(part).map_err(PathError::at(part))?;
         let mut writer = BufWriter::new(file);
-        let result = read_body(body, &mut writer, package.size, package.sha256)
-            .and_then(|()| writer.flush().map_err(VerifyError::Write))
+        let result = read_package_body(body, &mut writer, package.size, package.sha256)
+            .and_then(|info| writer.flush().map(|()| info).map_err(VerifyError::Write))
             .map_err(FetchError::Verify);
         drop(writer);
-        if let Err(err) = result {
-            let _ = fs::remove_file(part);
-            return Err(err);
-        }
+        let info = match result {
+            Ok(info) => info,
+            Err(err) => {
+                let _ = fs::remove_file(part);
+                return Err(err);
+            }
+        };
         fs::rename(part, dest).map_err(PathError::at(dest))?;
-        Ok(())
+        Ok(info)
     }
+}
+
+fn read_package_body(
+    body: ureq::Body,
+    writer: impl Write,
+    size: Option<u64>,
+    sha256: Option<Sha256>,
+) -> Result<DownloadInfo, VerifyError> {
+    match (size, sha256) {
+        (Some(size), Some(sha256)) => {
+            read_body(body, writer, size, sha256)?;
+            Ok(DownloadInfo { size, sha256 })
+        }
+        (None, None) => copy_limited(body.into_with_config().limit(MAX_PACKAGE_SIZE + 1).reader(), writer),
+        _ => Err(VerifyError::Read(io::Error::other(
+            "incomplete package integrity metadata",
+        ))),
+    }
+}
+
+fn copy_limited(reader: impl Read, mut writer: impl Write) -> Result<DownloadInfo, VerifyError> {
+    let mut reader = reader.take(MAX_PACKAGE_SIZE + 1);
+    let mut hasher = sha2::Sha256::new();
+    let mut buffer = vec![0u8; 256 * 1024];
+    let mut got = 0u64;
+    loop {
+        let read = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(VerifyError::Read(err)),
+        };
+        got += read as u64;
+        if got > MAX_PACKAGE_SIZE {
+            return Err(VerifyError::Long {
+                expected: MAX_PACKAGE_SIZE,
+            });
+        }
+        hasher.update(&buffer[..read]);
+        writer.write_all(&buffer[..read]).map_err(VerifyError::Write)?;
+    }
+    if got == 0 {
+        return Err(VerifyError::Short { expected: 1, got });
+    }
+    Ok(DownloadInfo {
+        size: got,
+        sha256: Sha256::from_hasher(hasher),
+    })
 }
 
 fn read_body(body: ureq::Body, writer: impl Write, size: u64, expected: Sha256) -> Result<(), VerifyError> {
@@ -183,6 +245,7 @@ impl fmt::Display for FetchError {
                     "the server announced {announced} bytes, the manifest says {expected}"
                 )
             }
+            FetchError::PackageTooLarge { limit } => write!(f, "the package is over the {limit} byte cap"),
         }
     }
 }
