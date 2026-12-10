@@ -1,6 +1,7 @@
 // What plugins add to the messages Phoenix shows. The render hook runs on the UI
 // thread every frame, so it only reads answers kept here. A message it has no
 // answer for is asked on the JS thread once, and shows the answer from the next frame on.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};

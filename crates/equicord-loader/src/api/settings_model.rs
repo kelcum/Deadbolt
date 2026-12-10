@@ -163,12 +163,14 @@ pub fn big_int(text: &str) -> Option<String> {
     })
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn hex_color(text: &str) -> bool {
     let hex = text.strip_prefix('#').unwrap_or(text);
     matches!(hex.len(), 3 | 6) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 // "Shift + Ctrl + K" as "ctrl+shift+k".
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn keybind(text: &str) -> Option<String> {
     const MODIFIERS: [(&str, &[&str]); 4] = [
         ("ctrl", &["ctrl", "control"]),

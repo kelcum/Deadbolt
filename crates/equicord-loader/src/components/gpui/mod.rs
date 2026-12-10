@@ -71,6 +71,7 @@ pub enum Variant {
     Danger = 2,
     DangerSecondary = 3,
     Positive = 4,
+    #[cfg_attr(not(windows), allow(dead_code))]
     IconOnly = 8,
 }
 
@@ -1018,8 +1019,8 @@ unsafe fn allocate<T>(align: usize, size: usize) -> *mut T {
     allocate(align, size)
 }
 
-#[cfg(windows)]
 // The IconName id of a path such as "icons/Bell.svg".
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn icon(path: &str) -> Option<u16> {
     ICONS.get()?.iter().find(|(name, _)| name == path).map(|&(_, id)| id)
 }
@@ -1071,6 +1072,7 @@ impl Gpui {
     }
 
     // Like button_for, with Phoenix's tooltip when this build has its fields. No click leaves it inert.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn tooltip_button(
         &self,
         parent: Div,
@@ -1100,6 +1102,7 @@ impl Gpui {
 
     // An icon-only Mana button that shows its label as a tooltip, or nothing when the icon is unknown.
     // arg doubles as the element ID, so it must be unique on the page.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn icon_button(
         &self,
         parent: Div,
@@ -1512,6 +1515,7 @@ impl Gpui {
     }
 
     // Without a color the text takes its parent's.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn inline_text(&self, text: &'static str, size: f32, color: Option<[f32; 4]>) -> Div {
         let mut line = self.style(self.div(), |style| {
             style.px::<1>(style.layout.font_size, size);
@@ -1709,6 +1713,7 @@ impl Gpui {
     }
 
     // element holds an AnyElement Phoenix built, which the Div takes over.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn push_any(&self, mut div: Div, element: &mut [u64; 4]) -> Div {
         // SAFETY: the caller passes an AnyElement that Phoenix's into_any built and nothing else owns.
         unsafe { self.push_element(&mut div, element) };

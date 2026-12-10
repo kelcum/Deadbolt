@@ -803,7 +803,7 @@ impl Image {
         }
     }
 
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn calls_after(&self, site: usize) -> Vec<usize> {
         let (start, end) = self.function_bounds(site).unwrap_or((site, site));
         self.calls_in(site, end)

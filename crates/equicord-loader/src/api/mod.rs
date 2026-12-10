@@ -10,6 +10,7 @@ pub mod context_menu;
 pub mod gateway;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod guild_badges;
+#[cfg(any(windows, target_os = "linux"))]
 pub mod keybinds;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod message_popover;

@@ -1,6 +1,7 @@
 // What plugins add to user profiles and member list rows. The hooks run on the UI thread every
 // frame, so they only read answers kept here. A user they have no answer for is asked on the JS
 // thread once, and shows the answer from the next frame on.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -185,6 +185,7 @@ impl Gpui {
     // A box at most height tall that scrolls its content, back to the end whenever version
     // changes. key keeps the offset from one draw to the next. Without the scroll field it
     // clips instead.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn scroll_box(&self, content: Div, key: &'static str, height: f32, version: u64) -> Div {
         static OFFSETS: Mutex<BTreeMap<&'static str, (usize, Option<u64>)>> = Mutex::new(BTreeMap::new());
         let scroll = HOVER.get().and_then(|hover| hover.scroll).zip(OVERLAY.get());

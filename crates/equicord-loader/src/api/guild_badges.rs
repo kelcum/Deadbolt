@@ -1,6 +1,7 @@
 // The badges plugins draw over the guild icons of the server list. The tile hook runs on the UI
 // thread every frame, so it only reads answers kept here. A guild without an answer is asked on
 // the JS thread once and shows the answer from the next frame on.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
