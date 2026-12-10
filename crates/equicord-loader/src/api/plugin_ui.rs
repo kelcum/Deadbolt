@@ -5,6 +5,7 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::{json, Value};
 
 use crate::api::settings_model::{big_int, hex_color, keybind, Kind};
+use crate::components::gpui::ModalSize;
 use crate::utils::sync::lock;
 
 const MOST_PARTS: usize = 64;
@@ -108,6 +109,7 @@ pub struct Modal {
     pub plugin: String,
     pub id: u32,
     pub title: String,
+    pub size: ModalSize,
     pub parts: Vec<Part>,
     pub buttons: Vec<Footer>,
 }
@@ -267,10 +269,17 @@ pub fn parse(plugin: &str, id: u32, spec: &Value) -> Result<Modal, String> {
     if buttons.len() > MOST_BUTTONS {
         return Err(format!("a modal has at most {MOST_BUTTONS} buttons"));
     }
+    let size = match spec["size"].as_str() {
+        None | Some("large") => ModalSize::Large,
+        Some("medium") => ModalSize::Medium,
+        Some("small") => ModalSize::Small,
+        Some(other) => return Err(format!("a modal's size is small, medium or large, not {other:?}")),
+    };
     Ok(Modal {
         plugin: plugin.to_owned(),
         id,
         title: text(&spec["title"]),
+        size,
         parts,
         buttons,
     })
@@ -459,6 +468,7 @@ mod tests {
         });
         let modal = parse("TestModal", 7, &spec).unwrap();
         assert_eq!(modal.title, "Log");
+        assert_eq!(modal.size, ModalSize::Large);
         assert_eq!(modal.parts.len(), 4);
         let Part::Field {
             kind,
@@ -496,6 +506,7 @@ mod tests {
     #[test]
     fn a_modal_spec_with_an_unknown_part_or_too_much_is_refused() {
         assert!(parse("TestModal", 1, &json!({ "body": [{ "type": "video" }] })).is_err());
+        assert!(parse("TestModal", 1, &json!({ "size": "huge" })).is_err());
         let parts: Vec<Value> = (0..=MOST_PARTS).map(|_| json!({ "type": "info" })).collect();
         assert!(parse("TestModal", 1, &json!({ "body": parts })).is_err());
         let lines: Vec<String> = (0..MOST_LINES + 5).map(|line| line.to_string()).collect();

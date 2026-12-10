@@ -231,6 +231,7 @@ modal.functions.views.modal_new = 0x8aa9ba0
 modal.functions.views.modal_size = 0x3d0
 modal.functions.views.on_close_offset = 0x240
 modal.functions.views.open_offset = 0x660
+modal.functions.views.size_offset = 0x3cb
 modal.functions.views.upgrade = 0x9a52d40
 modal.hosted_types.modal.0 = 0x14cde660
 modal.hosted_types.modal.1 = 0x14d19780

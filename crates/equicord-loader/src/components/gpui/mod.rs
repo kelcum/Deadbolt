@@ -15,7 +15,7 @@ pub use locate::{abi, anchor, asset_loader, call_target, install, readiness, sid
 use locate::{Basics, Builders, RasterArg, Style, BASICS, PREPARED};
 #[cfg(windows)]
 pub use modal::{close_panel, open_panel, redraw_all, redraw_view, set_panel, ViewRefusal};
-pub use modal::{prepare_modals, remember_workspace, Ask};
+pub use modal::{prepare_modals, remember_workspace, Ask, ModalSize};
 pub use widgets::Choice;
 
 #[repr(C, align(16))]

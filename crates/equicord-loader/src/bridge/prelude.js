@@ -576,6 +576,7 @@
     const modals = new Map();
     const modalSpec = options => ({
         title: String(options.title ?? ""),
+        size: options.size,
         body: (options.body ?? []).map(part => ({
             type: kindOf(part),
             title: part.displayName ?? "",

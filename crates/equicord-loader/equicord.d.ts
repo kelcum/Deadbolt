@@ -183,6 +183,8 @@ declare namespace Equicord {
 
     interface ModalOptions {
         title: string;
+        /** 400, 480 or 680 wide before UI scaling. large unless given. */
+        size?: "small" | "medium" | "large";
         /** At most 64 parts. */
         body?: ModalPart[];
         /** At most 4, under the body. A click closes the modal after onClick unless onClick returns false. */

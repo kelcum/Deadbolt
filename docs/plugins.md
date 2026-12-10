@@ -151,7 +151,7 @@ Phoenix has no React, so `COMPONENT` does not exist. Most components in Equicord
 
 ## Modals
 
-`equicord.modal.open({ title, body, buttons, onClose })` shows Phoenix's modal with the plugin's parts and returns `{ close(), update(options) }`. Parts are `string`, `textarea`, `color`, `keybind`, `list` and `keyvalue` fields with `value` and `onChange`, `button` and `info` as in settings, and `log`, lines of text in a box that scrolls back to the last line whenever the lines change. Buttons go under the body and close the modal after their `onClick` unless it returns `false`. `update` merges new options in and draws the modal again, which is how a log grows.
+`equicord.modal.open({ title, size, body, buttons, onClose })` shows Phoenix's modal with the plugin's parts and returns `{ close(), update(options) }`. Parts are `string`, `textarea`, `color`, `keybind`, `list` and `keyvalue` fields with `value` and `onChange`, `button` and `info` as in settings, and `log`, lines of text in a box that scrolls back to the last line whenever the lines change. Buttons go under the body and close the modal after their `onClick` unless it returns `false`. `update` merges new options in and draws the modal again, which is how a log grows. `size` is `small`, `medium` or `large` (the default), Discord's 400, 480 and 680 wide modals.
 
 Only one plugin modal shows at a time. Opening one closes the one before, and its `onClose` runs. Modals are Windows only for now.
 

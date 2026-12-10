@@ -20,7 +20,7 @@ use crate::api::{recognition, rest, users};
 #[cfg(windows)]
 use crate::components::artwork;
 #[cfg(windows)]
-use crate::components::gpui::{redraw_view, ViewRefusal};
+use crate::components::gpui::{redraw_view, ModalSize, ViewRefusal};
 use crate::components::gpui::{Choice, Div, Gpui};
 use crate::patches::relaunch;
 use crate::plugins::{self, Plugin};
@@ -485,9 +485,9 @@ fn shows(setting: &Setting) -> bool {
 }
 
 #[cfg(windows)]
-pub fn panel(g: &Gpui) -> (&'static str, Div) {
+pub fn panel(g: &Gpui) -> (&'static str, ModalSize, Div) {
     let Some(modal) = plugin_ui::modal() else {
-        return ("", g.div());
+        return ("", ModalSize::Large, g.div());
     };
     let mut body = g.stack(16.0);
     for (index, part) in modal.parts.into_iter().enumerate() {
@@ -546,7 +546,7 @@ pub fn panel(g: &Gpui) -> (&'static str, Div) {
         }
         body = g.child(body, buttons);
     }
-    (intern(modal.title), body)
+    (intern(modal.title), modal.size, body)
 }
 
 fn info(name: &'static str) -> (&'static str, &'static str) {
@@ -840,7 +840,7 @@ fn plain_row(g: &Gpui, setting: &'static Setting) -> Div {
             })
         };
         let disabled = plugin_ui::flags(setting.key).disabled;
-        if let Some(input) = (!disabled)
+        let field = (!disabled)
             .then(|| {
                 g.text_input(
                     input,
@@ -850,8 +850,9 @@ fn plain_row(g: &Gpui, setting: &'static Setting) -> Div {
                     edit,
                 )
             })
-            .flatten()
-        {
+            .flatten();
+        let typed = field.is_some();
+        if let Some(input) = field {
             controls = g.child(controls, input);
         } else if number {
             controls = g.child(controls, button("-", "-1", step));
@@ -863,7 +864,11 @@ fn plain_row(g: &Gpui, setting: &'static Setting) -> Div {
                 controls = g.child(controls, button("Paste", "paste", paste));
             }
         }
-        controls = g.child(controls, button("Reset", "reset", reset));
+        controls = if typed {
+            g.input_button(controls, intern(format!("{} reset", setting.key)), "Reset", reset)
+        } else {
+            g.child(controls, button("Reset", "reset", reset))
+        };
     }
     g.child(content, controls)
 }

@@ -13,7 +13,7 @@ use super::{
     CONTROLS,
 };
 use crate::utils::arguments::{self, Abi, Holding};
-use crate::utils::image::{choose, Image, Survivors};
+use crate::utils::image::{choose, unique, Image, Survivors};
 use crate::utils::sync::lock;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,11 +97,20 @@ struct Views {
 #[repr(C, align(16))]
 struct ModalBuffer([u8; 0x400]);
 
+// Mana's sm, md and lg modal sizes. Unset, Phoenix picks sm or md.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ModalSize {
+    Small = 0,
+    Medium = 1,
+    Large = 2,
+}
+
 pub type Content = fn(&Gpui, &'static str) -> Div;
 
 static MODALS: OnceLock<Modals> = OnceLock::new();
 static CONFIRM: OnceLock<ConfirmModal> = OnceLock::new();
 static VIEWS: OnceLock<Views> = OnceLock::new();
+static SIZE_FIELD: OnceLock<usize> = OnceLock::new();
 // Mana Button tooltip text (Option<SharedString>) and position (Option<u8>) offsets.
 static TOOLTIP: OnceLock<Tooltip> = OnceLock::new();
 struct Tooltip {
@@ -197,7 +206,7 @@ static WEAK: Mutex<[u8; 0x20]> = Mutex::new([0; 0x20]);
 static SHOWN: Mutex<Option<(&'static str, Content)>> = Mutex::new(None);
 const WORKSPACE_TYPE: &str = "discord_desktop_app_api::workspace::Workspace";
 #[cfg(windows)]
-pub type Panel = fn(&Gpui) -> (&'static str, Div);
+pub type Panel = fn(&Gpui) -> (&'static str, ModalSize, Div);
 #[cfg(windows)]
 static PANEL: OnceLock<(Panel, fn())> = OnceLock::new();
 #[cfg(windows)]
@@ -677,6 +686,9 @@ unsafe extern "C" fn render_view(sret: *mut u8, view: *const u8, window: *mut c_
     unsafe {
         let new: extern "C" fn(*mut u8, *const SharedString) = transmute(views.modal_new);
         new(modal.0.as_mut_ptr(), &SharedString::new(name));
+        if let Some(&field) = SIZE_FIELD.get() {
+            modal.0[field] = ModalSize::Large as u8;
+        }
         Gpui.callback(modal.0.as_mut_ptr().add(views.on_close), [0; 3], &VIEW_CLOSE_CALLBACK);
         let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(views.modal_child);
         child(built.0.as_mut_ptr(), modal.0.as_mut_ptr(), body.0.as_mut_ptr());
@@ -820,9 +832,9 @@ unsafe extern "C" fn render_panel(sret: *mut u8, view: *const u8, window: *mut c
             lookup(app as usize + entity.entities, generation, slot);
         }
     }
-    let (title, mut body) = match PANEL.get() {
+    let (title, size, mut body) = match PANEL.get() {
         Some(&(panel, _)) => with_window(app, window, || super::render_with_app(app, || panel(&Gpui))),
-        None => ("", Gpui.div()),
+        None => ("", ModalSize::Large, Gpui.div()),
     };
     let mut modal = ModalBuffer([0; 0x400]);
     let mut built = ModalBuffer([0; 0x400]);
@@ -830,6 +842,9 @@ unsafe extern "C" fn render_panel(sret: *mut u8, view: *const u8, window: *mut c
     unsafe {
         let new: extern "C" fn(*mut u8, *const SharedString) = transmute(views.modal_new);
         new(modal.0.as_mut_ptr(), &SharedString::new(title));
+        if let Some(&field) = SIZE_FIELD.get() {
+            modal.0[field] = size as u8;
+        }
         Gpui.callback(modal.0.as_mut_ptr().add(views.on_close), [0; 3], &PANEL_CLOSE_CALLBACK);
         let child: extern "C" fn(*mut u8, *mut u8, *mut u8) = transmute(views.modal_child);
         child(built.0.as_mut_ptr(), modal.0.as_mut_ptr(), body.0.as_mut_ptr());
@@ -1443,6 +1458,36 @@ fn prepare_views(image: &Image, app_api: AppApi, api_callers: &[usize], div_into
 }
 
 const MODAL_MIN: usize = 0x100;
+
+// Modals that set their size after building: devtools log import and add account (lg), boosting video (xxl).
+fn size_field(image: &Image, modal_size: usize) -> Result<usize, String> {
+    let writers: [(&[u8], u8); 3] = [
+        (b"devtools-overlay-logging-import-json", 2),
+        (b"MULTI_ACCOUNT_LOGIN_SUBTITLE", 2),
+        (b"video-modal-video", 4),
+    ];
+    choose(writers, Survivors::Agree, |(key, size)| {
+        let site = anchor(image, key)?;
+        let start = image.function_start(site).ok_or("size writer outside a function")?;
+        let near = site.saturating_sub(0x100)..site + 0x100;
+        let fields = code(image, start, near.end - start)?
+            .iter()
+            .filter(|ins| {
+                near.contains(&(ins.ip() as usize))
+                    && ins.mnemonic() == Mnemonic::Mov
+                    && ins.op0_kind() == OpKind::Memory
+                    && ins.memory_size() == MemorySize::UInt8
+                    && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
+                    && ins.op1_kind() == OpKind::Immediate8
+                    && ins.immediate8() == size
+            })
+            .map(|ins| ins.memory_displacement64() as usize)
+            .filter(|&field| (MODAL_MIN..modal_size).contains(&field))
+            .collect();
+        unique(fields, "Modal size store")
+    })
+    .named("Modal size field")
+}
 
 fn modal_into_any(image: &Image, args32: [Register; 4]) -> Result<(usize, usize), String> {
     let sites = hosted_type(image, "modal::Modal")?
@@ -2642,6 +2687,11 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
         Err(_) => {}
     }
     keep(&VIEWS, found.views, "view modals unavailable");
+    keep(
+        &SIZE_FIELD,
+        modal_into_any(image, abi(image).1).and_then(|(_, modal_size)| size_field(image, modal_size)),
+        "plugin modals keep the default width",
+    );
     MODALS.set(modals).map_err(|_| "modals already prepared".to_owned())
 }
 
@@ -3124,6 +3174,10 @@ mod tests {
         let (_, modal_size) = modal_into_any(&image, abi(&image).1).unwrap();
         pins.pin("modal_size", Size(modal_size));
         pins.pin("on_close_offset", Offset(v.on_close));
+        pins.pin(
+            "size_offset",
+            Offset(size_field(&image, modal_size).unwrap_or_else(|refusal| refused(variable, "size", refusal))),
+        );
     }
 
     #[test]
