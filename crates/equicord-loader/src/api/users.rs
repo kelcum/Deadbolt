@@ -46,9 +46,12 @@ fn store_calls(addresses: &[usize], site: usize) -> Option<(usize, usize)> {
     (read + 1 < addresses.len()).then_some((read, read + 1))
 }
 
+fn media_sites(image: &Image) -> Vec<usize> {
+    image.column_refs(b"discord-desktop-shared/src/media.rs", 24)
+}
+
 fn locate(image: &Image) -> Result<(usize, Store), String> {
-    let sites = image.column_refs(b"discord-desktop-shared/src/media.rs", 24);
-    choose(sites, Survivors::Agree, |site| {
+    choose(media_sites(image), Survivors::Agree, |site| {
         let builder = image.function_start(site).ok_or("avatar url builder missing")?;
         Ok((builder, store_at(image, site)?))
     })
@@ -213,6 +216,8 @@ pub fn get(id: UserId) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use crate::utils::pins::{Offset, Pins};
 
     #[test]
@@ -244,18 +249,29 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_store_without_a_users_map() {
-        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
-            return;
-        };
-        let site = Pins::open(&image, "users.without_map").address_by_hand(
-            "store",
-            "It is a load of the discord-desktop-shared/src/media.rs line 24 location in a function that reads \
-             the user store without a users map, one the avatar URL locator passes over.",
-        );
-        assert_eq!(
-            super::store_at(&image, site).err().as_deref(),
-            Some("users map missing")
-        );
+    fn every_media_site_gives_the_store_or_a_named_refusal() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let mut sites = super::media_sites(&image);
+            sites.sort_unstable();
+            let (mut agree, mut refused) = (Vec::new(), BTreeMap::<String, Vec<usize>>::new());
+            for site in sites {
+                match super::store_at(&image, site) {
+                    Ok(_) => agree.push(site),
+                    Err(reason) => refused.entry(reason.replace(' ', "_")).or_default().push(site),
+                }
+            }
+            assert!(
+                refused.contains_key("users_map_missing"),
+                "{variable}: no media site is refused for a missing users map."
+            );
+            let mut pins = Pins::open(&image, "users.media_sites");
+            pins.addresses("store", agree);
+            for (reason, sites) in refused {
+                pins.addresses(&format!("refused.{reason}"), sites);
+            }
+        }
     }
 }
