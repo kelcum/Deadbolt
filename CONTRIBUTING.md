@@ -82,7 +82,8 @@ Addresses move with every Phoenix build, so the loader finds what it touches at 
 
 - They read the binaries in `EQUICORD_TEST_PE`, `EQUICORD_TEST_ELF` and `EQUICORD_TEST_MACHO`. A test whose variable is unset passes without testing anything.
 - [AGENTS.md](AGENTS.md#offline-locator-tests) has the command and where each binary comes from. [tools/equicord-images](tools/equicord-images/README.md) fetches the newest image for all three platforms and runs the tests in one go.
-- Results are pinned per build in `crates/equicord-loader/tests/pins/`. After a Discord update, run the tests with `EQUICORD_UPDATE_PINS=1`, review the pin diff and commit it with the fix.
+- Results are pinned per build in `crates/equicord-loader/tests/pins/`. After a Discord update, run the tests with `EQUICORD_UPDATE_PINS=1`, review the pin diff and its `review` lines, and commit it with the fix.
+- `EQUICORD_SURVEY_PINS=1` runs a build that has no pin file without writing one: it prints what each locator found, and only broken locators and tests that need a `# by hand` value fail.
 - A change that locates Phoenix code comes with a locator test in the same module.
 - A pull request that touches a locator, hook, layout or image query is tested with all three variables set in one run.
 - Leave another platform's pins alone unless you have its image.

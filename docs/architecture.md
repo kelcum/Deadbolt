@@ -101,5 +101,5 @@ The loader keeps everything in one folder: `%LOCALAPPDATA%\Equicord` on Windows,
 ## Tests
 
 - Unit tests sit next to the code in a `tests` module. The engine tests in `bridge/tests.rs` run real plugins in a real QuickJS runtime.
-- Locator tests load a real Phoenix binary from disk and compare what they find with the pins in `crates/equicord-loader/tests/pins/<platform>-<build>.txt`. `utils/pins.rs` reads and writes those files. See [CONTRIBUTING.md](../CONTRIBUTING.md#locator-tests).
+- Locator tests load a real Phoenix binary from disk and compare what they find with the pins in `crates/equicord-loader/tests/pins/<platform>-<build>.txt`. `utils/pins.rs` reads and writes those files, and in a survey run prints what a build without a file holds. See [CONTRIBUTING.md](../CONTRIBUTING.md#locator-tests).
 - `scripts/check-linux-loader.sh` starts stand-in executables through the injector and checks from the log that the loader attached only where it should.
