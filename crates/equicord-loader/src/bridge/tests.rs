@@ -2499,3 +2499,118 @@ fn a_plugin_renders_a_profile_and_a_member_row_and_gets_its_clicks() {
         assert_eq!(rig.storage("TestProfile")[stored], json!("390884143749136386"));
     }
 }
+
+#[test]
+fn sed_enhanced_edits_or_deletes_the_last_own_message() {
+    let mut rig = Rig::new();
+    crate::api::stores::apply_now(
+        gateway::READY,
+        json!({ "user": { "id": "1", "username": "me" }, "guilds": [] }),
+    );
+    let message = |id: &str, author: &str, content: &str| json!({ "id": id, "channel_id": "120", "type": 0, "author": { "id": author, "username": author }, "content": content, "attachments": [] });
+    crate::api::stores::apply_now(gateway::MESSAGE_CREATE, message("5", "1", "a cat and a cat"));
+    crate::api::stores::apply_now(gateway::MESSAGE_CREATE, message("6", "2", "a cat"));
+    crate::api::gateway::enable_local();
+    crate::api::rest::SENT.lock().unwrap().clear();
+    rig.builtin("SedEnhanced");
+    let send = |content: &str| json!({ "channelId": "120", "content": content, "nonce": "9" }).to_string();
+    for content in [
+        "s/cat/dog/g",
+        "s/c.t/cow/",
+        "s/c.t/cow/r",
+        "s|a cat and a cat||",
+        "s/[/x/r",
+    ] {
+        assert!(
+            matches!(rig.before("equicord:send", &send(content)), Some(Verdict::Drop)),
+            "{content}"
+        );
+    }
+    for content in ["hello", "s/x", "say s/a/b/"] {
+        assert!(
+            matches!(rig.before("equicord:send", &send(content)), Some(Verdict::Replace(_))),
+            "{content}"
+        );
+    }
+
+    let (sender, tasks) = channel::<Task>();
+    let close = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(sender);
+    });
+    rig.engine.run(&tasks);
+    close.join().unwrap();
+
+    let sent: Vec<Value> = std::mem::take(&mut *crate::api::rest::SENT.lock().unwrap());
+    let requests: Vec<String> = sent
+        .iter()
+        .map(|request| {
+            format!(
+                "{} {} {}",
+                request["method"].as_str().unwrap(),
+                request["path"].as_str().unwrap(),
+                request["body"]["content"]
+            )
+        })
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            r#"PATCH /channels/120/messages/5 "a dog and a dog""#,
+            r#"PATCH /channels/120/messages/5 "a cow and a cat""#,
+            "DELETE /channels/120/messages/5 null",
+        ]
+    );
+    plugins::unregister("SedEnhanced");
+}
+
+#[test]
+fn reply_ping_control_adds_or_removes_the_ping() {
+    let mut rig = Rig::new();
+    crate::api::stores::apply_now(
+        gateway::READY,
+        json!({ "user": { "id": "1", "username": "me" }, "guilds": [] }),
+    );
+    rig.builtin("ReplyPingControl");
+    let reply = |author: &str, to: &str, mentions: Value| {
+        json!({
+            "id": "7",
+            "channel_id": "120",
+            "type": 19,
+            "author": { "id": author, "username": author },
+            "content": "hi",
+            "mentions": mentions,
+            "message_reference": { "channel_id": "120", "message_id": "5" },
+            "referenced_message": { "author": { "id": to, "username": to } },
+        })
+        .to_string()
+    };
+    let mentions = |rig: &mut Rig, data: &str| match rig.before(gateway::MESSAGE_CREATE, data) {
+        Some(Verdict::Replace(json)) => serde_json::from_str::<Value>(&json).unwrap()["mentions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|user| user["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>(),
+        Some(Verdict::Pass) => vec!["pass".to_owned()],
+        _ => panic!("message was not answered"),
+    };
+    assert_eq!(
+        mentions(&mut rig, &reply("2", "1", json!([{ "id": "1" }, { "id": "3" }]))),
+        ["3"]
+    );
+    assert_eq!(mentions(&mut rig, &reply("2", "3", json!([{ "id": "3" }]))), ["pass"]);
+    assert_eq!(mentions(&mut rig, &reply("1", "1", json!([]))), ["pass"]);
+    settings_model::put("plugins.ReplyPingControl.alwaysPingOnReply", json!(true));
+    assert_eq!(mentions(&mut rig, &reply("2", "1", json!([]))), ["1"]);
+    settings_model::put("plugins.ReplyPingControl.replyPingBlacklist", json!("4, 2"));
+    assert_eq!(
+        mentions(&mut rig, &reply("2", "1", json!([{ "id": "1" }]))),
+        Vec::<String>::new()
+    );
+    settings_model::put("plugins.ReplyPingControl.alwaysPingOnReply", json!(false));
+    settings_model::put("plugins.ReplyPingControl.replyPingBlacklist", json!(""));
+    settings_model::put("plugins.ReplyPingControl.replyPingWhitelist", json!("2"));
+    assert_eq!(mentions(&mut rig, &reply("2", "1", json!([]))), ["1"]);
+    plugins::unregister("ReplyPingControl");
+}

@@ -2,6 +2,7 @@ import type { Snowflake } from "./ids";
 import type { User } from "./user";
 
 export const enum ChannelType {
+    Dm = 1,
     GroupDm = 3,
 }
 

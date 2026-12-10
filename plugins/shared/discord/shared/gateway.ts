@@ -1,7 +1,7 @@
 import type { PrivateCall, RecipientChange, WireChannel } from "./channel";
 import type { GatewayGuild, GuildDelete } from "./guild";
 import type { Snowflake } from "./ids";
-import type { Message, MessageUpdate } from "./message";
+import type { Message, MessageReactionAdd, MessageUpdate, VoiceChannelEffectSend } from "./message";
 import type { Relationship, RemovedRelationship } from "./relationship";
 import type { User } from "./user";
 
@@ -21,6 +21,8 @@ declare global {
             CALL_UPDATE: PrivateCall;
             MESSAGE_CREATE: Message;
             MESSAGE_UPDATE: MessageUpdate;
+            MESSAGE_REACTION_ADD: MessageReactionAdd;
+            VOICE_CHANNEL_EFFECT_SEND: VoiceChannelEffectSend;
             TYPING_START: TypingStart;
             GUILD_CREATE: GatewayGuild;
             GUILD_DELETE: GuildDelete;
