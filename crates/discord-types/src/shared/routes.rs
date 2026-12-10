@@ -54,29 +54,29 @@ impl fmt::Display for MessageRoute {
 mod tests {
     use super::*;
 
-    const OWNER: u64 = 390884143749136386;
+    const OWNER: u64 = 848339671629299742;
 
     #[test]
     fn a_profile_route_names_the_user() {
-        assert_eq!(user_profile(UserId::new(OWNER)), "/users/390884143749136386/profile");
+        assert_eq!(user_profile(UserId::new(OWNER)), "/users/848339671629299742/profile");
     }
 
     #[test]
     fn message_routes_read_and_print_the_paths_phoenix_sends() {
         let create = MessageRoute::Create(ChannelId::new(OWNER));
         let edit = MessageRoute::Edit(ChannelId::new(OWNER), MessageId::new(1));
-        assert_eq!(create.to_string(), "/channels/390884143749136386/messages");
-        assert_eq!(edit.to_string(), "/channels/390884143749136386/messages/1");
+        assert_eq!(create.to_string(), "/channels/848339671629299742/messages");
+        assert_eq!(edit.to_string(), "/channels/848339671629299742/messages/1");
         assert_eq!(
-            MessageRoute::parse("/channels/390884143749136386/messages"),
+            MessageRoute::parse("/channels/848339671629299742/messages"),
             Some(create)
         );
         assert_eq!(
-            MessageRoute::parse("/channels/390884143749136386/messages/1"),
+            MessageRoute::parse("/channels/848339671629299742/messages/1"),
             Some(edit)
         );
         assert_eq!(
-            MessageRoute::parse("/channels/1/messages/390884143749136386"),
+            MessageRoute::parse("/channels/1/messages/848339671629299742"),
             Some(MessageRoute::Edit(ChannelId::new(1), MessageId::new(OWNER)))
         );
     }

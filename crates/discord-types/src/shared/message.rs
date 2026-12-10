@@ -123,9 +123,9 @@ mod tests {
 
     #[test]
     fn a_nonce_prints_as_the_decimal_text_phoenix_sends() {
-        assert_eq!(Nonce::new(390884143749136386).to_string(), "390884143749136386");
+        assert_eq!(Nonce::new(848339671629299742).to_string(), "848339671629299742");
         assert_eq!(Nonce::new(1).get(), 1);
-        assert_ne!(Nonce::new(390884143749136386), Nonce::new(1));
+        assert_ne!(Nonce::new(848339671629299742), Nonce::new(1));
     }
 
     #[test]

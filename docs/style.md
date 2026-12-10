@@ -96,7 +96,7 @@ Silence a lint only on the item it is about, never for a whole file or crate.
 - A test name is a sentence about the behavior: `a_failed_write_puts_the_earlier_sites_back_and_stays_unapplied`.
 - One test per kind of failure. Fixtures differ exactly where the code must not confuse them, and expected values are written out, not computed by the code under test.
 - A locator test loads the image with `image::testing::load`, returns early when its variable is unset, and pins what it found with `Pins`. A value that changes between builds goes into the pin file, a value every build shares is asserted in the test.
-- A test that needs a Discord user uses id `390884143749136386`, username `prism`. A second user that must not be confused with the first is plainly fake: id `1`, username `nobody`. No other real person in a fixture, not their id, name or avatar hash. Hashes, tokens and message text are made up.
+- A test that needs a Discord user uses id `848339671629299742`, username `thororen`. A second user that must not be confused with the first is plainly fake: id `1`, username `nobody`. No other real person in a fixture, not their id, name or avatar hash. Hashes, tokens and message text are made up.
 
 ## TypeScript
 

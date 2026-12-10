@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::mirror::{fill_partial, unix_ms, Now, State, MESSAGES_PER_CHANNEL};
 
-const PRISM: UserId = UserId::new(390884143749136386);
+const THOROREN: UserId = UserId::new(848339671629299742);
 const NOBODY: UserId = UserId::new(1);
 const GUILD: GuildId = GuildId::new(100);
 const GENERAL: ChannelId = ChannelId::new(110);
@@ -26,7 +26,7 @@ fn now() -> Now {
 
 fn ready() -> Value {
     json!({
-        "user": { "id": "390884143749136386", "username": "prism", "global_name": "Prism" },
+        "user": { "id": "848339671629299742", "username": "thororen", "global_name": "thororen" },
         "users": [{ "id": "1", "username": "nobody", "global_name": null }],
         "guilds": [{
             "id": "100",
@@ -45,7 +45,7 @@ fn ready() -> Value {
                 { "id": "150", "name": "mods", "position": 1, "permissions": "8192" },
             ],
         }],
-        "merged_members": [[{ "user_id": "390884143749136386", "roles": [], "nick": "p" }]],
+        "merged_members": [[{ "user_id": "848339671629299742", "roles": [], "nick": "p" }]],
         "private_channels": [{ "id": "130", "type": 1, "recipient_ids": ["1"], "last_message_id": "135" }],
         "relationships": [{ "id": "1", "type": 1, "user_id": "1", "nickname": null }],
         "user_guild_settings": { "entries": [], "partial": false, "version": 1 },
@@ -75,7 +75,7 @@ fn message(id: u64, channel: ChannelId, author: UserId) -> Value {
 #[test]
 fn ready_fills_users_guilds_channels_and_relationships() {
     let state = state();
-    assert_eq!(state.current_user().unwrap()["username"], "prism");
+    assert_eq!(state.current_user().unwrap()["username"], "thororen");
     assert_eq!(state.user(NOBODY).unwrap()["username"], "nobody");
     let guild = state.guild(GUILD).unwrap();
     assert_eq!(guild["name"], "Test Guild");
@@ -88,13 +88,13 @@ fn ready_fills_users_guilds_channels_and_relationships() {
     let dm = state.channel(DM).unwrap();
     assert_eq!(dm["recipients"][0]["username"], "nobody");
     assert_eq!(state.dm_channel(NOBODY), Some(DM));
-    assert_eq!(state.dm_channel(PRISM), None);
+    assert_eq!(state.dm_channel(THOROREN), None);
     assert_eq!(state.private_channels().len(), 1);
     assert!(state.relationship_is(NOBODY, RelationshipType::Friend));
     assert!(!state.relationship_is(NOBODY, RelationshipType::Blocked));
     assert_eq!(state.relationship(NOBODY).unwrap()["user"]["username"], "nobody");
-    let member = state.member(GUILD, PRISM).unwrap();
-    assert_eq!(member["user"]["username"], "prism");
+    let member = state.member(GUILD, THOROREN).unwrap();
+    assert_eq!(member["user"]["username"], "thororen");
     assert_eq!(member["nick"], "p");
     assert!(member.get("user_id").is_none());
     assert_eq!(state.roles(GUILD)[0]["name"], "mods");
@@ -168,7 +168,7 @@ fn ready_supplemental_adds_presences_members_and_voice_states() {
             "guilds": [{ "id": "100", "voice_states": [{ "user_id": "1", "channel_id": "110" }] }],
             "merged_presences": {
                 "friends": [{ "user_id": "1", "status": "idle", "activities": [] }],
-                "guilds": [[{ "user_id": "390884143749136386", "status": "dnd", "activities": [] }]],
+                "guilds": [[{ "user_id": "848339671629299742", "status": "dnd", "activities": [] }]],
             },
             "merged_members": [[{ "user_id": "1", "roles": ["150"] }]],
             "lazy_private_channels": [{ "id": "170", "type": 3, "recipient_ids": ["1"] }],
@@ -176,7 +176,7 @@ fn ready_supplemental_adds_presences_members_and_voice_states() {
         now(),
     );
     assert_eq!(state.presence(NOBODY).unwrap()["status"], "idle");
-    assert_eq!(state.presence(PRISM).unwrap()["status"], "dnd");
+    assert_eq!(state.presence(THOROREN).unwrap()["status"], "dnd");
     assert_eq!(state.member(GUILD, NOBODY).unwrap()["roles"], json!(["150"]));
     assert_eq!(state.voice_state(NOBODY).unwrap()["guild_id"], "100");
     assert_eq!(state.voice_states("channel_id", GENERAL.get()).len(), 1);
@@ -362,13 +362,13 @@ fn reactions_count_up_and_down_and_mark_our_own() {
     state.apply("MESSAGE_CREATE", message(2000, GENERAL, NOBODY), now());
     let reaction = |user: &str| json!({ "user_id": user, "channel_id": "110", "message_id": "2000", "emoji": { "id": null, "name": "x" } });
     state.apply("MESSAGE_REACTION_ADD", reaction("1"), now());
-    state.apply("MESSAGE_REACTION_ADD", reaction("390884143749136386"), now());
+    state.apply("MESSAGE_REACTION_ADD", reaction("848339671629299742"), now());
     let reactions = state.message(GENERAL, MessageId::new(2000)).unwrap()["reactions"].clone();
     assert_eq!(
         reactions,
         json!([{ "emoji": { "id": null, "name": "x" }, "count": 2, "me": true }])
     );
-    state.apply("MESSAGE_REACTION_REMOVE", reaction("390884143749136386"), now());
+    state.apply("MESSAGE_REACTION_REMOVE", reaction("848339671629299742"), now());
     state.apply("MESSAGE_REACTION_REMOVE", reaction("1"), now());
     assert_eq!(
         state.message(GENERAL, MessageId::new(2000)).unwrap()["reactions"],
@@ -404,11 +404,11 @@ fn reads_follow_acks_our_own_messages_and_mentions() {
     );
     assert!(!state.has_unread(DM));
     let mut mention = message(136, DM, NOBODY);
-    mention["mentions"] = json!([{ "id": "390884143749136386" }]);
+    mention["mentions"] = json!([{ "id": "848339671629299742" }]);
     state.apply("MESSAGE_CREATE", mention, now());
     assert!(state.has_unread(DM));
     assert_eq!(state.read_state(DM).unwrap()["mention_count"], 1);
-    state.apply("MESSAGE_CREATE", message(137, DM, PRISM), now());
+    state.apply("MESSAGE_CREATE", message(137, DM, THOROREN), now());
     assert!(!state.has_unread(DM));
     assert_eq!(state.read_state(DM).unwrap()["mention_count"], 0);
 }
@@ -463,11 +463,11 @@ fn permissions_use_the_roles_overwrites_and_the_thread_parent() {
     assert!(state.permissions(GUILD, None, None, now()).unwrap().contains(send));
     state.apply(
         "GUILD_MEMBER_UPDATE",
-        json!({ "guild_id": "100", "user": { "id": "390884143749136386", "username": "prism" }, "roles": ["150"] }),
+        json!({ "guild_id": "100", "user": { "id": "848339671629299742", "username": "thororen" }, "roles": ["150"] }),
         now(),
     );
     assert!(state
-        .permissions(GUILD, Some(GENERAL), Some(PRISM), now())
+        .permissions(GUILD, Some(GENERAL), Some(THOROREN), now())
         .unwrap()
         .contains(send));
     assert_eq!(state.permissions(GUILD, Some(GENERAL), Some(NOBODY), now()), None);
@@ -480,9 +480,9 @@ fn permissions_use_the_roles_overwrites_and_the_thread_parent() {
         state.permissions(GUILD, Some(GENERAL), Some(NOBODY), now()),
         Some(Permissions::all())
     );
-    state.apply("GUILD_MEMBER_UPDATE", json!({ "guild_id": "100", "user": { "id": "390884143749136386" }, "communication_disabled_until": "2026-12-09T00:00:00+00:00" }), now());
+    state.apply("GUILD_MEMBER_UPDATE", json!({ "guild_id": "100", "user": { "id": "848339671629299742" }, "communication_disabled_until": "2026-12-09T00:00:00+00:00" }), now());
     assert!(!state
-        .permissions(GUILD, Some(GENERAL), Some(PRISM), now())
+        .permissions(GUILD, Some(GENERAL), Some(THOROREN), now())
         .unwrap()
         .contains(send));
     assert_eq!(state.permissions(GUILD, Some(ChannelId::new(9)), None, now()), None);
@@ -514,7 +514,7 @@ fn discord_timestamps_read_as_unix_milliseconds() {
 #[test]
 fn a_partial_ready_guild_is_filled_from_the_cache_before_its_changes_apply() {
     let mut ready = json!({
-        "user": { "id": "390884143749136386", "username": "prism" },
+        "user": { "id": "848339671629299742", "username": "thororen" },
         "guilds": [
             {
                 "id": "100",
@@ -536,7 +536,7 @@ fn a_partial_ready_guild_is_filled_from_the_cache_before_its_changes_apply() {
                     { "id": "110", "type": 0, "guild_id": "100", "last_message_id": "900" },
                     { "id": "120", "type": 4, "guild_id": "100" },
                 ],
-                "members": [{ "user_id": "390884143749136386", "roles": [], "user": null }],
+                "members": [{ "user_id": "848339671629299742", "roles": [], "user": null }],
             })
         })
     };
@@ -550,7 +550,7 @@ fn a_partial_ready_guild_is_filled_from_the_cache_before_its_changes_apply() {
     assert_eq!(state.channel(GENERAL).unwrap()["last_message_id"], "999");
     assert!(state.channel(CATEGORY).is_none());
     assert!(state.channel(ChannelId::new(160)).is_some());
-    assert!(state.member(GUILD, PRISM).is_some());
+    assert!(state.member(GUILD, THOROREN).is_some());
     assert_eq!(state.role(GUILD, RoleId::new(100)).unwrap()["permissions"], "1024");
     assert!(state.guild(GuildId::new(200)).unwrap().get("name").is_none());
     assert_eq!(state.guild(GuildId::new(300)).unwrap()["name"], "Full");

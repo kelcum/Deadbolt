@@ -333,7 +333,7 @@ mod tests {
         let mut rendered = Rendered::default();
         let answer = json!({
             "content": "Hallo",
-            "authorName": "prism",
+            "authorName": "thororen",
             "decorations": [
                 { "text": "BOT", "color": "#5865f2", "click": "d0", "tooltip": "A bot" },
                 { "icon": "icons/Star.svg" },
@@ -343,7 +343,7 @@ mod tests {
         });
         parse("Translate", 1, &answer, &mut rendered);
         assert_eq!(rendered.content.as_deref(), Some("Hallo"));
-        assert_eq!(rendered.author_name.as_deref(), Some("prism"));
+        assert_eq!(rendered.author_name.as_deref(), Some("thororen"));
         assert_eq!(rendered.decorations.len(), 2);
         assert_eq!(rendered.decorations[0].tooltip.as_deref(), Some("A bot"));
         assert_eq!(
@@ -376,7 +376,7 @@ mod tests {
         let shown = || Shown {
             message: 7,
             channel: 1,
-            author: 390884143749136386,
+            author: 848339671629299742,
             content: "hi".to_owned(),
         };
         set_renderers(1);

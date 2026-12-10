@@ -27,16 +27,16 @@ mod tests {
     #[test]
     fn a_user_avatar_is_its_hash_under_the_user_on_the_cdn() {
         assert_eq!(
-            user_avatar(UserId::new(390884143749136386), "0123abcd", ImageSize::Px64),
-            "https://cdn.discordapp.com/avatars/390884143749136386/0123abcd.png?size=64"
+            user_avatar(UserId::new(848339671629299742), "0123abcd", ImageSize::Px64),
+            "https://cdn.discordapp.com/avatars/848339671629299742/0123abcd.png?size=64"
         );
     }
 
     #[test]
     fn the_default_avatar_is_picked_by_the_id_timestamp() {
         assert_eq!(
-            default_avatar(UserId::new(390884143749136386)),
-            "https://cdn.discordapp.com/embed/avatars/4.png"
+            default_avatar(UserId::new(848339671629299742)),
+            "https://cdn.discordapp.com/embed/avatars/5.png"
         );
         assert_eq!(
             default_avatar(UserId::new(1)),

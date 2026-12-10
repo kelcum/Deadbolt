@@ -34,7 +34,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "QuietServers",
     description: "Hide when people in servers are typing.",
-    authors: [{ name: "prism", id: "390884143749136386" }],
+    authors: [{ name: "thororen", id: "848339671629299742" }],
     tags: ["Chat"],
     settings,
     gatewayBefore: {

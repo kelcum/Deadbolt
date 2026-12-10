@@ -21,12 +21,12 @@ mod tests {
     #[test]
     fn a_member_key_is_the_guild_then_the_user_zero_padded() {
         assert_eq!(
-            member_key(GuildId::new(1), UserId::new(390884143749136386)),
-            "00000000000000000001:00390884143749136386"
+            member_key(GuildId::new(1), UserId::new(848339671629299742)),
+            "00000000000000000001:00848339671629299742"
         );
         assert_eq!(
-            member_key(GuildId::new(390884143749136386), UserId::new(1)),
-            "00390884143749136386:00000000000000000001"
+            member_key(GuildId::new(848339671629299742), UserId::new(1)),
+            "00848339671629299742:00000000000000000001"
         );
     }
 
@@ -35,7 +35,7 @@ mod tests {
         let guild = GuildId::new(1);
         assert_eq!(guild_key(guild), "00000000000000000001");
         let (start, end) = guild_rows(guild);
-        let member = member_key(guild, UserId::new(390884143749136386));
+        let member = member_key(guild, UserId::new(848339671629299742));
         assert!(start < member && member < end);
         let other = member_key(GuildId::new(2), UserId::new(1));
         assert!(other > end);

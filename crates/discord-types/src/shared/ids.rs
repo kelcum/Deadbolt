@@ -131,12 +131,12 @@ mod tests {
 
     #[test]
     fn an_id_reads_and_prints_the_decimal_text_discord_sends() {
-        let owner: UserId = "390884143749136386".parse().unwrap();
+        let owner: UserId = "848339671629299742".parse().unwrap();
         let other: UserId = "1".parse().unwrap();
-        assert_eq!(owner.get(), 390884143749136386);
+        assert_eq!(owner.get(), 848339671629299742);
         assert_eq!(other.get(), 1);
         assert_ne!(owner, other);
-        assert_eq!(owner.to_string(), "390884143749136386");
+        assert_eq!(owner.to_string(), "848339671629299742");
         assert_eq!(other.to_string(), "1");
         assert_eq!(UserId::new(u64::MAX).to_string(), "18446744073709551615");
         assert_eq!("0".parse::<UserId>(), Ok(UserId::new(0)));
@@ -156,8 +156,8 @@ mod tests {
 
     #[test]
     fn the_timestamp_comes_from_the_top_bits_after_the_discord_epoch() {
-        let owner = UserId::new(390884143749136386);
-        assert_eq!(owner.millis_since_discord_epoch(), 93194042146);
+        let owner = UserId::new(848339671629299742);
+        assert_eq!(owner.millis_since_discord_epoch(), 202259939105);
         assert_eq!(UserId::new(1).millis_since_discord_epoch(), 0);
     }
 }

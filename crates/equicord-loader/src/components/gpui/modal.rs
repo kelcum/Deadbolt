@@ -3235,7 +3235,7 @@ mod tests {
         });
         assert!(PROFILE.get().is_none());
         assert!(Gpui
-            .profile_button(|| Div::EMPTY, "author", "prism", UserId::new(390884143749136386))
+            .profile_button(|| Div::EMPTY, "author", "thororen", UserId::new(848339671629299742))
             .is_none());
     }
 

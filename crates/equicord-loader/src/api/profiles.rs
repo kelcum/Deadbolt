@@ -287,10 +287,10 @@ mod tests {
         let click = Click {
             plugin: "Timezones".to_owned(),
             surface: Surface::Member,
-            user: 390884143749136386,
+            user: 848339671629299742,
             key: "s0.1".to_owned(),
         };
-        assert_eq!(click.id(), "equicord-member:Timezones:390884143749136386:s0.1");
+        assert_eq!(click.id(), "equicord-member:Timezones:848339671629299742:s0.1");
         assert_eq!(Click::parse(&click.id()), Some(click));
         assert_eq!(Click::parse("equicord-render:Timezones:1:s0"), None);
         assert_eq!(Click::parse("equicord-profile:Timezones:x:s0"), None);

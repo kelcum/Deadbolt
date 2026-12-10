@@ -942,14 +942,14 @@ fn menu_rows_reach_their_plugin_on_click_and_leave_when_it_stops() {
     context_menu::clicked(message.id, json!({ "messageId": "2", "channelId": "1" }));
     context_menu::clicked(
         user.id,
-        json!({ "userId": "390884143749136386", "guildId": null, "channelId": null }),
+        json!({ "userId": "848339671629299742", "guildId": null, "channelId": null }),
     );
     rig.pump();
     assert_eq!(
         rig.storage("TestMenus")["message"],
         json!({ "messageId": "2", "channelId": "1" })
     );
-    assert_eq!(rig.storage("TestMenus")["user"]["userId"], "390884143749136386");
+    assert_eq!(rig.storage("TestMenus")["user"]["userId"], "848339671629299742");
 
     settings_model::set("plugins.TestMenus.enabled", false);
     rig.engine.handle(Task::Setting("plugins.TestMenus.enabled".to_owned()));
@@ -2287,14 +2287,14 @@ fn stores_and_message_helpers_reach_rust() {
     crate::api::stores::apply_now(
         gateway::READY,
         json!({
-            "user": { "id": "390884143749136386", "username": "prism" },
+            "user": { "id": "848339671629299742", "username": "thororen" },
             "guilds": [{
                 "id": "100",
                 "properties": { "name": "Test Guild", "owner_id": "1" },
                 "channels": [{ "id": "110", "type": 0 }],
                 "roles": [{ "id": "100", "position": 0, "permissions": "3072" }],
             }],
-            "merged_members": [[{ "user_id": "390884143749136386", "roles": [] }]],
+            "merged_members": [[{ "user_id": "848339671629299742", "roles": [] }]],
             "relationships": [{ "id": "1", "type": 2, "user": { "id": "1", "username": "nobody" } }],
         }),
     );
@@ -2337,7 +2337,7 @@ fn stores_and_message_helpers_reach_rust() {
     assert_eq!(
         rig.storage("TestStores")["out"],
         json!({
-            "me": "prism",
+            "me": "thororen",
             "guild": "Test Guild",
             "channels": ["110"],
             "blocked": true,
@@ -2405,7 +2405,7 @@ fn a_plugin_renders_a_message_and_gets_its_clicks() {
                 equicord.storage.set("seen", { content: message.content, author: message.author.id, channelId: context.channelId });
                 return {
                     content: "Hallo",
-                    authorName: "prism",
+                    authorName: "thororen",
                     decorations: [
                         { text: "(she/her)", position: "header" },
                         { text: "Tip", tooltip: "Shown on hover", onClick() { equicord.storage.set("tipped", message.id); } },
@@ -2418,7 +2418,7 @@ fn a_plugin_renders_a_message_and_gets_its_clicks() {
     let shown = Shown {
         message: 4,
         channel: 3,
-        author: 390884143749136386,
+        author: 848339671629299742,
         content: "hello".to_owned(),
     };
     rig.engine.handle(Task::Render {
@@ -2428,7 +2428,7 @@ fn a_plugin_renders_a_message_and_gets_its_clicks() {
     });
     assert_eq!(
         rig.storage("TestRender")["seen"],
-        json!({ "content": "hello", "author": "390884143749136386", "channelId": "3" })
+        json!({ "content": "hello", "author": "848339671629299742", "channelId": "3" })
     );
     rig.engine.handle(Task::Click(Click {
         plugin: "TestRender".to_owned(),
@@ -2466,7 +2466,7 @@ fn a_plugin_renders_a_profile_and_a_member_row_and_gets_its_clicks() {
     );
     let shown = profiles::Shown {
         surface: profiles::Surface::Profile,
-        user: 390884143749136386,
+        user: 848339671629299742,
         guild: 1,
     };
     rig.engine.handle(Task::Profile {
@@ -2475,7 +2475,7 @@ fn a_plugin_renders_a_profile_and_a_member_row_and_gets_its_clicks() {
     });
     assert_eq!(
         rig.storage("TestProfile")["profile"],
-        json!({ "id": "390884143749136386", "userId": "390884143749136386", "guildId": "1" })
+        json!({ "id": "848339671629299742", "userId": "848339671629299742", "guildId": "1" })
     );
     rig.engine.handle(Task::Profile {
         shown: profiles::Shown {
@@ -2487,16 +2487,16 @@ fn a_plugin_renders_a_profile_and_a_member_row_and_gets_its_clicks() {
     });
     assert_eq!(
         rig.storage("TestProfile")["member"],
-        json!({ "id": "390884143749136386", "type": "dm" })
+        json!({ "id": "848339671629299742", "type": "dm" })
     );
     for (key, stored) in [("s0.0", "copied"), ("b0", "badge")] {
         rig.engine.handle(Task::ProfileClick(profiles::Click {
             plugin: "TestProfile".to_owned(),
             surface: profiles::Surface::Profile,
-            user: 390884143749136386,
+            user: 848339671629299742,
             key: key.to_owned(),
         }));
-        assert_eq!(rig.storage("TestProfile")[stored], json!("390884143749136386"));
+        assert_eq!(rig.storage("TestProfile")[stored], json!("848339671629299742"));
     }
 }
 

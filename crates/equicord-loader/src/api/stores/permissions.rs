@@ -99,7 +99,7 @@ mod tests {
     use super::*;
 
     const GUILD: GuildId = GuildId::new(100);
-    const USER: UserId = UserId::new(390884143749136386);
+    const USER: UserId = UserId::new(848339671629299742);
     const MODS: RoleId = RoleId::new(200);
     const MUTED: RoleId = RoleId::new(300);
 

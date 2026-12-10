@@ -1052,16 +1052,16 @@ mod tests {
 
     #[test]
     fn only_the_signed_in_account_with_a_secret_on_this_backend_is_connected() {
-        let state = json!({ "secrets": { "https://cloud.equicord.org:390884143749136386": "made-up-secret" } });
+        let state = json!({ "secrets": { "https://cloud.equicord.org:848339671629299742": "made-up-secret" } });
         let connected = |base, user| super::connected(&state, base, user);
-        assert!(connected("https://cloud.equicord.org", Some("390884143749136386")));
+        assert!(connected("https://cloud.equicord.org", Some("848339671629299742")));
         assert!(!connected("https://cloud.equicord.org", Some("1")));
-        assert!(!connected("https://api.vencord.dev", Some("390884143749136386")));
+        assert!(!connected("https://api.vencord.dev", Some("848339671629299742")));
         assert!(!connected("https://cloud.equicord.org", None));
         assert!(!super::connected(
             &json!({}),
             "https://cloud.equicord.org",
-            Some("390884143749136386")
+            Some("848339671629299742")
         ));
     }
 
