@@ -6,3 +6,4 @@ export * from "./shared/message";
 export * from "./shared/relationship";
 export * from "./shared/routes";
 export * from "./shared/user";
+export * from "./shared/voice";

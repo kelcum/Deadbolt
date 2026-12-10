@@ -4,9 +4,14 @@ import type { Snowflake } from "./ids";
 import type { Message, MessageReactionAdd, MessageUpdate, VoiceChannelEffectSend } from "./message";
 import type { Relationship, RemovedRelationship } from "./relationship";
 import type { User } from "./user";
+import type { VoiceStateUpdate } from "./voice";
 
 export interface Ready {
     user: Pick<User, "id">;
+}
+
+export interface UserSettingsProtoUpdate {
+    settings: { type: number; proto: string; };
 }
 
 export interface TypingStart {
@@ -32,6 +37,8 @@ declare global {
             RELATIONSHIP_ADD: Relationship;
             RELATIONSHIP_UPDATE: Relationship;
             RELATIONSHIP_REMOVE: RemovedRelationship;
+            USER_SETTINGS_PROTO_UPDATE: UserSettingsProtoUpdate;
+            VOICE_STATE_UPDATE: VoiceStateUpdate;
         }
     }
 }

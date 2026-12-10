@@ -1,5 +1,6 @@
 import type { Snowflake } from "./ids";
 import type { User } from "./user";
+import type { VoiceStateUpdate } from "./voice";
 
 export const enum ChannelType {
     Dm = 1,
@@ -21,4 +22,5 @@ export interface RecipientChange {
 export interface PrivateCall {
     channel_id: Snowflake;
     ringing?: Snowflake[];
+    voice_states?: Pick<VoiceStateUpdate, "user_id">[];
 }

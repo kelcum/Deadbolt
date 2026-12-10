@@ -8,6 +8,7 @@ export const enum Route {
     CurrentUserGuilds = "/users/@me/guilds",
     CurrentUserChannels = "/users/@me/channels",
     CurrentUserRelationships = "/users/@me/relationships",
+    PreloadedUserSettings = "/users/@me/settings-proto/1",
 }
 
 declare global {
@@ -17,6 +18,7 @@ declare global {
             [Route.CurrentUserGuilds]: Guild[];
             [Route.CurrentUserChannels]: WireChannel[];
             [Route.CurrentUserRelationships]: Relationship[];
+            [Route.PreloadedUserSettings]: { settings: string; };
         }
     }
 }

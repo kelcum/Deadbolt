@@ -6,6 +6,7 @@ pub const CURRENT_USER: &str = "/users/@me";
 pub const CURRENT_USER_GUILDS: &str = "/users/@me/guilds";
 pub const CURRENT_USER_CHANNELS: &str = "/users/@me/channels";
 pub const CURRENT_USER_RELATIONSHIPS: &str = "/users/@me/relationships";
+pub const PRELOADED_USER_SETTINGS: &str = "/users/@me/settings-proto/1";
 pub const OAUTH2_AUTHORIZE: &str = "/oauth2/authorize";
 pub const RESPONSE_TYPE_CODE: &str = "code";
 pub const SCOPE_IDENTIFY: &str = "identify";
