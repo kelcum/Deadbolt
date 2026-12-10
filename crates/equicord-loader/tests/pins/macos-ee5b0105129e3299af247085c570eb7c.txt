@@ -3,12 +3,17 @@
 # First written at unix time 1796796608.
 actions.join_voice = 0x3eacc68
 actions.leave_voice = 0x3e95153
+actions.open_channel_link = 0x59ae22c
+actions.open_dm = 0x59b6c9a
 actions.play_sound_bytes = 0x6ab3b84
 actions.play_voice_sound = 0x6ab1654
 actions.select_guild_after = 0x59afe5b
 actions.set_custom_status = 0x99fb96d
 actions.set_status = 0xa1e4c20
+actions.show_channel = 0x59b08f7
 actions.sound_count = 68
+actions.toggle_deafen = 0x3e8778f
+actions.toggle_mute = 0x3e876c8
 channel_list.channel_id_offset = 0x90
 channel_list.channel_name_offset = 0x80
 channel_list.dm_id_offset = 0x58
