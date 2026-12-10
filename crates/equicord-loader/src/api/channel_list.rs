@@ -1,6 +1,7 @@
 // What plugins change in the channel list rows. The row hooks run on the UI thread every frame,
 // so they only read answers kept here. A channel without an answer is asked on the JS thread
 // once and shows the answer from the next frame on.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
