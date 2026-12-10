@@ -35,17 +35,22 @@ struct Modals {
     settings: usize,
     entity: Result<EntityRead, String>,
     update: usize,
-    api: usize,
-    confirm: usize,
-    builder: usize,
-    wrapper: usize,
-    body: usize,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Confirm {
     Labels { cancel: usize, variant: usize },
     Records { cancel_drop: usize },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AppApi(usize);
+
+struct ConfirmModal {
+    api: AppApi,
+    slot: usize,
+    builder: usize,
+    layout: Confirm,
 }
 
 #[repr(C)]
@@ -79,6 +84,7 @@ const CONFIRM_RECORDS_BODY: usize = 0xf0;
 // A view modal: our own AnyView whose render fn wraps our Div in Phoenix's Modal.
 // See docs/re/view-modal.md.
 struct Views {
+    api: AppApi,
     open: usize,
     close: usize,
     upgrade: usize,
@@ -94,7 +100,7 @@ struct ModalBuffer([u8; 0x400]);
 pub type Content = fn(&Gpui, &'static str) -> Div;
 
 static MODALS: OnceLock<Modals> = OnceLock::new();
-static CONFIRM: OnceLock<Confirm> = OnceLock::new();
+static CONFIRM: OnceLock<ConfirmModal> = OnceLock::new();
 static VIEWS: OnceLock<Views> = OnceLock::new();
 // Mana Button tooltip text (Option<SharedString>) and position (Option<u8>) offsets.
 static TOOLTIP: OnceLock<Tooltip> = OnceLock::new();
@@ -109,6 +115,7 @@ static SCOPE: OnceLock<usize> = OnceLock::new();
 // flag, and the wrapper Phoenix calls the slot through. See docs/re/user-profile.md.
 #[derive(PartialEq)]
 struct Profile {
+    api: AppApi,
     slot: usize,
     context: usize,
     flag: usize,
@@ -247,7 +254,7 @@ unsafe extern "C" fn on_workspace(
     _vtable: *const c_void,
     app: *mut c_void,
 ) {
-    let (Some(modals), Some(layout)) = (MODALS.get(), CONFIRM.get()) else {
+    let Some(confirm) = CONFIRM.get() else {
         return;
     };
     let mut body = [0u8; 0x100];
@@ -255,10 +262,10 @@ unsafe extern "C" fn on_workspace(
     // SAFETY: the confirm body builder and the app API slot take these buffers and the leased workspace.
     unsafe {
         let [title, message] = *strings;
-        match *layout {
+        match confirm.layout {
             Confirm::Labels { cancel, variant } => {
                 let builder: extern "C" fn(*mut u8, *const SharedString, *const SharedString, *const SharedString) =
-                    transmute(modals.builder);
+                    transmute(confirm.builder);
                 builder(
                     body.as_mut_ptr(),
                     &SharedString::new(title),
@@ -275,20 +282,20 @@ unsafe extern "C" fn on_workspace(
                     IntlRecord::new("EQUICORD_INFO_CLOSE", "Close"),
                 ];
                 let builder: extern "C" fn(*mut u8, *const IntlRecord, *const IntlRecord, *const IntlRecord) =
-                    transmute(modals.builder);
+                    transmute(confirm.builder);
                 builder(body.as_mut_ptr(), &records[0], &records[1], &records[2]);
                 let drop: extern "C" fn(*mut u8) = transmute(cancel_drop);
                 drop(body.as_mut_ptr());
                 info_records(&mut body);
             }
         }
-        let api: extern "C" fn(*mut c_void) -> *const u8 = transmute(modals.api);
+        let api: extern "C" fn(*mut c_void) -> *const u8 = transmute(confirm.api.0);
         let table = api(app);
         if table.is_null() {
             return;
         }
         let open: extern "C" fn(*mut c_void, *const u8, *mut Callback, *const CallbackVtable, *mut c_void) =
-            transmute(table.add(modals.confirm).cast::<usize>().read());
+            transmute(table.add(confirm.slot).cast::<usize>().read());
         Gpui.callback(close.as_mut_ptr().cast(), [0; 3], &CLOSE_CALLBACK);
         open(
             workspace,
@@ -323,7 +330,7 @@ unsafe extern "C" fn on_ask_workspace(
     _vtable: *const c_void,
     app: *mut c_void,
 ) {
-    let (Some(modals), Some(layout)) = (MODALS.get(), CONFIRM.get()) else {
+    let Some(confirm) = CONFIRM.get() else {
         return;
     };
     let mut body = [0u8; 0x100];
@@ -331,10 +338,10 @@ unsafe extern "C" fn on_ask_workspace(
     // SAFETY: the confirm body builder and the app API slot take these buffers and the leased workspace.
     unsafe {
         let ask = &*ask;
-        match layout {
+        match confirm.layout {
             Confirm::Labels { .. } => {
                 let builder: extern "C" fn(*mut u8, *const SharedString, *const SharedString, *const SharedString) =
-                    transmute(modals.builder);
+                    transmute(confirm.builder);
                 builder(
                     body.as_mut_ptr(),
                     &SharedString::new(ask.title),
@@ -349,17 +356,17 @@ unsafe extern "C" fn on_ask_workspace(
                     IntlRecord::new("EQUICORD_CONFIRM_ACTION", ask.confirm),
                 ];
                 let builder: extern "C" fn(*mut u8, *const IntlRecord, *const IntlRecord, *const IntlRecord) =
-                    transmute(modals.builder);
+                    transmute(confirm.builder);
                 builder(body.as_mut_ptr(), &records[0], &records[1], &records[2]);
             }
         }
-        let api: extern "C" fn(*mut c_void) -> *const u8 = transmute(modals.api);
+        let api: extern "C" fn(*mut c_void) -> *const u8 = transmute(confirm.api.0);
         let table = api(app);
         if table.is_null() {
             return;
         }
         let open: extern "C" fn(*mut c_void, *const u8, *mut Callback, *const CallbackVtable, *mut c_void) =
-            transmute(table.add(modals.confirm).cast::<usize>().read());
+            transmute(table.add(confirm.slot).cast::<usize>().read());
         let action = [ask.action as usize, 0, 0];
         Gpui.callback(confirmed.as_mut_ptr().cast(), action, &ASKED_CALLBACK);
         open(
@@ -433,7 +440,7 @@ unsafe extern "C" fn on_profile_workspace(
     #[repr(C, align(16))]
     struct Buffer([u8; 0x100]);
     let Some(profile) = PROFILE.get() else { return };
-    let Some(open) = api_slot(app, profile.slot) else {
+    let Some(open) = api_slot(app, profile.api, profile.slot) else {
         return;
     };
     let [user, window] = unsafe { *data };
@@ -531,10 +538,10 @@ fn update_workspace(app: *mut c_void, data: *mut c_void, vtable: &'static Callba
     }
 }
 
-fn api_slot(app: *mut c_void, slot: usize) -> Option<usize> {
+fn api_slot(app: *mut c_void, api: AppApi, slot: usize) -> Option<usize> {
     // SAFETY: the getter returns null off the main thread or before the table is filled.
     unsafe {
-        let api: extern "C" fn(*mut c_void) -> *const u8 = transmute(MODALS.get()?.api);
+        let api: extern "C" fn(*mut c_void) -> *const u8 = transmute(api.0);
         let table = api(app);
         (!table.is_null()).then(|| table.add(slot).cast::<usize>().read())
     }
@@ -622,7 +629,7 @@ unsafe extern "C" fn on_open_view(
     app: *mut c_void,
 ) {
     let views = VIEWS.get().unwrap();
-    let Some(open) = api_slot(app, views.open) else {
+    let Some(open) = api_slot(app, views.api, views.open) else {
         return;
     };
     let weak = *lock(&WEAK);
@@ -689,7 +696,7 @@ unsafe extern "C" fn on_close_view(
     _vtable: *const c_void,
     app: *mut c_void,
 ) {
-    let Some(close) = api_slot(app, VIEWS.get().unwrap().close) else {
+    let Some(close) = VIEWS.get().and_then(|views| api_slot(app, views.api, views.close)) else {
         return;
     };
     // SAFETY: the close slot takes the leased api Workspace and the app.
@@ -737,7 +744,7 @@ pub fn open_panel() -> Result<(), ViewRefusal> {
         let (Some(views), Some(workspace)) = (VIEWS.get(), stand_in()) else {
             return;
         };
-        let Some(open) = api_slot(app, views.open) else {
+        let Some(open) = api_slot(app, views.api, views.open) else {
             return;
         };
         let mut view = [0usize; 7];
@@ -775,7 +782,10 @@ fn close_panel_now(app: *mut c_void) {
     if !PANEL_OPEN.swap(false, Ordering::Relaxed) {
         return;
     }
-    let (Some(close), Some(workspace)) = (VIEWS.get().and_then(|views| api_slot(app, views.close)), stand_in()) else {
+    let (Some(close), Some(workspace)) = (
+        VIEWS.get().and_then(|views| api_slot(app, views.api, views.close)),
+        stand_in(),
+    ) else {
         return;
     };
     // SAFETY: the close slot takes an app API Workspace, of which it reads only the weak handle, and the app.
@@ -851,20 +861,8 @@ fn prepare_scope(image: &Image) -> Result<usize, String> {
         let lookup = *direct_calls(image, reader, 0x10, false)?
             .first()
             .ok_or("no entity lookup")?;
-        let loads = |at: u64| {
-            move |ins: &Instruction| {
-                ins.mnemonic() == Mnemonic::Mov
-                    && ins.memory_base() == args[0]
-                    && ins.memory_index() == Register::None
-                    && ins.memory_displacement64() == at
-                    && matches!(ins.memory_size(), MemorySize::UInt64 | MemorySize::UInt32)
-            }
-        };
-        let head: Vec<_> = code(image, lookup, 0x20)?
-            .into_iter()
-            .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
-            .collect();
-        if !head.iter().any(loads(0)) || !head.iter().any(loads(8)) {
+        let head = code(image, lookup, 0x20)?;
+        if !reads_app_and_entity_id(&head, args[0]) {
             return Err(format!("{lookup:#x} does not read an app and an entity id"));
         }
         choose(image.callers(reader), Survivors::One, |site| {
@@ -873,6 +871,25 @@ fn prepare_scope(image: &Image) -> Result<usize, String> {
         .named("host key thunk")
     })
     .named("workspace host key fn")
+}
+
+fn reads_app_and_entity_id(lookup: &[Instruction], app: Register) -> bool {
+    let head: Vec<_> = lookup
+        .iter()
+        .take_while(|ins| !matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp | Mnemonic::Ret))
+        .collect();
+    let loads = |at: u64, size: MemorySize| {
+        head.iter().any(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.op1_kind() == OpKind::Memory
+                && ins.memory_base() == app
+                && ins.memory_index() == Register::None
+                && ins.memory_displacement64() == at
+                && ins.memory_size() == size
+        })
+    };
+    loads(0, MemorySize::UInt64)
+        && (loads(8, MemorySize::UInt64) || (loads(8, MemorySize::UInt32) && loads(12, MemorySize::UInt32)))
 }
 
 const MAX_INSTRUCTION: usize = 15;
@@ -1057,7 +1074,7 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
 // The profile card's View Full Profile calls an app API slot through a wrapper that
 // reads it right after the getter. The card is one of the calls of the function that
 // holds the render.rs location.
-fn prepare_profile(image: &Image, api: usize, api_callers: &[usize]) -> Result<Profile, String> {
+fn prepare_profile(image: &Image, api: AppApi, api_callers: &[usize]) -> Result<Profile, String> {
     let mut cards = Vec::new();
     for site in image.column_refs(b"nav/profile/render.rs", 47) {
         let (start, end) = image
@@ -1070,7 +1087,7 @@ fn prepare_profile(image: &Image, api: usize, api_callers: &[usize]) -> Result<P
     choose(cards, Survivors::One, |card| profile_at(image, api, api_callers, card)).named("profile card")
 }
 
-fn profile_at(image: &Image, api: usize, api_callers: &[usize], card: usize) -> Result<Profile, String> {
+fn profile_at(image: &Image, api: AppApi, api_callers: &[usize], card: usize) -> Result<Profile, String> {
     let [context] = direct_calls(image, card, 0x80, true)?[..] else {
         return Err("profile context missing".to_owned());
     };
@@ -1131,13 +1148,14 @@ fn profile_at(image: &Image, api: usize, api_callers: &[usize], card: usize) -> 
     wrappers.sort_unstable();
     wrappers.dedup();
     let (wrapper, slot) = choose(wrappers, Survivors::One, |wrapper| {
-        profile_slot(image, api, wrapper, args)
+        profile_slot(image, api.0, wrapper, args)
     })
     .named("profile card wrapper")?;
     if slot > 0x4000 {
         return Err("profile layout changed".to_owned());
     }
     Ok(Profile {
+        api,
         slot,
         context,
         flag,
@@ -1362,7 +1380,8 @@ fn prepare_placeholder(image: &Image, inputs: &Inputs) -> Result<usize, String> 
     }
 }
 
-fn prepare_views(image: &Image, api: usize, api_callers: &[usize], div_into_any: usize) -> Result<Views, String> {
+fn prepare_views(image: &Image, app_api: AppApi, api_callers: &[usize], div_into_any: usize) -> Result<Views, String> {
+    let AppApi(api) = app_api;
     let (args, args32) = abi(image);
     let (modal_any, modal_size) = modal_into_any(image, args32)?;
     if !(MODAL_MIN..=size_of::<ModalBuffer>()).contains(&modal_size) {
@@ -1405,6 +1424,7 @@ fn prepare_views(image: &Image, api: usize, api_callers: &[usize], div_into_any:
         .first()
         .ok_or("upgrade missing")?;
     let views = Views {
+        api: app_api,
         open,
         close,
         upgrade,
@@ -1863,74 +1883,324 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
         .map(|&(_, target)| target)
         .collect();
     let update = choose(updates, Survivors::Agree, Ok).named("settings update_entity")?;
+    Ok(Modals {
+        settings,
+        entity,
+        update,
+    })
+}
 
-    // Clear Verification (Reset Voice and Video Settings on SharedString builds) builds a
-    // confirm body, then hands it to the app API's confirm modal slot from its wrapper.
-    let body_key = b"E2EE_CLEAR_VERIFICATION_CONFIRM_SUBTITLE";
-    let sites: Vec<usize> = image
-        .string_refs(b"RESET_VOICE_AND_VIDEO_SETTINGS")
-        .into_iter()
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ConfirmCall {
+    builder: usize,
+    api: usize,
+    confirm: usize,
+    body: usize,
+    body_drop: Result<usize, BodyDropRefusal>,
+}
+
+impl ConfirmCall {
+    fn api_fields(&self) -> (usize, usize, usize, usize) {
+        let ConfirmCall {
+            builder,
+            api,
+            confirm,
+            body,
+            body_drop: _,
+        } = *self;
+        (builder, api, confirm, body)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BodyDropRefusal {
+    NoTailJump,
+    Disagree { one: &'static str, other: &'static str },
+}
+
+impl BodyDropRefusal {
+    fn describe(self) -> String {
+        match self {
+            BodyDropRefusal::NoTailJump => "confirm wrapper does not tail jump to a body drop".to_owned(),
+            BodyDropRefusal::Disagree { one, other } => {
+                format!("confirm dialogs {one} and {other} reach different body drops")
+            }
+        }
+    }
+}
+
+const CONFIRM_BODIES: &[&str] = &[
+    "RESET_VOICE_SETTINGS_BODY",
+    "SWITCH_SUBSYSTEM_BODY",
+    "USER_SETTINGS_VOICE_SYSTEM_PICKER_RESTART_REQUIRED_BODY",
+    "E2EE_CLEAR_VERIFICATION_CONFIRM_SUBTITLE",
+];
+
+const CONFIRM_TITLES: &[(usize, &[u8])] = &[(0, b"RESET_VOICE_AND_VIDEO_SETTINGS")];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum WalkRefusal {
+    NoSite,
+    NoOpener { site: usize },
+    UnreadableOpener { at: usize },
+    NoWrapper { opener: usize },
+    UnreadableWrapper { wrapper: usize },
+    NoGetter { wrapper: usize },
+    IndirectGetter { wrapper: usize, call: usize },
+    NoSlot { wrapper: usize, getter: usize },
+    NoBodySize { wrapper: usize },
+}
+
+impl WalkRefusal {
+    fn has_site(self) -> bool {
+        match self {
+            WalkRefusal::NoSite => false,
+            WalkRefusal::NoOpener { .. }
+            | WalkRefusal::UnreadableOpener { .. }
+            | WalkRefusal::NoWrapper { .. }
+            | WalkRefusal::UnreadableWrapper { .. }
+            | WalkRefusal::NoGetter { .. }
+            | WalkRefusal::IndirectGetter { .. }
+            | WalkRefusal::NoSlot { .. }
+            | WalkRefusal::NoBodySize { .. } => true,
+        }
+    }
+
+    fn describe(self) -> String {
+        match self {
+            WalkRefusal::NoSite => "no lea of its intl record".to_owned(),
+            WalkRefusal::NoOpener { site } => format!("no call after the record at {site:#x}"),
+            WalkRefusal::UnreadableOpener { at } => format!("code at {at:#x} lies outside the image"),
+            WalkRefusal::NoWrapper { opener } => {
+                format!("opener {opener:#x} calls fewer than two functions, so no builder and wrapper")
+            }
+            WalkRefusal::UnreadableWrapper { wrapper } => format!("wrapper {wrapper:#x} lies outside the image"),
+            WalkRefusal::NoGetter { wrapper } => format!("wrapper {wrapper:#x} calls no API getter"),
+            WalkRefusal::IndirectGetter { wrapper, call } => {
+                format!("wrapper {wrapper:#x} calls its API getter at {call:#x} through an unresolved slot")
+            }
+            WalkRefusal::NoSlot { wrapper, getter } => {
+                format!("wrapper {wrapper:#x} reads no slot from what getter {getter:#x} returns")
+            }
+            WalkRefusal::NoBodySize { wrapper } => format!("wrapper {wrapper:#x} copies no body of a known size"),
+        }
+    }
+}
+
+const CONFIRM_BODY_MAX: usize = 0x100;
+const APP_API_MAX: usize = 0x4000;
+
+fn confirm_call(image: &Image) -> Result<Agreed, String> {
+    let agreed = agree_on_confirm(CONFIRM_BODIES.iter().flat_map(|&body_key| {
+        let sites = confirm_sites(image, body_key);
+        let walked: Vec<_> = match sites.is_empty() {
+            true => vec![(body_key, Err(WalkRefusal::NoSite))],
+            false => sites
+                .into_iter()
+                .map(|(body_key, site)| (body_key, confirm_opener(image, site)))
+                .collect(),
+        };
+        walked
+    }))?;
+    let call = &agreed.call;
+    if call.confirm > APP_API_MAX {
+        return Err(format!(
+            "confirm slot {:#x} lies past the app API ({APP_API_MAX:#x})",
+            call.confirm
+        ));
+    }
+    if call.body > CONFIRM_BODY_MAX {
+        return Err(format!(
+            "confirm body is {:#x} bytes, more than the {CONFIRM_BODY_MAX:#x} it is built in",
+            call.body
+        ));
+    }
+    Ok(agreed)
+}
+
+#[derive(Debug, PartialEq)]
+struct Agreed {
+    call: ConfirmCall,
+    dialogs: Vec<&'static str>,
+    refused: Vec<(&'static str, WalkRefusal)>,
+}
+
+impl Agreed {
+    fn line(&self) -> String {
+        format!(
+            "confirm modal API agreed by {} of {} confirm dialogs ({}){}",
+            self.dialogs.len(),
+            CONFIRM_BODIES.len(),
+            self.dialogs.join(", "),
+            refused_dialogs(&self.refused)
+        )
+    }
+}
+
+fn refused_dialogs(refused: &[(&'static str, WalkRefusal)]) -> String {
+    match refused {
+        [] => String::new(),
+        refused => {
+            let named: Vec<String> = refused
+                .iter()
+                .map(|(dialog, refusal)| format!("{dialog} ({})", refusal.describe()))
+                .collect();
+            format!(", refused: {}", named.join(", "))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Walked {
+    call: ConfirmCall,
+    opener: usize,
+    wrapper: usize,
+}
+
+fn agree_on_confirm(
+    found: impl IntoIterator<Item = (&'static str, Result<Walked, WalkRefusal>)>,
+) -> Result<Agreed, String> {
+    let (mut resolved, mut sites, mut refused) = (Vec::new(), 0, Vec::<(&'static str, WalkRefusal)>::new());
+    for (dialog, call) in found {
+        if call.as_ref().map_or_else(|refusal| refusal.has_site(), |_| true) {
+            sites += 1;
+        }
+        match call {
+            Ok(walked) => resolved.push((dialog, walked)),
+            Err(reason) => match refused.iter_mut().find(|(other, _)| *other == dialog) {
+                Some((_, furthest)) => *furthest = (*furthest).max(reason),
+                None => refused.push((dialog, reason)),
+            },
+        }
+    }
+    refused.retain(|(dialog, _)| !resolved.iter().any(|(other, _)| other == dialog));
+    let Some(&(first, Walked { mut call, .. })) = resolved.first() else {
+        let sites = match sites {
+            0 => "no confirm dialog has a site".to_owned(),
+            1 => "1 site".to_owned(),
+            sites => format!("{sites} sites"),
+        };
+        return Err(format!(
+            "confirm modal API not found ({sites}){}",
+            refused_dialogs(&refused)
+        ));
+    };
+    if let Some(&(other, _)) = resolved
+        .iter()
+        .find(|(_, other)| other.call.api_fields() != call.api_fields())
+    {
+        return Err(format!(
+            "confirm dialogs {first} and {other} disagree on the confirm modal API"
+        ));
+    }
+    for (at, (one, walked)) in resolved.iter().enumerate() {
+        for (other, shared) in resolved[at + 1..].iter().filter(|(other, _)| other != one) {
+            let part = match (shared.opener == walked.opener, shared.wrapper == walked.wrapper) {
+                (true, _) => format!("opener {:#x}", walked.opener),
+                (false, true) => format!("wrapper {:#x}", walked.wrapper),
+                (false, false) => continue,
+            };
+            return Err(format!(
+                "confirm dialogs {one} and {other} walk through one {part}, so they count as one walk"
+            ));
+        }
+    }
+    let mut dialogs: Vec<&'static str> = resolved.iter().map(|&(dialog, _)| dialog).collect();
+    dialogs.dedup();
+    if let [only] = dialogs[..] {
+        return Err(format!(
+            "only one of {} confirm dialogs resolved ({only}){}",
+            CONFIRM_BODIES.len(),
+            refused_dialogs(&refused)
+        ));
+    }
+    call.body_drop = match resolved.iter().find_map(|(_, walked)| walked.call.body_drop.err()) {
+        Some(refusal) => Err(refusal),
+        None => resolved
+            .iter()
+            .find_map(|&(one, walked)| {
+                resolved
+                    .iter()
+                    .find(|(other, shared)| *other != one && shared.call.body_drop != walked.call.body_drop)
+                    .map(|&(other, _)| BodyDropRefusal::Disagree { one, other })
+            })
+            .map_or(call.body_drop, Err),
+    };
+    Ok(Agreed { call, dialogs, refused })
+}
+
+fn confirm_sites(image: &Image, body_key: &'static str) -> Vec<(&'static str, usize)> {
+    CONFIRM_TITLES
+        .iter()
+        .filter(|&&(dialog, _)| CONFIRM_BODIES.get(dialog) == Some(&body_key))
+        .flat_map(|&(_, title)| image.string_refs(title))
         .chain(
             image
-                .find(body_key)
+                .find(body_key.as_bytes())
                 .into_iter()
                 .flat_map(|at| image.pointer_refs(at))
                 .filter(|&record| image.read(record + 8, 8) == Some(&body_key.len().to_le_bytes()[..]))
                 .flat_map(|record| image.lea_refs(record)),
         )
-        .collect();
-    let [site] = sites[..] else {
-        return Err(format!("confirm modal anchor not unique ({} matches)", sites.len()));
-    };
-    let (builder, wrapper, api, confirm, body) = direct_calls(image, site, 0x100, false)?
-        .into_iter()
-        .find_map(|opener| {
-            let calls = direct_calls(image, opener, 0x80, false).ok()?;
-            let [builder, wrapper, ..] = calls.as_slice() else {
-                return None;
-            };
-            let wrapper_code = code(image, *wrapper, 0x80).ok()?;
-            let at = wrapper_code.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
-            let api = direct_calls(image, wrapper_code[at].ip() as usize, wrapper_code[at].len(), false)
-                .ok()?
-                .pop()?;
-            let rest = &wrapper_code[at + 1..];
-            let confirm = rest
-                .iter()
-                .find(|ins| {
-                    ins.mnemonic() == Mnemonic::Mov
-                        && ins.op1_kind() == OpKind::Memory
-                        && ins.memory_base() == Register::RAX
-                })?
-                .memory_displacement64() as usize;
-            let body = rest
-                .windows(2)
-                .find_map(|pair| match (pair[0].mnemonic(), pair[1].mnemonic()) {
-                    (Mnemonic::Push, Mnemonic::Pop) if pair[1].op0_register() == Register::RCX => {
-                        Some(pair[0].immediate8to64() as usize)
-                    }
-                    (Mnemonic::Mov, _)
-                        if pair[0].op0_register() == Register::ECX && pair[0].op1_kind() == OpKind::Immediate32 =>
-                    {
-                        Some(pair[0].immediate32() as usize)
-                    }
-                    _ => None,
-                })?;
-            Some((*builder, *wrapper, api, confirm, body))
-        })
-        .ok_or("confirm modal API missing")?;
-    if body > 0x100 || confirm > 0x4000 {
-        return Err("confirm modal API layout changed".to_owned());
+        .map(|site| (body_key, site))
+        .collect()
+}
+
+fn confirm_opener(image: &Image, site: usize) -> Result<Walked, WalkRefusal> {
+    let mut furthest = WalkRefusal::NoOpener { site };
+    for opener in direct_calls(image, site, 0x100, false).map_err(|_| WalkRefusal::UnreadableOpener { at: site })? {
+        match confirm_wrapper(image, opener) {
+            Ok(call) => return Ok(call),
+            Err(refusal) => furthest = furthest.max(refusal),
+        }
     }
-    Ok(Modals {
-        settings,
-        entity,
-        update,
-        api,
-        confirm,
-        builder,
+    Err(furthest)
+}
+
+fn confirm_wrapper(image: &Image, opener: usize) -> Result<Walked, WalkRefusal> {
+    let calls = direct_calls(image, opener, 0x80, false).map_err(|_| WalkRefusal::UnreadableOpener { at: opener })?;
+    let [builder, wrapper, ..] = calls[..] else {
+        return Err(WalkRefusal::NoWrapper { opener });
+    };
+    let wrapper_code = code(image, wrapper, 0x80).map_err(|_| WalkRefusal::UnreadableWrapper { wrapper })?;
+    let at = wrapper_code
+        .iter()
+        .position(|ins| ins.mnemonic() == Mnemonic::Call)
+        .ok_or(WalkRefusal::NoGetter { wrapper })?;
+    let call = wrapper_code[at].ip() as usize;
+    let api = call_target(image, &wrapper_code[at]).ok_or(WalkRefusal::IndirectGetter { wrapper, call })?;
+    let rest = &wrapper_code[at + 1..];
+    let confirm = rest
+        .iter()
+        .find(|ins| {
+            ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Memory && ins.memory_base() == Register::RAX
+        })
+        .ok_or(WalkRefusal::NoSlot { wrapper, getter: api })?
+        .memory_displacement64() as usize;
+    let body = rest
+        .windows(2)
+        .find_map(|pair| match (pair[0].mnemonic(), pair[1].mnemonic()) {
+            (Mnemonic::Push, Mnemonic::Pop) if pair[1].op0_register() == Register::RCX => {
+                Some(pair[0].immediate8to64() as usize)
+            }
+            (Mnemonic::Mov, _)
+                if pair[0].op0_register() == Register::ECX && pair[0].op1_kind() == OpKind::Immediate32 =>
+            {
+                Some(pair[0].immediate32() as usize)
+            }
+            _ => None,
+        })
+        .ok_or(WalkRefusal::NoBodySize { wrapper })?;
+    Ok(Walked {
+        call: ConfirmCall {
+            builder,
+            api,
+            confirm,
+            body,
+            body_drop: tail_jump(image, wrapper, 0x200).map_err(|_| BodyDropRefusal::NoTailJump),
+        },
+        opener,
         wrapper,
-        body,
     })
 }
 
@@ -2079,11 +2349,11 @@ fn app_entities(
     Err("no call before the function ends")
 }
 
-fn confirm_body(image: &Image, modals: &Modals) -> Result<Confirm, String> {
+fn confirm_body(image: &Image, call: &ConfirmCall) -> Result<Confirm, String> {
     let labels = 4 * size_of::<SharedString>();
-    match modals.body {
-        body if body == labels + 8 => confirm_labels(image, modals, labels),
-        CONFIRM_RECORDS_BODY => confirm_records(image, modals),
+    match call.body {
+        body if body == labels + 8 => confirm_labels(image, call, labels),
+        CONFIRM_RECORDS_BODY => confirm_records(image, call),
         body => Err(format!(
             "confirm body is 0x{body:x} bytes, expected 0x{:x} for SharedString labels or 0x{CONFIRM_RECORDS_BODY:x} for intl records",
             labels + 8
@@ -2091,8 +2361,8 @@ fn confirm_body(image: &Image, modals: &Modals) -> Result<Confirm, String> {
     }
 }
 
-fn confirm_labels(image: &Image, modals: &Modals, labels: usize) -> Result<Confirm, String> {
-    let builder_code = code(image, modals.builder, 0x100)?;
+fn confirm_labels(image: &Image, call: &ConfirmCall, labels: usize) -> Result<Confirm, String> {
+    let builder_code = code(image, call.builder, 0x100)?;
     let at = builder_code
         .iter()
         .position(|ins| {
@@ -2120,8 +2390,19 @@ fn confirm_labels(image: &Image, modals: &Modals, labels: usize) -> Result<Confi
     Ok(Confirm::Labels { cancel, variant })
 }
 
+fn tail_jump(image: &Image, function: usize, len: usize) -> Result<usize, String> {
+    let (start, end) = image.function_bounds(function).unwrap_or((function, function + len));
+    code(image, function, (end - function).min(len))?
+        .into_iter()
+        .filter(|ins| ins.mnemonic() == Mnemonic::Jmp && ins.op0_kind() == OpKind::NearBranch64)
+        .map(|ins| ins.near_branch_target() as usize)
+        .rfind(|target| !(start..end).contains(target))
+        .ok_or_else(|| format!("no tail jump in {function:#x}"))
+}
+
 // ASM: the body is Option<Message> at 0, three Messages, then the variant byte. The wrapper drops a body it cannot open with a tail jump to the body drop, which drops each Message, then tail jumps to the Option drop.
-fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
+fn confirm_records(image: &Image, call: &ConfirmCall) -> Result<Confirm, String> {
+    let body_drop = call.body_drop.map_err(BodyDropRefusal::describe)?;
     let (args, _) = abi(image);
     let variant = CONFIRM_RECORDS_BODY - 8;
     let heap = |ins: &Instruction| {
@@ -2129,7 +2410,7 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
             && ins.memory_index() == Register::None
             && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
     };
-    let builder: Vec<_> = code(image, modals.builder, 0x200)?
+    let builder: Vec<_> = code(image, call.builder, 0x200)?
         .into_iter()
         .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
         .collect();
@@ -2182,20 +2463,10 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
     if calls != 4 || !reads_hash {
         return Err("confirm Message maker does not take an intl record".to_owned());
     }
-    let tail = |function: usize, len: usize| -> Result<usize, String> {
-        let (start, end) = image.function_bounds(function).unwrap_or((function, function + len));
-        code(image, function, (end - function).min(len))?
-            .into_iter()
-            .filter(|ins| ins.mnemonic() == Mnemonic::Jmp && ins.op0_kind() == OpKind::NearBranch64)
-            .map(|ins| ins.near_branch_target() as usize)
-            .rfind(|target| !(start..end).contains(target))
-            .ok_or_else(|| format!("no tail jump in {function:#x}"))
-    };
-    let body_drop = tail(modals.wrapper, 0x200)?;
     let (_, drop_end) = image
         .function_at(body_drop)
         .ok_or("confirm body drop has no unwind info")?;
-    let cancel_drop = tail(body_drop, 0x80)?;
+    let cancel_drop = tail_jump(image, body_drop, 0x80)?;
     // Linux keeps the landing pads after the tail jump.
     let drop_code: Vec<_> = code(image, body_drop, drop_end - body_drop)?
         .into_iter()
@@ -2246,43 +2517,136 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
     Ok(Confirm::Records { cancel_drop })
 }
 
+const NO_APP_API: &str = "the app API getter is missing, only the confirm walk finds it";
+const NO_ENTITY_LOOKUP: &str = "the entity lookup is missing";
+
+trait FeatureLocators {
+    fn confirm_layout(&self, call: &ConfirmCall) -> Result<Confirm, String>;
+    fn scope(&self) -> Result<usize, String>;
+    fn avatars(&self) -> Result<Avatars, String>;
+    fn tooltip(&self) -> Result<Tooltip, String>;
+    fn inputs(&self, lookup: EntityLookup) -> Result<Inputs, String>;
+    fn placeholder(&self, inputs: &Inputs) -> Result<usize, String>;
+    fn callers(&self, api: AppApi) -> Vec<usize>;
+    fn profile(&self, api: AppApi, api_callers: &[usize]) -> Result<Profile, String>;
+    fn views(&self, api: AppApi, api_callers: &[usize]) -> Result<Views, String>;
+}
+
+struct InImage<'a>(&'a Image);
+
+impl FeatureLocators for InImage<'_> {
+    fn confirm_layout(&self, call: &ConfirmCall) -> Result<Confirm, String> {
+        confirm_body(self.0, call)
+    }
+
+    fn scope(&self) -> Result<usize, String> {
+        prepare_scope(self.0)
+    }
+
+    fn avatars(&self) -> Result<Avatars, String> {
+        prepare_avatars(self.0)
+    }
+
+    fn tooltip(&self) -> Result<Tooltip, String> {
+        prepare_tooltip(self.0)
+    }
+
+    fn inputs(&self, lookup: EntityLookup) -> Result<Inputs, String> {
+        prepare_inputs(self.0, lookup)
+    }
+
+    fn placeholder(&self, inputs: &Inputs) -> Result<usize, String> {
+        prepare_placeholder(self.0, inputs)
+    }
+
+    fn callers(&self, api: AppApi) -> Vec<usize> {
+        self.0.callers(api.0)
+    }
+
+    fn profile(&self, api: AppApi, api_callers: &[usize]) -> Result<Profile, String> {
+        prepare_profile(self.0, api, api_callers)
+    }
+
+    fn views(&self, api: AppApi, api_callers: &[usize]) -> Result<Views, String> {
+        let basics = BASICS.get().ok_or("GPUI builders not located")?;
+        prepare_views(self.0, api, api_callers, basics.into_any)
+    }
+}
+
+struct Features {
+    confirm: Result<ConfirmModal, String>,
+    scope: Result<usize, String>,
+    avatars: Result<Avatars, String>,
+    tooltip: Result<Tooltip, String>,
+    inputs: Result<(Inputs, Result<usize, String>), String>,
+    profile: Result<Profile, String>,
+    views: Result<Views, String>,
+}
+
+fn features(
+    locate: &impl FeatureLocators,
+    entity: &Result<EntityRead, String>,
+    confirm: Result<ConfirmCall, String>,
+) -> Features {
+    let api = confirm
+        .as_ref()
+        .map(|call| AppApi(call.api))
+        .map_err(|_| NO_APP_API.to_owned());
+    let api_callers = api.as_ref().map_or_else(|_| Vec::new(), |&api| locate.callers(api));
+    Features {
+        confirm: confirm.and_then(|call| {
+            Ok(ConfirmModal {
+                api: AppApi(call.api),
+                slot: call.confirm,
+                builder: call.builder,
+                layout: locate.confirm_layout(&call)?,
+            })
+        }),
+        scope: locate.scope(),
+        avatars: locate.avatars(),
+        tooltip: locate.tooltip(),
+        inputs: entity
+            .as_ref()
+            .map_err(|_| NO_ENTITY_LOOKUP.to_owned())
+            .and_then(|entity| locate.inputs(entity.lookup))
+            .map(|inputs| {
+                let placeholder = locate.placeholder(&inputs);
+                (inputs, placeholder)
+            }),
+        profile: api.clone().and_then(|api| locate.profile(api, &api_callers)),
+        views: api.and_then(|api| locate.views(api, &api_callers)),
+    }
+}
+
 pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), String> {
     let modals = modals(image, settings_section)?;
-    let api = modals.api;
-    let api_callers = image.callers(api);
-    keep(&CONFIRM, confirm_body(image, &modals), "info modals unavailable");
-    keep(&SCOPE, prepare_scope(image), "account scope unavailable");
-    keep(&AVATARS, prepare_avatars(image), "native avatars unavailable");
-    keep(
-        &PROFILE,
-        prepare_profile(image, api, &api_callers),
-        "profiles unavailable",
-    );
-    keep(&TOOLTIP, prepare_tooltip(image), "tooltips unavailable");
-    match &modals.entity {
-        Ok(entity) => match prepare_inputs(image, entity.lookup) {
-            Ok(inputs) => {
-                keep(
-                    &PLACEHOLDER,
-                    prepare_placeholder(image, &inputs),
-                    "input placeholders unavailable",
-                );
-                let _ = INPUTS.set(inputs);
-            }
-            Err(err) => crate::log(&format!("settings: text inputs unavailable: {err}")),
-        },
-        Err(err) => crate::log(&format!("settings: {err}, so {NEEDS_ENTITY_READ} are off")),
+    if let Err(err) = &modals.entity {
+        crate::log(&format!("settings: {err}, so {NEEDS_ENTITY_READ} are off"));
     }
-    let views = BASICS
-        .get()
-        .ok_or_else(|| "GPUI builders not located".to_owned())
-        .and_then(|basics| prepare_views(image, api, &api_callers, basics.into_any));
-    keep(&VIEWS, views, "view modals unavailable");
+    let confirm = confirm_call(image).map(|agreed| {
+        crate::log(&format!("settings: {}", agreed.line()));
+        agreed.call
+    });
+    let found = features(&InImage(image), &modals.entity, confirm);
+    keep(&CONFIRM, found.confirm, "confirm and info modals unavailable");
+    keep(&SCOPE, found.scope, "account scope unavailable");
+    keep(&AVATARS, found.avatars, "native avatars unavailable");
+    keep(&PROFILE, found.profile, "profiles unavailable");
+    keep(&TOOLTIP, found.tooltip, "tooltips unavailable");
+    match found.inputs {
+        Ok((inputs, placeholder)) => {
+            keep(&PLACEHOLDER, placeholder, "input placeholders unavailable");
+            let _ = INPUTS.set(inputs);
+        }
+        Err(err) if modals.entity.is_ok() => crate::log(&format!("settings: text inputs unavailable: {err}")),
+        Err(_) => {}
+    }
+    keep(&VIEWS, found.views, "view modals unavailable");
     MODALS.set(modals).map_err(|_| "modals already prepared".to_owned())
 }
 
 const NEEDS_ENTITY_READ: &str =
-    "the plugin info and settings modals, with the native avatars, profile opening and text inputs inside them";
+    "the plugin info and settings modals with the native avatars and profile opening inside them, and every text input";
 
 fn entity_read() -> Option<&'static EntityRead> {
     MODALS.get()?.entity.as_ref().ok()
@@ -2488,6 +2852,7 @@ impl Gpui {
         text: &'static str,
         user: UserId,
     ) -> Option<Div> {
+        PROFILE.get()?;
         let &Tooltip {
             text: tooltip,
             position,
@@ -2598,89 +2963,167 @@ impl Gpui {
 mod tests {
     use super::*;
     use crate::utils::image::testing::decoded;
-    use crate::utils::pins::{Offset, Pins, Size};
+    use crate::utils::pins::{Index, Offset, Pins, Size};
 
-    fn locates(variable: &str) {
+    fn refused(variable: &str, what: &str, refusal: String) -> ! {
+        panic!("{variable}: {what}: {refusal}")
+    }
+
+    fn section(variable: &str, image: &Image) -> Modals {
+        let settings = image.function_start(anchor(image, b"set-devmode").unwrap()).unwrap();
+        modals(image, settings).unwrap_or_else(|refusal| refused(variable, "settings section", refusal))
+    }
+
+    fn entity(variable: &str, image: &Image) -> EntityRead {
+        section(variable, image)
+            .entity
+            .unwrap_or_else(|refusal| refused(variable, "entity read", refusal))
+    }
+
+    fn app_api(variable: &str, what: &str, image: &Image) -> AppApi {
+        confirm_call(image)
+            .map(|agreed| AppApi(agreed.call.api))
+            .unwrap_or_else(|refusal| refused(variable, what, format!("{NO_APP_API} ({refusal})")))
+    }
+
+    fn locates_the_settings_section_parts(variable: &str) {
         let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
             return;
         };
-        let m = modals(
-            &image,
-            image.function_start(anchor(&image, b"set-devmode").unwrap()).unwrap(),
-        )
-        .unwrap();
-        let entity = m.entity.clone().unwrap();
-        let refused = |what: &str, refusal: String| -> ! { panic!("{variable}: {what}: {refusal}") };
-        let mut pins = Pins::open(&image, "modal.functions");
+        let m = section(variable, &image);
+        let mut pins = Pins::open(&image, "modal.functions.section");
         pins.pin("settings_offset", Offset(m.settings));
-        pins.address("entity.read", entity.read);
-        pins.address("entity.lookup", entity.lookup.function);
-        pins.pin("entity.entities_offset", Offset(entity.lookup.entities));
-        pins.pin("entity.workspace_offset", Offset(entity.workspace));
         pins.address("update", m.update);
-        pins.address("api", m.api);
-        pins.pin("confirm_offset", Offset(m.confirm));
-        pins.address("builder", m.builder);
-        pins.pin("body_offset", Offset(m.body));
+        let entity = m
+            .entity
+            .unwrap_or_else(|refusal| refused(variable, "entity read", refusal));
+        let mut pins = Pins::open(&image, "modal.functions.entity");
+        pins.address("read", entity.read);
+        pins.address("lookup", entity.lookup.function);
+        pins.pin("entities_offset", Offset(entity.lookup.entities));
+        pins.pin("workspace_offset", Offset(entity.workspace));
+    }
 
-        let Tooltip { text, position } = prepare_tooltip(&image).unwrap_or_else(|refusal| refused("tooltip", refusal));
-        pins.pin("tooltip.text_offset", Offset(text));
-        pins.pin("tooltip.position_offset", Offset(position));
-
-        let basics = super::super::locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
-        let api_callers = image.callers(m.api);
-        let v = prepare_views(&image, m.api, &api_callers, basics.into_any)
-            .unwrap_or_else(|refusal| refused("views", refusal));
-        pins.pin("views.open_offset", Offset(v.open));
-        pins.pin("views.close_offset", Offset(v.close));
-        pins.address("views.upgrade", v.upgrade);
-        pins.address("views.modal_new", v.modal_new);
-        pins.address("views.modal_child", v.modal_child);
-        pins.address("views.modal_any", v.modal_any);
-        let (_, modal_size) = modal_into_any(&image, abi(&image).1).unwrap();
-        pins.pin("views.modal_size", Size(modal_size));
-        pins.pin("views.on_close_offset", Offset(v.on_close));
-
-        match confirm_body(&image, &m).unwrap_or_else(|refusal| refused("confirm", refusal)) {
-            Confirm::Records { cancel_drop } => pins.address("confirm_body.cancel_drop", cancel_drop),
+    fn locates_the_confirm_modal(variable: &str) {
+        let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+            return;
+        };
+        let agreed = confirm_call(&image).unwrap_or_else(|refusal| refused(variable, "confirm", refusal));
+        let call = agreed.call;
+        let mut pins = Pins::open(&image, "modal.functions.confirm");
+        pins.address("api", call.api);
+        pins.pin("confirm_offset", Offset(call.confirm));
+        pins.address("builder", call.builder);
+        pins.pin("body_offset", Offset(call.body));
+        pins.list(
+            "agreeing_dialogs",
+            agreed.dialogs.iter().map(|dialog| {
+                Index(
+                    CONFIRM_BODIES
+                        .iter()
+                        .position(|body| body == dialog)
+                        .expect("an agreeing dialog from CONFIRM_BODIES"),
+                )
+            }),
+        );
+        let mut pins = Pins::open(&image, "modal.functions.confirm_body");
+        match confirm_body(&image, &call).unwrap_or_else(|refusal| refused(variable, "confirm body", refusal)) {
+            Confirm::Records { cancel_drop } => pins.address("cancel_drop", cancel_drop),
             Confirm::Labels { cancel, variant } => {
-                pins.pin("confirm_body.cancel_offset", Offset(cancel));
-                pins.pin("confirm_body.variant_offset", Offset(variant));
+                pins.pin("cancel_offset", Offset(cancel));
+                pins.pin("variant_offset", Offset(variant));
             }
         }
+    }
 
-        let scope = prepare_scope(&image).unwrap_or_else(|refusal| refused("scope", refusal));
-        pins.address("scope", scope);
+    fn locates_the_account_scope(variable: &str) {
+        let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+            return;
+        };
+        let scope = prepare_scope(&image).unwrap_or_else(|refusal| refused(variable, "scope", refusal));
+        Pins::open(&image, "modal.functions.scope").address("host_key", scope);
+    }
 
-        let a = prepare_avatars(&image).unwrap_or_else(|refusal| refused("avatars", refusal));
-        pins.address("avatars.session", a.session);
-        pins.address("avatars.url", a.url);
-        pins.address("avatars.image", a.image);
-        pins.address("avatars.image_flag", a.image_flag);
-        pins.address("avatars.new", a.new);
-        pins.address("avatars.source", a.source);
-        pins.address("avatars.into_any", a.into_any);
-        pins.pin("avatars.size_index_offset", Offset(a.size));
+    fn locates_the_native_avatars(variable: &str) {
+        let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+            return;
+        };
+        let a = prepare_avatars(&image).unwrap_or_else(|refusal| refused(variable, "avatars", refusal));
+        let mut pins = Pins::open(&image, "modal.functions.avatars");
+        pins.address("session", a.session);
+        pins.address("url", a.url);
+        pins.address("image", a.image);
+        pins.address("image_flag", a.image_flag);
+        pins.address("new", a.new);
+        pins.address("source", a.source);
+        pins.address("into_any", a.into_any);
+        pins.pin("size_index_offset", Offset(a.size));
+    }
 
-        let p = prepare_profile(&image, m.api, &api_callers).unwrap_or_else(|refusal| refused("profile", refusal));
-        pins.pin("profile.slot_offset", Offset(p.slot));
-        pins.address("profile.context", p.context);
-        pins.pin("profile.flag_offset", Offset(p.flag));
-        pins.address("profile.wrapper", p.wrapper);
-        pins.address("profile.drop", profile_drop(&p).unwrap());
+    fn locates_the_tooltip_fields(variable: &str) {
+        let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+            return;
+        };
+        let Tooltip { text, position } =
+            prepare_tooltip(&image).unwrap_or_else(|refusal| refused(variable, "tooltip", refusal));
+        let mut pins = Pins::open(&image, "modal.functions.tooltip");
+        pins.pin("text_offset", Offset(text));
+        pins.pin("position_offset", Offset(position));
+    }
 
-        let i = prepare_inputs(&image, entity.lookup).unwrap_or_else(|refusal| refused("inputs", refusal));
-        pins.address("inputs.lookup", i.lookup.function);
-        pins.address("inputs.field_new", i.field_new);
-        pins.address("inputs.field_value", i.field_value);
-        pins.address("inputs.input_new", i.input_new);
-        pins.address("inputs.input_child", i.input_child);
-        pins.pin("inputs.value_offset", Offset(i.value_at));
-        pins.pin("inputs.field_size", Size(i.field_size));
-        pins.pin(
-            "inputs.input_size",
-            Size(text_input_size(&image, i.input_child).unwrap()),
-        );
+    fn locates_the_text_inputs(variable: &str) {
+        let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+            return;
+        };
+        let lookup = entity(variable, &image).lookup;
+        let i = prepare_inputs(&image, lookup).unwrap_or_else(|refusal| refused(variable, "inputs", refusal));
+        let mut pins = Pins::open(&image, "modal.functions.inputs");
+        pins.address("lookup", i.lookup.function);
+        pins.address("field_new", i.field_new);
+        pins.address("field_value", i.field_value);
+        pins.address("input_new", i.input_new);
+        pins.address("input_child", i.input_child);
+        pins.pin("value_offset", Offset(i.value_at));
+        pins.pin("field_size", Size(i.field_size));
+        pins.pin("input_size", Size(text_input_size(&image, i.input_child).unwrap()));
+        let setter =
+            prepare_placeholder(&image, &i).unwrap_or_else(|refusal| refused(variable, "placeholder", refusal));
+        Pins::open(&image, "modal.placeholder").address("setter", setter);
+    }
+
+    fn locates_the_profile_opener(variable: &str) {
+        let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+            return;
+        };
+        let api = app_api(variable, "profile", &image);
+        let p = prepare_profile(&image, api, &image.callers(api.0))
+            .unwrap_or_else(|refusal| refused(variable, "profile", refusal));
+        let mut pins = Pins::open(&image, "modal.functions.profile");
+        pins.pin("slot_offset", Offset(p.slot));
+        pins.address("context", p.context);
+        pins.pin("flag_offset", Offset(p.flag));
+        pins.address("wrapper", p.wrapper);
+        pins.address("drop", profile_drop(&p).unwrap());
+    }
+
+    fn locates_the_view_modal(variable: &str) {
+        let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+            return;
+        };
+        let api = app_api(variable, "views", &image);
+        let basics = super::super::locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
+        let v = prepare_views(&image, api, &image.callers(api.0), basics.into_any)
+            .unwrap_or_else(|refusal| refused(variable, "views", refusal));
+        let mut pins = Pins::open(&image, "modal.functions.views");
+        pins.pin("open_offset", Offset(v.open));
+        pins.pin("close_offset", Offset(v.close));
+        pins.address("upgrade", v.upgrade);
+        pins.address("modal_new", v.modal_new);
+        pins.address("modal_child", v.modal_child);
+        pins.address("modal_any", v.modal_any);
+        let (_, modal_size) = modal_into_any(&image, abi(&image).1).unwrap();
+        pins.pin("modal_size", Size(modal_size));
+        pins.pin("on_close_offset", Offset(v.on_close));
     }
 
     #[test]
@@ -2701,6 +3144,7 @@ mod tests {
             Div::EMPTY
         }
         VIEWS.get_or_init(|| Views {
+            api: AppApi(0),
             open: 0,
             close: 0,
             upgrade: 0,
@@ -2720,9 +3164,26 @@ mod tests {
         fn content(_: &'static str) -> (&'static str, &'static str) {
             ("Plugin", "About.")
         }
-        CONFIRM.get_or_init(|| Confirm::Records { cancel_drop: 0 });
+        CONFIRM.get_or_init(|| ConfirmModal {
+            api: AppApi(0),
+            slot: 0,
+            builder: 0,
+            layout: Confirm::Records { cancel_drop: 0 },
+        });
         modals_without_an_entity_read();
         assert!(Gpui.info_button(|| Div::EMPTY, "info", "Plugin", content).is_none());
+    }
+
+    #[test]
+    fn hides_the_profile_button_without_the_profile_opener() {
+        TOOLTIP.get_or_init(|| Tooltip {
+            text: 0x260,
+            position: 0x329,
+        });
+        assert!(PROFILE.get().is_none());
+        assert!(Gpui
+            .profile_button(|| Div::EMPTY, "author", "prism", UserId::new(390884143749136386))
+            .is_none());
     }
 
     fn modals_without_an_entity_read() {
@@ -2730,11 +3191,6 @@ mod tests {
             settings: 0,
             entity: Err("no entity read".to_owned()),
             update: 0,
-            api: 0,
-            confirm: 0,
-            builder: 0,
-            wrapper: 0,
-            body: 0,
         });
         assert_eq!(modals.entity, Err("no entity read".to_owned()));
     }
@@ -3303,6 +3759,633 @@ mod tests {
         );
     }
 
+    const AGREED: ConfirmCall = ConfirmCall {
+        builder: 0x1000,
+        api: 0x2000,
+        confirm: 0x670,
+        body: 0xf0,
+        body_drop: Ok(0x3000),
+    };
+
+    struct Located {
+        layout: Result<Confirm, String>,
+        called: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Located {
+        fn new(layout: Result<Confirm, String>) -> Located {
+            Located {
+                layout,
+                called: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+
+        fn call(&self, what: String) {
+            self.called.borrow_mut().push(what);
+        }
+    }
+
+    impl FeatureLocators for Located {
+        fn confirm_layout(&self, call: &ConfirmCall) -> Result<Confirm, String> {
+            self.call(format!("confirm_layout {:#x}", call.builder));
+            self.layout.clone()
+        }
+
+        fn scope(&self) -> Result<usize, String> {
+            self.call("scope".to_owned());
+            Ok(0x10)
+        }
+
+        fn avatars(&self) -> Result<Avatars, String> {
+            self.call("avatars".to_owned());
+            Ok(Avatars {
+                session: 0x11,
+                url: 0x12,
+                image: 0x13,
+                image_flag: 0x14,
+                new: 0x15,
+                source: 0x16,
+                into_any: 0x17,
+                size: 0x18,
+            })
+        }
+
+        fn tooltip(&self) -> Result<Tooltip, String> {
+            self.call("tooltip".to_owned());
+            Ok(Tooltip {
+                text: 0x260,
+                position: 0x329,
+            })
+        }
+
+        fn inputs(&self, lookup: EntityLookup) -> Result<Inputs, String> {
+            self.call(format!("inputs {:#x}", lookup.function));
+            Ok(Inputs {
+                lookup,
+                field_new: 0x21,
+                field_value: 0x22,
+                value_at: 0x98,
+                field_size: 0xe8,
+                input_new: 0x23,
+                input_child: 0x24,
+            })
+        }
+
+        fn placeholder(&self, inputs: &Inputs) -> Result<usize, String> {
+            self.call(format!("placeholder {:#x}", inputs.field_new));
+            Ok(0x25)
+        }
+
+        fn callers(&self, api: AppApi) -> Vec<usize> {
+            self.call(format!("callers {:#x}", api.0));
+            vec![0x31, 0x32]
+        }
+
+        fn profile(&self, api: AppApi, api_callers: &[usize]) -> Result<Profile, String> {
+            self.call(format!("profile {:#x} {api_callers:x?}", api.0));
+            Ok(Profile {
+                api,
+                slot: 0x7f8,
+                context: 0x41,
+                flag: 0x51,
+                wrapper: 0x42,
+                image: (0, 0),
+            })
+        }
+
+        fn views(&self, api: AppApi, api_callers: &[usize]) -> Result<Views, String> {
+            self.call(format!("views {:#x} {api_callers:x?}", api.0));
+            Ok(Views {
+                api,
+                open: 0x660,
+                close: 0x6b0,
+                upgrade: 0x51,
+                modal_new: 0x52,
+                modal_child: 0x53,
+                modal_any: 0x54,
+                on_close: 0x240,
+            })
+        }
+    }
+
+    const ENTITY: EntityRead = EntityRead {
+        read: 0x60,
+        workspace: 0x290,
+        lookup: EntityLookup {
+            function: 0x61,
+            entities: 0x28,
+        },
+    };
+
+    fn called(located: &Located) -> Vec<String> {
+        located.called.borrow().clone()
+    }
+
+    #[test]
+    fn a_failed_confirm_walk_turns_off_only_the_features_that_need_the_app_api() {
+        let located = Located::new(Ok(Confirm::Records { cancel_drop: 0x70 }));
+        let walk = "confirm modal API not found (no confirm dialog has a site), refused: SWITCH_SUBSYSTEM_BODY (no lea of its intl record)";
+        let found = features(&located, &Ok(ENTITY), Err(walk.to_owned()));
+        assert_eq!(found.confirm.err().as_deref(), Some(walk));
+        assert_eq!(
+            found.profile.err().as_deref(),
+            Some("the app API getter is missing, only the confirm walk finds it")
+        );
+        assert_eq!(
+            found.views.err().as_deref(),
+            Some("the app API getter is missing, only the confirm walk finds it")
+        );
+        assert_eq!(found.scope, Ok(0x10));
+        assert_eq!(found.avatars.map(|avatars| avatars.size), Ok(0x18));
+        assert_eq!(found.tooltip.map(|tooltip| tooltip.position), Ok(0x329));
+        let (inputs, placeholder) = found.inputs.unwrap();
+        assert_eq!((inputs.lookup, placeholder), (ENTITY.lookup, Ok(0x25)));
+        assert_eq!(
+            called(&located),
+            ["scope", "avatars", "tooltip", "inputs 0x61", "placeholder 0x21"]
+        );
+    }
+
+    #[test]
+    fn a_confirm_body_that_does_not_fit_keeps_profiles_and_views_on_the_agreed_getter() {
+        let refusal = "confirm builder does not set a cancel and the variant";
+        let located = Located::new(Err(refusal.to_owned()));
+        let found = features(&located, &Ok(ENTITY), Ok(AGREED));
+        assert_eq!(found.confirm.err().as_deref(), Some(refusal));
+        assert_eq!(found.profile.map(|profile| profile.api), Ok(AppApi(0x2000)));
+        assert_eq!(found.views.map(|views| views.api), Ok(AppApi(0x2000)));
+        assert_eq!(
+            called(&located),
+            [
+                "callers 0x2000",
+                "confirm_layout 0x1000",
+                "scope",
+                "avatars",
+                "tooltip",
+                "inputs 0x61",
+                "placeholder 0x21",
+                "profile 0x2000 [31, 32]",
+                "views 0x2000 [31, 32]",
+            ]
+        );
+    }
+
+    #[test]
+    fn refuses_an_intl_record_body_whose_dialogs_reach_different_body_drops() {
+        let memory = vec![0u8; 0x100];
+        let image = Image::loaded(memory.as_ptr() as usize, memory.len());
+        let call = ConfirmCall {
+            body_drop: Err(BodyDropRefusal::Disagree {
+                one: "SWITCH_SUBSYSTEM_BODY",
+                other: "RESET_VOICE_SETTINGS_BODY",
+            }),
+            ..AGREED
+        };
+        assert_eq!(
+            confirm_body(&image, &call),
+            Err(
+                "confirm dialogs SWITCH_SUBSYSTEM_BODY and RESET_VOICE_SETTINGS_BODY reach different body drops"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_resolved_confirm_walk_builds_the_confirm_modal_from_the_agreed_call() {
+        let located = Located::new(Ok(Confirm::Records { cancel_drop: 0x70 }));
+        let confirm = features(&located, &Ok(ENTITY), Ok(AGREED)).confirm.unwrap();
+        assert_eq!(
+            (confirm.api, confirm.slot, confirm.builder, confirm.layout),
+            (AppApi(0x2000), 0x670, 0x1000, Confirm::Records { cancel_drop: 0x70 })
+        );
+    }
+
+    #[test]
+    fn a_missing_entity_lookup_turns_off_only_the_text_inputs() {
+        let located = Located::new(Ok(Confirm::Records { cancel_drop: 0x70 }));
+        let entity = Err("entity read 0x60: no call before the function ends".to_owned());
+        let found = features(&located, &entity, Ok(AGREED));
+        assert_eq!(found.inputs.err().as_deref(), Some("the entity lookup is missing"));
+        assert!(found.confirm.is_ok());
+        assert_eq!(found.scope, Ok(0x10));
+        assert!(found.avatars.is_ok() && found.tooltip.is_ok());
+        assert!(found.profile.is_ok() && found.views.is_ok());
+        assert!(!called(&located)
+            .iter()
+            .any(|what| what.starts_with("inputs") || what.starts_with("placeholder")));
+    }
+
+    fn walked(opener: usize) -> Walked {
+        Walked {
+            call: AGREED,
+            opener,
+            wrapper: opener + 1,
+        }
+    }
+
+    #[test]
+    fn refuses_two_confirm_dialogs_that_walk_through_one_opener() {
+        let found = [
+            ("SWITCH_SUBSYSTEM_BODY", Ok(walked(0x100))),
+            (
+                "USER_SETTINGS_VOICE_SYSTEM_PICKER_RESTART_REQUIRED_BODY",
+                Ok(Walked {
+                    wrapper: 0x201,
+                    ..walked(0x100)
+                }),
+            ),
+        ];
+        assert_eq!(
+            agree_on_confirm(found),
+            Err("confirm dialogs SWITCH_SUBSYSTEM_BODY and USER_SETTINGS_VOICE_SYSTEM_PICKER_RESTART_REQUIRED_BODY walk through one opener 0x100, so they count as one walk".to_owned())
+        );
+    }
+
+    #[test]
+    fn refuses_two_confirm_dialogs_that_walk_through_one_wrapper() {
+        let found = [
+            ("SWITCH_SUBSYSTEM_BODY", Ok(walked(0x100))),
+            (
+                "USER_SETTINGS_VOICE_SYSTEM_PICKER_RESTART_REQUIRED_BODY",
+                Ok(Walked {
+                    opener: 0x200,
+                    ..walked(0x100)
+                }),
+            ),
+        ];
+        assert_eq!(
+            agree_on_confirm(found),
+            Err("confirm dialogs SWITCH_SUBSYSTEM_BODY and USER_SETTINGS_VOICE_SYSTEM_PICKER_RESTART_REQUIRED_BODY walk through one wrapper 0x101, so they count as one walk".to_owned())
+        );
+    }
+
+    #[test]
+    fn names_the_confirm_dialogs_that_agree() {
+        let found = [
+            ("RESET_VOICE_SETTINGS_BODY", Err(WalkRefusal::NoOpener { site: 0x10 })),
+            ("SWITCH_SUBSYSTEM_BODY", Ok(walked(0x100))),
+            ("SWITCH_SUBSYSTEM_BODY", Ok(walked(0x100))),
+            (
+                "USER_SETTINGS_VOICE_SYSTEM_PICKER_RESTART_REQUIRED_BODY",
+                Ok(walked(0x200)),
+            ),
+        ];
+        assert_eq!(
+            agree_on_confirm(found),
+            Ok(Agreed {
+                call: AGREED,
+                dialogs: vec![
+                    "SWITCH_SUBSYSTEM_BODY",
+                    "USER_SETTINGS_VOICE_SYSTEM_PICKER_RESTART_REQUIRED_BODY"
+                ],
+                refused: vec![("RESET_VOICE_SETTINGS_BODY", WalkRefusal::NoOpener { site: 0x10 })],
+            })
+        );
+    }
+
+    #[test]
+    fn the_agreed_line_names_the_furthest_step_of_each_dialog_that_did_not_resolve() {
+        let found = [
+            ("RESET_VOICE_SETTINGS_BODY", Err(WalkRefusal::NoOpener { site: 0x10 })),
+            (
+                "RESET_VOICE_SETTINGS_BODY",
+                Err(WalkRefusal::NoSlot {
+                    wrapper: 0x20,
+                    getter: 0x30,
+                }),
+            ),
+            ("SWITCH_SUBSYSTEM_BODY", Err(WalkRefusal::NoWrapper { opener: 0x40 })),
+            ("SWITCH_SUBSYSTEM_BODY", Ok(walked(0x100))),
+            (
+                "USER_SETTINGS_VOICE_SYSTEM_PICKER_RESTART_REQUIRED_BODY",
+                Ok(walked(0x200)),
+            ),
+        ];
+        assert_eq!(
+            agree_on_confirm(found).map(|agreed| agreed.line()),
+            Ok("confirm modal API agreed by 2 of 4 confirm dialogs (SWITCH_SUBSYSTEM_BODY, USER_SETTINGS_VOICE_SYSTEM_PICKER_RESTART_REQUIRED_BODY), refused: RESET_VOICE_SETTINGS_BODY (wrapper 0x20 reads no slot from what getter 0x30 returns)".to_owned())
+        );
+    }
+
+    #[test]
+    fn keeps_the_confirm_api_without_a_body_drop_when_wrappers_reach_different_ones() {
+        let other = ConfirmCall {
+            body_drop: Ok(0x4000),
+            ..AGREED
+        };
+        let found = [
+            ("SWITCH_SUBSYSTEM_BODY", Ok(walked(0x100))),
+            (
+                "RESET_VOICE_SETTINGS_BODY",
+                Ok(Walked {
+                    call: other,
+                    ..walked(0x300)
+                }),
+            ),
+        ];
+        let agreed = agree_on_confirm(found).unwrap();
+        assert_eq!(
+            agreed.call,
+            ConfirmCall {
+                builder: 0x1000,
+                api: 0x2000,
+                confirm: 0x670,
+                body: 0xf0,
+                body_drop: Err(BodyDropRefusal::Disagree {
+                    one: "SWITCH_SUBSYSTEM_BODY",
+                    other: "RESET_VOICE_SETTINGS_BODY"
+                }),
+            }
+        );
+        assert_eq!(agreed.dialogs, ["SWITCH_SUBSYSTEM_BODY", "RESET_VOICE_SETTINGS_BODY"]);
+    }
+
+    #[test]
+    fn every_confirm_title_names_a_confirm_dialog() {
+        let named: Vec<(Option<&str>, &[u8])> = CONFIRM_TITLES
+            .iter()
+            .map(|&(dialog, title)| (CONFIRM_BODIES.get(dialog).copied(), title))
+            .collect();
+        assert_eq!(
+            named,
+            [(
+                Some("RESET_VOICE_SETTINGS_BODY"),
+                &b"RESET_VOICE_AND_VIDEO_SETTINGS"[..]
+            )]
+        );
+    }
+
+    #[test]
+    fn keeps_the_confirm_api_without_a_body_drop_when_one_wrapper_has_none() {
+        let found = [
+            ("SWITCH_SUBSYSTEM_BODY", Ok(walked(0x100))),
+            (
+                "RESET_VOICE_SETTINGS_BODY",
+                Ok(Walked {
+                    call: ConfirmCall {
+                        body_drop: Err(BodyDropRefusal::NoTailJump),
+                        ..AGREED
+                    },
+                    ..walked(0x300)
+                }),
+            ),
+        ];
+        let agreed = agree_on_confirm(found).unwrap();
+        assert_eq!(agreed.call.body_drop, Err(BodyDropRefusal::NoTailJump));
+        assert_eq!(agreed.call.api_fields(), (0x1000, 0x2000, 0x670, 0xf0));
+    }
+
+    #[test]
+    fn names_two_different_dialogs_when_body_drops_differ() {
+        let found = [
+            ("SWITCH_SUBSYSTEM_BODY", Ok(walked(0x100))),
+            (
+                "SWITCH_SUBSYSTEM_BODY",
+                Ok(Walked {
+                    call: ConfirmCall {
+                        body_drop: Ok(0x4000),
+                        ..AGREED
+                    },
+                    ..walked(0x200)
+                }),
+            ),
+            ("RESET_VOICE_SETTINGS_BODY", Ok(walked(0x300))),
+        ];
+        assert_eq!(
+            agree_on_confirm(found).map(|agreed| agreed.call.body_drop),
+            Ok(Err(BodyDropRefusal::Disagree {
+                one: "SWITCH_SUBSYSTEM_BODY",
+                other: "RESET_VOICE_SETTINGS_BODY"
+            }))
+        );
+    }
+
+    #[test]
+    fn refuses_confirm_dialogs_that_reach_different_builders() {
+        let other = ConfirmCall {
+            builder: 0x1100,
+            ..AGREED
+        };
+        let found = [
+            ("SWITCH_SUBSYSTEM_BODY", Ok(walked(0x100))),
+            (
+                "RESET_VOICE_SETTINGS_BODY",
+                Ok(Walked {
+                    call: other,
+                    ..walked(0x300)
+                }),
+            ),
+        ];
+        assert_eq!(
+            agree_on_confirm(found),
+            Err(
+                "confirm dialogs SWITCH_SUBSYSTEM_BODY and RESET_VOICE_SETTINGS_BODY disagree on the confirm modal API"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn refuses_confirm_dialogs_that_reach_different_getters() {
+        let other = ConfirmCall { api: 0x2100, ..AGREED };
+        let found = [
+            ("SWITCH_SUBSYSTEM_BODY", Ok(walked(0x100))),
+            (
+                "RESET_VOICE_SETTINGS_BODY",
+                Ok(Walked {
+                    call: other,
+                    ..walked(0x300)
+                }),
+            ),
+        ];
+        assert_eq!(
+            agree_on_confirm(found),
+            Err(
+                "confirm dialogs SWITCH_SUBSYSTEM_BODY and RESET_VOICE_SETTINGS_BODY disagree on the confirm modal API"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn refuses_confirm_dialogs_that_reach_different_body_sizes() {
+        let other = ConfirmCall { body: 0x28, ..AGREED };
+        let found = [
+            ("SWITCH_SUBSYSTEM_BODY", Ok(walked(0x100))),
+            (
+                "RESET_VOICE_SETTINGS_BODY",
+                Ok(Walked {
+                    call: other,
+                    ..walked(0x300)
+                }),
+            ),
+        ];
+        assert_eq!(
+            agree_on_confirm(found),
+            Err(
+                "confirm dialogs SWITCH_SUBSYSTEM_BODY and RESET_VOICE_SETTINGS_BODY disagree on the confirm modal API"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn refuses_confirm_dialogs_that_reach_different_slots() {
+        let other = ConfirmCall {
+            confirm: 0x678,
+            ..AGREED
+        };
+        let found = [
+            ("SWITCH_SUBSYSTEM_BODY", Ok(walked(0x100))),
+            (
+                "RESET_VOICE_SETTINGS_BODY",
+                Ok(Walked {
+                    call: other,
+                    ..walked(0x300)
+                }),
+            ),
+        ];
+        assert_eq!(
+            agree_on_confirm(found),
+            Err(
+                "confirm dialogs SWITCH_SUBSYSTEM_BODY and RESET_VOICE_SETTINGS_BODY disagree on the confirm modal API"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn names_every_refusal_when_no_confirm_dialog_resolves() {
+        let found = [
+            ("RESET_VOICE_SETTINGS_BODY", Err(WalkRefusal::NoOpener { site: 0x10 })),
+            (
+                "SWITCH_SUBSYSTEM_BODY",
+                Err(WalkRefusal::NoSlot {
+                    wrapper: 0x20,
+                    getter: 0x30,
+                }),
+            ),
+        ];
+        assert_eq!(
+            agree_on_confirm(found),
+            Err("confirm modal API not found (2 sites), refused: RESET_VOICE_SETTINGS_BODY (no call after the record at 0x10), SWITCH_SUBSYSTEM_BODY (wrapper 0x20 reads no slot from what getter 0x30 returns)".to_owned())
+        );
+    }
+
+    #[test]
+    fn refuses_the_confirm_api_when_only_one_dialog_resolves() {
+        let found = [
+            ("RESET_VOICE_SETTINGS_BODY", Err(WalkRefusal::NoSite)),
+            ("SWITCH_SUBSYSTEM_BODY", Ok(walked(0x100))),
+            ("SWITCH_SUBSYSTEM_BODY", Ok(walked(0x100))),
+            (
+                "USER_SETTINGS_VOICE_SYSTEM_PICKER_RESTART_REQUIRED_BODY",
+                Err(WalkRefusal::NoBodySize { wrapper: 0x40 }),
+            ),
+        ];
+        assert_eq!(
+            agree_on_confirm(found),
+            Err("only one of 4 confirm dialogs resolved (SWITCH_SUBSYSTEM_BODY), refused: RESET_VOICE_SETTINGS_BODY (no lea of its intl record), USER_SETTINGS_VOICE_SYSTEM_PICKER_RESTART_REQUIRED_BODY (wrapper 0x40 copies no body of a known size)".to_owned())
+        );
+    }
+
+    #[test]
+    fn names_a_confirm_dialog_whose_record_nothing_loads() {
+        assert_eq!(
+            agree_on_confirm([("RESET_VOICE_SETTINGS_BODY", Err(WalkRefusal::NoSite))]),
+            Err(
+                "confirm modal API not found (no confirm dialog has a site), refused: RESET_VOICE_SETTINGS_BODY (no lea of its intl record)"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn counts_only_the_sites_found_when_no_confirm_dialog_resolves() {
+        let found = [
+            ("RESET_VOICE_SETTINGS_BODY", Err(WalkRefusal::NoSite)),
+            ("SWITCH_SUBSYSTEM_BODY", Err(WalkRefusal::NoOpener { site: 0x10 })),
+        ];
+        assert_eq!(
+            agree_on_confirm(found),
+            Err("confirm modal API not found (1 site), refused: RESET_VOICE_SETTINGS_BODY (no lea of its intl record), SWITCH_SUBSYSTEM_BODY (no call after the record at 0x10)".to_owned())
+        );
+    }
+
+    #[test]
+    fn reports_the_step_furthest_into_the_confirm_walk() {
+        let steps = [
+            WalkRefusal::NoSite,
+            WalkRefusal::NoOpener { site: 0x50 },
+            WalkRefusal::UnreadableOpener { at: 0x50 },
+            WalkRefusal::NoWrapper { opener: 0x50 },
+            WalkRefusal::UnreadableWrapper { wrapper: 0x10 },
+            WalkRefusal::NoGetter { wrapper: 0x50 },
+            WalkRefusal::IndirectGetter {
+                wrapper: 0x50,
+                call: 0x50,
+            },
+            WalkRefusal::NoSlot {
+                wrapper: 0x50,
+                getter: 0x50,
+            },
+            WalkRefusal::NoBodySize { wrapper: 0x10 },
+        ];
+        for pair in steps.windows(2) {
+            assert!(pair[0] < pair[1], "{:?} is not before {:?}", pair[0], pair[1]);
+        }
+        assert_eq!(
+            WalkRefusal::NoBodySize { wrapper: 0x10 }.describe(),
+            "wrapper 0x10 copies no body of a known size"
+        );
+    }
+
+    #[test]
+    fn accepts_an_entity_id_loaded_in_two_halves() {
+        // ASM: mov eax [rcx+8], mov edx [rcx+0xc], mov r8 [rcx], mov ecx eax, jmp.
+        let lookup = decoded(
+            0x1000,
+            &[
+                0x8b, 0x41, 0x08, 0x8b, 0x51, 0x0c, 0x4c, 0x8b, 0x01, 0x89, 0xc1, 0xe9, 0, 0, 0, 0,
+            ],
+        );
+        assert!(reads_app_and_entity_id(&lookup, Register::RCX));
+    }
+
+    #[test]
+    fn accepts_an_entity_id_loaded_whole() {
+        // ASM: mov rax [rcx+8], mov r8 [rcx], jmp.
+        let lookup = decoded(0x1000, &[0x48, 0x8b, 0x41, 0x08, 0x4c, 0x8b, 0x01, 0xe9, 0, 0, 0, 0]);
+        assert!(reads_app_and_entity_id(&lookup, Register::RCX));
+    }
+
+    #[test]
+    fn refuses_id_halves_that_are_stored() {
+        // ASM: mov [rcx+8] eax, mov [rcx+0xc] edx, mov r8 [rcx], jmp.
+        let lookup = decoded(
+            0x1000,
+            &[0x89, 0x41, 0x08, 0x89, 0x51, 0x0c, 0x4c, 0x8b, 0x01, 0xe9, 0, 0, 0, 0],
+        );
+        assert!(!reads_app_and_entity_id(&lookup, Register::RCX));
+    }
+
+    #[test]
+    fn refuses_an_entity_id_with_only_its_low_half() {
+        // ASM: mov eax [rcx+8], mov r8 [rcx], jmp.
+        let lookup = decoded(0x1000, &[0x8b, 0x41, 0x08, 0x4c, 0x8b, 0x01, 0xe9, 0, 0, 0, 0]);
+        assert!(!reads_app_and_entity_id(&lookup, Register::RCX));
+    }
+
+    #[test]
+    fn refuses_id_halves_read_past_a_tail_jump() {
+        // ASM: mov r8 [rcx], jmp, mov eax [rcx+8], mov edx [rcx+0xc].
+        let lookup = decoded(
+            0x1000,
+            &[0x4c, 0x8b, 0x01, 0xe9, 0, 0, 0, 0, 0x8b, 0x41, 0x08, 0x8b, 0x51, 0x0c],
+        );
+        assert!(!reads_app_and_entity_id(&lookup, Register::RCX));
+    }
+
     #[test]
     fn accepts_a_call_through_the_loaded_slot() {
         let call = decoded(0x1000, &[0xFF, 0xD1]);
@@ -3385,13 +4468,83 @@ mod tests {
     }
 
     #[test]
-    fn locates_modal_functions() {
-        locates("EQUICORD_TEST_PE");
+    fn locates_the_windows_settings_section_parts() {
+        locates_the_settings_section_parts("EQUICORD_TEST_PE");
     }
 
     #[test]
-    fn locates_linux_modal_functions() {
-        locates("EQUICORD_TEST_ELF");
+    fn locates_the_linux_settings_section_parts() {
+        locates_the_settings_section_parts("EQUICORD_TEST_ELF");
+    }
+
+    #[test]
+    fn locates_the_windows_confirm_modal() {
+        locates_the_confirm_modal("EQUICORD_TEST_PE");
+    }
+
+    #[test]
+    fn locates_the_linux_confirm_modal() {
+        locates_the_confirm_modal("EQUICORD_TEST_ELF");
+    }
+
+    #[test]
+    fn locates_the_windows_account_scope() {
+        locates_the_account_scope("EQUICORD_TEST_PE");
+    }
+
+    #[test]
+    fn locates_the_linux_account_scope() {
+        locates_the_account_scope("EQUICORD_TEST_ELF");
+    }
+
+    #[test]
+    fn locates_the_windows_native_avatars() {
+        locates_the_native_avatars("EQUICORD_TEST_PE");
+    }
+
+    #[test]
+    fn locates_the_linux_native_avatars() {
+        locates_the_native_avatars("EQUICORD_TEST_ELF");
+    }
+
+    #[test]
+    fn locates_the_windows_tooltip_fields() {
+        locates_the_tooltip_fields("EQUICORD_TEST_PE");
+    }
+
+    #[test]
+    fn locates_the_linux_tooltip_fields() {
+        locates_the_tooltip_fields("EQUICORD_TEST_ELF");
+    }
+
+    #[test]
+    fn locates_the_windows_text_inputs() {
+        locates_the_text_inputs("EQUICORD_TEST_PE");
+    }
+
+    #[test]
+    fn locates_the_linux_text_inputs() {
+        locates_the_text_inputs("EQUICORD_TEST_ELF");
+    }
+
+    #[test]
+    fn locates_the_windows_profile_opener() {
+        locates_the_profile_opener("EQUICORD_TEST_PE");
+    }
+
+    #[test]
+    fn locates_the_linux_profile_opener() {
+        locates_the_profile_opener("EQUICORD_TEST_ELF");
+    }
+
+    #[test]
+    fn locates_the_windows_view_modal() {
+        locates_the_view_modal("EQUICORD_TEST_PE");
+    }
+
+    #[test]
+    fn locates_the_linux_view_modal() {
+        locates_the_view_modal("EQUICORD_TEST_ELF");
     }
 
     #[test]
@@ -3432,23 +4585,6 @@ mod tests {
                 .collect();
             assert!(!refs.is_empty(), "{path}");
             pins.addresses(name, refs.into_iter().map(|at| image.base + at));
-        }
-    }
-
-    #[test]
-    fn locates_the_placeholder_setter() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
-            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
-                continue;
-            };
-            let m = modals(
-                &image,
-                image.function_start(anchor(&image, b"set-devmode").unwrap()).unwrap(),
-            )
-            .unwrap();
-            let inputs = prepare_inputs(&image, m.entity.unwrap().lookup).unwrap();
-            let setter = prepare_placeholder(&image, &inputs).unwrap_or_else(|refusal| panic!("{variable}: {refusal}"));
-            Pins::open(&image, "modal.placeholder").address("setter", setter);
         }
     }
 }
