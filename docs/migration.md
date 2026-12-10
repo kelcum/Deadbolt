@@ -17,7 +17,7 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | arRPC | vencord | presence, rest, notification, settings_ui, web_only | n/a | web build only |
 | atSomeone | equicord | msg_send, other_ui, store_read | todo |  |
 | autoDndWhilePlaying | vencord | gateway_read, presence, client_action, store_read, web_only | todo |  |
-| autoJumpToMessage | equicord | gateway_read, store_read, client_action | todo |  |
+| autoJumpToMessage | equicord | gateway_read, store_read, client_action | todo | needs a notification created event and window focus state |
 | autoZipper | equicord | media, clipboard, client_action, store_read | todo |  |
 | bannersEverywhere | equicord | member_list, store_read, datastore | todo |  |
 | baseDecoder | equicord | message_popover, modal, clipboard, store_read | todo |  |
@@ -103,7 +103,7 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | equibopStreamFixes | equicord | voice_engine, web_only | n/a | Equibop only |
 | equicordHelper | equicord | modal, client_action, other_ui | todo |  |
 | equicordToolbox | equicord | header_bar, other_ui | todo |  |
-| equissant | equicord | audio, input, fetch | todo |  |
+| equissant | equicord | audio, input, fetch | todo | needs a mouse click event |
 | equiTweaks | equicord | other_ui, voice_ui, member_list, profile, message_render, header_bar, channel_list, media, input, audio, commands, rest, context_menu | todo |  |
 | exitSounds | equicord | audio, gateway_read, store_read, settings_ui | todo |  |
 | experiments | vencord | dev_tool, other_ui, message_render, settings_ui | todo |  |
@@ -127,7 +127,7 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | forceOwnerCrown | vencord | message_render, member_list, store_read | todo |  |
 | frequentQuickSwitcher | equicord | other_ui, store_read | todo |  |
 | friendCodes | equicord | other_ui, clipboard | todo |  |
-| friendInvites | vencord | commands, rest | todo |  |
+| friendInvites | vencord | commands, rest | done |  |
 | friendshipRanks | equicord | profile, message_render, store_read | todo |  |
 | friendTags | equicord | other_ui, context_menu, store_read, datastore | todo |  |
 | fullSearchContext | vencord | context_menu, other_ui, store_read | todo |  |
@@ -140,7 +140,7 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | gifProviderSwitcher | vencord | rest, fetch, store_read, media, other_ui | todo |  |
 | githubRepos | equicord | profile, fetch, modal, other_ui | todo |  |
 | globalBadges | equicord | fetch, profile, message_render, context_menu, client_action, settings_ui | todo |  |
-| googleThat | equicord | commands | todo |  |
+| googleThat | equicord | commands | done |  |
 | greetStickerPicker | vencord | send_message, context_menu | todo |  |
 | guildPickerDumper | equicord | context_menu, fetch, media | todo |  |
 | hideAttachments | vencord | message_popover, message_render, datastore | todo |  |
@@ -168,7 +168,7 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | iRememberYou | equicord | datastore, store_read, settings_ui, other_ui | todo |  |
 | jumpTo | equicord | context_menu, rest, client_action | todo |  |
 | jumpToTop | vencord | header_bar, client_action | todo |  |
-| keepCurrentChannel | vencord | gateway_read, datastore, client_action, store_read | todo |  |
+| keepCurrentChannel | vencord | gateway_read, datastore, client_action, store_read | done | account switch untested |
 | keyboardNavigation | equicord | input, other_ui, client_action, settings_ui | todo |  |
 | keyboardSounds | equicord | input, audio, fetch | todo |  |
 | keywordNotify | equicord | gateway_read, notification, datastore, other_ui, store_read, settings_ui | todo |  |
@@ -180,7 +180,7 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | mediaPlaybackSpeed | equicord | media, other_ui, context_menu | todo |  |
 | memberCount | vencord | member_list, server_list, gateway_read, store_read | todo |  |
 | mentionAvatars | vencord | message_render, other_ui, store_read | todo |  |
-| messageBurst | equicord | msg_send, send_message, store_read | todo |  |
+| messageBurst | equicord | msg_send, send_message, store_read | done | no reply flag on the outgoing message, a cancelled send leaves a failed message |
 | messageClickActions | vencord | input, rest, client_action, store_read, native, settings_ui | todo |  |
 | messageColors | equicord | message_render | todo |  |
 | messageFetchTimer | equicord | gateway_read, store_read, chatbar_button | todo |  |
@@ -198,7 +198,7 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | moreQuickReactions | vencord | context_menu | todo |  |
 | moreStickers | equicord | chatbar_button, other_ui, settings_ui, datastore, fetch, native, media, web_only | todo |  |
 | moreUserTags | equicord | message_render, member_list, other_ui, store_read, settings_ui | todo |  |
-| moyai | equicord | gateway_read, store_read, audio | todo |  |
+| moyai | equicord | gateway_read, store_read, audio | done | no window focus state |
 | musicControls | equicord | user_area, media, rest, fetch, datastore, native, settings_ui | todo |  |
 | musicRichPresence | vencord | presence, fetch, native, store_read, settings_ui | todo |  |
 | mutedServersActivityBadge | vencord | server_list | todo |  |
@@ -209,7 +209,7 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | noBlockedMessages | vencord | message_render, notification, store_read | todo |  |
 | noDeepLinks | vencord | web_only | n/a | web build only |
 | noDevtoolsWarning | vencord | dev_tool | n/a | removes a JS console warning |
-| noF1 | vencord | input | todo |  |
+| noF1 | vencord | input | done | F1 swallowed by a keybind |
 | noMaskedUrlPaste | vencord | clipboard, input | todo |  |
 | noMiddleClickPaste | vencord | clipboard, input | todo |  |
 | noMosaic | vencord | media | todo |  |
@@ -219,7 +219,7 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | noProfileThemes | vencord | profile | todo |  |
 | noPushToTalk | equicord | voice_ui | todo |  |
 | noReplyMention | vencord | msg_send_fields, store_read, other_ui | todo |  |
-| normalizeMessageLinks | equicord | clipboard | todo |  |
+| normalizeMessageLinks | equicord | clipboard | n/a | Phoenix's links have nothing to strip |
 | noRoleHeaders | equicord | member_list | todo |  |
 | noRPC | equicord | web_only | todo |  |
 | noServerEmojis | vencord | other_ui | todo |  |
@@ -241,7 +241,7 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | petpet | vencord | commands, fetch, media, msg_send_fields, store_read | todo |  |
 | pictureInPicture | vencord | media, message_render | todo |  |
 | pinDms | vencord | channel_list, context_menu, gateway_read, store_read | todo |  |
-| pingNotifications | equicord | gateway_read, store_read, notification, client_action | todo |  |
+| pingNotifications | equicord | gateway_read, store_read, notification, client_action | ported | needs a second user to try |
 | pinIcon | equicord | message_render | todo |  |
 | plainFolderIcon | vencord | server_list, css_only | todo |  |
 | platformIndicators | vencord | member_list, profile, message_render, store_read, store_write | todo |  |
@@ -262,7 +262,7 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | remix | equicord | context_menu, modal, media, client_action, store_read | todo |  |
 | repeatMessages | equicord | context_menu, message_popover, send_message, input | todo |  |
 | replaceGoogleSearch | vencord | context_menu | todo |  |
-| replyPingControl | equicord | gateway_rewrite, store_read | todo |  |
+| replyPingControl | equicord | gateway_rewrite, store_read | ported | needs a second user to try |
 | replyTimestamp | vencord | message_render | todo |  |
 | revealAllSpoilers | vencord | input, other_ui | todo |  |
 | reverseImageSearch | vencord | context_menu | todo |  |
@@ -275,8 +275,8 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | scheduledMessages | equicord | gateway_read, msg_send, msg_send_fields, send_message, store_write, datastore, chatbar_button, message_render, modal, other_ui, notification | todo |  |
 | screenRecorder | equicord | context_menu, media, client_action, web_only | n/a | Equibop only |
 | searchFix | equicord | store_write, settings_ui | todo |  |
-| secretRingTone | vencord | audio | todo |  |
-| sedEnhanced | equicord | msg_send, rest, store_read | todo |  |
+| secretRingTone | vencord | audio | todo | needs a ringtone pick or sound replacement hook |
+| sedEnhanced | equicord | msg_send, rest, store_read | done | a cancelled send leaves a failed message |
 | sekaiStickers | equicord | chatbar_button, modal, fetch | todo |  |
 | sendTimestamps | vencord | msg_send, chatbar_button, modal, settings_ui | ported | existing port, parity unchecked |
 | serverInfo | vencord | context_menu, modal, store_read, client_action | todo |  |
@@ -304,17 +304,17 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | songSpotlight | equicord | profile, gateway_read, datastore | todo |  |
 | sortFriendRequests | vencord | other_ui, store_read | todo |  |
 | splitLargeMessages | equicord | msg_send, send_message, clipboard, notification, store_read, other_ui, client_action | todo |  |
-| spotifyCrack | vencord | gateway_rewrite, presence | todo |  |
+| spotifyCrack | vencord | gateway_rewrite, presence | todo | needs patches in Phoenix's native Spotify code |
 | spotifyShareCommands | vencord | commands, send_message, store_read, client_action | todo |  |
 | startupTimings | vencord | settings_ui, dev_tool | ported | settings page in components/settings/tabs/startup_timings.rs |
 | statusPresets | equicord | presence, modal, notification, other_ui | todo |  |
-| statusWhileActive | equicord | gateway_read, presence, store_read | todo |  |
-| steamStatusSync | equicord | gateway_read, presence | todo |  |
+| statusWhileActive | equicord | gateway_read, presence, store_read | done | status read from the settings proto API, READY has none |
+| steamStatusSync | equicord | gateway_read, presence | todo | needs openUrl for steam:// links |
 | stickerBlocker | equicord | message_render, context_menu | todo |  |
 | stickerPaste | vencord | msg_send_fields, other_ui | todo |  |
 | stopAutoUnread | equicord | store_write | todo |  |
 | streaks | equicord | gateway_read, rest, store_read, message_render, member_list, settings_ui | todo |  |
-| streamerModeOnStream | vencord | gateway_read, store_read, store_write | todo |  |
+| streamerModeOnStream | vencord | gateway_read, store_read, store_write | todo | needs a streamer mode action |
 | streamingCodecDisabler | equicord | voice_engine | todo |  |
 | superReactionTweaks | vencord | message_render, other_ui, store_read | todo |  |
 | talkInReverse | equicord | chatbar_button, msg_send | ported | existing port, parity unchecked |
@@ -325,7 +325,7 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | timezones | equicord | profile, message_render, context_menu, modal, datastore, fetch, store_read, notification, settings_ui | todo |  |
 | title | equicord | other_ui | todo |  |
 | toastNotifications | equicord | gateway_read, store_read, client_action, notification | todo |  |
-| toggleVideoBind | equicord | input, client_action, store_read | todo |  |
+| toggleVideoBind | equicord | input, client_action, store_read | todo | needs a camera toggle action and video state |
 | toneIndicators | equicord | message_render | todo |  |
 | translate | vencord | fetch, native, msg_send, message_render, message_popover, chatbar_button, context_menu, modal, settings_ui | todo |  |
 | translatePlus | equicord | fetch, message_render, context_menu, message_popover, store_read | todo |  |
@@ -356,11 +356,11 @@ Every plugin of Equicord for the web client and what it needs on Phoenix. Status
 | voiceChannelLog | equicord | voice_ui, header_bar, context_menu, modal, gateway_read, store_read, audio, fetch, native | todo |  |
 | voiceChatUtils | equicord | context_menu, rest, store_read, client_action | todo |  |
 | voiceDownload | vencord | media, message_render | todo |  |
-| voiceJoinMessages | equicord | gateway_read, store_read, store_write, client_action | todo |  |
+| voiceJoinMessages | equicord | gateway_read, store_read, store_write, client_action | ported | needs a friend joining voice to try |
 | voiceMessages | vencord | audio, native, media, rest, send_message, msg_send_fields, context_menu, modal, other_ui | todo |  |
 | voiceMessagesInBackground | equicord | voice_ui, header_bar, media, audio, gateway_read, message_render | todo |  |
 | voiceMessageTranscriber | equicord | message_render, media, audio, modal, datastore, fetch, native, settings_ui, web_only | todo |  |
-| voiceRejoin | equicord | gateway_read, store_read, client_action, datastore | todo |  |
+| voiceRejoin | equicord | gateway_read, store_read, client_action, datastore | done |  |
 | voiceStats | equicord | profile, datastore, gateway_read, store_read | todo |  |
 | volumeBooster | vencord | audio, voice_engine, other_ui | todo |  |
 | waitForSlot | equicord | context_menu, gateway_read, store_read, client_action, notification, audio, fetch | todo |  |
