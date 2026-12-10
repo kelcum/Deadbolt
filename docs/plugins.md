@@ -71,8 +71,9 @@ definePlugin({
 | Keep data between starts | `equicord.storage` | `plugins/relationshipNotifier` |
 | Offer settings | `definePluginSettings` | `plugins/noTypingIndicators` |
 | Show a modal with fields, buttons and a log | `equicord.modal.open` | |
-| Add rows, checkboxes and submenus to the message, user, channel, thread, group DM and server right click menus | `contextMenus` in the manifest, or `equicord.contextMenu.add` | |
+| Add rows, checkboxes and submenus to the message (with the clicked image or link), user, channel, thread, group DM and server right click menus | `contextMenus` in the manifest, or `equicord.contextMenu.add` | |
 | Add slash commands, with replies only you see | `commands` in the manifest, or `equicord.commands.register` | |
+| Read the chat input's text, replace it or insert at the cursor | `equicord.composer` | |
 | Add icon buttons to the chat input bar | `chatBarButton` in the manifest, or `equicord.chatBar.add` | `plugins/silentMessageToggle` |
 | Add icon buttons to the bar over a hovered message | `messagePopoverButton` in the manifest, or `equicord.messagePopover.add` | |
 | Add icon buttons to the channel header's toolbar | `headerBarButton` in the manifest, or `equicord.headerBar.add` | |
@@ -85,7 +86,7 @@ definePlugin({
 | Call into Rust | `equicord.native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 
-Not all of it works everywhere yet. The engine, `equicord.stores`, keybinds and toasts run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar, message popover, header bar, user area and server list additions, `renderMessage`, `renderProfile`, `renderMember`, `renderChannel`, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, desktop notifications and the typing hook are Windows only for now.
+Not all of it works everywhere yet. The engine, `equicord.stores`, keybinds and toasts run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar, message popover, header bar, user area and server list additions, `renderMessage`, `renderProfile`, `renderMember`, `renderChannel`, `equicord.actions`, `equicord.composer`, `RestAPI` and so `equicord.messages`, `fetch`, desktop notifications and the typing hook are Windows only for now.
 
 Three things to keep in mind:
 

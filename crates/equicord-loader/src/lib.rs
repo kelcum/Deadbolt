@@ -185,6 +185,7 @@ fn on_attach() {
         {
             log(&patches::krisp::install());
             log(&on_host(host.as_ref(), "actions", api::actions::install));
+            log(&on_host(host.as_ref(), "composer", api::composer::install));
             patches::ctrl_q::install();
         }
         #[cfg(any(windows, target_os = "linux"))]

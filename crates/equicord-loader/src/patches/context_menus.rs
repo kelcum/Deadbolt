@@ -117,9 +117,18 @@ struct MessageFields {
     channel: usize,
 }
 
+// Where the menu keeps the clicked image, and the function that lends out its URLs.
+#[derive(Debug, PartialEq)]
+struct Media {
+    field: usize,
+    urls: usize,
+}
+
 static MANA: OnceLock<Mana> = OnceLock::new();
 static LEYLINE: OnceLock<Leyline> = OnceLock::new();
 static MESSAGE_FIELDS: OnceLock<MessageFields> = OnceLock::new();
+static MEDIA: OnceLock<Media> = OnceLock::new();
+static LINK: OnceLock<usize> = OnceLock::new();
 static UNREADABLE_MESSAGE: LogOnce = LogOnce::new();
 static FAILED: LogOnce = LogOnce::new();
 // The last channel the channel menu was opened on, and whether it is a thread.
@@ -377,6 +386,85 @@ fn message_fields(image: &Image, message: usize) -> Result<MessageFields, String
     })
 }
 
+// Copy Image asks the one function that knows the image extensions for the URL of the media the menu was opened
+// on, a pointer the menu holds. That function's first call lends out the media's URLs, the first one leading.
+fn media(image: &Image, message: usize) -> Result<Media, String> {
+    let (url, _) = anchored(image, b"pngapnggifjsonwebp")?;
+    let urls = outside_calls(image, url)
+        .first()
+        .ok_or_else(|| format!("the image URL function at {url:#x} calls nothing"))?
+        .1;
+    let (start, end) = image
+        .function_bounds(message)
+        .ok_or_else(|| format!("no function at {message:#x}"))?;
+    let body = code(image, start, end - start);
+    let call = body
+        .iter()
+        .position(|ins| gpui::call_target(image, ins) == Some(url))
+        .ok_or("the message menu never asks for an image URL")?;
+    let written = |register: Register| {
+        move |ins: &&Instruction| {
+            !matches!(ins.mnemonic(), Mnemonic::Test | Mnemonic::Cmp)
+                && ins.op_count() == 2
+                && ins.op0_kind() == OpKind::Register
+                && ins.op0_register() == register
+        }
+    };
+    let source = body[..call]
+        .iter()
+        .rev()
+        .find(written(gpui::abi(image).0[1]))
+        .filter(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Register)
+        .ok_or("the image URL call is not passed a register")?
+        .op1_register();
+    body[..call]
+        .iter()
+        .rev()
+        .find(written(source))
+        .filter(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.op1_kind() == OpKind::Memory
+                && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
+        })
+        .map(|ins| Media {
+            field: ins.memory_displacement64() as usize,
+            urls,
+        })
+        .ok_or_else(|| "the image is not read out of the menu".to_owned())
+}
+
+// The link rows (Copy Link, Open Link, the email and phone rows) take the clicked link, an Option<String> the menu
+// holds with -1 for none: `cmp [menu + link], -1` and a 16 byte load of its pointer and length after it.
+fn link(image: &Image, message: usize) -> Result<usize, String> {
+    let site = image
+        .string_refs(b"copy-native-link")
+        .into_iter()
+        .find(|&site| image.function_start(site) == Some(message))
+        .ok_or("no copy-native-link row in the message menu")?;
+    let body = code(image, message, site - message);
+    body.iter()
+        .enumerate()
+        .rev()
+        .find_map(|(at, ins)| {
+            let none = ins.mnemonic() == Mnemonic::Cmp
+                && ins.op0_kind() == OpKind::Memory
+                && ins.memory_size() == iced_x86::MemorySize::UInt64
+                && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
+                && ins.op1_kind() == OpKind::Immediate8to64
+                && ins.immediate(1) == u64::MAX;
+            let field = ins.memory_displacement64();
+            let loaded = body[at + 1..].iter().take(4).any(|load| {
+                load.op_count() == 2
+                    && load.op1_kind() == OpKind::Memory
+                    && load.memory_base() == ins.memory_base()
+                    && load.memory_displacement64() == field + 8
+                    && load.memory_size().size() == 16
+            });
+            (none && loaded).then_some(field as usize)
+        })
+        .ok_or_else(|| "the link is not read out of the menu".to_owned())
+}
+
 fn guild_click(image: &Image) -> Result<usize, String> {
     let select = at_column(image, b"discord-desktop-channel-list-view/src/guild_menu.rs", 47)?;
     match image.callers(select)[..] {
@@ -602,11 +690,31 @@ unsafe fn message_context(menu: usize) -> Value {
     let Some(fields) = MESSAGE_FIELDS.get() else {
         return Value::Null;
     };
-    // SAFETY: the offsets were read from the builder, and the record is read only once its ids match.
+    // SAFETY: the offsets were read from the builder, the image URL function lends out borrowed strings of the media
+    // the menu points at, and the record is read only once its ids match.
     unsafe {
         let message: u64 = read(menu + fields.message);
         let channel: u64 = read(menu + fields.channel);
         let mut context = json!({ "messageId": id(message), "channelId": id(channel) });
+        if let Some(media) = MEDIA.get() {
+            let at: usize = read(menu + media.field);
+            let mut urls = [0usize; 8];
+            if at != 0 {
+                let lend: extern "C" fn(*mut [usize; 8], usize) -> usize = std::mem::transmute(media.urls);
+                lend(&mut urls, at);
+            }
+            if urls[0] != 0 && urls[1] <= CONTENT_LIMIT {
+                let bytes = std::slice::from_raw_parts(urls[0] as *const u8, urls[1]);
+                context["imageUrl"] = Value::from(String::from_utf8_lossy(bytes));
+            }
+        }
+        if let Some(&link) = LINK.get() {
+            let [tag, text, len]: [usize; 3] = read(menu + link);
+            if tag != usize::MAX && text != 0 && len <= CONTENT_LIMIT {
+                let bytes = std::slice::from_raw_parts(text as *const u8, len);
+                context["linkUrl"] = Value::from(String::from_utf8_lossy(bytes));
+            }
+        }
         let record: usize = read(menu + fields.record);
         if record == 0 || read::<[u64; 2]>(record + RECORD_IDS) != [message, channel] {
             UNREADABLE_MESSAGE.log(|| {
@@ -828,6 +936,20 @@ pub fn install(image: &Image) -> String {
         .map(|found| {
             let _ = LEYLINE.set(found);
         });
+    let media = targets
+        .message
+        .clone()
+        .and_then(|message| media(image, message))
+        .map(|found| {
+            let _ = MEDIA.set(found);
+        });
+    let link = targets
+        .message
+        .clone()
+        .and_then(|message| link(image, message))
+        .map(|found| {
+            let _ = LINK.set(found);
+        });
     let fields = targets
         .message
         .clone()
@@ -851,13 +973,19 @@ pub fn install(image: &Image) -> String {
         .and_then(|_| hook(image, &targets.guild, 5, &GUILD, on_guild));
     let mut off = Vec::new();
     if MANA.get().is_some_and(|mana| mana.danger.is_none()) {
-        off.push("red rows off in mana menus");
+        off.push("red rows off in mana menus".to_owned());
+    }
+    if let Err(err) = media {
+        off.push(format!("no imageUrl in the message menu: {err}"));
+    }
+    if let Err(err) = link {
+        off.push(format!("no linkUrl in the message menu: {err}"));
     }
     if MANA.get().is_some_and(|mana| !mana.submenus) {
-        off.push("submenus off");
+        off.push("submenus off".to_owned());
     }
     if LEYLINE.get().is_some_and(|leyline| leyline.check.is_none()) {
-        off.push("check marks off in the server menu");
+        off.push("check marks off in the server menu".to_owned());
     }
     let off: String = off.iter().map(|what| format!(", {what}")).collect();
     format!(
@@ -927,6 +1055,16 @@ mod tests {
             pins.pin("message_record_offset", Offset(fields.record));
             pins.pin("message_id_offset", Offset(fields.message));
             pins.pin("message_channel_offset", Offset(fields.channel));
+            pins.pin(
+                "message_link_offset",
+                Offset(link(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"))),
+            );
+            // The Linux build has no list of image extensions to anchor on.
+            if variable == "EQUICORD_TEST_PE" {
+                let media = media(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"));
+                pins.pin("message_media_offset", Offset(media.field));
+                pins.address("media_urls", media.urls);
+            }
         }
     }
 

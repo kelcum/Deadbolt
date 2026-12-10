@@ -116,7 +116,7 @@ static SHOW_TRAMPOLINE: Trampoline<Show> = Trampoline::new();
 
 // The type-erased App::update_entity: app, &Entity (its id first), type name, its length, closure
 // data and vtable. It calls the closure with the data, the leased entity, its Any vtable and the app.
-type Update = extern "C-unwind" fn(*mut c_void, *const u64, *const u8, usize, *mut c_void, *const Vtable);
+pub type Update = extern "C-unwind" fn(*mut c_void, *const u64, *const u8, usize, *mut c_void, *const Vtable);
 // Workspace::show_channel: workspace, channel, Option<MessageId> as tag and value, &mut Context,
 // which is the app followed by the WeakEntity. Every channel the main window opens passes it.
 type Show = extern "C-unwind" fn(*mut c_void, u64, u64, u64, *mut c_void);
@@ -134,13 +134,13 @@ const NEVER_CLEAR: u8 = 0xff;
 
 // Box<dyn FnOnce(&mut Workspace, &mut Context<Workspace>)> for the erased update.
 #[repr(C)]
-struct Vtable {
-    drop: usize,
-    size: usize,
-    align: usize,
-    call_once: *const c_void,
-    call_mut: *const c_void,
-    call: *const c_void,
+pub struct Vtable {
+    pub drop: usize,
+    pub size: usize,
+    pub align: usize,
+    pub call_once: *const c_void,
+    pub call_mut: *const c_void,
+    pub call: *const c_void,
 }
 
 // SAFETY: the vtable contains only immutable function pointers and layout data.
@@ -510,6 +510,15 @@ pub fn guild() -> u64 {
     GUILD.load(Ordering::Relaxed)
 }
 
+// The channel open in the main window, 0 for none.
+pub fn channel() -> u64 {
+    CHANNEL.load(Ordering::Relaxed)
+}
+
+pub fn updater() -> Option<usize> {
+    FOUND.get()?.update.as_ref().ok().copied()
+}
+
 pub fn workspace() -> Option<[u64; 4]> {
     let handle = WORKSPACE.each_ref().map(|word| word.load(Ordering::Relaxed));
     (handle[0] != 0).then_some(handle)
@@ -683,6 +692,7 @@ pub fn call(name: &str, args: &Value) -> Result<Value, String> {
             located(&found.sound, name)?;
             queue(Job::Sound(sound))
         }
+        "getText" | "setText" | "insertText" => crate::api::composer::call(name, args),
         _ => Err(format!("{name} is not an action")),
     }
 }

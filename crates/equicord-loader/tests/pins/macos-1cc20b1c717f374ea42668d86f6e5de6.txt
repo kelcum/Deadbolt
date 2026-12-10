@@ -18,6 +18,7 @@ channel_list.dm_row = 0xcde620
 channel_list.text_row = 0x2115cf0
 channel_list.voice_row = 0x213c7b4
 chat_bar.sticker_button = 0x392b4bc
+composer.builder = 0x3ce140c
 context_menus.builders.channel = 0x20e1cd4
 context_menus.builders.group_dm = 0x1938420
 context_menus.builders.guild = 0x433c110

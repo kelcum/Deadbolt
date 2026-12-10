@@ -360,7 +360,15 @@ declare namespace Equicord {
 
     /** What each menu was opened on. An id Phoenix did not give the menu is null. */
     interface MenuContexts {
-        message: { messageId: string | null; channelId: string | null; authorId?: string | null; content?: string; };
+        /** imageUrl is set when the menu was opened on an image or attachment, linkUrl when it was opened on a link. */
+        message: {
+            messageId: string | null;
+            channelId: string | null;
+            authorId?: string | null;
+            content?: string;
+            imageUrl?: string;
+            linkUrl?: string;
+        };
         user: { userId: string | null; guildId: string | null; channelId: string | null; };
         channel: { channelId: string | null; };
         thread: { channelId: string | null; };
@@ -871,6 +879,16 @@ declare const equicord: {
         playAudio(source: string | Uint8Array | ArrayBuffer | number[], volume?: number): Promise<void>;
         /** The clipboard's text, undefined when it holds none. */
         readClipboard(): Promise<string | undefined>;
+    };
+    /** The chat input of the channel open in the main window. Edits run on Phoenix's main thread shortly after the call,
+     * as a paste would, and throw when no chat input was drawn yet or it is missing on this build. Windows only for now. */
+    readonly composer: {
+        /** The text as of the last frame Phoenix drew the input, undefined before it drew one. */
+        getText(): string | undefined;
+        /** Replaces all of the text. */
+        setText(text: string): void;
+        /** Replaces the selection, or inserts at the cursor. */
+        insertText(text: string): void;
     };
     /** Users Phoenix has cached or Equicord saw on the gateway, and the signed in user. Undefined for anyone else. */
     /** Appends rows to the end of a menu, after a separator. At most 32 per menu. Returns a function that removes the row.

@@ -804,6 +804,33 @@ fn actions_check_their_arguments_and_say_when_phoenix_is_missing() {
 }
 
 #[test]
+fn chat_input_calls_check_their_text_and_say_when_phoenix_is_missing() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestComposer",
+        r#"equicord.definePlugin({ start() {
+            const errors = [];
+            for (const run of [() => equicord.composer.insertText("x".repeat(40000)), () => equicord.composer.getText()]) {
+                try { run() } catch (e) { errors.push(e.message) }
+            }
+            equicord.storage.set("out", errors);
+        } })"#,
+    );
+    let expected = if cfg!(windows) {
+        json!([
+            "insertText: argument 1 is not a string of at most 32768 bytes",
+            "getText is not available, Phoenix was not searched"
+        ])
+    } else {
+        json!([
+            "insertText is not available on this platform",
+            "getText is not available on this platform"
+        ])
+    };
+    assert_eq!(rig.storage("TestComposer")["out"], expected);
+}
+
+#[test]
 fn channel_select_events_reach_their_handler_until_it_is_removed() {
     let mut rig = Rig::new();
     rig.load(

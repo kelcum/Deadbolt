@@ -1115,6 +1115,11 @@
                 actionLater("playAudio", typeof source === "string" ? source : Array.from(source instanceof ArrayBuffer ? new Uint8Array(source) : source), Number(volume)),
             readClipboard: () => actionLater("readClipboard"),
         }),
+        composer: Object.freeze({
+            getText: () => action("getText"),
+            setText: text => action("setText", String(text)),
+            insertText: text => action("insertText", String(text)),
+        }),
         profiles: Object.freeze({
             rerender(userId) {
                 host.rerenderProfiles(userId === undefined ? undefined : String(userId));

@@ -6,6 +6,8 @@ pub mod channel_list;
 pub mod chat_bar;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod chrome;
+#[cfg(windows)]
+pub mod composer;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod context_menu;
 #[cfg(any(windows, target_os = "linux"))]
