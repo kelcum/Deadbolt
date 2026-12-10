@@ -1,5 +1,5 @@
 // What plugins ask Phoenix to do, through Phoenix's own functions. Navigation runs inside the
-// account window's Workspace, the rest with the app on the main thread. See docs/re/actions.md.
+// account window's Workspace, the rest with the app on the main thread.
 
 use core::ffi::c_void;
 use core::mem::transmute;

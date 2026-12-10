@@ -1,5 +1,5 @@
 // Every input event of every window goes through GPUI's Window::dispatch_event, which names
-// its event kinds for the profiler. See docs/re/input.md.
+// its event kinds for the profiler.
 
 use core::ffi::c_void;
 

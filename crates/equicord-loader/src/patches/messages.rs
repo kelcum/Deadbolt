@@ -1,6 +1,5 @@
 // Phoenix's send_message op copies the content into a CreateMessage inside its poll,
 // before it builds the local echo, so a rewrite here shows up everywhere.
-// See docs/re/messages.md.
 
 use std::cell::Cell;
 use std::collections::VecDeque;

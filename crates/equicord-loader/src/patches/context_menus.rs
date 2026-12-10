@@ -1,6 +1,6 @@
 // Phoenix builds the rows of each context menu in one function per menu and returns them in a
 // Vec. The message, user, channel and group DM menus hold mana rows, the server menu leyline rows.
-// The hooks append the plugin rows once the builder returns. See docs/re/context-menus.md.
+// The hooks append the plugin rows once the builder returns.
 
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};

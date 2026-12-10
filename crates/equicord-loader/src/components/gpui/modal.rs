@@ -82,7 +82,6 @@ impl IntlRecord {
 const CONFIRM_RECORDS_BODY: usize = 0xf0;
 
 // A view modal: our own AnyView whose render fn wraps our Div in Phoenix's Modal.
-// See docs/re/view-modal.md.
 struct Views {
     api: AppApi,
     open: usize,
@@ -121,7 +120,7 @@ struct Tooltip {
 static SCOPE: OnceLock<usize> = OnceLock::new();
 // The profile card's View Full Profile: the app API slot that opens a user's full
 // profile, the builder of its context argument and the context's "not from a popout"
-// flag, and the wrapper Phoenix calls the slot through. See docs/re/user-profile.md.
+// flag, and the wrapper Phoenix calls the slot through.
 #[derive(PartialEq)]
 struct Profile {
     api: AppApi,
@@ -136,7 +135,7 @@ static PROFILE: OnceLock<Profile> = OnceLock::new();
 static PROFILE_DROP: OnceLock<Option<usize>> = OnceLock::new();
 static PROFILE_OPEN_CALLBACK: CallbackVtable = CallbackVtable::new(on_profile_workspace as *const c_void);
 // Phoenix's own avatar path: user store lookup, CDN URL, image pipeline and the
-// Mana Avatar component. See docs/re/avatars.md.
+// Mana Avatar component.
 struct Avatars {
     session: usize,
     url: usize,
@@ -174,7 +173,7 @@ static AVATAR_OUTCOMES: AtomicU8 = AtomicU8::new(0);
 static MODAL_VIEW: AtomicU64 = AtomicU64::new(0);
 static MODAL_OPEN: AtomicBool = AtomicBool::new(false);
 // Mana's text input: a FieldState entity that owns the text and a TextInput element
-// built from it on every render. See docs/re/text-input.md.
+// built from it on every render.
 struct Inputs {
     lookup: EntityLookup,
     field_new: usize,

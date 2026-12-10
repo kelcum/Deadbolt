@@ -1,7 +1,7 @@
 // Phoenix's gateway session hands every inflated frame to one function. The frame
 // is {ptr, len}, or {null, &Vec {cap, ptr, len}}. The slice form is only borrowed.
 // Local events are fed to it from the session's timer tick too, and the timer is
-// kept within LOCAL_WAKE ms so they land without a real frame. See docs/re/local-dispatch.md.
+// kept within LOCAL_WAKE ms so they land without a real frame.
 
 use std::panic::catch_unwind;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

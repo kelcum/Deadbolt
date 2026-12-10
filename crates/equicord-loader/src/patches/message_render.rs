@@ -1,6 +1,6 @@
 // Phoenix builds each message of the chat in row_body (discord-desktop-message-row), which
 // returns the header, text and attachments as one GPUI element. The hook puts that element
-// in a column and adds what plugins answered under it. See docs/re/message-render.md.
+// in a column and adds what plugins answered under it.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;

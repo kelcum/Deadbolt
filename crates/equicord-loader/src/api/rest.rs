@@ -1,5 +1,5 @@
 // RestAPI through Phoenix's own HTTP client, so Phoenix adds the token, super
-// properties and rate limits. Offsets are from docs/re/rest.md.
+// properties and rate limits.
 
 use std::collections::BTreeMap;
 

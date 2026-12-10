@@ -1,6 +1,6 @@
 // Reads users from Phoenix's state store, the way its avatar URL builder does:
 // read-lock the store through the client handle, look the id up in the users map,
-// fall back to the signed in user, release the lock. See docs/re/avatars.md.
+// fall back to the signed in user, release the lock.
 
 #[cfg(windows)]
 use std::sync::OnceLock;

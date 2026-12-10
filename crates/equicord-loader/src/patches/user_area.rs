@@ -2,7 +2,7 @@
 // leyline cards: the voice panel, the account row with mute, deafen and settings, and others.
 // The cards are leyline trees whose buttons carry Phoenix's own handlers, so the plugins' buttons
 // go in a row of Mana buttons added to the host. The last child Phoenix adds goes through a
-// function of its own, which the hook wraps. See docs/re/chrome.md.
+// function of its own, which the hook wraps.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 

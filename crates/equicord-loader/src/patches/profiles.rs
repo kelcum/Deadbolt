@@ -1,7 +1,6 @@
 // Phoenix builds the body of the profile popout in one function that returns it as an element,
 // and the about section of the full profile in another that returns a Div. Both get the same
-// card. The hooks add the badges and sections plugins answered at their end. See
-// docs/re/profile-sections.md.
+// card. The hooks add the badges and sections plugins answered at their end.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::OnceLock;

@@ -1,6 +1,6 @@
 // Every member list row builds its name through one function (discord-desktop-channel-members-view),
 // which takes the user id and borrows the name the row shows. The hook lends it the name with
-// what plugins answered after it. See docs/re/member-list.md.
+// what plugins answered after it.
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};

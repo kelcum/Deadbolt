@@ -1,5 +1,5 @@
 // Every typing indicator Phoenix sends starts in one function, which returns
-// nothing. Returning early is the same exit its throttle takes. See docs/re/typing.md.
+// nothing. Returning early is the same exit its throttle takes.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

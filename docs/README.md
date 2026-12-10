@@ -19,4 +19,4 @@ Tools and platform notes:
 | [../scripts/linux-crash-backtrace.md](../scripts/linux-crash-backtrace.md) | Phoenix crashes on Linux and you need a backtrace |
 | [../scripts/macos-README.md](../scripts/macos-README.md) | You were sent a macOS test build |
 
-`docs/re/` is where reverse engineering notes go. Git ignores that folder, the notes stay on the machine of whoever wrote them, and some file headers in the loader refer to them by name.
+`docs/re/` is where reverse engineering notes go. Git ignores that folder and the notes stay on the machine of whoever wrote them.

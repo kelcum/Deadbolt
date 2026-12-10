@@ -1,8 +1,7 @@
 // Text rows of the channel list are leyline trees: the list's row closure makes the row's props
 // from the channel model, then builds the row. Voice rows come from a GPUI builder that gets the
 // model inside its row, DM rows from a view that clones its DM model. The hooks lend the model a
-// name with what plugins answered for the call, and hide the channel rows plugins hid. See
-// docs/re/chrome.md.
+// name with what plugins answered for the call, and hide the channel rows plugins hid.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};

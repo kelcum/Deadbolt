@@ -170,12 +170,12 @@ struct Controls {
 
 static CONTROLS: OnceLock<Controls> = OnceLock::new();
 // StyleRefinement::default and the Interactivity hover_style, hitbox behaviour and
-// scroll_offset offsets. See docs/re/hover.md and docs/re/select.md.
+// scroll_offset offsets.
 static HOVER: OnceLock<Hover> = OnceLock::new();
-// Deferred's into_any and the Div's Interactivity box offset. See docs/re/select.md.
+// Deferred's into_any and the Div's Interactivity box offset.
 static OVERLAY: OnceLock<Overlay> = OnceLock::new();
 // Interactivity mouse_down_listeners and element_id offsets, the Window rendered view stack
-// (ptr, len) offsets and App::notify. See docs/re/select.md.
+// (ptr, len) offsets and App::notify.
 static DISMISS: OnceLock<(usize, usize, [usize; 2], usize)> = OnceLock::new();
 const STYLE_REFINEMENT_SIZE: usize = 0x280;
 // App's clipboard read, ClipboardItem::text and the drops of the item and the text.

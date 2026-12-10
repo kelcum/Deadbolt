@@ -2,7 +2,7 @@
 // buttons carry no closure, a click sends a MessagesMsg with the message id and an action byte to the
 // message row's handler. The hook on the More button's builder adds the plugins' buttons with action
 // bytes Phoenix does not use, and the hook on the row's message dispatch takes their messages before
-// Phoenix sees them. See docs/re/chat-buttons.md.
+// Phoenix sees them.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{LazyLock, OnceLock};

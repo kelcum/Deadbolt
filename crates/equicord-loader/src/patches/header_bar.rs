@@ -1,7 +1,6 @@
 // The channel header's toolbar is one Div that Phoenix threads through a builder per button.
 // The member list toggle's builder takes the row and returns it, and runs on every frame the
 // toolbar is built, also when the toggle is hidden. The hook adds the plugins' buttons after it.
-// See docs/re/chrome.md.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 

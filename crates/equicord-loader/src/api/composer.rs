@@ -1,6 +1,6 @@
 // Phoenix's chat input keeps its text in a RichTextState entity the chat pane owns. A hook on the
 // composer's builder remembers each pane's editor and its text, and edits run on the main thread
-// through the replace call Phoenix's own Paste as Plain Text makes. See docs/re/composer.md.
+// through the replace call Phoenix's own Paste as Plain Text makes.
 
 use core::ffi::c_void;
 use core::mem::transmute;

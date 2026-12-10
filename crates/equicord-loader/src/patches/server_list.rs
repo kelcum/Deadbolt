@@ -2,7 +2,6 @@
 // AnyElement: Home, the guilds and folders, then Add a Server and Discover. The hook on that
 // renderer puts the plugins' items under Home and under the last item. Every guild icon, also
 // inside an open folder, comes from one tile builder, whose hook draws a plugin's badge over it.
-// See docs/re/chrome.md.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::OnceLock;

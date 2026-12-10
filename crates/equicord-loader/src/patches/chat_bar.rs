@@ -1,6 +1,6 @@
 // Phoenix's chat input builds the buttons at its end as one Div, and adds the sticker button
 // in a builder of its own that takes that Div and returns it. The hook adds the plugins'
-// buttons after it. See docs/re/chat-buttons.md.
+// buttons after it.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
