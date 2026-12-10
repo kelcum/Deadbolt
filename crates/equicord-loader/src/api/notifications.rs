@@ -266,6 +266,10 @@ pub enum AppRefusal {
     Full,
 }
 
+pub fn on_app_ready() -> bool {
+    TRAMPOLINE.has_trampoline()
+}
+
 // Runs task on the main thread with &mut App when effects next flush.
 pub fn on_app(task: fn(*mut c_void)) -> Result<(), AppRefusal> {
     if !TRAMPOLINE.has_trampoline() {

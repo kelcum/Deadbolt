@@ -143,6 +143,8 @@ fn on_attach() {
     }
     #[cfg(target_os = "linux")]
     status.push(plugins::notrack::install());
+    #[cfg(target_os = "macos")]
+    status.push("themes: off, Equicord runs nothing on Phoenix's main thread on macOS yet".to_owned());
     #[cfg(any(windows, target_os = "linux"))]
     if let (Some(host), true) = (&host, plugins::build_expiry::PLUGIN.enabled()) {
         status.push(plugins::build_expiry::disable(host));
@@ -192,6 +194,10 @@ fn on_attach() {
         #[cfg(windows)]
         if let Some(host) = &host {
             api::users::prepare(host);
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(host) = &host {
+            log(&patches::themes::start(host));
         }
         if let (Some(host), Some((path, _))) = (&host, &answers) {
             for wait in SAVE_ANSWERS_AFTER {

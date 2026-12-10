@@ -29,6 +29,8 @@ pub mod profiles;
 pub mod relaunch;
 #[cfg(windows)]
 pub mod server_list;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod themes;
 #[cfg(windows)]
 pub mod typing;
 #[cfg(windows)]
