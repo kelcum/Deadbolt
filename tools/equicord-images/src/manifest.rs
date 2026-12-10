@@ -3,6 +3,7 @@ use std::fmt;
 
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
+use serde_json::error::Category;
 use sha2::Digest;
 
 pub const MAX_PACKAGE_SIZE: u64 = 2 << 30;
@@ -95,6 +96,11 @@ pub struct Package {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ManifestError {
     Json(String),
+    Answer {
+        category: Category,
+        line: usize,
+        column: usize,
+    },
     NotHttps,
     EmptyPackage,
     PackageTooLarge(u64),
@@ -105,6 +111,19 @@ impl fmt::Display for ManifestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ManifestError::Json(reason) => write!(f, "the manifest does not parse: {reason}"),
+            ManifestError::Answer { category, line, column } => {
+                let problem = match category {
+                    Category::Io => "could not be read",
+                    Category::Syntax => "is not JSON",
+                    Category::Data => "does not have the expected fields",
+                    Category::Eof => "ends too early",
+                };
+                write!(
+                    f,
+                    "the manifest answer {problem} at line {line} column {column} \
+                     (its text is hidden because it can carry an address)"
+                )
+            }
             ManifestError::NotHttps => write!(f, "the package address is not https"),
             ManifestError::EmptyPackage => write!(f, "the manifest says the package is empty"),
             ManifestError::PackageTooLarge(size) => {
@@ -134,8 +153,11 @@ struct RawFull {
 }
 
 pub fn parse_update(bytes: &[u8]) -> Result<Package, ManifestError> {
-    let raw: RawUpdate =
-        serde_json::from_slice(bytes).map_err(|err| ManifestError::Json(printable(&err.to_string())))?;
+    let raw: RawUpdate = serde_json::from_slice(bytes).map_err(|err| ManifestError::Answer {
+        category: err.classify(),
+        line: err.line(),
+        column: err.column(),
+    })?;
     let full = raw.full;
     if !full.url.starts_with("https://") {
         return Err(ManifestError::NotHttps);
@@ -257,11 +279,68 @@ mod tests {
     fn refuses_a_bad_hash_or_version() {
         let short =
             r#"{"full":{"host_version":[2],"package_sha256":"abcd","package_size":1,"url":"https://x.invalid"}}"#;
-        assert!(matches!(parse_update(short.as_bytes()), Err(ManifestError::Json(_))));
+        assert!(matches!(
+            parse_update(short.as_bytes()),
+            Err(ManifestError::Answer {
+                category: Category::Data,
+                ..
+            })
+        ));
         let empty = format!(
             r#"{{"full":{{"host_version":[],"package_sha256":"{ABC}","package_size":1,"url":"https://x.invalid"}}}}"#
         );
-        assert!(matches!(parse_update(empty.as_bytes()), Err(ManifestError::Json(_))));
+        assert!(matches!(
+            parse_update(empty.as_bytes()),
+            Err(ManifestError::Answer {
+                category: Category::Data,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_manifest_answer_that_does_not_parse_shows_none_of_its_text() {
+        let swapped =
+            r#"{"full":{"host_version":[2],"package_sha256":"https://example.invalid/a","package_size":1,"url":7}}"#;
+        let err = parse_update(swapped.as_bytes()).unwrap_err();
+        assert_eq!(
+            err,
+            ManifestError::Answer {
+                category: Category::Data,
+                line: 1,
+                column: 72
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            "the manifest answer does not have the expected fields at line 1 column 72 (its text is hidden because it \
+             can carry an address)"
+        );
+        let cut = r#"{"full":{"url":"https://example.invalid/a"#;
+        let err = parse_update(cut.as_bytes()).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ManifestError::Answer {
+                    category: Category::Eof,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(!err.to_string().contains("example.invalid"), "{err}");
+        let garbage = b"<html>https://example.invalid/a</html>";
+        let err = parse_update(garbage).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ManifestError::Answer {
+                    category: Category::Syntax,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
     }
 
     #[test]

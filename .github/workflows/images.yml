@@ -1,0 +1,83 @@
+name: Newest images
+on:
+    schedule:
+        - cron: "23 5 * * *"
+    workflow_dispatch:
+permissions:
+    contents: read
+concurrency:
+    group: ${{ github.workflow }}
+    cancel-in-progress: false
+
+jobs:
+    Secret:
+        name: Check for the manifest address
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        permissions: {}
+        outputs:
+            present: ${{ steps.check.outputs.present }}
+
+        steps:
+            - name: Check for the manifest address
+              id: check
+              env:
+                  EQUICORD_IMAGES_MANIFEST_URL: ${{ secrets.EQUICORD_IMAGES_MANIFEST_URL }}
+                  REPOSITORY: ${{ github.repository }}
+              run: |
+                  if [ -n "$EQUICORD_IMAGES_MANIFEST_URL" ]; then
+                      echo "present=true" >> "$GITHUB_OUTPUT"
+                  elif [ "$REPOSITORY" = "Equicord/Equicord-2" ]; then
+                      echo "::error::The EQUICORD_IMAGES_MANIFEST_URL secret is missing, so the newest images cannot be checked."
+                      exit 1
+                  else
+                      echo "There is no EQUICORD_IMAGES_MANIFEST_URL secret here, so the newest images are not checked."
+                      echo "present=false" >> "$GITHUB_OUTPUT"
+                  fi
+
+    Images:
+        name: Locator tests on the newest images
+        needs: Secret
+        if: needs.Secret.outputs.present == 'true'
+        runs-on: windows-latest
+        timeout-minutes: 60
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: dev
+                  persist-credentials: false
+
+            - name: Setup pnpm
+              uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+              with:
+                  version: 12
+
+            - name: Setup Node
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: 24
+                  cache: pnpm
+                  cache-dependency-path: plugins/pnpm-lock.yaml
+
+            - name: Install plugin toolchain
+              run: pnpm --dir plugins install --frozen-lockfile
+
+            - name: Bundle plugins
+              run: pnpm --dir plugins run bundle
+
+            - name: Test the images tool
+              working-directory: tools/equicord-images
+              run: cargo test --locked
+
+            - name: Build the images tool
+              working-directory: tools/equicord-images
+              run: cargo build --release --locked
+
+            - name: Fetch the newest images and run the locator tests
+              working-directory: tools/equicord-images
+              env:
+                  EQUICORD_IMAGES_MANIFEST_URL: ${{ secrets.EQUICORD_IMAGES_MANIFEST_URL }}
+                  EQUICORD_SURVEY_PINS: "1"
+              run: ./target/release/equicord-images

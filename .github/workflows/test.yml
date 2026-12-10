@@ -65,3 +65,26 @@ jobs:
 
             - name: Build
               run: cargo build --release
+
+    Images:
+        name: Images tool
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        defaults:
+            run:
+                working-directory: tools/equicord-images
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Check formatting
+              run: cargo fmt --check
+
+            - name: Lint
+              run: cargo clippy --all-targets --locked -- -D warnings
+
+            - name: Run tests
+              run: cargo test --locked

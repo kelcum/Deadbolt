@@ -3,6 +3,7 @@
 
 mod download;
 mod manifest;
+mod mask;
 mod path_error;
 mod target;
 mod template;
@@ -16,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 
 use download::{Client, FetchError};
-use manifest::{parse_update, ManifestError, Sha256, Version};
+use manifest::{parse_update, ManifestError, Package, Sha256, Version};
+use mask::{Masker, Masking};
 use path_error::PathError;
 use target::{Os, Target, DEFAULT_TARGETS};
 use template::{ManifestTemplate, ENV_VAR, LOCAL_FILE};
@@ -82,6 +84,7 @@ enum RunVerdict {
 enum ImageError {
     Manifest(FetchError),
     BadManifest(ManifestError),
+    Mask(io::Error),
     Package(FetchError),
     Unpack(UnpackError),
     Io(PathError),
@@ -94,6 +97,10 @@ impl fmt::Display for ImageError {
         match self {
             ImageError::Manifest(err) => write!(f, "no manifest, {err}"),
             ImageError::BadManifest(err) => write!(f, "{err}"),
+            ImageError::Mask(err) => write!(
+                f,
+                "could not hide an address from the GitHub Actions log ({err}), so it was not used"
+            ),
             ImageError::Package(err) => write!(f, "no package, {err}"),
             ImageError::Unpack(err) => write!(f, "could not unpack, {err}"),
             ImageError::Io(err) => write!(f, "{err}"),
@@ -138,10 +145,11 @@ fn main() -> ExitCode {
     };
     let images_root = this_repo().join(IMAGES_DIR);
     let client = Client::new();
+    let mut masker = Masker::new(Masking::host(), io::stderr());
     let mut images = Vec::new();
     let mut missing = Vec::new();
     for target in &options.targets {
-        match fetch(&client, &template, &images_root, *target) {
+        match fetch(&client, &template, &mut masker, &images_root, *target) {
             Ok(image) => images.push(image),
             Err(err) => {
                 eprintln!("{target}: not fetched, {err}");
@@ -328,11 +336,32 @@ fn this_repo() -> PathBuf {
     tool_dir().ancestors().nth(2).map_or_else(tool_dir, Path::to_path_buf)
 }
 
-fn fetch(client: &Client, template: &ManifestTemplate, root: &Path, target: Target) -> Result<Image, ImageError> {
-    let answer = client
-        .manifest(&template.address(target))
-        .map_err(ImageError::Manifest)?;
-    let package = parse_update(&answer).map_err(ImageError::BadManifest)?;
+fn manifest_address(
+    template: &ManifestTemplate,
+    masker: &mut Masker<impl Write>,
+    target: Target,
+) -> Result<String, ImageError> {
+    let address = template.address(target);
+    masker.mask(&address).map_err(ImageError::Mask)?;
+    Ok(address)
+}
+
+fn read_package(answer: &[u8], masker: &mut Masker<impl Write>) -> Result<Package, ImageError> {
+    let package = parse_update(answer).map_err(ImageError::BadManifest)?;
+    masker.mask(&package.url).map_err(ImageError::Mask)?;
+    Ok(package)
+}
+
+fn fetch(
+    client: &Client,
+    template: &ManifestTemplate,
+    masker: &mut Masker<impl Write>,
+    root: &Path,
+    target: Target,
+) -> Result<Image, ImageError> {
+    let address = manifest_address(template, masker, target)?;
+    let answer = client.manifest(&address).map_err(ImageError::Manifest)?;
+    let package = read_package(&answer, masker)?;
     let version = package.version.to_string();
     let dir = root.join(target.to_string());
     fs::create_dir_all(&dir).map_err(PathError::at(&dir))?;
@@ -469,7 +498,7 @@ fn lock_target(dir: &Path) -> Result<File, ImageError> {
     }
 }
 
-fn run_tests(repo: &Path, images: &[Image], test_args: &[OsString]) -> Result<TestRun, String> {
+fn test_command(repo: &Path, images: &[Image], test_args: &[OsString]) -> Command {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let mut command = Command::new(cargo);
     command
@@ -485,9 +514,15 @@ fn run_tests(repo: &Path, images: &[Image], test_args: &[OsString]) -> Result<Te
             command.env_remove(name);
         }
     }
+    command.env_remove(ENV_VAR);
     for image in images {
         command.env(image.target.os.test_variable(), &image.binary);
     }
+    command
+}
+
+fn run_tests(repo: &Path, images: &[Image], test_args: &[OsString]) -> Result<TestRun, String> {
+    let mut command = test_command(repo, images, test_args);
     let mut child = command.spawn().map_err(|err| format!("could not start cargo: {err}"))?;
     let mut summary: Option<Summary> = None;
     let mut read_error = None;
@@ -899,11 +934,132 @@ mod tests {
     }
 
     #[test]
+    fn the_loader_tests_do_not_get_the_manifest_address() {
+        let image = Image {
+            target: Target {
+                os: Os::Linux,
+                arch: Arch::X64,
+            },
+            version: read_package(
+                answer("https://packages.invalid/full.distro").as_bytes(),
+                &mut Masker::new(Masking::Off, Vec::new()),
+            )
+            .unwrap()
+            .version,
+            binary: PathBuf::from("/images/discord-phoenix"),
+        };
+        let command = test_command(Path::new("repo"), &[image], &[]);
+        let envs: Vec<(&std::ffi::OsStr, Option<&std::ffi::OsStr>)> = command.get_envs().collect();
+        assert!(
+            envs.contains(&("EQUICORD_IMAGES_MANIFEST_URL".as_ref(), None)),
+            "{envs:?}"
+        );
+        assert!(
+            envs.contains(&("EQUICORD_TEST_ELF".as_ref(), Some("/images/discord-phoenix".as_ref()))),
+            "{envs:?}"
+        );
+    }
+
+    #[test]
     fn unsets_a_variable_for_each_shell() {
         assert_eq!(
             unset(Shell::PowerShell, "EQUICORD_TEST_ELF"),
             "Remove-Item Env:EQUICORD_TEST_ELF -ErrorAction SilentlyContinue"
         );
         assert_eq!(unset(Shell::Sh, "EQUICORD_TEST_ELF"), "unset EQUICORD_TEST_ELF");
+    }
+    const MASK_TEMPLATE: &str = "https://example.invalid/{channel}/{platform}-{arch}.json";
+
+    fn mask_template() -> ManifestTemplate {
+        ManifestTemplate::load(Path::new("no-such-file"), Some(OsString::from(MASK_TEMPLATE))).unwrap()
+    }
+
+    fn answer(url: &str) -> String {
+        format!(
+            r#"{{"full":{{"host_version":[2,0,7],"package_sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","package_size":1,"url":"{url}"}}}}"#
+        )
+    }
+
+    fn mask_every_default_target(masking: Masking) -> (Vec<String>, Vec<String>, String) {
+        let template = mask_template();
+        let mut masker = Masker::new(masking, Vec::new());
+        let mut addresses = Vec::new();
+        let mut packages = Vec::new();
+        for target in DEFAULT_TARGETS {
+            addresses.push(manifest_address(&template, &mut masker, target).unwrap());
+            let url = format!("https://packages.invalid/{target}/full.distro");
+            packages.push(read_package(answer(&url).as_bytes(), &mut masker).unwrap().url);
+        }
+        (addresses, packages, String::from_utf8(masker.into_inner()).unwrap())
+    }
+
+    #[test]
+    fn under_actions_every_address_is_masked_before_it_is_used() {
+        let (addresses, packages, written) = mask_every_default_target(Masking::Runner);
+        assert_eq!(
+            addresses,
+            [
+                "https://example.invalid/development/win-x64.json",
+                "https://example.invalid/development/linux-x64.json",
+                "https://example.invalid/development/osx-arm64.json",
+            ]
+        );
+        assert_eq!(
+            packages,
+            [
+                "https://packages.invalid/win-x64/full.distro",
+                "https://packages.invalid/linux-x64/full.distro",
+                "https://packages.invalid/osx-arm64/full.distro",
+            ]
+        );
+        assert_eq!(
+            written,
+            "::add-mask::https://example.invalid/development/win-x64.json\n\
+             ::add-mask::https://packages.invalid/win-x64/full.distro\n\
+             ::add-mask::https://example.invalid/development/linux-x64.json\n\
+             ::add-mask::https://packages.invalid/linux-x64/full.distro\n\
+             ::add-mask::https://example.invalid/development/osx-arm64.json\n\
+             ::add-mask::https://packages.invalid/osx-arm64/full.distro\n"
+        );
+    }
+
+    #[test]
+    fn outside_actions_nothing_is_written() {
+        let (addresses, packages, written) = mask_every_default_target(Masking::Off);
+        assert_eq!(addresses.len(), 3);
+        assert_eq!(packages.len(), 3);
+        assert_eq!(written, "");
+    }
+
+    #[test]
+    fn a_refused_manifest_answer_masks_nothing() {
+        let mut masker = Masker::new(Masking::Runner, Vec::new());
+        let err = read_package(answer("http://packages.invalid/full.distro").as_bytes(), &mut masker).unwrap_err();
+        assert!(
+            matches!(err, ImageError::BadManifest(ManifestError::NotHttps)),
+            "{err:?}"
+        );
+        assert!(read_package(b"{}", &mut masker).is_err());
+        assert!(masker.into_inner().is_empty());
+    }
+
+    #[test]
+    fn an_address_that_cannot_be_masked_is_not_used() {
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::from(io::ErrorKind::BrokenPipe))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut masker = Masker::new(Masking::Runner, Closed);
+        let target = DEFAULT_TARGETS[0];
+        let err = manifest_address(&mask_template(), &mut masker, target).unwrap_err();
+        assert!(matches!(err, ImageError::Mask(_)), "{err:?}");
+        assert!(!err.to_string().contains("example.invalid"), "{err}");
+        let err = read_package(answer("https://packages.invalid/full.distro").as_bytes(), &mut masker).unwrap_err();
+        assert!(matches!(err, ImageError::Mask(_)), "{err:?}");
     }
 }

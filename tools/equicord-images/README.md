@@ -20,10 +20,10 @@ the binaries.
 
 ## Setup
 
-The update server's address is not in the repository. Ask a maintainer for it
-and put it in `tools/equicord-images/manifest-url.local` (git ignores that
-file) as one line: the manifest address template, with `{platform}`, `{arch}`
-and `{channel}` where those values go. `EQUICORD_IMAGES_MANIFEST_URL` overrides
+The update server's address is not in the repository. Put the manifest address
+template in `tools/equicord-images/manifest-url.local` (git ignores that file)
+as one line, with `{platform}`, `{arch}` and `{channel}` where those values
+go. `EQUICORD_IMAGES_MANIFEST_URL` overrides
 the file. Without either, the tool stops and says which file to create.
 
 The loader build needs the bundled plugins, so run `pnpm install` and
@@ -54,6 +54,22 @@ failure.
   assignments (PowerShell on Windows, sh elsewhere) to paste into your shell.
   Only those lines go to stdout, with an unset line for a target that was not
   fetched. Progress and the summary go to stderr.
+
+## Daily run
+
+`.github/workflows/images.yml` runs the tool every day and on demand. GitHub
+only runs a scheduled or manual workflow that is on the default branch, so it
+starts once the file is on `main`. It uses a Windows runner with `dev` checked
+out and `EQUICORD_SURVEY_PINS=1`, so a build that has a pin file is checked
+against it and a new build is surveyed. A survey fails only where a locator
+breaks or a test needs a by-hand value. An optional locator that comes back
+empty still passes, so read the survey lines of a new build.
+
+The address comes from the repository secret `EQUICORD_IMAGES_MANIFEST_URL`.
+Without it the run fails on Equicord/Equicord-2 and skips with a line that says
+so anywhere else. Under GitHub Actions the tool registers the manifest and
+package addresses as secrets before it requests them, and the loader tests it
+starts do not get the address. A failed run is the alert.
 
 ## What it checks
 
