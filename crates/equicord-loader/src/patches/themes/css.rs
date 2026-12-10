@@ -35,6 +35,8 @@ pub struct Header {
     pub name: String,
     pub author: String,
     pub description: String,
+    pub website: String,
+    pub invite: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +125,8 @@ pub fn header(text: &str, file: &str) -> Result<Header, Refusal> {
         name: stem.to_owned(),
         author: "Unknown Author".to_owned(),
         description: "A Discord Theme.".to_owned(),
+        website: String::new(),
+        invite: String::new(),
     };
     let Some((_, after)) = text.split_once("/**") else {
         return Ok(found);
@@ -143,7 +147,7 @@ pub fn header(text: &str, file: &str) -> Result<Header, Refusal> {
             let line = line.strip_prefix('*').unwrap_or(line);
             line.strip_prefix(' ').unwrap_or(line)
         };
-        if line.is_empty() {
+        if line.chars().all(|c| c == '*' || c.is_whitespace()) {
             continue;
         }
         if let Some(tagged) = line.strip_prefix('@').filter(|rest| !rest.starts_with(' ')) {
@@ -170,6 +174,8 @@ pub fn header(text: &str, file: &str) -> Result<Header, Refusal> {
             "name" if !value.is_empty() => found.name = value,
             "author" if !value.is_empty() => found.author = value,
             "description" if !value.is_empty() => found.description = value,
+            "website" => found.website = value,
+            "invite" => found.invite = value,
             _ => {}
         }
     }
@@ -731,15 +737,17 @@ mod tests {
 
     #[test]
     fn the_header_reads_betterdiscord_meta_and_falls_back_to_the_file_name() {
-        let text = "\u{feff}/**\r\n * @name Midnight Rose\r\n * @author prism\r\n * @description Dark with pink\r\n * \\@everyone gets accents.\r\n * @version 1.0.0\r\n */\n:root {}";
+        let text = "\u{feff}/**\r\n * @name Midnight Rose\r\n * @author thororen\r\n * @description Dark with pink\r\n * \\@everyone gets accents.\r\n * @version 1.0.0\r\n * @website https://example.invalid/rose\r\n * @invite made-up\r\n **/\n:root {}";
         let (tokens, _) = sample();
         let found = parse(text.as_bytes(), "rose.css", &tokens).unwrap();
         assert_eq!(
             found.header,
             Header {
                 name: "Midnight Rose".to_owned(),
-                author: "prism".to_owned(),
+                author: "thororen".to_owned(),
                 description: "Dark with pink @everyone gets accents.".to_owned(),
+                website: "https://example.invalid/rose".to_owned(),
+                invite: "made-up".to_owned(),
             }
         );
         assert_eq!(
@@ -748,6 +756,8 @@ mod tests {
                 name: "Plain".to_owned(),
                 author: "Unknown Author".to_owned(),
                 description: "A Discord Theme.".to_owned(),
+                website: String::new(),
+                invite: String::new(),
             }
         );
     }

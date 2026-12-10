@@ -217,6 +217,12 @@ pub const QUICK_CSS: Toggle = Toggle {
     default: true,
 };
 
+pub const ONLINE_THEMES: Toggle = Toggle {
+    key: "enableOnlineThemes",
+    label: "Enable Online Themes",
+    default: true,
+};
+
 pub const ANALYTICS: Toggle = Toggle {
     key: "plugins.NoTrack.disableAnalytics",
     label: "Block Discord Analytics",
@@ -248,8 +254,9 @@ pub const REACT_DEVTOOLS: Toggle = Toggle {
 };
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-pub static TOGGLES: [Toggle; 6] = [
+pub static TOGGLES: [Toggle; 7] = [
     QUICK_CSS,
+    ONLINE_THEMES,
     ANALYTICS,
     AUTO_UPDATE,
     AUTO_UPDATE_NOTIFICATION,

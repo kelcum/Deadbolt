@@ -14,6 +14,7 @@ use crate::api::notifications;
 use crate::api::settings_model::{self, Literal, TOGGLES};
 use crate::components::gpui::{intern, Div, Gpui, Variant};
 use crate::log;
+use crate::patches::themes;
 use crate::plugins;
 
 #[cfg(windows)]
@@ -171,6 +172,9 @@ fn report(status: String) -> &'static str {
     status
 }
 
+const THEME_LISTS: [&str; 3] = [themes::ENABLED_KEY, themes::LINKS_KEY, themes::ENABLED_LINKS_KEY];
+static NO_THEMES: serde_json::Value = serde_json::Value::Array(Vec::new());
+
 // Parsed JSON takes many times the file's size in memory.
 pub(super) const IMPORT_LIMIT: u64 = 8 << 20;
 
@@ -183,13 +187,14 @@ pub(super) enum Scope {
 }
 
 pub(super) fn keys(scope: Scope) -> impl Iterator<Item = (String, Literal)> {
-    let toggles = match scope {
-        Scope::All => TOGGLES.as_slice(),
-        Scope::Plugins => &[],
+    let (toggles, lists) = match scope {
+        Scope::All => (TOGGLES.as_slice(), THEME_LISTS.as_slice()),
+        Scope::Plugins => (&[][..], &[][..]),
     };
     toggles
         .iter()
         .map(|t| (t.key.to_owned(), Literal::Bool(t.default)))
+        .chain(lists.iter().map(|key| (key.to_string(), Literal::Json(&NO_THEMES))))
         .chain(plugins::setting_keys())
 }
 
@@ -347,13 +352,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_all_scope_holds_the_top_level_toggles() {
+    fn only_the_all_scope_holds_the_top_level_toggles_and_theme_lists() {
         let all: Vec<String> = keys(Scope::All).map(|(key, _)| key).collect();
         let plugins: Vec<String> = keys(Scope::Plugins).map(|(key, _)| key).collect();
         for toggle in &TOGGLES {
             assert!(all.iter().any(|key| key == toggle.key), "{}", toggle.key);
         }
-        assert_eq!(all.len(), plugins.len() + TOGGLES.len());
-        assert_eq!(all[TOGGLES.len()..], plugins[..]);
+        assert_eq!(all[TOGGLES.len()..TOGGLES.len() + 3], THEME_LISTS);
+        assert_eq!(all[TOGGLES.len() + 3..], plugins[..]);
     }
 }

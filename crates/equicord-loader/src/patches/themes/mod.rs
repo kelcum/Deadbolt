@@ -21,7 +21,8 @@ use std::time::{Duration, SystemTime};
 use serde_json::Value;
 
 use crate::api::notifications::{self, AppRefusal};
-use crate::api::settings_model::{self, QUICK_CSS};
+use crate::api::rest::{self, Response, RestError};
+use crate::api::settings_model::{self, ONLINE_THEMES, QUICK_CSS};
 use crate::utils::image::Image;
 use crate::utils::sync::lock;
 use locate::Located;
@@ -29,9 +30,12 @@ use proof::{check_table, self_check, Expected, Proven};
 use table::{Base, Colors, Difference, Overrides, Tokens};
 
 pub const ENABLED_KEY: &str = "enabledThemes";
+pub const LINKS_KEY: &str = "themeLinks";
+pub const ENABLED_LINKS_KEY: &str = "enabledThemeLinks";
 const QUICK_CSS_FILE: &str = "quickCss.css";
 const MOST_FILES: usize = 256;
 const MOST_FILE_NAME: usize = 255;
+const MOST_LINK: usize = 2048;
 const WATCH_EVERY: Duration = Duration::from_millis(750);
 
 struct Engine {
@@ -53,10 +57,17 @@ enum Check {
     Refused,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fetch {
+    Running,
+    Failed,
+}
+
 struct State {
     listed: Vec<Listed>,
-    quick: Option<Listed>,
     layers: BTreeMap<String, Overrides>,
+    online: BTreeMap<String, (Listed, Option<Overrides>)>,
+    fetches: BTreeMap<String, Fetch>,
     quick_layer: Option<Overrides>,
     pending: Option<(Colors, usize)>,
     scheduled: Option<Colors>,
@@ -70,8 +81,9 @@ impl State {
     const fn new() -> State {
         State {
             listed: Vec::new(),
-            quick: None,
             layers: BTreeMap::new(),
+            online: BTreeMap::new(),
+            fetches: BTreeMap::new(),
             quick_layer: None,
             pending: None,
             scheduled: None,
@@ -131,13 +143,22 @@ impl Status {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Local,
+    Online,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
     pub file: String,
     pub name: String,
     pub author: String,
     pub description: String,
+    pub website: String,
+    pub invite: String,
     pub summary: String,
+    pub source: Source,
 }
 
 #[derive(Debug)]
@@ -163,23 +184,28 @@ pub fn quick_css() -> PathBuf {
     crate::home().join("settings").join(QUICK_CSS_FILE)
 }
 
-pub fn listed() -> (Vec<Listed>, Option<Listed>) {
+pub fn listed() -> Vec<Listed> {
+    let links = links();
     let state = lock(&STATE);
-    (state.listed.clone(), state.quick.clone())
+    links
+        .iter()
+        .filter_map(|link| state.online.get(link))
+        .map(|(card, _)| card.clone())
+        .chain(state.listed.iter().cloned())
+        .collect()
 }
 
 pub fn status() -> Status {
     lock(&STATE).status.clone()
 }
 
-pub fn enabled() -> Vec<String> {
-    settings_model::value(ENABLED_KEY)
+fn list(key: &str, fits: fn(&str) -> bool) -> Vec<String> {
+    settings_model::value(key)
         .and_then(|value| match value {
-            Value::Array(files) => Some(
-                files
-                    .into_iter()
-                    .filter_map(|file| file.as_str().map(str::to_owned))
-                    .filter(|file| file_name_fits(file))
+            Value::Array(ids) => Some(
+                ids.into_iter()
+                    .filter_map(|id| id.as_str().map(str::to_owned))
+                    .filter(|id| fits(id))
                     .take(MOST_FILES)
                     .collect(),
             ),
@@ -188,17 +214,70 @@ pub fn enabled() -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn set_enabled(file: &'static str, on: bool) {
-    let mut files = enabled();
-    files.retain(|other| other != file);
-    if on && file_name_fits(file) {
-        files.push(file.to_owned());
+fn toggle(key: &str, fits: fn(&str) -> bool, id: &str, on: bool) {
+    let mut ids = list(key, fits);
+    ids.retain(|other| other != id);
+    if on && fits(id) {
+        ids.push(id.to_owned());
     }
-    settings_model::put(ENABLED_KEY, Value::from(files));
+    settings_model::put(key, Value::from(ids));
+}
+
+pub fn enabled() -> Vec<String> {
+    list(ENABLED_KEY, file_name_fits)
+}
+
+fn links() -> Vec<String> {
+    list(LINKS_KEY, link_fits)
+}
+
+pub fn enabled_links() -> Vec<String> {
+    list(ENABLED_LINKS_KEY, link_fits)
+}
+
+pub fn set_enabled(file: &'static str, on: bool) {
+    toggle(ENABLED_KEY, file_name_fits, file, on);
+}
+
+pub fn set_link_enabled(link: &'static str, on: bool) {
+    toggle(ENABLED_LINKS_KEY, link_fits, link, on);
+}
+
+pub fn remove_link(link: &str) {
+    lock(&STATE).online.remove(link);
+    toggle(ENABLED_LINKS_KEY, link_fits, link, false);
+    toggle(LINKS_KEY, link_fits, link, false);
+}
+
+pub fn add_link(link: String, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    if links().contains(&link) {
+        return done(Ok(()));
+    }
+    fetch(link.clone(), move |result| {
+        if result.is_ok() {
+            toggle(LINKS_KEY, link_fits, &link, true);
+        }
+        done(result);
+    });
 }
 
 pub fn reload() {
+    lock(&STATE).fetches.retain(|_, fetch| *fetch == Fetch::Running);
     DIRTY.store(true, Ordering::Release);
+}
+
+fn chosen() -> Vec<String> {
+    let mut chosen = if ONLINE_THEMES.get() {
+        enabled_links()
+    } else {
+        Vec::new()
+    };
+    chosen.extend(enabled());
+    chosen
+}
+
+fn link_fits(link: &str) -> bool {
+    link.len() <= MOST_LINK && link.starts_with("https://") && !link.contains(char::is_control)
 }
 
 fn file_name_fits(file: &str) -> bool {
@@ -247,30 +326,89 @@ fn read_file(path: &Path) -> Result<Vec<u8>, Unread> {
     Ok(bytes)
 }
 
+fn card(id: &str, parsed: css::Parsed, source: Source) -> (Listed, Option<Overrides>) {
+    (
+        Listed {
+            file: id.to_owned(),
+            name: parsed.header.name,
+            author: parsed.header.author,
+            description: parsed.header.description,
+            website: parsed.header.website,
+            invite: parsed.header.invite,
+            summary: summary(&parsed.counts),
+            source,
+        },
+        Some(parsed.overrides),
+    )
+}
+
 fn load(path: &Path, file: &str, tokens: &Tokens) -> (Listed, Option<Overrides>) {
     let parsed = read_file(path).and_then(|bytes| css::parse(&bytes, file, tokens).map_err(Unread::Css));
     match parsed {
-        Ok(parsed) => (
-            Listed {
-                file: file.to_owned(),
-                name: parsed.header.name,
-                author: parsed.header.author,
-                description: parsed.header.description,
-                summary: summary(&parsed.counts),
-            },
-            Some(parsed.overrides),
-        ),
+        Ok(parsed) => card(file, parsed, Source::Local),
         Err(unread) => (
             Listed {
                 file: file.to_owned(),
                 name: file.to_owned(),
                 author: String::new(),
                 description: String::new(),
+                website: String::new(),
+                invite: String::new(),
                 summary: unread.describe(),
+                source: Source::Local,
             },
             None,
         ),
     }
+}
+
+fn online(link: &str, response: Response, tokens: &Tokens) -> Result<(Listed, Option<Overrides>), String> {
+    if !(200..300).contains(&response.status) {
+        return Err(response.status.to_string());
+    }
+    let kind = response.headers.get("content-type").map_or("", String::as_str);
+    if !kind.starts_with("text/css") && !kind.starts_with("text/plain") {
+        return Err("Not a CSS file. Remember to use the raw link!".to_owned());
+    }
+    let file = link.rsplit('/').next().unwrap_or(link);
+    let parsed = css::parse(&response.bytes, file, tokens).map_err(|refusal| refusal.describe())?;
+    Ok(card(link, parsed, Source::Online))
+}
+
+fn fetch(link: String, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    lock(&STATE).fetches.insert(link.clone(), Fetch::Running);
+    let request = serde_json::json!({ "method": "GET", "path": link });
+    rest::external(&request, move |result| {
+        let Some(engine) = ENGINE.get() else {
+            lock(&STATE).fetches.remove(&link);
+            return done(Err(status().describe()));
+        };
+        let loaded = match result {
+            Err(RestError::NotReady) => {
+                lock(&STATE).fetches.remove(&link);
+                return done(Err(RestError::NotReady.to_string()));
+            }
+            Ok(response) => online(&link, response, &engine.tokens),
+            Err(err) => Err(err.to_string()),
+        };
+        let mut state = lock(&STATE);
+        let answer = match loaded {
+            Ok(loaded) => {
+                state.fetches.remove(&link);
+                state.online.insert(link, loaded);
+                Ok(())
+            }
+            Err(why) => {
+                crate::log(&format!("themes: {link} could not be loaded: {why}"));
+                state.fetches.insert(link, Fetch::Failed);
+                Err(why)
+            }
+        };
+        let decided = rebuild(&mut state, &engine.originals, &chosen(), QUICK_CSS.get());
+        drop(state);
+        queue(decided);
+        done(answer);
+    });
 }
 
 fn theme_files() -> Vec<String> {
@@ -331,17 +469,17 @@ fn refresh(engine: &Engine) {
     let mut state = lock(&STATE);
     state.listed = listed;
     state.layers = layers;
-    (state.quick, state.quick_layer) = match quick {
-        Some((card, overrides)) => (Some(card), overrides),
-        None => (None, None),
-    };
-    let decided = rebuild(&mut state, &engine.originals, &enabled(), QUICK_CSS.get());
+    state.quick_layer = quick.and_then(|(_, overrides)| overrides);
+    let decided = rebuild(&mut state, &engine.originals, &chosen(), QUICK_CSS.get());
     drop(state);
     queue(decided);
 }
 
 fn rebuild(state: &mut State, originals: &Colors, enabled: &[String], quick_on: bool) -> Schedule {
-    let mut chosen: Vec<&Overrides> = enabled.iter().filter_map(|file| state.layers.get(file)).collect();
+    let mut chosen: Vec<&Overrides> = enabled
+        .iter()
+        .filter_map(|id| state.layers.get(id).or_else(|| state.online.get(id)?.1.as_ref()))
+        .collect();
     if let (true, Some(overrides)) = (quick_on, &state.quick_layer) {
         chosen.push(overrides);
     }
@@ -438,6 +576,18 @@ fn watch(engine: &'static Engine) {
             refresh(engine);
             seen = Some(now);
         }
+        let links = links();
+        let missing: Vec<String> = {
+            let mut state = lock(&STATE);
+            state.online.retain(|link, _| links.contains(link));
+            links
+                .into_iter()
+                .filter(|link| !state.online.contains_key(link) && !state.fetches.contains_key(link))
+                .collect()
+        };
+        for link in missing {
+            fetch(link, |_| {});
+        }
         let decided = retry(&mut lock(&STATE));
         queue(decided);
         std::thread::sleep(WATCH_EVERY);
@@ -445,12 +595,12 @@ fn watch(engine: &'static Engine) {
 }
 
 fn on_setting(key: &str) {
-    if key != ENABLED_KEY && key != QUICK_CSS.key {
+    if ![ENABLED_KEY, ENABLED_LINKS_KEY, ONLINE_THEMES.key, QUICK_CSS.key].contains(&key) {
         return;
     }
     let Some(engine) = ENGINE.get() else { return };
     queue(rebuild_from_settings(&STATE, &engine.originals, || {
-        (enabled(), QUICK_CSS.get())
+        (chosen(), QUICK_CSS.get())
     }));
 }
 
@@ -1104,6 +1254,67 @@ mod tests {
         set_enabled("a.css", false);
         set_enabled("../x.css", true);
         assert_eq!(enabled(), ["b.css"]);
+    }
+
+    #[test]
+    fn only_https_links_are_kept_and_a_removed_link_is_turned_off_too() {
+        let _home = crate::api::settings_model::tests::Home::new("themes-links");
+        settings_model::put(
+            LINKS_KEY,
+            serde_json::json!([
+                "https://a.invalid/x.css",
+                "http://b.invalid/y.css",
+                "file:///C:/z.css",
+                3
+            ]),
+        );
+        assert_eq!(links(), ["https://a.invalid/x.css"]);
+        set_link_enabled("https://a.invalid/x.css", true);
+        assert_eq!(enabled_links(), ["https://a.invalid/x.css"]);
+        remove_link("https://a.invalid/x.css");
+        assert_eq!((links(), enabled_links()), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn an_online_theme_needs_a_success_and_a_css_or_text_type_and_applies_once_enabled() {
+        let (tokens, originals) = table::tests::sample();
+        let response = |status: u16, kind: &str| {
+            Response {
+            status,
+            headers: BTreeMap::from([("content-type".to_owned(), kind.to_owned())]),
+            text: String::new(),
+            bytes: b"/**\n * @name Rose\n * @website https://example.invalid\n */\n:root { --background-base-low: #111111; }"
+                .to_vec(),
+        }
+        };
+        let link = "https://example.invalid/themes/rose.theme.css";
+        assert_eq!(online(link, response(404, "text/css"), &tokens).unwrap_err(), "404");
+        assert_eq!(
+            online(link, response(200, "text/html; charset=utf-8"), &tokens).unwrap_err(),
+            "Not a CSS file. Remember to use the raw link!"
+        );
+        let (card, layer) = online(link, response(200, "text/plain; charset=utf-8"), &tokens).unwrap();
+        assert_eq!(
+            (
+                card.file.as_str(),
+                card.name.as_str(),
+                card.website.as_str(),
+                card.source
+            ),
+            (link, "Rose", "https://example.invalid", Source::Online)
+        );
+        let mut state = State::new();
+        state.online.insert(link.to_owned(), (card, layer));
+        assert_eq!(
+            rebuild(&mut state, &originals, &[link.to_owned()], false),
+            Schedule::Queue
+        );
+        let low = tokens.find("background-base-low").unwrap();
+        let (built, sources) = state.pending.take().unwrap();
+        assert_eq!(
+            (built.get(Base::Dark, low), sources),
+            (Some(color::Rgba(0x111111ff)), 1)
+        );
     }
 
     #[test]

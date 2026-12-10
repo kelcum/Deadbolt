@@ -8,9 +8,9 @@ use crate::components::gpui::{Div, Gpui, Ink};
 use crate::patches::relaunch;
 use crate::{home, log};
 
-use crate::api::settings_model::ANALYTICS;
 #[cfg(windows)]
 use crate::api::settings_model::CTRL_Q;
+use crate::api::settings_model::{ANALYTICS, QUICK_CSS};
 
 #[cfg(windows)]
 #[link(name = "shell32")]
@@ -151,6 +151,16 @@ pub fn render(g: &Gpui) -> Div {
         "Client Settings",
         "Configure how Equicord behaves and integrates with Discord. These settings affect the Discord client's appearance and behavior.",
     ));
+    let client = g.child(
+        client,
+        g.switch_row(
+            QUICK_CSS.key,
+            QUICK_CSS.label,
+            "Apply your configured QuickCSS.",
+            QUICK_CSS.get(),
+            settings_model::set,
+        ),
+    );
     let analytics = g.switch_row(
         ANALYTICS.key,
         ANALYTICS.label,
