@@ -1,4 +1,4 @@
-# equicord-images
+# Equicord Mappings
 
 Fetches the newest Discord Phoenix image of each platform and runs the loader's
 locator tests with all three set, in one command.

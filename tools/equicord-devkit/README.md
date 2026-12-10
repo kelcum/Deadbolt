@@ -1,4 +1,12 @@
-# equicord-devkit
+# Equicord Developer Kit
+
+## NOTE
+
+This whole devkit tool sucks right now and shouldnt be used it wasnt used by any of us on the equicord team and it shouldnt be used by you it is VERY underdeveloped currently hence why you should ignore it.
+
+It has an MCP server because being completely honest here we cant beat ai users, they will use it and honestly im okay with it as long as its not absolute slop if its readable and good code there is 0 reason to deny it.
+
+## The Actual Readme
 
 A workbench for finding things in a Discord Phoenix `Discord.exe` so the loader
 signatures can be re-derived after an update. Loads a PE, extracts strings,
