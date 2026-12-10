@@ -345,7 +345,7 @@ fn message(record: usize, fields: &Fields) -> Option<(u64, u64, impl FnOnce() ->
     }))
 }
 
-fn immortal(text: &str) -> Option<usize> {
+pub fn immortal(text: &str) -> Option<usize> {
     let mut texts = TEXTS.lock().ok()?;
     let texts = texts.get_or_insert_default();
     if let Some(&arc) = texts.get(text) {

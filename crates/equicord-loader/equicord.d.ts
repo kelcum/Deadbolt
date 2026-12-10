@@ -242,7 +242,8 @@ declare namespace Equicord {
         /** Asked once for each user whose profile popout or full profile Phoenix shows, on the JS thread. The answer is
          * kept until equicord.profiles.rerender is called. Answer at once: a promise is ignored. Windows only for now. */
         renderProfile?(user: Equicord.RawUser, context: Equicord.ProfileContext): Equicord.ProfileRender | void;
-        /** Asked once for each user Phoenix shows in a member list, like renderProfile. The DM list is not covered. */
+        /** Asked once for each user Phoenix shows in a member list, like renderProfile, and for the recipient of each DM
+         * in the DM list with type "dm". */
         renderMember?(user: Equicord.RawUser, context: Equicord.MemberContext): Equicord.MemberRender | void;
         /** An icon button in the channel header's toolbar while the plugin runs. */
         headerBarButton?: ChromeButton;
@@ -253,6 +254,10 @@ declare namespace Equicord {
         /** Asked once for each guild the server list shows, on the JS thread. The answer is kept until
          * equicord.serverList.rerender is called. Answer at once: a promise is ignored. Windows only for now. */
         renderGuild?(guild: Equicord.RawGuild | { id: string; }): Equicord.GuildRender | void;
+        /** Asked once for each text and voice channel of the channel list and each DM of the DM list, on the JS thread.
+         * The answer is kept until equicord.channelList.rerender is called. A text row shows it the next time Phoenix
+         * builds the list, such as when the guild is opened. Answer at once: a promise is ignored. Windows only for now. */
+        renderChannel?(channel: Equicord.RawChannel | { id: string; }, context: Equicord.ChannelContext): Equicord.ChannelRender | void;
     }
 
     interface ProfileContext {
@@ -263,7 +268,7 @@ declare namespace Equicord {
     }
 
     interface MemberContext extends ProfileContext {
-        /** "dm" in a group DM's member list, where guildId is null. */
+        /** "dm" in a group DM's member list and the DM list, where guildId is null. */
         type: "guild" | "dm";
     }
 
@@ -429,6 +434,20 @@ declare namespace Equicord {
         /** Up to 100 characters, drawn over the bottom right of the guild's icon. */
         badge?: string;
         badgeColor?: string;
+    }
+
+    interface ChannelContext {
+        channelId: string;
+        guildId: string | null;
+    }
+
+    interface ChannelRender {
+        /** Added after the name as plain text in the name's color. color and tooltip are not drawn yet. */
+        decorations?: { text: string; color?: string; tooltip?: string; }[];
+        /** Removes the row from the list on this client only. Not for DMs. */
+        hidden?: boolean;
+        /** Shown instead of the channel's name in the list only, up to 100 characters. */
+        name?: string;
     }
 
     /** Asked on the JS thread once each time the menu opens, the rows show from the next frame on. Answer at once: a promise is ignored. */
@@ -904,6 +923,10 @@ declare const equicord: {
         refresh(): void;
         /** Asks renderGuild again for one guild, or for every guild when no id is given. */
         rerender(guildId?: string): void;
+    };
+    readonly channelList: {
+        /** Asks renderChannel again for one channel, or for every channel when no id is given. */
+        rerender(channelId?: string): void;
     };
     /** Keys pressed while a Phoenix window is focused, not a global shortcut. Keybinds are removed when the plugin stops.
      * Windows and Linux. */

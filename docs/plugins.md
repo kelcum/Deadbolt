@@ -64,7 +64,8 @@ definePlugin({
 | Show a message or an edit only in this client | `equicord.gateway.dispatch` | |
 | Add badges, a name suffix or a block with buttons to a message, or show other text or another author name for it | `renderMessage` in the manifest, `equicord.messages.rerender` | |
 | Add sections and badges to user profiles | `renderProfile` in the manifest, `equicord.profiles.rerender` | |
-| Add text after names in the member list | `renderMember` in the manifest, `equicord.profiles.rerender` | |
+| Add text after names in the member list and the DM list | `renderMember` in the manifest, `equicord.profiles.rerender` | |
+| Add text after channel names, rename or hide channels in the channel list | `renderChannel` in the manifest, `equicord.channelList.rerender` | |
 | Call Discord's API as the client does | `equicord.RestAPI` | `plugins/relationshipNotifier` |
 | Fetch an https URL without the token | `fetch` | `plugins/clearURLs` |
 | Keep data between starts | `equicord.storage` | `plugins/relationshipNotifier` |
@@ -84,7 +85,7 @@ definePlugin({
 | Call into Rust | `equicord.native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 
-Not all of it works everywhere yet. The engine, `equicord.stores`, keybinds and toasts run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar, message popover, header bar, user area and server list additions, `renderMessage`, `renderProfile`, `renderMember`, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, desktop notifications and the typing hook are Windows only for now.
+Not all of it works everywhere yet. The engine, `equicord.stores`, keybinds and toasts run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar, message popover, header bar, user area and server list additions, `renderMessage`, `renderProfile`, `renderMember`, `renderChannel`, `equicord.actions`, `RestAPI` and so `equicord.messages`, `fetch`, desktop notifications and the typing hook are Windows only for now.
 
 Three things to keep in mind:
 
@@ -111,7 +112,9 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 `renderProfile(user, context)` is asked once for each user whose popout or full profile Phoenix shows, and `renderMember(user, context)` once for each user in a member list, with the user from `equicord.stores` when it has it. The answers show from the next frame on and are kept until `equicord.profiles.rerender(userId)` asks again.
 
 - Sections and badges go under the popout's content and after the note of the full profile, not into Phoenix's own badge row.
-- A member decoration is added to the name as text. The DM list and the name color are not covered yet.
+- A member decoration is added to the name as text, in the member list and, with `type: "dm"`, in the DM list. The name color is not covered yet.
+
+`renderChannel(channel, context)` is asked once for each text and voice channel of the channel list and each DM of the DM list, with the channel from `equicord.stores`. `name` replaces the name in the list only, decorations are added after it as text, and `hidden` removes a channel's row on this client. Text rows show an answer the next time Phoenix builds the list, such as when the guild is opened. `equicord.channelList.rerender(channelId)` asks again.
 
 `renderGuild(guild)` works the same way for the guilds of the server list, with the guild from `equicord.stores`. Its answer is kept until `equicord.serverList.rerender` asks again, and a guild the state copy did not know yet is asked again a few seconds later.
 

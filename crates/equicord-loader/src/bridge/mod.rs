@@ -10,9 +10,9 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 
 use crate::api::gateway::Verdict;
-use crate::api::guild_badges;
 use crate::api::message_render::{self, Click, Shown};
 use crate::api::settings_model;
+use crate::api::{channel_list, guild_badges};
 use crate::api::{plugin_ui, profiles};
 use crate::patches::declared;
 use crate::plugins::{self, Dev};
@@ -59,6 +59,11 @@ pub enum Task {
     // Asks the plugins that badge the server list about one guild.
     Badge {
         guild: u64,
+        generation: u64,
+    },
+    // Asks the plugins that render channel list rows about one channel.
+    Channel {
+        channel: u64,
         generation: u64,
     },
     Ui(plugin_ui::Ask),
@@ -379,6 +384,9 @@ pub fn start() {
     );
     guild_badges::connect(|guild, generation| {
         send(Task::Badge { guild, generation });
+    });
+    channel_list::connect(|channel, generation| {
+        send(Task::Channel { channel, generation });
     });
     plugin_ui::connect(|ask| {
         send(Task::Ui(ask));

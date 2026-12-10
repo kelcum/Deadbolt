@@ -1,4 +1,6 @@
 #[cfg(windows)]
+pub mod channel_list;
+#[cfg(windows)]
 pub mod chat_bar;
 #[cfg(windows)]
 pub mod context_menus;

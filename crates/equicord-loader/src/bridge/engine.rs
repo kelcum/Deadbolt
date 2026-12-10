@@ -12,10 +12,10 @@ use serde_json::{json, Value};
 use super::{Source, Task};
 use crate::api::chrome::{self, Bar};
 use crate::api::gateway::{self, Verdict};
-use crate::api::guild_badges;
 use crate::api::message_render::{self, Rendered};
 use crate::api::profiles::{self, Surface};
 use crate::api::settings_model::{Choice, Choices, Literal, Setting};
+use crate::api::{channel_list, guild_badges};
 use crate::api::{
     chat_bar, context_menu, keybinds, message_popover, notifications, plugin_ui, rest, settings_model, stores,
 };
@@ -68,6 +68,7 @@ struct Shared {
     profile_renderers: RefCell<HashSet<String>>,
     member_renderers: RefCell<HashSet<String>>,
     badgers: RefCell<HashSet<String>>,
+    channel_renderers: RefCell<HashSet<String>>,
 }
 
 struct Loaded {
@@ -452,6 +453,23 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             None => guild_badges::refresh(None),
         }
     });
+    let (owner, state) = (name.to_owned(), shared.clone());
+    set!("channelRenders", move |renders: bool| {
+        let mut renderers = state.channel_renderers.borrow_mut();
+        if renders {
+            renderers.insert(owner.clone());
+        } else {
+            renderers.remove(&owner);
+        }
+        channel_list::set_renderers(renderers.len());
+    });
+    set!("rerenderChannels", |channel: Option<String>| {
+        match channel.map(|channel| channel.parse()) {
+            Some(Ok(channel)) => channel_list::refresh(Some(channel)),
+            Some(Err(_)) => {}
+            None => channel_list::refresh(None),
+        }
+    });
     let owner = name.to_owned();
     set!("addKeybind", move |keys: String, prevent: bool| {
         match keybinds::add(&owner, &keys, prevent) {
@@ -499,13 +517,17 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             renderers.remove(&owner);
         }
         profiles::set_renderers(surface, renderers.len());
+        if surface == Surface::Member {
+            channel_list::set_member_renderers(renderers.len());
+        }
     });
     set!("rerenderProfiles", |user: Option<String>| {
         match user.map(|user| user.parse()) {
             Some(Ok(user)) => profiles::refresh(Some(user)),
-            Some(Err(_)) => {}
+            Some(Err(_)) => return,
             None => profiles::refresh(None),
         }
+        channel_list::refresh(None);
     });
     set!("rerender", |message: Option<String>| {
         match message.map(|message| message.parse()) {
@@ -777,11 +799,18 @@ impl Engine {
             let mut renderers = renderers.borrow_mut();
             if renderers.remove(name) {
                 profiles::set_renderers(surface, renderers.len());
+                if surface == Surface::Member {
+                    channel_list::set_member_renderers(renderers.len());
+                }
             }
         }
         let mut badgers = self.shared.badgers.borrow_mut();
         if badgers.remove(name) {
             guild_badges::set_renderers(badgers.len());
+        }
+        let mut renderers = self.shared.channel_renderers.borrow_mut();
+        if renderers.remove(name) {
+            channel_list::set_renderers(renderers.len());
         }
     }
 
@@ -1004,6 +1033,56 @@ impl Engine {
                         .and_then(|found| guild_badges::parse(&found));
                 }
                 guild_badges::answer(guild, generation, badge, known);
+            }
+            Task::Channel { channel, generation } => {
+                let (context, known) = channel_list::context(channel);
+                let json = context.to_string();
+                let mut rendered = channel_list::Rendered::default();
+                for index in 0..self.loaded.len() {
+                    let name = self.loaded[index].plugin.name;
+                    if !self.loaded[index].running || !self.shared.channel_renderers.borrow().contains(name) {
+                        continue;
+                    }
+                    let answer = self.call(index, TASK_LIMIT, |_, bridge| {
+                        bridge
+                            .get::<_, Function>("renderChannel")?
+                            .call::<_, Option<String>>((json.as_str(),))
+                    });
+                    if let Some(answer) = answer.flatten().and_then(|json| serde_json::from_str(&json).ok()) {
+                        channel_list::parse(&answer, &mut rendered);
+                    }
+                }
+                if let Some(user) = channel_list::recipient(&context) {
+                    let shown = profiles::Shown {
+                        surface: Surface::Member,
+                        user,
+                        guild: 0,
+                    };
+                    let member = profiles::context(&shown).to_string();
+                    let mut decorated = profiles::Rendered::default();
+                    for index in 0..self.loaded.len() {
+                        let name = self.loaded[index].plugin.name;
+                        if !self.loaded[index].running || !self.shared.member_renderers.borrow().contains(name) {
+                            continue;
+                        }
+                        let answer = self.call(index, TASK_LIMIT, |_, bridge| {
+                            bridge
+                                .get::<_, Function>("renderProfile")?
+                                .call::<_, Option<String>>((member.as_str(),))
+                        });
+                        if let Some(answer) = answer.flatten().and_then(|json| serde_json::from_str(&json).ok()) {
+                            profiles::parse(name, &shown, &answer, &mut decorated);
+                        }
+                    }
+                    rendered
+                        .decorations
+                        .extend(decorated.decorations.into_iter().map(|text| channel_list::Decoration {
+                            text,
+                            color: None,
+                            tooltip: None,
+                        }));
+                }
+                channel_list::answer(channel, generation, rendered, known);
             }
             Task::Click(click) => {
                 if let Some(index) = self.running(&click.plugin) {

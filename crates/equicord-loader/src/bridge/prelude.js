@@ -1048,6 +1048,9 @@
         headerBar,
         userArea,
         serverList,
+        channelList: Object.freeze({
+            rerender: channelId => host.rerenderChannels(channelId == null ? undefined : String(channelId)),
+        }),
         keybinds: keybindsApi,
         notifications,
         messages: Object.freeze({
@@ -1178,6 +1181,7 @@
             if (plugin.renderProfile) host.profileRenders("profile", true);
             if (plugin.renderMember) host.profileRenders("member", true);
             if (plugin.renderGuild) host.badges(true);
+            if (plugin.renderChannel) host.channelRenders(true);
             for (const command of plugin.commands ?? []) guard(`command ${command?.name}`, () => registerCommand(command));
             const result = plugin.start?.();
             if (result instanceof Promise) result.catch(error => log.error("start:", error));
@@ -1300,6 +1304,17 @@
             const result = guard("renderGuild", () => plugin.renderGuild?.(JSON.parse(json)));
             if (!result || result instanceof Promise) return undefined;
             return JSON.stringify(result);
+        },
+        renderChannel(json) {
+            const { channel, channelId, guildId } = JSON.parse(json);
+            const result = guard("renderChannel", () => plugin.renderChannel?.(channel, { channelId, guildId }));
+            if (!result || result instanceof Promise) return undefined;
+            const text = value => typeof value === "string" ? value : undefined;
+            return JSON.stringify({
+                decorations: (result.decorations ?? []).map(entry => ({ text: text(entry?.text), color: text(entry?.color), tooltip: text(entry?.tooltip) })),
+                hidden: result.hidden === true,
+                name: text(result.name),
+            });
         },
         before(event, json) {
             let value = JSON.parse(json);

@@ -281,6 +281,7 @@ pub struct Layout {
     pub flex_basis: usize,
     pub flex_grow: usize,
     pub flex_shrink: usize,
+    pub display: usize,
 }
 
 impl Layout {
@@ -383,6 +384,7 @@ impl Layout {
             flex_basis: at(b"flex_basis")?,
             flex_grow: at(b"flex_grow")?,
             flex_shrink: at(b"flex_shrink")?,
+            display: at(b"display")?,
         })
     }
 }
@@ -1652,6 +1654,7 @@ mod tests {
             ("layout.flex_basis_offset", l.flex_basis),
             ("layout.flex_grow_offset", l.flex_grow),
             ("layout.flex_shrink_offset", l.flex_shrink),
+            ("layout.display_offset", l.display),
             ("svg.style_box_offset", svg.style_box),
             ("raster.style_box_offset", raster.style_box),
         ] {

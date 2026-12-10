@@ -1,6 +1,8 @@
 #[cfg(windows)]
 pub mod actions;
 #[cfg(any(windows, target_os = "linux"))]
+pub mod channel_list;
+#[cfg(any(windows, target_os = "linux"))]
 pub mod chat_bar;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod chrome;

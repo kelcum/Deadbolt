@@ -1206,6 +1206,43 @@ fn a_plugin_badges_the_guilds_of_the_server_list() {
 }
 
 #[test]
+fn a_plugin_renders_the_channel_list() {
+    use crate::api::channel_list;
+    let _serial = channel_list::SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    channel_list::connect(|_, _| {});
+    let mut rig = Rig::new();
+    rig.load(
+        "TestChannels",
+        r##"equicord.definePlugin({
+            renderChannel(channel, context) {
+                equicord.storage.set("channel", context.channelId);
+                if (channel.id === "8") return { name: "renamed", hidden: true, decorations: [{ text: "3", color: "#ff0000" }] };
+            },
+        })"##,
+    );
+    assert!(channel_list::active(false));
+    for channel in [8, 9] {
+        assert_eq!(channel_list::rendered(channel, false), None);
+        rig.engine.handle(Task::Channel {
+            channel,
+            generation: channel_list::generation(),
+        });
+    }
+    assert_eq!(rig.storage("TestChannels")["channel"], "9");
+    let rendered = channel_list::rendered(8, false).unwrap();
+    assert!(rendered.hidden);
+    assert_eq!(rendered.name("general").as_deref(), Some("renamed 3"));
+    assert_eq!(channel_list::rendered(9, false).unwrap().name("general"), None);
+
+    settings_model::set("plugins.TestChannels.enabled", false);
+    rig.engine
+        .handle(Task::Setting("plugins.TestChannels.enabled".to_owned()));
+    assert!(!channel_list::active(false));
+}
+
+#[test]
 fn a_dropped_engine_takes_its_gateway_handlers_with_it() {
     const FRAME: &[u8] = br#"{"t":"TEST_LEFTOVER","s":1,"op":0,"d":{}}"#;
     let mut rig = Rig::new();

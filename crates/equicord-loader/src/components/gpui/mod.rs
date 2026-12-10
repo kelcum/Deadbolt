@@ -1279,6 +1279,16 @@ impl Gpui {
         div
     }
 
+    /// # Safety
+    ///
+    /// `refinement` points to a live GPUI StyleRefinement the caller may change.
+    pub unsafe fn refine(&self, refinement: *mut u8, apply: impl FnOnce(Style)) {
+        apply(Style {
+            ptr: refinement,
+            layout: &CONTROLS.get().unwrap().builders.layout,
+        });
+    }
+
     pub fn gap(&self, div: Div, gap: f32) -> Div {
         self.style(div, |style| style.px::<2>(style.layout.gap, gap))
     }
