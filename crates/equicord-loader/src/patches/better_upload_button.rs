@@ -66,13 +66,14 @@ pub fn locate_better_upload_button(image: &Image) -> Result<usize, String> {
     matches.sort_unstable();
     matches.dedup();
     match matches[..] {
+        [target] if image.read(image.base, 4) == Some(&b"\x7fELF"[..]) => Ok(target),
         [target] => x86_entry(image, target, 4),
         _ => Err(format!("ChatPane::on_attach_click not unique ({} matches)", matches.len())),
     }
 }
 
-extern "C-unwind" fn upload_button_detour(pane: *mut c_void, click_count: usize, window: *mut c_void, cx: *mut c_void) {
-    let effective = if settings_model::get_or("plugins.BetterUploadButton.enabled", false) {
+extern "C" fn upload_button_click_count(click_count: usize) -> usize {
+    if settings_model::get_or("plugins.BetterUploadButton.enabled", false) {
         match click_count {
             1 => 2,
             2 => 1,
@@ -80,18 +81,76 @@ extern "C-unwind" fn upload_button_detour(pane: *mut c_void, click_count: usize,
         }
     } else {
         click_count
-    };
+    }
+}
+
+#[cfg_attr(all(target_arch = "x86_64", not(windows)), allow(dead_code))]
+extern "C-unwind" fn upload_button_detour(pane: *mut c_void, click_count: usize, window: *mut c_void, cx: *mut c_void) {
+    let effective = upload_button_click_count(click_count);
     let orig = UPLOAD_BTN_TRAMP.load(Ordering::Acquire);
     let f: extern "C-unwind" fn(*mut c_void, usize, *mut c_void, *mut c_void) = unsafe { std::mem::transmute(orig) };
     f(pane, effective, window, cx);
 }
 
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+extern "C" {
+    fn eq_upload_button_entry();
+}
+
+// on_attach_click tail-jumps into an action handler arguments::forwards cannot bound, so this keeps every argument
+// register and the stack and only rewrites click_count in rsi.
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+core::arch::global_asm!(
+    ".globl eq_upload_button_entry",
+    ".p2align 4",
+    "eq_upload_button_entry:",
+    "    push rdi",
+    "    push rsi",
+    "    push rdx",
+    "    push rcx",
+    "    push r8",
+    "    push r9",
+    "    sub rsp, 0x88",
+    "    movdqu [rsp], xmm0",
+    "    movdqu [rsp + 0x10], xmm1",
+    "    movdqu [rsp + 0x20], xmm2",
+    "    movdqu [rsp + 0x30], xmm3",
+    "    movdqu [rsp + 0x40], xmm4",
+    "    movdqu [rsp + 0x50], xmm5",
+    "    movdqu [rsp + 0x60], xmm6",
+    "    movdqu [rsp + 0x70], xmm7",
+    "    mov rdi, rsi",
+    "    call {pre}",
+    "    mov [rsp + 0xa8], rax",
+    "    movdqu xmm0, [rsp]",
+    "    movdqu xmm1, [rsp + 0x10]",
+    "    movdqu xmm2, [rsp + 0x20]",
+    "    movdqu xmm3, [rsp + 0x30]",
+    "    movdqu xmm4, [rsp + 0x40]",
+    "    movdqu xmm5, [rsp + 0x50]",
+    "    movdqu xmm6, [rsp + 0x60]",
+    "    movdqu xmm7, [rsp + 0x70]",
+    "    add rsp, 0x88",
+    "    pop r9",
+    "    pop r8",
+    "    pop rcx",
+    "    pop rdx",
+    "    pop rsi",
+    "    pop rdi",
+    "    jmp qword ptr [rip + {tramp}]",
+    pre = sym upload_button_click_count,
+    tramp = sym UPLOAD_BTN_TRAMP,
+);
+
 pub fn install(image: &Image) -> String {
+    #[cfg(not(all(target_arch = "x86_64", not(windows))))]
+    let detour = upload_button_detour as *const () as usize;
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    let detour = eq_upload_button_entry as *const () as usize;
     match locate_better_upload_button(image) {
-        // SAFETY: `target` starts on_attach_click, the detour forwards all four arguments.
-        Ok(target) => match unsafe {
-            Hook::install(target, upload_button_detour as *const () as usize, &UPLOAD_BTN_TRAMP)
-        } {
+        // SAFETY: `target` starts on_attach_click. The detour forwards all four arguments, the SysV entry keeps every
+        // argument register and the stack and only swaps click_count.
+        Ok(target) => match unsafe { Hook::install(target, detour, &UPLOAD_BTN_TRAMP) } {
             Ok(h) => {
                 std::mem::forget(h);
                 format!(
