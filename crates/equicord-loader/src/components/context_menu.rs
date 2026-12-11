@@ -54,6 +54,17 @@ struct Leyline {
     submenu_rows: Option<usize>,
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+struct Header {
+    rows: usize,
+    click: usize,
+    reserve: usize,
+    row_new: usize,
+    size: usize,
+    icon: usize,
+}
+
 #[cfg(target_arch = "x86_64")]
 #[repr(C, align(8))]
 struct LeylineRow([u8; LEYLINE_ROW_LIMIT]);
@@ -81,6 +92,12 @@ static EXTEND_RETURNS: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::ne
 static LEYLINE_ACTIONS: Mutex<Vec<LeylineAction>> = Mutex::new(Vec::new());
 #[cfg(target_arch = "x86_64")]
 static GUILD_SUBMENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static HEADER: std::sync::OnceLock<Header> = std::sync::OnceLock::new();
+#[cfg(target_arch = "x86_64")]
+static HEADER_ROWS_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static HEADER_CLICK_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CHAT_MSG_MENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static GROW_ONE: AtomicUsize = AtomicUsize::new(0);
 static MENU_ITEM_NEW: AtomicUsize = AtomicUsize::new(0);
@@ -734,13 +751,7 @@ unsafe fn build_menu_item(item_new: usize, label_static: &'static str, meta: &se
     let icon = if meta["nativeIcon"].as_str() == Some("history") {
         Some(HARVESTED_CLOCK_ICON.load(Ordering::Relaxed)).filter(|&id| id != 0xffff)
     } else {
-        meta["icon"].as_str().and_then(|path| {
-            gpui::ICONS
-                .get()?
-                .iter()
-                .find(|(name, _)| name == path)
-                .map(|&(_, id)| id)
-        })
+        icon_id(meta)
     };
     if let Some(id) = icon {
         // SAFETY: `item_buf` points to an initialized 0x1e0-byte MenuItem whose leading icon is `None`.
@@ -762,6 +773,15 @@ unsafe fn build_menu_item(item_new: usize, label_static: &'static str, meta: &se
             }
         }
     }
+}
+
+fn icon_id(meta: &serde_json::Value) -> Option<u16> {
+    let path = meta["icon"].as_str()?;
+    gpui::ICONS
+        .get()?
+        .iter()
+        .find(|(name, _)| name == path)
+        .map(|&(_, id)| id)
 }
 
 fn action_value(meta: &serde_json::Value) -> Option<String> {
@@ -2131,6 +2151,155 @@ fn locate_guild_click_x86(image: &Image) -> Result<usize, String> {
     }
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn locate_header_x86(image: &Image) -> Result<Header, String> {
+    let site = gpui::anchor(image, b"useFriendsItem")?;
+    let builder = image
+        .function_start(site)
+        .ok_or_else(|| format!("no function around {site:#x}"))?;
+    let clicks: HashSet<usize> = image
+        .find(b"server menu row has no ")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    let [click] = clicks.iter().copied().collect::<Vec<_>>()[..] else {
+        return Err(format!("the server menu row click is in {} functions", clicks.len()));
+    };
+    let called: Vec<usize> = outside_calls_x86(image, click)
+        .into_iter()
+        .map(|(_, target)| target)
+        .collect();
+    let views: HashSet<usize> = image
+        .callers(builder)
+        .into_iter()
+        .filter_map(|site| image.function_start(site))
+        .filter(|function| *function != click && !called.contains(function))
+        .collect();
+    let [view] = views.iter().copied().collect::<Vec<_>>()[..] else {
+        return Err(format!(
+            "the server menu items at {builder:#x} have {} views",
+            views.len()
+        ));
+    };
+    let after_div = |function: usize| -> Option<(Option<u64>, Vec<usize>)> {
+        let (start, end) = image.function_bounds(function)?;
+        let code: Vec<Instruction> =
+            Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE)
+                .into_iter()
+                .collect();
+        let div = code.iter().position(|ins| ins.mnemonic() == Mnemonic::Div)?;
+        let size = code[div..]
+            .iter()
+            .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
+            .filter(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Immediate32)
+            .map(|ins| ins.immediate(1))
+            .last();
+        Some((
+            size,
+            code[div..]
+                .iter()
+                .filter_map(|ins| gpui::call_target(image, ins))
+                .collect(),
+        ))
+    };
+    let mut queue: VecDeque<(usize, u8)> = outside_calls_x86(image, view)
+        .into_iter()
+        .skip_while(|&(_, target)| target != builder)
+        .skip(1)
+        .map(|(_, target)| (target, 1))
+        .collect();
+    let mut collects = HashSet::new();
+    while let Some((function, depth)) = queue.pop_front() {
+        if let Some((Some(size @ 0x100..), calls)) = after_div(function) {
+            if let [_, extend, ..] = calls[..] {
+                collects.insert((function, size as usize, extend));
+            }
+        }
+        if depth < 2 {
+            queue.extend(
+                outside_calls_x86(image, function)
+                    .into_iter()
+                    .map(|(_, target)| (target, depth + 1)),
+            );
+        }
+    }
+    let [(rows, size, extend)] = collects.iter().copied().collect::<Vec<_>>()[..] else {
+        return Err(format!(
+            "the server menu view at {view:#x} collects rows in {} places",
+            collects.len()
+        ));
+    };
+    if size > LEYLINE_ROW_LIMIT {
+        return Err(format!("server menu rows of {size:#x} bytes"));
+    }
+    let reserve = after_div(extend)
+        .and_then(|(_, calls)| calls.first().copied())
+        .filter(|&reserve| {
+            image.read(reserve, 0x40).is_some_and(|code| {
+                Decoder::with_ip(64, code, reserve as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .any(|ins| {
+                        (0..ins.op_count()).any(|i| {
+                            matches!(ins.op_kind(i), OpKind::Immediate32 | OpKind::Immediate32to64)
+                                && ins.immediate(i) as usize == size
+                        })
+                    })
+            })
+        })
+        .ok_or_else(|| format!("no reserve for {size:#x} byte rows in {extend:#x}"))?;
+    let mut queue = VecDeque::from([(extend, 0u8)]);
+    let mut seen = HashSet::new();
+    while let Some((function, depth)) = queue.pop_front() {
+        if !seen.insert(function) {
+            continue;
+        }
+        let Some((start, end)) = image.function_bounds(function) else {
+            continue;
+        };
+        let Some(code) = image.read(start, end - start) else {
+            continue;
+        };
+        let code: Vec<Instruction> = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
+            .into_iter()
+            .collect();
+        let icon = code.windows(2).enumerate().find_map(|(i, pair)| {
+            let store = &pair[1];
+            (gpui::call_target(image, &pair[0]).is_some()
+                && store.mnemonic() == Mnemonic::Mov
+                && store.op0_kind() == OpKind::Memory
+                && store.memory_size() == MemorySize::UInt16
+                && store.op1_register() == Register::AX
+                && !matches!(store.memory_base(), Register::RSP | Register::RBP)
+                && (store.memory_displacement64() as usize) + 2 <= size)
+                .then(|| (i, store.memory_displacement64() as usize))
+        });
+        if let Some((at, icon)) = icon {
+            let row_new = code[..at]
+                .iter()
+                .rev()
+                .find_map(|ins| gpui::call_target(image, ins))
+                .ok_or_else(|| format!("no row constructor before the icon in {function:#x}"))?;
+            return Ok(Header {
+                rows,
+                click,
+                reserve,
+                row_new,
+                size,
+                icon,
+            });
+        }
+        if depth < 2 {
+            queue.extend(
+                outside_calls_x86(image, function)
+                    .into_iter()
+                    .map(|(_, target)| (target, depth + 1)),
+            );
+        }
+    }
+    Err(format!("no server menu row icon under {extend:#x}"))
+}
+
 extern "C" fn record_guild_menu_id(guild_id: u64) {
     extensions::record_active_guild(guild_id);
 }
@@ -2519,6 +2688,47 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "x86_64")]
+fn leyline_id(action: LeylineAction) -> String {
+    let mut actions = LEYLINE_ACTIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let index = actions.iter().position(|&known| known == action).unwrap_or_else(|| {
+        actions.push(action);
+        actions.len() - 1
+    });
+    format!("{LEYLINE_ID_PREFIX}{index}")
+}
+
+#[cfg(target_arch = "x86_64")]
+fn click_leyline_row(id: &str, guild: u64) -> bool {
+    let Some(index) = id
+        .strip_prefix(LEYLINE_ID_PREFIX)
+        .and_then(|index| index.parse::<usize>().ok())
+    else {
+        return false;
+    };
+    let Some(action) = LEYLINE_ACTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(index)
+        .copied()
+    else {
+        return false;
+    };
+    if let LeylineAction::Click(action) = action {
+        record_guild_menu_id(guild);
+        *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(extensions::live_context());
+        // SAFETY: action is a leaked RcMenuCallback from callback_for.
+        unsafe {
+            on_menu_click(
+                &raw const (*(action as *const RcMenuCallback)).action,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            )
+        };
+    }
+    true
+}
+
+#[cfg(target_arch = "x86_64")]
 fn push_leyline_row(leyline: &Leyline, out: usize, row: Option<(LeylineAction, &'static str, &serde_json::Value)>) {
     // SAFETY: push is the leyline Vec push that takes the staff report row.
     let push: extern "C" fn(usize, *const u8) = unsafe { core::mem::transmute(leyline.push) };
@@ -2531,14 +2741,7 @@ fn push_leyline_row(leyline: &Leyline, out: usize, row: Option<(LeylineAction, &
     // SAFETY: row_new is the leyline row constructor called right after the staff report label.
     let row_new: extern "C" fn(*mut u8, *const u8, usize, *const u8, usize) =
         unsafe { core::mem::transmute(leyline.row_new) };
-    let index = {
-        let mut actions = LEYLINE_ACTIONS.lock().unwrap_or_else(|e| e.into_inner());
-        actions.iter().position(|&known| known == action).unwrap_or_else(|| {
-            actions.push(action);
-            actions.len() - 1
-        })
-    };
-    let id = format!("{LEYLINE_ID_PREFIX}{index}");
+    let id = leyline_id(action);
     let mut row = LeylineRow([0; LEYLINE_ROW_LIMIT]);
     row_new(row.0.as_mut_ptr(), id.as_ptr(), id.len(), label.as_ptr(), label.len());
     if meta["danger"].as_bool() == Some(true) || meta["color"].as_str() == Some("danger") {
@@ -2662,30 +2865,101 @@ extern "C-unwind" fn eq_guild_click_x86(closure: *const u8, a1: usize, a2: usize
                 closure.add(0x18).cast::<u64>().read_unaligned(),
             )
         };
-        let index: usize = id.strip_prefix(LEYLINE_ID_PREFIX)?.parse().ok()?;
-        let action = *LEYLINE_ACTIONS.lock().unwrap_or_else(|e| e.into_inner()).get(index)?;
-        Some((action, guild))
+        Some(click_leyline_row(&id, guild))
     }));
-    if let Ok(Some((action, guild))) = ours {
-        let LeylineAction::Click(action) = action else {
-            return;
-        };
-        record_guild_menu_id(guild);
-        *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(extensions::live_context());
-        // SAFETY: action is a leaked RcMenuCallback from callback_for.
-        unsafe {
-            on_menu_click(
-                &raw const (*(action as *const RcMenuCallback)).action,
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-            )
-        };
+    if let Ok(Some(true)) = ours {
         return;
     }
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(*const u8, usize, usize, usize) =
         unsafe { core::mem::transmute(GUILD_CLICK_TRAMP.load(Ordering::Acquire)) };
     original(closure, a1, a2, a3)
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn eq_guild_header_rows_x86(out: Rows, items: *const usize) -> Rows {
+    // SAFETY: the rows iterator holds the items' start and end, the view, then a pointer to the server id.
+    let guild = unsafe { (*items.add(3) as *const u64).read() };
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(Rows, *const usize) -> Rows =
+        unsafe { core::mem::transmute(HEADER_ROWS_TRAMP.load(Ordering::Acquire)) };
+    let ret = original(out, items);
+    let Some(header) = HEADER.get() else {
+        return ret;
+    };
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        record_guild_menu_id(guild);
+        let ctx = extensions::live_context();
+        let entries: Vec<_> = select_menu_entries(extensions::all_entries(), "guild-header-popout", MAX_INJECTED_ITEMS)
+            .into_iter()
+            .filter(|ext| entry_matches_context(&ext.meta, &ctx, None))
+            .collect();
+        if entries.is_empty() {
+            return;
+        }
+        *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+        // SAFETY: reserve is `Vec<row>::reserve(&mut rows, additional)` and row_new is the row constructor
+        // `(sret, id ptr, id len, &label)` the rows are collected with. Both were read from the rows collector.
+        let (reserve, row_new) = unsafe {
+            (
+                core::mem::transmute::<usize, extern "C-unwind" fn(Rows, usize)>(header.reserve),
+                core::mem::transmute::<usize, extern "C-unwind" fn(*mut u8, *const u8, usize, *const SharedString)>(
+                    header.row_new,
+                ),
+            )
+        };
+        reserve(out, entries.len());
+        for ext in entries {
+            let label = intern_str(entry_label(&ext));
+            let target = if ext.target.is_empty() {
+                "guild-header-popout"
+            } else {
+                intern_str(&ext.target)
+            };
+            let id = leyline_id(LeylineAction::Click(callback_for(
+                target,
+                &ext.owner,
+                &ext.id,
+                label,
+                action_value(&ext.meta).as_deref(),
+            ) as usize));
+            let mut row = LeylineRow([0; LEYLINE_ROW_LIMIT]);
+            row_new(row.0.as_mut_ptr(), id.as_ptr(), id.len(), &SharedString::new(label));
+            if let Some(icon) = icon_id(&ext.meta) {
+                row.0[header.icon..header.icon + 2].copy_from_slice(&icon.to_le_bytes());
+            }
+            // SAFETY: `out` is the collected Vec of rows and reserve made room for every entry.
+            unsafe {
+                let rows = &mut *out;
+                if rows.len < rows.cap {
+                    core::ptr::copy_nonoverlapping(row.0.as_ptr(), rows.ptr.add(rows.len * header.size), header.size);
+                    rows.len += 1;
+                }
+            }
+        }
+    }));
+    ret
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn eq_guild_header_click_x86(closure: *const u8, id: *const u8, cx: usize) {
+    let ours = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the click closure holds the server id at +0x10 and `id` is the clicked row's SharedString.
+        let (id, guild) = unsafe {
+            (
+                read_shared_string(id)?,
+                closure.add(0x10).cast::<u64>().read_unaligned(),
+            )
+        };
+        Some(click_leyline_row(&id, guild))
+    }));
+    if let Ok(Some(true)) = ours {
+        return;
+    }
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(*const u8, *const u8, usize) =
+        unsafe { core::mem::transmute(HEADER_CLICK_TRAMP.load(Ordering::Acquire)) };
+    original(closure, id, cx)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2763,6 +3037,7 @@ pub fn install(image: &Image) -> String {
     let submenu_rows = leyline
         .clone()
         .and_then(|found| found.submenu_rows.ok_or_else(|| "no server menu submenus".to_owned()));
+    let header = locate_header_x86(image);
     let [message, user, channel, gdm, guild] = builders.map(|(_, found)| found);
     let capture = |found: Result<usize, String>, entry: unsafe extern "C" fn()| (found, None, entry as *const () as usize);
     let guild = if leyline.is_ok() {
@@ -2792,6 +3067,24 @@ pub fn install(image: &Image) -> String {
             (submenu_rows, Some(5), eq_guild_submenu_x86 as *const () as usize),
             &GUILD_SUBMENU_TRAMP,
         ),
+        (
+            "header_rows",
+            (
+                header.clone().map(|found| found.rows),
+                Some(2),
+                eq_guild_header_rows_x86 as *const () as usize,
+            ),
+            &HEADER_ROWS_TRAMP,
+        ),
+        (
+            "header_click",
+            (
+                header.clone().map(|found| found.click),
+                Some(3),
+                eq_guild_header_click_x86 as *const () as usize,
+            ),
+            &HEADER_CLICK_TRAMP,
+        ),
         ("message", capture(message, eq_message_menu_capture), &CHAT_MSG_MENU_TRAMP),
         ("user", capture(user, eq_user_menu_capture), &USER_MENU_TRAMP),
         ("channel", capture(channel, eq_channel_menu_capture), &CHANNEL_MENU_TRAMP),
@@ -2819,6 +3112,9 @@ pub fn install(image: &Image) -> String {
         }
         let _ = LEYLINE.set(found);
     }
+    if let (Ok(found), true) = (header, HEADER_CLICK_TRAMP.load(Ordering::Acquire) != 0) {
+        let _ = HEADER.set(found);
+    }
     format!(
         "context_menu: hooked [{}] (grow={:#x}, item_new={:#x})",
         hooked.join(", "),
@@ -2831,7 +3127,7 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use super::*;
     use crate::utils::image::testing::load;
-    use crate::utils::pins::{Address, Offset, Pins};
+    use crate::utils::pins::{Address, Offset, Pins, Size};
 
     #[test]
     fn classifies_context_menu_targets() {
@@ -2977,6 +3273,20 @@ mod tests {
                 leyline.and_then(|found| found.submenu_flag).map(Offset),
             );
             pins.pin("leyline.submenu_rows", submenu_rows.map(|at| Address(at - image.base)));
+            let header = locate_header_x86(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            for (label, target, arguments) in [("header rows", header.rows, 2), ("header click", header.click, 3)] {
+                assert_eq!(
+                    crate::utils::arguments::forwards(&image, target, arguments),
+                    Ok(()),
+                    "{variable} {label}"
+                );
+            }
+            pins.address("header.rows", header.rows);
+            pins.address("header.click", header.click);
+            pins.address("header.reserve", header.reserve);
+            pins.address("header.row_new", header.row_new);
+            pins.pin("header.row_size", Size(header.size));
+            pins.pin("header.icon_offset", Offset(header.icon));
         }
     }
 
