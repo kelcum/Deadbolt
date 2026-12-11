@@ -9,6 +9,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -93,6 +94,11 @@ static REBUILD_LOCK: Mutex<()> = Mutex::new(());
 static DELETED_TEXT_REV: AtomicU64 = AtomicU64::new(u64::MAX);
 static DELETED_TEXT_THEME: AtomicPtr<ManaTheme> = AtomicPtr::new(core::ptr::null_mut());
 static DELETED_TEXT_LOCK: Mutex<()> = Mutex::new(());
+
+type Leaked = Mutex<Option<HashMap<u64, usize>>>;
+static LEAKED_STATICS: Leaked = Mutex::new(None);
+static LEAKED_THEMES: Leaked = Mutex::new(None);
+static LEAKED_PALETTES: Leaked = Mutex::new(None);
 
 thread_local! {
     static DELETED_TEXT_OVERRIDE: Cell<bool> = const { Cell::new(false) };
@@ -483,6 +489,33 @@ fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTh
     Some((custom_static, base_theme))
 }
 
+unsafe fn bytes_of<T: Copy>(value: &T) -> &[u8] {
+    // SAFETY: the caller passes a theme struct without padding, so every byte is initialized.
+    unsafe { core::slice::from_raw_parts((value as *const T).cast::<u8>(), core::mem::size_of::<T>()) }
+}
+
+// Phoenix may keep a tag 0 `&'static` from any theme we return, so nothing here is ever freed.
+unsafe fn leak_once<T: Copy>(leaked: &Leaked, value: T) -> &'static T {
+    // SAFETY: the caller passes a theme struct without padding.
+    let bytes = unsafe { bytes_of(&value) };
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let key = hasher.finish();
+    let mut guard = leaked.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    if let Some(&at) = map.get(&key) {
+        // SAFETY: the caller keeps one `T` per map, and its entries are leaked and never freed.
+        let existing = unsafe { &*(at as *const T) };
+        // SAFETY: as above.
+        if unsafe { bytes_of(existing) } == bytes {
+            return existing;
+        }
+    }
+    let fresh: &'static T = Box::leak(Box::new(value));
+    map.insert(key, fresh as *const T as usize);
+    fresh
+}
+
 fn rebuild_theme(orig: *const ManaTheme, orig_is_light: bool) -> *mut ManaTheme {
     let static_fn_addr = STATIC_THEME_FOR_BASE.load(Ordering::Relaxed);
     if static_fn_addr == 0 {
@@ -493,9 +526,8 @@ fn rebuild_theme(orig: *const ManaTheme, orig_is_light: bool) -> *mut ManaTheme 
     let Some((custom_static, base_theme)) = rebuild_static(orig_is_light, |base| unsafe { static_fn(base) }) else {
         return core::ptr::null_mut();
     };
-    // Leak a permanent `'static` pair (~3.3 KB per user theme switch) so Phoenix's `tag == 0`
-    // static `ManaTheme` references remain 100% valid forever with zero refcount overhead or UAF.
-    let leaked_static: &'static StaticTheme = Box::leak(Box::new(custom_static));
+    // SAFETY: `StaticTheme` has no padding and `LEAKED_STATICS` holds only `StaticTheme`s.
+    let leaked_static: &'static StaticTheme = unsafe { leak_once(&LEAKED_STATICS, custom_static) };
     let (saturation, flags) = if !orig.is_null() {
         // SAFETY: `orig` is the live `&ManaTheme` returned by the trampoline.
         let o = unsafe { &*orig };
@@ -519,7 +551,8 @@ fn rebuild_theme(orig: *const ManaTheme, orig_is_light: bool) -> *mut ManaTheme 
         base_theme,
         _pad_b9: [0u8; 7],
     };
-    Box::into_raw(Box::new(custom_mana))
+    // SAFETY: `ManaTheme` has no padding and `LEAKED_THEMES` holds only `ManaTheme`s.
+    unsafe { leak_once(&LEAKED_THEMES, custom_mana) as *const ManaTheme }.cast_mut()
 }
 
 fn build_deleted_text_palette(src_palette: Palette, is_light: bool) -> Palette {
@@ -570,11 +603,15 @@ fn build_deleted_text_palette(src_palette: Palette, is_light: bool) -> Palette {
 /// Returns a cached leaked `&'static Palette` with neutral text/muted/link tokens remapped
 /// to Original Equicord's `#f04747` / `#be3535` danger red for deleted messages.
 pub fn deleted_text_palette(src: *const Palette, is_light: bool) -> *const Palette {
-    static CACHE: Mutex<Option<HashMap<(usize, bool), usize>>> = Mutex::new(None);
+    static CACHE: Mutex<Option<HashMap<u64, usize>>> = Mutex::new(None);
     if src.is_null() {
         return core::ptr::null();
     }
-    let key = (src as usize, is_light);
+    let mut hasher = DefaultHasher::new();
+    // SAFETY: `src` points to a live `Palette`, which has no padding.
+    unsafe { bytes_of(&*src) }.hash(&mut hasher);
+    is_light.hash(&mut hasher);
+    let key = hasher.finish();
     {
         let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(&cached) = guard.as_ref().and_then(|m| m.get(&key)) {
@@ -588,10 +625,8 @@ pub fn deleted_text_palette(src: *const Palette, is_light: bool) -> *const Palet
     if let Some(&cached) = map.get(&key) {
         return cached as *const Palette;
     }
-    if map.len() >= 32 {
-        map.clear();
-    }
-    let leaked: &'static Palette = Box::leak(Box::new(built));
+    // SAFETY: `Palette` has no padding and `LEAKED_PALETTES` holds only `Palette`s.
+    let leaked: &'static Palette = unsafe { leak_once(&LEAKED_PALETTES, built) };
     let ptr = leaked as *const Palette as usize;
     map.insert(key, ptr);
     leaked as *const Palette
@@ -622,7 +657,8 @@ fn build_deleted_text_theme(active: *const ManaTheme) -> *mut ManaTheme {
     let src_palette = unsafe { *actual_palette_ptr };
     custom_static.palette = build_deleted_text_palette(src_palette, is_light);
 
-    let leaked_static: &'static StaticTheme = Box::leak(Box::new(custom_static));
+    // SAFETY: `StaticTheme` has no padding and `LEAKED_STATICS` holds only `StaticTheme`s.
+    let leaked_static: &'static StaticTheme = unsafe { leak_once(&LEAKED_STATICS, custom_static) };
     let mut custom_mana = *src;
     custom_mana.base_tag = 0;
     custom_mana.base_static_theme = leaked_static as *const StaticTheme;
@@ -631,7 +667,8 @@ fn build_deleted_text_theme(active: *const ManaTheme) -> *mut ManaTheme {
     custom_mana.secondary_tag = usize::MAX;
     custom_mana.secondary_ptr = 0;
     custom_mana.gradient_tag = 2;
-    Box::into_raw(Box::new(custom_mana))
+    // SAFETY: `ManaTheme` has no padding and `LEAKED_THEMES` holds only `ManaTheme`s.
+    unsafe { leak_once(&LEAKED_THEMES, custom_mana) as *const ManaTheme }.cast_mut()
 }
 
 fn deleted_text_theme(active: *const ManaTheme, rev_key: u64) -> *const ManaTheme {
@@ -739,6 +776,62 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    extern "C" fn fake_static_theme_for_base(_base: u8) -> *const StaticTheme {
+        static BASE: StaticTheme = StaticTheme {
+            header: [0; 0x30],
+            palette: Palette {
+                colors: [0x5865_f2ff; 749],
+                saturation: 1.0,
+            },
+            trailer: [0; 0x38],
+        };
+        &BASE
+    }
+
+    extern "C" fn fake_palette_mix(base: *const Palette, _spec: *const MixSpec) -> Palette {
+        // SAFETY: `rebuild_static` passes its live base palette.
+        unsafe { *base }
+    }
+
+    #[test]
+    fn rebuilding_the_same_theme_returns_the_same_leaked_pointers() {
+        let _lock = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-theme-cache-test-{}", std::process::id()));
+        std::env::set_var("EQUICORD_HOME", &tmp);
+        styles::register_style(
+            "ThemeCacheTest",
+            "main",
+            ".theme-dark { --background-primary: #1e1e2e; --brand-500: #cba6f7; }
+             .theme-light { --background-primary: #eff1f5; --brand-500: #8839ef; }",
+        )
+        .unwrap();
+        STATIC_THEME_FOR_BASE.store(fake_static_theme_for_base as *const () as usize, Ordering::Relaxed);
+        PALETTE_MIX.store(fake_palette_mix as *const () as usize, Ordering::Relaxed);
+
+        let dark = rebuild_theme(core::ptr::null(), false);
+        let light = rebuild_theme(core::ptr::null(), true);
+        assert!(!dark.is_null() && !light.is_null());
+        assert_ne!(dark, light);
+        assert_eq!(rebuild_theme(core::ptr::null(), false), dark);
+        assert_eq!(rebuild_theme(core::ptr::null(), true), light);
+
+        let deleted = build_deleted_text_theme(dark);
+        assert!(!deleted.is_null());
+        assert_eq!(build_deleted_text_theme(dark), deleted);
+
+        // SAFETY: `dark` is a leaked theme whose static theme is leaked too.
+        let palette = unsafe { &(*(*dark).base_static_theme).palette };
+        let moved = Box::new(*palette);
+        let red = deleted_text_palette(palette, false);
+        assert!(!red.is_null());
+        assert_eq!(deleted_text_palette(&*moved, false), red);
+
+        styles::clear_owner("ThemeCacheTest");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn locates_theme_engine_hooks_macho() {
