@@ -1223,8 +1223,15 @@ pub struct TableRead {
     pub ends: Vec<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionView {
+    Argument,
+    Captured,
+}
+
 pub struct Sidebar {
     pub render: usize,
+    pub view: SectionView,
     pub nav: usize,
     pub page_at: usize,
     pub label: usize,
@@ -1292,9 +1299,7 @@ enum TableUse {
 }
 
 fn last_section_index(ins: &Instruction) -> Option<usize> {
-    (ins.code() == Code::Cmp_rm64_imm8
-        && ins.op0_kind() == OpKind::Register
-        && ins.immediate8to64() == SECTIONS as i64 - 1)
+    (ins.code() == Code::Cmp_rm64_imm8 && ins.immediate8to64() == SECTIONS as i64 - 1)
         .then(|| ins.next_ip() as usize - 1)
 }
 
@@ -1455,7 +1460,71 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
         [Register::CL, Register::DL]
     };
 
-    let page_at = page_read(image, render, args[1]).ok_or("settings active page field missing")?;
+    let (page_at, view) = match page_read(image, render, args[1]) {
+        Some(page_at) => (page_at, SectionView::Argument),
+        None => {
+            let mut captures = vec![args[2]];
+            let mut loads = HashMap::new();
+            let mut views = Vec::new();
+            let mut call = None;
+            for ins in decode(image, render, 0x200)? {
+                if ins.mnemonic() == Mnemonic::Call {
+                    if let (Some(&(window, false)), Some(&(cx, true))) = (loads.get(&args[0]), loads.get(&args[1])) {
+                        call = Some((window, cx));
+                        break;
+                    }
+                    continue;
+                }
+                if ins.op0_kind() != OpKind::Register {
+                    continue;
+                }
+                let reg = ins.op0_register();
+                let copied = ins.mnemonic() == Mnemonic::Mov && reg.is_gpr64();
+                let (source, base, at) = (
+                    ins.op1_register(),
+                    ins.memory_base(),
+                    ins.memory_displacement64() as usize,
+                );
+                let read = copied
+                    && ins.op1_kind() == OpKind::Memory
+                    && ins.memory_size() == MemorySize::UInt64
+                    && ins.memory_index() == Register::None;
+                let pointer = copied && ins.op1_kind() == OpKind::Register && captures.contains(&source);
+                let value = if copied && ins.op1_kind() == OpKind::Register {
+                    loads.get(&source).copied()
+                } else if read && captures.contains(&base) {
+                    views.push((reg, ins.next_ip() as usize, at));
+                    Some((at, false))
+                } else if read && at == 0 {
+                    loads
+                        .get(&base)
+                        .filter(|&&(_, deref)| !deref)
+                        .map(|&(at, _)| (at, true))
+                } else {
+                    None
+                };
+                captures.retain(|&copy| copy != reg.full_register());
+                loads.remove(&reg.full_register());
+                if pointer {
+                    captures.push(reg);
+                }
+                if let Some(value) = value {
+                    loads.insert(reg, value);
+                }
+            }
+            let (window, cx) = call.ok_or("settings section window and context missing")?;
+            let (page_at, view) = views
+                .into_iter()
+                .find_map(|(reg, after, at)| Some((page_read(image, after, reg)?, at)))
+                .ok_or("settings active page field missing")?;
+            if (view, window, cx) != (0, 0x18, 0x20) {
+                return Err(format!(
+                    "settings section captures moved: view at {view:#x}, window at {window:#x}, context at {cx:#x}"
+                ));
+            }
+            (page_at, SectionView::Captured)
+        }
+    };
 
     // The settings view stores a new page byte, then calls the nav bridge.
     let stores = image
@@ -1488,25 +1557,24 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
     })
     .named("settings nav bridge")?;
 
-    // The row builder indexes the section table right after loading it.
     let mut loops = Vec::new();
     for id in image.find(b"USER_SETTINGS_USER_SECTION") {
         for slot in image.find(&id.to_le_bytes()) {
             for site in image.lea_refs(slot - 8) {
-                let code: Vec<_> = decode(image, site, 0x10)?.into_iter().take(2).collect();
-                if let [lea, load] = &code[..] {
-                    if load.mnemonic() == Mnemonic::Mov
-                        && load.op1_kind() == OpKind::Memory
-                        && load.memory_index_scale() == 1
-                        && (load.memory_base() == lea.op0_register() || load.memory_index() == lea.op0_register())
-                    {
-                        loops.push((slot - 8, site));
-                    }
+                let Some((start, end)) = image.function_bounds(site) else {
+                    continue;
+                };
+                if loops.iter().any(|&(_, function, _)| function == start) {
+                    continue;
+                }
+                let code: Vec<_> = decode(image, start, end - start)?.into_iter().collect();
+                if !row_last_section_tests(&code).is_empty() {
+                    loops.push((slot - 8, start, site));
                 }
             }
         }
     }
-    let [(table, row_loop)] = loops[..] else {
+    let [(table, _, row_loop)] = loops[..] else {
         return Err(format!("settings section table not unique ({} matches)", loops.len()));
     };
     let is_section = |entry: usize| {
@@ -1622,10 +1690,7 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
     last_section_tests.sort_unstable();
     bounds.sort_unstable();
     bounds.dedup();
-    if !bounds
-        .iter()
-        .any(|bound| bound.at < row_loop && bound.at + 0x20 > row_loop)
-    {
+    if !bounds.iter().any(|bound| (rows..rows_end).contains(&bound.at)) {
         return Err("settings row loop bound missing".to_owned());
     }
 
@@ -1793,6 +1858,7 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
 
     Ok(Sidebar {
         render,
+        view,
         nav,
         page_at,
         label,
@@ -2490,6 +2556,7 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
 
     Ok(Sidebar {
         render,
+        view: SectionView::Argument,
         nav,
         page_at,
         label,
@@ -2988,6 +3055,12 @@ mod tests {
             0x00, 0xc7, 0x06, 0x07, 0x00, 0x00, 0x00,
         ];
         assert_eq!(row_last_section_tests(&decoded(0x1000, &linux)), [0x1008]);
+        // ASM: test bl, 1; jne; cmp qword ptr [rsp+0x128], 5; je; mov dword ptr [rsp+0xa80], 7.
+        let spilled = [
+            0xf6, 0xc3, 0x01, 0x75, 0x58, 0x48, 0x83, 0xbc, 0x24, 0x28, 0x01, 0x00, 0x00, 0x05, 0x0f, 0x84, 0x9e, 0x00,
+            0x00, 0x00, 0xc7, 0x84, 0x24, 0x80, 0x0a, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00,
+        ];
+        assert_eq!(row_last_section_tests(&decoded(0x1000, &spilled)), [0x100d]);
         let mut other = windows;
         other[21] = 8;
         assert_eq!(row_last_section_tests(&decoded(0x1000, &other)), Vec::<usize>::new());

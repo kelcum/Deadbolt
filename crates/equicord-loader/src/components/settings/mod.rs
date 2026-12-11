@@ -68,6 +68,7 @@ static EQ_SECTION_PAGEIDS: [u8; PAGE_LABELS.len()] = {
 #[cfg(target_arch = "x86_64")]
 extern "C-unwind" {
     fn eq_section_detour(out: usize, view: *mut u8, a: usize, b: usize, c: usize, d: usize) -> usize;
+    fn eq_section_captured_detour(out: usize, id: usize, captures: *const usize) -> usize;
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -78,11 +79,12 @@ extern "C-unwind" {
 // Section render takes stack arguments, so the native path must be a tail jump.
 #[cfg(target_arch = "x86_64")]
 macro_rules! section_detour {
-    ($view:literal) => {
+    ($name:literal, $render:ident, $view:literal $(, $load:literal)?) => {
         global_asm!(
-            ".globl eq_section_detour",
+            concat!(".globl ", $name),
             ".p2align 4",
-            "eq_section_detour:",
+            concat!($name, ":"),
+            $($load,)?
             "    mov rax, qword ptr [rip + {page_at}]",
             concat!("    movzx eax, byte ptr [", $view, " + rax]"),
             "    sub eax, {first}",
@@ -93,16 +95,30 @@ macro_rules! section_detour {
             "    jmp {render}",
             page_at = sym PAGE_AT,
             tramp = sym SECTION_TRAMP,
-            render = sym eq_section_render,
+            render = sym $render,
             first = const FIRST_PAGE,
             count = const PAGE_LABELS.len(),
         );
     };
 }
 #[cfg(all(target_arch = "x86_64", windows))]
-section_detour!("rdx");
+section_detour!("eq_section_detour", eq_section_render, "rdx");
 #[cfg(all(target_arch = "x86_64", not(windows)))]
-section_detour!("rsi");
+section_detour!("eq_section_detour", eq_section_render, "rsi");
+#[cfg(all(target_arch = "x86_64", windows))]
+section_detour!(
+    "eq_section_captured_detour",
+    eq_section_captured_render,
+    "r11",
+    "    mov r11, qword ptr [r8]"
+);
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+section_detour!(
+    "eq_section_captured_detour",
+    eq_section_captured_render,
+    "r11",
+    "    mov r11, qword ptr [rdx]"
+);
 
 #[cfg(target_arch = "aarch64")]
 global_asm!(
@@ -270,6 +286,14 @@ extern "C-unwind" fn eq_section_render(
     cx: *const *mut core::ffi::c_void,
 ) -> *mut u8 {
     render_section(sret, view, window, cx);
+    sret
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+extern "C-unwind" fn eq_section_captured_render(sret: *mut u8, _id: usize, captures: *const usize) -> *mut u8 {
+    // SAFETY: the settings locator found the view, window and context at these capture slots.
+    let [view, _, _, window, cx] = unsafe { *captures.cast::<[usize; 5]>() };
+    render_section(sret, view as *mut u8, window as *mut _, cx as *const _);
     sret
 }
 
@@ -863,8 +887,14 @@ pub fn install(image: &Image) -> Result<Installed, String> {
     if let Err(err) = gpui::prepare_modals(image, sidebar.render) {
         crate::log(&format!("settings: plugin modals unavailable: {err}"));
     }
-    arguments::forwards(image, sidebar.render, SECTION_ARGUMENTS)
-        .map_err(|refusal| refusal.describe("section render"))?;
+    #[cfg(not(target_arch = "aarch64"))]
+    let (section_detour, forwarded) = match sidebar.view {
+        gpui::SectionView::Argument => (eq_section_detour as *const () as usize, SECTION_ARGUMENTS),
+        gpui::SectionView::Captured => (eq_section_captured_detour as *const () as usize, 3),
+    };
+    #[cfg(target_arch = "aarch64")]
+    let (section_detour, forwarded) = (eq_section_detour as *const () as usize, SECTION_ARGUMENTS);
+    arguments::forwards(image, sidebar.render, forwarded).map_err(|refusal| refusal.describe("section render"))?;
     PAGE_AT.store(sidebar.page_at, Ordering::Relaxed);
     LABEL_CTOR.store(sidebar.label_ctor, Ordering::Relaxed);
     WRITE_STR.store(sidebar.write_str, Ordering::Relaxed);
@@ -874,12 +904,7 @@ pub fn install(image: &Image) -> Result<Installed, String> {
     #[cfg(target_arch = "aarch64")]
     let label_detour = eq_label_entry as *const () as usize;
     let hooks: [(&str, usize, usize, &AtomicUsize); 6] = [
-        (
-            "section render",
-            sidebar.render,
-            eq_section_detour as *const () as usize,
-            &SECTION_TRAMP,
-        ),
+        ("section render", sidebar.render, section_detour, &SECTION_TRAMP),
         ("label", sidebar.label, label_detour, &LABEL_TRAMP),
         (
             "nav bridge",

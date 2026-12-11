@@ -16,8 +16,8 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKin
 #[cfg(target_arch = "x86_64")]
 pub use locate::abi;
 pub use locate::{
-    anchor, asset_loader, branch_target, call_target, install, mana_asset_loader, readiness, sidebar, SharedString,
-    Sidebar,
+    anchor, asset_loader, branch_target, call_target, install, mana_asset_loader, readiness, sidebar, SectionView,
+    SharedString, Sidebar,
 };
 use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
 use locate::{Basics, Builders, RasterArg, Style, BASICS, PREPARED};
@@ -1236,21 +1236,43 @@ fn prepare_button_fields(image: &Image, button_size: usize) -> Result<(usize, us
     let stack = |ins: &Instruction| matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP);
     // The sessions page's log out button: the translated label, then icon_button(id, IconName, label).
     let site = anchor(image, b"AUTH_SESSIONS_SESSION_LOG_OUT")?;
-    let [_, icon_button, ..] = direct_calls(image, site, 0x50, false)?[..] else {
-        return Err("icon button builder missing".to_owned());
+    let icon = if let [_, icon_button, ..] = direct_calls(image, site, 0x50, false)?[..] {
+        let icon = image.read(icon_button, 0x90).ok_or("icon button outside image")?;
+        Decoder::with_ip(64, icon, icon_button as u64, DecoderOptions::NONE)
+            .into_iter()
+            .find(|ins| {
+                ins.mnemonic() == Mnemonic::Mov
+                    && ins.op0_kind() == OpKind::Memory
+                    && ins.memory_size() == MemorySize::UInt16
+                    && ins.op1_kind() == OpKind::Register
+                    && !stack(ins)
+            })
+            .ok_or("icon button icon field missing")?
+            .memory_displacement64() as usize
+    } else {
+        let x = locate::icon_names(image, "icons/Settings.svg")?
+            .into_iter()
+            .find(|(name, _)| name == "icons/XSmall.svg")
+            .ok_or("XSmall icon missing")?
+            .1
+            .to_le_bytes();
+        let code = image.read(site, 0x200).ok_or("log out button outside image")?;
+        Decoder::with_ip(64, code, site as u64, DecoderOptions::NONE)
+            .into_iter()
+            .find_map(|ins| {
+                (ins.mnemonic() == Mnemonic::Mov
+                    && ins.op0_kind() == OpKind::Memory
+                    && matches!(ins.op1_kind(), OpKind::Immediate16 | OpKind::Immediate32)
+                    && !stack(&ins))
+                .then(|| {
+                    ins.immediate(1).to_le_bytes()[..ins.memory_size().size()]
+                        .windows(2)
+                        .position(|pair| pair == x)
+                })?
+                .map(|at| ins.memory_displacement64() as usize + at)
+            })
+            .ok_or("inlined icon button icon field missing")?
     };
-    let icon = image.read(icon_button, 0x90).ok_or("icon button outside image")?;
-    let icon = Decoder::with_ip(64, icon, icon_button as u64, DecoderOptions::NONE)
-        .into_iter()
-        .find(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_kind() == OpKind::Memory
-                && ins.memory_size() == MemorySize::UInt16
-                && ins.op1_kind() == OpKind::Register
-                && !stack(ins)
-        })
-        .ok_or("icon button icon field missing")?
-        .memory_displacement64() as usize;
     // The payment flow's subscribe button is disabled by the flag that also gives it its tooltip.
     let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
     let start = image.function_start(site).ok_or("payment flow outside a function")?;
@@ -1449,7 +1471,7 @@ fn prepare_switch_disabled(image: &Image, switch_new: usize, switch_size: usize)
             .ok_or("switch disabled field missing")?;
         return Ok(disabled);
     }
-    let code = image.read(switch_new, 0x110).ok_or("switch builder outside image")?;
+    let code = image.read(switch_new, 0x180).ok_or("switch builder outside image")?;
     let disabled = Decoder::with_ip(64, code, switch_new as u64, DecoderOptions::NONE)
         .into_iter()
         .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
