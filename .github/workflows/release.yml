@@ -1,0 +1,88 @@
+name: Release
+on:
+    push:
+        branches:
+            - main
+    workflow_dispatch:
+permissions:
+    contents: read
+concurrency:
+    group: ${{ github.workflow }}
+    cancel-in-progress: true
+
+jobs:
+    Build:
+        name: Build (${{ matrix.os }})
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 30
+        strategy:
+            matrix:
+                include:
+                    - os: windows-latest
+                      lib: equicord.dll
+                    - os: ubuntu-latest
+                      lib: libequicord.so
+                    - os: macos-latest
+                      lib: libequicord.dylib
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Setup pnpm
+              uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+              with:
+                  version: 12
+
+            - name: Setup Node
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: 24
+                  cache: pnpm
+                  cache-dependency-path: plugins/pnpm-lock.yaml
+
+            - name: Install plugin toolchain
+              run: pnpm --dir plugins install --frozen-lockfile
+
+            - name: Bundle plugins
+              run: pnpm --dir plugins run bundle
+
+            - name: Build
+              run: cargo build --release --locked -p equicord-loader
+
+            - name: Upload library
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: ${{ matrix.lib }}
+                  path: target/release/${{ matrix.lib }}
+                  if-no-files-found: error
+
+    Publish:
+        name: Publish devbuild
+        needs: Build
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        permissions:
+            contents: write
+
+        steps:
+            - name: Download libraries
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  path: libs
+                  merge-multiple: true
+
+            - name: Publish devbuild
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+              run: |
+                  if gh release view devbuild > /dev/null 2>&1; then
+                      gh api -X PATCH "repos/$GH_REPO/git/refs/tags/devbuild" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+                      gh release upload devbuild libs/* --clobber
+                      gh release edit devbuild --notes "Built from $GITHUB_SHA"
+                  else
+                      gh release create devbuild libs/* --target "$GITHUB_SHA" --title "Devbuild" --notes "Built from $GITHUB_SHA" --prerelease
+                  fi
