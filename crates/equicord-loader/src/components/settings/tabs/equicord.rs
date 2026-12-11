@@ -288,23 +288,21 @@ pub fn render(g: &Gpui) -> Div {
         "Client Settings",
         "Configure how Equicord behaves and integrates with Discord. These settings affect the Discord client's appearance and behavior.",
     ));
-    let analytics = g.form_switch(
+    let analytics = g.switch_row(
         ANALYTICS.key,
         ANALYTICS.label,
         "Block Discord's tracking analytics.",
         settings_model::get(ANALYTICS.key),
-        false,
         set_restartable,
     );
     let mut client = g.child(client, analytics);
     client = g.child(
         client,
-        g.form_switch(
+        g.switch_row(
             "useQuickCss",
             "Enable Custom CSS",
             "Apply your QuickCSS stylesheet and color variables live.",
             settings_model::get("useQuickCss"),
-            false,
             toggle_quick_css,
         ),
     );
@@ -312,12 +310,11 @@ pub fn render(g: &Gpui) -> Div {
     {
         client = g.child(
             client,
-            g.form_switch(
+            g.switch_row(
                 CTRL_Q.key,
                 CTRL_Q.label,
                 "Alternative to Alt+F4.",
                 settings_model::get(CTRL_Q.key),
-                false,
                 set_restartable,
             ),
         );
@@ -537,10 +534,7 @@ pub fn render(g: &Gpui) -> Div {
                 .unwrap_or(&ext.id);
             let title = intern(format!("{} - {}", ext.owner, label));
             let desc = intern(format!("Slot: {}", ext.slot));
-            ui_card = g.child(
-                ui_card,
-                g.form_switch(token, title, desc, shown, false, toggle_ui_element),
-            );
+            ui_card = g.child(ui_card, g.switch_row(token, title, desc, shown, toggle_ui_element));
         }
         if all_exts.len() > 12 {
             ui_card = g.child(

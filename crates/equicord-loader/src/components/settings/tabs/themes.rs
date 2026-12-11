@@ -465,12 +465,11 @@ pub fn render(g: &Gpui) -> Div {
     let mut qcss_card = g.card(8.0, 14.0, surface, true);
     qcss_card = g.child(
         qcss_card,
-        g.form_switch(
+        g.switch_row(
             "useQuickCss",
             "Enable QuickCSS",
             "Apply custom CSS rules and variables from settings/quickCss.css.",
             quick_enabled,
-            false,
             toggle_quick_css,
         ),
     );
@@ -677,10 +676,7 @@ pub fn render(g: &Gpui) -> Div {
             let token = intern(format!("{owner}\x1f{id}"));
             let title = intern(format!("{owner} - {id}"));
             let desc = format_byte_size(len);
-            ps_card = g.child(
-                ps_card,
-                g.form_switch(token, title, desc, enabled, false, toggle_plugin_style),
-            );
+            ps_card = g.child(ps_card, g.switch_row(token, title, desc, enabled, toggle_plugin_style));
         }
         page = g.child(page, ps_card);
     }

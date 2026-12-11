@@ -594,39 +594,6 @@ impl Gpui {
         self.child(block, self.text_shared(text, 14.0, 0.0, MUTED))
     }
 
-    pub fn form_switch(
-        &self,
-        id: &'static str,
-        title: &'static str,
-        description: &'static str,
-        checked: bool,
-        disabled: bool,
-        change: fn(&'static str, bool),
-    ) -> Div {
-        let mut label = self.style(self.stack(4.0), |style| {
-            style.flex_grow(1.0);
-            style.flex_shrink(1.0);
-            style.px::<1>(style.layout.min_size, 0.0);
-            if disabled {
-                style.put(style.layout.opacity, 1u32);
-                style.put(style.layout.opacity + 4, 0.5f32);
-            }
-        });
-        label = self.child(label, self.text(title, 16.0, 500.0, TEXT));
-        if !description.is_empty() {
-            label = self.child(label, self.text(description, 14.0, 0.0, MUTED));
-        }
-        let switch = self.style(self.switch_with(id, "", "", checked, disabled, change), |style| {
-            style.put(style.layout.flex_shrink, 1u64);
-            style.px::<1>(style.layout.padding, 2.0);
-        });
-        let row = self.style(self.flex(self.div()), |style| {
-            style.put(style.layout.justify_content, SPACE_BETWEEN);
-            style.px::<2>(style.layout.gap, 16.0);
-        });
-        self.child(self.child(row, label), switch)
-    }
-
     // A dropdown: the chosen option in a field, and the options below it while open.
     // choose gets the picked option's value. Values double as element IDs.
     pub fn select(

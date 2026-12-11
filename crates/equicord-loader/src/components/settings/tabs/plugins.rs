@@ -1333,7 +1333,7 @@ fn render_extension_node_at(
             let desc = intern(node["description"].as_str().unwrap_or_default().to_owned());
             let value = node["value"].as_bool().unwrap_or(false);
             let disabled = node["disabled"].as_bool().unwrap_or(false);
-            g.form_switch(token, label, desc, value, disabled, ext_node_switch)
+            g.switch_with(token, label, desc, value, disabled, ext_node_switch)
         }
         "button" => {
             let action = node["action"].as_str().unwrap_or("click");
@@ -1542,7 +1542,7 @@ fn render_ui_node(g: &Gpui, plugin: &'static str, key: &'static str, node: &Valu
             let desc = intern(node["description"].as_str().unwrap_or_default().to_owned());
             let value = node["value"].as_bool().unwrap_or(false);
             let disabled = node["disabled"].as_bool().unwrap_or(false);
-            g.form_switch(token, label, desc, value, disabled, component_switch)
+            g.switch_with(token, label, desc, value, disabled, component_switch)
         }
         "button" => {
             let action = node["action"].as_str().unwrap_or_default();
@@ -1620,12 +1620,11 @@ fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting) -
                 .flat_map(|plugin| plugin.settings)
                 .any(|other| other.key == key && other.value() == true)
         });
-        let switch = g.form_switch(
+        let switch = g.switch_row(
             setting.key,
             setting.label,
             setting.description,
             checked,
-            false,
             if locked {
                 |_, _| {}
             } else {
@@ -2008,7 +2007,13 @@ fn ui_elements_button(g: &Gpui) -> Div {
 }
 
 pub fn render(g: &Gpui) -> Div {
-    let plugins = plugins::all();
+    let mut plugins = plugins::all();
+    plugins.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.name.cmp(b.name))
+    });
     let metas = card_meta_batch(&plugins);
     let (enabled_flags, favs) = settings_model::with_read(|store| {
         let flags: Vec<bool> = plugins

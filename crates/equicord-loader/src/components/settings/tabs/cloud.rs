@@ -1097,12 +1097,11 @@ pub fn render(g: &Gpui) -> Div {
     }
     page = g.child(
         page,
-        g.form_switch(
+        g.switch_row(
             AUTHENTICATED,
             "Enable Cloud Integration",
             "Connect to the cloud backend for settings synchronization. This will request authorization if you haven't set up cloud integration yet.",
             authenticated || ENABLING.load(Ordering::Acquire),
-            false,
             enable,
         ),
     );
@@ -1203,7 +1202,7 @@ pub fn render(g: &Gpui) -> Div {
     );
     page = g.child(
         page,
-        g.form_switch(
+        g.switch_with(
             SYNC,
             "Enable Settings Sync",
             "When enabled, your settings can be synced to and from the cloud. Use the actions below to manually sync.",

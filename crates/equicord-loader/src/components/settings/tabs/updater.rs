@@ -546,7 +546,7 @@ pub fn render(g: &Gpui) -> Div {
     );
     let page = g.child(
         page,
-        g.form_switch(
+        g.switch_row(
             "autoUpdate",
             "Automatically update",
             if cfg!(feature = "dev") {
@@ -555,13 +555,12 @@ pub fn render(g: &Gpui) -> Div {
                 "When enabled, Equicord will automatically download and install updates in the background without asking for confirmation. You'll need to restart Discord to apply the changes."
             },
             settings_model::get("autoUpdate"),
-            false,
             settings_model::set,
         ),
     );
     let page = g.child(
         page,
-        g.form_switch(
+        g.switch_with(
             "autoUpdateNotification",
             "Get notified when an automatic update completes",
             "Receive a notification when Equicord finishes downloading an update in the background, so you know when to restart Discord.",
