@@ -3082,18 +3082,13 @@ mod native {
     }
 
     fn loaded() -> Option<&'static Native> {
+        let &(base, size) = IMAGE.get()?;
         NATIVE
             .get_or_init(|| {
-                let native = IMAGE
-                    .get()
-                    .ok_or_else(|| "host image not found".to_owned())
-                    .and_then(|&(base, size)| {
-                        let image = Image::loaded(base, size);
-                        let res = resolve(&image);
-                        image.release_tables();
-                        crate::utils::sys::release_memory_pressure();
-                        res
-                    });
+                let image = Image::loaded(base, size);
+                let native = resolve(&image);
+                image.release_tables();
+                crate::utils::sys::release_memory_pressure();
                 if let Err(err) = &native {
                     log(&format!("rest: {err}"));
                 }

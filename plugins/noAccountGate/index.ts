@@ -7,7 +7,6 @@ definePlugin({
     tags: ["Utility"],
     required: true,
     patches: [
-        { find: "This app isn't available for your account", skip: "load" },
         { find: "This client is only available for select users", skip: "load" },
     ],
 });

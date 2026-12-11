@@ -345,6 +345,9 @@ mod tests {
 
     #[test]
     fn registers_queries_and_cleans_up_ui_extensions() {
+        let _lock = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         register(
             "ExtTestPlugin",
             "context_menu",
@@ -421,5 +424,13 @@ mod tests {
         assert_eq!(ctx.guild_id, 423456789012345678);
         record_hovered_message(223456789012345678, 323456789012345678, u64::MAX);
         assert_eq!(live_context().guild_id, 0);
+        for id in [
+            &LAST_PROFILE_USER_ID,
+            &LAST_MESSAGE_ID,
+            &LAST_CHANNEL_ID,
+            &LAST_GUILD_ID,
+        ] {
+            id.store(0, Ordering::Relaxed);
+        }
     }
 }

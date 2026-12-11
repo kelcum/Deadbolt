@@ -2897,6 +2897,7 @@ fn fix_images_quality_dearrow_translate_i_remember_you_and_voice_stats() {
 
 #[test]
 fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
+    let mut rig = Rig::new();
     static PLAYED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static SPOKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -2916,8 +2917,6 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
         OPENED.lock().unwrap().push(args[0].as_str().unwrap_or_default().to_owned());
         Ok(Value::Null)
     });
-
-    let mut rig = Rig::new();
 
     // Moyai: normal + HD + ignores bots & blocked
     settings_model::put("plugins.Moyai.quality", json!("HD"));
@@ -2992,14 +2991,13 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
 
 #[test]
 fn voice_channel_log_voice_rejoin_auto_dnd_streamer_mode_and_call_timer() {
+    let mut rig = Rig::new();
     static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     TOASTS.lock().unwrap().clear();
     plugins::natives::register("showToast", |args| {
         TOASTS.lock().unwrap().push(args[0].as_str().unwrap_or_default().to_owned());
         Ok(Value::Null)
     });
-
-    let mut rig = Rig::new();
 
     // VoiceChannelLog
     rig.builtin("VoiceChannelLog");
@@ -3058,14 +3056,13 @@ fn voice_channel_log_voice_rejoin_auto_dnd_streamer_mode_and_call_timer() {
 
 #[test]
 fn streaks_message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
+    let mut rig = Rig::new();
     static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     TOASTS.lock().unwrap().clear();
     plugins::natives::register("showToast", |args| {
         TOASTS.lock().unwrap().push(args[0].as_str().unwrap_or_default().to_owned());
         Ok(Value::Null)
     });
-
-    let mut rig = Rig::new();
 
     // Streaks: mutual DM exchange today increments streak to 1 and renders in UI
     rig.builtin("Streaks");
@@ -3757,6 +3754,7 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
 
 #[test]
 fn batch4_commands_plus_reacts_search_cancel_friend_custom_status_and_voice_chat_utils() {
+    let mut rig = Rig::new();
     static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     OPENED.lock().unwrap().clear();
     plugins::natives::register("openExternal", |args| {
@@ -3764,7 +3762,6 @@ fn batch4_commands_plus_reacts_search_cancel_friend_custom_status_and_voice_chat
         Ok(Value::Null)
     });
 
-    let mut rig = Rig::new();
     let rest = rig.record_rest();
 
     // BetterPlusReacts: ++🔥 reacts to 2nd-to-last message
@@ -3836,6 +3833,7 @@ fn batch4_commands_plus_reacts_search_cancel_friend_custom_status_and_voice_chat
 
 #[test]
 fn shared_stores_commands_registry_and_send_bot_message_work_end_to_end() {
+    let mut rig = Rig::new();
     static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     TOASTS.lock().unwrap().clear();
     plugins::natives::register("showToast", |args| {
@@ -3844,7 +3842,6 @@ fn shared_stores_commands_registry_and_send_bot_message_work_end_to_end() {
     });
 
     crate::api::state::reset();
-    let mut rig = Rig::new();
 
     // Hydrate the shared Rust client state via real wire-level gateway::inbound() frames.
     let feed = |event: &str, data: Value| {
@@ -5553,6 +5550,7 @@ fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
 
 #[test]
 fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
+    let mut rig = Rig::new();
     static PLAYED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     PLAYED.lock().unwrap().clear();
     plugins::natives::register("playAudio", |args| {
@@ -5560,7 +5558,6 @@ fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
         Ok(Value::Null)
     });
 
-    let mut rig = Rig::new();
     crate::api::state::reset();
     let _ = crate::api::gateway::drain_queued_sends();
 
@@ -5644,6 +5641,7 @@ fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
 
 #[test]
 fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins() {
+    let mut rig = Rig::new();
     static PLAYED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     PLAYED.lock().unwrap().clear();
     plugins::natives::register("playAudio", |args| {
@@ -5651,7 +5649,6 @@ fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins(
         Ok(Value::Null)
     });
 
-    let mut rig = Rig::new();
     crate::api::state::reset();
 
     for p in [
