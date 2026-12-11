@@ -1,25 +1,27 @@
 //! Live native Message Decorations (`equicord.ui.messageDecorations`) and
 //! Message Accessories (`equicord.ui.messageAccessories`) injection hook.
 //!
-//! Hooks Phoenix's `MessageRow::render` (located uniquely via the intersection
-//! of `"msg-flash-top"` and `"useMessageConversation"` — zero hex byte patterns).
+//! Hooks Phoenix's `MessageRow::render` (located by its `chat/message_row.rs`
+//! column 32 panic location).
 //! When visible `message_decoration` and/or `message_accessory` entries exist
 //! in `api::extensions`, wraps the rendered 32-byte `AnyElement` in a full-width
 //! `flex_col` with a compact decoration badge bar above and an accessory strip
 //! below the message row, both dispatching `equicord:extension-click` on click.
 
 use core::ffi::c_void;
-use std::collections::{BTreeSet, HashMap, HashSet};
+#[cfg(target_arch = "aarch64")]
+use std::collections::HashMap;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use serde_json::json;
 
 use crate::components::gpui::{self, Gpui};
 use crate::utils::arm64::{self, Ins};
 use crate::utils::image::Image;
 
-#[cfg(target_arch = "aarch64")]
 static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static ROW_THEME_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -29,7 +31,6 @@ static ROW_THEME_PALETTE_OFF: AtomicUsize = AtomicUsize::new(0x50);
 static ROW_THEME_SECONDARY_OFF: AtomicUsize = AtomicUsize::new(0x60);
 #[cfg(target_arch = "aarch64")]
 static ROW_THEME_FLAG1_OFF: AtomicUsize = AtomicUsize::new(0x166);
-#[cfg(target_arch = "aarch64")]
 static ROW_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_DECORATIONS: usize = 6;
@@ -37,11 +38,8 @@ const MAX_NICKNAME_ICONS: usize = 4;
 const MAX_ACCESSORIES: usize = 4;
 const ROW_ID_SLOTS: usize = 1024;
 
-#[cfg(target_arch = "aarch64")]
 static ROW_MSG_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
-#[cfg(target_arch = "aarch64")]
 static ROW_CH_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
-#[cfg(target_arch = "aarch64")]
 static ROW_AUTHOR_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
 static HOVERED_ROW_MSG_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -50,7 +48,6 @@ pub fn hovered_message_id() -> u64 {
     HOVERED_ROW_MSG_ID.load(Ordering::Acquire)
 }
 
-#[cfg(target_arch = "aarch64")]
 fn on_row_hover_change(msg_id: u64, entered: bool, app: *mut c_void) {
     if entered && msg_id != 0 {
         let mut ch_id = 0u64;
@@ -71,14 +68,8 @@ fn on_row_hover_change(msg_id: u64, entered: bool, app: *mut c_void) {
     Gpui::notify_current_view(app);
 }
 
-// Offsets verified in Phoenix's `MessageRow::render` (`0x3ff4590` / `0x3ff5204`):
-// `self + 0x7d0` -> `Arc<Message>`, `+ 0x1e8` -> `message_id`, `+ 0x1f0` -> `channel_id`.
-#[cfg(target_arch = "aarch64")]
-const ROW_MSG_ARC_OFFSET: usize = 0x7d0;
-#[cfg(target_arch = "aarch64")]
-const MSG_ID_OFFSET: usize = 0x1e8;
-#[cfg(target_arch = "aarch64")]
-const MSG_CHANNEL_ID_OFFSET: usize = 0x1f0;
+static ROW_MSG_ARC_OFFSET: AtomicUsize = AtomicUsize::new(0);
+static MSG_ID_OFFSET: AtomicUsize = AtomicUsize::new(0);
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
@@ -93,31 +84,118 @@ fn intern(s: &str) -> &'static str {
     leaked
 }
 
-fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
-    image
-        .find(needle)
-        .into_iter()
-        .flat_map(|at| image.lea_refs(at))
-        .filter_map(|site| image.function_start(site))
-        .collect()
+pub fn locate_message_row_render(image: &Image) -> Result<usize, String> {
+    match image.functions_at_column(b"chat/message_row.rs", 32)[..] {
+        [(target, _)] => Ok(target),
+        ref found => Err(format!("MessageRow::render not unique ({} matches)", found.len())),
+    }
 }
 
-/// Locate Phoenix's `MessageRow::render` via `"msg-flash-top"` ∩ `"useMessageConversation"`.
-pub fn locate_message_row_render(image: &Image) -> Result<usize, String> {
-    let flash = functions_referencing(image, b"msg-flash-top");
-    let conv = functions_referencing(image, b"useMessageConversation");
-    let hits: Vec<usize> = flash.intersection(&conv).copied().collect();
-    match hits[..] {
-        [target] => Ok(target),
-        _ => Err(format!(
-            "MessageRow::render not unique ({} matches; flash={}, conv={})",
-            hits.len(),
-            flash.len(),
-            conv.len()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowFields {
+    pub message: usize,
+    pub id: usize,
+}
+
+// The render compares the message id with the channel id that follows it (a thread starter).
+pub fn locate_row_fields(image: &Image, row_render: usize) -> Result<RowFields, String> {
+    let (from, to) = image
+        .function_bounds(row_render)
+        .ok_or("MessageRow::render bounds missing")?;
+    let code = image.read(from, to - from).ok_or("MessageRow::render unreadable")?;
+    let mut found = BTreeSet::new();
+    if image.arm64 {
+        let words: Vec<Ins> = code
+            .chunks_exact(4)
+            .enumerate()
+            .map(|(i, c)| arm64::decode(u32::from_le_bytes(c.try_into().unwrap()), from + i * 4))
+            .collect();
+        for (i, ins) in words.iter().enumerate() {
+            let Ins::Load {
+                rt,
+                offset: message,
+                size: 8,
+                simd: false,
+                ..
+            } = *ins
+            else {
+                continue;
+            };
+            if !(0x400..0x1000).contains(&message) {
+                continue;
+            }
+            for next in words.iter().skip(i + 1).take(4) {
+                if let Ins::LoadPair {
+                    rn,
+                    offset: id,
+                    size: 8,
+                    simd: false,
+                    ..
+                } = *next
+                {
+                    if rn == rt && (0x100..0x400).contains(&id) {
+                        found.insert((message as usize, id as usize));
+                    }
+                }
+            }
+        }
+    } else {
+        let code: Vec<Instruction> = Decoder::with_ip(64, code, from as u64, DecoderOptions::NONE)
+            .into_iter()
+            .collect();
+        let load = |ins: &Instruction| {
+            (ins.mnemonic() == Mnemonic::Mov
+                && ins.op_count() == 2
+                && ins.op0_kind() == OpKind::Register
+                && ins.op1_kind() == OpKind::Memory
+                && ins.memory_index() == Register::None
+                && ins.memory_size() == MemorySize::UInt64)
+                .then(|| {
+                    (
+                        ins.op0_register(),
+                        ins.memory_base(),
+                        ins.memory_displacement64() as usize,
+                    )
+                })
+        };
+        for (i, ins) in code.iter().enumerate() {
+            let Some((arc, base, message)) = load(ins) else {
+                continue;
+            };
+            if base == Register::RSP || base == Register::RBP || !(0x400..0x1000).contains(&message) {
+                continue;
+            }
+            let Some((id_reg, _, id)) = code[i + 1..]
+                .iter()
+                .take(2)
+                .find_map(load)
+                .filter(|&(_, b, id)| b == arc && (0x100..0x400).contains(&id))
+            else {
+                continue;
+            };
+            let compares = code[i + 1..].iter().take(6).any(|c| {
+                c.mnemonic() == Mnemonic::Cmp
+                    && c.op0_kind() == OpKind::Register
+                    && c.op0_register() == id_reg
+                    && c.op1_kind() == OpKind::Memory
+                    && c.memory_base() == arc
+                    && c.memory_displacement64() as usize == id + 8
+            });
+            if compares {
+                found.insert((message, id));
+            }
+        }
+    }
+    match found.into_iter().collect::<Vec<_>>()[..] {
+        [(message, id)] => Ok(RowFields { message, id }),
+        ref all => Err(format!(
+            "message fields in MessageRow::render not unique ({} matches)",
+            all.len()
         )),
     }
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MessageRowThemeTarget {
     pub addr: usize,
@@ -126,6 +204,7 @@ pub struct MessageRowThemeTarget {
     pub flag1_off: usize,
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 /// Locate Phoenix's `MessageRowTheme::with_flags(&Rc<MessageRowTheme>, flag1, flag2) -> Rc<MessageRowTheme>`
 /// among the direct callees of `MessageRow::render` using pure structural ARM64 decode (zero hex
 /// patterns): the unique callee whose prologue compares two consecutive byte flags (`f` and `f+1`)
@@ -172,7 +251,7 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
                 ..
             } = *ins
             {
-                if offset >= 0x100 && offset < 0x400 {
+                if (0x100..0x400).contains(&offset) {
                     byte_loads.push((rn, offset as usize));
                 }
             }
@@ -194,7 +273,7 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
             let Ins::Add { rd: 0, rn, imm, .. } = *ins else {
                 continue;
             };
-            if rn != base_reg || imm < 0x10 || imm > 0x120 {
+            if rn != base_reg || !(0x10..=0x120).contains(&imm) {
                 continue;
             }
             let Some(&Ins::Bl(clone_fn)) = insns.get(idx + 1) else {
@@ -213,7 +292,7 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
                     } if offset == sec_off
                 )
             });
-            let clones_twice = tail.iter().any(|&i| i == Ins::Bl(clone_fn));
+            let clones_twice = tail.contains(&Ins::Bl(clone_fn));
             if loads_sec && clones_twice {
                 found_pal = Some((imm as usize, sec_off as usize));
                 break;
@@ -350,7 +429,6 @@ fn dispatch_message_slot_event(event: &str, arg: &'static str) {
     let row_slot = parts.next().and_then(|s| s.parse::<usize>().ok());
     let target = parts.next().unwrap_or("");
     let ctx = crate::api::extensions::live_context();
-    #[cfg(target_arch = "aarch64")]
     let (row_msg_id, row_ch_id, row_author_id) = match row_slot {
         Some(idx) if idx < ROW_ID_SLOTS => (
             ROW_MSG_IDS[idx].load(Ordering::Relaxed),
@@ -358,11 +436,6 @@ fn dispatch_message_slot_event(event: &str, arg: &'static str) {
             ROW_AUTHOR_IDS[idx].load(Ordering::Relaxed),
         ),
         _ => (0, 0, 0),
-    };
-    #[cfg(not(target_arch = "aarch64"))]
-    let (row_msg_id, row_ch_id, row_author_id) = {
-        let _ = row_slot;
-        (0u64, 0u64, 0u64)
     };
     let msg_id = if row_msg_id != 0 { row_msg_id } else { ctx.message_id };
     let ch_id = if row_ch_id != 0 { row_ch_id } else { ctx.channel_id };
@@ -394,17 +467,14 @@ fn on_message_slot_click(arg: &'static str) {
     dispatch_message_slot_event("equicord:extension-click", arg);
 }
 
-#[cfg(target_arch = "aarch64")]
 fn on_message_slot_left_click(arg: &'static str, _app: *mut c_void) {
     dispatch_message_slot_event("equicord:extension-click", arg);
 }
 
-#[cfg(target_arch = "aarch64")]
 fn on_message_slot_right_click(arg: &'static str, _app: *mut c_void) {
     dispatch_message_slot_event("equicord:extension-context", arg);
 }
 
-#[cfg(target_arch = "aarch64")]
 fn on_toggle_collapsed_deleted(arg: &'static str, app: *mut c_void) {
     if let Ok(msg_id) = arg.parse::<u64>() {
         crate::api::state::toggle_deleted_collapsed(msg_id);
@@ -412,7 +482,6 @@ fn on_toggle_collapsed_deleted(arg: &'static str, app: *mut c_void) {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 fn on_edit_history_click(arg: &'static str, _app: *mut c_void) {
     let mut parts = arg.split('\x1f');
     let (Some(msg_id), Some(ch_id)) = (parts.next(), parts.next()) else {
@@ -432,7 +501,6 @@ fn on_edit_history_click(arg: &'static str, _app: *mut c_void) {
 
 /// Split a diff segment's text into word/whitespace runs so GPUI `flex_wrap: Wrap` wraps
 /// multi-word edited messages naturally across lines while preserving exact spacing.
-#[cfg(target_arch = "aarch64")]
 fn split_diff_chunks(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let bytes = text.as_bytes();
@@ -467,7 +535,6 @@ fn split_diff_chunks(text: &str) -> Vec<&str> {
 /// Build native GPUI inline edit history lines with exact Original Equicord `messageLogger.css`
 /// diff colors (`#85e89d` added green, `#f47068` removed red, 80% brightness unchanged gray)
 /// and a clickable `(edited)` marker opening `HistoryModal`.
-#[cfg(target_arch = "aarch64")]
 fn render_edit_history_lines(
     g: &Gpui,
     lines: &[crate::api::state::EditHistoryLine],
@@ -528,15 +595,13 @@ fn render_edit_history_lines(
     col
 }
 
-#[cfg(target_arch = "aarch64")]
 #[inline]
 fn is_plausible_ptr(addr: usize) -> bool {
-    addr >= 0x10000 && addr < 0x0001_0000_0000_0000 && (addr & 7) == 0
+    (0x10000..0x0001_0000_0000_0000).contains(&addr) && (addr & 7) == 0
 }
 
 /// Wrap an `AnyElement` inside a collapsed 0x0 `overflow: Hidden` / `opacity: 0` `Div`
 /// so GPUI retains ownership and drops its `Rc<ArenaCell>` cleanly instead of leaking it.
-#[cfg(target_arch = "aarch64")]
 fn hidden_wrapper(g: &Gpui, orig: [u64; 4]) -> gpui::Div {
     let wrap = g.style(g.div(), |style| {
         style.px::<2>(style.layout.size, 0.0);
@@ -587,7 +652,6 @@ fn entry_matches_row(
     crate::api::extensions::entry_matches_context(entry, row_msg_id, row_ch_id, "", row_author_id)
 }
 
-#[cfg(target_arch = "aarch64")]
 fn truncate_text(raw: &str, max_chars: usize) -> String {
     let trimmed = raw.trim();
     if trimmed.chars().count() > max_chars {
@@ -618,18 +682,18 @@ fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize)
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 fn extract_row_ids(row_self: *const u8) -> (u64, u64) {
     let mut row_msg_id = 0u64;
     let mut row_ch_id = 0u64;
     if is_plausible_ptr(row_self as usize) {
         // SAFETY: `row_self` is the live `&MessageRow` passed to `MessageRow::render`;
         // verify 8-byte alignment and canonical user-space address range before dereferencing.
-        let msg_arc = unsafe { *(row_self.add(ROW_MSG_ARC_OFFSET).cast::<usize>()) };
+        let msg_arc = unsafe { *(row_self.add(ROW_MSG_ARC_OFFSET.load(Ordering::Relaxed)).cast::<usize>()) };
         if is_plausible_ptr(msg_arc) {
             let msg_ptr = msg_arc as *const u8;
-            let cand_msg = unsafe { *(msg_ptr.add(MSG_ID_OFFSET).cast::<u64>()) };
-            let cand_ch = unsafe { *(msg_ptr.add(MSG_CHANNEL_ID_OFFSET).cast::<u64>()) };
+            let id_off = MSG_ID_OFFSET.load(Ordering::Relaxed);
+            let cand_msg = unsafe { *(msg_ptr.add(id_off).cast::<u64>()) };
+            let cand_ch = unsafe { *(msg_ptr.add(id_off + 8).cast::<u64>()) };
             if crate::api::extensions::is_snowflake(cand_msg) {
                 row_msg_id = cand_msg;
             }
@@ -656,7 +720,6 @@ fn eq_message_row_pre(row_self: *const u8) -> bool {
     false
 }
 
-#[cfg(target_arch = "aarch64")]
 fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
     if out.is_null() || !gpui::is_ready() {
         return;
@@ -1200,21 +1263,64 @@ core::arch::global_asm!(
     wrapper = sym eq_message_row_render_wrapper,
 );
 
-#[cfg(target_arch = "aarch64")]
+const ARGUMENTS: usize = 9;
+
+#[cfg(target_arch = "x86_64")]
+type Render =
+    extern "C-unwind" fn(*mut [u64; 4], *const u8, usize, usize, usize, usize, usize, usize, usize) -> *mut [u64; 4];
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+extern "C-unwind" fn eq_message_row_render_detour(
+    out: *mut [u64; 4],
+    row_self: *const u8,
+    a2: usize,
+    a3: usize,
+    a4: usize,
+    a5: usize,
+    a6: usize,
+    a7: usize,
+    a8: usize,
+) -> *mut [u64; 4] {
+    // SAFETY: set before the entry is patched.
+    let original: Render = unsafe { core::mem::transmute(MESSAGE_ROW_TRAMP.load(Ordering::Acquire)) };
+    let ret = original(out, row_self, a2, a3, a4, a5, a6, a7, a8);
+    eq_message_row_post(out, row_self);
+    ret
+}
+
 pub fn install(image: &Image) -> String {
     use crate::utils::hook::Hook;
     let target = match locate_message_row_render(image) {
         Ok(t) => t,
         Err(err) => return format!("message_row: {err}"),
     };
-    // SAFETY: `target` is Phoenix's `MessageRow::render` (zero stack args, `x0..x7`, `x8` sret
-    // `AnyElement`); `_eq_message_row_entry` preserves all registers before `blr x16`.
-    let hook = match unsafe { Hook::install(target, eq_message_row_entry as *const () as usize, &MESSAGE_ROW_TRAMP) } {
+    match locate_row_fields(image, target) {
+        Ok(fields) => {
+            ROW_MSG_ARC_OFFSET.store(fields.message, Ordering::Relaxed);
+            MSG_ID_OFFSET.store(fields.id, Ordering::Relaxed);
+        }
+        Err(err) => return format!("message_row: {err}"),
+    }
+    if !image.arm64 {
+        if let Err(refusal) = crate::utils::arguments::forwards(image, target, ARGUMENTS) {
+            return refusal.describe("message_row: MessageRow::render");
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    let entry = eq_message_row_entry as *const () as usize;
+    #[cfg(target_arch = "x86_64")]
+    let entry = eq_message_row_render_detour as *const () as usize;
+    // SAFETY: `target` is Phoenix's `MessageRow::render` (sret `AnyElement`, no stack arguments on
+    // arm64, nine arguments on x86_64 checked above); the entry forwards every argument.
+    let hook = match unsafe { Hook::install(target, entry, &MESSAGE_ROW_TRAMP) } {
         Ok(h) => h,
         Err(err) => return format!("message_row: hook install failed at {target:#x}: {err}"),
     };
     std::mem::forget(hook);
+    #[cfg_attr(not(target_arch = "aarch64"), allow(unused_mut))]
     let mut msg = format!("message_row: hooked MessageRow::render at {:#x}", target - image.base);
+    #[cfg(target_arch = "aarch64")]
     if let Ok(theme_t) = locate_message_row_theme_resolve(image, target) {
         ROW_THEME_PALETTE_OFF.store(theme_t.palette_off, Ordering::Relaxed);
         ROW_THEME_SECONDARY_OFF.store(theme_t.secondary_off, Ordering::Relaxed);
@@ -1243,6 +1349,7 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use super::*;
     use crate::api::extensions::ExtensionEntry;
+    use crate::utils::pins::{Offset, Pins};
 
     fn entry(slot: &str, target: &str, id: &str, meta: serde_json::Value) -> ExtensionEntry {
         ExtensionEntry {
@@ -1310,11 +1417,32 @@ mod tests {
 
     #[test]
     fn locates_message_row_hook() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_mem, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let target = locate_message_row_render(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let fields = locate_row_fields(&image, target).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let mut pins = Pins::open(&image, "message_row");
+            pins.address("render", target);
+            pins.pin("message_offset", Offset(fields.message));
+            pins.pin("id_offset", Offset(fields.id));
+            if !image.arm64 {
+                assert_eq!(
+                    crate::utils::arguments::forwards(&image, target, ARGUMENTS),
+                    Ok(()),
+                    "{variable}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn locates_message_row_theme() {
         let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
             return;
         };
         let target = locate_message_row_render(&image).expect("MessageRow::render");
-        assert!(target > image.base);
         let theme_t = locate_message_row_theme_resolve(&image, target).expect("MessageRowTheme::with_flags");
         assert!(theme_t.addr > image.base);
         assert_eq!(theme_t.palette_off, 0x50);

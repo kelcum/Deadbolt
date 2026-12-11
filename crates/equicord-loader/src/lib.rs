@@ -105,12 +105,10 @@ fn on_attach() {
         || "notifications: host image not found".to_owned(),
         api::notifications::install,
     ));
-    #[cfg(target_arch = "aarch64")]
     status.push(host.as_ref().map_or_else(
         || "context_menu: host image not found".to_owned(),
         components::context_menu::install,
     ));
-    #[cfg(target_arch = "aarch64")]
     status.push(host.as_ref().map_or_else(
         || "commands: host image not found".to_owned(),
         components::commands::install,
@@ -152,7 +150,6 @@ fn on_attach() {
         || "member_list: host image not found".to_owned(),
         components::member_list::install,
     ));
-    #[cfg(target_arch = "aarch64")]
     status.push(host.as_ref().map_or_else(
         || "message_row: host image not found".to_owned(),
         components::message_row::install,

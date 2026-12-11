@@ -21,13 +21,16 @@ use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const BUILT_IN_STRIDE: usize = 0x58;
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const COMMAND_SIZE: usize = 0x238;
 #[cfg(target_arch = "aarch64")]
 const FIRST_EQUICORD_ID: u8 = 32;
 #[cfg(target_arch = "aarch64")]
 const MAX_EQUICORD_COMMANDS: usize = 220;
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Targets {
     pub table_start: usize,
@@ -374,11 +377,13 @@ extern "C" fn eq_collect_commands_detour(iter: *mut BuiltInIterHead, out: *mut u
     unsafe { eq_call_collect_commands_tramp(tramp, iter, out) };
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn read_usize(image: &Image, addr: usize) -> Option<usize> {
     let bytes = image.read(addr, size_of::<usize>())?;
     Some(usize::from_ne_bytes(bytes.try_into().ok()?))
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn is_built_in_entry(image: &Image, addr: usize) -> bool {
     let Some(name_ptr) = read_usize(image, addr + 0x10) else {
         return false;
@@ -408,6 +413,8 @@ fn is_built_in_entry(image: &Image, addr: usize) -> bool {
             .all(|&b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+#[allow(clippy::type_complexity)]
 fn decode_func_arm64(image: &Image, func: usize) -> Option<((usize, usize), Vec<(usize, Ins)>)> {
     let (from, to) = image.function_bounds(func)?;
     if from != func || to <= from || to - from > 0x20_000 {
@@ -425,6 +432,7 @@ fn decode_func_arm64(image: &Image, func: usize) -> Option<((usize, usize), Vec<
     Some(((from, to), words))
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn locate_arm64(image: &Image) -> Result<Targets, String> {
     // 1. Anchor on "COMMAND_SHRUG_DESCRIPTION" inside the static BUILT_IN_COMMANDS table.
     let shrug_entries: Vec<usize> = image
@@ -517,6 +525,7 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
     })
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 /// Locate Phoenix's built-in command rewriter (`rewrite_built_in_command`) and its
 /// `RawVec::try_allocate_in` callee via the `"¯\_(ツ)_/¯sides"` literal (zero hex patterns).
 pub fn locate_executor_arm64(image: &Image) -> Result<(usize, usize), String> {
@@ -567,11 +576,12 @@ pub fn locate_executor_arm64(image: &Image) -> Result<(usize, usize), String> {
     Ok((rewrite_fn, try_alloc))
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate(image: &Image) -> Result<Targets, String> {
     if image.arm64 {
         locate_arm64(image)
     } else {
-        Err("x86_64 slash command autocomplete locator pending PE/ELF verification".to_owned())
+        Err("built-in command collector locator reads only arm64 code".to_owned())
     }
 }
 
@@ -632,7 +642,7 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(not(target_arch = "aarch64"))]
 pub fn install(_image: &Image) -> String {
-    "commands: x86_64 hook pending PE/ELF verification".to_owned()
+    "commands: off on x86_64, the built-in command collector and executor are located on arm64 only".to_owned()
 }
 
 #[cfg(test)]
