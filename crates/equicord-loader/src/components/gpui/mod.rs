@@ -11,21 +11,21 @@ use crate::components::artwork;
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::image::{choose, Image, Survivors};
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
-use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
 #[cfg(target_arch = "x86_64")]
 pub use locate::abi;
 pub use locate::{
     anchor, asset_loader, branch_target, call_target, install, mana_asset_loader, readiness, sidebar, SharedString,
     Sidebar,
 };
+use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
 use locate::{Basics, Builders, RasterArg, Style, BASICS, PREPARED};
-pub use modal::{
-    close_view_modal, open_custom_view_modal, open_plugin_confirm, open_plugin_info, open_view_modal, prepare_modals,
-    redraw_view, remember_workspace, set_view_modal_meta, Ask, MODAL_SIZE_LG, MODAL_SIZE_MD,
-    MODAL_SIZE_SM, MODAL_SIZE_XL,
-};
 #[cfg(any(windows, target_os = "macos"))]
 pub use modal::ViewRefusal;
+pub use modal::{
+    close_view_modal, open_custom_view_modal, open_plugin_confirm, open_plugin_info, open_view_modal, prepare_modals,
+    redraw_view, remember_workspace, set_view_modal_meta, Ask, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM,
+    MODAL_SIZE_XL,
+};
 pub use widgets::Choice;
 
 #[repr(C, align(8))]
@@ -79,7 +79,12 @@ static SWITCH_CALLBACK: CallbackVtable = CallbackVtable::new(on_switch as *const
 static BUTTON_CALLBACK: CallbackVtable = CallbackVtable::new(on_button as *const c_void);
 static BUTTON_FOR_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_for as *const c_void);
 
-unsafe extern "C-unwind" fn on_switch(action: *const [usize; 3], checked: bool, _window: *mut c_void, _app: *mut c_void) {
+unsafe extern "C-unwind" fn on_switch(
+    action: *const [usize; 3],
+    checked: bool,
+    _window: *mut c_void,
+    _app: *mut c_void,
+) {
     // SAFETY: our GPUI closure captures a change handler and the &'static str id it is called with.
     unsafe {
         let [change, id, len] = *action;
@@ -91,7 +96,12 @@ unsafe extern "C-unwind" fn on_switch(action: *const [usize; 3], checked: bool, 
     }
 }
 
-unsafe extern "C-unwind" fn on_button(action: *const usize, _event: *const c_void, _window: *mut c_void, _app: *mut c_void) {
+unsafe extern "C-unwind" fn on_button(
+    action: *const usize,
+    _event: *const c_void,
+    _window: *mut c_void,
+    _app: *mut c_void,
+) {
     // SAFETY: our GPUI closure captures one function pointer of this type.
     let click: fn() = unsafe { transmute(*action) };
     click();
@@ -368,12 +378,15 @@ fn prepare_clipboard_arm64(image: &Image) -> Result<(usize, usize, [usize; 2], [
         let stores: Vec<usize> = insns
             .windows(2)
             .filter_map(|w| {
-                let [(_, Ins::Mov { rd, imm: u64::MAX }), (store_pc, Ins::Store {
-                    rt,
-                    size: 8,
-                    simd: false,
-                    ..
-                })] = w
+                let [(_, Ins::Mov { rd, imm: u64::MAX }), (
+                    store_pc,
+                    Ins::Store {
+                        rt,
+                        size: 8,
+                        simd: false,
+                        ..
+                    },
+                )] = w
                 else {
                     return None;
                 };
@@ -430,7 +443,11 @@ fn prepare_clipboard_arm64(image: &Image) -> Result<(usize, usize, [usize; 2], [
                     let [(read_pc, Ins::Bl(read_target)), ..] = w else {
                         return None;
                     };
-                    let rest = if matches!(w[1].1, Ins::Load { .. }) { &w[2..] } else { &w[1..3] };
+                    let rest = if matches!(w[1].1, Ins::Load { .. }) {
+                        &w[2..]
+                    } else {
+                        &w[1..3]
+                    };
                     let [(cmp_pc, cmp_ins), (br_pc, Ins::BCond { cond: 0, .. })] = rest else {
                         return None;
                     };
@@ -460,7 +477,10 @@ fn prepare_clipboard_arm64(image: &Image) -> Result<(usize, usize, [usize; 2], [
             let insns = decode_arm64(image, start, end - start).ok()?;
             let first_bl = insns.iter().position(|&(_, ins)| matches!(ins, Ins::Bl(_)))?;
             let mut branches = insns[first_bl + 1..].iter().filter_map(|&(_, ins)| match ins {
-                Ins::BCond { cond: 0, target } | Ins::Cbz { nonzero: false, target, .. } => Some(target),
+                Ins::BCond { cond: 0, target }
+                | Ins::Cbz {
+                    nonzero: false, target, ..
+                } => Some(target),
                 _ => None,
             });
             let (item, both) = (follow(branches.next()?, 2)?, follow(branches.next()?, 4)?);
@@ -632,9 +652,9 @@ fn prepare_hover_arm64(
             let default = *calls(element).first()?;
             let (start, end) = image.function_bounds(element)?;
             let insns = decode_arm64(image, start, end - start).ok()?;
-            let at = insns.iter().position(|&(pc, ins)| {
-                matches!(ins, Ins::Bl(target) if unwrap_arm64_call(image, pc, target) == Some(default))
-            })?;
+            let at = insns.iter().position(
+                |&(pc, ins)| matches!(ins, Ins::Bl(target) if unwrap_arm64_call(image, pc, target) == Some(default)),
+            )?;
             let buffer = insns[..at].iter().rev().find_map(|&(_, ins)| match ins {
                 Ins::Add {
                     rd: 8,
@@ -645,12 +665,15 @@ fn prepare_hover_arm64(
                 _ => None,
             })?;
             insns[at..].windows(2).find_map(|pair| match pair {
-                [(_, Ins::Add {
-                    rd: 1,
-                    rn,
-                    imm,
-                    flags: false,
-                }), (_, Ins::Mov { rd: 2, imm: size })]
+                [(
+                    _,
+                    Ins::Add {
+                        rd: 1,
+                        rn,
+                        imm,
+                        flags: false,
+                    },
+                ), (_, Ins::Mov { rd: 2, imm: size })]
                     if (*rn, *imm) == buffer =>
                 {
                     Some((default, *size as usize))
@@ -1042,7 +1065,10 @@ fn prepare_dismiss_arm64(image: &Image, into_any: usize) -> Result<(usize, usize
                     simd: false,
                     ..
                 } => has_pair = true,
-                Ins::MovReg { rm: 3, .. } | Ins::Store { rt: 3, .. } | Ins::StorePair { rt: 3, .. } | Ins::StorePair { rt2: 3, .. } => {
+                Ins::MovReg { rm: 3, .. }
+                | Ins::Store { rt: 3, .. }
+                | Ins::StorePair { rt: 3, .. }
+                | Ins::StorePair { rt2: 3, .. } => {
                     reads_x3 = true;
                 }
                 _ => {}
@@ -1095,19 +1121,25 @@ fn prepare_dismiss_arm64(image: &Image, into_any: usize) -> Result<(usize, usize
     let mouse_down = body(paint)
         .windows(2)
         .find_map(|pair| {
-            let [(_, Ins::Add {
-                rn: base,
-                imm,
-                flags: false,
-                ..
-            }), (_, Ins::Load {
-                rn: lbase,
-                offset,
-                size: 8,
-                mode: Addressing::Offset,
-                simd: false,
-                ..
-            })] = pair
+            let [(
+                _,
+                Ins::Add {
+                    rn: base,
+                    imm,
+                    flags: false,
+                    ..
+                },
+            ), (
+                _,
+                Ins::Load {
+                    rn: lbase,
+                    offset,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                    ..
+                },
+            )] = pair
             else {
                 return None;
             };
@@ -1121,12 +1153,12 @@ fn prepare_dismiss_arm64(image: &Image, into_any: usize) -> Result<(usize, usize
     let element_id = into_body
         .windows(2)
         .filter_map(|pair| {
-            let [(_, Ins::Adrp { rd, page }), (_, Ins::Add {
-                rn,
-                imm,
-                flags: false,
-                ..
-            })] = pair
+            let [(_, Ins::Adrp { rd, page }), (
+                _,
+                Ins::Add {
+                    rn, imm, flags: false, ..
+                },
+            )] = pair
             else {
                 return None;
             };
@@ -1149,19 +1181,25 @@ fn prepare_dismiss_arm64(image: &Image, into_any: usize) -> Result<(usize, usize
             }
             let insns = decode_arm64(image, layout, 0x100).ok()?;
             insns.windows(2).find_map(|pair| {
-                let [(_, Ins::Load {
-                    rt,
-                    rn,
-                    offset,
-                    size: 1,
-                    mode: Addressing::Offset,
-                    simd: false,
-                }), (_, Ins::Add {
-                    rd: 31,
-                    rn: crn,
-                    imm: -0xff,
-                    flags: true,
-                })] = pair
+                let [(
+                    _,
+                    Ins::Load {
+                        rt,
+                        rn,
+                        offset,
+                        size: 1,
+                        mode: Addressing::Offset,
+                        simd: false,
+                    },
+                ), (
+                    _,
+                    Ins::Add {
+                        rd: 31,
+                        rn: crn,
+                        imm: -0xff,
+                        flags: true,
+                    },
+                )] = pair
                 else {
                     return None;
                 };
@@ -1278,7 +1316,12 @@ fn prepare_button_fields_arm64(image: &Image, button_size: usize) -> Result<(usi
         .enumerate()
         .rev()
         .find_map(|(i, &(_, ins))| match ins {
-            Ins::Tbz { rt, bit: 0, nonzero: false, .. } => Some((i, rt)),
+            Ins::Tbz {
+                rt,
+                bit: 0,
+                nonzero: false,
+                ..
+            } => Some((i, rt)),
             _ => None,
         })
         .ok_or("subscribed flag test missing")?;
@@ -1298,7 +1341,15 @@ fn prepare_button_fields_arm64(image: &Image, button_size: usize) -> Result<(usi
             )
         })
         .ok_or("button disabled field missing")?;
-    let (_, Ins::Store { rn: store_base, offset: store_off, .. }) = insns[store_idx] else {
+    let (
+        _,
+        Ins::Store {
+            rn: store_base,
+            offset: store_off,
+            ..
+        },
+    ) = insns[store_idx]
+    else {
         unreachable!();
     };
     let disabled = if store_base == 31 {
@@ -1468,7 +1519,13 @@ fn prepare_controls(image: &Image) -> Result<(), String> {
 }
 
 fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
-    let builders = locate::builders(image, basics, size_of::<Switch>(), size_of::<Button>(), size_of::<Svg>())?;
+    let builders = locate::builders(
+        image,
+        basics,
+        size_of::<Switch>(),
+        size_of::<Button>(),
+        size_of::<Svg>(),
+    )?;
     let switches = direct_calls(image, anchor(image, b"a11y-image-descriptions")?, 0x300, false)?;
     let (args, _) = locate::abi(image);
     // On Linux the setter sits one call below a wrapper. A setter can also drop the old value through a helper
@@ -1482,19 +1539,25 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
                     .take_while(|&(_, ins)| !matches!(ins, Ins::Ret))
                     .collect();
                 insns.windows(2).find_map(|window| {
-                    let [(_, Ins::Load {
-                        rt,
-                        rn,
-                        offset,
-                        size: 1,
-                        simd: false,
-                        ..
-                    }), (_, Ins::Add {
-                        rd: 31,
-                        rn: crn,
-                        imm: -0xff,
-                        flags: true,
-                    })] = window
+                    let [(
+                        _,
+                        Ins::Load {
+                            rt,
+                            rn,
+                            offset,
+                            size: 1,
+                            simd: false,
+                            ..
+                        },
+                    ), (
+                        _,
+                        Ins::Add {
+                            rd: 31,
+                            rn: crn,
+                            imm: -0xff,
+                            flags: true,
+                        },
+                    )] = window
                     else {
                         return None;
                     };
@@ -1555,7 +1618,9 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
                 .into_iter()
                 .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
                 .filter(|ins| {
-                    ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == args[1] && ins.memory_index() == Register::None
+                    ins.mnemonic() == Mnemonic::Lea
+                        && ins.memory_base() == args[1]
+                        && ins.memory_index() == Register::None
                 })
                 .map(|ins| ins.memory_displacement64() as usize)
                 .last()
@@ -2821,7 +2886,8 @@ mod tests {
                 continue;
             };
             let basics = locate::basics(&image).unwrap();
-            let (default, style, behaviour, scroll, size) = prepare_hover(&image, basics.text_block, basics.div_new).unwrap();
+            let (default, style, behaviour, scroll, size) =
+                prepare_hover(&image, basics.text_block, basics.div_new).unwrap();
             let mut pins = Pins::open(&image, "gpui.hover");
             pins.address("default_style", default);
             pins.pin("style_offset", Offset(style));

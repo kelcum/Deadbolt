@@ -48,7 +48,10 @@ pub struct MiddleClickTweaksTargets {
 pub fn locate_middle_click_tweaks(image: &Image) -> Result<MiddleClickTweaksTargets, String> {
     let shims = functions_referencing(image, b"openURL:\0");
     if shims.len() != 1 {
-        return Err(format!("NSWorkspace::openURL: shim not unique ({} matches)", shims.len()));
+        return Err(format!(
+            "NSWorkspace::openURL: shim not unique ({} matches)",
+            shims.len()
+        ));
     }
     let shim = *shims.iter().next().unwrap();
     let mut callers: Vec<usize> = image
@@ -227,17 +230,12 @@ extern "C" fn mac_open_url_detour(platform: *const c_void, url_ptr: *const u8, u
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" fn platform_open_url_detour(
-    this: *const c_void,
-    url_ptr: *const u8,
-    url_len: usize,
-) -> *mut c_void {
+extern "C" fn platform_open_url_detour(this: *const c_void, url_ptr: *const u8, url_len: usize) -> *mut c_void {
     if should_block_middle_click_url(url_ptr, url_len) {
         return std::ptr::null_mut();
     }
     let orig = PLATFORM_OPEN_URL_TRAMP.load(Ordering::Acquire);
-    let f: extern "C" fn(*const c_void, *const u8, usize) -> *mut c_void =
-        unsafe { std::mem::transmute(orig) };
+    let f: extern "C" fn(*const c_void, *const u8, usize) -> *mut c_void = unsafe { std::mem::transmute(orig) };
     f(this, url_ptr, url_len)
 }
 

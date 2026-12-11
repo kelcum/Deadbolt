@@ -37,9 +37,9 @@ pub fn locate_no_typing_animation(image: &Image) -> Result<NoTypingAnimationTarg
         .flat_map(|file| image.functions_at_column(file, 9))
     {
         for (site, callee) in image.calls_in(rs, re) {
-            let has_store_s0 = (4usize..=12)
-                .step_by(4)
-                .any(|off| site + off + 4 <= re && read_u32(image, site + off).is_some_and(|w| (w & 0xffc0_001f) == 0xbd00_0000));
+            let has_store_s0 = (4usize..=12).step_by(4).any(|off| {
+                site + off + 4 <= re && read_u32(image, site + off).is_some_and(|w| (w & 0xffc0_001f) == 0xbd00_0000)
+            });
             if has_store_s0 {
                 hits.push((rs, callee));
             }
@@ -248,10 +248,7 @@ pub fn install(image: &Image) -> String {
                 *TYPING_PULSE_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some((config, original));
                 apply_typing_pulse_config();
                 settings_model::on_change(on_typing_setting_change);
-                format!(
-                    "NoTypingAnimation: patched pulse config at {:#x}",
-                    config - image.base
-                )
+                format!("NoTypingAnimation: patched pulse config at {:#x}", config - image.base)
             }
             None => format!(
                 "NoTypingAnimation: pulse config at {:#x} unreadable",

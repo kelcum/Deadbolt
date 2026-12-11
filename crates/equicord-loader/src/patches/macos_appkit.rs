@@ -222,9 +222,8 @@ extern "C" fn set_title_detour(this: Id, sel: Sel, title: Id) {
             let sel_set_bg = SEL_SET_BG_COLOR.load(Ordering::Relaxed) as Sel;
             if !color_cls.is_null() && !sel_srgb.is_null() && !sel_set_bg.is_null() {
                 // SAFETY: `this` is a live `NSWindow*` and `color_cls` is `NSColor`.
-                let color = unsafe {
-                    msg_send_srgb_color(color_cls, sel_srgb, f64::from(r), f64::from(g), f64::from(b), 1.0)
-                };
+                let color =
+                    unsafe { msg_send_srgb_color(color_cls, sel_srgb, f64::from(r), f64::from(g), f64::from(b), 1.0) };
                 if !color.is_null() {
                     unsafe { msg_send_void_id(this, sel_set_bg, color) };
                 }

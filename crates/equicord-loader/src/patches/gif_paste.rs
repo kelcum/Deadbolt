@@ -70,13 +70,15 @@ extern "C-unwind" fn gif_paste_detour(
 
 pub fn install(image: &Image) -> String {
     match locate_gif_paste(image) {
-        Ok(target) => match unsafe { Hook::install(target, gif_paste_detour as *const () as usize, &GIF_PASTE_TRAMP) } {
-            Ok(h) => {
-                std::mem::forget(h);
-                format!("GifPaste: hooked on_gif_picked at {:#x}", target - image.base)
+        Ok(target) => {
+            match unsafe { Hook::install(target, gif_paste_detour as *const () as usize, &GIF_PASTE_TRAMP) } {
+                Ok(h) => {
+                    std::mem::forget(h);
+                    format!("GifPaste: hooked on_gif_picked at {:#x}", target - image.base)
+                }
+                Err(e) => format!("GifPaste: hook failed: {e}"),
             }
-            Err(e) => format!("GifPaste: hook failed: {e}"),
-        },
+        }
         Err(e) => format!("GifPaste: {e}"),
     }
 }

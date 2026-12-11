@@ -245,7 +245,12 @@ static VIEW_CLOSE_CALLBACK: CallbackVtable = CallbackVtable::new(on_view_close a
 static CLOSE_VIEW_CALLBACK: CallbackVtable = CallbackVtable::new(on_close_view as *const c_void);
 static PROFILE_CALLBACK: CallbackVtable = CallbackVtable::new(on_profile as *const c_void);
 
-unsafe extern "C-unwind" fn on_info(action: *const [usize; 3], _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
+unsafe extern "C-unwind" fn on_info(
+    action: *const [usize; 3],
+    _event: *const c_void,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
     // SAFETY: our GPUI closure captures a content handler and the &'static str it is called with.
     let (title, message) = unsafe {
         let [content, id, len] = *action;
@@ -394,7 +399,12 @@ static ASK_CALLBACK: CallbackVtable = CallbackVtable::new(on_ask as *const c_voi
 static ASK_OPEN_CALLBACK: CallbackVtable = CallbackVtable::new(on_ask_workspace as *const c_void);
 static ASKED_CALLBACK: CallbackVtable = CallbackVtable::new(on_asked as *const c_void);
 
-unsafe extern "C-unwind" fn on_ask(action: *const usize, _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
+unsafe extern "C-unwind" fn on_ask(
+    action: *const usize,
+    _event: *const c_void,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
     // SAFETY: our GPUI closure captures a &'static Ask.
     update_workspace(app, unsafe { *action } as *mut c_void, &ASK_OPEN_CALLBACK);
 }
@@ -663,7 +673,11 @@ pub fn open_plugin_confirm(id: u64, owner: String, title: String, message: Strin
         confirm: Box::leak(confirm.into_boxed_str()),
     };
     crate::api::notifications::run_on_app(move |app| {
-        update_workspace(app, (&req as *const PluginConfirm).cast_mut().cast(), &PLUGIN_CONFIRM_OPEN_CALLBACK);
+        update_workspace(
+            app,
+            (&req as *const PluginConfirm).cast_mut().cast(),
+            &PLUGIN_CONFIRM_OPEN_CALLBACK,
+        );
     })
 }
 
@@ -707,7 +721,12 @@ unsafe fn eq_call_pair(arg: *const [u64; 2], target: usize, out: *mut [u64; 2]) 
     *out = [pair.0 as u64, pair.1 as u64];
 }
 
-unsafe extern "C-unwind" fn on_profile(action: *const usize, _event: *const c_void, window: *mut c_void, app: *mut c_void) {
+unsafe extern "C-unwind" fn on_profile(
+    action: *const usize,
+    _event: *const c_void,
+    window: *mut c_void,
+    app: *mut c_void,
+) {
     let mut data = [unsafe { *action }, window as usize];
     update_workspace(app, data.as_mut_ptr().cast(), &PROFILE_OPEN_CALLBACK);
 }
@@ -1159,7 +1178,12 @@ unsafe fn synthesize_weak_workspace(app: *mut c_void) -> Option<[u8; 0x20]> {
         return None;
     }
     let entities_off = entity_read()?.lookup.entities;
-    let cand = unsafe { (app as *const u8).add(entities_off + 0x40).cast::<usize>().read_unaligned() };
+    let cand = unsafe {
+        (app as *const u8)
+            .add(entities_off + 0x40)
+            .cast::<usize>()
+            .read_unaligned()
+    };
     if cand < 0x1000_0000 || (cand & 7) != 0 || cand == usize::MAX {
         return None;
     }
@@ -1249,7 +1273,12 @@ unsafe fn synthesize_weak_workspace(app: *mut c_void) -> Option<[u8; 0x20]> {
     Some(out)
 }
 
-unsafe extern "C-unwind" fn on_view(action: *const [usize; 3], _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
+unsafe extern "C-unwind" fn on_view(
+    action: *const [usize; 3],
+    _event: *const c_void,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
     // SAFETY: our GPUI closure captures a content builder and the &'static str it is called with.
     unsafe {
         let [content, name, len] = *action;
@@ -1343,7 +1372,12 @@ unsafe extern "C-unwind" fn eq_render_view_arm64(
     render_view(sret, view, window, app);
 }
 
-unsafe extern "C-unwind" fn render_view(sret: *mut u8, view: *const u8, window: *mut c_void, _app: *mut c_void) -> *mut u8 {
+unsafe extern "C-unwind" fn render_view(
+    sret: *mut u8,
+    view: *const u8,
+    window: *mut c_void,
+    _app: *mut c_void,
+) -> *mut u8 {
     struct RenderCtxGuard;
     impl Drop for RenderCtxGuard {
         fn drop(&mut self) {
@@ -1648,18 +1682,24 @@ fn host_key_thunk_arm64(image: &Image, site: usize) -> Result<usize, String> {
         _ => return Err(format!("{site:#x} is not a read then jump thunk")),
     };
     let helper = match decode_arm64(image, leaf, 0x20)?.as_slice() {
-        [(_, Ins::Load {
-            rt,
-            rn: 0,
-            size: 8,
-            simd: false,
-            ..
-        }), (_, Ins::Add {
-            rd: 1,
-            rn: 0,
-            flags: false,
-            ..
-        }), (_, Ins::MovReg { rd: 0, rm }), (_, Ins::B(helper)), ..]
+        [(
+            _,
+            Ins::Load {
+                rt,
+                rn: 0,
+                size: 8,
+                simd: false,
+                ..
+            },
+        ), (
+            _,
+            Ins::Add {
+                rd: 1,
+                rn: 0,
+                flags: false,
+                ..
+            },
+        ), (_, Ins::MovReg { rd: 0, rm }), (_, Ins::B(helper)), ..]
             if rm == rt =>
         {
             *helper
@@ -1676,7 +1716,9 @@ fn host_key_thunk_arm64(image: &Image, site: usize) -> Result<usize, String> {
     let used = callers(image, start).into_iter().any(|caller| {
         decode_arm64(image, caller, 0x1c).is_ok_and(|after| {
             after.iter().skip(1).take(5).any(|&(_, ins)| match ins {
-                Ins::MovReg { rm: 1, .. } | Ins::Store { rt: 1, .. } | Ins::StorePair { rt: 1, .. }
+                Ins::MovReg { rm: 1, .. }
+                | Ins::Store { rt: 1, .. }
+                | Ins::StorePair { rt: 1, .. }
                 | Ins::StorePair { rt2: 1, .. } => true,
                 Ins::Bl(helper) => decode_arm64(image, helper, 0x18).is_ok_and(|h| {
                     h.iter()
@@ -1888,18 +1930,16 @@ fn prepare_avatars_arm64(image: &Image) -> Result<Avatars, String> {
         .filter(|&at| {
             decode_arm64(image, at, 0xc0).is_ok_and(|body| {
                 body.windows(2).any(|pair| {
-                    let [(_, Ins::Adrp { rd, page }), (_, Ins::Add {
-                        rn,
-                        imm,
-                        flags: false,
-                        ..
-                    })] = pair
+                    let [(_, Ins::Adrp { rd, page }), (
+                        _,
+                        Ins::Add {
+                            rn, imm, flags: false, ..
+                        },
+                    )] = pair
                     else {
                         return false;
                     };
-                    rn == rd
-                        && *imm >= 0
-                        && image.read(page.wrapping_add(*imm as usize), name.len()) == Some(&name[..])
+                    rn == rd && *imm >= 0 && image.read(page.wrapping_add(*imm as usize), name.len()) == Some(&name[..])
                 })
             })
         })
@@ -2194,21 +2234,27 @@ fn profile_at_arm64(image: &Image, api: usize, site: usize) -> Result<Profile, S
     let flag = body
         .windows(2)
         .find_map(|pair| {
-            let [(_, Ins::Store {
-                rt: r0,
-                rn: b0,
-                offset: o0,
-                size: 1,
-                mode: Addressing::Offset,
-                simd: false,
-            }), (_, Ins::Store {
-                rt: 31,
-                rn: b1,
-                offset: o1,
-                size: 1 | 2,
-                mode: Addressing::Offset,
-                simd: false,
-            })] = pair
+            let [(
+                _,
+                Ins::Store {
+                    rt: r0,
+                    rn: b0,
+                    offset: o0,
+                    size: 1,
+                    mode: Addressing::Offset,
+                    simd: false,
+                },
+            ), (
+                _,
+                Ins::Store {
+                    rt: 31,
+                    rn: b1,
+                    offset: o1,
+                    size: 1 | 2,
+                    mode: Addressing::Offset,
+                    simd: false,
+                },
+            )] = pair
             else {
                 return None;
             };
@@ -2458,10 +2504,7 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
         for &(_, ins) in &setter {
             match ins {
                 Ins::Add {
-                    rn,
-                    imm,
-                    flags: false,
-                    ..
+                    rn, imm, flags: false, ..
                 } if value_at.is_none() && rn < 29 && imm > 0 => value_at = Some(imm as usize),
                 Ins::Mov { rd: 2, imm } if field_size.is_none() && imm > 0 && imm < 0x1000 => {
                     field_size = Some(imm as usize);
@@ -2471,10 +2514,7 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
                         for &(_, hi) in &h {
                             match hi {
                                 Ins::Add {
-                                    rn,
-                                    imm,
-                                    flags: false,
-                                    ..
+                                    rn, imm, flags: false, ..
                                 } if value_at.is_none() && rn < 29 && imm > 0 => value_at = Some(imm as usize),
                                 Ins::Mov { rd: 2, imm } if field_size.is_none() && imm > 0 && imm < 0x1000 => {
                                     field_size = Some(imm as usize);
@@ -2862,12 +2902,15 @@ fn prepare_views_arm64(image: &Image, api: usize) -> Result<Views, String> {
         let (_, ins) = setter_insns[i];
         match ins {
             Ins::Adrp { rd, page } => {
-                if let Some(&(_, Ins::Add {
-                    rd: rd2,
-                    rn,
-                    imm,
-                    flags: false,
-                })) = setter_insns.get(i + 1)
+                if let Some(&(
+                    _,
+                    Ins::Add {
+                        rd: rd2,
+                        rn,
+                        imm,
+                        flags: false,
+                    },
+                )) = setter_insns.get(i + 1)
                 {
                     if rn == rd && imm >= 0 {
                         lea = Some((rd2, page.wrapping_add(imm as usize)));
@@ -2961,18 +3004,22 @@ fn prepare_views_arm64(image: &Image, api: usize) -> Result<Views, String> {
                 .windows(2)
                 .rev()
                 .find_map(|w| {
-                    let [(_, Ins::Cbz {
-                        rt: 0,
-                        nonzero: false,
-                        ..
-                    }), (_, Ins::Load {
-                        rn: 0,
-                        offset,
-                        size: 8,
-                        mode: Addressing::Offset,
-                        simd: false,
-                        ..
-                    })] = w
+                    let [(
+                        _,
+                        Ins::Cbz {
+                            rt: 0, nonzero: false, ..
+                        },
+                    ), (
+                        _,
+                        Ins::Load {
+                            rn: 0,
+                            offset,
+                            size: 8,
+                            mode: Addressing::Offset,
+                            simd: false,
+                            ..
+                        },
+                    )] = w
                     else {
                         return None;
                     };
@@ -3071,12 +3118,15 @@ fn locate_unlock_shared_slow_arm64(image: &Image, upgrade: usize) -> Option<usiz
     };
     let mut hits = Vec::new();
     for win in insns.windows(2) {
-        let [(_, Ins::Add {
-            rd: 31,
-            imm: -0x12,
-            flags: true,
-            ..
-        }), (br_pc, Ins::BCond { cond, target })] = win
+        let [(
+            _,
+            Ins::Add {
+                rd: 31,
+                imm: -0x12,
+                flags: true,
+                ..
+            },
+        ), (br_pc, Ins::BCond { cond, target })] = win
         else {
             continue;
         };
@@ -3396,7 +3446,10 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
                         && ins.immediate32() as usize == name.len()
                 });
                 (lea.op0_register() == args[2] && length).then_some(())?;
-                direct_calls(image, rest[call].ip() as usize, rest[call].len(), false).ok()?.first().copied()
+                direct_calls(image, rest[call].ip() as usize, rest[call].len(), false)
+                    .ok()?
+                    .first()
+                    .copied()
             })
             .collect();
         // A few go through a wrapper that forwards to it, so keep the callee most of them use.
@@ -3441,7 +3494,9 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
         .filter_map(|reset| {
             // The opener that calls the builder and then the wrapper may be inlined into the dialog.
             let calls = direct_calls(image, reset, 0x100, false).ok()?;
-            let openers = calls.iter().filter_map(|&opener| direct_calls(image, opener, 0x80, false).ok());
+            let openers = calls
+                .iter()
+                .filter_map(|&opener| direct_calls(image, opener, 0x80, false).ok());
             [calls.clone()].into_iter().chain(openers).find_map(|calls| {
                 calls.windows(2).find_map(|pair| {
                     let [builder, wrapper] = pair else {
@@ -3520,18 +3575,24 @@ fn modals_arm64(image: &Image, settings_section: usize) -> Result<Modals, String
             let body = decode_arm64(image, target, 0x60).ok()?;
             let mut zero_tested = Vec::new();
             for pair in body.windows(2) {
-                if let [(_, Ins::Load {
-                    rt,
-                    rn: 0,
-                    offset,
-                    size: 4,
-                    mode: Addressing::Offset,
-                    simd: false,
-                }), (_, Ins::Cbz {
-                    rt: crt,
-                    nonzero: false,
-                    ..
-                })] = pair
+                if let [(
+                    _,
+                    Ins::Load {
+                        rt,
+                        rn: 0,
+                        offset,
+                        size: 4,
+                        mode: Addressing::Offset,
+                        simd: false,
+                    },
+                ), (
+                    _,
+                    Ins::Cbz {
+                        rt: crt,
+                        nonzero: false,
+                        ..
+                    },
+                )] = pair
                 {
                     if *offset > 0 && *crt == *rt {
                         zero_tested.push(*offset as usize);
@@ -3559,12 +3620,15 @@ fn modals_arm64(image: &Image, settings_section: usize) -> Result<Modals, String
         .windows(2)
         .find_map(|pair| {
             let body = decode_arm64(image, pair[1].1, 8).ok()?;
-            let [(_, Ins::Add {
-                rd: 0,
-                rn: 0,
-                imm,
-                flags: false,
-            }), (_, Ins::B(_))] = body.as_slice()
+            let [(
+                _,
+                Ins::Add {
+                    rd: 0,
+                    rn: 0,
+                    imm,
+                    flags: false,
+                },
+            ), (_, Ins::B(_))] = body.as_slice()
             else {
                 return None;
             };
@@ -3591,12 +3655,18 @@ fn modals_arm64(image: &Image, settings_section: usize) -> Result<Modals, String
             let has_vtable = pre.windows(2).any(|w| {
                 matches!(
                     w,
-                    [(_, Ins::Adrp { rd: 5, .. }), (_, Ins::Add {
-                        rd: 5,
-                        rn: 5,
-                        flags: false,
-                        ..
-                    })]
+                    [
+                        (_, Ins::Adrp { rd: 5, .. }),
+                        (
+                            _,
+                            Ins::Add {
+                                rd: 5,
+                                rn: 5,
+                                flags: false,
+                                ..
+                            }
+                        )
+                    ]
                 )
             });
             if !has_vtable {
@@ -3645,18 +3715,22 @@ fn modals_arm64(image: &Image, settings_section: usize) -> Result<Modals, String
             };
             let wrapper_code = decode_arm64(image, *wrapper, 0x80).ok()?;
             let (at, api, confirm) = wrapper_code.windows(3).enumerate().find_map(|(i, w)| {
-                let [(pc, Ins::Bl(target)), (_, Ins::Cbz {
-                    rt: 0,
-                    nonzero: false,
-                    ..
-                }), (_, Ins::Load {
-                    rn: 0,
-                    offset,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                    ..
-                })] = w
+                let [(pc, Ins::Bl(target)), (
+                    _,
+                    Ins::Cbz {
+                        rt: 0, nonzero: false, ..
+                    },
+                ), (
+                    _,
+                    Ins::Load {
+                        rn: 0,
+                        offset,
+                        size: 8,
+                        mode: Addressing::Offset,
+                        simd: false,
+                        ..
+                    },
+                )] = w
                 else {
                     return None;
                 };
@@ -3949,14 +4023,17 @@ fn confirm_labels(image: &Image, modals: &Modals, labels: usize) -> Result<Confi
             .windows(2)
             .enumerate()
             .find_map(|(i, w)| {
-                let [(_, Ins::Mov { rd, imm: 2 }), (_, Ins::Store {
-                    rt,
-                    rn,
-                    offset,
-                    size: 1,
-                    mode: Addressing::Offset,
-                    simd: false,
-                })] = w
+                let [(_, Ins::Mov { rd, imm: 2 }), (
+                    _,
+                    Ins::Store {
+                        rt,
+                        rn,
+                        offset,
+                        size: 1,
+                        mode: Addressing::Offset,
+                        simd: false,
+                    },
+                )] = w
                 else {
                     return None;
                 };
@@ -4305,39 +4382,54 @@ fn confirm_records_arm64(image: &Image, modals: &Modals) -> Result<Confirm, Stri
     let message_drop = message_drop.ok_or("confirm body drop calls nothing")?;
     let cancel_insns = decode_arm64(image, cancel_drop, 0x14)?;
     let option = match cancel_insns.as_slice() {
-        [(_, Ins::Load {
-            rt,
-            rn: 0,
-            offset,
-            size: 8,
-            mode: Addressing::PostIndex,
-            simd: false,
-        }), (_, Ins::Cbz {
-            rt: crt,
-            nonzero: false,
-            ..
-        }), (_, Ins::B(dest)), ..]
+        [(
+            _,
+            Ins::Load {
+                rt,
+                rn: 0,
+                offset,
+                size: 8,
+                mode: Addressing::PostIndex,
+                simd: false,
+            },
+        ), (
+            _,
+            Ins::Cbz {
+                rt: crt,
+                nonzero: false,
+                ..
+            },
+        ), (_, Ins::B(dest)), ..]
             if *rt == *crt && *offset > 0 && *dest == message_drop =>
         {
             *offset as usize
         }
-        [(_, Ins::Load {
-            rt,
-            rn: 0,
-            offset: 0,
-            size: 8,
-            mode: Addressing::Offset,
-            simd: false,
-        }), (_, Ins::Cbz {
-            rt: crt,
-            nonzero: false,
-            ..
-        }), (_, Ins::Add {
-            rd: 0,
-            rn: 0,
-            imm,
-            flags: false,
-        }), (_, Ins::B(dest)), ..]
+        [(
+            _,
+            Ins::Load {
+                rt,
+                rn: 0,
+                offset: 0,
+                size: 8,
+                mode: Addressing::Offset,
+                simd: false,
+            },
+        ), (
+            _,
+            Ins::Cbz {
+                rt: crt,
+                nonzero: false,
+                ..
+            },
+        ), (
+            _,
+            Ins::Add {
+                rd: 0,
+                rn: 0,
+                imm,
+                flags: false,
+            },
+        ), (_, Ins::B(dest)), ..]
             if *rt == *crt && *imm > 0 && *dest == message_drop =>
         {
             *imm as usize
@@ -4413,11 +4505,7 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
     // SAFETY: `modals.update` is Phoenix's 6-arg `App::update_entity` with standard C ABI;
     // `detour_update_entity` passively captures the Workspace entity ID and forwards all arguments.
     match unsafe {
-        crate::utils::hook::Hook::install(
-            modals.update,
-            detour_update_entity as *const () as usize,
-            &UPDATE_TRAMP,
-        )
+        crate::utils::hook::Hook::install(modals.update, detour_update_entity as *const () as usize, &UPDATE_TRAMP)
     } {
         Ok(hook) => {
             std::mem::forget(hook);
@@ -5020,7 +5108,9 @@ mod tests {
         pins.address("views.modal_any", v.modal_any);
         pins.pin("views.modal_size", Size(v.modal_size));
         pins.pin("views.on_close_offset", Offset(v.on_close));
-        let size_offset = v.size_offset.unwrap_or_else(|| panic!("{variable}: views.size_offset not found"));
+        let size_offset = v
+            .size_offset
+            .unwrap_or_else(|| panic!("{variable}: views.size_offset not found"));
         pins.pin("views.size_offset", Offset(size_offset));
 
         match confirm_body(&image, &m).unwrap_or_else(|refusal| refused("confirm", refusal)) {

@@ -415,10 +415,8 @@ pub fn install(image: &Image) -> String {
             } {
                 Ok(h) => {
                     std::mem::forget(h);
-                    *VOL_PERCEPTUAL_SITES.lock().unwrap_or_else(|e| e.into_inner()) =
-                        targets.perceptual_sites.clone();
-                    *VOL_AMPLITUDE_SITES.lock().unwrap_or_else(|e| e.into_inner()) =
-                        targets.amplitude_sites.clone();
+                    *VOL_PERCEPTUAL_SITES.lock().unwrap_or_else(|e| e.into_inner()) = targets.perceptual_sites.clone();
+                    *VOL_AMPLITUDE_SITES.lock().unwrap_or_else(|e| e.into_inner()) = targets.amplitude_sites.clone();
                     apply_volume_clamps();
                     settings_model::on_change(on_volume_setting_change);
                     format!(

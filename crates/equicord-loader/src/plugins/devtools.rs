@@ -234,7 +234,16 @@ fn locate_arm64(image: &Image) -> Result<(usize, usize, usize), String> {
         .find(|&(call, _)| {
             read_u32(call + 4)
                 .map(|w| arm64::decode(w, call + 4))
-                .is_some_and(|ins| matches!(ins, Ins::Cbz { rt: 0, nonzero: false, .. }))
+                .is_some_and(|ins| {
+                    matches!(
+                        ins,
+                        Ins::Cbz {
+                            rt: 0,
+                            nonzero: false,
+                            ..
+                        }
+                    )
+                })
         })
         .map(|(_, target)| target)
         .ok_or_else(|| format!("devtools: record resolver not found in getter {getter:#x}"))?;
@@ -257,13 +266,16 @@ fn locate_arm64(image: &Image) -> Result<(usize, usize, usize), String> {
             };
             let is_zero_branch = matches!(
                 arm64::decode(next_word, pair[0].0 + 4),
-                Ins::Cbz { rt: 0, nonzero: false, .. }
-                    | Ins::Tbz {
-                        rt: 0,
-                        bit: 0,
-                        nonzero: false,
-                        ..
-                    }
+                Ins::Cbz {
+                    rt: 0,
+                    nonzero: false,
+                    ..
+                } | Ins::Tbz {
+                    rt: 0,
+                    bit: 0,
+                    nonzero: false,
+                    ..
+                }
             );
             if is_zero_branch {
                 readiness_hits.push(pair[0].1);

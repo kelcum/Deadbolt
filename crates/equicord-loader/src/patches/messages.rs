@@ -156,12 +156,7 @@ extern "C-unwind" fn eq_messages_poll_detour(future: usize, cx: usize, out: *mut
 
 #[cfg(target_arch = "aarch64")]
 #[no_mangle]
-extern "C-unwind" fn eq_messages_create_detour(
-    text: *const u8,
-    len: usize,
-    nonce: u64,
-    out: *mut u8,
-) -> arm64::Pair {
+extern "C-unwind" fn eq_messages_create_detour(text: *const u8, len: usize, nonce: u64, out: *mut u8) -> arm64::Pair {
     let tramp = CREATE.load(Ordering::Acquire);
     let call = |text: *const u8, len: usize| {
         // SAFETY: set before entry is patched, preserving x8 (`out`).

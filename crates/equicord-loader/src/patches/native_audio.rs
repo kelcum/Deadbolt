@@ -82,11 +82,7 @@ pub fn locate_native_audio(image: &Image) -> Result<NativeAudioTargets, String> 
     }
     let sb_c = callees_through_thunks(*sb_fns.iter().next().unwrap());
     let sm_c = callees_through_thunks(*sm_fns.iter().next().unwrap());
-    let sound_thread_helpers: HashSet<usize> = sb_c
-        .intersection(&sm_c)
-        .copied()
-        .filter(|f| !s0.contains(f))
-        .collect();
+    let sound_thread_helpers: HashSet<usize> = sb_c.intersection(&sm_c).copied().filter(|f| !s0.contains(f)).collect();
 
     let mut hits = Vec::new();
     for f in s1 {
@@ -143,10 +139,7 @@ pub fn locate_native_audio(image: &Image) -> Result<NativeAudioTargets, String> 
     load_hits.sort_unstable();
     load_hits.dedup();
     let [load_bundled_sound] = load_hits[..] else {
-        return Err(format!(
-            "load_bundled_sound not unique ({} matches)",
-            load_hits.len()
-        ));
+        return Err(format!("load_bundled_sound not unique ({} matches)", load_hits.len()));
     };
 
     // Newer cores take a should-play bool in the old route slot and the route in the old fallback slot.
@@ -217,12 +210,7 @@ core::arch::global_asm!(
 #[cfg(target_arch = "aarch64")]
 extern "C-unwind" {
     fn eq_load_bundled_sound_entry();
-    fn eq_call_load_bundled_tramp(
-        name_ptr: *const u8,
-        name_len: usize,
-        sret: *mut c_void,
-        tramp: usize,
-    );
+    fn eq_call_load_bundled_tramp(name_ptr: *const u8, name_len: usize, sret: *mut c_void, tramp: usize);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -242,11 +230,7 @@ unsafe extern "C-unwind" fn load_bundled_sound_detour(
 }
 
 #[no_mangle]
-unsafe extern "C-unwind" fn eq_load_bundled_sound_detour(
-    name_ptr: *const u8,
-    name_len: usize,
-    sret: *mut c_void,
-) {
+unsafe extern "C-unwind" fn eq_load_bundled_sound_detour(name_ptr: *const u8, name_len: usize, sret: *mut c_void) {
     let tramp = LOAD_BUNDLED_SOUND_TRAMP.load(Ordering::Acquire);
     let name = if !name_ptr.is_null() && name_len > 0 && name_len <= 128 {
         std::str::from_utf8(std::slice::from_raw_parts(name_ptr, name_len)).ok()

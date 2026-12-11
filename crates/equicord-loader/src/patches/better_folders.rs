@@ -31,7 +31,10 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
         .map(|site| image.function_start(site).unwrap_or(site))
         .collect();
     if fns.len() != 1 {
-        return Err(format!("guild_folder_clicked logger not unique ({} matches)", fns.len()));
+        return Err(format!(
+            "guild_folder_clicked logger not unique ({} matches)",
+            fns.len()
+        ));
     }
     let logger = *fns.iter().next().unwrap();
     let track_fn = if image.call_refs(logger).is_empty() && (image.arm64 || image.callers(logger).is_empty()) {
@@ -361,11 +364,7 @@ pub fn install(image: &Image) -> String {
                         targets.collapse_all_guild_folders - image.base,
                     )
                 }
-                (ra, rb) => format!(
-                    "BetterFolders: hook failed (toggle={:?}, set={:?})",
-                    ra.err(),
-                    rb.err()
-                ),
+                (ra, rb) => format!("BetterFolders: hook failed (toggle={:?}, set={:?})", ra.err(), rb.err()),
             }
         }
         Err(e) => format!("BetterFolders: {e}"),

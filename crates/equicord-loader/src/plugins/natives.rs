@@ -144,11 +144,7 @@ fn play_audio(args: &Value) -> Result<Value, String> {
 
 fn speak(args: &Value) -> Result<Value, String> {
     let raw = args[0].as_str().ok_or("speak expects a text string")?;
-    let text: String = raw
-        .chars()
-        .filter(|c| !c.is_control() || *c == ' ')
-        .take(400)
-        .collect();
+    let text: String = raw.chars().filter(|c| !c.is_control() || *c == ' ').take(400).collect();
     if text.trim().is_empty() {
         return Ok(Value::Null);
     }
@@ -157,7 +153,11 @@ fn speak(args: &Value) -> Result<Value, String> {
     if volume <= 0.0 {
         return Ok(Value::Null);
     }
-    let voice = args[3].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let voice = args[3]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     std::thread::spawn(move || {
         #[cfg(target_os = "macos")]
         {
@@ -215,7 +215,11 @@ fn speak(args: &Value) -> Result<Value, String> {
 }
 
 fn open_external(args: &Value) -> Result<Value, String> {
-    let url = args[0].as_str().ok_or("openExternal expects a URL string")?.trim().to_owned();
+    let url = args[0]
+        .as_str()
+        .ok_or("openExternal expects a URL string")?
+        .trim()
+        .to_owned();
     if url.is_empty() || url.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
         return Err("openExternal URL contains invalid characters".to_owned());
     }
@@ -339,7 +343,9 @@ fn read_clipboard(_args: &Value) -> Result<Value, String> {
             .stderr(std::process::Stdio::null())
             .output()
             .ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
 
     #[cfg(target_os = "macos")]
@@ -373,9 +379,7 @@ pub(crate) fn get_debug_info(_args: &Value) -> Result<Value, String> {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
     let extension_counts = crate::api::extensions::counts();
-    let badge_count = crate::api::badges::list_plugin_badges()
-        .as_array()
-        .map_or(0, Vec::len);
+    let badge_count = crate::api::badges::list_plugin_badges().as_array().map_or(0, Vec::len);
     let notice_count = crate::api::notices::list().as_array().map_or(0, Vec::len);
     let style_count = crate::api::styles::list_styles().as_array().map_or(0, Vec::len);
     let command_count = crate::api::commands::list().as_array().map_or(0, Vec::len);
@@ -411,7 +415,11 @@ pub(crate) fn get_debug_info(_args: &Value) -> Result<Value, String> {
 }
 
 fn spawn_mpv(args: &Value) -> Result<Value, String> {
-    let url = args[0].as_str().ok_or("spawnMpv expects a URL string")?.trim().to_owned();
+    let url = args[0]
+        .as_str()
+        .ok_or("spawnMpv expects a URL string")?
+        .trim()
+        .to_owned();
     if !url.starts_with("https://") {
         return Err("spawnMpv only allows https:// URLs".to_owned());
     }
@@ -511,10 +519,7 @@ fn download_to_downloads(args: &Value) -> Result<Value, String> {
 }
 
 fn show_item_in_folder(args: &Value) -> Result<Value, String> {
-    let raw = args[0]
-        .as_str()
-        .ok_or("showItemInFolder expects a path string")?
-        .trim();
+    let raw = args[0].as_str().ok_or("showItemInFolder expects a path string")?.trim();
     let path = std::path::PathBuf::from(raw);
     if !path.is_absolute() || !path.exists() {
         return Ok(Value::Bool(false));
@@ -582,17 +587,8 @@ fn resolve_time_zone(args: &Value) -> Result<Value, String> {
             encoding: u32,
             is_external: u8,
         ) -> *const c_void;
-        fn CFStringGetCString(
-            s: *const c_void,
-            buf: *mut u8,
-            buf_size: isize,
-            encoding: u32,
-        ) -> u8;
-        fn CFTimeZoneCreateWithName(
-            alloc: *const c_void,
-            name: *const c_void,
-            try_abbrev: u8,
-        ) -> *const c_void;
+        fn CFStringGetCString(s: *const c_void, buf: *mut u8, buf_size: isize, encoding: u32) -> u8;
+        fn CFTimeZoneCreateWithName(alloc: *const c_void, name: *const c_void, try_abbrev: u8) -> *const c_void;
         fn CFTimeZoneCopyDefault() -> *const c_void;
         fn CFTimeZoneGetName(tz: *const c_void) -> *const c_void;
         fn CFTimeZoneGetSecondsFromGMT(tz: *const c_void, at: f64) -> f64;

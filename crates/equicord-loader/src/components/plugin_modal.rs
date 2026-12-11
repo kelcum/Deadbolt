@@ -46,15 +46,9 @@ const SPACE_AROUND: u8 = 8;
 
 #[derive(Clone)]
 enum ModalMode {
-    Custom {
-        id: u64,
-        owner: String,
-    },
+    Custom { id: u64, owner: String },
     ScrollableAlert,
-    ScrollableConfirm {
-        id: u64,
-        owner: String,
-    },
+    ScrollableConfirm { id: u64, owner: String },
 }
 
 #[derive(Clone)]
@@ -119,7 +113,11 @@ fn hex_to_hsla(hex: &str) -> Option<[f32; 4]> {
         return Some([0.0, 0.0, l, af]);
     }
     let d = max - min;
-    let sat = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let sat = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
     let mut h = if (max - rf).abs() < 1e-6 {
         (gf - bf) / d + if gf < bf { 6.0 } else { 0.0 }
     } else if (max - gf).abs() < 1e-6 {
@@ -191,10 +189,7 @@ fn dispatch_modal_action(action: &str, value: Option<&str>) {
         }
         ModalMode::ScrollableConfirm { id, owner } => {
             if action == "__eq_confirm__" {
-                crate::bridge::dispatch_event(
-                    "equicord:modal-confirm",
-                    json!({ "id": id, "owner": owner }),
-                );
+                crate::bridge::dispatch_event("equicord:modal-confirm", json!({ "id": id, "owner": owner }));
                 let _ = close_view_modal();
             } else if action == "__eq_close__" {
                 let _ = close_view_modal();
@@ -229,14 +224,7 @@ fn emit_modal_close(closed: Option<ActivePluginModal>) {
     }
 }
 
-pub fn open_custom(
-    id: u64,
-    owner: String,
-    title: String,
-    size: Option<&str>,
-    body: Value,
-    footer: Vec<Value>,
-) -> bool {
+pub fn open_custom(id: u64, owner: String, title: String, size: Option<&str>, body: Value, footer: Vec<Value>) -> bool {
     let modal_size = parse_size(size);
     let title_static = intern(title.clone());
     let prev = ACTIVE_MODAL
@@ -372,13 +360,7 @@ pub fn open_scrollable_alert(title: String, message: String) -> bool {
     true
 }
 
-pub fn open_scrollable_confirm(
-    id: u64,
-    owner: String,
-    title: String,
-    message: String,
-    confirm_text: String,
-) -> bool {
+pub fn open_scrollable_confirm(id: u64, owner: String, title: String, message: String, confirm_text: String) -> bool {
     let lines: Vec<Value> = message
         .split('\n')
         .map(|line| {
@@ -748,10 +730,7 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
             g.child(pill, g.text(text, 12.0, 500.0, fg))
         }
         "avatar" => {
-            let uid: u64 = node["userId"]
-                .as_str()
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0);
+            let uid: u64 = node["userId"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
             let name = intern(node["name"].as_str().unwrap_or("?").to_owned());
             let px = node["size"].as_f64().unwrap_or(36.0) as f32;
             let mana_size: u8 = if px <= 18.0 {
@@ -810,10 +789,7 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
         }
         "info_icon" => {
             let tooltip = intern(node["tooltip"].as_str().unwrap_or_default().to_owned());
-            let id = intern(format!(
-                "info-{modal_id}-{}",
-                node["id"].as_str().unwrap_or(tooltip)
-            ));
+            let id = intern(format!("info-{modal_id}-{}", node["id"].as_str().unwrap_or(tooltip)));
             if tooltip.is_empty() {
                 g.hover_icon("icons/CircleInformation.svg", 16.0, MUTED, TEXT)
             } else {

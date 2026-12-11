@@ -148,8 +148,7 @@ fn dispatch_main_async(work: extern "C" fn(*mut c_void)) -> bool {
     };
     // SAFETY: `main_q` is `_dispatch_main_q` and `async_f` is `dispatch_async_f`.
     unsafe {
-        let f: extern "C" fn(*const c_void, *mut c_void, extern "C" fn(*mut c_void)) =
-            core::mem::transmute(async_f);
+        let f: extern "C" fn(*const c_void, *mut c_void, extern "C" fn(*mut c_void)) = core::mem::transmute(async_f);
         f(main_q as *const c_void, core::ptr::null_mut(), work);
     }
     true
@@ -192,9 +191,7 @@ fn ensure_music_ticker() {
                 };
                 if let Ok(guard) = lock.lock() {
                     if *guard == last_seq {
-                        let (g, _) = cvar
-                            .wait_timeout(guard, wait_dur)
-                            .unwrap_or_else(|e| e.into_inner());
+                        let (g, _) = cvar.wait_timeout(guard, wait_dur).unwrap_or_else(|e| e.into_inner());
                         last_seq = *g;
                     } else {
                         last_seq = *guard;
@@ -504,8 +501,16 @@ pub fn set_external_music_state(val: &Value) {
     let shuffling = val["shuffling"].as_bool().unwrap_or(false);
     let repeating = val["repeating"].as_bool().unwrap_or(false);
     let title_label = intern(&truncate_chars(&title, 26));
-    let artist_label = if artist.is_empty() { "" } else { intern(&truncate_chars(&artist, 30)) };
-    let album_label = if album.is_empty() { "" } else { intern(&truncate_chars(&album, 30)) };
+    let artist_label = if artist.is_empty() {
+        ""
+    } else {
+        intern(&truncate_chars(&artist, 30))
+    };
+    let album_label = if album.is_empty() {
+        ""
+    } else {
+        intern(&truncate_chars(&album, 30))
+    };
     let dur_label = mm_ss_label(duration_ms);
     MUSIC_PLAYING.store(playing, Ordering::Release);
     *guard = Some(MusicPlayerState {
@@ -621,8 +626,16 @@ end if"#;
         ));
     }
     let title_label = intern(&truncate_chars(&title, 26));
-    let artist_label = if artist.is_empty() { "" } else { intern(&truncate_chars(&artist, 30)) };
-    let album_label = if album.is_empty() { "" } else { intern(&truncate_chars(&album, 30)) };
+    let artist_label = if artist.is_empty() {
+        ""
+    } else {
+        intern(&truncate_chars(&artist, 30))
+    };
+    let album_label = if album.is_empty() {
+        ""
+    } else {
+        intern(&truncate_chars(&album, 30))
+    };
     let dur_label = mm_ss_label(duration_ms);
     Some(MusicPlayerState {
         service: "Spotify".to_owned(),
@@ -700,7 +713,9 @@ fn ensure_spotify_poller() {
             let sleep_ms = if next.is_some() { 2000 } else { 3000 };
             let changed = if let Ok(mut g) = SPOTIFY_STATE.lock() {
                 let diff = g.as_ref().map(|t| (&t.track_id, t.playing, t.shuffling, t.repeating))
-                    != next.as_ref().map(|t| (&t.track_id, t.playing, t.shuffling, t.repeating));
+                    != next
+                        .as_ref()
+                        .map(|t| (&t.track_id, t.playing, t.shuffling, t.repeating));
                 *g = next;
                 diff
             } else {
@@ -922,12 +937,7 @@ fn render_lyrics_strip(g: &Gpui, line: &'static str) -> Div {
         style.border();
         style.px::<4>(style.layout.corner_radii, 8.0);
     });
-    let note = g.hover_icon(
-        "icons/Music.svg",
-        13.0,
-        [0.0, 0.0, 0.72, 1.0],
-        [0.0, 0.0, 0.90, 1.0],
-    );
+    let note = g.hover_icon("icons/Music.svg", 13.0, [0.0, 0.0, 0.72, 1.0], [0.0, 0.0, 0.90, 1.0]);
     let txt = g.style(g.text(line, 12.0, 500.0, [0.0, 0.0, 0.90, 1.0]), |style| {
         style.flex_shrink(1.0);
         style.px::<1>(style.layout.min_size, 0.0);
@@ -1000,25 +1010,33 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
         match *guard {
             Some(anim) => anim.sample(),
             None => (
-                if MUSIC_CARD_HOVERED.load(Ordering::Acquire) { 1.0 } else { 0.0 },
+                if MUSIC_CARD_HOVERED.load(Ordering::Acquire) {
+                    1.0
+                } else {
+                    0.0
+                },
                 false,
             ),
         }
     } else {
-        (if MUSIC_CARD_HOVERED.load(Ordering::Acquire) { 1.0 } else { 0.0 }, false)
+        (
+            if MUSIC_CARD_HOVERED.load(Ordering::Acquire) {
+                1.0
+            } else {
+                0.0
+            },
+            false,
+        )
     };
     MUSIC_ANIMATING.store(is_animating, Ordering::Release);
 
     let lyric_line: Option<&'static str> = if show_lyrics {
-        let l = LYRICS_STATE
-            .lock()
-            .ok()
-            .and_then(|guard| {
-                guard
-                    .as_ref()
-                    .filter(|s| s.track_id.is_empty() || s.track_id == track.track_id)
-                    .map(|s| s.line_label)
-            });
+        let l = LYRICS_STATE.lock().ok().and_then(|guard| {
+            guard
+                .as_ref()
+                .filter(|s| s.track_id.is_empty() || s.track_id == track.track_id)
+                .map(|s| s.line_label)
+        });
         l.or_else(|| show_note.then_some("♪"))
     } else {
         None
@@ -1086,7 +1104,11 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
             g.rounded_image_with_radius(asset, 44.0, 4.0)
         } else {
             let fallback_icon = g.hover_icon(
-                if is_tidal { "icons/Music.svg" } else { "icons/SpotifyBrand.svg" },
+                if is_tidal {
+                    "icons/Music.svg"
+                } else {
+                    "icons/SpotifyBrand.svg"
+                },
                 24.0,
                 if is_tidal {
                     [0.0, 0.0, 0.85, 1.0]
@@ -1109,7 +1131,10 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
             style.px::<2>(style.layout.size, 44.0);
             style.flex_shrink(0.0);
         });
-        let art_slot = g.child(g.attach_left_click(art_wrap, "music:open", on_music_left_click), art_box);
+        let art_slot = g.child(
+            g.attach_left_click(art_wrap, "music:open", on_music_left_click),
+            art_box,
+        );
 
         let mut info = g.style(g.flex_col(g.flex(g.div())), |style| {
             style.flex_grow(1.0);
@@ -1118,21 +1143,12 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
             style.px::<2>(style.layout.gap, 1.0);
             style.put(style.layout.overflow, [2u8; 2]);
         });
-        info = g.child(
-            info,
-            g.text(track.title_label, 13.5, 700.0, [0.0, 0.0, 1.0, 1.0]),
-        );
+        info = g.child(info, g.text(track.title_label, 13.5, 700.0, [0.0, 0.0, 1.0, 1.0]));
         if !track.artist_label.is_empty() {
-            info = g.child(
-                info,
-                g.text(track.artist_label, 12.0, 400.0, [0.0, 0.0, 0.80, 1.0]),
-            );
+            info = g.child(info, g.text(track.artist_label, 12.0, 400.0, [0.0, 0.0, 0.80, 1.0]));
         }
         if !track.album_label.is_empty() {
-            info = g.child(
-                info,
-                g.text(track.album_label, 12.0, 400.0, [0.0, 0.0, 0.72, 1.0]),
-            );
+            info = g.child(info, g.text(track.album_label, 12.0, 400.0, [0.0, 0.0, 0.72, 1.0]));
         }
 
         let top_row = g.style(g.flex(g.div()), |style| {
@@ -1200,10 +1216,7 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
             style.put(style.layout.align_items, 4u8);
         });
         let times = g.child(
-            g.child(
-                times,
-                g.text(mm_ss_label(pos_ms), 11.0, 500.0, [0.0, 0.0, 0.85, 1.0]),
-            ),
+            g.child(times, g.text(mm_ss_label(pos_ms), 11.0, 500.0, [0.0, 0.0, 0.85, 1.0])),
             g.text(track.dur_label, 11.0, 500.0, [0.0, 0.0, 0.85, 1.0]),
         );
         let progress_col = g.child(g.child(g.stack(2.0), bar_wrap), times);
@@ -1251,7 +1264,11 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
                 render_music_control_btn(
                     g,
                     "music:playpause",
-                    if track.playing { "icons/Pause.svg" } else { "icons/Play.svg" },
+                    if track.playing {
+                        "icons/Pause.svg"
+                    } else {
+                        "icons/Play.svg"
+                    },
                     20.0,
                     white,
                     None,
@@ -1400,9 +1417,7 @@ pub fn attach_user_panels_overlays(orig_any: [u64; 4], app: *mut c_void) {
     };
     let g = Gpui;
     if let Some((track, show_player, show_lyrics)) = music {
-        let _ = g.append_to_any_div(orig_any, || {
-            build_music_player_div(&g, track, show_player, show_lyrics)
-        });
+        let _ = g.append_to_any_div(orig_any, || build_music_player_div(&g, track, show_player, show_lyrics));
     }
     if popover_open {
         let _ = g.append_deferred_overlay_to_any_div(

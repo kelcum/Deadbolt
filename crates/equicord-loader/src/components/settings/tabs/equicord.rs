@@ -170,12 +170,36 @@ fn open_quick_css() {
 }
 
 const LOG_LIMIT_CHOICES: [Choice; 6] = [
-    Choice { label: "Disabled (0)", value: "0", icon: None },
-    Choice { label: "25 entries", value: "25", icon: None },
-    Choice { label: "50 entries (Default)", value: "50", icon: None },
-    Choice { label: "75 entries", value: "75", icon: None },
-    Choice { label: "100 entries", value: "100", icon: None },
-    Choice { label: "Unlimited (200)", value: "200", icon: None },
+    Choice {
+        label: "Disabled (0)",
+        value: "0",
+        icon: None,
+    },
+    Choice {
+        label: "25 entries",
+        value: "25",
+        icon: None,
+    },
+    Choice {
+        label: "50 entries (Default)",
+        value: "50",
+        icon: None,
+    },
+    Choice {
+        label: "75 entries",
+        value: "75",
+        icon: None,
+    },
+    Choice {
+        label: "100 entries",
+        value: "100",
+        icon: None,
+    },
+    Choice {
+        label: "Unlimited (200)",
+        value: "200",
+        icon: None,
+    },
 ];
 
 pub fn render(g: &Gpui) -> Div {
@@ -323,7 +347,10 @@ pub fn render(g: &Gpui) -> Div {
     ));
     let build_card = g.child(
         g.child(
-            g.child(g.card(6.0, 12.0, SURFACE, true), g.text("Support & Build Info", 14.0, 600.0, TEXT)),
+            g.child(
+                g.card(6.0, 12.0, SURFACE, true),
+                g.text("Support & Build Info", 14.0, 600.0, TEXT),
+            ),
             g.text(build_line, 13.0, 0.0, MUTED),
         ),
         g.text(runtime_line, 12.0, 0.0, MUTED),
@@ -413,11 +440,22 @@ pub fn render(g: &Gpui) -> Div {
             g.card(8.0, 12.0, SURFACE, true),
             g.text("Notification Settings", 14.0, 600.0, TEXT),
         ),
-        g.text("Configure how many notifications are kept in the log and test live Phoenix Mana toasts.", 12.0, 0.0, MUTED),
+        g.text(
+            "Configure how many notifications are kept in the log and test live Phoenix Mana toasts.",
+            12.0,
+            0.0,
+            MUTED,
+        ),
     );
     let notif_settings = g.child(
         notif_settings,
-        g.select("eq-notif-log-limit", &LOG_LIMIT_CHOICES, cur_limit_str, false, set_log_limit),
+        g.select(
+            "eq-notif-log-limit",
+            &LOG_LIMIT_CHOICES,
+            cur_limit_str,
+            false,
+            set_log_limit,
+        ),
     );
     let notif_settings = g.child(
         notif_settings,
@@ -463,7 +501,13 @@ pub fn render(g: &Gpui) -> Div {
         }
         notif_card = g.child(
             notif_card,
-            g.button_for(g.div(), "eq-clear-notif-log", "Clear Notification Log", 2, clear_notification_log),
+            g.button_for(
+                g.div(),
+                "eq-clear-notif-log",
+                "Clear Notification Log",
+                2,
+                clear_notification_log,
+            ),
         );
     }
     content = g.child(content, notif_card);
@@ -472,12 +516,7 @@ pub fn render(g: &Gpui) -> Div {
     let all_exts = extensions::all_entries();
     let mut ui_card = g.child(
         g.card(8.0, 12.0, SURFACE, true),
-        g.text(
-            intern(format!("UI Elements ({})", all_exts.len())),
-            14.0,
-            600.0,
-            TEXT,
-        ),
+        g.text(intern(format!("UI Elements ({})", all_exts.len())), 14.0, 600.0, TEXT),
     );
     if all_exts.is_empty() {
         ui_card = g.child(

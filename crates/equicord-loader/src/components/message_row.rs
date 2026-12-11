@@ -936,8 +936,16 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
         return;
     }
 
-    let row_msg_str = if row_msg_id != 0 { row_msg_id.to_string() } else { String::new() };
-    let row_ch_str = if row_ch_id != 0 { row_ch_id.to_string() } else { String::new() };
+    let row_msg_str = if row_msg_id != 0 {
+        row_msg_id.to_string()
+    } else {
+        String::new()
+    };
+    let row_ch_str = if row_ch_id != 0 {
+        row_ch_id.to_string()
+    } else {
+        String::new()
+    };
     let row_author_str = if row_msg_id != 0 && row_ch_id != 0 {
         crate::api::state::query("message", &row_ch_str, &row_msg_str)["author"]["id"]
             .as_str()
@@ -987,10 +995,8 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
     let is_overlay_deleted = msg_override
         .as_ref()
         .is_some_and(|ov| ov.deleted && !ov.highlight_hidden && ov.delete_style == "overlay");
-    let has_flow_extras = !nickname_icons.is_empty()
-        || !decorations.is_empty()
-        || !accessories.is_empty()
-        || has_visual_override;
+    let has_flow_extras =
+        !nickname_icons.is_empty() || !decorations.is_empty() || !accessories.is_empty() || has_visual_override;
     let mut outer = g.style(g.flex_col(g.flex(g.div())), |style| {
         style.width(1.0);
         if has_flow_extras {
@@ -1009,7 +1015,9 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
     if !nickname_icons.is_empty() || !decorations.is_empty() {
         let right_aligned = nickname_icons.is_empty()
             && !decorations.is_empty()
-            && decorations.iter().all(|d| d.owner == "PinIcon" || d.meta["align"].as_str() == Some("right"));
+            && decorations
+                .iter()
+                .all(|d| d.owner == "PinIcon" || d.meta["align"].as_str() == Some("right"));
         let mut strip = g.style(g.flex(g.div()), |style| {
             style.width(1.0);
             style.put(style.layout.flex_wrap, 1u8);
@@ -1036,7 +1044,10 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
                 strip = g.child(strip, rendered);
                 continue;
             }
-            let arg = intern(&format!("nickname_icon\x1f{}\x1f{}\x1f{row_slot}", entry.owner, entry.id));
+            let arg = intern(&format!(
+                "nickname_icon\x1f{}\x1f{}\x1f{row_slot}",
+                entry.owner, entry.id
+            ));
             let icon = g.valid_icon(&entry.meta).map(intern);
             let has_label = entry.meta["label"]
                 .as_str()
@@ -1080,7 +1091,10 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
                 strip = g.child(strip, rendered);
                 continue;
             }
-            let arg = intern(&format!("message_decoration\x1f{}\x1f{}\x1f{row_slot}", entry.owner, entry.id));
+            let arg = intern(&format!(
+                "message_decoration\x1f{}\x1f{}\x1f{row_slot}",
+                entry.owner, entry.id
+            ));
             let icon = g.valid_icon(&entry.meta).map(intern);
             let has_label = entry.meta["label"]
                 .as_str()
@@ -1144,7 +1158,10 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
         } else {
             outer = g.push_any(outer, orig);
             if !ov.edit_lines.is_empty() {
-                outer = g.child(outer, render_edit_history_lines(&g, &ov.edit_lines, row_msg_id, row_ch_id));
+                outer = g.child(
+                    outer,
+                    render_edit_history_lines(&g, &ov.edit_lines, row_msg_id, row_ch_id),
+                );
             }
             if ov.content.is_some() || ov.embed_title.is_some() || ov.embed_description.is_some() {
                 let title = ov
@@ -1152,11 +1169,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
                     .as_deref()
                     .or(ov.embed_url.as_deref())
                     .unwrap_or("Updated Message");
-                let body = ov
-                    .embed_description
-                    .as_deref()
-                    .or(ov.content.as_deref())
-                    .unwrap_or("");
+                let body = ov.embed_description.as_deref().or(ov.content.as_deref()).unwrap_or("");
                 let mut wrap = g.style(g.flex_col(g.flex(g.div())), |style| {
                     style.width(1.0);
                     style.px::<1>(style.layout.padding + 24, 72.0);
@@ -1201,12 +1214,12 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
                 strip = g.child(strip, rendered);
                 continue;
             }
-            let arg = intern(&format!("message_accessory\x1f{}\x1f{}\x1f{row_slot}", entry.owner, entry.id));
+            let arg = intern(&format!(
+                "message_accessory\x1f{}\x1f{}\x1f{row_slot}",
+                entry.owner, entry.id
+            ));
             let icon = g.valid_icon(&entry.meta).map(intern);
-            let body_text = entry.meta["text"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let body_text = entry.meta["text"].as_str().map(str::trim).filter(|s| !s.is_empty());
             if let Some(raw_text) = body_text {
                 // Render text-bearing accessories (Translate, Translate+, VoiceMessageTranscriber,
                 // UnitConverter, ToneIndicators, ZipPreview, etc.) as clean inline muted subtext
@@ -1248,9 +1261,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
                 strip = g.child(strip, sub);
                 continue;
             }
-            let has_label = entry.meta["label"]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty());
+            let has_label = entry.meta["label"].as_str().is_some_and(|s| !s.trim().is_empty());
             let icon_only = entry.meta["iconOnly"].as_bool().unwrap_or(!has_label)
                 && entry.meta["showLabel"].as_bool() != Some(true);
             if let (Some(icon_path), true) = (icon, icon_only) {
@@ -1312,7 +1323,10 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
                 continue;
             }
             let arg = if entry.target.is_empty() {
-                intern(&format!("message_popover\x1f{}\x1f{}\x1f{row_slot}", entry.owner, entry.id))
+                intern(&format!(
+                    "message_popover\x1f{}\x1f{}\x1f{row_slot}",
+                    entry.owner, entry.id
+                ))
             } else {
                 intern(&format!(
                     "message_popover\x1f{}\x1f{}\x1f{row_slot}\x1f{}",
@@ -1338,7 +1352,8 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
                 let btn = g.attach_left_click(btn, arg, on_message_slot_left_click);
                 // Put right-click on a separate tight wrapper so `mouse_down_listeners`
                 // on `btn` (left-click) is not overwritten.
-                let wrap = g.attach_right_click(g.child(g.div(), g.child(btn, glyph)), arg, on_message_slot_right_click);
+                let wrap =
+                    g.attach_right_click(g.child(g.div(), g.child(btn, glyph)), arg, on_message_slot_right_click);
                 bar = g.child(bar, wrap);
             } else {
                 let label = intern(&short_label(entry, 16));

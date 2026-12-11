@@ -285,12 +285,7 @@ extern "C-unwind" fn eq_section_render(
     render_section(sret, view, window, cx);
 }
 
-fn render_section(
-    sret: *mut u8,
-    view: *mut u8,
-    window: *mut core::ffi::c_void,
-    cx: *const *mut core::ffi::c_void,
-) {
+fn render_section(sret: *mut u8, view: *mut u8, window: *mut core::ffi::c_void, cx: *const *mut core::ffi::c_void) {
     let g = gpui::Gpui::new(IMAGE_BASE.load(Ordering::Relaxed));
     // SAFETY: the settings locator found the active-page field used by the detour.
     let page = unsafe { *view.add(PAGE_AT.load(Ordering::Relaxed)) };
@@ -298,24 +293,26 @@ fn render_section(
     let app = unsafe { *cx };
     let content = gpui::render_with_app(app, || {
         gpui::remember_workspace(view, app);
-        gpui::with_window(app, window, || match PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize) {
-            Some(&(name, "DESKTOP_EQUICORD", _)) => render_when_ready(&g, name, tabs::equicord::render),
-            Some(&(name, "DESKTOP_EQUICORD_PLUGINS", _)) => render_when_ready(&g, name, tabs::plugins::render),
-            Some(&(name, "DESKTOP_EQUICORD_THEMES", _)) => render_when_ready(&g, name, tabs::themes::render),
-            Some(&(name, "DESKTOP_EQUICORD_UPDATER", _)) => render_when_ready(&g, name, tabs::updater::render),
-            Some(&(name, "DESKTOP_EQUICORD_CHANGELOG", _)) => render_when_ready(&g, name, tabs::changelog::render),
-            Some(&(name, "DESKTOP_EQUICORD_CLOUD", _)) => render_when_ready(&g, name, tabs::cloud::render),
-            Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
-                render_when_ready(&g, name, tabs::backup_restore::render)
+        gpui::with_window(app, window, || {
+            match PAGE_LABELS.get(page.wrapping_sub(FIRST_PAGE) as usize) {
+                Some(&(name, "DESKTOP_EQUICORD", _)) => render_when_ready(&g, name, tabs::equicord::render),
+                Some(&(name, "DESKTOP_EQUICORD_PLUGINS", _)) => render_when_ready(&g, name, tabs::plugins::render),
+                Some(&(name, "DESKTOP_EQUICORD_THEMES", _)) => render_when_ready(&g, name, tabs::themes::render),
+                Some(&(name, "DESKTOP_EQUICORD_UPDATER", _)) => render_when_ready(&g, name, tabs::updater::render),
+                Some(&(name, "DESKTOP_EQUICORD_CHANGELOG", _)) => render_when_ready(&g, name, tabs::changelog::render),
+                Some(&(name, "DESKTOP_EQUICORD_CLOUD", _)) => render_when_ready(&g, name, tabs::cloud::render),
+                Some(&(name, "DESKTOP_EQUICORD_BACKUP_RESTORE", _)) => {
+                    render_when_ready(&g, name, tabs::backup_restore::render)
+                }
+                Some(&(name, "DESKTOP_EQUICORD_STARTUP_TIMINGS", _)) => {
+                    render_when_ready(&g, name, tabs::startup_timings::render)
+                }
+                Some(&(name, ..)) => g.text_block(
+                    &gpui::SharedString::new(name),
+                    &gpui::SharedString::new("Not available yet."),
+                ),
+                _ => g.div(),
             }
-            Some(&(name, "DESKTOP_EQUICORD_STARTUP_TIMINGS", _)) => {
-                render_when_ready(&g, name, tabs::startup_timings::render)
-            }
-            Some(&(name, ..)) => g.text_block(
-                &gpui::SharedString::new(name),
-                &gpui::SharedString::new("Not available yet."),
-            ),
-            _ => g.div(),
         })
     });
     g.into_any(content, sret);
@@ -351,10 +348,7 @@ pub fn locate_settings_content_scroll(image: &Image) -> Result<usize, String> {
     with_anchor.sort_unstable();
     with_anchor.dedup();
 
-    let hits: Vec<usize> = with_content
-        .into_iter()
-        .filter(|f| !with_anchor.contains(f))
-        .collect();
+    let hits: Vec<usize> = with_content.into_iter().filter(|f| !with_anchor.contains(f)).collect();
     match hits[..] {
         [target] => Ok(target),
         _ => Err(format!(
@@ -675,12 +669,7 @@ fn addresses(found: &[usize]) -> String {
     }
 }
 
-fn arm64_adrp_add_writes(
-    image: &Image,
-    site: Site,
-    at: usize,
-    next: usize,
-) -> Result<[Write; 2], String> {
+fn arm64_adrp_add_writes(image: &Image, site: Site, at: usize, next: usize) -> Result<[Write; 2], String> {
     let adrp_bytes = image.read(at, 4).ok_or("adrp site outside image")?;
     let adrp_word = u32::from_le_bytes(adrp_bytes.try_into().unwrap());
     let Ins::Adrp { rd, .. } = arm64::decode(adrp_word, at) else {
@@ -722,12 +711,7 @@ fn arm64_adrp_add_writes(
     ])
 }
 
-fn arm64_section_plan(
-    image: &Image,
-    s: &gpui::Sidebar,
-    reloc: usize,
-    icon_table: usize,
-) -> Result<Vec<Write>, String> {
+fn arm64_section_plan(image: &Image, s: &gpui::Sidebar, reloc: usize, icon_table: usize) -> Result<Vec<Write>, String> {
     let mut plan = Vec::new();
     for &at in &s.icon_sites {
         plan.extend(arm64_adrp_add_writes(image, Site::IconRead, at, icon_table)?);
@@ -1288,19 +1272,20 @@ mod tests {
             let site = read.start;
             let adrp_w = plan.iter().find(|w| w.at == site).unwrap();
             let add_w = plan.iter().find(|w| w.at == site + 4).unwrap();
-            let Ins::Adrp { rd, page } = arm64::decode(u32::from_le_bytes(adrp_w.value.as_slice().try_into().unwrap()), site) else {
+            let Ins::Adrp { rd, page } =
+                arm64::decode(u32::from_le_bytes(adrp_w.value.as_slice().try_into().unwrap()), site)
+            else {
                 panic!("expected adrp at {site:#x}");
             };
-            let Ins::Add { rn, imm, .. } = arm64::decode(u32::from_le_bytes(add_w.value.as_slice().try_into().unwrap()), site + 4) else {
+            let Ins::Add { rn, imm, .. } =
+                arm64::decode(u32::from_le_bytes(add_w.value.as_slice().try_into().unwrap()), site + 4)
+            else {
                 panic!("expected add at {:#x}", site + 4);
             };
             assert_eq!(rn, rd);
             assert_eq!(page.wrapping_add(imm as usize), reloc);
         }
-        let bound_writes: Vec<_> = plan
-            .iter()
-            .filter(|w| matches!(w.site, super::Site::Bound))
-            .collect();
+        let bound_writes: Vec<_> = plan.iter().filter(|w| matches!(w.site, super::Site::Bound)).collect();
         assert_eq!(bound_writes.len(), sidebar.bounds.len());
         for w in bound_writes {
             let orig = arm64::decode(u32::from_le_bytes(w.original.as_slice().try_into().unwrap()), w.at);
@@ -1353,10 +1338,22 @@ mod tests {
             .collect();
         assert!(!tests.is_empty());
         for w in tests {
-            let Ins::Add { rd: 31, imm: orig_imm, flags: true, .. } = arm64::decode(u32::from_le_bytes(w.original.as_slice().try_into().unwrap()), w.at) else {
+            let Ins::Add {
+                rd: 31,
+                imm: orig_imm,
+                flags: true,
+                ..
+            } = arm64::decode(u32::from_le_bytes(w.original.as_slice().try_into().unwrap()), w.at)
+            else {
                 panic!("expected orig cmp at {:#x}", w.at);
             };
-            let Ins::Add { rd: 31, imm: next_imm, flags: true, .. } = arm64::decode(u32::from_le_bytes(w.value.as_slice().try_into().unwrap()), w.at) else {
+            let Ins::Add {
+                rd: 31,
+                imm: next_imm,
+                flags: true,
+                ..
+            } = arm64::decode(u32::from_le_bytes(w.value.as_slice().try_into().unwrap()), w.at)
+            else {
                 panic!("expected next cmp at {:#x}", w.at);
             };
             assert_eq!((-orig_imm, -next_imm), (5, 6));
@@ -1392,7 +1389,11 @@ mod tests {
 
     #[cfg(target_arch = "aarch64")]
     extern "C" fn native_section(view: *mut u8, a: usize, b: usize, c: usize, d: usize) -> usize {
-        (unsafe { *view.add(0x61f) } as usize) ^ a.rotate_left(8) ^ b.rotate_left(16) ^ c.rotate_left(24) ^ d.rotate_left(32)
+        (unsafe { *view.add(0x61f) } as usize)
+            ^ a.rotate_left(8)
+            ^ b.rotate_left(16)
+            ^ c.rotate_left(24)
+            ^ d.rotate_left(32)
     }
 
     #[test]

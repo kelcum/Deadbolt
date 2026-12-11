@@ -347,7 +347,10 @@ fn save_meta_cache(path: &PathBuf, cache: &BTreeMap<String, Value>) {
         return;
     };
     let staged = path.with_extension(format!("{}.new", std::process::id()));
-    if std::fs::write(&staged, &bytes).and_then(|()| std::fs::rename(&staged, path)).is_err() {
+    if std::fs::write(&staged, &bytes)
+        .and_then(|()| std::fs::rename(&staged, path))
+        .is_err()
+    {
         let _ = std::fs::remove_file(&staged);
         return;
     }

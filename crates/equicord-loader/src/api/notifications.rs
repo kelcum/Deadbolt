@@ -428,9 +428,7 @@ fn locate_arm64(image: &Image) -> Result<[usize; 3], String> {
         // App::defer writes discriminant 4 into Effect on the stack, sets x1 = sp (+ imm), and
         // calls or tail-branches to App::push_effect.
         let mut matched = false;
-        if words.len() <= 16
-            && words.iter().any(|&(_, ins)| matches!(ins, Ins::Mov { rd: 8, imm: 4 }))
-        {
+        if words.len() <= 16 && words.iter().any(|&(_, ins)| matches!(ins, Ins::Mov { rd: 8, imm: 4 })) {
             if let Some(&(_, Ins::B(push_effect))) = words.last() {
                 if !(from..to).contains(&push_effect) {
                     found.push((func, unwrap_tail(push_effect)));

@@ -31,7 +31,10 @@ pub fn locate_no_role_headers(image: &Image) -> Result<NoRoleHeadersTargets, Str
         rows = functions_referencing(image, b"member-group-label");
     }
     if rows.len() != 1 {
-        return Err(format!("member-group-host row renderer not unique ({} matches)", rows.len()));
+        return Err(format!(
+            "member-group-host row renderer not unique ({} matches)",
+            rows.len()
+        ));
     }
     let row_render_fn = *rows.iter().next().unwrap();
     let Some((rs, re)) = image.function_bounds(row_render_fn) else {
@@ -222,11 +225,7 @@ pub fn install(image: &Image) -> String {
                         targets.row_render_fn - image.base,
                     )
                 }
-                (ra, rb) => format!(
-                    "NoRoleHeaders: hook failed (height={:?}, row={:?})",
-                    ra.err(),
-                    rb.err()
-                ),
+                (ra, rb) => format!("NoRoleHeaders: hook failed (height={:?}, row={:?})", ra.err(), rb.err()),
             }
         }
         Err(e) => format!("NoRoleHeaders: {e}"),

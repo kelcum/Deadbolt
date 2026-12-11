@@ -6,9 +6,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::plugins::intern;
-use crate::api::{datastore, gateway, notifications, styles};
 use crate::api::rest::{self, Response};
 use crate::api::settings_model::{self, Literal, TOGGLES};
+use crate::api::{datastore, gateway, notifications, styles};
 use crate::components::gpui::{Ask, Choice, Div, Gpui, SharedString};
 use crate::{home, log, plugins};
 
@@ -64,7 +64,8 @@ const DIRECTIONS: [Choice; 4] = [
 
 const ERASE_SETTINGS: Ask = Ask {
     title: "Delete Cloud Settings",
-    message: "Are you sure you want to delete your synced settings from the cloud? Your local settings won't be affected.",
+    message:
+        "Are you sure you want to delete your synced settings from the cloud? Your local settings won't be affected.",
     confirm: "Delete Settings",
     action: delete_settings,
 };
@@ -1270,7 +1271,16 @@ pub fn render(g: &Gpui) -> Div {
             style.flex_grow(1.0);
             style.put(style.layout.justify_content, 4u8);
         });
-        let button = g.button_with(cell, label, PRIMARY, MEDIUM, true, Some(icon), !sync || busy || !allowed, click);
+        let button = g.button_with(
+            cell,
+            label,
+            PRIMARY,
+            MEDIUM,
+            true,
+            Some(icon),
+            !sync || busy || !allowed,
+            click,
+        );
         buttons = g.child(buttons, button);
     }
     page = g.child(page, buttons);

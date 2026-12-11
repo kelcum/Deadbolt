@@ -193,10 +193,7 @@ fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize)
     }
 }
 
-fn build_profile_sections_div(
-    g: &Gpui,
-    entries: &[crate::api::extensions::ExtensionEntry],
-) -> Option<Div> {
+fn build_profile_sections_div(g: &Gpui, entries: &[crate::api::extensions::ExtensionEntry]) -> Option<Div> {
     if entries.is_empty() {
         return None;
     }
@@ -243,8 +240,8 @@ fn build_profile_sections_div(
             .or_else(|| entry.meta["label"].as_str())
             .or_else(|| entry.meta["text"].as_str())
             .is_some_and(|s| !s.trim().is_empty());
-        let icon_only = entry.meta["iconOnly"].as_bool().unwrap_or(!has_label)
-            && entry.meta["showLabel"].as_bool() != Some(true);
+        let icon_only =
+            entry.meta["iconOnly"].as_bool().unwrap_or(!has_label) && entry.meta["showLabel"].as_bool() != Some(true);
         if let (Some(icon_path), true) = (icon, icon_only) {
             let tooltip = intern(&short_label(entry, 32));
             let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
@@ -297,9 +294,21 @@ fn visible_profile_sections() -> Vec<crate::api::extensions::ExtensionEntry> {
         return all;
     }
     let ctx = crate::api::extensions::live_context();
-    let user_str = if ctx.user_id != 0 { ctx.user_id.to_string() } else { String::new() };
-    let guild_str = if ctx.guild_id != 0 { ctx.guild_id.to_string() } else { String::new() };
-    let ch_str = if ctx.channel_id != 0 { ctx.channel_id.to_string() } else { String::new() };
+    let user_str = if ctx.user_id != 0 {
+        ctx.user_id.to_string()
+    } else {
+        String::new()
+    };
+    let guild_str = if ctx.guild_id != 0 {
+        ctx.guild_id.to_string()
+    } else {
+        String::new()
+    };
+    let ch_str = if ctx.channel_id != 0 {
+        ctx.channel_id.to_string()
+    } else {
+        String::new()
+    };
     let mut seen = HashSet::new();
     all.into_iter()
         .filter(|e| entry_matches_profile_user(e, &user_str, &guild_str, &ch_str))

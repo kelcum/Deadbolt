@@ -63,9 +63,9 @@ pub struct ManaTheme {
     pub gradient_storage: [u8; 0x60],
     pub gradient_tag: u8, // +0xa0: 2 = None
     pub _pad_a1: [u8; 7],
-    pub saturation: f32,  // +0xa8
-    pub flags: [u8; 12],  // +0xac..+0xb8
-    pub base_theme: u8,   // +0xb8: 0=Ash, 1=Light, 2=Onyx, 3=Darker
+    pub saturation: f32, // +0xa8
+    pub flags: [u8; 12], // +0xac..+0xb8
+    pub base_theme: u8,  // +0xb8: 0=Ash, 1=Light, 2=Onyx, 3=Darker
     pub _pad_b9: [u8; 7],
 }
 
@@ -153,7 +153,11 @@ fn rgba_u32_to_hsl(rgba: u32) -> (f32, f32, f32, u8) {
         return (0.0, 0.0, l, a);
     }
     let d = max - min;
-    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
     let mut h = if (max - r).abs() < 1e-6 {
         (g - b) / d + if g < b { 6.0 } else { 0.0 }
     } else if (max - g).abs() < 1e-6 {
@@ -337,10 +341,7 @@ fn lerp_rgba_rgb(orig: u32, target_rgb: [f32; 3], t: f32) -> u32 {
     let b = ((orig >> 8) & 0xff) as f32 / 255.0;
     let a = (orig & 0xff) as u8;
     let mix = |a: f32, b: f32| a + (b - a) * t;
-    rgb_f32_to_rgba_u32(
-        [mix(r, target_rgb[0]), mix(g, target_rgb[1]), mix(b, target_rgb[2])],
-        a,
-    )
+    rgb_f32_to_rgba_u32([mix(r, target_rgb[0]), mix(g, target_rgb[1]), mix(b, target_rgb[2])], a)
 }
 
 fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTheme) -> Option<(StaticTheme, u8)> {
@@ -367,7 +368,11 @@ fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTh
         .bg_primary_rgb
         .or(pal.bg_secondary_rgb)
         .or(pal.bg_tertiary_rgb)
-        .unwrap_or(if orig_is_light { [0.95, 0.95, 0.96] } else { [0.07, 0.07, 0.10] });
+        .unwrap_or(if orig_is_light {
+            [0.95, 0.95, 0.96]
+        } else {
+            [0.07, 0.07, 0.10]
+        });
     let secondary_rgb = pal
         .bg_secondary_rgb
         .or(pal.bg_tertiary_rgb)
@@ -392,11 +397,7 @@ fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTh
 
     // 1. Run Phoenix's native OKLab `Palette::mix(&base_palette, &mix_spec)` when background colors are provided.
     if pal.bg_primary_rgb.is_some() || pal.bg_secondary_rgb.is_some() || pal.bg_tertiary_rgb.is_some() {
-        let (primary_pct, secondary_pct) = if luma < 0.20 {
-            (175.0, 195.0)
-        } else {
-            (120.0, 140.0)
-        };
+        let (primary_pct, secondary_pct) = if luma < 0.20 { (175.0, 195.0) } else { (120.0, 140.0) };
         let spec = MixSpec {
             mode: 1,
             strength: 5.0,
@@ -971,9 +972,7 @@ mod tests {
             image.calls_in(ss, se).len() <= 2,
             "unexpected outgoing call count in static_theme_for_base"
         );
-        let (ms, me) = image
-            .function_bounds(targets.palette_mix)
-            .expect("palette_mix bounds");
+        let (ms, me) = image.function_bounds(targets.palette_mix).expect("palette_mix bounds");
         assert!(me - ms >= 0x2000, "unexpected palette_mix size {:#x}", me - ms);
     }
 

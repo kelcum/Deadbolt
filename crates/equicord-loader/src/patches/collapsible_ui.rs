@@ -186,11 +186,7 @@ pub fn hidden_user_area(g: &Gpui) -> Option<gpui::Div> {
 
 #[cfg(target_arch = "aarch64")]
 #[no_mangle]
-extern "C" fn eq_user_area_post_collapse(
-    out: *mut u8,
-    app: *mut core::ffi::c_void,
-    window: *mut core::ffi::c_void,
-) {
+extern "C" fn eq_user_area_post_collapse(out: *mut u8, app: *mut core::ffi::c_void, window: *mut core::ffi::c_void) {
     if out.is_null() || !gpui::is_ready() {
         return;
     }

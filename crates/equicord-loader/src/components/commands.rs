@@ -106,8 +106,7 @@ fn intern_str(s: &str) -> &'static str {
 }
 
 fn option_for_usage(usage: &str) -> &'static [BuiltInOption] {
-    static OPTIONS: Mutex<Option<std::collections::HashMap<&'static str, &'static [BuiltInOption]>>> =
-        Mutex::new(None);
+    static OPTIONS: Mutex<Option<std::collections::HashMap<&'static str, &'static [BuiltInOption]>>> = Mutex::new(None);
     let desc = intern_str(if usage.trim().is_empty() {
         "Optional command arguments"
     } else {
@@ -282,11 +281,7 @@ extern "C" fn eq_rewrite_command_post(ptr: *const u8, len: usize, out: *mut [usi
         if trimmed.is_empty() {
             return;
         }
-        let cmd_name = trimmed
-            .trim_start_matches('/')
-            .split_whitespace()
-            .next()
-            .unwrap_or("");
+        let cmd_name = trimmed.trim_start_matches('/').split_whitespace().next().unwrap_or("");
         if !commands::has_command(cmd_name) {
             return;
         }

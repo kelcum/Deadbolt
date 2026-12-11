@@ -238,10 +238,7 @@ impl Image {
             arm64 = int(4, 4) == Some(0x0100000c);
             let ncmds = int(0x10, 4).unwrap_or(0);
             let sizeofcmds = int(0x14, 4).unwrap_or(0);
-            let cmds_end = 0x20usize
-                .checked_add(sizeofcmds)
-                .map(|e| e.min(size))
-                .unwrap_or(0x20);
+            let cmds_end = 0x20usize.checked_add(sizeofcmds).map(|e| e.min(size)).unwrap_or(0x20);
             let (mut text, mut files, mut starts, mut header) = (None, Vec::new(), None, 0x20usize);
             for _ in 0..ncmds {
                 if cmds_end.saturating_sub(header) < 8 {
@@ -271,8 +268,7 @@ impl Image {
                 }
                 if kind == LC_SEGMENT_64
                     && len >= 0x48
-                    && base.checked_add(header + 8).and_then(|a| whole.read(a, 16))
-                        != Some(b"__PAGEZERO\0\0\0\0\0\0")
+                    && base.checked_add(header + 8).and_then(|a| whole.read(a, 16)) != Some(b"__PAGEZERO\0\0\0\0\0\0")
                 {
                     let (Some(vaddr), Some(memsz), Some(offset), Some(filesz), Some(sections)) = (
                         int(header + 0x18, 8),
@@ -547,10 +543,7 @@ impl Image {
             }),
             Query::Lea(target) if self.arm64 => {
                 let want = self.base + *target as usize;
-                let word = |addr: usize| {
-                    self.read(addr, 4)
-                        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-                };
+                let word = |addr: usize| self.read(addr, 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
                 let Some(first) = word(at) else {
                     return false;
                 };
@@ -1010,10 +1003,7 @@ impl Image {
                 }
                 LC_SEGMENT_64
                     if len >= 0x48
-                        && self
-                            .base
-                            .checked_add(header + 8)
-                            .and_then(|a| self.read(a, 16))
+                        && self.base.checked_add(header + 8).and_then(|a| self.read(a, 16))
                             != Some(b"__PAGEZERO\0\0\0\0\0\0") =>
                 {
                     let (vaddr, offset, filesz, nsects) = (
@@ -1060,11 +1050,7 @@ impl Image {
                     off.checked_add(filesz)
                         .is_some_and(|end| (off..end).contains(&file_off))
                 })
-                .and_then(|&(off, _, rva)| {
-                    self.base
-                        .checked_add(rva)?
-                        .checked_add(file_off.checked_sub(off)?)
-                })
+                .and_then(|&(off, _, rva)| self.base.checked_add(rva)?.checked_add(file_off.checked_sub(off)?))
         };
         let sym_base = file_to_va(symoff)?;
         let str_base = file_to_va(stroff)?;

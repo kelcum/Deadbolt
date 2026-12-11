@@ -239,7 +239,9 @@ pub fn encode_movz(rd: u8, imm16: u16, wide: bool) -> Option<u32> {
 #[allow(dead_code)]
 pub fn writes_sp(word: u32) -> bool {
     match decode(word, 0) {
-        Ins::Add { rd: 31, flags: false, .. }
+        Ins::Add {
+            rd: 31, flags: false, ..
+        }
         | Ins::AddReg {
             rd: 31,
             flags: false,
@@ -300,7 +302,10 @@ pub fn writes_gpr(word: u32, reg: u8) -> bool {
             mode,
             simd,
             ..
-        } => (!simd && (rt == reg || rt2 == reg)) || (rn == reg && matches!(mode, Addressing::PreIndex | Addressing::PostIndex)),
+        } => {
+            (!simd && (rt == reg || rt2 == reg))
+                || (rn == reg && matches!(mode, Addressing::PreIndex | Addressing::PostIndex))
+        }
         Ins::Store { rn, mode, .. } | Ins::StorePair { rn, mode, .. } => {
             rn == reg && matches!(mode, Addressing::PreIndex | Addressing::PostIndex)
         }
@@ -323,8 +328,7 @@ pub fn writes_gpr(word: u32, reg: u8) -> bool {
                 return false;
             }
             // SIMD/FP data processing (bit 28=0, bits 27:25=111) does not write GPR unless FCVT/FMOV/UMOV to GPR (Rd in 4:0).
-            (word & 31) as u8 == reg
-                || ((word & 0x3B00_0000 == 0x0800_0000) && (((word >> 16) & 31) as u8 == reg))
+            (word & 31) as u8 == reg || ((word & 0x3B00_0000 == 0x0800_0000) && (((word >> 16) & 31) as u8 == reg))
         }
     }
 }
@@ -491,21 +495,9 @@ pub fn decode(word: u32, pc: usize) -> Ins {
             let (rt, rn, rm) = (reg(0), reg(5), reg(16));
             let is_store = if simd { opc & 1 == 0 } else { opc == 0 };
             if is_store {
-                Ins::StoreIndexed {
-                    rt,
-                    rn,
-                    rm,
-                    size,
-                    simd,
-                }
+                Ins::StoreIndexed { rt, rn, rm, size, simd }
             } else {
-                Ins::LoadIndexed {
-                    rt,
-                    rn,
-                    rm,
-                    size,
-                    simd,
-                }
+                Ins::LoadIndexed { rt, rn, rm, size, simd }
             }
         }
         // Load/Store Pair (GPR and SIMD/FP).
@@ -638,7 +630,9 @@ pub fn decode(word: u32, pc: usize) -> Ins {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, encode_add_imm, encode_adrp, encode_b, encode_cmp_imm, writes_gpr, writes_sp, Addressing, Ins};
+    use super::{
+        decode, encode_add_imm, encode_adrp, encode_b, encode_cmp_imm, writes_gpr, writes_sp, Addressing, Ins,
+    };
 
     #[test]
     fn decodes_operands() {
@@ -935,7 +929,11 @@ mod tests {
             );
             assert_eq!(out.assume_init(), Big([3, 7, 11, 15]));
 
-            let got = super::call_sret(pair as *const () as usize, core::ptr::null_mut(), [0x10, 0x20, 0, 0, 0, 0, 0, 0]);
+            let got = super::call_sret(
+                pair as *const () as usize,
+                core::ptr::null_mut(),
+                [0x10, 0x20, 0, 0, 0, 0, 0, 0],
+            );
             assert_eq!(got, super::Pair(0xba, 0x75));
         }
     }

@@ -208,14 +208,18 @@ fn locate_arm64(image: &Image) -> Result<(usize, Vec<u8>), String> {
             .windows(2)
             .find_map(|pair| match (pair[0], pair[1]) {
                 (
-                    (_, w0, Ins::Store {
-                        rt: 31,
-                        rn: 8 | 0,
-                        offset: 0,
-                        size: 4 | 8,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    }),
+                    (
+                        _,
+                        w0,
+                        Ins::Store {
+                            rt: 31,
+                            rn: 8 | 0,
+                            offset: 0,
+                            size: 4 | 8,
+                            mode: Addressing::Offset,
+                            simd: false,
+                        },
+                    ),
                     (_, w1, Ins::Ret),
                 ) => Some([w0.to_le_bytes(), w1.to_le_bytes()].concat()),
                 ((_, w0, Ins::Mov { rd: 0, imm: 0 }), (_, w1, Ins::Ret)) => {

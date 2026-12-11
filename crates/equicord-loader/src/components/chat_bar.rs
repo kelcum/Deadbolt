@@ -7,7 +7,7 @@
 //! `AnyElement` in a full-width `flex_col` and appends a compact native Mana
 //! button strip whose clicks dispatch `equicord:extension-click` back to plugins.
 
-use std::collections::{HashSet, BTreeSet};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::AtomicUsize;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::Ordering;
@@ -53,11 +53,7 @@ pub fn locate_composer_render(image: &Image) -> Result<usize, String> {
     let gift = functions_referencing(image, b"gift-button");
     let send = functions_referencing(image, b"composer-send-fg");
 
-    let hits: Vec<usize> = gif
-        .intersection(&gift)
-        .copied()
-        .filter(|f| send.contains(f))
-        .collect();
+    let hits: Vec<usize> = gif.intersection(&gift).copied().filter(|f| send.contains(f)).collect();
     match hits[..] {
         [target] => Ok(target),
         _ => Err(format!(

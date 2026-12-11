@@ -143,12 +143,8 @@ mod coretext_fonts {
         let bytes = s.as_bytes();
         // SAFETY: `bytes` is a valid UTF-8 filesystem path; scope 1 = kCTFontManagerScopeProcess.
         unsafe {
-            let url = CFURLCreateFromFileSystemRepresentation(
-                std::ptr::null(),
-                bytes.as_ptr(),
-                bytes.len() as isize,
-                0,
-            );
+            let url =
+                CFURLCreateFromFileSystemRepresentation(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize, 0);
             if url.is_null() {
                 return false;
             }
@@ -204,9 +200,8 @@ fn ensure_google_font_registered(family: String) {
                     _ => format!("%{:02X}", b),
                 })
                 .collect();
-            let css_url = format!(
-                "https://fonts.googleapis.com/css2?family={encoded}:wght@400;500;600;700&display=swap"
-            );
+            let css_url =
+                format!("https://fonts.googleapis.com/css2?family={encoded}:wght@400;500;600;700&display=swap");
             #[cfg(target_os = "macos")]
             let css = {
                 // Classic Safari UA instructs Google Fonts CSS2 to serve direct .ttf URLs.
@@ -403,13 +398,7 @@ pub fn install(image: &Image) -> String {
         Ok(target) => {
             sync_font_loader_state();
             settings_model::on_change(on_font_loader_setting_change);
-            match unsafe {
-                Hook::install(
-                    target,
-                    resolve_font_detour as *const () as usize,
-                    &RESOLVE_FONT_TRAMP,
-                )
-            } {
+            match unsafe { Hook::install(target, resolve_font_detour as *const () as usize, &RESOLVE_FONT_TRAMP) } {
                 Ok(h) => {
                     std::mem::forget(h);
                     format!(

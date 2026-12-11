@@ -52,7 +52,10 @@ pub fn locate_better_gif_picker(image: &Image) -> Result<BetterGifPickerTargets,
         b"discord_desktop_expressions::chat::gif_picker::GifPicker::load_favorites::{{closure}}",
     );
     if fav_cl.len() != 1 {
-        return Err(format!("GifPicker::load_favorites closure not unique ({} matches)", fav_cl.len()));
+        return Err(format!(
+            "GifPicker::load_favorites closure not unique ({} matches)",
+            fav_cl.len()
+        ));
     }
     let fav_spawn = unique_caller(image, *fav_cl.iter().next().unwrap(), "load_favorites spawn")?;
     let load_favorites = unique_caller(image, fav_spawn, "GifPicker::load_favorites")?;
@@ -62,7 +65,10 @@ pub fn locate_better_gif_picker(image: &Image) -> Result<BetterGifPickerTargets,
         b"discord_desktop_expressions::chat::gif_picker::GifPicker::fetch_front_page::{{closure}}",
     );
     if fp_cl.len() != 1 {
-        return Err(format!("GifPicker::fetch_front_page closure not unique ({} matches)", fp_cl.len()));
+        return Err(format!(
+            "GifPicker::fetch_front_page closure not unique ({} matches)",
+            fp_cl.len()
+        ));
     }
     let fp_spawn = unique_caller(image, *fp_cl.iter().next().unwrap(), "fetch_front_page spawn")?;
     let gif_picker_new = unique_caller(image, fp_spawn, "GifPicker::new")?;

@@ -91,7 +91,10 @@ pub fn locate_plain_folder_icon(image: &Image) -> Result<LivePatchTarget, String
     hits.dedup_by_key(|t| t.site);
     match hits[..] {
         [only] => Ok(only),
-        _ => Err(format!("rail-folder plain icon branch not unique ({} matches)", hits.len())),
+        _ => Err(format!(
+            "rail-folder plain icon branch not unique ({} matches)",
+            hits.len()
+        )),
     }
 }
 

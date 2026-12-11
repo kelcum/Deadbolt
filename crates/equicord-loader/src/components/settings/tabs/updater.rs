@@ -660,12 +660,7 @@ pub fn render(g: &Gpui) -> Div {
         State::Newer(commits) | State::Outdated(_, commits, _) => {
             let list = commits.iter().fold(g.stack(8.0), |list, entry| {
                 let target = intern(format!("commit\x1f{}", entry.url));
-                let header = g.rich_text(
-                    &[(entry.short, Some(target)), (entry.by, None)],
-                    12.0,
-                    LINK,
-                    open_url,
-                );
+                let header = g.rich_text(&[(entry.short, Some(target)), (entry.by, None)], 12.0, LINK, open_url);
                 let card = g.child(g.card(4.0, 12.0, SURFACE, true), header);
                 g.child(list, g.child(card, g.text(entry.message, 14.0, 0.0, TEXT)))
             });
