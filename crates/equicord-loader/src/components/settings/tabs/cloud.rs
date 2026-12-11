@@ -9,6 +9,7 @@ use super::plugins::intern;
 use crate::api::rest::{self, Response};
 use crate::api::settings_model::{self, Literal, TOGGLES};
 use crate::api::{datastore, gateway, notifications, styles};
+use crate::components::artwork;
 use crate::components::gpui::{Ask, Choice, Div, Gpui, SharedString};
 use crate::{home, log, plugins};
 
@@ -23,20 +24,10 @@ const POLICY: &str = "https://equicord.org/cloud/policy";
 // The most cloud entries one delete asks for, each is a request of its own.
 const MOST_KEYS: usize = 256;
 
-// Label, URL, icon asset and where the icon comes from.
-const BACKENDS: [(&str, &str, &str, &str); 2] = [
-    (
-        "Equicord Cloud",
-        DEFAULT_URL,
-        "equicord/cloud/equicord.png",
-        "https://equicord.org/assets/favicon.png",
-    ),
-    (
-        "Vencord Cloud",
-        VENCORD_URL,
-        "equicord/cloud/vencord.png",
-        "https://vencord.dev/assets/favicon.png",
-    ),
+// Label, URL and bundled icon asset.
+const BACKENDS: [(&str, &str, &str); 2] = [
+    ("Equicord Cloud", DEFAULT_URL, artwork::EQUICORD_BADGE),
+    ("Vencord Cloud", VENCORD_URL, artwork::VENCORD_BADGE),
 ];
 
 const DIRECTIONS: [Choice; 4] = [
@@ -1059,22 +1050,7 @@ fn erase() {
 
 #[cfg(any(windows, target_os = "macos"))]
 fn backend_icon(index: usize) -> Option<&'static str> {
-    // A bit per downloaded icon, and one for the download having started.
-    static ICONS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-    if ICONS.fetch_or(1 << BACKENDS.len(), Ordering::AcqRel) == 0 {
-        std::thread::spawn(|| {
-            for (index, &(_, _, path, source)) in BACKENDS.iter().enumerate() {
-                match crate::api::recognition::download(source) {
-                    Some(bytes) => {
-                        crate::components::artwork::add(path, Vec::leak(bytes));
-                        ICONS.fetch_or(1 << index, Ordering::AcqRel);
-                    }
-                    None => log(&format!("cloud: {source} could not be downloaded")),
-                }
-            }
-        });
-    }
-    (ICONS.load(Ordering::Acquire) & 1 << index != 0).then_some(BACKENDS[index].2)
+    Some(BACKENDS[index].2)
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -1090,7 +1066,7 @@ pub fn render(g: &Gpui) -> Div {
     let sync = authenticated && sync_on;
     let url = url();
     let direction = direction();
-    let heading = |title, text| g.text_block(&SharedString::new(title), &SharedString::new(text));
+    let heading = |title, text| g.heading(&SharedString::new(title), &SharedString::new(text));
     let section = |page: Div, title, text| g.child(g.child(page, g.divider()), heading(title, text));
 
     let mut page = g.child(
@@ -1121,11 +1097,12 @@ pub fn render(g: &Gpui) -> Div {
     }
     page = g.child(
         page,
-        g.switch_row(
+        g.form_switch(
             AUTHENTICATED,
             "Enable Cloud Integration",
             "Connect to the cloud backend for settings synchronization. This will request authorization if you haven't set up cloud integration yet.",
             authenticated || ENABLING.load(Ordering::Acquire),
+            false,
             enable,
         ),
     );
@@ -1138,7 +1115,7 @@ pub fn render(g: &Gpui) -> Div {
     let backends: Vec<Choice> = BACKENDS
         .iter()
         .enumerate()
-        .map(|(index, &(label, value, _, _))| Choice {
+        .map(|(index, &(label, value, _))| Choice {
             label,
             value,
             icon: backend_icon(index),
@@ -1152,8 +1129,8 @@ pub fn render(g: &Gpui) -> Div {
     let current_origin = origin(&url);
     let matched_preset = BACKENDS
         .iter()
-        .find(|&&(_, value, _, _)| origin(value) == current_origin)
-        .map(|&(_, value, _, _)| value);
+        .find(|&&(_, value, _)| origin(value) == current_origin)
+        .map(|&(_, value, _)| value);
     let custom_mode = CUSTOM.load(Ordering::Relaxed);
     let pick = match (matched_preset, custom_mode) {
         (Some(value), false) => value,
@@ -1226,7 +1203,7 @@ pub fn render(g: &Gpui) -> Div {
     );
     page = g.child(
         page,
-        g.switch_with(
+        g.form_switch(
             SYNC,
             "Enable Settings Sync",
             "When enabled, your settings can be synced to and from the cloud. Use the actions below to manually sync.",

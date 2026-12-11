@@ -8,12 +8,13 @@ use std::sync::{Mutex, RwLock};
 use serde_json::Value;
 
 use crate::api::settings_model::{self, Choices, Literal, Setting};
+use crate::api::SharedString;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::api::{recognition, rest, users};
 use crate::bridge;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::components::artwork;
-use crate::components::gpui::{open_view_modal, Ask, Choice, Div, Gpui};
+use crate::components::gpui::{open_custom_view_modal, Ask, Choice, Div, Gpui, MODAL_SIZE_MD};
 #[cfg(any(windows, target_os = "macos"))]
 use crate::components::gpui::{redraw_view, ViewRefusal};
 use crate::patches::relaunch;
@@ -657,18 +658,8 @@ fn is_vencord_plugin(name: &str) -> bool {
     VENCORD_PLUGINS.binary_search(&name).is_ok()
 }
 
-fn truncate_card_title(name: &'static str) -> &'static str {
-    const MAX_CHARS: usize = 19;
-    if name.chars().count() <= MAX_CHARS {
-        return name;
-    }
-    let prefix: String = name.chars().take(MAX_CHARS).collect();
-    intern(format!("{prefix}..."))
-}
-
 struct CardMeta {
     info_id: &'static str,
-    display_name: &'static str,
     #[cfg(any(windows, target_os = "macos"))]
     source_badge: &'static str,
     has_settings: bool,
@@ -700,7 +691,6 @@ fn build_card_meta(plugin: &'static Plugin) -> &'static CardMeta {
     };
     Box::leak(Box::new(CardMeta {
         info_id: intern(format!("{}-info", plugin.name)),
-        display_name: truncate_card_title(plugin.name),
         #[cfg(any(windows, target_os = "macos"))]
         source_badge,
         has_settings: plugin.settings.iter().any(|setting| !setting.hidden),
@@ -787,7 +777,7 @@ const ROW_STRIDE: f32 = CARD_HEIGHT + ROW_GAP;
 const OVERSCAN_ROWS: usize = 8;
 const PLUGINS_HEADER_ESTIMATE: f32 = 440.0;
 const VIRTUALIZE_THRESHOLD_ROWS: usize = 24;
-const SWITCH_LEFT_PADDING: f32 = 20.0;
+const SWITCH_LEFT_PADDING: f32 = 13.0;
 
 fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled: bool) -> Div {
     // The Mana button only catches the click; the bare icon is drawn over it.
@@ -816,7 +806,7 @@ fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled
     });
     #[cfg(any(windows, target_os = "macos"))]
     let source_icon = g.style(g.image(meta.source_badge, 20.0), |style| {
-        style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING);
+        style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING - 6.0);
     });
     #[cfg(not(any(windows, target_os = "macos")))]
     let source_icon = g.div();
@@ -826,20 +816,26 @@ fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled
     let controls = g.child(g.child(controls, source_icon), icon);
     let change: fn(&'static str, bool) = if plugin.required { |_, _| {} } else { set };
     let controls = g.child(controls, g.switch_row(plugin.name, "", "", enabled, change));
-    let title = g.style(g.text(meta.display_name, 15.0, 700.0, TEXT), |style| {
+    let title = g.style(g.text(plugin.name, 16.0, 700.0, TEXT), |style| {
         style.flex_grow(1.0);
         style.flex_shrink(1.0);
         style.px::<1>(style.layout.min_size, 0.0);
         style.put(style.layout.overflow, [2u8; 2]);
+        style.put(style.layout.white_space, 1u8);
+        style.put(style.layout.text_overflow, 0u64);
+        style.put(style.layout.text_overflow + 8, SharedString::new("\u{2026}"));
     });
     let header = g.style(row(g, 6.0, SPACE_BETWEEN), |style| {
         style.px::<1>(style.layout.size + 8, 24.0);
     });
     let header = g.child(g.child(header, title), controls);
     let note = g.style(g.text(plugin.description, 13.0, 0.0, MUTED), |style| {
-        style.px::<1>(style.layout.line_height, 16.5);
+        style.px::<1>(style.layout.line_height, 16.25);
         style.px::<1>(style.layout.size + 8, 40.0);
         style.put(style.layout.overflow, [2u8; 2]);
+        style.put(style.layout.line_clamp, [1u64, 2]);
+        style.put(style.layout.text_overflow, 0u64);
+        style.put(style.layout.text_overflow + 8, SharedString::new("\u{2026}"));
     });
     let card = g.style(g.card(6.0, 12.0, SURFACE, true), |style| {
         style.px::<1>(style.layout.size + 8, CARD_HEIGHT);
@@ -1022,7 +1018,7 @@ fn grid(
     } else {
         title
     };
-    page = g.child(page, g.text(heading, 16.0, 700.0, TEXT));
+    page = g.child(page, g.text(heading, 16.0, 600.0, TEXT));
     if visible.is_empty() {
         return g.child(page, g.text("No plugins meet the search criteria.", 14.0, 0.0, MUTED));
     }
@@ -1065,7 +1061,7 @@ fn grid(
 fn management(g: &Gpui, enabled: usize) -> Div {
     let card = g.card(4.0, 16.0, SURFACE, true);
     if RESTART.load(Ordering::Relaxed) {
-        let card = g.child(card, g.text("Restart required!", 16.0, 700.0, TEXT));
+        let card = g.child(card, g.text("Restart required!", 16.0, 600.0, TEXT));
         let card = g.child(
             card,
             g.text("Restart now to apply new plugins and their settings", 14.0, 0.0, MUTED),
@@ -1075,7 +1071,7 @@ fn management(g: &Gpui, enabled: usize) -> Div {
             g.button(row(g, 0.0, START), "Restart", PRIMARY, relaunch::request),
         );
     }
-    let card = g.child(card, g.text("Plugin Management", 16.0, 700.0, TEXT));
+    let card = g.child(card, g.text("Plugin Management", 16.0, 600.0, TEXT));
     let card = g.child(
         card,
         g.text(
@@ -1337,7 +1333,7 @@ fn render_extension_node_at(
             let desc = intern(node["description"].as_str().unwrap_or_default().to_owned());
             let value = node["value"].as_bool().unwrap_or(false);
             let disabled = node["disabled"].as_bool().unwrap_or(false);
-            g.switch_with(token, label, desc, value, disabled, ext_node_switch)
+            g.form_switch(token, label, desc, value, disabled, ext_node_switch)
         }
         "button" => {
             let action = node["action"].as_str().unwrap_or("click");
@@ -1440,9 +1436,9 @@ fn render_ui_node(g: &Gpui, plugin: &'static str, key: &'static str, node: &Valu
         }
         "heading" => {
             let title = intern(node["title"].as_str().unwrap_or_default().to_owned());
-            let mut box_div = g.child(g.stack(4.0), g.text(title, 15.0, 700.0, TEXT));
+            let mut box_div = g.child(g.stack(4.0), g.text(title, 16.0, 500.0, TEXT));
             if let Some(desc) = node["description"].as_str().filter(|s| !s.is_empty()) {
-                box_div = g.child(box_div, g.text(intern(desc.to_owned()), 13.0, 0.0, MUTED));
+                box_div = g.child(box_div, g.text(intern(desc.to_owned()), 14.0, 0.0, MUTED));
             }
             box_div
         }
@@ -1546,7 +1542,7 @@ fn render_ui_node(g: &Gpui, plugin: &'static str, key: &'static str, node: &Valu
             let desc = intern(node["description"].as_str().unwrap_or_default().to_owned());
             let value = node["value"].as_bool().unwrap_or(false);
             let disabled = node["disabled"].as_bool().unwrap_or(false);
-            g.switch_with(token, label, desc, value, disabled, component_switch)
+            g.form_switch(token, label, desc, value, disabled, component_switch)
         }
         "button" => {
             let action = node["action"].as_str().unwrap_or_default();
@@ -1624,11 +1620,12 @@ fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting) -
                 .flat_map(|plugin| plugin.settings)
                 .any(|other| other.key == key && other.value() == true)
         });
-        let switch = g.switch_row(
+        let switch = g.form_switch(
             setting.key,
             setting.label,
             setting.description,
             checked,
+            false,
             if locked {
                 |_, _| {}
             } else {
@@ -1770,7 +1767,7 @@ pub(crate) fn modal(g: &Gpui, name: &'static str) -> Div {
     let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
         return g.div();
     };
-    let mut about = g.child(g.stack(8.0), g.text(plugin.description, 14.0, 0.0, TEXT));
+    let mut about = g.child(g.stack(8.0), g.text(plugin.description, 16.0, 0.0, TEXT));
     if plugin.required {
         about = g.child(about, g.text("This plugin is required.", 14.0, 0.0, MUTED));
     } else if plugin.restart_needed {
@@ -1858,10 +1855,10 @@ pub(crate) fn modal(g: &Gpui, name: &'static str) -> Div {
         });
         body = g.child(
             body,
-            g.child(g.child(g.stack(6.0), g.text("Authors", 16.0, 700.0, TEXT)), avatars),
+            g.child(g.child(g.stack(6.0), g.text("Authors", 20.0, 600.0, TEXT)), avatars),
         );
     }
-    let mut settings = g.child(g.stack(8.0), g.text("Settings", 16.0, 700.0, TEXT));
+    let mut settings = g.child(g.stack(8.0), g.text("Settings", 20.0, 600.0, TEXT));
     if RESTART.load(Ordering::Relaxed) {
         let notice = g.rich_text(
             &[("Restart required to apply changed settings.", None)],
@@ -1923,78 +1920,81 @@ pub(crate) fn modal(g: &Gpui, name: &'static str) -> Div {
 }
 
 fn toggle_ui_element(token: &'static str, visible: bool) {
-    let mut parts = token.splitn(3, '\x1f');
-    if let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) {
-        crate::api::extensions::set_hidden(slot, owner, id, !visible);
+    let Some((slot, owner)) = token.split_once('\x1f') else {
+        return;
+    };
+    for e in crate::api::extensions::all_entries() {
+        if e.slot == slot && e.owner == owner {
+            crate::api::extensions::set_hidden(slot, owner, &e.id, !visible);
+        }
     }
 }
 
 fn ui_elements_modal(g: &Gpui, _title: &'static str) -> Div {
     let entries = crate::api::extensions::all_entries();
-    let sections: &[(&str, &str, &[&str])] = &[
+    let sections = [
         (
             "Chatbar Buttons",
             "These are the buttons on the right side of the chat input bar",
-            &["chat_button"],
+            "chat_button",
         ),
         (
             "Message Popover Buttons",
             "These are the floating buttons on the right when you hover over a message",
-            &["message_popover"],
-        ),
-        (
-            "Header Bar & User Area",
-            "Toolbar buttons in the channel header and account panel controls",
-            &["header_bar", "user_area"],
-        ),
-        (
-            "Messages, Lists & Menus",
-            "Decorations, accessories, profile sections, list indicators, and context menus",
-            &[
-                "message_decoration",
-                "message_accessory",
-                "profile_section",
-                "member_list",
-                "server_list",
-                "nickname_icon",
-                "context_menu",
-            ],
+            "message_popover",
         ),
     ];
-    let mut body = g.stack(16.0);
-    for &(title, desc, slots) in sections {
-        let mut sec = g.child(g.stack(6.0), g.text(title, 15.0, 700.0, TEXT));
-        sec = g.child(sec, g.text(desc, 13.0, 0.0, MUTED));
-        let matching: Vec<_> = entries.iter().filter(|e| slots.contains(&e.slot.as_str())).collect();
-        if matching.is_empty() {
-            sec = g.child(
-                sec,
-                g.text("Buttons of enabled plugins will appear here.", 13.0, 0.0, MUTED),
-            );
-        } else {
-            for e in matching {
-                let label = e.meta["label"]
-                    .as_str()
-                    .or_else(|| e.meta["tooltip"].as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&e.id);
-                let display = intern(format!("{} — {}", e.owner, label));
-                let token = intern(format!("{}\x1f{}\x1f{}", e.slot, e.owner, e.id));
-                sec = g.child(sec, g.switch_row(token, display, "", !e.hidden, toggle_ui_element));
+    let mut body = g.stack(32.0);
+    for (title, desc, slot) in sections {
+        let mut owners: Vec<(&str, Option<&str>, bool)> = Vec::new();
+        for e in entries.iter().filter(|e| e.slot == slot) {
+            match owners.iter_mut().find(|(owner, _, _)| *owner == e.owner) {
+                Some(found) => {
+                    found.1 = found.1.or_else(|| g.valid_icon(&e.meta));
+                    found.2 |= !e.hidden;
+                }
+                None => owners.push((&e.owner, g.valid_icon(&e.meta), !e.hidden)),
             }
         }
-        body = g.child(body, sec);
+        let mut switches = g.stack(16.0);
+        if owners.is_empty() {
+            switches = g.child(
+                switches,
+                g.text("Buttons of enabled plugins will appear here.", 16.0, 500.0, MUTED),
+            );
+        }
+        let any_icon = owners.iter().any(|(_, icon, _)| icon.is_some());
+        for (owner, icon, visible) in owners {
+            let token = intern(format!("{slot}\x1f{owner}"));
+            let mut label = row(g, 16.0, START);
+            if let Some(icon) = icon {
+                label = g.child(label, g.hover_icon(intern(icon.to_owned()), 20.0, TEXT, TEXT));
+            } else if any_icon {
+                label = g.child(label, g.style(g.div(), |style| style.px::<2>(style.layout.size, 20.0)));
+            }
+            label = g.child(label, g.text(intern(owner.to_owned()), 16.0, 600.0, TEXT));
+            let line = g.child(row(g, 16.0, SPACE_BETWEEN), label);
+            switches = g.child(
+                switches,
+                g.child(line, g.switch_row(token, "", "", visible, toggle_ui_element)),
+            );
+        }
+        let heading = g.child(
+            g.child(g.stack(8.0), g.text(title, 20.0, 600.0, TEXT)),
+            g.text(desc, 14.0, 0.0, MUTED),
+        );
+        body = g.child(body, g.child(g.child(g.stack(20.0), heading), switches));
     }
     body
 }
 
-fn open_ui_elements_modal(_: &'static str, app: *mut core::ffi::c_void) {
-    open_view_modal(app, "Manage plugin UI elements", ui_elements_modal);
+fn open_ui_elements_modal(_: &'static str, _: *mut core::ffi::c_void) {
+    open_custom_view_modal("Manage plugin UI elements", MODAL_SIZE_MD, ui_elements_modal);
 }
 
 fn ui_elements_button(g: &Gpui) -> Div {
     let text = g.child(
-        g.child(g.stack(2.0), g.text("Manage plugin UI elements", 15.0, 600.0, TEXT)),
+        g.child(g.stack(2.0), g.text("Manage plugin UI elements", 16.0, 600.0, TEXT)),
         g.text("Allows you to hide buttons you don't like", 12.0, 0.0, MUTED),
     );
     #[cfg(any(windows, target_os = "macos"))]
@@ -2078,7 +2078,7 @@ pub fn render(g: &Gpui) -> Div {
     let status = *STATUS.lock().unwrap_or_else(|err| err.into_inner());
     let picked = TAGS.lock().unwrap_or_else(|err| err.into_inner()).clone();
     let filtered = !search.is_empty() || status != SHOW_ALL || !picked.is_empty();
-    let mut filter_header = g.child(row(g, 8.0, SPACE_BETWEEN), g.text("Filters", 16.0, 700.0, TEXT));
+    let mut filter_header = g.child(row(g, 8.0, SPACE_BETWEEN), g.text("Filters", 16.0, 600.0, TEXT));
     if filtered {
         filter_header = g.button_with(
             filter_header,
@@ -2241,11 +2241,6 @@ mod tests {
         assert!(!is_vencord_plugin("AdvancedPermissions"));
         assert!(!is_vencord_plugin("AltKrispSwitch"));
         assert!(!is_vencord_plugin("AlwaysExpandProfiles"));
-        assert_eq!(truncate_card_title("AddAttachments"), "AddAttachments");
-        assert_eq!(
-            truncate_card_title("AccountPanelServerProfile"),
-            "AccountPanelServerP..."
-        );
     }
 
     #[test]

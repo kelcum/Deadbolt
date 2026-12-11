@@ -294,7 +294,7 @@ fn local_theme_card(g: &Gpui, meta: &styles::ThemeMeta, surface: [f32; 4], text:
     let desc = intern(meta.description.clone());
 
     let header = row(g, 8.0, SPACE_BETWEEN);
-    let header = g.child(header, g.text(title, 15.0, 700.0, text));
+    let header = g.child(header, g.text(title, 16.0, 700.0, text));
     let header = g.child(
         header,
         g.switch_row(toggle_id, "", "", meta.enabled, toggle_local_theme),
@@ -352,7 +352,7 @@ pub fn render(g: &Gpui) -> Div {
     let mut page = g.stack(16.0);
     page = g.child(
         page,
-        g.text_block(
+        g.heading(
             &SharedString::new("Themes & QuickCSS"),
             &SharedString::new(
                 "Manage local .theme.css files, online HTTPS theme links, built-in presets, and live QuickCSS variables.",
@@ -449,7 +449,7 @@ pub fn render(g: &Gpui) -> Div {
 
     let mut overview_card = g.card(8.0, 14.0, surface, true);
     let mut title_row = row(g, 8.0, START);
-    title_row = g.child(title_row, g.text("Active Theme Status", 15.0, 700.0, text));
+    title_row = g.child(title_row, g.text("Active Theme Status", 16.0, 600.0, text));
     for swatch in [palette.surface, palette.accent, palette.text, palette.muted]
         .into_iter()
         .flatten()
@@ -457,7 +457,7 @@ pub fn render(g: &Gpui) -> Div {
         title_row = g.child(title_row, swatch_dot(g, swatch));
     }
     overview_card = g.child(overview_card, title_row);
-    overview_card = g.child(overview_card, g.text(summary_line, 13.0, 0.0, muted));
+    overview_card = g.child(overview_card, g.text(summary_line, 14.0, 0.0, muted));
     overview_card = g.child(overview_card, quick_actions);
     page = g.child(page, overview_card);
 
@@ -465,11 +465,12 @@ pub fn render(g: &Gpui) -> Div {
     let mut qcss_card = g.card(8.0, 14.0, surface, true);
     qcss_card = g.child(
         qcss_card,
-        g.switch_row(
+        g.form_switch(
             "useQuickCss",
             "Enable QuickCSS",
             "Apply custom CSS rules and variables from settings/quickCss.css.",
             quick_enabled,
+            false,
             toggle_quick_css,
         ),
     );
@@ -518,12 +519,12 @@ pub fn render(g: &Gpui) -> Div {
 
     // 3. Built-in Theme Presets
     let mut presets_card = g.card(8.0, 14.0, surface, true);
-    presets_card = g.child(presets_card, g.text("Built-in Theme Presets", 15.0, 700.0, text));
+    presets_card = g.child(presets_card, g.text("Built-in Theme Presets", 16.0, 600.0, text));
     presets_card = g.child(
         presets_card,
         g.text(
             "One-click install and enable popular themes directly into your themes folder.",
-            13.0,
+            14.0,
             0.0,
             muted,
         ),
@@ -557,7 +558,7 @@ pub fn render(g: &Gpui) -> Div {
         g.text(
             intern(format!("Local Themes ({})", local_metas.len())),
             16.0,
-            700.0,
+            600.0,
             text,
         ),
     );
@@ -566,7 +567,7 @@ pub fn render(g: &Gpui) -> Div {
             page,
             g.text(
                 "No local .css themes installed yet. Drop .theme.css files in the Themes folder or pick a preset above.",
-                13.0,
+                14.0,
                 0.0,
                 muted,
             ),
@@ -585,13 +586,13 @@ pub fn render(g: &Gpui) -> Div {
     let mut online_card = g.card(8.0, 14.0, surface, true);
     online_card = g.child(
         online_card,
-        g.text(intern(format!("Online Themes ({})", links.len())), 15.0, 700.0, text),
+        g.text(intern(format!("Online Themes ({})", links.len())), 16.0, 600.0, text),
     );
     online_card = g.child(
         online_card,
         g.text(
             "Add HTTPS URLs to raw .css theme files (one URL at a time). Cached locally for fast startup.",
-            13.0,
+            14.0,
             0.0,
             muted,
         ),
@@ -663,8 +664,8 @@ pub fn render(g: &Gpui) -> Div {
             ps_card,
             g.text(
                 intern(format!("Plugin Stylesheets ({})", plugin_styles.len())),
-                15.0,
-                700.0,
+                16.0,
+                600.0,
                 text,
             ),
         );
@@ -674,9 +675,12 @@ pub fn render(g: &Gpui) -> Div {
             let enabled = st["enabled"].as_bool().unwrap_or(true);
             let len = st["css"].as_str().map_or(0, str::len);
             let token = intern(format!("{owner}\x1f{id}"));
-            let title = intern(format!("{owner} — {id}"));
+            let title = intern(format!("{owner} - {id}"));
             let desc = format_byte_size(len);
-            ps_card = g.child(ps_card, g.switch_row(token, title, desc, enabled, toggle_plugin_style));
+            ps_card = g.child(
+                ps_card,
+                g.form_switch(token, title, desc, enabled, false, toggle_plugin_style),
+            );
         }
         page = g.child(page, ps_card);
     }

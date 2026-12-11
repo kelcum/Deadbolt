@@ -431,7 +431,7 @@ pub fn render(g: &Gpui) -> Div {
         start();
     }
     let changes = lock().clone();
-    let heading = |title, text| g.text_block(&SharedString::new(title), &SharedString::new(text));
+    let heading = |title, text| g.heading(&SharedString::new(title), &SharedString::new(text));
     let row = |justify: u8| {
         g.style(g.flex(g.div()), |style| {
             style.px::<2>(style.layout.gap, 8.0);
@@ -536,7 +536,7 @@ pub fn render(g: &Gpui) -> Div {
         found.sort_unstable_by_key(|plugin| plugin.name);
         if !found.is_empty() {
             let title = intern(format!("New Plugins ({})", found.len()));
-            let mut section = g.child(g.card(8.0, 16.0, SURFACE, true), g.text(title, 16.0, 700.0, TEXT));
+            let mut section = g.child(g.card(8.0, 16.0, SURFACE, true), g.text(title, 16.0, 600.0, TEXT));
             section = g.child(
                 section,
                 g.text(
@@ -554,7 +554,7 @@ pub fn render(g: &Gpui) -> Div {
             let unit = if count == 1 { "commit" } else { "commits" };
             let title = intern(format!("Code Changes ({count} {unit})"));
             let list = changes.commits.iter().fold(
-                g.child(g.stack(8.0), g.text(title, 16.0, 700.0, TEXT)),
+                g.child(g.stack(8.0), g.text(title, 16.0, 600.0, TEXT)),
                 |list, entry| g.child(list, commit(entry, None)),
             );
             page = g.child(page, list);

@@ -24,9 +24,8 @@ use locate::{Basics, Builders, RasterArg, Style, BASICS, PREPARED};
 #[cfg(any(windows, target_os = "macos"))]
 pub use modal::ViewRefusal;
 pub use modal::{
-    close_view_modal, open_custom_view_modal, open_plugin_confirm, open_plugin_info, open_view_modal, prepare_modals,
-    redraw_view, remember_workspace, set_view_modal_meta, Ask, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM,
-    MODAL_SIZE_XL,
+    close_view_modal, open_custom_view_modal, open_plugin_confirm, open_plugin_info, prepare_modals, redraw_view,
+    remember_workspace, set_view_modal_meta, Ask, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL,
 };
 pub use widgets::Choice;
 #[cfg(windows)]
@@ -2313,7 +2312,7 @@ impl Gpui {
     pub fn center(&self, content: Div) -> Div {
         let content = self.style(content, |style| {
             style.width(1.0);
-            style.px::<1>(style.layout.max_size, 696.0);
+            style.px::<1>(style.layout.max_size, 740.0);
         });
         let root = self.style(self.stack(0.0), |style| {
             style.width(1.0);
@@ -2776,7 +2775,7 @@ impl Gpui {
             if equal_width {
                 cell = self.style(cell, |style| {
                     if cfg!(windows) {
-                        style.width(1.0 / 3.0);
+                        style.width(1.0 / actions.len().max(1) as f32);
                         style.px::<4>(style.layout.padding, 3.0);
                     } else {
                         style.px::<1>(style.layout.flex_basis, 0.0);

@@ -340,7 +340,7 @@ pub fn render(g: &Gpui) -> Div {
             })
             .clone()
     };
-    let heading = g.text_block(&SharedString::new("Startup Timings"), &SharedString::new(summary));
+    let heading = g.heading(&SharedString::new("Startup Timings"), &SharedString::new(summary));
     let mut actions = g.style(g.flex(g.div()), |style| {
         style.px::<2>(style.layout.gap, 8.0);
         style.put(style.layout.align_items, CENTER);
@@ -366,7 +366,7 @@ pub fn render(g: &Gpui) -> Div {
             style.px::<1>(style.layout.size, width);
             style.put(style.layout.flex_shrink, 1u64);
         });
-        g.child(box_div, g.text(text, 13.0, if bold { 700.0 } else { 0.0 }, color))
+        g.child(box_div, g.text(text, 14.0, if bold { 700.0 } else { 0.0 }, color))
     };
     let make_row = |start, interval, delta, name, waterfall: Option<(f32, f32)>, bold: bool, color: [f32; 4]| {
         let mut r = g.style(g.flex(g.div()), |style| {
@@ -379,7 +379,7 @@ pub fn render(g: &Gpui) -> Div {
         let event_col = g.style(g.stack(4.0), |style| {
             style.put(style.layout.flex_grow, (u64::from(1.0f32.to_bits()) << 32) | 1);
         });
-        let mut event_col = g.child(event_col, g.text(name, 13.0, if bold { 700.0 } else { 0.0 }, color));
+        let mut event_col = g.child(event_col, g.text(name, 14.0, if bold { 700.0 } else { 0.0 }, color));
         if let Some((offset, fraction)) = waterfall {
             let mut track = g.style(g.flex(g.div()), |style| {
                 style.width(1.0);

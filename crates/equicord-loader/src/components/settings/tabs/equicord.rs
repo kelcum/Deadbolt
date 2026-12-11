@@ -203,7 +203,7 @@ const LOG_LIMIT_CHOICES: [Choice; 6] = [
 ];
 
 pub fn render(g: &Gpui) -> Div {
-    let text = |title, description| g.text_block(&SharedString::new(title), &SharedString::new(description));
+    let text = |title, description| g.heading(&SharedString::new(title), &SharedString::new(description));
     let flags = recognition::flags();
     let equicord_donor = flags & recognition::EQUICORD_DONOR != 0;
     let vencord_donor = flags & recognition::VENCORD_DONOR != 0;
@@ -220,19 +220,19 @@ pub fn render(g: &Gpui) -> Div {
             (false, true) => "All Vencord users can see your badge! You can manage your perks by messaging @vending.machine.",
             _ => "All Equicord users can see your badge! You can manage your perks by making a ticket in Equicord's server.",
         };
-        let support = g.child(support, g.card_text("Donations", 13.0, false, vencord_donor));
+        let support = g.child(support, g.card_text("Donations", 14.0, false, vencord_donor));
         let support = g.child(
             support,
             g.card_text("Thank you for donating!", 16.0, true, vencord_donor),
         );
-        g.child(support, g.card_text(description, 13.0, false, vencord_donor))
+        g.child(support, g.card_text(description, 14.0, false, vencord_donor))
     } else {
         let support = g.child(support, g.card_text("Support the Project", 16.0, true, false));
         g.child(
             support,
             g.card_text(
                 "Please consider supporting the development of Equicord by donating!",
-                13.0,
+                14.0,
                 false,
                 false,
             ),
@@ -263,7 +263,7 @@ pub fn render(g: &Gpui) -> Div {
             (
                 "\u{2003}\u{2002}Relaunch Discord",
                 artwork::RESTART,
-                109.0,
+                101.0,
                 relaunch::request,
             ),
             (
@@ -275,7 +275,7 @@ pub fn render(g: &Gpui) -> Div {
             (
                 "\u{2003}\u{2002}Open Settings Folder",
                 artwork::FOLDER,
-                129.0,
+                120.0,
                 open_settings_folder,
             ),
             ("\u{2003}\u{2002}View Source Code", artwork::GITHUB, 107.0, open_source),
@@ -288,21 +288,23 @@ pub fn render(g: &Gpui) -> Div {
         "Client Settings",
         "Configure how Equicord behaves and integrates with Discord. These settings affect the Discord client's appearance and behavior.",
     ));
-    let analytics = g.switch_row(
+    let analytics = g.form_switch(
         ANALYTICS.key,
         ANALYTICS.label,
         "Block Discord's tracking analytics.",
         settings_model::get(ANALYTICS.key),
+        false,
         set_restartable,
     );
     let mut client = g.child(client, analytics);
     client = g.child(
         client,
-        g.switch_row(
+        g.form_switch(
             "useQuickCss",
             "Enable Custom CSS",
             "Apply your QuickCSS stylesheet and color variables live.",
             settings_model::get("useQuickCss"),
+            false,
             toggle_quick_css,
         ),
     );
@@ -310,11 +312,12 @@ pub fn render(g: &Gpui) -> Div {
     {
         client = g.child(
             client,
-            g.switch_row(
+            g.form_switch(
                 CTRL_Q.key,
                 CTRL_Q.label,
                 "Alternative to Alt+F4.",
                 settings_model::get(CTRL_Q.key),
+                false,
                 set_restartable,
             ),
         );
@@ -322,7 +325,7 @@ pub fn render(g: &Gpui) -> Div {
     if RESTART.load(Ordering::Relaxed) {
         let banner = g.child(
             g.card(6.0, 12.0, SURFACE, true),
-            g.text("Restart required to apply client settings.", 14.0, 600.0, TEXT),
+            g.text("Restart required to apply client settings.", 16.0, 600.0, TEXT),
         );
         let banner = g.child(banner, g.button(g.div(), "Restart Now", 0, relaunch::request));
         client = g.child(client, banner);
@@ -349,9 +352,9 @@ pub fn render(g: &Gpui) -> Div {
         g.child(
             g.child(
                 g.card(6.0, 12.0, SURFACE, true),
-                g.text("Support & Build Info", 14.0, 600.0, TEXT),
+                g.text("Support & Build Info", 16.0, 600.0, TEXT),
             ),
-            g.text(build_line, 13.0, 0.0, MUTED),
+            g.text(build_line, 14.0, 0.0, MUTED),
         ),
         g.text(runtime_line, 12.0, 0.0, MUTED),
     );
@@ -378,13 +381,13 @@ pub fn render(g: &Gpui) -> Div {
             138.0,
             [0.112, 0.74, 0.73, 1.0],
         );
-        let card = g.child(card, g.card_text("Contributions", 13.0, false, true));
+        let card = g.child(card, g.card_text("Contributions", 14.0, false, true));
         let card = g.child(card, g.card_text("Thank you for contributing!", 16.0, true, true));
         let card = g.child(
             card,
             g.card_text(
                 "Since you've contributed to Equicord, you have a contributor badge.",
-                13.0,
+                14.0,
                 false,
                 true,
             ),
@@ -419,9 +422,9 @@ pub fn render(g: &Gpui) -> Div {
         let notice_card = g.child(
             g.child(
                 g.card(6.0, 12.0, SURFACE, true),
-                g.text(intern(format!("Active Notice ({kind})")), 14.0, 600.0, TEXT),
+                g.text(intern(format!("Active Notice ({kind})")), 16.0, 600.0, TEXT),
             ),
-            g.text(intern(msg), 13.0, 0.0, MUTED),
+            g.text(intern(msg), 14.0, 0.0, MUTED),
         );
         let notice_card = g.child(
             notice_card,
@@ -438,11 +441,11 @@ pub fn render(g: &Gpui) -> Div {
     let notif_settings = g.child(
         g.child(
             g.card(8.0, 12.0, SURFACE, true),
-            g.text("Notification Settings", 14.0, 600.0, TEXT),
+            g.text("Notification Settings", 16.0, 600.0, TEXT),
         ),
         g.text(
             "Configure how many notifications are kept in the log and test live Phoenix Mana toasts.",
-            12.0,
+            14.0,
             0.0,
             MUTED,
         ),
@@ -470,13 +473,13 @@ pub fn render(g: &Gpui) -> Div {
         g.card(6.0, 12.0, SURFACE, true),
         g.text(
             intern(format!("Notification Log ({})", entries.len())),
-            14.0,
+            16.0,
             600.0,
             TEXT,
         ),
     );
     if entries.is_empty() {
-        notif_card = g.child(notif_card, g.text("No notifications recorded yet.", 13.0, 0.0, MUTED));
+        notif_card = g.child(notif_card, g.text("No notifications recorded yet.", 14.0, 0.0, MUTED));
     } else {
         for entry in entries.iter().take(5) {
             let title = entry["title"].as_str().unwrap_or("Equicord");
@@ -486,7 +489,7 @@ pub fn render(g: &Gpui) -> Div {
             } else {
                 format!("{title}: {body}")
             };
-            notif_card = g.child(notif_card, g.text(intern(line), 13.0, 0.0, MUTED));
+            notif_card = g.child(notif_card, g.text(intern(line), 14.0, 0.0, MUTED));
         }
         if entries.len() > 5 {
             notif_card = g.child(
@@ -516,12 +519,12 @@ pub fn render(g: &Gpui) -> Div {
     let all_exts = extensions::all_entries();
     let mut ui_card = g.child(
         g.card(8.0, 12.0, SURFACE, true),
-        g.text(intern(format!("UI Elements ({})", all_exts.len())), 14.0, 600.0, TEXT),
+        g.text(intern(format!("UI Elements ({})", all_exts.len())), 16.0, 600.0, TEXT),
     );
     if all_exts.is_empty() {
         ui_card = g.child(
             ui_card,
-            g.text("No plugin UI elements currently registered.", 13.0, 0.0, MUTED),
+            g.text("No plugin UI elements currently registered.", 14.0, 0.0, MUTED),
         );
     } else {
         for ext in all_exts.iter().take(12) {
@@ -532,9 +535,12 @@ pub fn render(g: &Gpui) -> Div {
                 .or_else(|| ext.meta["tooltip"].as_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&ext.id);
-            let title = intern(format!("{} — {}", ext.owner, label));
+            let title = intern(format!("{} - {}", ext.owner, label));
             let desc = intern(format!("Slot: {}", ext.slot));
-            ui_card = g.child(ui_card, g.switch_row(token, title, desc, shown, toggle_ui_element));
+            ui_card = g.child(
+                ui_card,
+                g.form_switch(token, title, desc, shown, false, toggle_ui_element),
+            );
         }
         if all_exts.len() > 12 {
             ui_card = g.child(

@@ -539,14 +539,14 @@ pub fn render(g: &Gpui) -> Div {
     }
     let page = g.child(
         g.stack(16.0),
-        g.text_block(
+        g.heading(
             &SharedString::new("Update Preferences"),
             &SharedString::new("Control how Equicord keeps itself up to date. You can choose to update automatically in the background or be notified when new updates are available."),
         ),
     );
     let page = g.child(
         page,
-        g.switch_row(
+        g.form_switch(
             "autoUpdate",
             "Automatically update",
             if cfg!(feature = "dev") {
@@ -555,12 +555,13 @@ pub fn render(g: &Gpui) -> Div {
                 "When enabled, Equicord will automatically download and install updates in the background without asking for confirmation. You'll need to restart Discord to apply the changes."
             },
             settings_model::get("autoUpdate"),
+            false,
             settings_model::set,
         ),
     );
     let page = g.child(
         page,
-        g.switch_with(
+        g.form_switch(
             "autoUpdateNotification",
             "Get notified when an automatic update completes",
             "Receive a notification when Equicord finishes downloading an update in the background, so you know when to restart Discord.",
@@ -592,7 +593,7 @@ pub fn render(g: &Gpui) -> Div {
     let page = g.child(page, g.divider());
     let page = g.child(
         page,
-        g.text_block(
+        g.heading(
             &SharedString::new("Repository"),
             &SharedString::new(if cfg!(feature = "dev") {
                 "This is the source checkout Equicord rebuilds from."
@@ -619,7 +620,7 @@ pub fn render(g: &Gpui) -> Div {
     };
     let page = g.child(
         page,
-        g.text_block(&SharedString::new("Updates"), &SharedString::new(status)),
+        g.heading(&SharedString::new("Updates"), &SharedString::new(status)),
     );
     let page = if let State::Failed(message) = &state {
         let notice = g.rich_text(&[(message, None)], 14.0, RED, open_url);

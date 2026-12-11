@@ -589,6 +589,44 @@ impl Gpui {
         self.child(self.child(notice, icon), content)
     }
 
+    pub fn heading(&self, title: &super::SharedString, text: &super::SharedString) -> Div {
+        let block = self.child(self.stack(4.0), self.text_shared(title, 16.0, 500.0, TEXT));
+        self.child(block, self.text_shared(text, 14.0, 0.0, MUTED))
+    }
+
+    pub fn form_switch(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        description: &'static str,
+        checked: bool,
+        disabled: bool,
+        change: fn(&'static str, bool),
+    ) -> Div {
+        let mut label = self.style(self.stack(4.0), |style| {
+            style.flex_grow(1.0);
+            style.flex_shrink(1.0);
+            style.px::<1>(style.layout.min_size, 0.0);
+            if disabled {
+                style.put(style.layout.opacity, 1u32);
+                style.put(style.layout.opacity + 4, 0.5f32);
+            }
+        });
+        label = self.child(label, self.text(title, 16.0, 500.0, TEXT));
+        if !description.is_empty() {
+            label = self.child(label, self.text(description, 14.0, 0.0, MUTED));
+        }
+        let switch = self.style(self.switch_with(id, "", "", checked, disabled, change), |style| {
+            style.put(style.layout.flex_shrink, 1u64);
+            style.px::<1>(style.layout.padding, 2.0);
+        });
+        let row = self.style(self.flex(self.div()), |style| {
+            style.put(style.layout.justify_content, SPACE_BETWEEN);
+            style.px::<2>(style.layout.gap, 16.0);
+        });
+        self.child(self.child(row, label), switch)
+    }
+
     // A dropdown: the chosen option in a field, and the options below it while open.
     // choose gets the picked option's value. Values double as element IDs.
     pub fn select(
@@ -639,7 +677,15 @@ impl Gpui {
             });
             if let Some(icon) = choice.and_then(|choice| choice.icon) {
                 let icon = match icon.starts_with("icons/") {
-                    true => self.hover_icon(icon, 20.0, MUTED, MUTED),
+                    true => {
+                        let box_div = self.style(self.flex(self.div()), |style| {
+                            style.px::<2>(style.layout.size, 20.0);
+                            style.put(style.layout.align_items, CENTER);
+                            style.put(style.layout.justify_content, CENTER);
+                            style.put(style.layout.flex_shrink, 1u64);
+                        });
+                        self.child(box_div, self.hover_icon(icon, 16.0, MUTED, MUTED))
+                    }
                     false => self.rounded_image(icon, 20.0),
                 };
                 label = self.child(label, icon);
