@@ -5,6 +5,8 @@ mod patches;
 mod plugins;
 #[cfg(windows)]
 mod proxy;
+#[cfg(windows)]
+mod taskbar_icon;
 mod utils;
 
 use std::io::{Read, Write};
@@ -254,6 +256,7 @@ fn on_attach() {
             run_startup_step("windows_patches", || {
                 log(&patches::krisp::install());
                 patches::ctrl_q::install();
+                taskbar_icon::start();
             });
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             if let (Some(host), Some(Ok(installed))) = (&host, &settings) {

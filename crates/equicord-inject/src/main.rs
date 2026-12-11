@@ -143,6 +143,9 @@ fn fail(message: impl std::fmt::Display) -> ! {
 }
 
 #[cfg(windows)]
+mod branding;
+
+#[cfg(windows)]
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("--install") => report(
@@ -150,7 +153,7 @@ fn main() {
                 let loader = std::env::current_exe().map_err(SetupError::NoInstallerPath)?;
                 install(&app, &loader.with_file_name("equicord.dll")).map(Some)
             }),
-            "installed. Launch Discord Phoenix normally.",
+            "installed. Launch Equicord normally.",
         ),
         Some("--uninstall") => report(app_dir().and_then(|app| uninstall(&app)), "uninstalled."),
         _ => launch_and_inject(),
@@ -406,6 +409,8 @@ fn install(app: &std::path::Path, loader: &std::path::Path) -> Result<Installed,
             SetupError::Write("version.dll", err)
         })?;
     if val.allows_app_dir() {
+        drop(patching);
+        branding::install(app, &exe).map_err(|err| SetupError::Write("Equicord branding", err))?;
         return Ok(Installed::AlreadyAllowsAppDir);
     }
     std::fs::write(
@@ -415,6 +420,8 @@ fn install(app: &std::path::Path, loader: &std::path::Path) -> Result<Installed,
     .map_err(|err| SetupError::Write("equicord-loadcfg.bak", err))?;
     let patched = val.with_app_dir();
     write_flags(&mut patching, off, patched)?;
+    drop(patching);
+    branding::install(app, &exe).map_err(|err| SetupError::Write("Equicord branding", err))?;
     Ok(Installed::Patched { from: val, to: patched })
 }
 
@@ -429,6 +436,7 @@ fn uninstall(app: &std::path::Path) -> Result<Option<Uninstalled>, SetupError> {
         .ok()
         .and_then(|text| SavedFlags::parse(&text));
     let mut patching = open_for_patching(&exe)?;
+    branding::uninstall(app, &mut patching).map_err(|err| SetupError::Write("Equicord branding backup", err))?;
     remove_if_present(&app.join("version.dll"), "version.dll")?;
     let outcome = if let Some(saved) = saved {
         match load_flags(&exe) {
@@ -546,6 +554,11 @@ fn launch_and_inject() {
     let exe = phoenix_exe(&app);
     if !exe.exists() {
         fail(format_args!("Discord Phoenix is not installed at {}", exe.display()));
+    }
+    if open_for_patching(&exe).is_ok() {
+        if let Err(err) = branding::install(&app, &exe) {
+            eprintln!("equicord-inject: could not apply Equicord branding: {err}");
+        }
     }
 
     let exe_w = wide(exe.as_os_str());
