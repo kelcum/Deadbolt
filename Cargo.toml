@@ -18,6 +18,10 @@ todo = "warn"
 unimplemented = "warn"
 self_named_module_files = "warn"
 
+# Exercise the gateway deadline with an optimized QuickJS VM.
+[profile.test.package.rquickjs-sys]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "thin"

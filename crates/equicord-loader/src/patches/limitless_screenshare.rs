@@ -53,10 +53,7 @@ pub fn locate_limitless_screenshare(image: &Image) -> Result<usize, String> {
     }
     let owners: Vec<usize> = f1.intersection(&f2).copied().collect();
     let [owner] = owners[..] else {
-        return Err(format!(
-            "stream settings owner not unique ({} matches)",
-            owners.len()
-        ));
+        return Err(format!("stream settings owner not unique ({} matches)", owners.len()));
     };
     let (os, oe) = image
         .function_bounds(owner)
@@ -105,7 +102,11 @@ extern "C-unwind" fn screenshare_quality_detour(
 pub fn install(image: &Image) -> String {
     match locate_limitless_screenshare(image) {
         Ok(target) => match unsafe {
-            Hook::install(target, screenshare_quality_detour as *const () as usize, &SCREENSHARE_TRAMP)
+            Hook::install(
+                target,
+                screenshare_quality_detour as *const () as usize,
+                &SCREENSHARE_TRAMP,
+            )
         } {
             Ok(h) => {
                 std::mem::forget(h);

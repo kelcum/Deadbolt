@@ -36,7 +36,10 @@ fn before_limit(event: &str) -> Duration {
 
 pub enum Task {
     #[cfg(windows)]
-    ToolboxClick { owner: &'static plugins::Plugin, label: &'static str },
+    ToolboxClick {
+        owner: &'static plugins::Plugin,
+        label: &'static str,
+    },
     Before {
         event: String,
         data: String,
@@ -115,7 +118,9 @@ static TOOLBOX: Mutex<BTreeMap<&'static str, ToolboxActions>> = Mutex::new(BTree
 
 #[cfg(windows)]
 pub(crate) fn toolbox_labels(plugin: &plugins::Plugin) -> Arc<[&'static str]> {
-    TOOLBOX.lock().unwrap_or_else(|error| error.into_inner())
+    TOOLBOX
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
         .get(plugin.name)
         .filter(|actions| std::ptr::eq(actions.owner, plugin) && plugin.enabled())
         .map(|actions| actions.labels.clone())
@@ -376,7 +381,10 @@ fn save_meta_cache(path: &PathBuf, cache: &BTreeMap<String, Value>) {
         return;
     };
     let staged = path.with_extension(format!("{}.new", std::process::id()));
-    if std::fs::write(&staged, &bytes).and_then(|()| std::fs::rename(&staged, path)).is_err() {
+    if std::fs::write(&staged, &bytes)
+        .and_then(|()| std::fs::rename(&staged, path))
+        .is_err()
+    {
         let _ = std::fs::remove_file(&staged);
         return;
     }

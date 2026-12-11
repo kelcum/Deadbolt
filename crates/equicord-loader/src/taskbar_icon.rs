@@ -212,7 +212,11 @@ extern "system" fn apply(window: Handle, _: isize) -> i32 {
     }
     if let Some(shell) = SHELL.get() {
         if let Err(status) = shell.apply(window) {
-            if !SHELL_FAILURE.swap(true, Ordering::Relaxed) { crate::log(&format!("taskbar icon: could not set the grouped tile properties ({status:#x})")); }
+            if !SHELL_FAILURE.swap(true, Ordering::Relaxed) {
+                crate::log(&format!(
+                    "taskbar icon: could not set the grouped tile properties ({status:#x})"
+                ));
+            }
         }
     }
     1

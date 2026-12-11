@@ -260,11 +260,10 @@ pub fn get_for_user(user_id: &str) -> Value {
                 }));
             }
         }
-        let matching = reg.plugin_badges.iter().filter(|b| {
-            b.user_ids
-                .as_ref()
-                .is_none_or(|ids| ids.iter().any(|id| id == user_id))
-        });
+        let matching = reg
+            .plugin_badges
+            .iter()
+            .filter(|b| b.user_ids.as_ref().is_none_or(|ids| ids.iter().any(|id| id == user_id)));
         for b in matching.clone().filter(|b| b.position == 0) {
             out.push(json!({
                 "id": b.id,

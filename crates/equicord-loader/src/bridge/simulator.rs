@@ -86,8 +86,7 @@ impl PhoenixMirror {
                 })
                 .to_string()
             } else if path.starts_with("https://translate.googleapis.com/") {
-                json!({ "sentences": [{ "trans": "Hola desde Phoenix", "orig": "Hello from Phoenix" }] })
-                    .to_string()
+                json!({ "sentences": [{ "trans": "Hola desde Phoenix", "orig": "Hello from Phoenix" }] }).to_string()
             } else if path == "/auth/sessions" && method == "GET" {
                 json!({
                     "user_sessions": [{
@@ -119,19 +118,28 @@ impl PhoenixMirror {
         MIRROR_OPENED.lock().unwrap_or_else(|e| e.into_inner()).clear();
         plugins::natives::register("showToast", |args| {
             if let Some(msg) = args[0].as_str() {
-                MIRROR_TOASTS.lock().unwrap_or_else(|e| e.into_inner()).push(msg.to_owned());
+                MIRROR_TOASTS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(msg.to_owned());
             }
             Ok(Value::Null)
         });
         plugins::natives::register("playAudio", |args| {
             if let Some(url) = args[0].as_str() {
-                MIRROR_AUDIO.lock().unwrap_or_else(|e| e.into_inner()).push(url.to_owned());
+                MIRROR_AUDIO
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(url.to_owned());
             }
             Ok(Value::Null)
         });
         plugins::natives::register("speak", |args| {
             if let Some(txt) = args[0].as_str() {
-                MIRROR_SPEAK.lock().unwrap_or_else(|e| e.into_inner()).push(txt.to_owned());
+                MIRROR_SPEAK
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(txt.to_owned());
             }
             Ok(Value::Null)
         });
@@ -404,7 +412,10 @@ impl PhoenixMirror {
             .collect();
         let url = format!("/channels/{channel_id}/attachments");
         let out = self.run_rest_before("POST", &url, json!({ "files": files }))?;
-        self.http_log.lock().unwrap().push(json!({ "method": "POST", "path": url, "body": out }));
+        self.http_log
+            .lock()
+            .unwrap()
+            .push(json!({ "method": "POST", "path": url, "body": out }));
         Some(out)
     }
 
@@ -415,14 +426,20 @@ impl PhoenixMirror {
             &url,
             json!({ "max_age": 604800, "max_uses": 0, "temporary": false }),
         )?;
-        self.http_log.lock().unwrap().push(json!({ "method": "POST", "path": url, "body": out }));
+        self.http_log
+            .lock()
+            .unwrap()
+            .push(json!({ "method": "POST", "path": url, "body": out }));
         Some(out)
     }
 
     fn ack_message(&mut self, channel_id: &str, message_id: &str) {
         let url = format!("/channels/{channel_id}/messages/{message_id}/ack");
         let _ = self.run_rest_before("POST", &url, json!({}));
-        self.dispatch("MESSAGE_ACK", json!({ "channel_id": channel_id, "message_id": message_id }));
+        self.dispatch(
+            "MESSAGE_ACK",
+            json!({ "channel_id": channel_id, "message_id": message_id }),
+        );
     }
 
     fn log_contents(&self) -> String {
@@ -547,7 +564,10 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
     assert_eq!(ready.data()["users"][0]["flags"], 0);
     assert_eq!(mirror.client_channels["1001"]["name"], "general-chat");
     assert_eq!(ready.data()["guilds"][0]["voice_states"][0]["self_video"], false);
-    assert_eq!(ready.data()["guilds"][0]["presences"][0]["activities"][0]["state"], "Stairway to Heaven");
+    assert_eq!(
+        ready.data()["guilds"][0]["presences"][0]["activities"][0]["state"],
+        "Stairway to Heaven"
+    );
 
     // BetterSessions polled GET /auth/sessions on READY and notified the new session!
     let notifs = crate::api::notifications::log_entries();
@@ -612,11 +632,17 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
     rich_msg_2["id"] = json!(rich_msg_2_id.to_string());
     let enriched = mirror.dispatch("MESSAGE_CREATE", rich_msg_2);
     assert!(!enriched.dropped);
-    assert!(enriched.data()["attachments"][0]["proxy_url"].as_str().unwrap().contains("animated=true"));
+    assert!(enriched.data()["attachments"][0]["proxy_url"]
+        .as_str()
+        .unwrap()
+        .contains("animated=true"));
     assert_eq!(enriched.data()["embeds"][0]["title"], "Clean DeArrow Title");
     assert_eq!(enriched.data()["sticker_items"].as_array().unwrap().len(), 1);
     assert_eq!(enriched.data()["sticker_items"][0]["id"], "777");
-    assert!(enriched.data()["content"].as_str().unwrap().contains("Blocked Sticker. ID: 666"));
+    assert!(enriched.data()["content"]
+        .as_str()
+        .unwrap()
+        .contains("Blocked Sticker. ID: 666"));
 
     // MessageLogger: edit records structured GPUI edit history without mangling markdown content,
     // and delete is dropped so Phoenix keeps the message and marks it deleted natively!
@@ -722,7 +748,10 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
     assert_eq!(inv["temporary"], true);
 
     // 7. NewGuildSettings on brand-new GUILD_CREATE:
-    mirror.dispatch("GUILD_CREATE", json!({ "id": "brand-new-lab", "name": "New Server", "channels": [] }));
+    mirror.dispatch(
+        "GUILD_CREATE",
+        json!({ "id": "brand-new-lab", "name": "New Server", "channels": [] }),
+    );
     assert!(
         mirror
             .http_log
@@ -762,7 +791,10 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
     // 9. Verify the shared Rust `api::state` store stayed hydrated across the full 115-plugin session:
     assert_eq!(crate::api::state::query("me", "", "")["id"], "100");
     assert_eq!(crate::api::state::query("channel", "1001", "")["name"], "general-chat");
-    assert!(!crate::api::state::query("messages", "1001", "50").as_array().unwrap().is_empty());
+    assert!(!crate::api::state::query("messages", "1001", "50")
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     // 10. Every OptionType.COMPONENT UI renders cleanly through the live worker thread:
     settings_model::set("plugins.BlockKeywords.useRegex", true);
@@ -794,7 +826,10 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
 
     // 10. Zero errors, zero panics, zero timeouts across the entire 55-plugin live session!
     let log = mirror.log_contents();
-    assert!(!log.contains("took too long"), "plugin timeout during mirror session:\n{log}");
+    assert!(
+        !log.contains("took too long"),
+        "plugin timeout during mirror session:\n{log}"
+    );
     assert!(!log.contains("failed"), "plugin failure during mirror session:\n{log}");
     assert!(!log.contains("Error"), "JS error during mirror session:\n{log}");
 
@@ -802,7 +837,10 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
     settings_model::put("plugins.TextReplace.stringRules", json!([]));
     settings_model::put("plugins.BlockKeywords.blockedWords", json!(""));
     settings_model::set("plugins.BlockKeywords.useRegex", false);
-    settings_model::put("plugins.NoReplyMention.userList", json!("1234567890123445,1234567890123445"));
+    settings_model::put(
+        "plugins.NoReplyMention.userList",
+        json!("1234567890123445,1234567890123445"),
+    );
     settings_model::put("plugins.InviteDefaults.inviteDuration", json!(604800));
     settings_model::put("plugins.InviteDefaults.maxUses", json!(0));
     settings_model::set("plugins.InviteDefaults.temporaryMembership", false);

@@ -156,12 +156,7 @@ extern "C-unwind" fn eq_messages_poll_detour(future: usize, cx: usize, out: *mut
 
 #[cfg(target_arch = "aarch64")]
 #[no_mangle]
-extern "C-unwind" fn eq_messages_create_detour(
-    text: *const u8,
-    len: usize,
-    nonce: u64,
-    out: *mut u8,
-) -> arm64::Pair {
+extern "C-unwind" fn eq_messages_create_detour(text: *const u8, len: usize, nonce: u64, out: *mut u8) -> arm64::Pair {
     let tramp = CREATE.load(Ordering::Acquire);
     let call = |text: *const u8, len: usize| {
         // SAFETY: set before entry is patched, preserving x8 (`out`).
@@ -539,11 +534,13 @@ fn decode(image: &Image, start: usize, end: usize) -> Decoder<'_> {
 fn decoded_arm64(image: &Image, start: usize, end: usize) -> Vec<(usize, u32, Ins)> {
     let bytes = image.read(start, end.saturating_sub(start)).unwrap_or_default();
     bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .map(|(i, chunk)| {
             let at = start + i * 4;
-            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            let word = u32::from_le_bytes(*chunk);
             (at, word, arm64::decode(word, at))
         })
         .collect()

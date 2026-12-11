@@ -192,11 +192,7 @@ fn append_badges(out: *mut RawVecBadgeItem, user_id: u64) {
         // Shift existing badges right when injecting START-position badges.
         if !start_badges.is_empty() && v.len > 0 {
             unsafe {
-                core::ptr::copy(
-                    v.ptr,
-                    v.ptr.add(start_badges.len() * item_size),
-                    v.len * item_size,
-                );
+                core::ptr::copy(v.ptr, v.ptr.add(start_badges.len() * item_size), v.len * item_size);
             }
         }
         for (idx, b) in start_badges.iter().enumerate() {
@@ -210,11 +206,7 @@ fn append_badges(out: *mut RawVecBadgeItem, user_id: u64) {
                     &tooltip,
                     item.0.as_mut_ptr(),
                 );
-                core::ptr::copy_nonoverlapping(
-                    item.0.as_ptr(),
-                    v.ptr.add(idx * item_size),
-                    item_size,
-                );
+                core::ptr::copy_nonoverlapping(item.0.as_ptr(), v.ptr.add(idx * item_size), item_size);
             }
         }
         v.len += start_badges.len();
@@ -230,11 +222,7 @@ fn append_badges(out: *mut RawVecBadgeItem, user_id: u64) {
                     &tooltip,
                     item.0.as_mut_ptr(),
                 );
-                core::ptr::copy_nonoverlapping(
-                    item.0.as_ptr(),
-                    v.ptr.add(v.len * item_size),
-                    item_size,
-                );
+                core::ptr::copy_nonoverlapping(item.0.as_ptr(), v.ptr.add(v.len * item_size), item_size);
             }
             v.len += 1;
         }
@@ -250,11 +238,13 @@ fn decode_func_arm64(image: &Image, func: usize) -> Option<Decoded> {
     }
     let bytes = image.read(from, to - from)?;
     let words = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .map(|(i, chunk)| {
             let at = from + i * 4;
-            (at, arm64::decode(u32::from_le_bytes(chunk.try_into().unwrap()), at))
+            (at, arm64::decode(u32::from_le_bytes(*chunk), at))
         })
         .collect();
     Some(((from, to), words))
@@ -355,10 +345,7 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     collectors.sort_unstable();
     collectors.dedup();
     let [(collect_badge_items, collect_to, display_size, item_size)] = collectors[..] else {
-        return Err(format!(
-            "collect_badge_items not unique ({} matches)",
-            collectors.len()
-        ));
+        return Err(format!("collect_badge_items not unique ({} matches)", collectors.len()));
     };
     let sizes = [display_size as u64, item_size as u64];
 
@@ -444,7 +431,10 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     reserves.sort_unstable();
     reserves.dedup();
     let [reserve_badges] = reserves[..] else {
-        return Err(format!("Vec<BadgeItem>::reserve not unique ({} matches)", reserves.len()));
+        return Err(format!(
+            "Vec<BadgeItem>::reserve not unique ({} matches)",
+            reserves.len()
+        ));
     };
 
     builders.sort_unstable();

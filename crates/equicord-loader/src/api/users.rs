@@ -186,11 +186,13 @@ fn store_at_arm64(image: &Image, site: usize) -> Result<Store, String> {
         .read(start, end - start)
         .ok_or("avatar url builder outside image")?;
     let insns: Vec<(usize, u32, Ins)> = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .map(|(i, chunk)| {
             let at = start + i * 4;
-            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            let word = u32::from_le_bytes(*chunk);
             (at, word, arm64::decode(word, at))
         })
         .collect();
@@ -216,7 +218,9 @@ fn store_at_arm64(image: &Image, site: usize) -> Result<Store, String> {
     let ((read, read_target), (lookup, lookup_target)) = (calls[first], calls[second]);
     for &(_, _, ins) in &insns[site_idx + 1..read] {
         match ins {
-            Ins::Add { rd, rn, flags: false, .. } if rn == loc_reg => loc_reg = rd,
+            Ins::Add {
+                rd, rn, flags: false, ..
+            } if rn == loc_reg => loc_reg = rd,
             Ins::MovReg { rd, rm } if rm == loc_reg => loc_reg = rd,
             _ => {}
         }
@@ -264,9 +268,11 @@ fn store_at_arm64(image: &Image, site: usize) -> Result<Store, String> {
             }
             let stub: Vec<Ins> = image
                 .read(from, to - from)?
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .enumerate()
-                .map(|(i, c)| arm64::decode(u32::from_le_bytes(c.try_into().unwrap()), from + i * 4))
+                .map(|(i, c)| arm64::decode(u32::from_le_bytes(*c), from + i * 4))
                 .collect();
             let sets_guard = stub.iter().any(|&ins| {
                 matches!(
@@ -444,16 +450,14 @@ fn store(host: Option<&Image>) -> Option<&'static Store> {
                     owned.as_ref()
                 }
             };
-            let store = image
-                .ok_or("host image not found".to_owned())
-                .and_then(|image| {
-                    let res = locate(image).map(|(_, store)| store);
-                    if host.is_none() {
-                        image.release_tables();
-                        crate::utils::sys::release_memory_pressure();
-                    }
-                    res
-                });
+            let store = image.ok_or("host image not found".to_owned()).and_then(|image| {
+                let res = locate(image).map(|(_, store)| store);
+                if host.is_none() {
+                    image.release_tables();
+                    crate::utils::sys::release_memory_pressure();
+                }
+                res
+            });
             if let Err(err) = &store {
                 crate::log(&format!("users: store unavailable: {err}"));
             }
@@ -478,7 +482,16 @@ pub fn get(id: u64) -> Option<Value> {
         arm64::call_sret(
             store.read,
             guard.as_mut_ptr().cast(),
-            [&client as *const usize as usize, &LOCATION as *const Location as usize, 0, 0, 0, 0, 0, 0],
+            [
+                &client as *const usize as usize,
+                &LOCATION as *const Location as usize,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
         );
         #[cfg(not(target_arch = "aarch64"))]
         {

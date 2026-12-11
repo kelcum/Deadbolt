@@ -173,7 +173,13 @@ fn paste_local_theme(_: &'static str) {
     let safe: String = meta
         .name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     let base = safe.trim_matches('-');
     let name = if base.is_empty() { "pasted" } else { base };
@@ -366,37 +372,88 @@ pub fn render(g: &Gpui) -> Div {
     });
     quick_actions = g.child(
         quick_actions,
-        g.button_for_with(g.div(), "th-open-dir", "Open Themes Folder", PRIMARY, SMALL, false, open_themes_folder),
+        g.button_for_with(
+            g.div(),
+            "th-open-dir",
+            "Open Themes Folder",
+            PRIMARY,
+            SMALL,
+            false,
+            open_themes_folder,
+        ),
     );
     quick_actions = g.child(
         quick_actions,
-        g.button_for_with(g.div(), "th-open-qcss", "Edit QuickCSS File", SECONDARY, SMALL, false, open_quick_css_file),
+        g.button_for_with(
+            g.div(),
+            "th-open-qcss",
+            "Edit QuickCSS File",
+            SECONDARY,
+            SMALL,
+            false,
+            open_quick_css_file,
+        ),
     );
     quick_actions = g.child(
         quick_actions,
-        g.button_for_with(g.div(), "th-reload", "Reload Themes", SECONDARY, SMALL, false, reload_themes),
+        g.button_for_with(
+            g.div(),
+            "th-reload",
+            "Reload Themes",
+            SECONDARY,
+            SMALL,
+            false,
+            reload_themes,
+        ),
     );
     quick_actions = g.child(
         quick_actions,
-        g.button_for_with(g.div(), "th-paste-local", "Paste Theme", SECONDARY, SMALL, false, paste_local_theme),
+        g.button_for_with(
+            g.div(),
+            "th-paste-local",
+            "Paste Theme",
+            SECONDARY,
+            SMALL,
+            false,
+            paste_local_theme,
+        ),
     );
     if !links.is_empty() {
         quick_actions = g.child(
             quick_actions,
-            g.button_for_with(g.div(), "th-sync", "Sync Online Themes", SECONDARY, SMALL, false, sync_online),
+            g.button_for_with(
+                g.div(),
+                "th-sync",
+                "Sync Online Themes",
+                SECONDARY,
+                SMALL,
+                false,
+                sync_online,
+            ),
         );
     }
     if enabled_count > 0 {
         quick_actions = g.child(
             quick_actions,
-            g.button_for_with(g.div(), "th-disable-all", "Disable All Themes", DANGER, SMALL, false, disable_all),
+            g.button_for_with(
+                g.div(),
+                "th-disable-all",
+                "Disable All Themes",
+                DANGER,
+                SMALL,
+                false,
+                disable_all,
+            ),
         );
     }
 
     let mut overview_card = g.card(8.0, 14.0, surface, true);
     let mut title_row = row(g, 8.0, START);
     title_row = g.child(title_row, g.text("Active Theme Status", 15.0, 700.0, text));
-    for swatch in [palette.surface, palette.accent, palette.text, palette.muted].into_iter().flatten() {
+    for swatch in [palette.surface, palette.accent, palette.text, palette.muted]
+        .into_iter()
+        .flatten()
+    {
         title_row = g.child(title_row, swatch_dot(g, swatch));
     }
     overview_card = g.child(overview_card, title_row);
@@ -433,16 +490,29 @@ pub fn render(g: &Gpui) -> Div {
     let mut qcss_btns = row(g, 8.0, START);
     qcss_btns = g.child(
         qcss_btns,
-        g.button_for_with(g.div(), "th-paste-qcss", "Paste QuickCSS", SECONDARY, SMALL, false, paste_quick_css),
+        g.button_for_with(
+            g.div(),
+            "th-paste-qcss",
+            "Paste QuickCSS",
+            SECONDARY,
+            SMALL,
+            false,
+            paste_quick_css,
+        ),
     );
     qcss_btns = g.child(
         qcss_btns,
-        g.button_for_with(g.div(), "th-clear-qcss", "Clear QuickCSS", DANGER, SMALL, quick_css.is_empty(), clear_quick_css),
+        g.button_for_with(
+            g.div(),
+            "th-clear-qcss",
+            "Clear QuickCSS",
+            DANGER,
+            SMALL,
+            quick_css.is_empty(),
+            clear_quick_css,
+        ),
     );
-    qcss_btns = g.child(
-        qcss_btns,
-        g.text(format_byte_size(quick_css.len()), 12.0, 0.0, muted),
-    );
+    qcss_btns = g.child(qcss_btns, g.text(format_byte_size(quick_css.len()), 12.0, 0.0, muted));
     qcss_card = g.child(qcss_card, qcss_btns);
     page = g.child(page, qcss_card);
 
@@ -484,7 +554,12 @@ pub fn render(g: &Gpui) -> Div {
     // 4. Local Themes Grid
     page = g.child(
         page,
-        g.text(intern(format!("Local Themes ({})", local_metas.len())), 16.0, 700.0, text),
+        g.text(
+            intern(format!("Local Themes ({})", local_metas.len())),
+            16.0,
+            700.0,
+            text,
+        ),
     );
     if local_metas.is_empty() {
         page = g.child(
@@ -539,11 +614,27 @@ pub fn render(g: &Gpui) -> Div {
     }
     add_row = g.child(
         add_row,
-        g.button_for_with(g.div(), "th-add-link", "Add Link", PRIMARY, SMALL, link_draft.trim().is_empty(), add_link_from_input),
+        g.button_for_with(
+            g.div(),
+            "th-add-link",
+            "Add Link",
+            PRIMARY,
+            SMALL,
+            link_draft.trim().is_empty(),
+            add_link_from_input,
+        ),
     );
     add_row = g.child(
         add_row,
-        g.button_for_with(g.div(), "th-paste-link", "Paste URL", SECONDARY, SMALL, false, paste_online_link),
+        g.button_for_with(
+            g.div(),
+            "th-paste-link",
+            "Paste URL",
+            SECONDARY,
+            SMALL,
+            false,
+            paste_online_link,
+        ),
     );
     online_card = g.child(online_card, add_row);
 
@@ -570,7 +661,12 @@ pub fn render(g: &Gpui) -> Div {
         let mut ps_card = g.card(8.0, 14.0, surface, true);
         ps_card = g.child(
             ps_card,
-            g.text(intern(format!("Plugin Stylesheets ({})", plugin_styles.len())), 15.0, 700.0, text),
+            g.text(
+                intern(format!("Plugin Stylesheets ({})", plugin_styles.len())),
+                15.0,
+                700.0,
+                text,
+            ),
         );
         for st in plugin_styles.iter().take(12) {
             let owner = st["owner"].as_str().unwrap_or("Plugin");

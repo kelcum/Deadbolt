@@ -1068,9 +1068,9 @@ impl Arm64Reader<'_, '_> {
         if bytes.is_empty() || bytes.len() % 4 != 0 {
             return false;
         }
-        for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+        for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
             let at = target + i * 4;
-            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            let word = u32::from_le_bytes(*chunk);
             match arm64::decode(word, at) {
                 Ins::Load {
                     rn: 31,
@@ -1191,18 +1191,10 @@ impl Arm64Reader<'_, '_> {
     fn check_memory(&mut self, ins: Ins, at: usize, base_before: FramePointer) -> Result<(), Refusal> {
         match ins {
             Ins::Load {
-                rn,
-                offset,
-                size,
-                mode,
-                ..
+                rn, offset, size, mode, ..
             }
             | Ins::Store {
-                rn,
-                offset,
-                size,
-                mode,
-                ..
+                rn, offset, size, mode, ..
             } => {
                 let effective = match mode {
                     Addressing::PostIndex => 0,
@@ -1211,18 +1203,10 @@ impl Arm64Reader<'_, '_> {
                 self.count_access(rn, effective, i64::from(size), at, base_before)
             }
             Ins::LoadPair {
-                rn,
-                offset,
-                size,
-                mode,
-                ..
+                rn, offset, size, mode, ..
             }
             | Ins::StorePair {
-                rn,
-                offset,
-                size,
-                mode,
-                ..
+                rn, offset, size, mode, ..
             } => {
                 let effective = match mode {
                     Addressing::PostIndex => 0,
@@ -1248,34 +1232,51 @@ impl Arm64Reader<'_, '_> {
         };
         let mut size = imm;
         let mut i = 1;
-        while let Some(&(_, _, Ins::Movk { rd: 9, imm: part, shift })) = next.get(i) {
+        while let Some(&(
+            _,
+            _,
+            Ins::Movk {
+                rd: 9,
+                imm: part,
+                shift,
+            },
+        )) = next.get(i)
+        {
             size = (size & !(0xffffu64 << shift)) | (u64::from(part) << shift);
             i += 1;
         }
         let (call_at, target, after_call) = match next.get(i..) {
             Some(
-                [(_, _, Ins::Adrp { rd: 16, page }), (_, _, Ins::Load {
-                    rt: 16,
-                    rn: 16,
-                    offset,
-                    mode: Addressing::Offset,
-                    simd: false,
-                    ..
-                }), (at, _, Ins::Blr(16)), ..],
+                [(_, _, Ins::Adrp { rd: 16, page }), (
+                    _,
+                    _,
+                    Ins::Load {
+                        rt: 16,
+                        rn: 16,
+                        offset,
+                        mode: Addressing::Offset,
+                        simd: false,
+                        ..
+                    },
+                ), (at, _, Ins::Blr(16)), ..],
             ) if *offset >= 0 => (*at, page.wrapping_add(*offset as usize), i + 3),
             Some([(at, _, Ins::Bl(target)), ..]) => (*at, *target, i + 1),
             _ => return Ok(None),
         };
         let is_sub_sp = matches!(
             next.get(after_call),
-            Some((_, _, Ins::AddReg {
-                rd: 31,
-                rn: 31,
-                rm: 9,
-                sub: true,
-                flags: false,
-                extended: true,
-            }))
+            Some((
+                _,
+                _,
+                Ins::AddReg {
+                    rd: 31,
+                    rn: 31,
+                    rm: 9,
+                    sub: true,
+                    flags: false,
+                    extended: true,
+                }
+            ))
         );
         let is_probe = (self.probe)(target);
         if !is_probe {
@@ -1326,9 +1327,9 @@ impl Arm64Reader<'_, '_> {
         }
         let bytes = (self.outlined)(target)?;
         let mut reserved = 0i64;
-        for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+        for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
             let pc = target + i * 4;
-            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            let word = u32::from_le_bytes(*chunk);
             match arm64::decode(word, pc) {
                 Ins::Add {
                     rd: 31,
@@ -1605,11 +1606,13 @@ fn read_arm64<'a>(
     }
     let function = start..start + code.len();
     let instructions: Vec<(usize, u32, Ins)> = code
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .map(|(i, bytes)| {
             let at = start + i * 4;
-            let word = u32::from_le_bytes(bytes.try_into().unwrap());
+            let word = u32::from_le_bytes(*bytes);
             (at, word, arm64::decode(word, at))
         })
         .collect();
@@ -1630,7 +1633,10 @@ fn read_arm64<'a>(
         probe: &probe,
         outlined: &outlined,
         phase: Phase::Prologue,
-        frame: Frame { depth: 0, base: FramePointer::Absent },
+        frame: Frame {
+            depth: 0,
+            base: FramePointer::Absent,
+        },
         highest: 8,
     };
     let mut index = 0;
@@ -2992,13 +2998,7 @@ mod tests {
         );
 
         // Register-only function reading saved x30 at [x29, #0x8] (below caller frame): 8 register args.
-        let reg_only = arm64_bytes(&[
-            0xA9BE_7BFD,
-            0x9100_03FD,
-            0xF940_07A0,
-            0xA8C2_7BFD,
-            0xD65F_03C0,
-        ]);
+        let reg_only = arm64_bytes(&[0xA9BE_7BFD, 0x9100_03FD, 0xF940_07A0, 0xA8C2_7BFD, 0xD65F_03C0]);
         assert_eq!(read(&reg_only, 0x1000, Abi::Arm64, no_probe), Ok(8));
         assert_eq!(check(&reg_only, 0x1000, 6, Abi::Arm64, no_probe), Ok(()));
     }
@@ -3021,7 +3021,10 @@ mod tests {
 
         // Indexed stack read: ldr x0, [sp, x8]
         let indexed = arm64_bytes(&[0xF868_6BE0, 0xD65F_03C0]);
-        assert_eq!(read(&indexed, 0x1000, Abi::Arm64, no_probe), Err(Refusal::IndexedStackRead(0x1000)));
+        assert_eq!(
+            read(&indexed, 0x1000, Abi::Arm64, no_probe),
+            Err(Refusal::IndexedStackRead(0x1000))
+        );
 
         // Tail jump outside function: b +0x100
         let tail = arm64_bytes(&[0x1400_0040, 0xD65F_03C0]);
@@ -3035,7 +3038,10 @@ mod tests {
 
         // Undecodable udf
         let udf = arm64_bytes(&[0x0000_0000, 0xD65F_03C0]);
-        assert_eq!(read(&udf, 0x1000, Abi::Arm64, no_probe), Err(Refusal::Undecodable(0x1000)));
+        assert_eq!(
+            read(&udf, 0x1000, Abi::Arm64, no_probe),
+            Err(Refusal::Undecodable(0x1000))
+        );
     }
 
     #[test]
@@ -3043,7 +3049,9 @@ mod tests {
         let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
             return;
         };
-        let got = image.macho_got_symbol(b"___chkstk_darwin").expect("___chkstk_darwin in __got");
+        let got = image
+            .macho_got_symbol(b"___chkstk_darwin")
+            .expect("___chkstk_darwin in __got");
         assert!(super::stack_probe(&image, Abi::Arm64)(got));
         let loc = image.locations_at_column(b"ops/typing.rs", 14);
         assert!(!loc.is_empty());

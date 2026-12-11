@@ -66,9 +66,7 @@ fn parse_localhost_ws_url(url: &str) -> Result<(SocketAddr, String, String), Str
             .ok_or("port is required in local ws URL")?;
         (h, p)
     } else {
-        authority
-            .rsplit_once(':')
-            .ok_or("port is required in local ws URL")?
+        authority.rsplit_once(':').ok_or("port is required in local ws URL")?
     };
     let port: u16 = port_str.parse().map_err(|_| "invalid port number")?;
     if port == 0 {
@@ -109,8 +107,16 @@ pub(crate) fn base64_encode(input: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
         out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -135,11 +141,7 @@ fn write_client_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> std
     let mask = seed.to_ne_bytes();
     header.extend_from_slice(&mask);
     stream.write_all(&header)?;
-    let masked: Vec<u8> = payload
-        .iter()
-        .enumerate()
-        .map(|(i, b)| b ^ mask[i & 3])
-        .collect();
+    let masked: Vec<u8> = payload.iter().enumerate().map(|(i, b)| b ^ mask[i & 3]).collect();
     stream.write_all(&masked)?;
     stream.flush()
 }
@@ -221,7 +223,10 @@ fn read_server_frame(stream: &mut TcpStream, closed: &AtomicBool) -> std::io::Re
         len = u64::from_be_bytes(ext);
     }
     if len > MAX_FRAME_BYTES as u64 {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "ws frame too large"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "ws frame too large",
+        ));
     }
     let mask = if masked {
         let mut m = [0u8; 4];

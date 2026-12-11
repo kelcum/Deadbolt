@@ -110,10 +110,14 @@ pub fn download_https(url: &str) -> Option<Vec<u8>> {
     {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let req = serde_json::json!({ "method": "GET", "path": url });
-        native::external(&req, None, Box::new(move |res| {
-            let bytes = res.ok().filter(|r| (200..300).contains(&r.status)).map(|r| r.bytes);
-            let _ = tx.try_send(bytes);
-        }));
+        native::external(
+            &req,
+            None,
+            Box::new(move |res| {
+                let bytes = res.ok().filter(|r| (200..300).contains(&r.status)).map(|r| r.bytes);
+                let _ = tx.try_send(bytes);
+            }),
+        );
         rx.recv_timeout(std::time::Duration::from_secs(15)).ok().flatten()
     }
     #[cfg(target_os = "linux")]
@@ -121,15 +125,7 @@ pub fn download_https(url: &str) -> Option<Vec<u8>> {
         let out = std::process::Command::new("curl")
             .env_remove("DYLD_INSERT_LIBRARIES")
             .env_remove("LD_PRELOAD")
-            .args([
-                "-fsSL",
-                "--max-time",
-                "15",
-                "--max-filesize",
-                "10485760",
-                "--",
-                url,
-            ])
+            .args(["-fsSL", "--max-time", "15", "--max-filesize", "10485760", "--", url])
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .output()
@@ -304,7 +300,11 @@ mod macos_http {
             curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1 as c_long);
             curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30 as c_long);
             curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_body as *const c_void);
-            curl_easy_setopt(curl, CURLOPT_WRITEDATA, (&mut body_out as *mut Vec<u8>).cast::<c_void>());
+            curl_easy_setopt(
+                curl,
+                CURLOPT_WRITEDATA,
+                (&mut body_out as *mut Vec<u8>).cast::<c_void>(),
+            );
             curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, write_header as *const c_void);
             curl_easy_setopt(
                 curl,
@@ -958,11 +958,13 @@ mod native {
 
     fn decoded_arm64(image: &Image, start: usize, end: usize) -> Vec<(usize, u32, Ins)> {
         let code = image.read(start, end.saturating_sub(start)).unwrap_or_default();
-        code.chunks_exact(4)
+        code.as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
             .map(|(i, chunk)| {
                 let at = start + i * 4;
-                let word = u32::from_le_bytes(chunk.try_into().unwrap());
+                let word = u32::from_le_bytes(*chunk);
                 (at, word, arm64::decode(word, at))
             })
             .collect()
@@ -1262,7 +1264,9 @@ mod native {
             let mut zero_x4 = false;
             for &(_, _, ins) in &insns[1..call] {
                 match ins {
-                    Ins::Add { rd, rn, flags: false, .. } if rn == reg => reg = rd,
+                    Ins::Add {
+                        rd, rn, flags: false, ..
+                    } if rn == reg => reg = rd,
                     Ins::MovReg { rd, rm } if rm == reg => reg = rd,
                     Ins::Mov { rd: 4, imm: 0 } => zero_x4 = true,
                     _ => {}
@@ -1362,15 +1366,16 @@ mod native {
                                 }
                             }
                             let h_insns = decoded_arm64(image, helper, helper + 32);
-                            let pure_copy = h_insns
-                                .iter()
-                                .position(|&(_, _, hi)| matches!(hi, Ins::Ret))
-                                .filter(|&ret| {
-                                    ret > 0
-                                        && h_insns[..ret].iter().all(|&(_, _, hi)| {
-                                            matches!(hi, Ins::MovReg { .. } | Ins::Mov { .. } | Ins::Add { .. })
-                                        })
-                                });
+                            let pure_copy =
+                                h_insns
+                                    .iter()
+                                    .position(|&(_, _, hi)| matches!(hi, Ins::Ret))
+                                    .filter(|&ret| {
+                                        ret > 0
+                                            && h_insns[..ret].iter().all(|&(_, _, hi)| {
+                                                matches!(hi, Ins::MovReg { .. } | Ins::Mov { .. } | Ins::Add { .. })
+                                            })
+                                    });
                             if let Some(ret) = pure_copy {
                                 for &(_, _, hi) in &h_insns[..ret] {
                                     if let Ins::MovReg { rd, rm } = hi {
@@ -1515,7 +1520,17 @@ mod native {
             let after_fp = insns
                 .iter()
                 .take(12)
-                .position(|&(_, _, ins)| matches!(ins, Ins::Add { rd: 29, rn: 31, flags: false, .. }))
+                .position(|&(_, _, ins)| {
+                    matches!(
+                        ins,
+                        Ins::Add {
+                            rd: 29,
+                            rn: 31,
+                            flags: false,
+                            ..
+                        }
+                    )
+                })
                 .map_or(0, |i| i + 1);
             // Track `options` (x1 when sret is x8, or x2).
             for start_reg in [1u8, 2u8, 3u8] {
@@ -2421,9 +2436,7 @@ mod native {
                 };
                 if image.arm64 {
                     let insns = decoded_arm64(image, start, end.min(start + 0x60));
-                    let has_sub2 = insns
-                        .iter()
-                        .any(|&(_, _, ins)| matches!(ins, Ins::Add { imm: -2, .. }));
+                    let has_sub2 = insns.iter().any(|&(_, _, ins)| matches!(ins, Ins::Add { imm: -2, .. }));
                     let has_cmp7 = insns.iter().any(|&(_, _, ins)| {
                         matches!(
                             ins,
@@ -2900,7 +2913,11 @@ mod native {
         #[cfg(target_arch = "aarch64")]
         {
             let poll = *((future[1] + 0x18) as *const usize);
-            arm64::call_sret(poll, out.as_mut_ptr().cast(), [future[0], cx as usize, 0, 0, 0, 0, 0, 0]);
+            arm64::call_sret(
+                poll,
+                out.as_mut_ptr().cast(),
+                [future[0], cx as usize, 0, 0, 0, 0, 0, 0],
+            );
         }
         #[cfg(not(target_arch = "aarch64"))]
         {
@@ -3010,7 +3027,11 @@ mod native {
         #[cfg(target_arch = "aarch64")]
         {
             let poll = *((future[1] + 0x18) as *const usize);
-            arm64::call_sret(poll, out.as_mut_ptr().cast(), [future[0], cx as usize, 0, 0, 0, 0, 0, 0]);
+            arm64::call_sret(
+                poll,
+                out.as_mut_ptr().cast(),
+                [future[0], cx as usize, 0, 0, 0, 0, 0, 0],
+            );
         }
         #[cfg(not(target_arch = "aarch64"))]
         {

@@ -48,7 +48,10 @@ pub struct MiddleClickTweaksTargets {
 pub fn locate_middle_click_tweaks(image: &Image) -> Result<MiddleClickTweaksTargets, String> {
     let shims = functions_referencing(image, b"openURL:\0");
     if shims.len() != 1 {
-        return Err(format!("NSWorkspace::openURL: shim not unique ({} matches)", shims.len()));
+        return Err(format!(
+            "NSWorkspace::openURL: shim not unique ({} matches)",
+            shims.len()
+        ));
     }
     let shim = *shims.iter().next().unwrap();
     let mut callers: Vec<usize> = image
@@ -227,17 +230,12 @@ extern "C" fn mac_open_url_detour(platform: *const c_void, url_ptr: *const u8, u
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" fn platform_open_url_detour(
-    this: *const c_void,
-    url_ptr: *const u8,
-    url_len: usize,
-) -> *mut c_void {
+extern "C" fn platform_open_url_detour(this: *const c_void, url_ptr: *const u8, url_len: usize) -> *mut c_void {
     if should_block_middle_click_url(url_ptr, url_len) {
         return std::ptr::null_mut();
     }
     let orig = PLATFORM_OPEN_URL_TRAMP.load(Ordering::Acquire);
-    let f: extern "C" fn(*const c_void, *const u8, usize) -> *mut c_void =
-        unsafe { std::mem::transmute(orig) };
+    let f: extern "C" fn(*const c_void, *const u8, usize) -> *mut c_void = unsafe { std::mem::transmute(orig) };
     f(this, url_ptr, url_len)
 }
 
@@ -294,16 +292,25 @@ extern "Rust" fn dispatch_event_detour(window: *mut c_void, event: *const u8, cx
             }
             let key = event.add(0x10).cast::<*const u8>().read_unaligned();
             let size = event.add(0x18).cast::<usize>().read_unaligned();
-            if key.is_null() || !(1..=8).contains(&size) { return false; }
-            let Ok(key) = std::str::from_utf8(std::slice::from_raw_parts(key, size)) else { return false };
+            if key.is_null() || !(1..=8).contains(&size) {
+                return false;
+            }
+            let Ok(key) = std::str::from_utf8(std::slice::from_raw_parts(key, size)) else {
+                return false;
+            };
             if key == "escape" {
                 crate::components::gpui::with_input_app(cx, crate::plugins::equicord_toolbox::dismiss_on_escape);
                 return false;
             }
             matches!(key, "left" | "right" | "up" | "down" | "enter")
-                && crate::components::gpui::with_input_app(cx, || crate::plugins::equicord_toolbox::navigate(key, window, cx))
-        }).unwrap_or(false);
-        if handled { return (false, true); }
+                && crate::components::gpui::with_input_app(cx, || {
+                    crate::plugins::equicord_toolbox::navigate(key, window, cx)
+                })
+        })
+        .unwrap_or(false);
+        if handled {
+            return (false, true);
+        }
     }
     // SAFETY: event is the PlatformInput being dispatched. Its kind is a u32 at 0, and a
     // mouse_down or mouse_up keeps its button at BUTTON.
@@ -349,8 +356,17 @@ pub(crate) fn install_toolbox_input(image: &Image) -> String {
         Err(error) => return format!("toolbox keyboard: {error}"),
     };
     // SAFETY: the shared dispatch locator validates all three arguments.
-    match unsafe { Hook::install(target, dispatch_event_detour as *const () as usize, &DISPATCH_EVENT_TRAMP) } {
-        Ok(hook) => { std::mem::forget(hook); "toolbox keyboard: ready".into() }
+    match unsafe {
+        Hook::install(
+            target,
+            dispatch_event_detour as *const () as usize,
+            &DISPATCH_EVENT_TRAMP,
+        )
+    } {
+        Ok(hook) => {
+            std::mem::forget(hook);
+            "toolbox keyboard: ready".into()
+        }
         Err(error) => format!("toolbox keyboard: {error}"),
     }
 }
@@ -368,7 +384,10 @@ pub fn install(image: &Image) -> String {
     if DISPATCH_EVENT_TRAMP.load(Ordering::Acquire) != 0 {
         // SAFETY: the dispatch hook is already shared; the validated URL wrapper still needs its own hook.
         return match unsafe { Hook::install(open_url, open_url_detour, &OPEN_URL_TRAMP) } {
-            Ok(hook) => { std::mem::forget(hook); "MiddleClickTweaks: reused input dispatch and installed URL hook".into() }
+            Ok(hook) => {
+                std::mem::forget(hook);
+                "MiddleClickTweaks: reused input dispatch and installed URL hook".into()
+            }
             Err(error) => format!("MiddleClickTweaks: {error}"),
         };
     }

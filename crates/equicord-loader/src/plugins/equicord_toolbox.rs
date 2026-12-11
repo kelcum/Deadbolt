@@ -5,9 +5,9 @@ use std::sync::Mutex;
 use crate::api::header_bar::{HeaderBarButton, HeaderBarButtonData};
 use crate::api::notifications;
 use crate::api::settings_model::{self, Choices, Literal, Setting};
+use crate::api::styles;
 use crate::components::gpui::{intern, Div, Gpui, MenuMark};
 use crate::components::settings::tabs::{plugins as plugin_settings, themes as theme_settings};
-use crate::api::styles;
 use crate::plugins::{self, Dev, Plugin};
 fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     value.lock().unwrap_or_else(|error| error.into_inner())
@@ -151,7 +151,11 @@ fn run_action(id: &'static str) {
     let Some((name, label)) = id.split_once(':') else {
         return;
     };
-    let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name).filter(|plugin| plugin.enabled()) else {
+    let Some(plugin) = plugins::all()
+        .into_iter()
+        .find(|plugin| plugin.name == name)
+        .filter(|plugin| plugin.enabled())
+    else {
         return;
     };
     dismiss();
@@ -218,20 +222,47 @@ fn theme_enabled(file: &'static str) {
 
 fn theme_menu(g: &Gpui) -> Div {
     let enabled = settings_model::get_or(QUICK_CSS, true);
-    let body = row(g, panel(g, 176.0), "quickcss-enabled", "Enable QuickCSS", MenuMark::Checkbox(enabled), false, |_| {
-        settings_model::set(QUICK_CSS, !settings_model::get_or(QUICK_CSS, true));
-        styles::reload_themes();
-        crate::components::gpui::redraw_workspace();
-    });
-    let body = row(g, body, "quickcss-edit", "Edit QuickCSS", MenuMark::None, false, theme_settings::open_quick_css_file);
-    let mut body = g.child(body, g.menu_modal_row("toolbox-manage-themes", "Manage Themes", "Themes", manage_themes, None));
+    let body = row(
+        g,
+        panel(g, 176.0),
+        "quickcss-enabled",
+        "Enable QuickCSS",
+        MenuMark::Checkbox(enabled),
+        false,
+        |_| {
+            settings_model::set(QUICK_CSS, !settings_model::get_or(QUICK_CSS, true));
+            styles::reload_themes();
+            crate::components::gpui::redraw_workspace();
+        },
+    );
+    let body = row(
+        g,
+        body,
+        "quickcss-edit",
+        "Edit QuickCSS",
+        MenuMark::None,
+        false,
+        theme_settings::open_quick_css_file,
+    );
+    let mut body = g.child(
+        body,
+        g.menu_modal_row("toolbox-manage-themes", "Manage Themes", "Themes", manage_themes, None),
+    );
     let list = styles::list_themes();
     if !list.is_empty() {
         body = g.child(body, separator(g));
     }
     for file in list {
         let file = intern(file);
-        body = row(g, body, file, file, MenuMark::Checkbox(styles::is_theme_enabled(file)), false, theme_enabled);
+        body = row(
+            g,
+            body,
+            file,
+            file,
+            MenuMark::Checkbox(styles::is_theme_enabled(file)),
+            false,
+            theme_enabled,
+        );
     }
     body
 }
@@ -247,24 +278,24 @@ fn dismiss_for_modal() -> bool {
 fn notification_log(g: &Gpui, _: &'static str) -> Div {
     dismiss_for_modal();
     let entries = notifications::log_entries();
-    let Some(entries) = entries.as_array() else { return g.div() };
+    let Some(entries) = entries.as_array() else {
+        return g.div();
+    };
     if entries.is_empty() {
         return g.text("No Equicord notifications this session.", 14.0, 0.0, MUTED);
     }
     let mut body = g.stack(12.0);
-    body = g.button(
-        body,
-        "Clear Notification Log",
-        2,
-        || {
-            notifications::clear_log();
-            let _ = crate::components::gpui::redraw_view();
-        },
-    );
+    body = g.button(body, "Clear Notification Log", 2, || {
+        notifications::clear_log();
+        let _ = crate::components::gpui::redraw_view();
+    });
     let mut log = g.stack(8.0);
     for entry in entries {
         let title = entry["title"].as_str().unwrap_or("");
-        let mut card = g.child(g.card(4.0, 10.0, SURFACE, true), g.text(intern(title.to_owned()), 14.0, 600.0, TEXT));
+        let mut card = g.child(
+            g.card(4.0, 10.0, SURFACE, true),
+            g.text(intern(title.to_owned()), 14.0, 600.0, TEXT),
+        );
         if let Some(body) = entry["body"].as_str().filter(|body| !body.is_empty()) {
             card = g.child(card, g.text(intern(body.to_owned()), 13.0, 0.0, MUTED));
         }

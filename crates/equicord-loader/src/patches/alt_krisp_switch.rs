@@ -61,7 +61,10 @@ fn follow_wrapper_tail_b(image: &Image, mut func: usize) -> usize {
 pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, String> {
     let render_fns = functions_referencing(image, b"noise-cancellation-popout-switch-wrap");
     if render_fns.len() != 1 {
-        return Err(format!("noise_popout::render not unique ({} matches)", render_fns.len()));
+        return Err(format!(
+            "noise_popout::render not unique ({} matches)",
+            render_fns.len()
+        ));
     }
     let render_fn = *render_fns.iter().next().unwrap();
     let Some((rs, re)) = image.function_bounds(render_fn) else {
@@ -201,7 +204,10 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
 
     let cam_fns = functions_referencing(image, b"NO_CAMERA_ACCESS");
     if cam_fns.len() != 1 {
-        return Err(format!("NO_CAMERA_ACCESS handler not unique ({} matches)", cam_fns.len()));
+        return Err(format!(
+            "NO_CAMERA_ACCESS handler not unique ({} matches)",
+            cam_fns.len()
+        ));
     }
     let voice_settings_fn = *cam_fns.iter().next().unwrap();
     let mut patch_fns = Vec::new();

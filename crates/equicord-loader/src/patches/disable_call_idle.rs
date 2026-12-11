@@ -107,13 +107,15 @@ extern "C-unwind" fn call_idle_detour(app: *const c_void, force_reset: u8) {
 
 pub fn install(image: &Image) -> String {
     match locate_disable_call_idle(image) {
-        Ok(target) => match unsafe { Hook::install(target, call_idle_detour as *const () as usize, &CALL_IDLE_TRAMP) } {
-            Ok(h) => {
-                std::mem::forget(h);
-                format!("DisableCallIdle: hooked arm_idle_timer at {:#x}", target - image.base)
+        Ok(target) => {
+            match unsafe { Hook::install(target, call_idle_detour as *const () as usize, &CALL_IDLE_TRAMP) } {
+                Ok(h) => {
+                    std::mem::forget(h);
+                    format!("DisableCallIdle: hooked arm_idle_timer at {:#x}", target - image.base)
+                }
+                Err(e) => format!("DisableCallIdle: hook failed: {e}"),
             }
-            Err(e) => format!("DisableCallIdle: hook failed: {e}"),
-        },
+        }
         Err(e) => format!("DisableCallIdle: {e}"),
     }
 }

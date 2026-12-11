@@ -328,16 +328,15 @@ pub fn render(g: &Gpui) -> Div {
             .get_or_insert_with(|| match load() {
                 Ok(trace) => match trace.events.first() {
                     Some(first) => (
-                        intern(format!(
-                            "Trace ended at {} ({} events)",
-                            trace.end,
-                            trace.events.len()
-                        )),
+                        intern(format!("Trace ended at {} ({} events)", trace.end, trace.events.len())),
                         build_rows(&trace, first.uptime),
                     ),
                     None => ("Phoenix has not recorded any startup timings.", Vec::new()),
                 },
-                Err(err) => (intern(format!("Unable to read Phoenix startup timings: {err}")), Vec::new()),
+                Err(err) => (
+                    intern(format!("Unable to read Phoenix startup timings: {err}")),
+                    Vec::new(),
+                ),
             })
             .clone()
     };

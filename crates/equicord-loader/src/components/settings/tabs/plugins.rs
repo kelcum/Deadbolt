@@ -13,9 +13,9 @@ use crate::api::{recognition, rest, users};
 use crate::bridge;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::components::artwork;
+use crate::components::gpui::{open_view_modal, Ask, Choice, Div, Gpui};
 #[cfg(any(windows, target_os = "macos"))]
 use crate::components::gpui::{redraw_view, ViewRefusal};
-use crate::components::gpui::{open_view_modal, Ask, Choice, Div, Gpui};
 use crate::patches::relaunch;
 use crate::plugins::{self, Plugin};
 
@@ -402,7 +402,9 @@ pub(crate) fn menu_setting_available(setting: &Setting) -> bool {
 #[cfg(windows)]
 pub(crate) fn toggle_menu_setting(key: &'static str) {
     change(key, |setting| {
-        if !menu_setting_available(setting) { return None; }
+        if !menu_setting_available(setting) {
+            return None;
+        }
         setting.value().as_bool().map(|checked| Value::Bool(!checked))
     });
 }
@@ -1163,7 +1165,12 @@ fn component_select(token: &'static str) {
 fn component_switch(token: &'static str, checked: bool) {
     let mut parts = token.split('\x1f');
     if let (Some(plugin), Some(key), Some(action)) = (parts.next(), parts.next(), parts.next()) {
-        bridge::ui_action(plugin, key, action, Some(if checked { "true" } else { "false" }.to_owned()));
+        bridge::ui_action(
+            plugin,
+            key,
+            action,
+            Some(if checked { "true" } else { "false" }.to_owned()),
+        );
         maybe_mark_component_restart(plugin, key);
     }
 }
@@ -1196,8 +1203,7 @@ fn dispatch_ext_action(slot: &str, owner: &str, id: &str, action: &str, value: O
 
 fn ext_node_button(token: &'static str) {
     let mut parts = token.splitn(4, '\x1f');
-    if let (Some(slot), Some(owner), Some(id), Some(action)) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
+    if let (Some(slot), Some(owner), Some(id), Some(action)) = (parts.next(), parts.next(), parts.next(), parts.next())
     {
         dispatch_ext_action(slot, owner, id, action, None);
     }
@@ -1205,8 +1211,7 @@ fn ext_node_button(token: &'static str) {
 
 fn ext_node_switch(token: &'static str, checked: bool) {
     let mut parts = token.splitn(4, '\x1f');
-    if let (Some(slot), Some(owner), Some(id), Some(action)) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
+    if let (Some(slot), Some(owner), Some(id), Some(action)) = (parts.next(), parts.next(), parts.next(), parts.next())
     {
         dispatch_ext_action(slot, owner, id, action, Some(if checked { "true" } else { "false" }));
     }
@@ -1348,7 +1353,18 @@ fn render_extension_node_at(
                         .to_owned(),
                 );
                 let (color, hover, bg) = Gpui::slot_icon_colors(node);
-                g.slot_icon_button(token, tooltip, icon_path, 26.0, 16.0, 4.0, color, hover, bg, ext_node_button)
+                g.slot_icon_button(
+                    token,
+                    tooltip,
+                    icon_path,
+                    26.0,
+                    16.0,
+                    4.0,
+                    color,
+                    hover,
+                    bg,
+                    ext_node_button,
+                )
             } else {
                 let label = intern(raw_label.to_owned());
                 let variant = match node["variant"].as_str() {
@@ -1482,10 +1498,7 @@ fn render_ui_node(g: &Gpui, plugin: &'static str, key: &'static str, node: &Valu
                 .unwrap_or_else(|| g.text(intern(value.to_owned()), 13.0, 0.0, MUTED))
         }
         "select" => {
-            let id = intern(format!(
-                "{plugin}-{key}-{}",
-                node["id"].as_str().unwrap_or("select")
-            ));
+            let id = intern(format!("{plugin}-{key}-{}", node["id"].as_str().unwrap_or("select")));
             let action = node["action"].as_str().unwrap_or_default();
             let scalar_str = |v: &Value| -> Option<String> {
                 match v {
@@ -1552,7 +1565,18 @@ fn render_ui_node(g: &Gpui, plugin: &'static str, key: &'static str, node: &Valu
                         .to_owned(),
                 );
                 let (color, hover, bg) = Gpui::slot_icon_colors(node);
-                g.slot_icon_button(token, tooltip, icon_path, 28.0, 16.0, 4.0, color, hover, bg, component_button)
+                g.slot_icon_button(
+                    token,
+                    tooltip,
+                    icon_path,
+                    28.0,
+                    16.0,
+                    4.0,
+                    color,
+                    hover,
+                    bg,
+                    component_button,
+                )
             } else {
                 let label = intern(raw_label.to_owned());
                 let variant = match node["variant"].as_str() {
@@ -1642,7 +1666,13 @@ fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting) -
                 .find(|(_, choice)| choice.value.is(&value))
                 .map(|(index, _)| intern(format!("{} {index}", setting.key)))
                 .unwrap_or("");
-            let select = g.select(intern(format!("setting-{}", setting.key)), &choices, current, false, choose);
+            let select = g.select(
+                intern(format!("setting-{}", setting.key)),
+                &choices,
+                current,
+                false,
+                choose,
+            );
             return g.child(content, select);
         }
         Choices::Options(_) => {
@@ -1677,7 +1707,10 @@ fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting) -
             if let Some(input) = g.text_input(input_holder, setting.key, &current_str, "", edit) {
                 fine = g.child(fine, input);
             } else {
-                fine = g.child(fine, g.text(intern(format!("Current: {current_str}")), 12.0, 0.0, MUTED));
+                fine = g.child(
+                    fine,
+                    g.text(intern(format!("Current: {current_str}")), 12.0, 0.0, MUTED),
+                );
             }
             fine = g.child(
                 fine,
@@ -1805,7 +1838,10 @@ pub(crate) fn modal(g: &Gpui, name: &'static str) -> Div {
             let pill = match image {
                 Some(image) => {
                     let id = intern(format!("{name}-author-{}", author.id));
-                    let refused = REFUSED.lock().unwrap_or_else(|err| err.into_inner()).contains(&author.id);
+                    let refused = REFUSED
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .contains(&author.id);
                     let image = match (!refused)
                         .then(|| g.profile_button(|| g.div(), id, author.name, author.id))
                         .flatten()
@@ -1928,10 +1964,7 @@ fn ui_elements_modal(g: &Gpui, _title: &'static str) -> Div {
     for &(title, desc, slots) in sections {
         let mut sec = g.child(g.stack(6.0), g.text(title, 15.0, 700.0, TEXT));
         sec = g.child(sec, g.text(desc, 13.0, 0.0, MUTED));
-        let matching: Vec<_> = entries
-            .iter()
-            .filter(|e| slots.contains(&e.slot.as_str()))
-            .collect();
+        let matching: Vec<_> = entries.iter().filter(|e| slots.contains(&e.slot.as_str())).collect();
         if matching.is_empty() {
             sec = g.child(
                 sec,
@@ -1960,10 +1993,7 @@ fn open_ui_elements_modal(_: &'static str, app: *mut core::ffi::c_void) {
 
 fn ui_elements_button(g: &Gpui) -> Div {
     let text = g.child(
-        g.child(
-            g.stack(2.0),
-            g.text("Manage plugin UI elements", 15.0, 600.0, TEXT),
-        ),
+        g.child(g.stack(2.0), g.text("Manage plugin UI elements", 15.0, 600.0, TEXT)),
         g.text("Allows you to hide buttons you don't like", 12.0, 0.0, MUTED),
     );
     #[cfg(any(windows, target_os = "macos"))]
@@ -2211,7 +2241,10 @@ mod tests {
         assert!(!is_vencord_plugin("AltKrispSwitch"));
         assert!(!is_vencord_plugin("AlwaysExpandProfiles"));
         assert_eq!(truncate_card_title("AddAttachments"), "AddAttachments");
-        assert_eq!(truncate_card_title("AccountPanelServerProfile"), "AccountPanelServerP...");
+        assert_eq!(
+            truncate_card_title("AccountPanelServerProfile"),
+            "AccountPanelServerP..."
+        );
     }
 
     #[test]

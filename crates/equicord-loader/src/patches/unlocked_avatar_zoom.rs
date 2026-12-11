@@ -81,7 +81,12 @@ pub fn locate_unlocked_avatar_zoom(image: &Image) -> Result<UnlockedAvatarZoomTa
                 .iter()
                 .filter(|ins| ins.is_ip_rel_memory_operand())
                 .filter_map(|ins| gpui::call_target(image, ins));
-            for callee in image.calls_in(cs, ce).into_iter().map(|(_, target)| target).chain(slots) {
+            for callee in image
+                .calls_in(cs, ce)
+                .into_iter()
+                .map(|(_, target)| target)
+                .chain(slots)
+            {
                 let Some((_, code)) = x86_body(image, callee) else {
                     continue;
                 };

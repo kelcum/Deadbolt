@@ -4,10 +4,10 @@ pub mod commands;
 pub mod datastore;
 pub mod extensions;
 pub mod gateway;
-pub mod local_net;
-pub mod notices;
 #[cfg(windows)]
 pub mod header_bar;
+pub mod local_net;
+pub mod notices;
 pub mod notifications;
 pub mod recognition;
 pub mod rest;

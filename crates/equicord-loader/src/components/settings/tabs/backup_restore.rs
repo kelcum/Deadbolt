@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::plugins::intern;
-use crate::api::{datastore, notifications, styles};
 use crate::api::settings_model::{self, Literal, TOGGLES};
+use crate::api::{datastore, notifications, styles};
 use crate::components::gpui::{Div, Gpui, SharedString};
 use crate::log;
 use crate::patches::relaunch;

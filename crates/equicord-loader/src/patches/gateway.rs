@@ -396,11 +396,7 @@ extern "C-unwind" {
 
 #[cfg(target_arch = "aarch64")]
 #[no_mangle]
-extern "C-unwind" fn eq_gateway_encode_detour(
-    session: *const u8,
-    text: *mut [usize; 3],
-    out: *mut u8,
-) -> arm64::Pair {
+extern "C-unwind" fn eq_gateway_encode_detour(session: *const u8, text: *mut [usize; 3], out: *mut u8) -> arm64::Pair {
     let tramp = OUT_ENCODE_TRAMP.load(Ordering::Acquire);
     let call = || unsafe { arm64::call_sret(tramp, out, [session as usize, text as usize, 0, 0, 0, 0, 0, 0]) };
     if !gateway::has_outbound_listeners() {
@@ -705,14 +701,18 @@ fn x86_calls(image: &Image, ranges: &[(usize, usize)], arg: usize) -> Vec<(usize
 }
 
 fn locate_alloc_in_encode_wire(image: &Image, (start, end): (usize, usize)) -> Result<usize, String> {
-    let bytes = image.read(start, end - start).ok_or("gateway: encode_wire unreadable")?;
+    let bytes = image
+        .read(start, end - start)
+        .ok_or("gateway: encode_wire unreadable")?;
     if image.arm64 {
         let insns: Vec<(usize, Ins)> = bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
             .map(|(i, chunk)| {
                 let at = start + i * 4;
-                (at, arm64::decode(u32::from_le_bytes(chunk.try_into().unwrap()), at))
+                (at, arm64::decode(u32::from_le_bytes(*chunk), at))
             })
             .collect();
         let mut found = Vec::new();
@@ -852,10 +852,7 @@ fn locate_outbound(image: &Image, fh_start: usize) -> Result<Outbound, String> {
     cmd_fns.sort_unstable();
     cmd_fns.dedup();
     let [(cmd_start, cmd_end)] = cmd_fns[..] else {
-        return Err(format!(
-            "gateway: push_command not unique ({} matches)",
-            cmd_fns.len()
-        ));
+        return Err(format!("gateway: push_command not unique ({} matches)", cmd_fns.len()));
     };
     // Windows queues typed commands, so there is no string push to hook there.
     let push_fg = if image.arm64 {

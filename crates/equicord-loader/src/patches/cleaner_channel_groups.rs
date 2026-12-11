@@ -78,7 +78,10 @@ pub fn locate_cleaner_channel_groups(image: &Image) -> Result<LivePatchTarget, S
     }
     let cat_menus = functions_referencing(image, b"COLLAPSE_CATEGORY");
     if cat_menus.len() != 1 {
-        return Err(format!("COLLAPSE_CATEGORY menu not unique ({} matches)", cat_menus.len()));
+        return Err(format!(
+            "COLLAPSE_CATEGORY menu not unique ({} matches)",
+            cat_menus.len()
+        ));
     }
     let cat_menu = *cat_menus.iter().next().unwrap();
     let Some((ms, me)) = image.function_bounds(cat_menu) else {

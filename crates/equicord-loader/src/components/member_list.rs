@@ -108,11 +108,7 @@ fn on_member_list_left_click(arg: &'static str, _app: *mut c_void) {
     on_member_list_click(arg);
 }
 
-fn is_member_list_header_entry(
-    entry: &crate::api::extensions::ExtensionEntry,
-    guild_str: &str,
-    ch_str: &str,
-) -> bool {
+fn is_member_list_header_entry(entry: &crate::api::extensions::ExtensionEntry, guild_str: &str, ch_str: &str) -> bool {
     let is_header = entry.owner == "MemberCount"
         || entry.meta["header"].as_bool() == Some(true)
         || entry.meta["position"].as_str() == Some("header");
@@ -123,7 +119,11 @@ fn is_member_list_header_entry(
 }
 
 fn member_count_display_text(entry: &crate::api::extensions::ExtensionEntry) -> Option<String> {
-    if let Some(tip) = entry.meta["tooltip"].as_str().map(str::trim).filter(|s| s.contains('·')) {
+    if let Some(tip) = entry.meta["tooltip"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| s.contains('·'))
+    {
         return Some(tip.to_owned());
     }
     if let Some(txt) = entry.meta["text"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
@@ -142,8 +142,16 @@ extern "C" fn eq_member_list_post(out: *mut [u64; 4]) {
         return;
     }
     let ctx = crate::api::extensions::live_context();
-    let guild_str = if ctx.guild_id != 0 { ctx.guild_id.to_string() } else { String::new() };
-    let ch_str = if ctx.channel_id != 0 { ctx.channel_id.to_string() } else { String::new() };
+    let guild_str = if ctx.guild_id != 0 {
+        ctx.guild_id.to_string()
+    } else {
+        String::new()
+    };
+    let ch_str = if ctx.channel_id != 0 {
+        ctx.channel_id.to_string()
+    } else {
+        String::new()
+    };
 
     // Only keep true list-header items (such as `MemberCount`); do NOT merge global
     // `nickname_icon`s or per-member row decorators into the top of the member list.
@@ -245,8 +253,8 @@ extern "C" fn eq_member_list_post(out: *mut [u64; 4]) {
             .as_str()
             .or_else(|| entry.meta["text"].as_str())
             .is_some_and(|t| !t.trim().is_empty());
-        let icon_only = entry.meta["iconOnly"].as_bool().unwrap_or(!has_label)
-            && entry.meta["showLabel"].as_bool() != Some(true);
+        let icon_only =
+            entry.meta["iconOnly"].as_bool().unwrap_or(!has_label) && entry.meta["showLabel"].as_bool() != Some(true);
         if let (Some(icon_path), true) = (icon, icon_only) {
             let tooltip = intern(&short_label(entry, 32));
             let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
@@ -375,10 +383,7 @@ pub fn install(image: &Image) -> String {
         Err(err) => return format!("member_list: hook install failed at {target:#x}: {err}"),
     };
     std::mem::forget(hook);
-    format!(
-        "member_list: hooked MemberList::render at {:#x}",
-        target - image.base
-    )
+    format!("member_list: hooked MemberList::render at {:#x}", target - image.base)
 }
 
 #[cfg(test)]

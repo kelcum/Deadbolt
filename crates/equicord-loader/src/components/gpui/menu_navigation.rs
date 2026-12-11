@@ -2,7 +2,9 @@ use core::ffi::c_void;
 use std::sync::Mutex;
 
 use super::{redraw_workspace, CallbackVtable, Gpui};
-fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { value.lock().unwrap_or_else(|error| error.into_inner()) }
+fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(|error| error.into_inner())
+}
 
 type Click = ([usize; 3], &'static CallbackVtable);
 type Enter = (fn(&'static str), &'static str);

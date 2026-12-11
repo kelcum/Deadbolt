@@ -8,9 +8,9 @@
 // signed-in accounts, and zero re-serialization overhead on JS store queries).
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::RwLock;
 #[cfg(not(test))]
 use std::sync::Mutex;
+use std::sync::RwLock;
 #[cfg(not(test))]
 use std::time::{Duration, Instant};
 
@@ -582,15 +582,14 @@ pub fn ingest(event: &str, data_json: &str) {
             }
         }
         "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
-            if let (Some(gid), Some(role)) = (
-                data.get("guild_id").and_then(Value::as_str),
-                data.get("role"),
-            ) {
+            if let (Some(gid), Some(role)) = (data.get("guild_id").and_then(Value::as_str), data.get("role")) {
                 if let Some(raw) = state.guilds.get_mut(gid) {
                     if let Ok(mut g) = serde_json::from_str::<Value>(raw) {
                         if let Some(roles) = g.get_mut("roles").and_then(Value::as_array_mut) {
                             let rid = role.get("id").and_then(Value::as_str);
-                            if let Some(existing) = roles.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == rid) {
+                            if let Some(existing) =
+                                roles.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == rid)
+                            {
                                 *existing = role.clone();
                             } else {
                                 roles.push(role.clone());
@@ -633,10 +632,9 @@ pub fn ingest(event: &str, data_json: &str) {
                                     }
                                     let uid = m.get("user").and_then(|u| u.get("id")).and_then(Value::as_str);
                                     if let Some(uid) = uid {
-                                        if let Some(slot) = existing
-                                            .iter_mut()
-                                            .find(|e| e.get("user").and_then(|u| u.get("id")).and_then(Value::as_str) == Some(uid))
-                                        {
+                                        if let Some(slot) = existing.iter_mut().find(|e| {
+                                            e.get("user").and_then(|u| u.get("id")).and_then(Value::as_str) == Some(uid)
+                                        }) {
                                             *slot = m.clone();
                                         } else {
                                             existing.push(m.clone());
@@ -817,8 +815,9 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
         }
         "guild" => with_state(|s| s.guilds.get(arg1).map_or("null", |v| v.as_ref()).to_owned())
             .unwrap_or_else(|| "null".to_owned()),
-        "guilds" => with_state(|s| join_json_array(s.guilds.values().map(|v| v.as_ref())))
-            .unwrap_or_else(|| "[]".to_owned()),
+        "guilds" => {
+            with_state(|s| join_json_array(s.guilds.values().map(|v| v.as_ref()))).unwrap_or_else(|| "[]".to_owned())
+        }
         "channel" => with_state(|s| s.channels.get(arg1).map_or("null", |(_, v)| v.as_ref()).to_owned())
             .unwrap_or_else(|| "null".to_owned()),
         "channels" => with_state(|s| {
@@ -980,9 +979,10 @@ pub fn hydrate_guild_async(guild_id: u64) {
                                         .cloned()
                                         .unwrap_or_default();
                                     for cid in cids {
-                                        if cid.as_str().is_some_and(|cid_str| {
-                                            !merged.iter().any(|v| v.as_str() == Some(cid_str))
-                                        }) {
+                                        if cid
+                                            .as_str()
+                                            .is_some_and(|cid_str| !merged.iter().any(|v| v.as_str() == Some(cid_str)))
+                                        {
                                             merged.push(cid);
                                         }
                                     }
@@ -1035,7 +1035,10 @@ pub fn hydrate_channel_async(channel_id: u64) {
             let mut guard = HYDRATED_CHANNELS.lock().unwrap_or_else(|e| e.into_inner());
             let map = guard.get_or_insert_with(HashMap::new);
             let now = Instant::now();
-            if map.get(&channel_id).is_some_and(|t| now.duration_since(*t) < HYDRATE_TTL) {
+            if map
+                .get(&channel_id)
+                .is_some_and(|t| now.duration_since(*t) < HYDRATE_TTL)
+            {
                 return;
             }
             if !map.contains_key(&channel_id) && map.len() >= MAX_HYDRATED_CHANNELS {
@@ -1252,12 +1255,19 @@ pub fn patch_message(channel_id: &str, message_id: &str, patch: &Value) -> bool 
                 if let Some(hide_media) = patch.get("__equicordHideMedia").and_then(Value::as_bool) {
                     entry.hide_media = hide_media;
                     touched = true;
-                } else if patch.get("attachments").and_then(Value::as_array).is_some_and(Vec::is_empty)
+                } else if patch
+                    .get("attachments")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
                     && patch.get("embeds").and_then(Value::as_array).is_some_and(Vec::is_empty)
                 {
                     entry.hide_media = true;
                     touched = true;
-                } else if patch.get("attachments").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+                } else if patch
+                    .get("attachments")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+                {
                     entry.hide_media = false;
                     touched = true;
                 }

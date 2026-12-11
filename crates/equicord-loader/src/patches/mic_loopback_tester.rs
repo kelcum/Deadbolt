@@ -14,7 +14,10 @@ static MIC_TEST_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub fn locate_mic_loopback_tester(image: &Image) -> Result<usize, String> {
     let render_fns = functions_referencing(image, b"noise-popout-mic-test");
     if render_fns.len() != 1 {
-        return Err(format!("noise_popout::render not unique ({} matches)", render_fns.len()));
+        return Err(format!(
+            "noise_popout::render not unique ({} matches)",
+            render_fns.len()
+        ));
     }
     let render_fn = *render_fns.iter().next().unwrap();
     let Some((rs, re)) = image.function_bounds(render_fn) else {
@@ -72,7 +75,10 @@ pub fn locate_mic_loopback_tester(image: &Image) -> Result<usize, String> {
     hits.dedup();
     match hits[..] {
         [target] => Ok(target),
-        _ => Err(format!("noise_popout::set_mic_test not unique ({} matches)", hits.len())),
+        _ => Err(format!(
+            "noise_popout::set_mic_test not unique ({} matches)",
+            hits.len()
+        )),
     }
 }
 

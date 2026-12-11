@@ -37,7 +37,15 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
         let mut pc = s;
         while pc + 4 <= e {
             if let Some(w) = read_u32(image, pc) {
-                if matches!(arm64::decode(w, pc), Ins::Add { rd: 31, rn: 1, imm: -5, flags: true }) {
+                if matches!(
+                    arm64::decode(w, pc),
+                    Ins::Add {
+                        rd: 31,
+                        rn: 1,
+                        imm: -5,
+                        flags: true
+                    }
+                ) {
                     return true;
                 }
             }
@@ -149,11 +157,18 @@ extern "C-unwind" fn can_add_account_detour(notice_state: *mut c_void, count: us
 pub fn install(image: &Image) -> String {
     match locate_unlimited_accounts(image) {
         Ok(target) => match unsafe {
-            Hook::install(target, can_add_account_detour as *const () as usize, &UNLIMITED_ACC_TRAMP)
+            Hook::install(
+                target,
+                can_add_account_detour as *const () as usize,
+                &UNLIMITED_ACC_TRAMP,
+            )
         } {
             Ok(h) => {
                 std::mem::forget(h);
-                format!("UnlimitedAccounts: hooked can_add_account at {:#x}", target - image.base)
+                format!(
+                    "UnlimitedAccounts: hooked can_add_account at {:#x}",
+                    target - image.base
+                )
             }
             Err(e) => format!("UnlimitedAccounts: hook failed: {e}"),
         },

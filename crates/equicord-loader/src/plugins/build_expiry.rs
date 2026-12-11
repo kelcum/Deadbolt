@@ -181,9 +181,9 @@ fn locate_arm64(image: &Image) -> Result<(usize, Vec<u8>), String> {
         let mut regs = [0u64; 32];
         let mut seen = Vec::new();
         let mut decoded = Vec::with_capacity(bytes.len() / 4);
-        for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+        for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
             let at = start + i * 4;
-            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            let word = u32::from_le_bytes(*chunk);
             let ins = arm64::decode(word, at);
             match ins {
                 Ins::Mov { rd, imm } if rd < 31 => {
@@ -208,14 +208,18 @@ fn locate_arm64(image: &Image) -> Result<(usize, Vec<u8>), String> {
             .windows(2)
             .find_map(|pair| match (pair[0], pair[1]) {
                 (
-                    (_, w0, Ins::Store {
-                        rt: 31,
-                        rn: 8 | 0,
-                        offset: 0,
-                        size: 4 | 8,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    }),
+                    (
+                        _,
+                        w0,
+                        Ins::Store {
+                            rt: 31,
+                            rn: 8 | 0,
+                            offset: 0,
+                            size: 4 | 8,
+                            mode: Addressing::Offset,
+                            simd: false,
+                        },
+                    ),
                     (_, w1, Ins::Ret),
                 ) => Some([w0.to_le_bytes(), w1.to_le_bytes()].concat()),
                 ((_, w0, Ins::Mov { rd: 0, imm: 0 }), (_, w1, Ins::Ret)) => {

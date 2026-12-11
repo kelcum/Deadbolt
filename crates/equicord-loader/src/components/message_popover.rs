@@ -72,7 +72,10 @@ pub fn locate_hover_bar_render(image: &Image) -> Result<usize, String> {
     }
     match callers[..] {
         [target] => Ok(target),
-        _ => Err(format!("MessageHoverBar::render not unique ({} matches)", callers.len())),
+        _ => Err(format!(
+            "MessageHoverBar::render not unique ({} matches)",
+            callers.len()
+        )),
     }
 }
 /// Locate Phoenix's message hover `"..."` popover button builder via `"message-menu"` ∩ `"Message Actions"`.

@@ -397,8 +397,14 @@ mod tests {
                 super::Hook::install_all(&[(first, detour, &SLOTS[0]), (second, detour, &SLOTS[1])]).unwrap_err();
             assert_eq!(position, 1);
             assert!(err.starts_with(&format!("hook at {second:#x} failed")), "{err}");
-            assert_eq!(std::slice::from_raw_parts(first as *const u8, HOOKABLE.len()), &HOOKABLE);
-            assert_eq!(std::slice::from_raw_parts(second as *const u8, TOO_SHORT.len()), &TOO_SHORT);
+            assert_eq!(
+                std::slice::from_raw_parts(first as *const u8, HOOKABLE.len()),
+                &HOOKABLE
+            );
+            assert_eq!(
+                std::slice::from_raw_parts(second as *const u8, TOO_SHORT.len()),
+                &TOO_SHORT
+            );
             let _ = Ordering::Acquire;
         }
     }

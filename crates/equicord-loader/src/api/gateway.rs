@@ -495,7 +495,9 @@ pub fn outbound(frame: &[u8]) -> Option<OutboundDispatch> {
                             changed = true;
                         }
                     } else {
-                        log(&format!("gateway: an outbound handler returned invalid JSON for {name}"));
+                        log(&format!(
+                            "gateway: an outbound handler returned invalid JSON for {name}"
+                        ));
                     }
                 }
             },

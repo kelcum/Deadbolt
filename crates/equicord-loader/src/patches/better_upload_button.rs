@@ -68,7 +68,10 @@ pub fn locate_better_upload_button(image: &Image) -> Result<usize, String> {
     match matches[..] {
         [target] if image.read(image.base, 4) == Some(&b"\x7fELF"[..]) => Ok(target),
         [target] => x86_entry(image, target, 4),
-        _ => Err(format!("ChatPane::on_attach_click not unique ({} matches)", matches.len())),
+        _ => Err(format!(
+            "ChatPane::on_attach_click not unique ({} matches)",
+            matches.len()
+        )),
     }
 }
 

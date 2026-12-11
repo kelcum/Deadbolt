@@ -128,7 +128,16 @@ extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
     let entries = crate::api::extensions::visible_for_slot("header_bar");
     #[cfg(windows)]
     let registered = crate::api::header_bar::channel_toolbar_buttons();
-    if entries.is_empty() && { #[cfg(windows)] { registered.is_empty() } #[cfg(not(windows))] { true } } {
+    if entries.is_empty() && {
+        #[cfg(windows)]
+        {
+            registered.is_empty()
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
+    } {
         return;
     }
 

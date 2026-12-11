@@ -644,7 +644,11 @@ fn rgb_to_hsla(r: f32, g: f32, b: f32, a: f32) -> [f32; 4] {
         return [0.0, 0.0, l, a];
     }
     let d = max - min;
-    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
     let mut h = if (max - r).abs() < 1e-6 {
         (g - b) / d + if g < b { 6.0 } else { 0.0 }
     } else if (max - g).abs() < 1e-6 {
@@ -716,13 +720,7 @@ fn push_capped(out: &mut String, s: &str) -> bool {
     }
 }
 
-fn resolve_css_vars_into(
-    vars: &BTreeMap<String, String>,
-    raw: &str,
-    depth: u8,
-    steps: &mut usize,
-    out: &mut String,
-) {
+fn resolve_css_vars_into(vars: &BTreeMap<String, String>, raw: &str, depth: u8, steps: &mut usize, out: &mut String) {
     if *steps >= MAX_RESOLVED_VAR_STEPS || out.len() >= MAX_RESOLVED_VAR_LEN {
         return;
     }
@@ -807,11 +805,19 @@ pub fn parse_css_color(raw: &str) -> Option<([f32; 4], [f32; 3])> {
         }
         let (r, g, b, a) = match hex.len() {
             3 => {
-                let d = |i| u8::from_str_radix(&hex[i..i + 1], 16).ok().map(|v| (v * 17) as f32 / 255.0);
+                let d = |i| {
+                    u8::from_str_radix(&hex[i..i + 1], 16)
+                        .ok()
+                        .map(|v| (v * 17) as f32 / 255.0)
+                };
                 (d(0)?, d(1)?, d(2)?, 1.0)
             }
             4 => {
-                let d = |i| u8::from_str_radix(&hex[i..i + 1], 16).ok().map(|v| (v * 17) as f32 / 255.0);
+                let d = |i| {
+                    u8::from_str_radix(&hex[i..i + 1], 16)
+                        .ok()
+                        .map(|v| (v * 17) as f32 / 255.0)
+                };
                 (d(0)?, d(1)?, d(2)?, d(3)?)
             }
             6 => {
@@ -834,9 +840,24 @@ pub fn parse_css_color(raw: &str) -> Option<([f32; 4], [f32; 3])> {
     {
         let parts: Vec<&str> = inner.split([',', '/', ' ']).filter(|p| !p.is_empty()).collect();
         if parts.len() >= 3 {
-            let r = parts[0].parse::<f32>().ok().filter(|v| v.is_finite())?.clamp(0.0, 255.0) / 255.0;
-            let g = parts[1].parse::<f32>().ok().filter(|v| v.is_finite())?.clamp(0.0, 255.0) / 255.0;
-            let b = parts[2].parse::<f32>().ok().filter(|v| v.is_finite())?.clamp(0.0, 255.0) / 255.0;
+            let r = parts[0]
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())?
+                .clamp(0.0, 255.0)
+                / 255.0;
+            let g = parts[1]
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())?
+                .clamp(0.0, 255.0)
+                / 255.0;
+            let b = parts[2]
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())?
+                .clamp(0.0, 255.0)
+                / 255.0;
             let a = match parts.get(3) {
                 Some(v) => parse_css_alpha(v)?,
                 None => 1.0,
@@ -1238,12 +1259,18 @@ mod tests {
             }
         "#;
         let dark_vars = parse_css_variables_for_mode(css, false);
-        assert_eq!(dark_vars.get("--background-primary").map(String::as_str), Some("#1e1e2e"));
+        assert_eq!(
+            dark_vars.get("--background-primary").map(String::as_str),
+            Some("#1e1e2e")
+        );
         assert_eq!(dark_vars.get("--text-normal").map(String::as_str), Some("#cdd6f4"));
         assert_eq!(dark_vars.get("--brand-500").map(String::as_str), Some("#cba6f7"));
 
         let light_vars = parse_css_variables_for_mode(css, true);
-        assert_eq!(light_vars.get("--background-primary").map(String::as_str), Some("#eff1f5"));
+        assert_eq!(
+            light_vars.get("--background-primary").map(String::as_str),
+            Some("#eff1f5")
+        );
         assert_eq!(light_vars.get("--text-normal").map(String::as_str), Some("#4c4f69"));
         assert_eq!(light_vars.get("--brand-500").map(String::as_str), Some("#cba6f7"));
 

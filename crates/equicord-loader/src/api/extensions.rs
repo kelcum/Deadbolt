@@ -237,10 +237,7 @@ pub fn set_hidden(slot: &str, owner: &str, id: &str, hidden: bool) {
 }
 
 pub fn all_entries() -> Vec<ExtensionEntry> {
-    REGISTRY
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+    REGISTRY.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 pub fn visible_for_slot(slot: &str) -> Vec<ExtensionEntry> {
@@ -248,10 +245,7 @@ pub fn visible_for_slot(slot: &str) -> Vec<ExtensionEntry> {
         return Vec::new();
     }
     let reg = REGISTRY.read().unwrap_or_else(|e| e.into_inner());
-    reg.iter()
-        .filter(|e| e.slot == slot && !e.hidden)
-        .cloned()
-        .collect()
+    reg.iter().filter(|e| e.slot == slot && !e.hidden).cloned().collect()
 }
 
 /// Extract a trailing 17..=20-digit Discord snowflake from an extension `id` such as
@@ -271,13 +265,7 @@ pub fn trailing_snowflake(id: &str) -> Option<&str> {
 /// Entries scoped via `entry.target`, `meta.messageId`, `meta.userId`, `meta.channelId`,
 /// `meta.guildId`, or a trailing snowflake in `entry.id` only match rows/views carrying
 /// that entity ID; unscoped global entries match everywhere.
-pub fn entry_matches_context(
-    entry: &ExtensionEntry,
-    msg_id: &str,
-    ch_id: &str,
-    guild_id: &str,
-    user_id: &str,
-) -> bool {
+pub fn entry_matches_context(entry: &ExtensionEntry, msg_id: &str, ch_id: &str, guild_id: &str, user_id: &str) -> bool {
     let matches_any = |needle: &str| {
         (!msg_id.is_empty() && needle == msg_id)
             || (!ch_id.is_empty() && needle == ch_id)
@@ -288,13 +276,21 @@ pub fn entry_matches_context(
     if !target.is_empty() {
         return matches_any(target);
     }
-    if let Some(mid) = entry.meta["messageId"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(mid) = entry.meta["messageId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return !msg_id.is_empty() && mid == msg_id;
     }
     if let Some(uid) = entry.meta["userId"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
         return !user_id.is_empty() && uid == user_id;
     }
-    if let Some(cid) = entry.meta["channelId"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(cid) = entry.meta["channelId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return !ch_id.is_empty() && cid == ch_id;
     }
     if let Some(gid) = entry.meta["guildId"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
@@ -388,9 +384,7 @@ mod tests {
         ));
         let updated = list(Some("chat_button"), None);
         assert!(updated.as_array().unwrap().iter().any(|v| {
-            v["id"] == "silent-btn"
-                && v["meta"]["label"] == "Silent: ON"
-                && v["meta"]["icon"] == "icons/BellSlash.svg"
+            v["id"] == "silent-btn" && v["meta"]["label"] == "Silent: ON" && v["meta"]["icon"] == "icons/BellSlash.svg"
         }));
 
         set_hidden("chat_button", "ExtTestPlugin", "silent-btn", true);

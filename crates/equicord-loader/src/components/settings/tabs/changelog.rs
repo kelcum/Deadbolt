@@ -444,12 +444,7 @@ pub fn render(g: &Gpui) -> Div {
             Some(id) => intern(format!("{id}\x1f{}", commit.url)),
             None => intern(format!("recent\x1f{}", commit.url)),
         };
-        let header = g.rich_text(
-            &[(commit.short, Some(target)), (commit.by, None)],
-            12.0,
-            LINK,
-            link,
-        );
+        let header = g.rich_text(&[(commit.short, Some(target)), (commit.by, None)], 12.0, LINK, link);
         let card = g.child(g.card(4.0, 12.0, SURFACE, true), header);
         g.child(card, g.text(commit.message, 14.0, 0.0, TEXT))
     };
@@ -587,10 +582,8 @@ pub fn render(g: &Gpui) -> Div {
             ),
         );
         let now = now();
-        let plugin_by_name: HashMap<&'static str, &'static plugins::Plugin> = plugins::all()
-            .into_iter()
-            .map(|plugin| (plugin.name, plugin))
-            .collect();
+        let plugin_by_name: HashMap<&'static str, &'static plugins::Plugin> =
+            plugins::all().into_iter().map(|plugin| (plugin.name, plugin)).collect();
         let armed_log = *ARMED_LOG.lock().unwrap_or_else(|err| err.into_inner());
         for log in &changes.history {
             let expanded = changes.expanded.contains(log.id);

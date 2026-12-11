@@ -12,7 +12,12 @@ use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
 fn string_refs(image: &Image, label: &[u8]) -> impl Iterator<Item = usize> + use<> {
-    image.find(label).into_iter().flat_map(|address| image.lea_refs(address)).collect::<Vec<_>>().into_iter()
+    image
+        .find(label)
+        .into_iter()
+        .flat_map(|address| image.lea_refs(address))
+        .collect::<Vec<_>>()
+        .into_iter()
 }
 
 fn unique(mut values: Vec<usize>, name: &str) -> Result<usize, String> {
@@ -61,9 +66,7 @@ fn title_scope(image: &Image) -> Result<usize, String> {
             "title bar parent",
         )?;
     }
-    if !string_refs(image, b"notifications-inbox")
-        .any(|site| image.function_start(site) == Some(entry))
-    {
+    if !string_refs(image, b"notifications-inbox").any(|site| image.function_start(site) == Some(entry)) {
         return Err("title bar render does not reference the inbox".into());
     }
 
@@ -82,8 +85,10 @@ fn title_scope(image: &Image) -> Result<usize, String> {
         if target == Register::RCX {
             window = ins.op1_register() == Register::RDX;
         }
-        if ins.op1_kind() == OpKind::Memory && ins.memory_base() == Register::R8
-            && ins.memory_index() == Register::None && ins.memory_displacement64() == 0
+        if ins.op1_kind() == OpKind::Memory
+            && ins.memory_base() == Register::R8
+            && ins.memory_index() == Register::None
+            && ins.memory_displacement64() == 0
             || app_register != Register::None && ins.op1_register() == app_register
         {
             app_register = target;
@@ -94,8 +99,7 @@ fn title_scope(image: &Image) -> Result<usize, String> {
     if !window || app_register != Register::RDX {
         return Err("title bar wrapper does not forward the verified window and app".into());
     }
-    arguments::forwards(image, entry, SCOPE_ARGUMENTS)
-        .map_err(|refusal| refusal.describe("title bar render"))?;
+    arguments::forwards(image, entry, SCOPE_ARGUMENTS).map_err(|refusal| refusal.describe("title bar render"))?;
     Ok(entry)
 }
 
@@ -108,7 +112,12 @@ extern "C-unwind" fn scope(
 ) -> usize {
     // SAFETY: the locator verified the native title renderer's argument count
     // and that it reads the App from the first word of its Context argument.
-    let (original, app) = unsafe { (std::mem::transmute::<usize, TitleScope>(TITLE_SCOPE.load(Ordering::Acquire)), cx.read()) };
+    let (original, app) = unsafe {
+        (
+            std::mem::transmute::<usize, TitleScope>(TITLE_SCOPE.load(Ordering::Acquire)),
+            cx.read(),
+        )
+    };
     gpui::with_window(app, window, || original(out, window, cx, owner, state))
 }
 
@@ -119,7 +128,10 @@ fn install_title_scope(image: &Image) -> String {
     };
     // SAFETY: title_scope checks the workspace render wrapper and scope forwards its ABI.
     match unsafe { Hook::install(at, scope as *const () as usize, &TITLE_SCOPE) } {
-        Ok(hook) => { std::mem::forget(hook); "title bar native inputs ready".into() },
+        Ok(hook) => {
+            std::mem::forget(hook);
+            "title bar native inputs ready".into()
+        }
         Err(error) => format!("title bar native inputs: {error}"),
     }
 }
@@ -152,7 +164,10 @@ pub fn install(image: &Image) -> String {
     }
     // SAFETY: the anchors identify the title builder and its four arguments.
     match unsafe { Hook::install(at, title as *const () as usize, &TITLE) } {
-        Ok(hook) => { std::mem::forget(hook); format!("title bar: hooked; {}", install_title_scope(image)) }
+        Ok(hook) => {
+            std::mem::forget(hook);
+            format!("title bar: hooked; {}", install_title_scope(image))
+        }
         Err(error) => format!("title bar: {error}"),
     }
 }

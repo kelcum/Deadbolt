@@ -15,7 +15,12 @@ use super::menu_navigation::{self, Item};
 
 #[cfg(windows)]
 #[derive(Clone, Copy)]
-pub(crate) enum MenuMark { None, Submenu, Checkbox(bool), Radio(bool) }
+pub(crate) enum MenuMark {
+    None,
+    Submenu,
+    Checkbox(bool),
+    Radio(bool),
+}
 #[cfg(windows)]
 type MenuAction = fn(&'static str);
 #[cfg(windows)]
@@ -24,31 +29,54 @@ static MENU_MODAL_CALLBACK: CallbackVtable = CallbackVtable::new(open_menu_modal
 static SUBMENU_HOVER: CallbackVtable = CallbackVtable::new(submenu_hover as *const c_void);
 
 #[cfg(windows)]
-fn menu_border(style: &Style, color: [f32;4]) {
+fn menu_border(style: &Style, color: [f32; 4]) {
     style.put(style.layout.border_color, 1u32);
     style.put(style.layout.border_color + 4, color);
 }
 #[cfg(windows)]
-fn modal_action(title: &'static str, content: super::modal::Content) -> ([usize;3], &'static CallbackVtable) {
-    ([content as usize, title.as_ptr() as usize, title.len()], &MENU_MODAL_CALLBACK)
+fn modal_action(title: &'static str, content: super::modal::Content) -> ([usize; 3], &'static CallbackVtable) {
+    (
+        [content as usize, title.as_ptr() as usize, title.len()],
+        &MENU_MODAL_CALLBACK,
+    )
 }
 
 #[cfg(windows)]
-unsafe extern "C-unwind" fn open_menu_modal(action: *const [usize;3], _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
+unsafe extern "C-unwind" fn open_menu_modal(
+    action: *const [usize; 3],
+    _event: *const c_void,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
     // SAFETY: modal_action stores the content function and the static title in this capture.
     let (content, title) = unsafe {
         let [content, pointer, len] = *action;
-        (transmute::<usize, super::modal::Content>(content), std::str::from_utf8_unchecked(std::slice::from_raw_parts(pointer as *const u8, len)))
+        (
+            transmute::<usize, super::modal::Content>(content),
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(pointer as *const u8, len)),
+        )
     };
     super::modal::open_view_modal(app, title, content);
 }
 
 #[cfg(windows)]
-unsafe extern "C-unwind" fn submenu_hover(action: *const [usize;3], event: *const [f32;2], phase:u8, hitbox:*const u8, window:*mut c_void, app:*mut c_void) {
-    if phase != 1 { return; }
+unsafe extern "C-unwind" fn submenu_hover(
+    action: *const [usize; 3],
+    event: *const [f32; 2],
+    phase: u8,
+    hitbox: *const u8,
+    window: *mut c_void,
+    app: *mut c_void,
+) {
+    if phase != 1 {
+        return;
+    }
     // SAFETY: native mouse movement provides event coordinates and the hitbox bounds and clip.
-    let ([x,y], bounds) = unsafe { (*event, hitbox.add(8).cast::<[[f32;4];2]>().read_unaligned()) };
-    if bounds.into_iter().all(|[left,top,width,height]| x >= left && x < left+width && y >= top && y < top+height) {
+    let ([x, y], bounds) = unsafe { (*event, hitbox.add(8).cast::<[[f32; 4]; 2]>().read_unaligned()) };
+    if bounds
+        .into_iter()
+        .all(|[left, top, width, height]| x >= left && x < left + width && y >= top && y < top + height)
+    {
         menu_navigation::mouse_navigation();
         // SAFETY: both listeners use the native Captured button action ABI.
         unsafe { super::on_button_for(action, event.cast(), window, app) };
@@ -180,8 +208,7 @@ unsafe extern "C-unwind" fn on_left_click_event(
         return;
     }
     // SAFETY: MouseDownEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
-    let ([x, y], [left, top, width, height]) =
-        unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    let ([x, y], [left, top, width, height]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
     if !(left..=left + width).contains(&x) || !(top..=top + height).contains(&y) {
         return;
     }
@@ -212,8 +239,7 @@ unsafe extern "C-unwind" fn on_seek_click_event(
         return;
     }
     // SAFETY: MouseDownEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
-    let ([x, y], [left, top, width, height]) =
-        unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    let ([x, y], [left, top, width, height]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
     if width <= 0.0 || !(left..=left + width).contains(&x) || !(top..=top + height).contains(&y) {
         return;
     }
@@ -235,12 +261,8 @@ unsafe extern "C-unwind" fn on_hover_move_event(
         return;
     }
     // SAFETY: MouseMoveEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
-    let ([x, y], [left, top, width, height]) =
-        unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
-    let inside = width > 0.0
-        && height > 0.0
-        && (left..=left + width).contains(&x)
-        && (top..=top + height).contains(&y);
+    let ([x, y], [left, top, width, height]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    let inside = width > 0.0 && height > 0.0 && (left..=left + width).contains(&x) && (top..=top + height).contains(&y);
     // SAFETY: `listener` holds `[flag_ptr, on_change_fn, 0]`.
     let (flag, on_change) = unsafe {
         let [flag_ptr, handler, _] = *listener;
@@ -266,12 +288,8 @@ unsafe extern "C-unwind" fn on_hover_id_event(
         return;
     }
     // SAFETY: MouseMoveEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
-    let ([x, y], [left, top, width, height]) =
-        unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
-    let inside = width > 0.0
-        && height > 0.0
-        && (left..=left + width).contains(&x)
-        && (top..=top + height).contains(&y);
+    let ([x, y], [left, top, width, height]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    let inside = width > 0.0 && height > 0.0 && (left..=left + width).contains(&x) && (top..=top + height).contains(&y);
     // SAFETY: `listener` holds `[target_id, current_ptr, on_change_fn]`.
     let (target_id, current, on_change) = unsafe {
         let [id, cur_ptr, handler] = *listener;
@@ -435,7 +453,10 @@ impl Gpui {
 
     #[cfg(windows)]
     pub(crate) fn disabled_menu_row(&self, label: &'static str, mark: MenuMark) -> Div {
-        self.style(self.menu_surface(label, &mark, false), |style| { style.put(style.layout.opacity, 1u32); style.put(style.layout.opacity + 4, 0.5f32); })
+        self.style(self.menu_surface(label, &mark, false), |style| {
+            style.put(style.layout.opacity, 1u32);
+            style.put(style.layout.opacity + 4, 0.5f32);
+        })
     }
 
     #[cfg(windows)]
@@ -882,7 +903,9 @@ impl Gpui {
         // SAFETY: the map owns the scroll ref, and the menu callback runs on the GPUI thread.
         unsafe {
             let data = address as *mut u8;
-            if data.add(0x10).cast::<isize>().read() != 0 { return None; }
+            if data.add(0x10).cast::<isize>().read() != 0 {
+                return None;
+            }
             Some(update(&mut *data.add(0x1c).cast::<f32>()))
         }
     }
@@ -896,8 +919,11 @@ impl Gpui {
     pub(crate) fn reveal_menu_row(&self, key: &'static str, height: f32, row: f32, index: usize) {
         self.menu_offset(key, |offset| {
             let top = row * index as f32;
-            if top < -*offset { *offset = -top; }
-            else if top + row > height - *offset { *offset = height - top - row; }
+            if top < -*offset {
+                *offset = -top;
+            } else if top + row > height - *offset {
+                *offset = height - top - row;
+            }
         });
     }
 
@@ -970,12 +996,7 @@ impl Gpui {
     }
 
     /// Attach a native GPUI right-click listener to `div` (using `mouse_down_listeners` + AppKit right-click tracking).
-    pub fn attach_right_click(
-        &self,
-        mut div: Div,
-        arg: &'static str,
-        handler: fn(&'static str, *mut c_void),
-    ) -> Div {
+    pub fn attach_right_click(&self, mut div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
         let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
             return div;
         };
@@ -1006,12 +1027,7 @@ impl Gpui {
     }
 
     /// Attach a lightweight native GPUI left-click listener to `div` (no heavy Mana Button allocation).
-    pub fn attach_left_click(
-        &self,
-        mut div: Div,
-        arg: &'static str,
-        handler: fn(&'static str, *mut c_void),
-    ) -> Div {
+    pub fn attach_left_click(&self, mut div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
         let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
             return div;
         };
@@ -1138,10 +1154,7 @@ impl Gpui {
                 on_change as usize,
             ]);
             let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
-            boxed.write([
-                listener as usize,
-                &HOVER_ID_CALLBACK as *const CallbackVtable as usize,
-            ]);
+            boxed.write([listener as usize, &HOVER_ID_CALLBACK as *const CallbackVtable as usize]);
             let interactivity = div
                 .0
                 .as_mut_ptr()
@@ -1363,12 +1376,7 @@ impl Gpui {
     /// Attach `layer` as a top-priority `Deferred` floating overlay child of `parent` with
     /// `HitboxBehavior::BlockMouse` and an optional outside-click dismiss callback.
     #[allow(dead_code)]
-    pub fn deferred_overlay(
-        &self,
-        mut parent: Div,
-        mut layer: Div,
-        dismiss: Option<fn(*mut c_void)>,
-    ) -> Div {
+    pub fn deferred_overlay(&self, mut parent: Div, mut layer: Div, dismiss: Option<fn(*mut c_void)>) -> Div {
         let (Some(&(_, _, behaviour, _)), Some(&(deferred, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
             return self.child(parent, layer);
         };

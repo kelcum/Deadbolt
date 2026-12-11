@@ -26,7 +26,10 @@ pub struct BetterFoldersTargets {
 pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, String> {
     let fns = functions_referencing(image, b"guild_folder_clicked");
     if fns.len() != 1 {
-        return Err(format!("guild_folder_clicked logger not unique ({} matches)", fns.len()));
+        return Err(format!(
+            "guild_folder_clicked logger not unique ({} matches)",
+            fns.len()
+        ));
     }
     let track_fn = unique_caller(image, *fns.iter().next().unwrap(), "track_guild_folder_clicked")?;
     let toggle = unique_caller(image, track_fn, "toggle_guild_folder")?;
@@ -263,11 +266,7 @@ pub fn install(image: &Image) -> String {
                         targets.collapse_all_guild_folders - image.base,
                     )
                 }
-                (ra, rb) => format!(
-                    "BetterFolders: hook failed (toggle={:?}, set={:?})",
-                    ra.err(),
-                    rb.err()
-                ),
+                (ra, rb) => format!("BetterFolders: hook failed (toggle={:?}, set={:?})", ra.err(), rb.err()),
             }
         }
         Err(e) => format!("BetterFolders: {e}"),

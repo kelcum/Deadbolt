@@ -30,13 +30,15 @@ extern "C-unwind" fn krisp_init_detour(working_dir: *const c_void, log_cb: *cons
 #[cfg(target_arch = "aarch64")]
 pub fn install(image: &Image) -> String {
     match locate_block_krisp(image) {
-        Ok(target) => match unsafe { Hook::install(target, krisp_init_detour as *const () as usize, &KRISP_INIT_TRAMP) } {
-            Ok(h) => {
-                std::mem::forget(h);
-                format!("BlockKrisp: hooked krispGlobalInit at {:#x}", target - image.base)
+        Ok(target) => {
+            match unsafe { Hook::install(target, krisp_init_detour as *const () as usize, &KRISP_INIT_TRAMP) } {
+                Ok(h) => {
+                    std::mem::forget(h);
+                    format!("BlockKrisp: hooked krispGlobalInit at {:#x}", target - image.base)
+                }
+                Err(e) => format!("BlockKrisp: hook failed: {e}"),
             }
-            Err(e) => format!("BlockKrisp: hook failed: {e}"),
-        },
+        }
         Err(e) => format!("BlockKrisp: {e}"),
     }
 }
@@ -44,13 +46,15 @@ pub fn install(image: &Image) -> String {
 #[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> String {
     match locate_block_krisp(image) {
-        Ok(target) => match unsafe { Hook::install(target, krisp_init_detour as *const () as usize, &KRISP_INIT_TRAMP) } {
-            Ok(h) => {
-                std::mem::forget(h);
-                format!("BlockKrisp: hooked krispGlobalInit at {:#x}", target - image.base)
+        Ok(target) => {
+            match unsafe { Hook::install(target, krisp_init_detour as *const () as usize, &KRISP_INIT_TRAMP) } {
+                Ok(h) => {
+                    std::mem::forget(h);
+                    format!("BlockKrisp: hooked krispGlobalInit at {:#x}", target - image.base)
+                }
+                Err(e) => format!("BlockKrisp: hook failed: {e}"),
             }
-            Err(e) => format!("BlockKrisp: hook failed: {e}"),
-        },
+        }
         #[cfg(windows)]
         Err(_) => format!(
             "BlockKrisp: {}",

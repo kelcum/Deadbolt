@@ -61,10 +61,7 @@ pub fn show(owner: &str, def: &Value) -> Result<String, String> {
     if let Some(evicted) = evicted {
         emit_dismiss(&evicted);
     }
-    crate::api::notifications::show_with_kind(
-        crate::api::notifications::intern_toast(live_text),
-        toast_kind,
-    );
+    crate::api::notifications::show_with_kind(crate::api::notifications::intern_toast(live_text), toast_kind);
     Ok(id)
 }
 
@@ -172,10 +169,6 @@ mod tests {
         assert_eq!(pop().unwrap()["message"], "Second");
         let _ = show("NoticeTest", &json!({ "message": "Third" })).unwrap();
         clear_owner("NoticeTest");
-        assert!(list()
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|n| n["owner"] != "NoticeTest"));
+        assert!(list().as_array().unwrap().iter().all(|n| n["owner"] != "NoticeTest"));
     }
 }

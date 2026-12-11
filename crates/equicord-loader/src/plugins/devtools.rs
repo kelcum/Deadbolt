@@ -67,12 +67,21 @@ pub fn toggle() -> bool {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn string_refs(image: &Image, label: &[u8]) -> Vec<usize> {
-    image.find(label).into_iter().flat_map(|at| image.lea_refs(at)).collect()
+    image
+        .find(label)
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .collect()
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn decode(image: &Image, at: usize, len: usize) -> Option<Decoder<'_>> {
-    Some(Decoder::with_ip(64, image.read(at, len)?, at as u64, DecoderOptions::NONE))
+    Some(Decoder::with_ip(
+        64,
+        image.read(at, len)?,
+        at as u64,
+        DecoderOptions::NONE,
+    ))
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -101,7 +110,9 @@ fn locate_header_menu(image: &Image) -> Result<(usize, usize), String> {
         if !actions.iter().any(|&site| (at..last_popout).contains(&site)) {
             return Err("header action menu missing".into());
         }
-        let code = decode(image, start, end - start).map(|code| code.into_iter().collect::<Vec<_>>()).ok_or("header render unmapped")?;
+        let code = decode(image, start, end - start)
+            .map(|code| code.into_iter().collect::<Vec<_>>())
+            .ok_or("header render unmapped")?;
         let gates = code
             .windows(3)
             .filter_map(|part| {
@@ -330,7 +341,13 @@ fn locate(image: &Image) -> Result<DevToolsSites, String> {
                 })
         })
         .map(|(_, target)| target);
-    Ok(DevToolsSites { render_je: je, getter, popout, resolver, readiness })
+    Ok(DevToolsSites {
+        render_je: je,
+        getter,
+        popout,
+        resolver,
+        readiness,
+    })
 }
 
 // ARM64: (readiness fn, bitfield getter, record resolver).
@@ -363,7 +380,16 @@ fn locate_arm64(image: &Image) -> Result<(usize, usize, usize), String> {
         .find(|&(call, _)| {
             read_u32(call + 4)
                 .map(|w| arm64::decode(w, call + 4))
-                .is_some_and(|ins| matches!(ins, Ins::Cbz { rt: 0, nonzero: false, .. }))
+                .is_some_and(|ins| {
+                    matches!(
+                        ins,
+                        Ins::Cbz {
+                            rt: 0,
+                            nonzero: false,
+                            ..
+                        }
+                    )
+                })
         })
         .map(|(_, target)| target)
         .ok_or_else(|| format!("devtools: record resolver not found in getter {getter:#x}"))?;
@@ -386,13 +412,16 @@ fn locate_arm64(image: &Image) -> Result<(usize, usize, usize), String> {
             };
             let is_zero_branch = matches!(
                 arm64::decode(next_word, pair[0].0 + 4),
-                Ins::Cbz { rt: 0, nonzero: false, .. }
-                    | Ins::Tbz {
-                        rt: 0,
-                        bit: 0,
-                        nonzero: false,
-                        ..
-                    }
+                Ins::Cbz {
+                    rt: 0,
+                    nonzero: false,
+                    ..
+                } | Ins::Tbz {
+                    rt: 0,
+                    bit: 0,
+                    nonzero: false,
+                    ..
+                }
             );
             if is_zero_branch {
                 readiness_hits.push(pair[0].1);
@@ -421,7 +450,13 @@ pub fn enable(image: &Image) -> String {
     // SAFETY: two null-terminated UTF-16 strings.
     unsafe { SetEnvironmentVariableW(name.as_ptr(), one.as_ptr()) };
 
-    let DevToolsSites { render_je, getter, popout, resolver, readiness } = match locate(image) {
+    let DevToolsSites {
+        render_je,
+        getter,
+        popout,
+        resolver,
+        readiness,
+    } = match locate(image) {
         Ok(found) => found,
         Err(error) => return error,
     };
@@ -540,12 +575,21 @@ mod tests {
         let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
             return;
         };
-        let super::DevToolsSites { render_je, getter, popout, resolver, readiness } = super::locate(&image).unwrap();
+        let super::DevToolsSites {
+            render_je,
+            getter,
+            popout,
+            resolver,
+            readiness,
+        } = super::locate(&image).unwrap();
         let mut pins = Pins::open(&image, "devtools");
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
             pins.address("header_button", super::locate_header_menu(&image).unwrap().0);
-            pins.address("header_selection", super::locate_menu_selection(&image, readiness).unwrap().0);
+            pins.address(
+                "header_selection",
+                super::locate_menu_selection(&image, readiness).unwrap().0,
+            );
         }
         pins.address("render_branch", render_je);
         pins.address("getter", getter);

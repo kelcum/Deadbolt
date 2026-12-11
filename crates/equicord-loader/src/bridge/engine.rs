@@ -231,8 +231,16 @@ fn b64_encode(bytes: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 63) as usize] as char);
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -261,7 +269,11 @@ fn b64_decode(s: &str) -> Vec<u8> {
     out
 }
 
-fn settle(plugin: String, id: u32, include_bytes: bool) -> impl FnOnce(Result<rest::Response, String>) + Send + 'static {
+fn settle(
+    plugin: String,
+    id: u32,
+    include_bytes: bool,
+) -> impl FnOnce(Result<rest::Response, String>) + Send + 'static {
     move |result| {
         let json = match result {
             Ok(mut response) => {
@@ -625,17 +637,20 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     )?;
     host.set(
         "updateMessage",
-        Function::new(ctx.clone(), |channel_id: String, message_id: String, patch_json: String| {
-            let patch: Value = serde_json::from_str(&patch_json).unwrap_or_default();
-            let updated = crate::api::state::patch_message(&channel_id, &message_id, &patch);
-            let mut event_payload = patch;
-            if let Some(obj) = event_payload.as_object_mut() {
-                obj.insert("id".to_owned(), Value::from(message_id));
-                obj.insert("channel_id".to_owned(), Value::from(channel_id));
-            }
-            super::send_after("MESSAGE_UPDATE", &event_payload.to_string());
-            updated
-        })?,
+        Function::new(
+            ctx.clone(),
+            |channel_id: String, message_id: String, patch_json: String| {
+                let patch: Value = serde_json::from_str(&patch_json).unwrap_or_default();
+                let updated = crate::api::state::patch_message(&channel_id, &message_id, &patch);
+                let mut event_payload = patch;
+                if let Some(obj) = event_payload.as_object_mut() {
+                    obj.insert("id".to_owned(), Value::from(message_id));
+                    obj.insert("channel_id".to_owned(), Value::from(channel_id));
+                }
+                super::send_after("MESSAGE_UPDATE", &event_payload.to_string());
+                updated
+            },
+        )?,
     )?;
     let owner = name.to_owned();
     host.set(
@@ -761,7 +776,9 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         Function::new(ctx.clone(), |op: String, payload: String| {
             let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
             match op.as_str() {
-                "get" => json!({ "value": crate::api::user_settings::get(payload["key"].as_str().unwrap_or_default()) }),
+                "get" => {
+                    json!({ "value": crate::api::user_settings::get(payload["key"].as_str().unwrap_or_default()) })
+                }
                 "getAll" => json!({ "value": crate::api::user_settings::get_all() }),
                 "getProto" => json!({ "value": crate::api::user_settings::get_proto() }),
                 "applyPatch" => {
@@ -816,7 +833,9 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                 }
                 "stop" => json!({ "ok": crate::api::audio::stop(&owner, payload["id"].as_u64().unwrap_or(0)) }),
                 "delete" => json!({ "ok": crate::api::audio::delete(&owner, payload["id"].as_u64().unwrap_or(0)) }),
-                "isPlaying" => json!({ "value": crate::api::audio::is_playing(&owner, payload["id"].as_u64().unwrap_or(0)) }),
+                "isPlaying" => {
+                    json!({ "value": crate::api::audio::is_playing(&owner, payload["id"].as_u64().unwrap_or(0)) })
+                }
                 "list" => json!({ "value": crate::api::audio::list() }),
                 "setVolumeScale" => {
                     crate::api::audio::set_volume_scale(&owner, payload["scale"].as_f64().unwrap_or(1.0));
@@ -899,7 +918,9 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                         Err(error) => json!({ "error": error }),
                     }
                 }
-                "closeWs" => json!({ "ok": crate::api::local_net::close_ws(&owner, payload["id"].as_u64().unwrap_or(0)) }),
+                "closeWs" => {
+                    json!({ "ok": crate::api::local_net::close_ws(&owner, payload["id"].as_u64().unwrap_or(0)) })
+                }
                 _ => Value::Null,
             }
             .to_string()
@@ -928,10 +949,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                         } else {
                             format!("{title}: {body}")
                         };
-                        crate::api::notifications::show_with_kind(
-                            crate::api::notifications::intern_toast(toast),
-                            0,
-                        );
+                        crate::api::notifications::show_with_kind(crate::api::notifications::intern_toast(toast), 0);
                     }
                     json!({ "ok": true, "native": opened })
                 }
@@ -958,10 +976,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                         } else {
                             format!("{title}: {body}")
                         };
-                        crate::api::notifications::show_with_kind(
-                            crate::api::notifications::intern_toast(toast),
-                            0,
-                        );
+                        crate::api::notifications::show_with_kind(crate::api::notifications::intern_toast(toast), 0);
                     }
                     json!({ "ok": true, "native": opened, "id": id })
                 }
@@ -972,14 +987,8 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     let body = payload["body"].clone();
                     let footer = payload["footer"].as_array().cloned().unwrap_or_default();
                     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                    let opened = crate::components::plugin_modal::open_custom(
-                        id,
-                        owner.clone(),
-                        title,
-                        size,
-                        body,
-                        footer,
-                    );
+                    let opened =
+                        crate::components::plugin_modal::open_custom(id, owner.clone(), title, size, body, footer);
                     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
                     let opened = false;
                     json!({ "ok": true, "native": opened, "id": id })
@@ -991,14 +1000,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     let body = payload.get("body").cloned();
                     let footer = payload["footer"].as_array().cloned();
                     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                    let updated = crate::components::plugin_modal::update_custom(
-                        id,
-                        &owner,
-                        title,
-                        size,
-                        body,
-                        footer,
-                    );
+                    let updated = crate::components::plugin_modal::update_custom(id, &owner, title, size, body, footer);
                     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
                     let updated = false;
                     json!({ "ok": updated, "id": id })
@@ -1156,7 +1158,10 @@ impl Engine {
             bridge,
             context,
             #[cfg(windows)]
-            toolbox_labels: _toolbox_labels.into_iter().map(crate::components::gpui::intern).collect(),
+            toolbox_labels: _toolbox_labels
+                .into_iter()
+                .map(crate::components::gpui::intern)
+                .collect(),
         })
     }
 
@@ -1361,7 +1366,10 @@ impl Engine {
 
     fn release(&self, name: &str) {
         #[cfg(windows)]
-        super::TOOLBOX.lock().unwrap_or_else(|error| error.into_inner()).remove(name);
+        super::TOOLBOX
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(name);
         let keys: Vec<_> = self.shared.subscriptions.borrow().keys().cloned().collect();
         for (kind, event) in keys {
             unsubscribe(&self.shared, name, &kind, &event);
@@ -1495,7 +1503,9 @@ impl Engine {
             #[cfg(windows)]
             Task::ToolboxClick { owner, label } => {
                 if let Some(index) = self
-                    .loaded.iter().position(|loaded| loaded.running && std::ptr::eq(loaded.plugin, owner) && owner.enabled())
+                    .loaded
+                    .iter()
+                    .position(|loaded| loaded.running && std::ptr::eq(loaded.plugin, owner) && owner.enabled())
                 {
                     self.call(index, TASK_LIMIT, |_, bridge| {
                         bridge.get::<_, Function>("toolboxClick")?.call::<_, ()>((label,))
@@ -1619,9 +1629,11 @@ impl Engine {
                 if let Some(index) = self.loaded.iter().position(|loaded| loaded.plugin.name == plugin) {
                     if self.ensure_live(index) {
                         self.call(index, TASK_LIMIT, |_, bridge| {
-                            bridge
-                                .get::<_, Function>("uiAction")?
-                                .call::<_, ()>((key.as_str(), action.as_str(), value.as_deref()))
+                            bridge.get::<_, Function>("uiAction")?.call::<_, ()>((
+                                key.as_str(),
+                                action.as_str(),
+                                value.as_deref(),
+                            ))
                         });
                     }
                 }
@@ -1634,9 +1646,11 @@ impl Engine {
                     .position(|loaded| loaded.plugin.name == plugin && loaded.running)
                 {
                     self.call(index, TASK_LIMIT, |_, bridge| {
-                        bridge
-                            .get::<_, Function>("localWsEvent")?
-                            .call::<_, ()>((id as f64, kind.as_str(), data.as_str()))
+                        bridge.get::<_, Function>("localWsEvent")?.call::<_, ()>((
+                            id as f64,
+                            kind.as_str(),
+                            data.as_str(),
+                        ))
                     });
                 }
             }

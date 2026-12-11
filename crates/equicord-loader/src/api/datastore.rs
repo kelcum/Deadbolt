@@ -29,10 +29,7 @@ fn unique_tmp_path(target: &Path) -> PathBuf {
 }
 
 fn is_kept(path: &Path) -> bool {
-    kept_paths()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains(path)
+    kept_paths().lock().unwrap_or_else(|e| e.into_inner()).contains(path)
 }
 
 fn cache() -> &'static RwLock<HashMap<PathBuf, BTreeMap<String, Value>>> {
@@ -274,10 +271,7 @@ fn mutate_store_sync<R>(
     let path = store_path(store);
     let mut map = {
         let guard = cache().read().unwrap_or_else(|e| e.into_inner());
-        guard
-            .get(&path)
-            .cloned()
-            .unwrap_or_else(|| load_from_disk(&path))
+        guard.get(&path).cloned().unwrap_or_else(|| load_from_disk(&path))
     };
     let (dirty, result) = f(&mut map);
     if dirty {
@@ -306,10 +300,7 @@ fn mutate_store<R>(
 ) -> Result<R, String> {
     let _writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
     let path = store_path(store);
-    let cached = cache()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains_key(&path);
+    let cached = cache().read().unwrap_or_else(|e| e.into_inner()).contains_key(&path);
     if !cached {
         let loaded = load_from_disk(&path);
         if let Ok(mut guard) = cache().write() {
@@ -339,11 +330,7 @@ fn mutate_store<R>(
     };
     if dirty && !flusher::schedule(path.clone()) {
         let _disk = DISK_WRITER.lock().unwrap_or_else(|e| e.into_inner());
-        let snapshot = cache()
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&path)
-            .cloned();
+        let snapshot = cache().read().unwrap_or_else(|e| e.into_inner()).get(&path).cloned();
         if let Some(map) = snapshot {
             save_to_disk(&path, &map)?;
         }
@@ -429,10 +416,7 @@ pub fn entries(store: Option<&str>) -> Vec<(String, Value)> {
 // Wire format matching original Equicord's DataStore.entries() (`[[key, value], ...]`)
 // for Cloud Sync v2 (`dataStore` key) and Backup/Restore.
 pub fn export_entries() -> Value {
-    let pairs: Vec<Value> = entries(None)
-        .into_iter()
-        .map(|(k, v)| json!([k, v]))
-        .collect();
+    let pairs: Vec<Value> = entries(None).into_iter().map(|(k, v)| json!([k, v])).collect();
     Value::Array(pairs)
 }
 
@@ -530,10 +514,7 @@ pub fn dispatch(store: Option<&str>, op: &str, payload: &Value) -> Result<Value,
         "keys" => Ok(Value::Array(keys(store).into_iter().map(Value::String).collect())),
         "values" => Ok(Value::Array(values(store))),
         "entries" => Ok(Value::Array(
-            entries(store)
-                .into_iter()
-                .map(|(k, v)| json!([k, v]))
-                .collect(),
+            entries(store).into_iter().map(|(k, v)| json!([k, v])).collect(),
         )),
         _ => Err(format!("unknown dataStore op: {op}")),
     }
@@ -557,7 +538,10 @@ mod tests {
         assert_eq!(get(None, "alpha"), Some(json!({ "n": 42 })));
 
         set_many(None, vec![("b".into(), json!(true)), ("c".into(), json!("hi"))]).unwrap();
-        assert_eq!(get_many(None, &["alpha".into(), "missing".into(), "c".into()]), vec![json!({ "n": 42 }), Value::Null, json!("hi")]);
+        assert_eq!(
+            get_many(None, &["alpha".into(), "missing".into(), "c".into()]),
+            vec![json!({ "n": 42 }), Value::Null, json!("hi")]
+        );
         assert_eq!(keys(None), vec!["alpha", "b", "c"]);
 
         let exported = export_entries();

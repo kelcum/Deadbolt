@@ -70,11 +70,19 @@ fn is_allowed_audio_url(url: &str) -> bool {
 }
 
 fn sanitize_volume(v: f64, default: f64) -> f64 {
-    if v.is_finite() { v.clamp(0.0, 2.0) } else { default }
+    if v.is_finite() {
+        v.clamp(0.0, 2.0)
+    } else {
+        default
+    }
 }
 
 fn sanitize_speed(s: f64, default: f64) -> f64 {
-    if s.is_finite() { s.clamp(0.25, 4.0) } else { default }
+    if s.is_finite() {
+        s.clamp(0.25, 4.0)
+    } else {
+        default
+    }
 }
 
 pub fn set_volume_scale(owner: &str, scale: f64) {
@@ -248,12 +256,7 @@ fn load_custom_sound_overrides() -> HashMap<String, CustomSoundOverride> {
             .unwrap_or("default")
             .trim()
             .to_owned();
-        let url = obj
-            .get("url")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_owned();
+        let url = obj.get("url").and_then(Value::as_str).unwrap_or("").trim().to_owned();
         let volume = obj
             .get("volume")
             .and_then(Value::as_f64)
@@ -340,8 +343,8 @@ fn resolve_bundled_with(
             }
         }
     }
-    let custom_url = (!key.is_empty() && resolved_url != key && resolved_url.starts_with("https://"))
-        .then_some(resolved_url);
+    let custom_url =
+        (!key.is_empty() && resolved_url != key && resolved_url.starts_with("https://")).then_some(resolved_url);
     BundledResolution {
         custom_url,
         remapped_name,
@@ -353,14 +356,9 @@ fn resolve_bundled_with(
 pub fn resolve_bundled(name: &str, volume: f64) -> BundledResolution {
     let custom_enabled = !name.is_empty() && settings_model::get_or("plugins.CustomSounds.enabled", false);
     let soundpack = custom_enabled
-        .then(|| {
-            settings_model::value("plugins.CustomSounds.soundpack")
-                .and_then(|v| v.as_str().map(str::to_owned))
-        })
+        .then(|| settings_model::value("plugins.CustomSounds.soundpack").and_then(|v| v.as_str().map(str::to_owned)))
         .flatten();
-    let override_entry = custom_enabled
-        .then(|| lookup_custom_sound_override(name))
-        .flatten();
+    let override_entry = custom_enabled.then(|| lookup_custom_sound_override(name)).flatten();
     resolve_bundled_with(name, volume, soundpack.as_deref(), override_entry.as_ref())
 }
 
@@ -373,7 +371,9 @@ pub fn resolve_bundled_remap(name: &str) -> Option<String> {
     if resolved.custom_url.is_some() || resolved.volume <= 0.0 {
         return None;
     }
-    resolved.remapped_name.filter(|mapped| !mapped.is_empty() && mapped != name)
+    resolved
+        .remapped_name
+        .filter(|mapped| !mapped.is_empty() && mapped != name)
 }
 
 pub fn resolve_global(url: &str, volume: f64) -> (String, f64) {
@@ -521,7 +521,14 @@ pub fn create(owner: &str, url: &str, volume: f64, speed: f64, looping: bool) ->
     Ok(id)
 }
 
-pub fn update(owner: &str, id: u64, url: Option<&str>, volume: Option<f64>, speed: Option<f64>, looping: Option<bool>) -> bool {
+pub fn update(
+    owner: &str,
+    id: u64,
+    url: Option<&str>,
+    volume: Option<f64>,
+    speed: Option<f64>,
+    looping: Option<bool>,
+) -> bool {
     with_players(|m| {
         let Some(p) = m.get_mut(&id) else {
             return false;
@@ -548,13 +555,15 @@ pub fn update(owner: &str, id: u64, url: Option<&str>, volume: Option<f64>, spee
     })
 }
 
-pub fn play(owner: &str, id: u64, override_url: Option<&str>, override_volume: Option<f64>, override_speed: Option<f64>) -> Result<(), String> {
-    let snapshot = with_players(|m| {
-        m.get(&id)
-            .filter(|p| p.owner == owner)
-            .cloned()
-    })
-    .ok_or_else(|| "audio player not found".to_owned())?;
+pub fn play(
+    owner: &str,
+    id: u64,
+    override_url: Option<&str>,
+    override_volume: Option<f64>,
+    override_speed: Option<f64>,
+) -> Result<(), String> {
+    let snapshot = with_players(|m| m.get(&id).filter(|p| p.owner == owner).cloned())
+        .ok_or_else(|| "audio player not found".to_owned())?;
 
     let raw_url = override_url
         .map(str::trim)
@@ -745,9 +754,7 @@ pub fn delete(owner: &str, id: u64) -> bool {
 }
 
 pub fn is_playing(owner: &str, id: u64) -> bool {
-    let slot = with_players(|m| {
-        m.get(&id).filter(|p| p.owner == owner).map(|p| p.child.clone())
-    });
+    let slot = with_players(|m| m.get(&id).filter(|p| p.owner == owner).map(|p| p.child.clone()));
     slot.is_some_and(|s| s.lock().is_ok_and(|g| g.is_some()))
 }
 

@@ -213,7 +213,11 @@ fn locate(image: &Image) -> Result<[usize; 2], String> {
         },
     )?;
     // On AArch64, `out` is in x8 rather than counted among the 8 GP arg registers x0..x7.
-    let track_args = if image.arm64 { TRACK_ARGUMENTS - 1 } else { TRACK_ARGUMENTS };
+    let track_args = if image.arm64 {
+        TRACK_ARGUMENTS - 1
+    } else {
+        TRACK_ARGUMENTS
+    };
     for (what, target, forwarded) in [
         ("event gate", gate, GATE_ARGUMENTS),
         ("event tracker", track, track_args),

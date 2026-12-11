@@ -65,10 +65,7 @@ pub fn locate_render_live_global_banner(image: &Image) -> Result<usize, String> 
     hits.dedup();
     match hits[..] {
         [target] => Ok(target),
-        _ => Err(format!(
-            "render_live_global_banner not unique ({} matches)",
-            hits.len()
-        )),
+        _ => Err(format!("render_live_global_banner not unique ({} matches)", hits.len())),
     }
 }
 
