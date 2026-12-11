@@ -1,32 +1,28 @@
 //! Live native User Profile Sections (`equicord.ui.profileSections`) injection hook.
 //!
-//! Locates Phoenix's user profile popout body (`Div` sret) and full user profile
-//! modal body (`AnyElement` sret) via the call graph from `"USER_PROFILE_MEMBER_SINCE"`,
-//! disambiguated by `"bot-profile-tos"` (popout) and `"pb-roles-toggle-ix"` (modal) —
-//! zero hex byte patterns. When visible `profile_section` entries are registered in
-//! `api::extensions`, appends a compact native Equicord section card containing
-//! clickable entries that dispatch `equicord:extension-click`.
+//! Locates Phoenix's user profile popout body (`"profile_upsell.profile_popout"`) and the
+//! about section (`"prof-add-connection"`), zero hex byte patterns. When visible
+//! `profile_section` entries are registered in `api::extensions`, appends a compact
+//! native Equicord section card containing clickable entries that dispatch
+//! `equicord:extension-click`.
 
 use std::collections::{BTreeSet, HashSet};
-use std::sync::atomic::AtomicUsize;
-#[cfg(target_arch = "x86_64")]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-#[cfg(target_arch = "x86_64")]
-use std::sync::OnceLock;
 
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Register};
 use serde_json::json;
 
 use crate::components::gpui::{self, Div, Gpui};
+use crate::utils::arm64::{self, Ins};
 use crate::utils::image::Image;
 
 static POPOUT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static MODAL_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "x86_64")]
-static CARD_USER: OnceLock<usize> = OnceLock::new();
+static CARD_USER: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_PROFILE_SECTIONS: usize = 8;
+#[cfg(target_arch = "x86_64")]
 const HOST_DIV_SIZE: usize = 0x88;
 #[cfg(target_arch = "x86_64")]
 const BODY_ARGUMENTS: usize = 5;
@@ -57,56 +53,6 @@ fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
         .collect()
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-#[derive(Debug, Clone, Copy)]
-pub struct ProfileSectionHooks {
-    pub popout_div: usize,
-    pub modal_any: usize,
-}
-
-/// Locate Phoenix's profile popout (`Div`) and full profile modal (`AnyElement`) body renderers.
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-pub fn locate_profile_section_hooks(image: &Image) -> Result<ProfileSectionHooks, String> {
-    let member_since_fns: Vec<usize> = functions_referencing(image, b"USER_PROFILE_MEMBER_SINCE")
-        .into_iter()
-        .collect();
-    let [intl_fn] = member_since_fns[..] else {
-        return Err(format!(
-            "USER_PROFILE_MEMBER_SINCE helper not unique ({} matches)",
-            member_since_fns.len()
-        ));
-    };
-
-    let callers: BTreeSet<usize> = image
-        .call_refs(intl_fn)
-        .into_iter()
-        .filter_map(|site| image.function_start(site))
-        .collect();
-    let popout_refs = functions_referencing(image, b"bot-profile-tos");
-    let modal_refs = functions_referencing(image, b"pb-roles-toggle-ix");
-
-    let popouts: Vec<usize> = callers.intersection(&popout_refs).copied().collect();
-    let modals: Vec<usize> = callers.intersection(&modal_refs).copied().collect();
-
-    let [popout_div] = popouts[..] else {
-        return Err(format!(
-            "profile popout renderer not unique ({} matches; callers={})",
-            popouts.len(),
-            callers.len()
-        ));
-    };
-    let [modal_any] = modals[..] else {
-        return Err(format!(
-            "profile modal renderer not unique ({} matches; callers={})",
-            modals.len(),
-            callers.len()
-        ));
-    };
-
-    Ok(ProfileSectionHooks { popout_div, modal_any })
-}
-
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProfileBodies {
     pub popout_any: usize,
@@ -114,7 +60,6 @@ pub struct ProfileBodies {
     pub card_user: usize,
 }
 
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn function_using(image: &Image, needle: &[u8]) -> Result<usize, String> {
     let found: Vec<usize> = functions_referencing(image, needle).into_iter().collect();
     let [function] = found[..] else {
@@ -127,7 +72,6 @@ fn function_using(image: &Image, needle: &[u8]) -> Result<usize, String> {
     Ok(function)
 }
 
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub fn locate_profile_bodies(image: &Image) -> Result<ProfileBodies, String> {
     let popout_any = function_using(image, b"profile_upsell.profile_popout")?;
     let about_div = function_using(image, b"prof-add-connection")?;
@@ -154,17 +98,45 @@ pub fn locate_profile_bodies(image: &Image) -> Result<ProfileBodies, String> {
     let decoded: Vec<Instruction> = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
         .into_iter()
         .collect();
-    let mut offsets: Vec<usize> = decoded
-        .windows(3)
-        .filter_map(|loads| {
-            let [(card, user), (tag_base, 0), (id_base, 8)] =
-                [plain_load(&loads[0])?, plain_load(&loads[1])?, plain_load(&loads[2])?]
-            else {
-                return None;
-            };
-            (user >= 0x100 && card == tag_base && card == id_base).then_some(user)
-        })
-        .collect();
+    let mut offsets: Vec<usize> = if image.arm64 {
+        let words: Vec<Ins> = code
+            .chunks_exact(4)
+            .enumerate()
+            .map(|(i, bytes)| arm64::decode(u32::from_le_bytes(bytes.try_into().unwrap()), start + i * 4))
+            .collect();
+        words
+            .windows(2)
+            .filter_map(|loads| match *loads {
+                [Ins::Load {
+                    rt,
+                    rn: card,
+                    offset: user,
+                    size: 8,
+                    simd: false,
+                    ..
+                }, Ins::LoadPair {
+                    rn: pair_base,
+                    offset: 0,
+                    size: 8,
+                    simd: false,
+                    ..
+                }] if user >= 0x100 && rt != card && card == pair_base => Some(user as usize),
+                _ => None,
+            })
+            .collect()
+    } else {
+        decoded
+            .windows(3)
+            .filter_map(|loads| {
+                let [(card, user), (tag_base, 0), (id_base, 8)] =
+                    [plain_load(&loads[0])?, plain_load(&loads[1])?, plain_load(&loads[2])?]
+                else {
+                    return None;
+                };
+                (user >= 0x100 && card == tag_base && card == id_base).then_some(user)
+            })
+            .collect()
+    };
     offsets.sort_unstable();
     offsets.dedup();
     let [card_user] = offsets[..] else {
@@ -333,6 +305,7 @@ fn visible_profile_sections() -> Vec<crate::api::extensions::ExtensionEntry> {
         .collect()
 }
 
+#[cfg(target_arch = "x86_64")]
 extern "C" fn eq_profile_div_post(out: *mut u8, user_id: u64) {
     if crate::api::extensions::is_snowflake(user_id) {
         crate::api::extensions::record_profile_user(user_id);
@@ -411,7 +384,9 @@ core::arch::global_asm!(
     "    cbz x0, 1f",
     "    cmp x0, #0x10000",
     "    b.lo 1f",
-    "    ldr x20, [x0, #0x2658]",
+    "    adrp x9, {card_user}@PAGE",
+    "    ldr x9, [x9, {card_user}@PAGEOFF]",
+    "    ldr x20, [x0, x9]",
     "1:",
     "    adrp x16, {pop_tramp}@PAGE",
     "    ldr x16, [x16, {pop_tramp}@PAGEOFF]",
@@ -433,7 +408,9 @@ core::arch::global_asm!(
     "    cbz x0, 2f",
     "    cmp x0, #0x10000",
     "    b.lo 2f",
-    "    ldr x20, [x0, #0x2658]",
+    "    adrp x9, {card_user}@PAGE",
+    "    ldr x9, [x9, {card_user}@PAGEOFF]",
+    "    ldr x20, [x0, x9]",
     "2:",
     "    adrp x16, {mod_tramp}@PAGE",
     "    ldr x16, [x16, {mod_tramp}@PAGEOFF]",
@@ -445,22 +422,24 @@ core::arch::global_asm!(
     "    ldp x29, x30, [sp], #32",
     "    ret",
     pop_tramp = sym POPOUT_TRAMP,
-    pop_post = sym eq_profile_div_post,
+    pop_post = sym eq_profile_any_post,
     mod_tramp = sym MODAL_TRAMP,
     mod_post = sym eq_profile_any_post,
+    card_user = sym CARD_USER,
 );
 
 #[cfg(target_arch = "aarch64")]
 pub fn install(image: &Image) -> String {
     use crate::utils::hook::Hook;
-    let hooks = match locate_profile_section_hooks(image) {
+    let hooks = match locate_profile_bodies(image) {
         Ok(h) => h,
         Err(err) => return format!("profile_sections: {err}"),
     };
+    CARD_USER.store(hooks.card_user, Ordering::Relaxed);
     // SAFETY: both targets have zero stack arguments and standard `x8` sret return slots.
     let pop_hook = match unsafe {
         Hook::install(
-            hooks.popout_div,
+            hooks.popout_any,
             eq_profile_popout_entry as *const () as usize,
             &POPOUT_TRAMP,
         )
@@ -470,7 +449,7 @@ pub fn install(image: &Image) -> String {
     };
     let mod_hook = match unsafe {
         Hook::install(
-            hooks.modal_any,
+            hooks.about_div,
             eq_profile_modal_entry as *const () as usize,
             &MODAL_TRAMP,
         )
@@ -481,9 +460,10 @@ pub fn install(image: &Image) -> String {
     std::mem::forget(pop_hook);
     std::mem::forget(mod_hook);
     format!(
-        "profile_sections: hooked popout at {:#x} and modal at {:#x}",
-        hooks.popout_div - image.base,
-        hooks.modal_any - image.base
+        "profile_sections: hooked popout at {:#x} and about section at {:#x}, user at card {:#x}",
+        hooks.popout_any - image.base,
+        hooks.about_div - image.base,
+        hooks.card_user
     )
 }
 
@@ -492,9 +472,9 @@ type Body = extern "C-unwind" fn(*mut u8, usize, usize, usize, usize) -> *mut u8
 
 #[cfg(target_arch = "x86_64")]
 fn card_user(card: usize) -> u64 {
-    match CARD_USER.get() {
+    match CARD_USER.load(Ordering::Relaxed) {
         // SAFETY: `card` is the card Phoenix is rendering, and the offset was located in its footer.
-        Some(&offset) if card >= 0x10000 => unsafe { ((card + offset) as *const u64).read_unaligned() },
+        offset if offset != 0 && card >= 0x10000 => unsafe { ((card + offset) as *const u64).read_unaligned() },
         _ => 0,
     }
 }
@@ -554,7 +534,7 @@ pub fn install(image: &Image) -> String {
             return refusal.describe(&format!("profile_sections: {what}"));
         }
     }
-    let _ = CARD_USER.set(bodies.card_user);
+    CARD_USER.store(bodies.card_user, Ordering::Relaxed);
     // SAFETY: both targets start the builders found by their strings, return their element in the sret
     // they take first, and the detours forward every argument the check counted.
     match unsafe {
@@ -584,10 +564,11 @@ mod tests {
         let Some((_mem, image)) = load("EQUICORD_TEST_MACHO") else {
             return;
         };
-        let hooks = locate_profile_section_hooks(&image).expect("profile_sections hooks");
+        let bodies = locate_profile_bodies(&image).expect("profile_sections hooks");
         let mut pins = Pins::open(&image, "profile_sections");
-        pins.address("popout_div", hooks.popout_div);
-        pins.address("modal_any", hooks.modal_any);
+        pins.address("popout_any", bodies.popout_any);
+        pins.address("about_div", bodies.about_div);
+        pins.pin("card_user_offset", Offset(bodies.card_user));
     }
 
     #[test]

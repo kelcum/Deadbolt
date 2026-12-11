@@ -26,6 +26,7 @@ static ROW_THEME_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROW_THEME_PALETTE_OFF: AtomicUsize = AtomicUsize::new(0x50);
 static ROW_THEME_SECONDARY_OFF: AtomicUsize = AtomicUsize::new(0x60);
 static ROW_THEME_FLAG1_OFF: AtomicUsize = AtomicUsize::new(0x166);
+static ROW_THEME_SIZE: AtomicUsize = AtomicUsize::new(ROW_THEME_RCBOX_SIZE);
 static ROW_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_DECORATIONS: usize = 6;
@@ -196,6 +197,7 @@ pub struct MessageRowThemeTarget {
     pub palette_off: usize,
     pub secondary_off: usize,
     pub flag1_off: usize,
+    pub rcbox_size: usize,
 }
 
 /// Locate Phoenix's `MessageRowTheme::with_flags(&Rc<MessageRowTheme>, flag1, flag2) -> Rc<MessageRowTheme>`
@@ -290,6 +292,7 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
                     palette_off,
                     secondary_off: palette_off + 0x10,
                     flag1_off,
+                    rcbox_size: ROW_THEME_RCBOX_SIZE,
                 });
             }
         }
@@ -305,6 +308,16 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
     callees.sort_unstable();
     callees.dedup();
 
+    let decode_at = |at: usize, count: usize| -> Option<Vec<Ins>> {
+        Some(
+            image
+                .read(at, count * 4)?
+                .chunks_exact(4)
+                .enumerate()
+                .map(|(i, c)| arm64::decode(u32::from_le_bytes(c.try_into().unwrap()), at + i * 4))
+                .collect(),
+        )
+    };
     let mut matches = Vec::new();
     for callee in callees {
         let Some((cf, ct)) = image.function_bounds(callee) else {
@@ -377,17 +390,63 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
                 )
             });
             let clones_twice = tail.contains(&Ins::Bl(clone_fn));
-            if loads_sec && clones_twice {
+            let clones_both_inside = decode_at(clone_fn, 16).is_some_and(|inner| {
+                inner.iter().any(|&i| {
+                    matches!(
+                        i,
+                        Ins::Load {
+                            rn: 0,
+                            offset: 0x10,
+                            size: 8,
+                            simd: false,
+                            ..
+                        }
+                    )
+                }) && inner
+                    .iter()
+                    .enumerate()
+                    .any(|(n, &i)| matches!(i, Ins::Bl(_)) && inner[n + 1..].contains(&i))
+            });
+            if (loads_sec && clones_twice) || clones_both_inside {
                 found_pal = Some((imm as usize, sec_off as usize));
                 break;
             }
         }
-        if let Some((palette_off, secondary_off)) = found_pal {
+        let Some((palette_off, secondary_off)) = found_pal else {
+            continue;
+        };
+        let mut rcbox_sizes: Vec<usize> = image
+            .calls_in(cf, ct)
+            .into_iter()
+            .filter_map(|(_, rc_new)| {
+                let body = decode_at(rc_new, 32)?;
+                let imms: Vec<u64> = body
+                    .iter()
+                    .filter_map(|&i| match i {
+                        Ins::Bl(snippet) => decode_at(snippet, 6),
+                        _ => None,
+                    })
+                    .flatten()
+                    .chain(body.iter().copied())
+                    .filter_map(|i| match i {
+                        Ins::Mov { imm, .. } => Some(imm),
+                        _ => None,
+                    })
+                    .collect();
+                imms.iter()
+                    .find(|&&size| size > flag1_off as u64 && size < 0x400 && imms.contains(&(size + 0x10)))
+                    .map(|&size| size as usize + 0x10)
+            })
+            .collect();
+        rcbox_sizes.sort_unstable();
+        rcbox_sizes.dedup();
+        if let [rcbox_size] = rcbox_sizes[..] {
             matches.push(MessageRowThemeTarget {
                 addr: callee,
                 palette_off,
                 secondary_off,
                 flag1_off,
+                rcbox_size,
             });
         }
     }
@@ -400,9 +459,6 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-const ROW_THEME_RCBOX_SIZE: usize = 0x178;
-#[cfg(not(target_arch = "aarch64"))]
 const ROW_THEME_RCBOX_SIZE: usize = 0x170;
 
 fn hash_row_theme_non_palette(orig_rc: *const u8, pal_off: usize, sec_off: usize, flag1_off: usize) -> u64 {
@@ -411,7 +467,7 @@ fn hash_row_theme_non_palette(orig_rc: *const u8, pal_off: usize, sec_off: usize
         if end <= start {
             return;
         }
-        // SAFETY: `orig_rc` is a live `RcBox<MessageRowTheme>` of size `ROW_THEME_RCBOX_SIZE`.
+        // SAFETY: `orig_rc` is a live `RcBox<MessageRowTheme>` of size `ROW_THEME_SIZE`.
         let slice = unsafe { core::slice::from_raw_parts(orig_rc.add(start), end - start) };
         for &b in slice {
             h ^= u64::from(b);
@@ -420,7 +476,7 @@ fn hash_row_theme_non_palette(orig_rc: *const u8, pal_off: usize, sec_off: usize
     };
     feed(0x10, pal_off);
     feed(sec_off + 0x10, flag1_off);
-    feed(flag1_off + 2, ROW_THEME_RCBOX_SIZE);
+    feed(flag1_off + 2, ROW_THEME_SIZE.load(Ordering::Relaxed));
     h
 }
 
@@ -1417,6 +1473,7 @@ pub fn install(image: &Image) -> String {
         ROW_THEME_PALETTE_OFF.store(theme_t.palette_off, Ordering::Relaxed);
         ROW_THEME_SECONDARY_OFF.store(theme_t.secondary_off, Ordering::Relaxed);
         ROW_THEME_FLAG1_OFF.store(theme_t.flag1_off, Ordering::Relaxed);
+        ROW_THEME_SIZE.store(theme_t.rcbox_size, Ordering::Relaxed);
         // SAFETY: `theme_t.addr` takes `(&Rc<MessageRowTheme>, u8, u8)` in the first three argument registers and returns the `Rc`.
         if let Ok(th) = unsafe {
             Hook::install(
@@ -1441,7 +1498,7 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use super::*;
     use crate::api::extensions::ExtensionEntry;
-    use crate::utils::pins::{Address, Offset, Pins};
+    use crate::utils::pins::{Address, Offset, Pins, Size};
 
     fn entry(slot: &str, target: &str, id: &str, meta: serde_json::Value) -> ExtensionEntry {
         ExtensionEntry {
@@ -1541,6 +1598,9 @@ mod tests {
             pins.pin("with_flags", found.map(|theme| Address(theme.addr - image.base)));
             pins.pin("palette_offset", found.map(|theme| Offset(theme.palette_off)));
             pins.pin("flag_offset", found.map(|theme| Offset(theme.flag1_off)));
+            if image.arm64 {
+                pins.pin("rcbox_size", found.map(|theme| Size(theme.rcbox_size)));
+            }
             let Some(theme) = found.filter(|_| !image.arm64) else {
                 continue;
             };

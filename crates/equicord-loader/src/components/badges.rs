@@ -15,7 +15,7 @@ use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
-const DISPLAY_BADGE_SIZE: usize = 0x1d8;
+const DISPLAY_BADGE_SIZES: [usize; 2] = [0x1d8, 0x1d0];
 const BADGE_ITEM_SIZES: [usize; 2] = [0x130, 0x148];
 const USER_ID_PTR_OFFSET: usize = 0x40;
 const MAX_INJECTED_BADGES: usize = 12;
@@ -337,14 +337,16 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
         return Err("badge section renderer not found".to_owned());
     }
 
-    // 2. Find `collect_badge_items`: callee of badge section that mentions both 0x1d8 and the BadgeItem size.
+    // 2. Find `collect_badge_items`: callee of badge section that mentions both the DisplayBadge and BadgeItem sizes.
     let mut collectors = Vec::new();
     for &(sec_from, sec_to) in &section_funcs {
         for target in callees(sec_from, sec_to) {
             if let Some(((c_from, c_to), cimms)) = immediates(image, target) {
-                for item_size in BADGE_ITEM_SIZES {
-                    if cimms.contains(&(DISPLAY_BADGE_SIZE as u64)) && cimms.contains(&(item_size as u64)) {
-                        collectors.push((c_from, c_to, item_size));
+                for display_size in DISPLAY_BADGE_SIZES {
+                    for item_size in BADGE_ITEM_SIZES {
+                        if cimms.contains(&(display_size as u64)) && cimms.contains(&(item_size as u64)) {
+                            collectors.push((c_from, c_to, display_size, item_size));
+                        }
                     }
                 }
             }
@@ -352,13 +354,13 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     }
     collectors.sort_unstable();
     collectors.dedup();
-    let [(collect_badge_items, collect_to, item_size)] = collectors[..] else {
+    let [(collect_badge_items, collect_to, display_size, item_size)] = collectors[..] else {
         return Err(format!(
             "collect_badge_items not unique ({} matches)",
             collectors.len()
         ));
     };
-    let sizes = [DISPLAY_BADGE_SIZE as u64, item_size as u64];
+    let sizes = [display_size as u64, item_size as u64];
 
     // 3. Find `map_display_badges`: callee of `collect_badge_items`, or of one of its callees, that also mentions
     //    both sizes.
