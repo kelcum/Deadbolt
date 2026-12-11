@@ -48,6 +48,7 @@ mod imp {
     /// # Safety
     ///
     /// `addr..addr + bytes.len()` must be mapped code.
+    #[must_use]
     pub unsafe fn write_code(addr: usize, bytes: &[u8]) -> bool {
         let mut old = 0u32;
         if VirtualProtect(addr as *const c_void, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0 {
@@ -433,6 +434,7 @@ mod imp {
     ///
     /// `addr..addr + bytes.len()` must be mapped code.
     #[cfg(not(target_os = "macos"))]
+    #[must_use]
     pub unsafe fn write_code(addr: usize, bytes: &[u8]) -> bool {
         let _guard = WRITE_CODE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let page = page_size();
@@ -455,6 +457,7 @@ mod imp {
     ///
     /// `addr..addr + bytes.len()` must be mapped code.
     #[cfg(target_os = "macos")]
+    #[must_use]
     pub unsafe fn write_code(addr: usize, bytes: &[u8]) -> bool {
         const VM_PROT_READ: c_int = 0x1;
         const VM_PROT_WRITE: c_int = 0x2;

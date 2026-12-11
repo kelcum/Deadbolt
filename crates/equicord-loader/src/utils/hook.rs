@@ -340,7 +340,9 @@ pub fn self_test() -> String {
         if stub == 0 {
             return "hook: self-test could not allocate stub".to_owned();
         }
-        sys::write_code(stub, &STUB);
+        if !sys::write_code(stub, &STUB) {
+            return "hook: self-test could not write stub".to_owned();
+        }
 
         let slot = AtomicUsize::new(0);
         let hook = match Hook::install(stub, selftest_detour as *const () as usize, &slot) {
