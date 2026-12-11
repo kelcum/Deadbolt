@@ -65,6 +65,8 @@ pub fn enqueue_send(op: u8, d: &serde_json::Value) -> Result<(), String> {
     }
     q.push_back(wire);
     OUTBOUND_PENDING.store(true, Ordering::Release);
+    drop(q);
+    crate::patches::gateway::send_queued();
     Ok(())
 }
 
