@@ -2,8 +2,8 @@
 //!
 //! Hooks `ManaTheme::current(app: &App) -> &ManaTheme` (the single universal read choke point
 //! with ~2,000 call sites across every Phoenix GPUI widget) and constructs contrast-checked
-//! 749-token `Palette`s using Phoenix's own native `static_theme_for_base` + `Palette::mix`
-//! OKLab mixer, plus Blurple->accent hue shifting and text/muted overrides — zero hex patterns,
+//! dynamic `Palette`s using Phoenix's own native `base_palette_for_theme` + `Palette::mix`
+//! OKLab mixer, plus Blurple->accent hue shifting and text/muted overrides - zero hex patterns,
 //! zero hardcoded token indices, zero Nitro requirement, and instant lossless restore.
 
 use std::cell::Cell;
@@ -13,9 +13,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use iced_x86::{Decoder, DecoderOptions, Mnemonic};
-#[cfg(test)]
-use iced_x86::{Instruction, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 
 use crate::api::{settings_model, styles};
 use crate::components::gpui;
@@ -24,19 +22,35 @@ use crate::utils::arm64;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Palette {
-    pub colors: [u32; 749], // 0x000..0xbb4: 749 semantic tokens packed as 0xRRGGBBAA
-    pub saturation: f32,    // 0xbb4..0xbb8
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThemeLayout {
+    pub static_theme_size: usize,
+    pub palette_offset: usize,
+    pub palette_size: usize,
+}
+
+impl ThemeLayout {
+    pub const fn default_dev() -> Self {
+        Self {
+            static_theme_size: 0xc20,
+            palette_offset: 0x30,
+            palette_size: 0xbb8,
+        }
+    }
+
+    pub const fn color_count(self) -> usize {
+        (self.palette_size - 4) / 4
+    }
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+pub struct Palette {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
 pub struct StaticTheme {
-    pub header: [u8; 0x30],
-    pub palette: Palette,
-    pub trailer: [u8; 0x38], // base_theme: u8 at +0xc18
+    _opaque: [u8; 0],
 }
 
 #[repr(C)]
@@ -55,7 +69,7 @@ pub struct MixSpec {
 pub struct ManaTheme {
     pub base_tag: u64, // 0 = &'static StaticTheme, 1 = Arc<StaticTheme> (+0x10)
     pub base_static_theme: *const StaticTheme,
-    pub palette_tag: u64, // 0 = &'static Palette, 1 = Arc<StaticTheme> (+0x40), 2 = Arc<Palette> (+0x10)
+    pub palette_tag: u64, // 0 = &'static Palette, 1 = Arc<StaticTheme> (+0x10 + palette_offset), 2 = Arc<Palette> (+0x10)
     pub palette_ptr: *const Palette,
     pub secondary_tag: usize, // usize::MAX (-1) = None (Clone/Drop no-op)
     pub secondary_ptr: usize,
@@ -70,8 +84,6 @@ pub struct ManaTheme {
 }
 
 const _: () = {
-    assert!(core::mem::size_of::<Palette>() == 0xbb8);
-    assert!(core::mem::size_of::<StaticTheme>() == 0xc20);
     assert!(core::mem::size_of::<MixSpec>() == 0x18);
     assert!(core::mem::size_of::<ManaTheme>() == 0xc0);
 };
@@ -79,15 +91,37 @@ const _: () = {
 #[derive(Debug, Clone, Copy)]
 pub struct ThemeEngineTargets {
     pub mana_theme_current: usize,
-    pub static_theme_for_base: usize,
+    pub base_palette_for_theme: usize,
     pub palette_mix: usize,
+    pub layout: ThemeLayout,
 }
 
 static CURRENT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static WRAPPER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SCOPES: AtomicUsize = AtomicUsize::new(0);
-static STATIC_THEME_FOR_BASE: AtomicUsize = AtomicUsize::new(0);
+static BASE_PALETTE_FOR_THEME: AtomicUsize = AtomicUsize::new(0);
 static PALETTE_MIX: AtomicUsize = AtomicUsize::new(0);
+static STATIC_THEME_SIZE: AtomicUsize = AtomicUsize::new(ThemeLayout::default_dev().static_theme_size);
+static PALETTE_OFFSET: AtomicUsize = AtomicUsize::new(ThemeLayout::default_dev().palette_offset);
+static PALETTE_SIZE: AtomicUsize = AtomicUsize::new(ThemeLayout::default_dev().palette_size);
+
+pub fn palette_offset() -> usize {
+    PALETTE_OFFSET.load(Ordering::Relaxed)
+}
+
+fn current_layout() -> ThemeLayout {
+    ThemeLayout {
+        static_theme_size: STATIC_THEME_SIZE.load(Ordering::Relaxed),
+        palette_offset: PALETTE_OFFSET.load(Ordering::Relaxed),
+        palette_size: PALETTE_SIZE.load(Ordering::Relaxed),
+    }
+}
+
+fn set_layout(layout: ThemeLayout) {
+    STATIC_THEME_SIZE.store(layout.static_theme_size, Ordering::Relaxed);
+    PALETTE_OFFSET.store(layout.palette_offset, Ordering::Relaxed);
+    PALETTE_SIZE.store(layout.palette_size, Ordering::Relaxed);
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct ThemeKey {
@@ -195,7 +229,11 @@ fn hsl_to_rgba_u32(h_deg: f32, s: f32, l: f32, a: u8) -> u32 {
 
 fn calls(image: &Image, start: usize, end: usize) -> Vec<(usize, usize)> {
     if image.arm64 {
-        return image.calls_in(start, end);
+        return image
+            .calls_in(start, end)
+            .into_iter()
+            .filter(|(_, target)| !(start..end).contains(target))
+            .collect();
     }
     let Some(code) = image.read(start, end - start) else {
         return Vec::new();
@@ -208,8 +246,7 @@ fn calls(image: &Image, start: usize, end: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
-#[cfg(test)]
-fn decode(image: &Image, (start, end): (usize, usize)) -> Vec<Instruction> {
+fn decode_x86(image: &Image, (start, end): (usize, usize)) -> Vec<Instruction> {
     image
         .read(start, end - start)
         .map(|code| {
@@ -220,9 +257,23 @@ fn decode(image: &Image, (start, end): (usize, usize)) -> Vec<Instruction> {
         .unwrap_or_default()
 }
 
-/// Locate `ManaTheme::current`, `static_theme_for_base`, and `Palette::mix` via zero-hex anchors.
+fn decode_arm64_insns(image: &Image, (start, end): (usize, usize)) -> Vec<crate::utils::arm64::Ins> {
+    image
+        .read(start, end - start)
+        .map(|code| {
+            code.as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .map(|(i, word)| crate::utils::arm64::decode(u32::from_le_bytes(*word), start + i * 4))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Locate `ManaTheme::current`, `base_palette_for_theme`, `Palette::mix`, and `ThemeLayout` via zero-hex anchors.
 pub fn locate_theme_engine(image: &Image) -> Result<ThemeEngineTargets, String> {
-    // 1. `ManaTheme::current` — unique highest-caller function referencing `"mana_gpui::theme::ManaTheme"`.
+    // 1. `ManaTheme::current` is the unique highest-caller function referencing `"mana_gpui::theme::ManaTheme"`.
     let theme_fns: BTreeSet<usize> = image
         .find(b"mana_gpui::theme::ManaTheme")
         .into_iter()
@@ -247,11 +298,12 @@ pub fn locate_theme_engine(image: &Image) -> Result<ThemeEngineTargets, String> 
         ));
     }
 
-    let (static_theme_for_base, palette_mix) = locate_palette_mix(image)?;
+    let (base_palette_for_theme, palette_mix, layout) = locate_palette_mix(image)?;
     Ok(ThemeEngineTargets {
         mana_theme_current,
-        static_theme_for_base,
+        base_palette_for_theme,
         palette_mix,
+        layout,
     })
 }
 
@@ -280,8 +332,112 @@ fn locate_wrapper(image: &Image, getter: usize) -> Result<(usize, usize), String
     Ok((wrapper, scopes))
 }
 
-pub fn locate_palette_mix(image: &Image) -> Result<(usize, usize), String> {
-    // 2. `theme_mix_cached_gradient` — smaller function referencing `mana-gpui/src/theme_mix.rs` col 11.
+fn extract_palette_offset(image: &Image, (bs, be): (usize, usize)) -> Option<usize> {
+    if image.arm64 {
+        return decode_arm64_insns(image, (bs, be)).into_iter().find_map(|ins| {
+            let crate::utils::arm64::Ins::Add {
+                rd: 0,
+                rn,
+                imm,
+                flags: false,
+            } = ins
+            else {
+                return None;
+            };
+            if rn == 31 || imm <= 0 {
+                return None;
+            }
+            let off = imm as usize;
+            ((0x10..=0x200).contains(&off) && off.is_multiple_of(8)).then_some(off)
+        });
+    }
+    decode_x86(image, (bs, be)).into_iter().find_map(|ins| {
+        if ins.mnemonic() == Mnemonic::Add && ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::RAX
+        {
+            let imm = ins.try_immediate(1).ok()? as usize;
+            return ((0x10..=0x200).contains(&imm) && imm.is_multiple_of(8)).then_some(imm);
+        }
+        if ins.mnemonic() == Mnemonic::Lea
+            && ins.op0_register() == Register::RAX
+            && !ins.is_ip_rel_memory_operand()
+            && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
+        {
+            let disp = ins.memory_displacement64() as usize;
+            return ((0x10..=0x200).contains(&disp) && disp.is_multiple_of(8)).then_some(disp);
+        }
+        None
+    })
+}
+
+fn extract_static_theme_size(image: &Image, (bs, be): (usize, usize)) -> Option<usize> {
+    let find_in = |(s, e): (usize, usize)| -> Option<usize> {
+        if image.arm64 {
+            return decode_arm64_insns(image, (s, e)).into_iter().find_map(|ins| {
+                let crate::utils::arm64::Ins::Mov { imm, .. } = ins else {
+                    return None;
+                };
+                let sz = imm as usize;
+                ((0x800..=0x2000).contains(&sz) && sz.is_multiple_of(8)).then_some(sz)
+            });
+        }
+        decode_x86(image, (s, e)).into_iter().find_map(|ins| {
+            if ins.mnemonic() != Mnemonic::Imul {
+                return None;
+            }
+            let imm = ins.try_immediate(2).or_else(|_| ins.try_immediate(1)).ok()? as usize;
+            ((0x800..=0x2000).contains(&imm) && imm.is_multiple_of(8)).then_some(imm)
+        })
+    };
+    if let Some(size) = find_in((bs, be)) {
+        return Some(size);
+    }
+    for (_, callee) in calls(image, bs, be) {
+        let Some((cs, ce)) = image
+            .function_bounds(callee)
+            .filter(|&(s, e)| s == callee && e - s <= 0x100)
+        else {
+            continue;
+        };
+        if let Some(size) = find_in((cs, ce)) {
+            return Some(size);
+        }
+    }
+    None
+}
+
+fn extract_palette_size(
+    image: &Image,
+    (ms, me): (usize, usize),
+    static_theme_size: usize,
+    palette_offset: usize,
+) -> Option<usize> {
+    let fits =
+        |sz: usize| (0x800..=0x2000).contains(&sz) && sz.is_multiple_of(4) && palette_offset + sz <= static_theme_size;
+    if image.arm64 {
+        return decode_arm64_insns(image, (ms, me))
+            .into_iter()
+            .filter_map(|ins| match ins {
+                crate::utils::arm64::Ins::Store { offset, size: 4, .. } if offset > 0 => {
+                    Some(offset as usize + 4).filter(|&sz| fits(sz))
+                }
+                _ => None,
+            })
+            .max();
+    }
+    decode_x86(image, (ms, me))
+        .into_iter()
+        .filter(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.op0_kind() == OpKind::Memory
+                && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
+        })
+        .map(|ins| ins.memory_displacement64() as usize + 4)
+        .filter(|&sz| fits(sz))
+        .max()
+}
+
+pub fn locate_palette_mix(image: &Image) -> Result<(usize, usize, ThemeLayout), String> {
+    // 2. `theme_mix_cached_gradient` - smaller function referencing `mana-gpui/src/theme_mix.rs` col 11.
     let mut mix_fns: Vec<(usize, usize)> = image
         .functions_at_column(b"mana-gpui/src/theme_mix.rs", 11)
         .into_iter()
@@ -292,47 +448,87 @@ pub fn locate_palette_mix(image: &Image) -> Result<(usize, usize), String> {
         .ok_or_else(|| "theme_mix.rs col 11 function not found".to_owned())?;
 
     // 3. Inside `theme_mix_cached_gradient`, find `palette_cache_get_2`: the callee containing the
-    //    adjacent BL pair `bl base_palette_for_theme; ...; bl Palette::mix` (<= 0x20 bytes apart),
-    //    where `base_palette_for_theme` is a tiny <= 0x30-byte thunk with 1 BL to `static_theme_for_base`
-    //    and `Palette::mix` is the large >= 0x2000-byte OKLab palette mixer.
-    let mut found_static_theme = None;
-    let mut found_palette_mix = None;
-    'outer: for (_, callee) in calls(image, cached_start, cached_end) {
+    //    adjacent call pair `base_palette_for_theme; ...; Palette::mix` (<= 0x30 bytes apart),
+    //    where `base_palette_for_theme` is <= 0x100 bytes and `Palette::mix` is >= 0x2000 bytes.
+    for (_, callee) in calls(image, cached_start, cached_end) {
         let Some((cs, ce)) = image.function_bounds(callee) else {
             continue;
         };
         let sub_calls = calls(image, cs, ce);
         for pair in sub_calls.windows(2) {
-            let (call0_site, base_thunk) = pair[0];
+            let (call0_site, base_fn) = pair[0];
             let (call1_site, mix_candidate) = pair[1];
-            if call1_site.saturating_sub(call0_site) > 0x20 {
+            if call1_site.saturating_sub(call0_site) > 0x30 {
                 continue;
             }
-            let Some((ms, me)) = image.function_bounds(mix_candidate) else {
+            let Some((ms, me)) = image
+                .function_bounds(mix_candidate)
+                .filter(|&(s, _)| s == mix_candidate)
+            else {
                 continue;
             };
             if me - ms < 0x2000 {
                 continue;
             }
-            let Some((bs, be)) = image.function_bounds(base_thunk) else {
+            let Some((bs, be)) = image.function_bounds(base_fn).filter(|&(s, _)| s == base_fn) else {
                 continue;
             };
-            if be - bs > 0x30 {
+            if be - bs > 0x100 {
                 continue;
             }
-            let inner = calls(image, bs, be);
-            if inner.len() == 1 && image.function_start(inner[0].1) == Some(inner[0].1) {
-                found_static_theme = Some(inner[0].1);
-                found_palette_mix = Some(mix_candidate);
-                break 'outer;
-            }
+            let Some(palette_offset) = extract_palette_offset(image, (bs, be)) else {
+                continue;
+            };
+            let Some(static_theme_size) = extract_static_theme_size(image, (bs, be)) else {
+                continue;
+            };
+            let Some(palette_size) = extract_palette_size(image, (ms, me), static_theme_size, palette_offset) else {
+                continue;
+            };
+            let layout = ThemeLayout {
+                static_theme_size,
+                palette_offset,
+                palette_size,
+            };
+            return Ok((base_fn, mix_candidate, layout));
         }
     }
 
-    let (Some(static_theme_for_base), Some(palette_mix)) = (found_static_theme, found_palette_mix) else {
-        return Err("could not resolve static_theme_for_base and Palette::mix from theme_mix.rs".to_owned());
-    };
-    Ok((static_theme_for_base, palette_mix))
+    Err("could not resolve base_palette_for_theme and Palette::mix from theme_mix.rs".to_owned())
+}
+
+fn read_u32_at(bytes: &[u8], byte_offset: usize) -> u32 {
+    u32::from_ne_bytes([
+        bytes[byte_offset],
+        bytes[byte_offset + 1],
+        bytes[byte_offset + 2],
+        bytes[byte_offset + 3],
+    ])
+}
+
+fn write_u32_at(bytes: &mut [u8], byte_offset: usize, value: u32) {
+    bytes[byte_offset..byte_offset + 4].copy_from_slice(&value.to_ne_bytes());
+}
+
+fn alloc_words(byte_len: usize) -> Vec<u64> {
+    vec![0u64; byte_len.div_ceil(8)]
+}
+
+fn words_bytes_mut(words: &mut [u64], byte_len: usize) -> &mut [u8] {
+    // SAFETY: `words.len() * 8 >= byte_len` and `u8` has no alignment restriction.
+    unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), byte_len) }
+}
+
+fn words_bytes(words: &[u64], byte_len: usize) -> &[u8] {
+    // SAFETY: `words.len() * 8 >= byte_len` and `u8` has no alignment restriction.
+    unsafe { core::slice::from_raw_parts(words.as_ptr().cast::<u8>(), byte_len) }
+}
+
+fn copy_from_raw(src: *const u8, byte_len: usize) -> Vec<u64> {
+    let mut words = alloc_words(byte_len);
+    // SAFETY: caller ensures `src` is valid for `byte_len` readable bytes.
+    unsafe { words_bytes_mut(&mut words, byte_len).copy_from_slice(core::slice::from_raw_parts(src, byte_len)) };
+    words
 }
 
 fn lerp_rgba_rgb(orig: u32, target_rgb: [f32; 3], t: f32) -> u32 {
@@ -344,7 +540,11 @@ fn lerp_rgba_rgb(orig: u32, target_rgb: [f32; 3], t: f32) -> u32 {
     rgb_f32_to_rgba_u32([mix(r, target_rgb[0]), mix(g, target_rgb[1]), mix(b, target_rgb[2])], a)
 }
 
-fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTheme) -> Option<(StaticTheme, u8)> {
+fn rebuild_static(
+    orig_is_light: bool,
+    layout: ThemeLayout,
+    base_palette_fn: impl Fn(u8) -> *const u8,
+) -> Option<(Vec<u64>, u8)> {
     let pal = styles::active_palette_for_mode(orig_is_light);
     let has_colors = pal.bg_primary_rgb.is_some()
         || pal.bg_secondary_rgb.is_some()
@@ -388,12 +588,17 @@ fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTh
     };
     let is_light_base = base_theme == 1;
 
-    let base_static_ptr = static_fn(base_theme);
-    if base_static_ptr.is_null() {
+    let base_palette_ptr = base_palette_fn(base_theme);
+    if base_palette_ptr.is_null() {
         return None;
     }
-    // SAFETY: `static_fn` hands out a live `StaticTheme` (0xc20 bytes) for `0..=3`.
-    let mut custom_static = unsafe { *base_static_ptr };
+    // `base_palette_for_theme` returns `&static_themes[base].palette`; step back by `palette_offset`
+    // to read the full `StaticTheme`.
+    let base_static_ptr = base_palette_ptr.wrapping_sub(layout.palette_offset);
+    let mut custom_static = copy_from_raw(base_static_ptr, layout.static_theme_size);
+    // SAFETY: `base_palette_ptr` points to a live static `Palette` of `layout.palette_size` bytes.
+    let base_palette_bytes = unsafe { core::slice::from_raw_parts(base_palette_ptr, layout.palette_size) };
+    let color_count = layout.color_count();
 
     // 1. Run Phoenix's native OKLab `Palette::mix(&base_palette, &mix_spec)` when background colors are provided.
     if pal.bg_primary_rgb.is_some() || pal.bg_secondary_rgb.is_some() || pal.bg_tertiary_rgb.is_some() {
@@ -406,15 +611,15 @@ fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTh
             primary_pct,
             secondary_pct,
         };
-        let mut mixed = custom_static.palette;
+        let mut mixed = copy_from_raw(base_palette_ptr, layout.palette_size);
         #[cfg(target_arch = "aarch64")]
-        // SAFETY: `Palette::mix` takes `(x0=&base, x1=&spec, x8=*mut Palette)` and initializes `mixed`.
+        // SAFETY: `Palette::mix` takes `(x0=&base, x1=&spec, x8=sret)` and initializes `mixed`.
         unsafe {
             arm64::call_sret(
                 mix_fn_addr,
-                (&mut mixed as *mut Palette).cast(),
+                mixed.as_mut_ptr().cast(),
                 [
-                    (&custom_static.palette as *const Palette) as usize,
+                    base_palette_ptr as usize,
                     (&spec as *const MixSpec) as usize,
                     0,
                     0,
@@ -426,34 +631,42 @@ fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTh
             );
         }
         #[cfg(not(target_arch = "aarch64"))]
-        // SAFETY: `Palette::mix` takes the sret `*mut Palette` first, then `&base` and `&spec`, and initializes `mixed`.
+        // SAFETY: `Palette::mix` takes the sret pointer first, then `&base` and `&spec`, and initializes `mixed`.
         unsafe {
-            let mix: extern "C-unwind" fn(*mut Palette, *const Palette, *const MixSpec) -> *mut Palette =
+            let mix: extern "C-unwind" fn(*mut u8, *const u8, *const MixSpec) -> *mut u8 =
                 core::mem::transmute(mix_fn_addr);
-            mix(&mut mixed, &custom_static.palette, &spec);
+            mix(mixed.as_mut_ptr().cast::<u8>(), base_palette_ptr, &spec);
         }
         // `Palette::mix` pulls text, icons and status colours toward the background too.
-        for (mixed, &base) in mixed.colors.iter_mut().zip(&custom_static.palette.colors) {
+        let mixed_bytes = words_bytes_mut(&mut mixed, layout.palette_size);
+        for i in 0..color_count {
+            let off = i * 4;
+            let base = read_u32_at(base_palette_bytes, off);
             let [r, g, b, a] = base.to_be_bytes();
             let light = rgba_u32_to_hsl(base).2;
             if a >= 200
                 && (r.max(g).max(b) - r.min(g).min(b) >= 64
                     || if is_light_base { light <= 0.55 } else { light >= 0.45 })
             {
-                *mixed = base;
+                write_u32_at(mixed_bytes, off, base);
             }
         }
-        custom_static.palette = mixed;
+        let custom_palette = &mut words_bytes_mut(&mut custom_static, layout.static_theme_size)
+            [layout.palette_offset..layout.palette_offset + layout.palette_size];
+        custom_palette.copy_from_slice(words_bytes(&mixed, layout.palette_size));
     }
 
     // 2. Shift Blurple brand tokens to theme's `--brand-500` / accent and remap text, heading,
     //    muted, border, and elevated surface tokens by matching against the unmodified base palette
     //    (zero hardcoded token indices!).
-    let base_colors = unsafe { &(*base_static_ptr).palette.colors };
+    let custom_palette = &mut words_bytes_mut(&mut custom_static, layout.static_theme_size)
+        [layout.palette_offset..layout.palette_offset + layout.palette_size];
     let accent_hsl = pal.accent_rgb.map(|rgb| rgba_u32_to_hsl(rgb_f32_to_rgba_u32(rgb, 255)));
     let text_rgb = pal.text_rgb;
     let header_rgb = pal.header_rgb.or(pal.text_rgb);
-    for (i, &orig_c) in base_colors.iter().enumerate() {
+    for i in 0..color_count {
+        let off = i * 4;
+        let orig_c = read_u32_at(base_palette_bytes, off);
         let orig_a = (orig_c & 0xff) as u8;
         if orig_a == 0 {
             continue;
@@ -462,15 +675,18 @@ fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTh
         // Brand / accent Blurple tokens.
         if let Some((ah, asat, _, _)) = accent_hsl {
             if (220.0..=252.0).contains(&bh) && bsat > 0.40 {
-                custom_static.palette.colors[i] =
-                    hsl_to_rgba_u32(ah, (bsat * 0.3 + asat * 0.7).clamp(0.0, 1.0), blig, orig_a);
+                write_u32_at(
+                    custom_palette,
+                    off,
+                    hsl_to_rgba_u32(ah, (bsat * 0.3 + asat * 0.7).clamp(0.0, 1.0), blig, orig_a),
+                );
                 continue;
             }
         }
         // Semi-transparent neutral border / hairline divider tokens.
         if let Some(border_rgb) = pal.border_rgb {
             if (8..=90).contains(&orig_a) && bsat < 0.15 {
-                custom_static.palette.colors[i] = rgb_f32_to_rgba_u32(border_rgb, orig_a);
+                write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(border_rgb, orig_a));
                 continue;
             }
         }
@@ -481,7 +697,7 @@ fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTh
                 // subtle elevated dark grays are floating/card surfaces.
                 if let Some(hdr) = header_rgb {
                     if blig >= 0.96 && pal.header_rgb.is_some() {
-                        custom_static.palette.colors[i] = lerp_rgba_rgb(orig_c, hdr, 0.75);
+                        write_u32_at(custom_palette, off, lerp_rgba_rgb(orig_c, hdr, 0.75));
                         continue;
                     }
                 }
@@ -489,7 +705,7 @@ fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTh
                     if (0.82..0.995).contains(&blig)
                         || matches!(orig_c & 0xffff_ff00, 0xf3f3_f400 | 0xf2f3_f500 | 0xdbde_e100)
                     {
-                        custom_static.palette.colors[i] = rgb_f32_to_rgba_u32(txt, orig_a);
+                        write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(txt, orig_a));
                         continue;
                     }
                 }
@@ -497,14 +713,14 @@ fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTh
                     if (0.48..0.82).contains(&blig)
                         || matches!(orig_c & 0xffff_ff00, 0xabac_b200 | 0x949b_a400 | 0x9d9e_a500)
                     {
-                        custom_static.palette.colors[i] = rgb_f32_to_rgba_u32(mut_c, orig_a);
+                        write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(mut_c, orig_a));
                         continue;
                     }
                 }
                 if let Some(surf_rgb) = pal.surface_rgb {
                     if orig_a == 255 && (0.14..0.28).contains(&blig) {
-                        custom_static.palette.colors[i] =
-                            lerp_rgba_rgb(custom_static.palette.colors[i], surf_rgb, 0.65);
+                        let cur = read_u32_at(custom_palette, off);
+                        write_u32_at(custom_palette, off, lerp_rgba_rgb(cur, surf_rgb, 0.65));
                     }
                 }
             } else {
@@ -512,26 +728,26 @@ fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTh
                 // high-lightness off-whites are floating/card surfaces.
                 if let Some(hdr) = header_rgb {
                     if blig <= 0.12 {
-                        custom_static.palette.colors[i] = rgb_f32_to_rgba_u32(hdr, orig_a);
+                        write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(hdr, orig_a));
                         continue;
                     }
                 }
                 if let Some(txt) = text_rgb {
                     if blig <= 0.28 || matches!(orig_c & 0xffff_ff00, 0x2e30_3500 | 0x3133_3800 | 0x0606_0700) {
-                        custom_static.palette.colors[i] = rgb_f32_to_rgba_u32(txt, orig_a);
+                        write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(txt, orig_a));
                         continue;
                     }
                 }
                 if let Some(mut_c) = pal.muted_rgb {
                     if (0.28..0.58).contains(&blig) {
-                        custom_static.palette.colors[i] = rgb_f32_to_rgba_u32(mut_c, orig_a);
+                        write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(mut_c, orig_a));
                         continue;
                     }
                 }
                 if let Some(surf_rgb) = pal.surface_rgb {
                     if orig_a == 255 && (0.90..0.985).contains(&blig) {
-                        custom_static.palette.colors[i] =
-                            lerp_rgba_rgb(custom_static.palette.colors[i], surf_rgb, 0.65);
+                        let cur = read_u32_at(custom_palette, off);
+                        write_u32_at(custom_palette, off, lerp_rgba_rgb(cur, surf_rgb, 0.65));
                     }
                 }
             }
@@ -568,18 +784,41 @@ unsafe fn leak_once<T: Copy>(leaked: &Leaked, value: T) -> &'static T {
     fresh
 }
 
+fn leak_words_once(leaked: &Leaked, words: Vec<u64>, byte_len: usize) -> *const u8 {
+    let bytes = words_bytes(&words, byte_len);
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let key = hasher.finish();
+    let mut guard = leaked.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    if let Some(&at) = map.get(&key) {
+        // SAFETY: the caller keeps one fixed byte size per map, and entries are leaked and never freed.
+        let existing = unsafe { core::slice::from_raw_parts(at as *const u8, byte_len) };
+        if existing == bytes {
+            return at as *const u8;
+        }
+    }
+    let fresh: &'static [u64] = Box::leak(words.into_boxed_slice());
+    let ptr = fresh.as_ptr().cast::<u8>();
+    map.insert(key, ptr as usize);
+    ptr
+}
+
 fn rebuild_theme(orig: *const ManaTheme, orig_is_light: bool) -> *mut ManaTheme {
-    let static_fn_addr = STATIC_THEME_FOR_BASE.load(Ordering::Relaxed);
-    if static_fn_addr == 0 {
+    let base_fn_addr = BASE_PALETTE_FOR_THEME.load(Ordering::Relaxed);
+    if base_fn_addr == 0 {
         return core::ptr::null_mut();
     }
-    // SAFETY: `static_theme_for_base` returns a `&'static StaticTheme` (0xc20 bytes) for `0..=3`.
-    let static_fn: unsafe extern "C" fn(u8) -> *const StaticTheme = unsafe { core::mem::transmute(static_fn_addr) };
-    let Some((custom_static, base_theme)) = rebuild_static(orig_is_light, |base| unsafe { static_fn(base) }) else {
+    let layout = current_layout();
+    // SAFETY: `base_palette_for_theme` returns a `&'static Palette` inside `StaticTheme` for `0..=3`.
+    let base_palette_fn: unsafe extern "C" fn(u8) -> *const u8 = unsafe { core::mem::transmute(base_fn_addr) };
+    // SAFETY: caller ensures `base_palette_for_theme` accepts `u8` base enum `0..=3`.
+    let Some((custom_static, base_theme)) =
+        rebuild_static(orig_is_light, layout, |base| unsafe { base_palette_fn(base) })
+    else {
         return core::ptr::null_mut();
     };
-    // SAFETY: `StaticTheme` has no padding and `LEAKED_STATICS` holds only `StaticTheme`s.
-    let leaked_static: &'static StaticTheme = unsafe { leak_once(&LEAKED_STATICS, custom_static) };
+    let leaked_static_ptr = leak_words_once(&LEAKED_STATICS, custom_static, layout.static_theme_size);
     let (saturation, flags) = if !orig.is_null() {
         // SAFETY: `orig` is the live `&ManaTheme` returned by the trampoline.
         let o = unsafe { &*orig };
@@ -589,9 +828,10 @@ fn rebuild_theme(orig: *const ManaTheme, orig_is_light: bool) -> *mut ManaTheme 
     };
     let custom_mana = ManaTheme {
         base_tag: 0,
-        base_static_theme: leaked_static as *const StaticTheme,
+        base_static_theme: leaked_static_ptr.cast::<StaticTheme>(),
         palette_tag: 0,
-        palette_ptr: &leaked_static.palette as *const Palette,
+        // SAFETY: `leaked_static_ptr` owns `layout.static_theme_size` bytes with `palette` at `layout.palette_offset`.
+        palette_ptr: unsafe { leaked_static_ptr.add(layout.palette_offset) }.cast::<Palette>(),
         secondary_tag: usize::MAX,
         secondary_ptr: 0,
         extra: [0, 0],
@@ -607,8 +847,10 @@ fn rebuild_theme(orig: *const ManaTheme, orig_is_light: bool) -> *mut ManaTheme 
     unsafe { leak_once(&LEAKED_THEMES, custom_mana) as *const ManaTheme }.cast_mut()
 }
 
-fn build_deleted_text_palette(src_palette: Palette, is_light: bool) -> Palette {
-    let mut out = src_palette;
+fn build_deleted_text_palette(src_palette: &[u8], layout: ThemeLayout, is_light: bool) -> Vec<u64> {
+    let mut out = alloc_words(layout.palette_size);
+    let out_bytes = words_bytes_mut(&mut out, layout.palette_size);
+    out_bytes.copy_from_slice(src_palette);
 
     // Exact colors from Original Equicord's `deleteStyleText.css`:
     // --text-default / --text-muted / --interactive-icon-default: #f04747
@@ -617,8 +859,9 @@ fn build_deleted_text_palette(src_palette: Palette, is_light: bool) -> Palette {
     let danger_muted: [f32; 3] = [0xd8 as f32 / 255.0, 0x43 as f32 / 255.0, 0x43 as f32 / 255.0];
     let danger_link: [f32; 3] = [0xbe as f32 / 255.0, 0x35 as f32 / 255.0, 0x35 as f32 / 255.0];
 
-    for i in 0..749 {
-        let orig_c = src_palette.colors[i];
+    for i in 0..layout.color_count() {
+        let off = i * 4;
+        let orig_c = read_u32_at(src_palette, off);
         let orig_a = (orig_c & 0xff) as u8;
         if orig_a < 160 {
             continue;
@@ -626,7 +869,7 @@ fn build_deleted_text_palette(src_palette: Palette, is_light: bool) -> Palette {
         let (bh, bsat, blig, _) = rgba_u32_to_hsl(orig_c);
         // Link blue tokens -> #be3535 (`--text-link`)
         if (195.0..=225.0).contains(&bh) && bsat > 0.45 && blig > 0.35 && blig < 0.78 {
-            out.colors[i] = rgb_f32_to_rgba_u32(danger_link, orig_a);
+            write_u32_at(out_bytes, off, rgb_f32_to_rgba_u32(danger_link, orig_a));
             continue;
         }
         if bsat >= 0.16 {
@@ -634,18 +877,18 @@ fn build_deleted_text_palette(src_palette: Palette, is_light: bool) -> Palette {
         }
         if !is_light {
             // Dark/Ash/Onyx base: bright & mid-lightness neutrals are message text, usernames,
-            // timestamps, and icons; low-lightness (< 0.38) are backgrounds/surfaces — leave untouched.
+            // timestamps, and icons; low-lightness (< 0.38) are backgrounds/surfaces - leave untouched.
             if blig >= 0.72 {
-                out.colors[i] = rgb_f32_to_rgba_u32(danger_text, orig_a);
+                write_u32_at(out_bytes, off, rgb_f32_to_rgba_u32(danger_text, orig_a));
             } else if blig >= 0.42 {
-                out.colors[i] = rgb_f32_to_rgba_u32(danger_muted, orig_a);
+                write_u32_at(out_bytes, off, rgb_f32_to_rgba_u32(danger_muted, orig_a));
             }
         } else {
             // Light base: dark & mid-dark neutrals are text/icons; high-lightness (> 0.75) are backgrounds.
             if blig <= 0.35 {
-                out.colors[i] = rgb_f32_to_rgba_u32(danger_text, orig_a);
+                write_u32_at(out_bytes, off, rgb_f32_to_rgba_u32(danger_text, orig_a));
             } else if blig <= 0.60 {
-                out.colors[i] = rgb_f32_to_rgba_u32(danger_muted, orig_a);
+                write_u32_at(out_bytes, off, rgb_f32_to_rgba_u32(danger_muted, orig_a));
             }
         }
     }
@@ -659,9 +902,11 @@ pub fn deleted_text_palette(src: *const Palette, is_light: bool) -> *const Palet
     if src.is_null() {
         return core::ptr::null();
     }
+    let layout = current_layout();
+    // SAFETY: `src` points to a live `Palette` of `layout.palette_size` bytes.
+    let src_bytes = unsafe { core::slice::from_raw_parts(src.cast::<u8>(), layout.palette_size) };
     let mut hasher = DefaultHasher::new();
-    // SAFETY: `src` points to a live `Palette`, which has no padding.
-    unsafe { bytes_of(&*src) }.hash(&mut hasher);
+    src_bytes.hash(&mut hasher);
     is_light.hash(&mut hasher);
     let key = hasher.finish();
     {
@@ -670,18 +915,15 @@ pub fn deleted_text_palette(src: *const Palette, is_light: bool) -> *const Palet
             return cached as *const Palette;
         }
     }
-    // SAFETY: `src` points to a valid live `Palette` owned by Phoenix's `ChatTheme` / `ManaTheme`.
-    let built = build_deleted_text_palette(unsafe { *src }, is_light);
+    let built = build_deleted_text_palette(src_bytes, layout, is_light);
     let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
     if let Some(&cached) = map.get(&key) {
         return cached as *const Palette;
     }
-    // SAFETY: `Palette` has no padding and `LEAKED_PALETTES` holds only `Palette`s.
-    let leaked: &'static Palette = unsafe { leak_once(&LEAKED_PALETTES, built) };
-    let ptr = leaked as *const Palette as usize;
-    map.insert(key, ptr);
-    leaked as *const Palette
+    let leaked_ptr = leak_words_once(&LEAKED_PALETTES, built, layout.palette_size);
+    map.insert(key, leaked_ptr as usize);
+    leaked_ptr.cast::<Palette>()
 }
 
 fn build_deleted_text_theme(active: *const ManaTheme) -> *mut ManaTheme {
@@ -693,29 +935,37 @@ fn build_deleted_text_theme(active: *const ManaTheme) -> *mut ManaTheme {
     if src.base_static_theme.is_null() || src.palette_ptr.is_null() {
         return core::ptr::null_mut();
     }
+    let layout = current_layout();
     let is_light = src.base_theme == 1;
     let actual_base_ptr = match src.base_tag {
-        0 => src.base_static_theme,
-        1 => unsafe { src.base_static_theme.cast::<u8>().add(0x10).cast::<StaticTheme>() },
+        0 => src.base_static_theme.cast::<u8>(),
+        // SAFETY: when `base_tag == 1`, `base_static_theme` points to an `ArcInner<StaticTheme>` whose value starts at `+0x10`.
+        1 => unsafe { src.base_static_theme.cast::<u8>().add(0x10) },
         _ => return core::ptr::null_mut(),
     };
     let actual_palette_ptr = match src.palette_tag {
-        0 => src.palette_ptr,
-        1 => unsafe { src.palette_ptr.cast::<u8>().add(0x40).cast::<Palette>() },
-        2 => unsafe { src.palette_ptr.cast::<u8>().add(0x10).cast::<Palette>() },
+        0 => src.palette_ptr.cast::<u8>(),
+        // SAFETY: when `palette_tag == 1`, `palette_ptr` points to an `ArcInner<StaticTheme>` whose palette starts at `+0x10 + palette_offset`.
+        1 => unsafe { src.palette_ptr.cast::<u8>().add(0x10 + layout.palette_offset) },
+        // SAFETY: when `palette_tag == 2`, `palette_ptr` points to an `ArcInner<Palette>` whose value starts at `+0x10`.
+        2 => unsafe { src.palette_ptr.cast::<u8>().add(0x10) },
         _ => return core::ptr::null_mut(),
     };
-    let mut custom_static = unsafe { *actual_base_ptr };
-    let src_palette = unsafe { *actual_palette_ptr };
-    custom_static.palette = build_deleted_text_palette(src_palette, is_light);
+    let mut custom_static = copy_from_raw(actual_base_ptr, layout.static_theme_size);
+    // SAFETY: `actual_palette_ptr` points to a live `Palette` of `layout.palette_size` bytes.
+    let src_palette = unsafe { core::slice::from_raw_parts(actual_palette_ptr, layout.palette_size) };
+    let red_palette = build_deleted_text_palette(src_palette, layout, is_light);
+    words_bytes_mut(&mut custom_static, layout.static_theme_size)
+        [layout.palette_offset..layout.palette_offset + layout.palette_size]
+        .copy_from_slice(words_bytes(&red_palette, layout.palette_size));
 
-    // SAFETY: `StaticTheme` has no padding and `LEAKED_STATICS` holds only `StaticTheme`s.
-    let leaked_static: &'static StaticTheme = unsafe { leak_once(&LEAKED_STATICS, custom_static) };
+    let leaked_static_ptr = leak_words_once(&LEAKED_STATICS, custom_static, layout.static_theme_size);
     let mut custom_mana = *src;
     custom_mana.base_tag = 0;
-    custom_mana.base_static_theme = leaked_static as *const StaticTheme;
+    custom_mana.base_static_theme = leaked_static_ptr.cast::<StaticTheme>();
     custom_mana.palette_tag = 0;
-    custom_mana.palette_ptr = &leaked_static.palette as *const Palette;
+    // SAFETY: `leaked_static_ptr` owns `layout.static_theme_size` bytes with `palette` at `layout.palette_offset`.
+    custom_mana.palette_ptr = unsafe { leaked_static_ptr.add(layout.palette_offset) }.cast::<Palette>();
     custom_mana.secondary_tag = usize::MAX;
     custom_mana.secondary_ptr = 0;
     custom_mana.gradient_tag = 2;
@@ -839,8 +1089,9 @@ pub fn install(image: &Image) -> String {
             return refusal.describe("theme_engine: the ManaTheme getter");
         }
     }
-    STATIC_THEME_FOR_BASE.store(targets.static_theme_for_base, Ordering::Relaxed);
+    BASE_PALETTE_FOR_THEME.store(targets.base_palette_for_theme, Ordering::Relaxed);
     PALETTE_MIX.store(targets.palette_mix, Ordering::Relaxed);
+    set_layout(targets.layout);
     settings_model::on_change(on_setting_change);
 
     // SAFETY: the getter takes the app and at most a panic `Location` (checked above on x86) and returns
@@ -855,10 +1106,13 @@ pub fn install(image: &Image) -> String {
         Ok(h) => {
             std::mem::forget(h);
             let mut msg = format!(
-                "theme_engine: hooked ManaTheme::current at {:#x} (static={:#x}, mix={:#x})",
+                "theme_engine: hooked ManaTheme::current at {:#x} (base_palette={:#x}, mix={:#x}, static={:#x}, palette=+{:#x}/{:#x})",
                 targets.mana_theme_current - image.base,
-                targets.static_theme_for_base - image.base,
+                targets.base_palette_for_theme - image.base,
                 targets.palette_mix - image.base,
+                targets.layout.static_theme_size,
+                targets.layout.palette_offset,
+                targets.layout.palette_size,
             );
             msg.push_str(
                 &match locate_wrapper(image, targets.mana_theme_current).and_then(|(wrapper, scopes)| {
@@ -874,8 +1128,8 @@ pub fn install(image: &Image) -> String {
                     std::mem::forget(hook);
                     Ok(wrapper)
                 }) {
-                    Ok(wrapper) => format!("; wrapper={:#x}", wrapper - image.base),
-                    Err(err) => format!("; wrapper off: {err}"),
+                    Ok(wrapper) => format!(" - wrapper={:#x}", wrapper - image.base),
+                    Err(err) => format!(" - wrapper off: {err}"),
                 },
             );
             msg
@@ -887,22 +1141,52 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::pins::{Offset, Pins, Size};
 
-    extern "C" fn fake_static_theme_for_base(_base: u8) -> *const StaticTheme {
-        static BASE: StaticTheme = StaticTheme {
-            header: [0; 0x30],
-            palette: Palette {
-                colors: [0x5865_f2ff; 749],
-                saturation: 1.0,
-            },
-            trailer: [0; 0x38],
-        };
-        &BASE
+    const CANARY_LAYOUT: ThemeLayout = ThemeLayout {
+        static_theme_size: 0xc28,
+        palette_offset: 0x60,
+        palette_size: 0xbc4,
+    };
+
+    static FAKE_LAYOUT: AtomicUsize = AtomicUsize::new(0);
+
+    fn make_fake_static(layout: ThemeLayout, fill: u32) -> Vec<u64> {
+        let mut words = alloc_words(layout.static_theme_size);
+        let bytes = words_bytes_mut(&mut words, layout.static_theme_size);
+        let pal = &mut bytes[layout.palette_offset..layout.palette_offset + layout.palette_size];
+        for i in 0..layout.color_count() {
+            write_u32_at(pal, i * 4, fill);
+        }
+        let sat_off = layout.palette_size - 4;
+        write_u32_at(pal, sat_off, 1.0f32.to_bits());
+        words
     }
 
-    extern "C" fn fake_palette_mix(base: *const Palette, _spec: *const MixSpec) -> Palette {
-        // SAFETY: `rebuild_static` passes its live base palette.
-        unsafe { *base }
+    extern "C" fn fake_base_palette_for_theme(_base: u8) -> *const u8 {
+        if FAKE_LAYOUT.load(Ordering::Relaxed) == 1 {
+            static CANARY: Mutex<Option<usize>> = Mutex::new(None);
+            let mut g = CANARY.lock().unwrap();
+            let base = *g.get_or_insert_with(|| {
+                Box::leak(make_fake_static(CANARY_LAYOUT, 0x5865_f2ff).into_boxed_slice()).as_ptr() as usize
+            });
+            (base + CANARY_LAYOUT.palette_offset) as *const u8
+        } else {
+            static DEV: Mutex<Option<usize>> = Mutex::new(None);
+            let mut g = DEV.lock().unwrap();
+            let dev = ThemeLayout::default_dev();
+            let base = *g.get_or_insert_with(|| {
+                Box::leak(make_fake_static(dev, 0x5865_f2ff).into_boxed_slice()).as_ptr() as usize
+            });
+            (base + dev.palette_offset) as *const u8
+        }
+    }
+
+    extern "C-unwind" fn fake_palette_mix(out: *mut u8, base: *const u8, _spec: *const MixSpec) -> *mut u8 {
+        let layout = current_layout();
+        // SAFETY: tests initialize `base` and `out` with `layout.palette_size` valid bytes.
+        unsafe { core::ptr::copy_nonoverlapping(base, out, layout.palette_size) };
+        out
     }
 
     #[test]
@@ -919,27 +1203,38 @@ mod tests {
              .theme-light { --background-primary: #eff1f5; --brand-500: #8839ef; }",
         )
         .unwrap();
-        STATIC_THEME_FOR_BASE.store(fake_static_theme_for_base as *const () as usize, Ordering::Relaxed);
+        BASE_PALETTE_FOR_THEME.store(fake_base_palette_for_theme as *const () as usize, Ordering::Relaxed);
         PALETTE_MIX.store(fake_palette_mix as *const () as usize, Ordering::Relaxed);
 
-        let dark = rebuild_theme(core::ptr::null(), false);
-        let light = rebuild_theme(core::ptr::null(), true);
-        assert!(!dark.is_null() && !light.is_null());
-        assert_ne!(dark, light);
-        assert_eq!(rebuild_theme(core::ptr::null(), false), dark);
-        assert_eq!(rebuild_theme(core::ptr::null(), true), light);
+        for (tag, layout) in [(0usize, ThemeLayout::default_dev()), (1usize, CANARY_LAYOUT)] {
+            FAKE_LAYOUT.store(tag, Ordering::Relaxed);
+            set_layout(layout);
+            CACHED
+                .iter()
+                .for_each(|slot| slot.store(core::ptr::null_mut(), Ordering::Relaxed));
 
-        let deleted = build_deleted_text_theme(dark);
-        assert!(!deleted.is_null());
-        assert_eq!(build_deleted_text_theme(dark), deleted);
+            let dark = rebuild_theme(core::ptr::null(), false);
+            let light = rebuild_theme(core::ptr::null(), true);
+            assert!(!dark.is_null() && !light.is_null());
+            assert_ne!(dark, light);
+            assert_eq!(rebuild_theme(core::ptr::null(), false), dark);
+            assert_eq!(rebuild_theme(core::ptr::null(), true), light);
 
-        // SAFETY: `dark` is a leaked theme whose static theme is leaked too.
-        let palette = unsafe { &(*(*dark).base_static_theme).palette };
-        let moved = Box::new(*palette);
-        let red = deleted_text_palette(palette, false);
-        assert!(!red.is_null());
-        assert_eq!(deleted_text_palette(&*moved, false), red);
+            let deleted = build_deleted_text_theme(dark);
+            assert!(!deleted.is_null());
+            assert_eq!(build_deleted_text_theme(dark), deleted);
 
+            // SAFETY: `dark` points to a leaked `StaticTheme` with its palette at `layout.palette_offset`.
+            let palette =
+                unsafe { (*dark).base_static_theme.cast::<u8>().add(layout.palette_offset) }.cast::<Palette>();
+            let red = deleted_text_palette(palette, false);
+            assert!(!red.is_null());
+            let moved = copy_from_raw(palette.cast::<u8>(), layout.palette_size);
+            assert_eq!(deleted_text_palette(moved.as_ptr().cast::<Palette>(), false), red);
+        }
+
+        FAKE_LAYOUT.store(0, Ordering::Relaxed);
+        set_layout(ThemeLayout::default_dev());
         styles::clear_owner("ThemeCacheTest");
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -951,27 +1246,19 @@ mod tests {
         };
         let targets = locate_theme_engine(&image).expect("theme engine targets");
         assert!(targets.mana_theme_current > image.base);
-        assert!(targets.static_theme_for_base > image.base);
+        assert!(targets.base_palette_for_theme > image.base);
         assert!(targets.palette_mix > image.base);
-        assert_ne!(targets.static_theme_for_base, targets.palette_mix);
+        assert_ne!(targets.base_palette_for_theme, targets.palette_mix);
         let (wrapper, scopes) = locate_wrapper(&image, targets.mana_theme_current).expect("ManaTheme wrapper");
-        let mut pins = crate::utils::pins::Pins::open(&image, "theme_engine");
+        let mut pins = Pins::open(&image, "theme_engine");
         pins.address("mana_theme_current", targets.mana_theme_current);
+        pins.address("base_palette_for_theme", targets.base_palette_for_theme);
+        pins.address("palette_mix", targets.palette_mix);
         pins.address("wrapper", wrapper);
         pins.address("scopes", scopes);
-        // `static_theme_for_base` is the OnceLock-backed `[StaticTheme; 4]` accessor (~0x50 bytes, 1 init BL).
-        let (ss, se) = image
-            .function_bounds(targets.static_theme_for_base)
-            .expect("static_theme_for_base bounds");
-        assert!(
-            se - ss >= 0x30 && se - ss <= 0x100,
-            "unexpected static_theme_for_base size {:#x}",
-            se - ss
-        );
-        assert!(
-            image.calls_in(ss, se).len() <= 2,
-            "unexpected outgoing call count in static_theme_for_base"
-        );
+        pins.pin("static_theme_size", Size(targets.layout.static_theme_size));
+        pins.pin("palette_offset", Offset(targets.layout.palette_offset));
+        pins.pin("palette_size", Size(targets.layout.palette_size));
         let (ms, me) = image.function_bounds(targets.palette_mix).expect("palette_mix bounds");
         assert!(me - ms >= 0x2000, "unexpected palette_mix size {:#x}", me - ms);
     }
@@ -983,9 +1270,9 @@ mod tests {
                 continue;
             };
             let targets = locate_theme_engine(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
-            let mut pins = crate::utils::pins::Pins::open(&image, "theme_engine");
+            let mut pins = Pins::open(&image, "theme_engine");
             pins.address("mana_theme_current", targets.mana_theme_current);
-            pins.address("static_theme_for_base", targets.static_theme_for_base);
+            pins.address("base_palette_for_theme", targets.base_palette_for_theme);
             pins.address("palette_mix", targets.palette_mix);
             crate::utils::arguments::forwards(&image, targets.mana_theme_current, 2)
                 .unwrap_or_else(|refusal| panic!("{}", refusal.describe(variable)));
@@ -993,38 +1280,11 @@ mod tests {
                 locate_wrapper(&image, targets.mana_theme_current).unwrap_or_else(|err| panic!("{variable}: {err}"));
             pins.address("wrapper", wrapper);
             pins.address("scopes", scopes);
+            pins.pin("static_theme_size", Size(targets.layout.static_theme_size));
+            pins.pin("palette_offset", Offset(targets.layout.palette_offset));
+            pins.pin("palette_size", Size(targets.layout.palette_size));
             crate::utils::arguments::forwards(&image, wrapper, 1)
                 .unwrap_or_else(|refusal| panic!("{}", refusal.describe(variable)));
-            let reads = |at: usize, fits: &dyn Fn(&Instruction) -> bool| {
-                image
-                    .function_bounds(at)
-                    .is_some_and(|bounds| decode(&image, bounds).iter().any(fits))
-            };
-            assert!(
-                reads(targets.static_theme_for_base, &|ins| ins.mnemonic() == Mnemonic::Imul
-                    && ins.immediate(2) == core::mem::size_of::<StaticTheme>() as u64),
-                "{variable}: static_theme_for_base does not step by a StaticTheme"
-            );
-            assert!(
-                image
-                    .callers(targets.static_theme_for_base)
-                    .into_iter()
-                    .filter(|&site| image
-                        .function_bounds(site)
-                        .is_some_and(|(start, end)| end - start <= 0x30))
-                    .any(|site| reads(site, &|ins| ins.mnemonic() == Mnemonic::Add
-                        && ins.op0_register() == Register::RAX
-                        && ins.op1_kind() == OpKind::Immediate8to64
-                        && ins.immediate(1) == core::mem::offset_of!(StaticTheme, palette) as u64)),
-                "{variable}: no caller takes the palette at its StaticTheme offset"
-            );
-            assert!(
-                reads(targets.palette_mix, &|ins| ins.mnemonic() == Mnemonic::Mov
-                    && ins.op0_kind() == OpKind::Memory
-                    && ins.memory_displacement64()
-                        == core::mem::offset_of!(Palette, saturation) as u64),
-                "{variable}: Palette::mix does not write the saturation at its Palette offset"
-            );
         }
     }
 }
