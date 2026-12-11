@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use iced_x86::{Code, Decoder, DecoderOptions};
 use serde_json::{json, Value};
 
 use crate::api::{datastore, settings_model, SharedString};
@@ -315,12 +316,20 @@ fn locate(image: &Image) -> Result<[usize; 3], String> {
     let [_, push] = calls(toast)[..] else {
         return Err("toast push not found".to_owned());
     };
-    let [_, boxed] = calls(push)[..] else {
+    let [_, .., boxed] = calls(push)[..] else {
         return Err("toast defer not found".to_owned());
     };
-    let [_, defer] = calls(boxed)[..] else {
-        return Err("App::defer not found".to_owned());
-    };
+    // The boxing helper tail-jumps to App::defer.
+    let defer = image
+        .function_bounds(boxed)
+        .and_then(|(start, end)| {
+            Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE)
+                .into_iter()
+                .map(|ins| (ins.code(), ins.near_branch_target() as usize))
+                .find(|&(code, target)| code == Code::Jmp_rel32_64 && !(start..end).contains(&target))
+        })
+        .map(|(_, target)| target)
+        .ok_or("App::defer not found")?;
     let [push_effect, ..] = calls(defer)[..] else {
         return Err("App::push_effect not found".to_owned());
     };

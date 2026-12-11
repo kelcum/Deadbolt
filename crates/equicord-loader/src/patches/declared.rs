@@ -592,7 +592,7 @@ mod tests {
             );
 
             let bytes: Vec<String> = image
-                .read(site.addr - 1, 16)
+                .read(site.addr - 1, 24)
                 .unwrap()
                 .iter()
                 .map(|byte| format!("{byte:02X}"))

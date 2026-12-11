@@ -532,8 +532,10 @@ pub fn install(image: &Image) -> String {
         (bodies.popout_any, "popout body", BODY_ARGUMENTS),
         (bodies.about_div, "about section", ABOUT_ARGUMENTS),
     ] {
-        if let Err(refusal) = crate::utils::arguments::forwards(image, target, count) {
-            return refusal.describe(&format!("profile_sections: {what}"));
+        // A body that reads fewer arguments than its detour forwards ignores the rest.
+        match crate::utils::arguments::forwards(image, target, count) {
+            Ok(()) | Err(crate::utils::arguments::Refusal::Fewer { .. }) => {}
+            Err(refusal) => return refusal.describe(&format!("profile_sections: {what}")),
         }
     }
     CARD_USER.store(bodies.card_user, Ordering::Relaxed);
@@ -585,9 +587,10 @@ mod tests {
             pins.address("about_div", bodies.about_div);
             pins.pin("card_user_offset", Offset(bodies.card_user));
             assert_eq!(crate::utils::arguments::forwards(&image, bodies.popout_any, 5), Ok(()));
-            assert_eq!(
-                crate::utils::arguments::forwards(&image, bodies.about_div, about_arguments),
-                Ok(())
+            let about = crate::utils::arguments::forwards(&image, bodies.about_div, about_arguments);
+            assert!(
+                matches!(about, Ok(()) | Err(crate::utils::arguments::Refusal::Fewer { .. })),
+                "{variable}: {about:?}"
             );
         }
     }

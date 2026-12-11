@@ -575,7 +575,7 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
 /// Locate Phoenix's built-in command rewriter (`rewrite_built_in_command`) and its
 /// `RawVec::try_allocate_in` callee, the one function writing the shrug and table flip faces that names no command.
 pub fn locate_executor(image: &Image) -> Result<(usize, usize), String> {
-    let [shrug, flip, names] = ["¯\\_(ツ)_/¯", "(╯°□°)╯︵ ┻━┻", "tableflip"].map(|needle| {
+    let [shrug, flip, names, executor] = ["¯\\_(ツ)_/¯", "(╯°□°)╯︵ ┻━┻", "tableflip", "new_nick"].map(|needle| {
         image
             .find(needle.as_bytes())
             .into_iter()
@@ -583,9 +583,17 @@ pub fn locate_executor(image: &Image) -> Result<(usize, usize), String> {
             .filter_map(|site| image.function_start(site))
             .collect::<BTreeSet<usize>>()
     });
+    // Other callers inline a copy of the rewriter. Its own caller is the executor that names /nick's option.
     let hits: Vec<usize> = shrug
         .intersection(&flip)
         .filter(|at| !names.contains(at))
+        .filter(|&&at| {
+            image
+                .callers(at)
+                .into_iter()
+                .filter_map(|site| image.function_start(site))
+                .any(|caller| executor.contains(&caller))
+        })
         .copied()
         .collect();
     let [rewrite_fn] = hits[..] else {

@@ -1046,10 +1046,12 @@ mod native {
                 out.retain(|&register| !arm64::writes_gpr(word, register));
             }
         } else {
-            let mut out = vec![match arguments::abi(image) {
-                Ok(arguments::Abi::SysV) => Register::RDI,
+            let abi = arguments::abi(image).unwrap_or(arguments::Abi::Win64);
+            let mut out = vec![match abi {
+                arguments::Abi::SysV => Register::RDI,
                 _ => Register::RCX,
             }];
+            let probe = arguments::stack_probe(image, abi);
             let mut info = InstructionInfoFactory::new();
             for ins in decoded(image, start, end) {
                 if ins.code() == Code::Mov_rm16_r16
@@ -1062,7 +1064,7 @@ mod native {
                     && ins.op0_kind() == OpKind::Register
                     && ins.op1_kind() == OpKind::Register
                     && out.contains(&ins.op1_register());
-                if ins.mnemonic() == Mnemonic::Call {
+                if ins.mnemonic() == Mnemonic::Call && !probe(ins.near_branch_target() as usize) {
                     out.retain(|register| {
                         !matches!(
                             register,
@@ -1098,7 +1100,8 @@ mod native {
         Ok(ReplyField { bytes, status })
     }
 
-    // ASM: has_token opens with the lock, then `cmp byte ptr [inner+no_token], 0xff` and `setne`.
+    // ASM: has_token opens with the lock, then `cmp byte ptr [inner+no_token], 0xff` and `setne`. With the lock
+    // inlined it loads that byte into a register and compares the register.
     fn no_token_check(image: &Image, target: usize) -> Option<usize> {
         let (start, end) = image.function_bounds(target).filter(|&(start, _)| start == target)?;
         if image.arm64 {
@@ -1114,17 +1117,21 @@ mod native {
                 } = insns[i].2
                 {
                     if offset >= 0
-                        && insns[i + 1..].iter().take(3).any(|&(_, _, next)| {
-                            matches!(
-                                next,
-                                Ins::Add {
-                                    rd: 31,
-                                    rn,
-                                    imm: -0xff,
-                                    flags: true,
-                                } if rn == rt
-                            )
-                        })
+                        && insns[i + 1..]
+                            .iter()
+                            .map_while(|&(_, word, next)| {
+                                let compared = matches!(
+                                    next,
+                                    Ins::Add {
+                                        rd: 31,
+                                        rn,
+                                        imm: -0xff,
+                                        flags: true,
+                                    } if rn == rt
+                                );
+                                (compared || !arm64::writes_gpr(word, rt)).then_some(compared)
+                            })
+                            .any(|compared| compared)
                     {
                         return Some(offset as usize);
                     }
@@ -1132,17 +1139,26 @@ mod native {
             }
             return None;
         }
-        decoded(image, start, end.min(start + 0x80))
+        let code = decoded(image, start, end.min(start + 0x80));
+        let (compare, _) = code
             .windows(2)
-            .find(|pair| {
-                pair[0].code() == Code::Cmp_rm8_imm8
-                    && pair[0].op0_kind() == OpKind::Memory
-                    && pair[0].immediate8() == 0xff
-                    && pair[0].memory_index() == Register::None
-                    && !pair[0].is_ip_rel_memory_operand()
-                    && pair[1].mnemonic() == Mnemonic::Setne
-            })
-            .map(|pair| pair[0].memory_displacement64() as usize)
+            .map(|pair| (&pair[0], &pair[1]))
+            .find(|(compare, set)| {
+                compare.code() == Code::Cmp_rm8_imm8
+                    && compare.immediate8() == 0xff
+                    && set.mnemonic() == Mnemonic::Setne
+            })?;
+        let field = if compare.op0_kind() == OpKind::Register {
+            code.iter().find(|ins| {
+                ins.code() == Code::Mov_r8_rm8
+                    && ins.op0_register() == compare.op0_register()
+                    && ins.op1_kind() == OpKind::Memory
+            })?
+        } else {
+            compare
+        };
+        (field.memory_index() == Register::None && !field.is_ip_rel_memory_operand())
+            .then(|| field.memory_displacement64() as usize)
     }
 
     // ASM: the fingerprint op asks has_token before it spawns: `lea reg, [core+client]`, `mov rcx, reg`, call.
@@ -1420,7 +1436,7 @@ mod native {
         let mut options = vec![options_register(image)];
         let mut info = InstructionInfoFactory::new();
         let mut found = Vec::new();
-        for ins in decoded(image, start, end.min(start + 0x80)) {
+        for ins in decoded(image, start, end.min(start + 0x100)) {
             if ins.code() == Code::Cmp_rm64_imm8
                 && ins.immediate8to64() == -1
                 && ins.memory_index() == Register::None
@@ -1596,7 +1612,8 @@ mod native {
     }
 
     // ASM: the request builder tests the header list with `cmp qword ptr [options+headers], -1`, then sizes
-    // it with `imul r, [options+headers+0x10], 0x30`, the size of one header entry.
+    // it with `imul r, [options+headers+0x10], 0x30`, the size of one header entry, or with `lea r, [n+n*2]` and
+    // `shl r, 4` in either order on the length loaded from there.
     pub(crate) fn header_list(code: &[Instruction]) -> Option<usize> {
         let mut found: Vec<usize> = code
             .iter()
@@ -1608,12 +1625,32 @@ mod native {
                     && !ins.is_ip_rel_memory_operand()
             })
             .filter(|&(at, cmp)| {
-                code[at + 1..].iter().take(4).any(|ins| {
-                    ins.code() == Code::Imul_r64_rm64_imm8
-                        && ins.immediate8to64() == HEADER_SIZE as i64
-                        && ins.memory_base() == cmp.memory_base()
+                let length = |ins: &Instruction| {
+                    ins.memory_base() == cmp.memory_base()
                         && ins.memory_index() == Register::None
                         && ins.memory_displacement64() == cmp.memory_displacement64().wrapping_add(0x10)
+                };
+                let window = &code[at + 1..code.len().min(at + 9)];
+                window.iter().take(4).any(|ins| {
+                    ins.code() == Code::Imul_r64_rm64_imm8 && ins.immediate8to64() == HEADER_SIZE as i64 && length(ins)
+                }) || window.iter().enumerate().any(|(i, load)| {
+                    if load.code() != Code::Mov_r64_rm64 || !length(load) {
+                        return false;
+                    }
+                    let (mut held, mut factor) = (load.op0_register(), 1usize);
+                    for ins in &window[i + 1..] {
+                        if ins.code() == Code::Shl_rm64_imm8 && ins.op0_register() == held {
+                            factor <<= ins.immediate8();
+                        } else if ins.code() == Code::Lea_r64_m
+                            && ins.memory_base() == held
+                            && ins.memory_index() == held
+                            && ins.memory_displacement64() == 0
+                        {
+                            factor *= ins.memory_index_scale() as usize + 1;
+                            held = ins.op0_register();
+                        }
+                    }
+                    factor == HEADER_SIZE
                 })
             })
             .map(|(_, cmp)| cmp.memory_displacement64() as usize)
@@ -1627,7 +1664,8 @@ mod native {
     }
 
     // ASM: on arm64 the test is `ldr x, [options+headers]` and `cmn x, #1`, then `ldp ptr, len, [options+headers+8]`
-    // and a walk over the entries with `add next, ptr, #0x30`.
+    // and a walk over the entries with `add next, ptr, #0x30`, or a load of the length at +0x10 and a cursor that
+    // steps itself with `add cursor, cursor, #0x30`.
     pub(crate) fn header_list_arm64(code: &[(usize, u32, Ins)]) -> Option<usize> {
         let mut found: Vec<usize> = Vec::new();
         for (at, &(_, _, ins)) in code.iter().enumerate() {
@@ -1669,7 +1707,16 @@ mod native {
                         matches!(step, Ins::Add { rn, imm, flags: false, .. } if rn == list && imm == HEADER_SIZE as i64)
                     })
             });
-            if tested && walked && offset >= 0 {
+            let stepped = code[at + 1..].iter().take(4).any(|&(_, _, next)| {
+                matches!(
+                    next,
+                    Ins::Load { rn: base, offset: length, size: 8, mode: Addressing::Offset, simd: false, .. }
+                        if base == rn && length == offset + 0x10
+                )
+            }) && code[at + 1..].iter().take(16).any(|&(_, _, step)| {
+                matches!(step, Ins::Add { rd, rn, imm, flags: false } if rd == rn && imm == HEADER_SIZE as i64)
+            });
+            if tested && (walked || stepped) && offset >= 0 {
                 found.push(offset as usize);
             }
         }
@@ -1741,25 +1788,24 @@ mod native {
         None
     }
 
-    // ASM: a copy of the options is `mov ecx, size` and `rep movsb`, with rdi or rsi set from `lea reg, [frame+slot]`.
-    fn copied_slots(code: &[Instruction], size: usize) -> Vec<Slot> {
+    // ASM: a copy of the options is `mov ecx, size` and `rep movsb`, with rdi or rsi set from `lea reg, [frame+slot]`,
+    // or the size in memcpy's third argument and a call with its first or second set that way.
+    fn copied_slots(code: &[Instruction], size: usize, arguments: &[Register]) -> Vec<Slot> {
         let mut slots = Vec::new();
         for (at, ins) in code.iter().enumerate() {
-            if !(ins.has_rep_prefix() && ins.mnemonic() == Mnemonic::Movsb) {
+            let (count, ends) = if ins.has_rep_prefix() && ins.mnemonic() == Mnemonic::Movsb {
+                (Register::ECX, [Register::RDI, Register::RSI])
+            } else if ins.mnemonic() == Mnemonic::Call {
+                (arguments[2].full_register32(), [arguments[0], arguments[1]])
+            } else {
                 continue;
-            }
+            };
             let window = &code[at.saturating_sub(6)..at];
             let sized = window.iter().any(|ins| {
-                ins.code() == Code::Mov_r32_imm32
-                    && ins.op0_register() == Register::ECX
-                    && ins.immediate32() as usize == size
+                ins.code() == Code::Mov_r32_imm32 && ins.op0_register() == count && ins.immediate32() as usize == size
             });
             if sized {
-                slots.extend(
-                    [Register::RDI, Register::RSI]
-                        .into_iter()
-                        .filter_map(|end| slot_in(window, end)),
-                );
+                slots.extend(ends.into_iter().filter_map(|end| slot_in(window, end)));
             }
         }
         slots
@@ -1931,8 +1977,9 @@ mod native {
             return Err(DefaultsError::TooLarge(size));
         }
         let mut found = Vec::new();
+        let mut refused = None;
         for code in functions {
-            let copied = copied_slots(code, size);
+            let copied = copied_slots(code, size, arguments);
             let mut emulated = None;
             for (lea, ins) in code.iter().enumerate() {
                 if !Slot::of(ins).is_some_and(|slot| copied.contains(&slot)) {
@@ -1948,11 +1995,17 @@ mod native {
                     continue;
                 }
                 emulated = Some(start);
-                found.extend(emulate(block, lea - start, size, arguments)?);
+                // The slot can be reused later for something else, so a block that fails only counts when none fills.
+                match emulate(block, lea - start, size, arguments) {
+                    Ok(defaults) => found.extend(defaults),
+                    Err(error) => {
+                        refused.get_or_insert(error);
+                    }
+                }
             }
         }
         match found.len() {
-            0 => Err(DefaultsError::NotFound),
+            0 => Err(refused.unwrap_or(DefaultsError::NotFound)),
             1 => Ok(found.remove(0)),
             count => Err(DefaultsError::NotUnique(count)),
         }
@@ -1964,7 +2017,8 @@ mod native {
         Frame(i64),
     }
 
-    // On arm64 part of the fill sits in outlined helpers that end in `ret`, and its slot is copied with x2 = size.
+    // On arm64 part of the fill sits in outlined helpers that end in `ret`, and its slot is copied with x2 = size,
+    // set in the block or in an outlined helper.
     pub(crate) fn default_fill_arm64(
         image: &Image,
         functions: &[(usize, usize)],
@@ -1974,8 +2028,10 @@ mod native {
             return Err(DefaultsError::TooLarge(size));
         }
         let mut found = Vec::new();
+        let mut refused = None;
         for &(start, end) in functions {
             let mut held: [Option<Held>; 32] = [None; 32];
+            let mut zeroed = 0u32;
             let mut stores: Vec<(usize, i64, usize, Option<u64>)> = Vec::new();
             let mut unplaced: Vec<usize> = Vec::new();
             let mut runs: Vec<(i64, Result<Defaults, DefaultsError>)> = Vec::new();
@@ -2032,12 +2088,13 @@ mod native {
                             })
                             .collect();
                         if let Ins::Bl(target) = ins {
-                            let copies = decoded_arm64(image, target, target + 0x20).iter().any(|&(_, _, ins)| {
-                                ins == Ins::Mov {
-                                    rd: 2,
-                                    imm: size as u64,
-                                }
-                            });
+                            let copies = held[2] == Some(Held::Value(size as u64))
+                                || decoded_arm64(image, target, target + 0x20).iter().any(|&(_, _, ins)| {
+                                    ins == Ins::Mov {
+                                        rd: 2,
+                                        imm: size as u64,
+                                    }
+                                });
                             if copies {
                                 copied.extend(
                                     frames
@@ -2076,7 +2133,9 @@ mod native {
                                     for &&(_, offset, width, value) in &inside {
                                         let from = (offset - slot) as usize;
                                         for byte in 0..width {
-                                            bytes[from + byte] = (value.unwrap_or_default() >> (8 * byte)) as u8;
+                                            bytes[from + byte] =
+                                                value.unwrap_or_default().checked_shr(8 * byte as u32).unwrap_or(0)
+                                                    as u8;
                                             written[from + byte] = true;
                                         }
                                     }
@@ -2090,6 +2149,7 @@ mod native {
                             runs.push((slot, run));
                         }
                         held = [None; 32];
+                        zeroed = 0;
                         stores.clear();
                         unplaced.clear();
                         block = site + 4;
@@ -2103,7 +2163,7 @@ mod native {
                         }
                     };
                     let value = |rt: u8, simd: bool| match (simd, rt) {
-                        (true, _) => None,
+                        (true, rt) => (zeroed >> rt & 1 == 1).then_some(0),
                         (false, 31) => Some(0),
                         (false, rt) => match held[rt as usize] {
                             Some(Held::Value(value)) => Some(value),
@@ -2205,19 +2265,39 @@ mod native {
                             held[register as usize] = None;
                         }
                     }
+                    match ins {
+                        Ins::Load { rt, simd: true, .. } | Ins::LoadIndexed { rt, simd: true, .. } => {
+                            zeroed &= !(1 << rt)
+                        }
+                        Ins::LoadPair {
+                            rt, rt2, simd: true, ..
+                        } => zeroed &= !(1 << rt | 1 << rt2),
+                        Ins::Other => zeroed = 0,
+                        _ => {}
+                    }
+                    // ASM: movi vN.2d, #0
+                    if word & !0x1f == 0x6f00_e400 {
+                        zeroed |= 1 << (word & 0x1f);
+                    }
                     if let Some((rd, value)) = moved.filter(|&(rd, _)| rd < 31) {
                         held[rd as usize] = value;
                     }
                 }
             }
             for (slot, run) in runs {
-                if copied.contains(&slot) {
-                    found.push(run?);
+                if !copied.contains(&slot) {
+                    continue;
+                }
+                match run {
+                    Ok(defaults) => found.push(defaults),
+                    Err(error) => {
+                        refused.get_or_insert(error);
+                    }
                 }
             }
         }
         match found.len() {
-            0 => Err(DefaultsError::NotFound),
+            0 => Err(refused.unwrap_or(DefaultsError::NotFound)),
             1 => Ok(found.remove(0)),
             count => Err(DefaultsError::NotUnique(count)),
         }
@@ -2319,15 +2399,13 @@ mod native {
         for &route in &routes {
             for send_bytes in callees(image, route) {
                 let mut candidates_fn = callees(image, send_bytes);
-                if image.arm64 && candidates_fn.is_empty() {
-                    // Only inspect `send_bytes` directly if it has no callees and isn't a tiny
-                    // outlined vtable-load snippet.
-                    if image
+                // Only inspect `send_bytes` directly if it isn't a tiny outlined vtable-load snippet.
+                if !image.arm64
+                    || image
                         .function_bounds(send_bytes)
                         .is_some_and(|(s, e)| s == send_bytes && e - s > 0x18)
-                    {
-                        candidates_fn.push(send_bytes);
-                    }
+                {
+                    candidates_fn.push(send_bytes);
                 }
                 for boxer in candidates_fn {
                     let Some((start, end)) = image.function_bounds(boxer).filter(|&(start, _)| start == boxer) else {
@@ -2355,9 +2433,22 @@ mod native {
                         let polls_column = word(vtable + 0x18)
                             .and_then(|poll| image.function_bounds(poll).filter(|&(from, _)| from == poll))
                             .is_some_and(|(from, to)| poll_sites.iter().any(|site| (from..to).contains(site)));
-                        if polls_column {
-                            boxed.push((send_bytes, vtable));
+                        if !polls_column {
+                            continue;
                         }
+                        if boxer != send_bytes {
+                            boxed.push((send_bytes, vtable));
+                            continue;
+                        }
+                        // The route inlined send_bytes. Its out-of-line copy is the one caller that only calls the boxer.
+                        boxed.extend(
+                            image
+                                .call_refs(boxer)
+                                .into_iter()
+                                .filter_map(|site| image.function_start(site))
+                                .filter(|&wrapper| matches!(callees(image, wrapper)[..], [only] if only == boxer))
+                                .map(|wrapper| (wrapper, vtable)),
+                        );
                     }
                 }
             }
@@ -2408,7 +2499,9 @@ mod native {
             }
         };
 
-        // ASM: only the Error drop opens with `sub rcx, 2` and then `cmp rax, 7`, two registers.
+        // ASM: only the Error drop opens with `sub rcx, 2` and then `cmp rax, 7`, two registers. On arm64 the
+        // compare can become a tree after `sub x9, x8, #2` and `csinc x8, x9, xzr, hi`, in the drop that calls the
+        // drops of its fields, not in the status getter that shares it.
         let send_poll = image
             .find(b"captcha: retry answered")
             .into_iter()
@@ -2437,7 +2530,13 @@ mod native {
                             }
                         )
                     });
-                    return has_sub2 && has_cmp7;
+                    let niche = insns.iter().any(|&(_, _, sub)| {
+                        matches!(sub, Ins::Add { rd, imm: -2, flags: false, .. } if rd < 31 && insns
+                            .iter()
+                            .any(|&(_, _, ins)| matches!(ins, Ins::Csinc { rn, .. } if rn == rd)))
+                    });
+                    let drops = insns.iter().any(|&(_, _, ins)| matches!(ins, Ins::Bl(_)));
+                    return has_sub2 && has_cmp7 || niche && drops;
                 }
                 let code = image.read(start, (end - start).min(0x40)).unwrap_or_default();
                 let mut code = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE).into_iter();
@@ -2516,11 +2615,16 @@ mod native {
                 .collect();
                 code.windows(4)
                     .filter(|window| {
+                        let size = window[0].immediate32() as usize;
                         window[0].code() == Code::Mov_r32_imm32
-                            && window[0].op0_register() == Register::ECX
-                            && window[1..]
-                                .iter()
-                                .any(|ins| ins.has_rep_prefix() && ins.mnemonic() == Mnemonic::Movsb)
+                            && (window[0].op0_register() == Register::ECX
+                                && window[1..]
+                                    .iter()
+                                    .any(|ins| ins.has_rep_prefix() && ins.mnemonic() == Mnemonic::Movsb)
+                                || window[0].op0_register() == options_register(image).full_register32()
+                                    && (0x180..=0x400).contains(&size)
+                                    && size.is_multiple_of(8)
+                                    && window[1..].iter().any(|ins| ins.mnemonic() == Mnemonic::Call))
                     })
                     .map(|window| window[0].immediate32() as usize)
                     .collect::<Vec<_>>()
