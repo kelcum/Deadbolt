@@ -973,27 +973,30 @@ pub(crate) fn locate_local_delete(image: &Image, _send_bytes: usize) -> Result<u
     }
 
     let mut candidates = Vec::new();
+    // Older builds call it twice from one op, 978c6be8 once from each of several delete ops.
+    let mut counts = std::collections::HashMap::<usize, usize>::new();
     for (from, to) in delete_polls {
-        let mut counts = std::collections::HashMap::<usize, usize>::new();
         for (_, target) in image.calls_in(from, to) {
             *counts.entry(target).or_insert(0) += 1;
         }
-        for (callee, count) in counts {
-            if count < 2 {
-                continue;
-            }
-            let Some((cs, ce)) = image.function_bounds(callee) else {
-                continue;
-            };
-            if cs != callee || !(0x80..=0x240).contains(&(ce - cs)) {
-                continue;
-            }
-            let insns = decoded_arm64(image, cs, ce);
-            let has_0xb = insns.iter().any(|&(_, _, ins)| matches!(ins, Ins::Mov { imm: 0xb, .. }));
-            let has_9 = insns.iter().any(|&(_, _, ins)| matches!(ins, Ins::Mov { imm: 9, .. }));
-            if has_0xb && has_9 && image.calls_in(cs, ce).len() >= 5 {
-                candidates.push(callee);
-            }
+    }
+    for (callee, count) in counts {
+        if count < 2 {
+            continue;
+        }
+        let Some((cs, ce)) = image.function_bounds(callee) else {
+            continue;
+        };
+        if cs != callee || !(0x80..=0x240).contains(&(ce - cs)) {
+            continue;
+        }
+        let insns = decoded_arm64(image, cs, ce);
+        let has_0xb = insns
+            .iter()
+            .any(|&(_, _, ins)| matches!(ins, Ins::Mov { imm: 0xb, .. }));
+        let has_9 = insns.iter().any(|&(_, _, ins)| matches!(ins, Ins::Mov { imm: 9, .. }));
+        if has_0xb && has_9 && image.calls_in(cs, ce).len() >= 4 {
+            candidates.push(callee);
         }
     }
     candidates.sort_unstable();
@@ -1193,5 +1196,6 @@ mod tests {
         let (from, to) = image.function_bounds(addr).expect("local_delete bounds");
         assert_eq!(from, addr);
         assert!(to - from >= 0x80 && to - from <= 0x240);
+        Pins::open(&image, "messages.local_delete").address("delete_message_locally", addr);
     }
 }
