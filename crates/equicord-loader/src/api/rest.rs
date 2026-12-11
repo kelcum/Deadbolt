@@ -398,7 +398,8 @@ mod native {
     use std::sync::OnceLock;
 
     use iced_x86::{
-        Code, Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
+        Code, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
+        Register,
     };
     use serde_json::Value;
 
@@ -409,77 +410,24 @@ mod native {
     use crate::utils::hook::Hook;
     use crate::utils::image::Image;
 
-    const OPTIONS_WORDS: usize = 0x298 / 8;
+    const OPTIONS_LIMIT: usize = 0x1000;
     const SPAWN_ARGUMENTS: usize = 6;
-    pub type Options = [u64; OPTIONS_WORDS];
+    const BYTES_SIZE: usize = 0x20;
+    const HEADER_SIZE: usize = std::mem::size_of::<[usize; 6]>();
+    const STRING_SIZE: usize = 0x18;
+    const VEC_SIZE: usize = 0x18;
+    pub type Options = Vec<u64>;
 
     #[derive(Debug, PartialEq)]
     pub struct Layout {
         pub size: usize,
-        tag: usize,
-        empty_lists: &'static [usize],
-        none: &'static [usize],
-        none_dwords: &'static [usize],
+        defaults: Options,
         pub parts_content_type: Option<usize>,
         pub content_type: usize,
-        body: usize,
-        headers: usize,
+        pub(crate) body: usize,
+        pub(crate) headers: usize,
         pub(crate) flags: usize,
     }
-
-    pub(crate) const OPTIONS_218: Layout = Layout {
-        size: 0x218,
-        tag: 0x10,
-        empty_lists: &[0xc8],
-        none: &[0xd8, 0x120, 0x138, 0x150, 0x188, 0x1a0],
-        none_dwords: &[0x1c0, 0x1d0, 0x1e0],
-        parts_content_type: None,
-        content_type: 0x150,
-        body: 0x168,
-        headers: 0x1a0,
-        flags: 0x208,
-    };
-
-    pub(crate) const OPTIONS_258: Layout = Layout {
-        size: 0x258,
-        tag: 0,
-        empty_lists: &[0xd0, 0xe8],
-        none: &[0xf8, 0x140, 0x158, 0x170, 0x1a8, 0x1c0],
-        none_dwords: &[0x1e0, 0x1f0, 0x200, 0x210],
-        parts_content_type: None,
-        content_type: 0x170,
-        body: 0x188,
-        headers: 0x1c0,
-        flags: 0x240,
-    };
-
-    pub(crate) const OPTIONS_290: Layout = Layout {
-        size: 0x290,
-        tag: 0,
-        empty_lists: &[0xf0, 0x108],
-        none: &[0xc8, 0x118, 0x160, 0x178, 0x190, 0x1c8, 0x1f8, 0x210],
-        none_dwords: &[0x230, 0x240, 0x250],
-        parts_content_type: Some(0x1c8),
-        content_type: 0x190,
-        body: 0x1a8,
-        headers: 0x210,
-        flags: 0x280,
-    };
-
-    pub(crate) const OPTIONS_298: Layout = Layout {
-        size: 0x298,
-        tag: 0,
-        empty_lists: &[0xf0, 0x108],
-        none: &[0xc8, 0x118, 0x160, 0x178, 0x190, 0x1c8, 0x1f8, 0x210],
-        none_dwords: &[0x230, 0x240, 0x250],
-        parts_content_type: Some(0x1c8),
-        content_type: 0x190,
-        body: 0x1a8,
-        headers: 0x210,
-        flags: 0x288,
-    };
-
-    static LAYOUTS: [&Layout; 4] = [&OPTIONS_218, &OPTIONS_258, &OPTIONS_290, &OPTIONS_298];
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub(crate) struct Shape {
@@ -487,52 +435,250 @@ mod native {
         pub(crate) parts_content_type: Option<usize>,
         pub(crate) content_type: Option<usize>,
         pub(crate) flags: Option<usize>,
+        pub(crate) headers: Option<usize>,
     }
 
-    #[derive(Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Field {
+        ContentType,
+        PartsContentType,
+        Body,
+        Headers,
+        Flags,
+    }
+
+    impl Field {
+        fn width(self) -> usize {
+            match self {
+                Field::ContentType | Field::PartsContentType => STRING_SIZE,
+                Field::Body => BYTES_SIZE,
+                Field::Headers => VEC_SIZE,
+                Field::Flags => 1,
+            }
+        }
+
+        fn alignment(self) -> usize {
+            match self {
+                Field::ContentType | Field::PartsContentType | Field::Body | Field::Headers => 8,
+                Field::Flags => 1,
+            }
+        }
+
+        fn empty_in(self, defaults: &Defaults, at: usize) -> bool {
+            match self {
+                Field::ContentType | Field::PartsContentType | Field::Headers => {
+                    defaults.holds(at, &u64::MAX.to_le_bytes())
+                }
+                Field::Flags => defaults.holds(at, &[0]),
+                Field::Body => defaults.zero(at, BYTES_SIZE),
+            }
+        }
+    }
+
+    impl std::fmt::Display for Field {
+        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str(match self {
+                Field::ContentType => "content type",
+                Field::PartsContentType => "body parts content type",
+                Field::Body => "body",
+                Field::Headers => "header list",
+                Field::Flags => "request flags",
+            })
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
     pub enum LayoutError {
-        Size(usize),
         ContentTypeUnread,
         FlagsUnread,
-        ContentTypeMoved { layout: usize, code: usize },
-        PartsContentTypeMoved { layout: Option<usize>, code: Option<usize> },
-        FlagsMoved { layout: usize, code: usize },
+        HeadersUnread,
+        Defaults(DefaultsError),
+        OutOfBounds { field: Field, offset: usize, size: usize },
+        Overlap { first: Field, second: Field },
+        NotEmpty { field: Field, offset: usize },
+        BodyUnplaced { parts: usize, expected: usize },
+        Misaligned { field: Field, offset: usize },
+    }
+
+    impl Layout {
+        pub(crate) fn new(shape: Shape, defaults: Defaults) -> Result<Layout, LayoutError> {
+            let content_type = shape.content_type.ok_or(LayoutError::ContentTypeUnread)?;
+            let flags = shape.flags.ok_or(LayoutError::FlagsUnread)?;
+            let headers = shape.headers.ok_or(LayoutError::HeadersUnread)?;
+            let body = content_type.saturating_add(STRING_SIZE);
+            let expected = body.saturating_add(BYTES_SIZE);
+            if let Some(parts) = shape.parts_content_type.filter(|&parts| parts != expected) {
+                return Err(LayoutError::BodyUnplaced { parts, expected });
+            }
+            let fields: Vec<(Field, usize)> = [
+                (Field::ContentType, content_type),
+                (Field::Body, body),
+                (Field::Headers, headers),
+                (Field::Flags, flags),
+            ]
+            .into_iter()
+            .chain(shape.parts_content_type.map(|at| (Field::PartsContentType, at)))
+            .collect();
+            for &(field, offset) in &fields {
+                if offset.checked_add(field.width()).is_none_or(|end| end > shape.size) {
+                    return Err(LayoutError::OutOfBounds {
+                        field,
+                        offset,
+                        size: shape.size,
+                    });
+                }
+            }
+            if let Some(&(field, offset)) = fields.iter().find(|&&(field, offset)| offset % field.alignment() != 0) {
+                return Err(LayoutError::Misaligned { field, offset });
+            }
+            for (at, &(first, one)) in fields.iter().enumerate() {
+                for &(second, other) in &fields[at + 1..] {
+                    if one < other + second.width() && other < one + first.width() {
+                        return Err(LayoutError::Overlap { first, second });
+                    }
+                }
+            }
+            if let Some(&(field, offset)) = fields
+                .iter()
+                .find(|&&(field, offset)| !field.empty_in(&defaults, offset))
+            {
+                return Err(LayoutError::NotEmpty { field, offset });
+            }
+            let mut words = vec![0u64; shape.size.div_ceil(8)];
+            for (at, byte) in defaults.written() {
+                if let Some(word) = words.get_mut(at / 8) {
+                    *word |= u64::from(byte) << (at % 8 * 8);
+                }
+            }
+            Ok(Layout {
+                size: shape.size,
+                defaults: words,
+                parts_content_type: shape.parts_content_type,
+                content_type,
+                body,
+                headers,
+                flags,
+            })
+        }
     }
 
     impl std::fmt::Display for LayoutError {
         fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
             match self {
-                LayoutError::Size(size) => write!(f, "request options are {size:#x} bytes, no layout has that size"),
                 LayoutError::ContentTypeUnread => write!(f, "the body builder's content type check was not found"),
                 LayoutError::FlagsUnread => write!(f, "the request builder's token flag check was not found"),
-                LayoutError::ContentTypeMoved { layout, code } => {
-                    write!(f, "content type is at {code:#x} in Phoenix, the layout has {layout:#x}")
-                }
-                LayoutError::PartsContentTypeMoved { layout, code } => {
-                    let at = |offset: &Option<usize>| offset.map_or_else(|| "none".to_owned(), |at| format!("{at:#x}"));
+                LayoutError::HeadersUnread => write!(f, "the request builder's header list check was not found"),
+                LayoutError::Defaults(err) => write!(f, "{err}"),
+                LayoutError::OutOfBounds { field, offset, size } => {
                     write!(
                         f,
-                        "the body parts content type is at {} in Phoenix, the layout has {}",
-                        at(code),
-                        at(layout)
+                        "the {field} at {offset:#x} runs past the {size:#x} byte request options"
                     )
                 }
-                LayoutError::FlagsMoved { layout, code } => {
+                LayoutError::Overlap { first, second } => {
+                    write!(f, "the {first} and the {second} overlap in the request options")
+                }
+                LayoutError::Misaligned { field, offset } => {
+                    write!(f, "the {field} at {offset:#x} is not on an 8 byte boundary")
+                }
+                LayoutError::BodyUnplaced { parts, expected } => {
                     write!(
                         f,
-                        "request flags are at {code:#x} in Phoenix, the layout has {layout:#x}"
+                        "the body is placed between the two content types, but the body parts content type is at {parts:#x}, not {expected:#x}"
+                    )
+                }
+                LayoutError::NotEmpty { field, offset } => {
+                    write!(
+                        f,
+                        "Phoenix's request defaults do not hold the {field} at {offset:#x} empty"
                     )
                 }
             }
         }
     }
 
-    const _: () = assert!(
-        OPTIONS_218.size <= OPTIONS_WORDS * 8
-            && OPTIONS_258.size <= OPTIONS_WORDS * 8
-            && OPTIONS_290.size <= OPTIONS_WORDS * 8
-            && OPTIONS_298.size <= OPTIONS_WORDS * 8
-    );
+    #[derive(Debug, PartialEq)]
+    pub(crate) struct Defaults {
+        pub(crate) stores: std::ops::Range<usize>,
+        bytes: Vec<u8>,
+        written: Vec<bool>,
+    }
+
+    impl Defaults {
+        pub(crate) fn written(&self) -> impl Iterator<Item = (usize, u8)> + '_ {
+            self.bytes
+                .iter()
+                .zip(&self.written)
+                .enumerate()
+                .filter(|(_, (_, &written))| written)
+                .map(|(at, (&byte, _))| (at, byte))
+        }
+
+        fn holds(&self, at: usize, expected: &[u8]) -> bool {
+            let range = at..at.saturating_add(expected.len());
+            self.written
+                .get(range.clone())
+                .is_some_and(|written| written.iter().all(|&written| written))
+                && self.bytes.get(range) == Some(expected)
+        }
+
+        fn zero(&self, at: usize, len: usize) -> bool {
+            self.bytes
+                .get(at..at.saturating_add(len))
+                .is_some_and(|bytes| bytes.iter().all(|&byte| byte == 0))
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum DefaultsError {
+        TooLarge(usize),
+        NotFound,
+        NotUnique(usize),
+        UnknownStore { at: usize },
+        UnknownValue { at: usize },
+        PastEnd { at: usize, offset: usize, size: usize },
+        TwoBases { at: usize },
+        Derived { at: usize },
+        NotHandedOn { at: usize },
+    }
+
+    impl std::fmt::Display for DefaultsError {
+        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            match self {
+                DefaultsError::TooLarge(size) => write!(
+                    f,
+                    "request defaults: the options are {size:#x} bytes, more than the {OPTIONS_LIMIT:#x} they are read for"
+                ),
+                DefaultsError::NotFound => write!(
+                    f,
+                    "request defaults: no run of stores into the options was found in the saved messages send"
+                ),
+                DefaultsError::NotUnique(count) => {
+                    write!(f, "request defaults: the run of stores is not unique ({count} matches)")
+                }
+                DefaultsError::UnknownStore { at } => write!(f, "request defaults: unknown store at {at:#x}"),
+                DefaultsError::UnknownValue { at } => {
+                    write!(f, "request defaults: the value stored at {at:#x} is not known")
+                }
+                DefaultsError::PastEnd { at, offset, size } => write!(
+                    f,
+                    "request defaults: the store at {at:#x} writes at {offset:#x}, past the {size:#x} byte options"
+                ),
+                DefaultsError::Derived { at } => write!(
+                    f,
+                    "request defaults: the instruction at {at:#x} makes a pointer from the options that is not followed"
+                ),
+                DefaultsError::NotHandedOn { at } => write!(
+                    f,
+                    "request defaults: the run of stores ends at {at:#x} without a call that takes the options"
+                ),
+                DefaultsError::TwoBases { at } => write!(
+                    f,
+                    "request defaults: the store at {at:#x} reaches the options through a second register"
+                ),
+            }
+        }
+    }
 
     const PENDING: u64 = -2i64 as u64;
     const OK: u64 = -1i64 as u64;
@@ -558,9 +704,16 @@ mod native {
         pub(crate) error_drop: usize,
         pub(crate) body: usize,
         pub(crate) static_bytes: StaticBytesVtable,
-        pub(crate) options: Shape,
+        pub(crate) layout: Result<Layout, LayoutError>,
         pub(crate) token: TokenField,
         pub(crate) spawn_args: SpawnArgs,
+        pub(crate) reply: ReplyField,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct ReplyField {
+        pub(crate) bytes: usize,
+        pub(crate) status: usize,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -576,38 +729,8 @@ mod native {
     }
 
     impl Native {
-        pub(crate) fn layout(&self) -> Result<&'static Layout, LayoutError> {
-            let Shape {
-                size,
-                parts_content_type,
-                content_type,
-                flags,
-            } = self.options;
-            let layout = LAYOUTS
-                .into_iter()
-                .find(|layout| layout.size == size)
-                .ok_or(LayoutError::Size(size))?;
-            let content_type = content_type.ok_or(LayoutError::ContentTypeUnread)?;
-            if content_type != layout.content_type {
-                return Err(LayoutError::ContentTypeMoved {
-                    layout: layout.content_type,
-                    code: content_type,
-                });
-            }
-            if parts_content_type != layout.parts_content_type {
-                return Err(LayoutError::PartsContentTypeMoved {
-                    layout: layout.parts_content_type,
-                    code: parts_content_type,
-                });
-            }
-            let flags = flags.ok_or(LayoutError::FlagsUnread)?;
-            if flags != layout.flags {
-                return Err(LayoutError::FlagsMoved {
-                    layout: layout.flags,
-                    code: flags,
-                });
-            }
-            Ok(layout)
+        pub(crate) fn layout(&self) -> Result<&Layout, LayoutError> {
+            self.layout.as_ref().map_err(Clone::clone)
         }
     }
 
@@ -873,6 +996,103 @@ mod native {
             }
         }
         out
+    }
+
+    // ASM: the reply poll stores the status with a 16 bit store into its answer, right after the body's Bytes.
+    pub(crate) fn reply_field(image: &Image, poll: usize) -> Result<ReplyField, String> {
+        let (start, end) = image
+            .function_bounds(poll)
+            .filter(|&(start, _)| start == poll)
+            .ok_or_else(|| format!("reply poll {poll:#x} is not a function start"))?;
+        let mut stores = Vec::new();
+        if image.arm64 {
+            let code = decoded_arm64(image, start, end);
+            let after_fp = code
+                .iter()
+                .take(12)
+                .position(|&(_, _, ins)| {
+                    matches!(
+                        ins,
+                        Ins::Add {
+                            rd: 29,
+                            rn: 31,
+                            flags: false,
+                            ..
+                        }
+                    )
+                })
+                .map_or(0, |at| at + 1);
+            let mut out = vec![8u8];
+            for &(_, word, ins) in &code[after_fp..] {
+                match ins {
+                    Ins::Store {
+                        rn,
+                        offset,
+                        size: 2,
+                        mode: Addressing::Offset,
+                        simd: false,
+                        ..
+                    } if out.contains(&rn) => stores.push(offset as usize),
+                    Ins::MovReg { rd, rm } if rd < 31 && out.contains(&rm) => {
+                        out.push(rd);
+                        continue;
+                    }
+                    Ins::Bl(_) | Ins::Blr(_) => out.retain(|&register| register >= 19),
+                    _ => {}
+                }
+                out.retain(|&register| !arm64::writes_gpr(word, register));
+            }
+        } else {
+            let mut out = vec![match arguments::abi(image) {
+                Ok(arguments::Abi::SysV) => Register::RDI,
+                _ => Register::RCX,
+            }];
+            let mut info = InstructionInfoFactory::new();
+            for ins in decoded(image, start, end) {
+                if ins.code() == Code::Mov_rm16_r16
+                    && ins.memory_index() == Register::None
+                    && out.contains(&ins.memory_base())
+                {
+                    stores.push(ins.memory_displacement64() as usize);
+                }
+                let copy = matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64)
+                    && ins.op0_kind() == OpKind::Register
+                    && ins.op1_kind() == OpKind::Register
+                    && out.contains(&ins.op1_register());
+                if ins.mnemonic() == Mnemonic::Call {
+                    out.retain(|register| {
+                        !matches!(
+                            register,
+                            Register::RAX
+                                | Register::RCX
+                                | Register::RDX
+                                | Register::R8
+                                | Register::R9
+                                | Register::R10
+                                | Register::R11
+                        )
+                    });
+                }
+                for used in info.info(&ins).used_registers() {
+                    if writes(used.access()) {
+                        out.retain(|&register| register != used.register().full_register());
+                    }
+                }
+                if copy {
+                    out.push(ins.op0_register());
+                }
+            }
+        }
+        stores.sort_unstable();
+        stores.dedup();
+        let [status] = stores[..] else {
+            return Err(format!("reply status store not unique ({} matches)", stores.len()));
+        };
+        let bytes = status
+            .checked_sub(BYTES_SIZE)
+            .filter(|&bytes| bytes >= 8 && bytes.is_multiple_of(8))
+            .ok_or_else(|| format!("reply status at {status:#x} leaves no room for Bytes"))?;
+        Ok(ReplyField { bytes, status })
     }
 
     // ASM: has_token opens with the lock, then `cmp byte ptr [inner+no_token], 0xff` and `setne`.
@@ -1194,7 +1414,7 @@ mod native {
             }
             return found;
         }
-        let mut options = vec![Register::R8];
+        let mut options = vec![options_register(image)];
         let mut info = InstructionInfoFactory::new();
         let mut found = Vec::new();
         for ins in decoded(image, start, end.min(start + 0x80)) {
@@ -1246,25 +1466,47 @@ mod native {
         }
     }
 
-    fn flags_offset(image: &Image, body: usize) -> Option<usize> {
+    fn options_register(image: &Image) -> Register {
+        match arguments::abi(image) {
+            Ok(arguments::Abi::SysV) => Register::RDX,
+            _ => Register::R8,
+        }
+    }
+
+    fn request_builder(image: &Image, body: usize) -> Option<usize> {
+        let caller_functions = |target: usize| -> Vec<usize> {
+            image
+                .callers(target)
+                .into_iter()
+                .filter_map(|site| image.function_start(site))
+                .collect()
+        };
         let mfa: Vec<usize> = image
             .find(b"x-discord-mfa-authorization")
             .into_iter()
             .flat_map(|at| image.lea_refs(at))
             .filter_map(|site| image.function_start(site))
             .collect();
-        let mut builders: Vec<usize> = image
-            .call_refs(body)
-            .into_iter()
-            .filter_map(|site| image.function_start(site))
-            .flat_map(|caller| callees(image, caller))
-            .filter(|callee| mfa.contains(callee))
+        let body_callers = caller_functions(body);
+        let mut builders: Vec<usize> = mfa
+            .iter()
+            .copied()
+            .chain(mfa.iter().flat_map(|&header| caller_functions(header)))
+            .filter(|&candidate| {
+                caller_functions(candidate)
+                    .iter()
+                    .any(|caller| body_callers.contains(caller))
+            })
             .collect();
         builders.sort_unstable();
         builders.dedup();
         let [builder] = builders[..] else {
             return None;
         };
+        Some(builder)
+    }
+
+    fn flags_offset(image: &Image, builder: usize) -> Option<usize> {
         let (start, end) = image.function_bounds(builder)?;
         if image.arm64 {
             let insns = decoded_arm64(image, start, end.min(start + 0x100));
@@ -1333,11 +1575,12 @@ mod native {
             return None;
         }
         let code = decoded(image, start, end.min(start + 0x80));
+        let incoming = options_register(image);
         let options = code.iter().find_map(|ins| {
-            let from_r8 = ins.op0_kind() == OpKind::Register
+            let from_options = ins.op0_kind() == OpKind::Register
                 && ins.op1_kind() == OpKind::Register
-                && ins.op1_register() == Register::R8;
-            (matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64) && from_r8).then(|| ins.op0_register())
+                && ins.op1_register() == incoming;
+            (matches!(ins.code(), Code::Mov_r64_rm64 | Code::Mov_rm64_r64) && from_options).then(|| ins.op0_register())
         })?;
         code.iter()
             .find(|ins| {
@@ -1347,6 +1590,666 @@ mod native {
                     && ins.memory_index() == Register::None
             })
             .map(|ins| ins.memory_displacement64() as usize)
+    }
+
+    // ASM: the request builder tests the header list with `cmp qword ptr [options+headers], -1`, then sizes
+    // it with `imul r, [options+headers+0x10], 0x30`, the size of one header entry.
+    pub(crate) fn header_list(code: &[Instruction]) -> Option<usize> {
+        let mut found: Vec<usize> = code
+            .iter()
+            .enumerate()
+            .filter(|(_, ins)| {
+                ins.code() == Code::Cmp_rm64_imm8
+                    && ins.immediate8to64() == -1
+                    && ins.memory_index() == Register::None
+                    && !ins.is_ip_rel_memory_operand()
+            })
+            .filter(|&(at, cmp)| {
+                code[at + 1..].iter().take(4).any(|ins| {
+                    ins.code() == Code::Imul_r64_rm64_imm8
+                        && ins.immediate8to64() == HEADER_SIZE as i64
+                        && ins.memory_base() == cmp.memory_base()
+                        && ins.memory_index() == Register::None
+                        && ins.memory_displacement64() == cmp.memory_displacement64().wrapping_add(0x10)
+                })
+            })
+            .map(|(_, cmp)| cmp.memory_displacement64() as usize)
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        match found[..] {
+            [headers] => Some(headers),
+            _ => None,
+        }
+    }
+
+    // ASM: on arm64 the test is `ldr x, [options+headers]` and `cmn x, #1`, then `ldp ptr, len, [options+headers+8]`
+    // and a walk over the entries with `add next, ptr, #0x30`.
+    pub(crate) fn header_list_arm64(code: &[(usize, u32, Ins)]) -> Option<usize> {
+        let mut found: Vec<usize> = Vec::new();
+        for (at, &(_, _, ins)) in code.iter().enumerate() {
+            let Ins::Load {
+                rt,
+                rn,
+                offset,
+                size: 8,
+                mode: Addressing::Offset,
+                simd: false,
+            } = ins
+            else {
+                continue;
+            };
+            let tested = code[at + 1..].iter().take(2).any(|&(_, _, next)| {
+                next == Ins::Add {
+                    rd: 31,
+                    rn: rt,
+                    imm: 1,
+                    flags: true,
+                }
+            });
+            let walked = code[at + 1..].iter().take(6).enumerate().any(|(pair, &(_, _, next))| {
+                let Ins::LoadPair {
+                    rt: list,
+                    rn: base,
+                    offset: second,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                    ..
+                } = next
+                else {
+                    return false;
+                };
+                base == rn
+                    && second == offset + 8
+                    && code[at + 2 + pair..].iter().take(8).any(|&(_, _, step)| {
+                        matches!(step, Ins::Add { rn, imm, flags: false, .. } if rn == list && imm == HEADER_SIZE as i64)
+                    })
+            });
+            if tested && walked && offset >= 0 {
+                found.push(offset as usize);
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        match found[..] {
+            [headers] => Some(headers),
+            _ => None,
+        }
+    }
+
+    fn headers_offset(image: &Image, builder: usize) -> Option<usize> {
+        let (start, end) = image.function_bounds(builder)?;
+        if image.arm64 {
+            return header_list_arm64(&decoded_arm64(image, start, end));
+        }
+        header_list(&decoded(image, start, end))
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Slot {
+        base: Register,
+        offset: u64,
+    }
+
+    impl Slot {
+        fn of(ins: &Instruction) -> Option<Slot> {
+            let frame = ins.code() == Code::Lea_r64_m
+                && !ins.is_ip_rel_memory_operand()
+                && ins.memory_index() == Register::None;
+            frame.then(|| Slot {
+                base: ins.memory_base(),
+                offset: ins.memory_displacement64(),
+            })
+        }
+    }
+
+    fn writes(access: OpAccess) -> bool {
+        matches!(
+            access,
+            OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+        )
+    }
+
+    fn reads(access: OpAccess) -> bool {
+        matches!(
+            access,
+            OpAccess::Read | OpAccess::CondRead | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+        )
+    }
+
+    fn ends_block(ins: &Instruction) -> bool {
+        ins.flow_control() != FlowControl::Next
+    }
+
+    fn slot_in(window: &[Instruction], register: Register) -> Option<Slot> {
+        let mut wanted = register;
+        for ins in window.iter().rev() {
+            if ins.op0_kind() != OpKind::Register || ins.op0_register() != wanted {
+                continue;
+            }
+            match ins.code() {
+                Code::Mov_r64_rm64 | Code::Mov_rm64_r64 if ins.op1_kind() == OpKind::Register => {
+                    wanted = ins.op1_register();
+                }
+                _ => return Slot::of(ins),
+            }
+        }
+        None
+    }
+
+    // ASM: a copy of the options is `mov ecx, size` and `rep movsb`, with rdi or rsi set from `lea reg, [frame+slot]`.
+    fn copied_slots(code: &[Instruction], size: usize) -> Vec<Slot> {
+        let mut slots = Vec::new();
+        for (at, ins) in code.iter().enumerate() {
+            if !(ins.has_rep_prefix() && ins.mnemonic() == Mnemonic::Movsb) {
+                continue;
+            }
+            let window = &code[at.saturating_sub(6)..at];
+            let sized = window.iter().any(|ins| {
+                ins.code() == Code::Mov_r32_imm32
+                    && ins.op0_register() == Register::ECX
+                    && ins.immediate32() as usize == size
+            });
+            if sized {
+                slots.extend(
+                    [Register::RDI, Register::RSI]
+                        .into_iter()
+                        .filter_map(|end| slot_in(window, end)),
+                );
+            }
+        }
+        slots
+    }
+
+    fn stored(ins: &Instruction, values: &BTreeMap<Register, u128>) -> Result<u128, DefaultsError> {
+        let at = ins.ip() as usize;
+        let width = ins.memory_size().size();
+        let all = 1u128.checked_shl(8 * width as u32).map_or(u128::MAX, |bit| bit - 1);
+        match (ins.mnemonic(), ins.try_immediate(1).ok().map(u128::from)) {
+            (Mnemonic::Mov, Some(value)) => Ok(value),
+            (Mnemonic::And, Some(0)) => Ok(0),
+            (Mnemonic::Or, Some(value)) if value & all == all => Ok(all),
+            (Mnemonic::Mov | Mnemonic::Movups | Mnemonic::Movaps | Mnemonic::Movdqu | Mnemonic::Movdqa, None)
+                if ins.op1_kind() == OpKind::Register =>
+            {
+                let source = ins.op1_register();
+                let high = matches!(source, Register::AH | Register::BH | Register::CH | Register::DH);
+                let value = values.get(&source.full_register()).filter(|_| !high);
+                value.copied().ok_or(DefaultsError::UnknownValue { at })
+            }
+            _ => Err(DefaultsError::UnknownStore { at }),
+        }
+    }
+
+    pub(crate) fn emulate(
+        block: &[Instruction],
+        lea: usize,
+        size: usize,
+        arguments: &[Register],
+    ) -> Result<Option<Defaults>, DefaultsError> {
+        let (Some(first), Some(slot)) = (block.first(), block.get(lea).and_then(Slot::of)) else {
+            return Ok(None);
+        };
+        let primary = block[lea].op0_register();
+        let mut values: BTreeMap<Register, u128> = BTreeMap::new();
+        let mut pushed: Vec<Option<u128>> = Vec::new();
+        let mut holders: Vec<Register> = Vec::new();
+        let mut bytes = vec![0u8; size];
+        let mut written = vec![false; size];
+        let mut end = None;
+        let mut factory = InstructionInfoFactory::new();
+        let mut handed_on = None;
+        for ins in block {
+            let at = ins.ip() as usize;
+            if ends_block(ins) {
+                handed_on = (matches!(ins.flow_control(), FlowControl::Call | FlowControl::IndirectCall)
+                    && holders.contains(&primary)
+                    && arguments.contains(&primary))
+                .then_some(at);
+                break;
+            }
+            let info = factory.info(ins);
+            for memory in info.used_memory().iter().filter(|memory| writes(memory.access())) {
+                let held = holders.contains(&memory.base());
+                let framed =
+                    memory.base() == slot.base && memory.displacement().wrapping_sub(slot.offset) < size as u64;
+                if !held && !framed {
+                    continue;
+                }
+                if !held || memory.base() != primary {
+                    return Err(DefaultsError::TwoBases { at });
+                }
+                if memory.index() != Register::None || ins.op0_kind() != OpKind::Memory {
+                    return Err(DefaultsError::UnknownStore { at });
+                }
+                let value = stored(ins, &values)?;
+                let width = ins.memory_size().size();
+                let offset = ins.memory_displacement64() as usize;
+                if offset.checked_add(width).is_none_or(|end| end > size) {
+                    return Err(DefaultsError::PastEnd { at, offset, size });
+                }
+                for byte in 0..width {
+                    bytes[offset + byte] = (value >> (8 * byte)) as u8;
+                    written[offset + byte] = true;
+                }
+                end = Some(ins.next_ip() as usize);
+            }
+            let target = ins.op0_register().full_register();
+            let register_to_register = ins.op0_kind() == OpKind::Register && ins.op1_kind() == OpKind::Register;
+            let copy = ins.mnemonic() == Mnemonic::Mov
+                && register_to_register
+                && ins.op0_register().size() == 8
+                && ins.op1_register().size() == 8;
+            let registers = info.used_registers();
+            let from_holder = registers
+                .iter()
+                .any(|used| reads(used.access()) && holders.contains(&used.register().full_register()));
+            let into_register = registers.iter().any(|used| writes(used.access()));
+            let interior = ins.mnemonic() == Mnemonic::Lea
+                && ins.memory_base() == slot.base
+                && Slot::of(ins) != Some(slot)
+                && (ins.memory_index() != Register::None
+                    || ins.memory_displacement64().wrapping_sub(slot.offset) < size as u64);
+            if from_holder && into_register && !copy || interior {
+                return Err(DefaultsError::Derived { at });
+            }
+            for used in registers.iter().filter(|used| writes(used.access())) {
+                let register = used.register().full_register();
+                values.remove(&register);
+                holders.retain(|&holder| holder != register);
+            }
+            match ins.mnemonic() {
+                Mnemonic::Xor | Mnemonic::Xorps | Mnemonic::Pxor
+                    if register_to_register
+                        && ins.op0_register() == ins.op1_register()
+                        && ins.op0_register().size() >= 4 =>
+                {
+                    values.insert(target, 0);
+                }
+                Mnemonic::Push => pushed.push(match ins.op0_kind() {
+                    OpKind::Register => values.get(&target).copied(),
+                    _ => ins.try_immediate(0).ok().map(u128::from),
+                }),
+                Mnemonic::Pop if ins.op0_kind() == OpKind::Register => {
+                    if let Some(value) = pushed.pop().flatten() {
+                        values.insert(target, value);
+                    }
+                }
+                Mnemonic::Mov if copy => {
+                    let source = ins.op1_register();
+                    if let Some(&value) = values.get(&source) {
+                        values.insert(target, value);
+                    }
+                    if holders.contains(&source) {
+                        holders.push(target);
+                    }
+                }
+                Mnemonic::Mov if ins.op0_kind() == OpKind::Register => {
+                    let value = ins.try_immediate(1).ok().map(u128::from);
+                    match (ins.op0_register().size(), value) {
+                        (8, Some(value)) => {
+                            values.insert(target, value);
+                        }
+                        (4, Some(value)) => {
+                            values.insert(target, value & 0xffff_ffff);
+                        }
+                        _ => {}
+                    }
+                }
+                Mnemonic::Lea if Slot::of(ins) == Some(slot) => holders.push(target),
+                _ => {}
+            }
+        }
+        if end.is_none() {
+            return Ok(None);
+        }
+        let Some(call) = handed_on else {
+            let at = block
+                .iter()
+                .find(|ins| ends_block(ins))
+                .or(block.last())
+                .map_or(first.ip() as usize, |ins| ins.ip() as usize);
+            return Err(DefaultsError::NotHandedOn { at });
+        };
+        Ok(Some(Defaults {
+            stores: first.ip() as usize..call,
+            bytes,
+            written,
+        }))
+    }
+
+    pub(crate) fn default_fill(
+        functions: &[Vec<Instruction>],
+        size: usize,
+        arguments: &[Register],
+    ) -> Result<Defaults, DefaultsError> {
+        if size > OPTIONS_LIMIT {
+            return Err(DefaultsError::TooLarge(size));
+        }
+        let mut found = Vec::new();
+        for code in functions {
+            let copied = copied_slots(code, size);
+            let mut emulated = None;
+            for (lea, ins) in code.iter().enumerate() {
+                if !Slot::of(ins).is_some_and(|slot| copied.contains(&slot)) {
+                    continue;
+                }
+                let start = code[..lea].iter().rposition(ends_block).map_or(0, |at| at + 1);
+                let end = code[lea..]
+                    .iter()
+                    .position(ends_block)
+                    .map_or(code.len(), |at| lea + at + 1);
+                let block = &code[start..end];
+                if emulated == Some(start) || block.iter().any(Instruction::is_string_instruction) {
+                    continue;
+                }
+                emulated = Some(start);
+                found.extend(emulate(block, lea - start, size, arguments)?);
+            }
+        }
+        match found.len() {
+            0 => Err(DefaultsError::NotFound),
+            1 => Ok(found.remove(0)),
+            count => Err(DefaultsError::NotUnique(count)),
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Held {
+        Value(u64),
+        Frame(i64),
+    }
+
+    // On arm64 part of the fill sits in outlined helpers that end in `ret`, and its slot is copied with x2 = size.
+    pub(crate) fn default_fill_arm64(
+        image: &Image,
+        functions: &[(usize, usize)],
+        size: usize,
+    ) -> Result<Defaults, DefaultsError> {
+        if size > OPTIONS_LIMIT {
+            return Err(DefaultsError::TooLarge(size));
+        }
+        let mut found = Vec::new();
+        for &(start, end) in functions {
+            let mut held: [Option<Held>; 32] = [None; 32];
+            let mut stores: Vec<(usize, i64, usize, Option<u64>)> = Vec::new();
+            let mut unplaced: Vec<usize> = Vec::new();
+            let mut runs: Vec<(i64, Result<Defaults, DefaultsError>)> = Vec::new();
+            let mut copied: Vec<i64> = Vec::new();
+            let mut block = start;
+            for (site, word, ins) in decoded_arm64(image, start, end) {
+                let outlined = match ins {
+                    Ins::Bl(target) => {
+                        let helper = decoded_arm64(image, target, target + 0x80);
+                        helper
+                            .iter()
+                            .position(|&(_, _, ins)| ins == Ins::Ret)
+                            .map(|ret| helper[..ret].to_vec())
+                            .filter(|body| {
+                                body.iter().all(|&(_, word, ins)| {
+                                    !arm64::writes_sp(word)
+                                        && !matches!(
+                                            ins,
+                                            Ins::Bl(_)
+                                                | Ins::B(_)
+                                                | Ins::Br(_)
+                                                | Ins::Blr(_)
+                                                | Ins::BCond { .. }
+                                                | Ins::Cbz { .. }
+                                                | Ins::Tbz { .. }
+                                        )
+                                })
+                            })
+                    }
+                    _ => None,
+                };
+                let steps = outlined.unwrap_or_else(|| vec![(site, word, ins)]);
+                for (at, word, ins) in steps {
+                    let ends = matches!(
+                        ins,
+                        Ins::Bl(_)
+                            | Ins::B(_)
+                            | Ins::Br(_)
+                            | Ins::Blr(_)
+                            | Ins::BCond { .. }
+                            | Ins::Cbz { .. }
+                            | Ins::Tbz { .. }
+                            | Ins::Ret
+                            | Ins::Brk
+                            | Ins::Udf
+                    );
+                    if ends || arm64::writes_sp(word) {
+                        let frames: Vec<(usize, i64)> = held[..8]
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(register, value)| match value {
+                                Some(Held::Frame(slot)) => Some((register, *slot)),
+                                _ => None,
+                            })
+                            .collect();
+                        if let Ins::Bl(target) = ins {
+                            let copies = decoded_arm64(image, target, target + 0x20).iter().any(|&(_, _, ins)| {
+                                ins == Ins::Mov {
+                                    rd: 2,
+                                    imm: size as u64,
+                                }
+                            });
+                            if copies {
+                                copied.extend(
+                                    frames
+                                        .iter()
+                                        .filter(|&&(register, _)| register < 2)
+                                        .map(|&(_, slot)| slot),
+                                );
+                            }
+                        }
+                        let calls = matches!(ins, Ins::Bl(_) | Ins::Blr(_));
+                        for &(_, slot) in frames.iter().filter(|_| calls) {
+                            let inside: Vec<_> = stores
+                                .iter()
+                                .filter(|&&(_, offset, width, _)| {
+                                    offset + width as i64 > slot && offset < slot + size as i64
+                                })
+                                .collect();
+                            if inside.is_empty() {
+                                continue;
+                            }
+                            let unknown = inside.iter().find(|store| store.3.is_none()).map(|store| store.0);
+                            let past = inside
+                                .iter()
+                                .find(|store| store.1 < slot || (store.1 - slot) as usize + store.2 > size);
+                            let run = match (unplaced.first(), unknown, past) {
+                                (Some(&at), _, _) => Err(DefaultsError::UnknownStore { at }),
+                                (None, Some(at), _) => Err(DefaultsError::UnknownValue { at }),
+                                (None, None, Some(&&(at, offset, ..))) => Err(DefaultsError::PastEnd {
+                                    at,
+                                    offset: (offset - slot).max(0) as usize,
+                                    size,
+                                }),
+                                (None, None, None) => {
+                                    let mut bytes = vec![0u8; size];
+                                    let mut written = vec![false; size];
+                                    for &&(_, offset, width, value) in &inside {
+                                        let from = (offset - slot) as usize;
+                                        for byte in 0..width {
+                                            bytes[from + byte] = (value.unwrap_or_default() >> (8 * byte)) as u8;
+                                            written[from + byte] = true;
+                                        }
+                                    }
+                                    Ok(Defaults {
+                                        stores: block..site,
+                                        bytes,
+                                        written,
+                                    })
+                                }
+                            };
+                            runs.push((slot, run));
+                        }
+                        held = [None; 32];
+                        stores.clear();
+                        unplaced.clear();
+                        block = site + 4;
+                        continue;
+                    }
+                    let base = |rn: u8| {
+                        if rn == 31 {
+                            Some(Held::Frame(0))
+                        } else {
+                            held[rn as usize]
+                        }
+                    };
+                    let value = |rt: u8, simd: bool| match (simd, rt) {
+                        (true, _) => None,
+                        (false, 31) => Some(0),
+                        (false, rt) => match held[rt as usize] {
+                            Some(Held::Value(value)) => Some(value),
+                            _ => None,
+                        },
+                    };
+                    let mut placed: Vec<(i64, usize, Option<u64>)> = Vec::new();
+                    let mut moved: Option<(u8, Option<Held>)> = None;
+                    match ins {
+                        Ins::Store {
+                            rt,
+                            rn,
+                            offset,
+                            size,
+                            mode,
+                            simd,
+                        } => {
+                            if let Some(Held::Frame(from)) = base(rn) {
+                                let address = if mode == Addressing::PostIndex {
+                                    from
+                                } else {
+                                    from + offset
+                                };
+                                placed.push((address, size as usize, value(rt, simd)));
+                                if mode != Addressing::Offset {
+                                    moved = Some((rn, Some(Held::Frame(from + offset))));
+                                }
+                            }
+                        }
+                        Ins::StorePair {
+                            rt,
+                            rt2,
+                            rn,
+                            offset,
+                            size,
+                            mode,
+                            simd,
+                        } => {
+                            if let Some(Held::Frame(from)) = base(rn) {
+                                let address = if mode == Addressing::PostIndex {
+                                    from
+                                } else {
+                                    from + offset
+                                };
+                                placed.push((address, size as usize, value(rt, simd)));
+                                placed.push((address + size as i64, size as usize, value(rt2, simd)));
+                                if mode != Addressing::Offset {
+                                    moved = Some((rn, Some(Held::Frame(from + offset))));
+                                }
+                            }
+                        }
+                        Ins::StoreIndexed { rn, .. } => {
+                            if matches!(base(rn), Some(Held::Frame(_))) {
+                                unplaced.push(at);
+                            }
+                        }
+                        Ins::Mov { rd, imm } => moved = Some((rd, Some(Held::Value(imm)))),
+                        Ins::Movk { rd, imm, shift } => {
+                            let merged = match held.get(rd as usize).copied().flatten() {
+                                Some(Held::Value(value)) => {
+                                    Some(Held::Value(value & !(0xffff << shift) | u64::from(imm) << shift))
+                                }
+                                _ => None,
+                            };
+                            moved = Some((rd, merged));
+                        }
+                        Ins::MovReg { rd, rm } => {
+                            moved = Some((
+                                rd,
+                                if rm == 31 {
+                                    Some(Held::Value(0))
+                                } else {
+                                    held[rm as usize]
+                                },
+                            ));
+                        }
+                        Ins::Add {
+                            rd,
+                            rn,
+                            imm,
+                            flags: false,
+                        } => {
+                            let sum = match base(rn) {
+                                Some(Held::Frame(from)) => Some(Held::Frame(from + imm)),
+                                Some(Held::Value(value)) => Some(Held::Value(value.wrapping_add(imm as u64))),
+                                None => None,
+                            };
+                            moved = Some((rd, sum));
+                        }
+                        _ => {}
+                    }
+                    stores.extend(
+                        placed
+                            .into_iter()
+                            .map(|(offset, width, value)| (at, offset, width, value)),
+                    );
+                    for register in 0..31u8 {
+                        if arm64::writes_gpr(word, register) {
+                            held[register as usize] = None;
+                        }
+                    }
+                    if let Some((rd, value)) = moved.filter(|&(rd, _)| rd < 31) {
+                        held[rd as usize] = value;
+                    }
+                }
+            }
+            for (slot, run) in runs {
+                if copied.contains(&slot) {
+                    found.push(run?);
+                }
+            }
+        }
+        match found.len() {
+            0 => Err(DefaultsError::NotFound),
+            1 => Ok(found.remove(0)),
+            count => Err(DefaultsError::NotUnique(count)),
+        }
+    }
+
+    pub(super) fn saved_messages_defaults(
+        image: &Image,
+        routes: &[usize],
+        size: usize,
+    ) -> Result<Defaults, DefaultsError> {
+        let mut functions: Vec<(usize, usize)> = routes
+            .iter()
+            .filter_map(|&route| image.function_bounds(route))
+            .collect();
+        functions.sort_unstable();
+        functions.dedup();
+        if image.arm64 {
+            return default_fill_arm64(image, &functions, size);
+        }
+        let arguments: &[Register] = match arguments::abi(image) {
+            Ok(arguments::Abi::SysV) => &[
+                Register::RDI,
+                Register::RSI,
+                Register::RDX,
+                Register::RCX,
+                Register::R8,
+                Register::R9,
+            ],
+            _ => &[Register::RCX, Register::RDX, Register::R8, Register::R9],
+        };
+        let functions: Vec<Vec<Instruction>> = functions
+            .into_iter()
+            .map(|(start, end)| decoded(image, start, end))
+            .collect();
+        default_fill(&functions, size, arguments)
     }
 
     pub(super) fn resolve(image: &Image) -> Result<Native, String> {
@@ -1461,68 +2364,8 @@ mod native {
         let [(send_bytes, vtable)] = boxed[..] else {
             return Err(format!("send_bytes not unique ({} matches)", boxed.len()));
         };
-        let mut sizes: Vec<usize> = routes
-            .iter()
-            .filter_map(|&route| image.function_bounds(route))
-            .flat_map(|(start, end)| {
-                if image.arm64 {
-                    let scan_memcpy = |from: usize, to: usize| -> Vec<usize> {
-                        let insns = decoded_arm64(image, from, to);
-                        insns
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, &(_, _, ins))| {
-                                let Ins::Mov { rd: 2, imm } = ins else {
-                                    return None;
-                                };
-                                let size = imm as usize;
-                                if !(0x180..=0x400).contains(&size) || size % 8 != 0 {
-                                    return None;
-                                }
-                                let calls = insns[i + 1..]
-                                    .iter()
-                                    .take(4)
-                                    .any(|&(_, _, next)| matches!(next, Ins::Bl(_) | Ins::B(_)));
-                                calls.then_some(size)
-                            })
-                            .collect()
-                    };
-                    let mut out = scan_memcpy(start, end);
-                    for target in callees(image, start) {
-                        if let Some((from, to)) = image.function_bounds(target).filter(|&(from, _)| from == target) {
-                            if to - from <= 32 {
-                                out.extend(scan_memcpy(from, to));
-                            }
-                        }
-                    }
-                    return out;
-                }
-                let code: Vec<_> = Decoder::with_ip(
-                    64,
-                    image.read(start, end - start).unwrap_or_default(),
-                    start as u64,
-                    DecoderOptions::NONE,
-                )
-                .into_iter()
-                .collect();
-                code.windows(4)
-                    .filter(|window| {
-                        window[0].code() == Code::Mov_r32_imm32
-                            && window[0].op0_register() == Register::ECX
-                            && window[1..]
-                                .iter()
-                                .any(|ins| ins.has_rep_prefix() && ins.mnemonic() == Mnemonic::Movsb)
-                    })
-                    .map(|window| window[0].immediate32() as usize)
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        sizes.sort_unstable();
-        sizes.dedup();
-        let [options] = sizes[..] else {
-            return Err(format!("request options size not unique ({} sizes)", sizes.len()));
-        };
-
+        let poll = word(vtable + 0x18).ok_or_else(|| format!("reply poll unreadable in vtable {vtable:#x}"))?;
+        let reply = reply_field(image, poll)?;
         // The future's drop frees the boxed send future, then the arguments.
         let box_drop = if image.arm64 {
             let mut found: Vec<usize> = callees(image, word(vtable).unwrap_or_default())
@@ -1605,13 +2448,7 @@ mod native {
             return Err(format!("Error drop not unique ({} matches)", errors.len()));
         };
 
-        let body = image
-            .find(b"invalid Content-Type")
-            .into_iter()
-            .flat_map(|at| image.lea_refs(at))
-            .collect();
-        let body = function(image, "body builder", body)?;
-        let (parts_content_type, content_type) = content_types(image, body);
+        let (body, layout) = request_options(image, &routes)?;
         Ok(Native {
             send_bytes,
             join_drop: spawn(image)?[1],
@@ -1619,15 +2456,98 @@ mod native {
             error_drop,
             body,
             static_bytes: StaticBytesVtable(static_bytes),
-            options: Shape {
-                size: options,
-                parts_content_type,
-                content_type,
-                flags: flags_offset(image, body),
-            },
+            layout,
             token: token_field(image)?,
             spawn_args: spawn_args(image)?,
+            reply,
         })
+    }
+
+    pub(super) fn request_options(
+        image: &Image,
+        routes: &[usize],
+    ) -> Result<(usize, Result<Layout, LayoutError>), String> {
+        let mut sizes: Vec<usize> = routes
+            .iter()
+            .filter_map(|&route| image.function_bounds(route))
+            .flat_map(|(start, end)| {
+                if image.arm64 {
+                    let scan_memcpy = |from: usize, to: usize| -> Vec<usize> {
+                        let insns = decoded_arm64(image, from, to);
+                        insns
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, &(_, _, ins))| {
+                                let Ins::Mov { rd: 2, imm } = ins else {
+                                    return None;
+                                };
+                                let size = imm as usize;
+                                if !(0x180..=0x400).contains(&size) || !size.is_multiple_of(8) {
+                                    return None;
+                                }
+                                let calls = insns[i + 1..]
+                                    .iter()
+                                    .take(4)
+                                    .any(|&(_, _, next)| matches!(next, Ins::Bl(_) | Ins::B(_)));
+                                calls.then_some(size)
+                            })
+                            .collect()
+                    };
+                    let mut out = scan_memcpy(start, end);
+                    for target in callees(image, start) {
+                        if let Some((from, to)) = image.function_bounds(target).filter(|&(from, _)| from == target) {
+                            if to - from <= 32 {
+                                out.extend(scan_memcpy(from, to));
+                            }
+                        }
+                    }
+                    return out;
+                }
+                let code: Vec<_> = Decoder::with_ip(
+                    64,
+                    image.read(start, end - start).unwrap_or_default(),
+                    start as u64,
+                    DecoderOptions::NONE,
+                )
+                .into_iter()
+                .collect();
+                code.windows(4)
+                    .filter(|window| {
+                        window[0].code() == Code::Mov_r32_imm32
+                            && window[0].op0_register() == Register::ECX
+                            && window[1..]
+                                .iter()
+                                .any(|ins| ins.has_rep_prefix() && ins.mnemonic() == Mnemonic::Movsb)
+                    })
+                    .map(|window| window[0].immediate32() as usize)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        sizes.sort_unstable();
+        sizes.dedup();
+        let [options] = sizes[..] else {
+            return Err(format!("request options size not unique ({} sizes)", sizes.len()));
+        };
+
+        let body = image
+            .find(b"invalid Content-Type")
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+            .collect();
+        let body = function(image, "body builder", body)?;
+        let (parts_content_type, content_type) = content_types(image, body);
+        let builder = request_builder(image, body);
+        let shape = Shape {
+            size: options,
+            parts_content_type,
+            content_type,
+            flags: builder.and_then(|builder| flags_offset(image, builder)),
+            headers: builder.and_then(|builder| headers_offset(image, builder)),
+        };
+        let layout = saved_messages_defaults(image, routes, options)
+            .map_err(LayoutError::Defaults)
+            .and_then(|defaults| Layout::new(shape, defaults));
+        Ok((body, layout))
     }
 
     // external_streaming.rs calls a foreign host the way external does: a default HttpRequest, then
@@ -1844,18 +2764,7 @@ mod native {
     }
 
     pub fn defaults(layout: &Layout) -> Options {
-        let mut options = [0u64; OPTIONS_WORDS];
-        options[layout.tag / 8] = 2;
-        for &at in layout.empty_lists {
-            options[at / 8] = 8;
-        }
-        for &at in layout.none {
-            options[at / 8] = u64::MAX;
-        }
-        for &at in layout.none_dwords {
-            put_bytes(&mut options, at, &u32::MAX.to_le_bytes());
-        }
-        options
+        layout.defaults.clone()
     }
 
     pub(crate) fn fill(
@@ -1889,12 +2798,12 @@ mod native {
         text
     }
 
-    // send_bytes output: -1 Ok (Bytes +0x30, status +0x50), else an Error.
+    // send_bytes output: -1 Ok with the Bytes and status at the reply offsets, else an Error.
     unsafe fn finish(native: &Native, layout: &Layout, out: &mut [u64; 16]) -> Result<Response, String> {
         let words = out.as_mut_ptr();
         if out[0] == OK {
-            let status = *words.cast::<u8>().add(0x50).cast::<u16>();
-            let text = take_bytes(words.add(6));
+            let status = *words.cast::<u8>().add(native.reply.status).cast::<u16>();
+            let text = take_bytes(words.add(native.reply.bytes / 8));
             return Ok(Response {
                 status,
                 headers: Default::default(),
@@ -2380,11 +3289,12 @@ mod tests {
     #[cfg(windows)]
     use std::ffi::c_void;
 
+    use iced_x86::{Instruction, Register};
+
+    use super::native::{Defaults, DefaultsError, Field, Layout, LayoutError, Shape};
     #[cfg(windows)]
     use crate::utils::image::Image;
-    #[cfg(windows)]
-    use crate::utils::pins::Count;
-    use crate::utils::pins::{Offset, Pins, Size};
+    use crate::utils::pins::{Count, Offset, Pins, Size};
 
     #[cfg(windows)]
     #[link(name = "kernel32")]
@@ -2444,7 +3354,9 @@ mod tests {
             let [spawn, join_drop] = super::native::spawn(&image).unwrap();
             let native = super::native::resolve(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
             assert_eq!(native.join_drop, join_drop);
-            assert!(native.layout().is_ok(), "{variable}: {:?}", native.options);
+            if let Err(err) = native.layout() {
+                panic!("{variable}: {err}");
+            }
             let mut pins = Pins::open(&image, "rest.native");
             pins.address("spawn", spawn);
             pins.address("join_drop", join_drop);
@@ -2453,17 +3365,11 @@ mod tests {
             pins.address("error_drop", native.error_drop);
             pins.address("body", native.body);
             pins.address("static_bytes", native.static_bytes.address());
-            let shape = &native.options;
-            pins.pin("options.size", Size(shape.size));
-            pins.pin(
-                "options.parts_content_type_offset",
-                shape.parts_content_type.map(Offset),
-            );
-            pins.pin("options.content_type_offset", shape.content_type.map(Offset));
-            pins.pin("options.flags_offset", shape.flags.map(Offset));
             let token = super::native::token_field(&image).unwrap();
             pins.pin("token.client_offset", Offset(token.client));
             pins.pin("token.no_token_offset", Offset(token.no_token));
+            pins.pin("reply.bytes_offset", Offset(native.reply.bytes));
+            pins.pin("reply.status_offset", Offset(native.reply.status));
             if !image.arm64 {
                 assert_eq!(native.spawn_args, super::native::SpawnArgs::ZeroThenLocation);
             }
@@ -2489,332 +3395,790 @@ mod tests {
         pins.address("header_name", external.header_name);
     }
 
-    const NO_TOKEN_FLAGS: u64 = 0x0000_0101_0000_0001;
-    const LOW_DWORD: u64 = 0xffff_ffff;
-
-    fn filled(layout: &super::native::Layout) -> ([u64; 83], [u64; 3]) {
-        static CONTENT_TYPE: &str = "application/json";
-        static BODY: &[u8] = b"{}";
-        let headers = vec![[1, 2, 3, 4, 5, 6]];
-        let options = super::native::fill(
-            layout,
-            true,
-            CONTENT_TYPE,
-            Some((BODY, super::native::StaticBytesVtable::new(0x5150))),
-            &headers,
-        );
-        let pointers = [CONTENT_TYPE.as_ptr(), BODY.as_ptr(), headers.as_ptr().cast()].map(|at| at as u64);
-        (options, pointers)
-    }
-
     #[test]
-    fn fills_the_218_byte_options() {
-        let (options, [text, body, headers]) = filled(&super::native::OPTIONS_218);
-        let mut expected = [0u64; 83];
-        expected[0x10 / 8] = 2;
-        expected[0xc8 / 8] = 8;
-        for at in [0xd8, 0x120, 0x138, 0x188] {
-            expected[at / 8] = u64::MAX;
-        }
-        expected[0x150 / 8..0x168 / 8].copy_from_slice(&[0, text, 16]);
-        expected[0x168 / 8..0x188 / 8].copy_from_slice(&[0x5150, body, 2, 0]);
-        expected[0x1a0 / 8..0x1b8 / 8].copy_from_slice(&[1, headers, 1]);
-        for at in [0x1c0, 0x1d0, 0x1e0] {
-            expected[at / 8] = LOW_DWORD;
-        }
-        expected[0x208 / 8] = NO_TOKEN_FLAGS;
-        assert_eq!(options, expected);
-    }
-
-    #[test]
-    fn fills_the_258_byte_options() {
-        let (options, [text, body, headers]) = filled(&super::native::OPTIONS_258);
-        let mut expected = [0u64; 83];
-        expected[0] = 2;
-        expected[0xd0 / 8] = 8;
-        expected[0xe8 / 8] = 8;
-        for at in [0xf8, 0x140, 0x158, 0x1a8] {
-            expected[at / 8] = u64::MAX;
-        }
-        expected[0x170 / 8..0x188 / 8].copy_from_slice(&[0, text, 16]);
-        expected[0x188 / 8..0x1a8 / 8].copy_from_slice(&[0x5150, body, 2, 0]);
-        expected[0x1c0 / 8..0x1d8 / 8].copy_from_slice(&[1, headers, 1]);
-        for at in [0x1e0, 0x1f0, 0x200, 0x210] {
-            expected[at / 8] = LOW_DWORD;
-        }
-        expected[0x240 / 8] = NO_TOKEN_FLAGS;
-        assert_eq!(options, expected);
-    }
-
-    #[test]
-    fn fills_the_290_byte_options() {
-        let (options, [text, body, headers]) = filled(&super::native::OPTIONS_290);
-        let mut expected = [0u64; 83];
-        expected[0] = 2;
-        expected[0xf0 / 8] = 8;
-        expected[0x108 / 8] = 8;
-        for at in [0xc8, 0x118, 0x160, 0x178, 0x1c8, 0x1f8] {
-            expected[at / 8] = u64::MAX;
-        }
-        expected[0x190 / 8..0x1a8 / 8].copy_from_slice(&[0, text, 16]);
-        expected[0x1a8 / 8..0x1c8 / 8].copy_from_slice(&[0x5150, body, 2, 0]);
-        expected[0x210 / 8..0x228 / 8].copy_from_slice(&[1, headers, 1]);
-        for at in [0x230, 0x240, 0x250] {
-            expected[at / 8] = LOW_DWORD;
-        }
-        expected[0x280 / 8] = NO_TOKEN_FLAGS;
-        assert_eq!(options, expected);
-    }
-
-    #[test]
-    fn fills_the_298_byte_options() {
-        let (options, [text, body, headers]) = filled(&super::native::OPTIONS_298);
-        let mut expected = [0u64; 83];
-        expected[0] = 2;
-        expected[0xf0 / 8] = 8;
-        expected[0x108 / 8] = 8;
-        for at in [0xc8, 0x118, 0x160, 0x178, 0x1c8, 0x1f8] {
-            expected[at / 8] = u64::MAX;
-        }
-        expected[0x190 / 8..0x1a8 / 8].copy_from_slice(&[0, text, 16]);
-        expected[0x1a8 / 8..0x1c8 / 8].copy_from_slice(&[0x5150, body, 2, 0]);
-        expected[0x210 / 8..0x228 / 8].copy_from_slice(&[1, headers, 1]);
-        for at in [0x230, 0x240, 0x250] {
-            expected[at / 8] = LOW_DWORD;
-        }
-        expected[0x288 / 8] = NO_TOKEN_FLAGS;
-        assert_eq!(options, expected);
-    }
-
-    #[test]
-    fn leaves_content_type_and_headers_unset_without_them() {
-        let options = super::native::fill(&super::native::OPTIONS_258, false, "", None, &[]);
-        assert_eq!(
-            [0x170, 0x188, 0x1c0, 0x240].map(|at| options[at / 8]),
-            [u64::MAX, 0, u64::MAX, 0]
-        );
-        let options = super::native::fill(&super::native::OPTIONS_218, false, "", None, &[]);
-        assert_eq!(
-            [0x150, 0x168, 0x1a0, 0x208].map(|at| options[at / 8]),
-            [u64::MAX, 0, u64::MAX, 0]
-        );
-        let options = super::native::fill(&super::native::OPTIONS_290, false, "", None, &[]);
-        assert_eq!(
-            [0x190, 0x1a8, 0x1c8, 0x210, 0x280].map(|at| options[at / 8]),
-            [u64::MAX, 0, u64::MAX, u64::MAX, 0]
-        );
-        let options = super::native::fill(&super::native::OPTIONS_298, false, "", None, &[]);
-        assert_eq!(
-            [0x190, 0x1a8, 0x1c8, 0x210, 0x280, 0x288].map(|at| options[at / 8]),
-            [u64::MAX, 0, u64::MAX, u64::MAX, 0, 0]
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn defaults_match_the_saved_messages_options() {
-        use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
-        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_PE") else {
-            return;
-        };
-        let mut pins = Pins::open(&image, "rest.defaults");
-        let start = pins.address_by_hand(
-            "store.start",
-            "It is the first of the stores through rdx that fill the default request options in the saved \
-             messages send.",
-        );
-        let end = pins.address_by_hand("store.end", "It is the address just past the last of those stores.");
-        let code = image.read(start, end - start).unwrap();
-        let widest = |register: Register| match register {
-            Register::AL | Register::EAX => Register::RAX,
-            other => other,
-        };
-        let mut registers: std::collections::HashMap<Register, u128> = std::collections::HashMap::new();
-        let mut pushed = 0u64;
-        let mut written = std::collections::BTreeMap::new();
-        for ins in Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE) {
-            match ins.mnemonic() {
-                Mnemonic::Xor | Mnemonic::Xorps => {
-                    registers.insert(widest(ins.op0_register()), 0u128);
-                }
-                Mnemonic::Push => pushed = ins.try_immediate(0).unwrap(),
-                Mnemonic::Pop => {
-                    registers.insert(widest(ins.op0_register()), u128::from(pushed));
-                }
-                _ if ins.op0_kind() == OpKind::Memory && ins.memory_base() == Register::RDX => {
-                    let value = match ins.op1_kind() {
-                        OpKind::Register => registers[&widest(ins.op1_register())],
-                        _ => u128::from(ins.try_immediate(1).unwrap()),
-                    };
-                    let value = match ins.mnemonic() {
-                        Mnemonic::And if value == 0 => 0,
-                        Mnemonic::Or if value == u128::from(u64::MAX) => u128::MAX,
-                        Mnemonic::Mov | Mnemonic::Movups => value,
-                        other => panic!("unexpected store {other:?} at {:#x}", ins.ip()),
-                    };
-                    let at = ins.memory_displacement64() as usize;
-                    for byte in 0..ins.memory_size().size() {
-                        written.insert(at + byte, (value >> (8 * byte)) as u8);
+    fn locates_the_request_options_and_phoenixs_defaults_for_them() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let routes: Vec<usize> = image
+                .find(b"/users/@me/saved-messages")
+                .into_iter()
+                .flat_map(|at| image.lea_refs(at))
+                .collect();
+            let (_, layout) =
+                super::native::request_options(&image, &routes).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let layout = layout.unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let defaults = super::native::saved_messages_defaults(&image, &routes, layout.size).unwrap();
+            let mut pins = Pins::open(&image, "rest.options");
+            pins.pin("size", Size(layout.size));
+            pins.pin("content_type_offset", Offset(layout.content_type));
+            pins.pin("parts_content_type_offset", layout.parts_content_type.map(Offset));
+            pins.pin("body_offset", Offset(layout.body));
+            pins.pin("headers_offset", Offset(layout.headers));
+            pins.pin("flags_offset", Offset(layout.flags));
+            pins.address("defaults.start", defaults.stores.start);
+            pins.address("defaults.call", defaults.stores.end);
+            let written: Vec<(usize, u8)> = defaults.written().collect();
+            pins.pin("defaults.written_bytes", Count(written.len()));
+            let twos: Vec<usize> = written
+                .iter()
+                .filter(|&&(at, byte)| at > layout.flags && byte == 2)
+                .map(|&(at, _)| at)
+                .collect();
+            let [idempotent_retries] = twos[..] else {
+                panic!("{variable}: the idempotent retry limit is not the one 2 past the flags: {twos:x?}");
+            };
+            pins.pin("defaults.idempotent_retries_offset", Offset(idempotent_retries));
+            let filled: Vec<u8> = super::native::defaults(&layout)
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect();
+            assert_eq!(filled[idempotent_retries], 2, "Phoenix's own retry limit is kept");
+            let bytes: std::collections::BTreeMap<usize, u8> = written.iter().copied().collect();
+            let value = |at: usize, len: usize| -> Option<u64> {
+                (at..at + len)
+                    .rev()
+                    .try_fold(0u64, |value, at| Some(value << 8 | u64::from(*bytes.get(&at)?)))
+            };
+            let (mut unset_qwords, mut unset_dwords, mut eights, mut tags, mut others) =
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            for qword in (0..layout.size).step_by(8) {
+                match value(qword, 8) {
+                    Some(u64::MAX) => unset_qwords.push(Offset(qword)),
+                    Some(8) => eights.push(Offset(qword)),
+                    Some(2) => tags.push(qword),
+                    _ => {
+                        for dword in [qword, qword + 4] {
+                            if value(dword, 4) == Some(0xffff_ffff) {
+                                unset_dwords.push(Offset(dword));
+                            } else {
+                                others.extend((dword..dword + 4).filter_map(|at| Some((at, *bytes.get(&at)?))));
+                            }
+                        }
                     }
                 }
-                _ => {}
             }
+            let [tag] = tags[..] else {
+                panic!("{variable}: the defaults do not hold one qword tag of 2: {tags:x?}");
+            };
+            let unexplained: Vec<(usize, u8)> = others
+                .into_iter()
+                .filter(|&(at, byte)| byte != 0 && at != idempotent_retries)
+                .collect();
+            assert_eq!(unexplained, [], "{variable}: every other written byte is 0");
+            pins.pin("defaults.tag_offset", Offset(tag));
+            pins.list("defaults.unset_qword_offsets", unset_qwords);
+            pins.list("defaults.unset_dword_offsets", unset_dwords);
+            pins.list("defaults.eight_qword_offsets", eights);
         }
-        pins.pin("store.written_bytes", Count(written.len()));
-        let layout = super::native::resolve(&image).unwrap().layout().unwrap();
-        let idempotent_retries = match layout.size {
-            0x290 => 0x28d,
-            0x298 => 0x295,
-            size => panic!("no idempotent retry limit offset known for {size:#x} byte options"),
-        };
-        assert_eq!(written.get(&idempotent_retries), Some(&2));
-        let defaults = super::native::defaults(layout);
-        let defaults: Vec<u8> = defaults.iter().flat_map(|word| word.to_le_bytes()).collect();
-        let differing: Vec<usize> = written
+    }
+
+    const WIN64: &[Register] = &[Register::RCX, Register::RDX, Register::R8, Register::R9];
+    const SYSV: &[Register] = &[
+        Register::RDI,
+        Register::RSI,
+        Register::RDX,
+        Register::RCX,
+        Register::R8,
+        Register::R9,
+    ];
+
+    // ASM: xor eax, eax
+    const XOR_EAX: &[u8] = &[0x31, 0xc0];
+    // ASM: mov byte ptr [r10+0x328], al
+    const OTHER_BASE: &[u8] = &[0x41, 0x88, 0x82, 0x28, 0x03, 0x00, 0x00];
+    // ASM: lea rdx, [rbp-0x50]
+    const LEA_RDX: &[u8] = &[0x48, 0x8d, 0x55, 0xb0];
+    // ASM: lea rsi, [rbp-0x50]
+    const LEA_RSI: &[u8] = &[0x48, 0x8d, 0x75, 0xb0];
+    // ASM: mov qword ptr [rdx], 2
+    const TAG: &[u8] = &[0x48, 0xc7, 0x02, 0x02, 0x00, 0x00, 0x00];
+    // ASM: mov qword ptr [rsi], 2
+    const TAG_RSI: &[u8] = &[0x48, 0xc7, 0x06, 0x02, 0x00, 0x00, 0x00];
+    // ASM: push 8 then pop rcx then mov [rdx+0xd8], rcx
+    const LIST: &[u8] = &[0x6a, 0x08, 0x59, 0x48, 0x89, 0x8a, 0xd8, 0x00, 0x00, 0x00];
+    // ASM: xorps xmm0, xmm0 then movups [rdx+0xe0], xmm0
+    const ZEROED: &[u8] = &[0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x82, 0xe0, 0x00, 0x00, 0x00];
+    // ASM: or qword ptr [rdx+0x178], -1
+    const CONTENT_TYPE_NONE: &[u8] = &[0x48, 0x83, 0x8a, 0x78, 0x01, 0x00, 0x00, 0xff];
+    // ASM: or qword ptr [rdx+0x1b0], -1
+    const PARTS_NONE: &[u8] = &[0x48, 0x83, 0x8a, 0xb0, 0x01, 0x00, 0x00, 0xff];
+    // ASM: or qword ptr [rdx+0x1f8], -1
+    const HEADERS_NONE: &[u8] = &[0x48, 0x83, 0x8a, 0xf8, 0x01, 0x00, 0x00, 0xff];
+    // ASM: or dword ptr [rdx+0x218], -1
+    const DWORD_NONE: &[u8] = &[0x83, 0x8a, 0x18, 0x02, 0x00, 0x00, 0xff];
+    // ASM: mov [rdx+0x280], al
+    const FLAGS_280: &[u8] = &[0x88, 0x82, 0x80, 0x02, 0x00, 0x00];
+    // ASM: mov [rdx+0x288], al
+    const FLAGS_288: &[u8] = &[0x88, 0x82, 0x88, 0x02, 0x00, 0x00];
+    // ASM: mov byte ptr [rdx+0x28c], 2
+    const RETRIES: &[u8] = &[0xc6, 0x82, 0x8c, 0x02, 0x00, 0x00, 0x02];
+    // ASM: or qword ptr [rdx+0x190], -1
+    const BODY_NONE: &[u8] = &[0x48, 0x83, 0x8a, 0x90, 0x01, 0x00, 0x00, 0xff];
+    // ASM: or qword ptr [rdx+0x1b8], -1
+    const PARTS_NONE_1B8: &[u8] = &[0x48, 0x83, 0x8a, 0xb8, 0x01, 0x00, 0x00, 0xff];
+    // ASM: add qword ptr [rdx+0xd0], 1
+    const ADD: &[u8] = &[0x48, 0x83, 0x82, 0xd0, 0x00, 0x00, 0x00, 0x01];
+    // ASM: mov [rdx+0xf0], rcx
+    const UNSET_RCX: &[u8] = &[0x48, 0x89, 0x8a, 0xf0, 0x00, 0x00, 0x00];
+    // ASM: mov rax, rdx then and qword ptr [rax+8], 0
+    const SECOND_REGISTER: &[u8] = &[0x48, 0x89, 0xd0, 0x48, 0x83, 0x60, 0x08, 0x00];
+    // ASM: mov qword ptr [rbp-0x48], 0
+    const THROUGH_FRAME: &[u8] = &[0x48, 0xc7, 0x45, 0xb8, 0x00, 0x00, 0x00, 0x00];
+    // ASM: lea rax, [rdx+0x240] then or qword ptr [rax], -1
+    const LEA_FROM_BASE: &[u8] = &[0x48, 0x8d, 0x82, 0x40, 0x02, 0x00, 0x00, 0x48, 0x83, 0x08, 0xff];
+    // ASM: lea rax, [rbp+0x1f0] then or qword ptr [rax], -1
+    const LEA_INSIDE_SLOT: &[u8] = &[0x48, 0x8d, 0x85, 0xf0, 0x01, 0x00, 0x00, 0x48, 0x83, 0x08, 0xff];
+    // ASM: add rdx, 8 then and qword ptr [rdx], 0
+    const ADD_TO_BASE: &[u8] = &[0x48, 0x83, 0xc2, 0x08, 0x48, 0x83, 0x22, 0x00];
+    // ASM: xchg rdx, rax then and qword ptr [rax], 0
+    const XCHG_BASE: &[u8] = &[0x48, 0x92, 0x48, 0x83, 0x20, 0x00];
+    // ASM: push rdx then pop rax then and qword ptr [rax], 0
+    const PUSH_BASE: &[u8] = &[0x52, 0x58, 0x48, 0x83, 0x20, 0x00];
+    // ASM: mov rdx, rbx
+    const OVERWRITE_BASE: &[u8] = &[0x48, 0x89, 0xda];
+    // ASM: lea rbx, [rbp-0x50] then mov qword ptr [rbx], 2
+    const FILL_THROUGH_RBX: &[u8] = &[0x48, 0x8d, 0x5d, 0xb0, 0x48, 0xc7, 0x03, 0x02, 0x00, 0x00, 0x00];
+    // ASM: mov al, 1 then mov byte ptr [rdx+0x280], al
+    const PARTIAL_AL: &[u8] = &[0xb0, 0x01, 0x88, 0x82, 0x80, 0x02, 0x00, 0x00];
+    // ASM: mov byte ptr [rdx+0x280], ah
+    const FROM_AH: &[u8] = &[0x88, 0xa2, 0x80, 0x02, 0x00, 0x00];
+    // ASM: mov ecx, -1 then mov qword ptr [rdx+8], rcx
+    const ECX_ALL_ONES: &[u8] = &[0xb9, 0xff, 0xff, 0xff, 0xff, 0x48, 0x89, 0x4a, 0x08];
+    // ASM: mov rdx, qword ptr [rbp] then and qword ptr [rdx], 0
+    const RELOAD_BASE: &[u8] = &[0x48, 0x8b, 0x55, 0x00, 0x48, 0x83, 0x22, 0x00];
+    // ASM: jmp rax
+    const JMP_RAX: &[u8] = &[0xff, 0xe0];
+    // ASM: call +0
+    const CALL: &[u8] = &[0xe8, 0x00, 0x00, 0x00, 0x00];
+    // ASM: lea rdx, [rbp-0x50] then mov ecx, 0x290 then mov rdi, rdx then rep movsb
+    const COPY_290: &[u8] = &[
+        0x48, 0x8d, 0x55, 0xb0, 0xb9, 0x90, 0x02, 0x00, 0x00, 0x48, 0x89, 0xd7, 0xf3, 0xa4,
+    ];
+
+    fn decoded(code: &[&[u8]]) -> Vec<Instruction> {
+        iced_x86::Decoder::with_ip(64, &code.concat(), 0x1000, iced_x86::DecoderOptions::NONE)
+            .into_iter()
+            .collect()
+    }
+
+    fn run(code: &[&[u8]], size: usize) -> Result<Option<Defaults>, DefaultsError> {
+        let mut code = code.to_vec();
+        code.push(CALL);
+        run_to_its_end(&code, size)
+    }
+
+    fn run_to_its_end(code: &[&[u8]], size: usize) -> Result<Option<Defaults>, DefaultsError> {
+        let block = decoded(code);
+        let lea = block
             .iter()
-            .filter(|&(&at, &byte)| at != idempotent_retries && defaults[at] != byte)
-            .map(|(&at, _)| at)
-            .collect();
-        assert_eq!(differing, Vec::<usize>::new());
-        let unwritten: Vec<usize> = (0..layout.size)
-            .filter(|at| defaults[*at] != 0 && !written.contains_key(at))
-            .collect();
-        assert_eq!(unwritten, Vec::<usize>::new());
+            .position(|ins| ins.code() == iced_x86::Code::Lea_r64_m)
+            .unwrap();
+        super::native::emulate(&block, lea, size, WIN64)
     }
 
-    fn native(options: super::native::Shape) -> super::native::Native {
-        super::native::Native {
-            send_bytes: 0,
-            join_drop: 0,
-            box_drop: 0,
-            error_drop: 0,
-            body: 0,
-            static_bytes: super::native::StaticBytesVtable::new(0),
-            options,
-            token: super::native::TokenField {
-                client: 0x6e8,
-                no_token: 0xf0,
-            },
-            spawn_args: super::native::SpawnArgs::ZeroThenLocation,
-        }
+    fn located(code: &[&[u8]]) -> Defaults {
+        run(code, 0x290).unwrap().unwrap()
     }
 
-    fn shape(size: usize, content_type: Option<usize>, flags: Option<usize>) -> super::native::Shape {
-        super::native::Shape {
-            size,
-            parts_content_type: None,
-            content_type,
-            flags,
-        }
-    }
+    const FILL: [&[u8]; 8] = [
+        XOR_EAX,
+        LEA_RDX,
+        TAG,
+        CONTENT_TYPE_NONE,
+        PARTS_NONE,
+        HEADERS_NONE,
+        FLAGS_280,
+        RETRIES,
+    ];
 
-    fn parts_shape(parts_content_type: Option<usize>, content_type: usize) -> super::native::Shape {
-        super::native::Shape {
-            parts_content_type,
-            ..shape(0x290, Some(content_type), Some(0x280))
+    fn shape(flags: usize) -> Shape {
+        Shape {
+            size: 0x290,
+            parts_content_type: Some(0x1b0),
+            content_type: Some(0x178),
+            flags: Some(flags),
+            headers: Some(0x1f8),
         }
     }
 
     #[test]
-    fn refuses_an_options_size_without_a_layout() {
-        let refused = native(shape(0x238, Some(0x170), Some(0x240))).layout();
-        assert_eq!(refused, Err(super::native::LayoutError::Size(0x238)));
-        assert_eq!(
-            refused.unwrap_err().to_string(),
-            "request options are 0x238 bytes, no layout has that size"
-        );
+    fn models_the_stores_of_a_saved_messages_fill() {
+        let defaults = located(&[
+            XOR_EAX,
+            OTHER_BASE,
+            LEA_RDX,
+            TAG,
+            LIST,
+            ZEROED,
+            CONTENT_TYPE_NONE,
+            DWORD_NONE,
+            FLAGS_280,
+            RETRIES,
+        ]);
+        let mut expected = vec![(0, 2)];
+        expected.extend((1..8).map(|at| (at, 0)));
+        expected.push((0xd8, 8));
+        expected.extend((0xd9..0xf0).map(|at| (at, 0)));
+        expected.extend((0x178..0x180).map(|at| (at, 0xff)));
+        expected.extend((0x218..0x21c).map(|at| (at, 0xff)));
+        expected.extend([(0x280, 0), (0x28c, 2)]);
+        assert_eq!(defaults.written().collect::<Vec<_>>(), expected);
+        assert_eq!(defaults.stores, 0x1000..0x1044);
     }
 
     #[test]
-    fn refuses_a_moved_flag_block() {
-        assert_eq!(
-            native(shape(0x258, Some(0x170), Some(0x248))).layout(),
-            Err(super::native::LayoutError::FlagsMoved {
-                layout: 0x240,
-                code: 0x248
-            })
-        );
+    fn a_block_with_no_store_through_the_slot_is_not_a_fill() {
+        assert_eq!(run(&[XOR_EAX, LEA_RDX, OTHER_BASE], 0x290), Ok(None));
     }
 
     #[test]
-    fn refuses_a_moved_content_type() {
-        assert_eq!(
-            native(shape(0x258, Some(0x150), Some(0x240))).layout(),
-            Err(super::native::LayoutError::ContentTypeMoved {
-                layout: 0x170,
-                code: 0x150
-            })
-        );
-    }
-
-    #[test]
-    fn refuses_a_parts_content_type_the_layout_does_not_have() {
-        assert_eq!(
-            native(parts_shape(None, 0x190)).layout(),
-            Err(super::native::LayoutError::PartsContentTypeMoved {
-                layout: Some(0x1c8),
-                code: None
-            })
-        );
-        assert_eq!(
-            native(parts_shape(Some(0x1d0), 0x190)).layout(),
-            Err(super::native::LayoutError::PartsContentTypeMoved {
-                layout: Some(0x1c8),
-                code: Some(0x1d0)
-            })
-        );
-        let refused = native(super::native::Shape {
-            parts_content_type: Some(0x150),
-            ..shape(0x258, Some(0x170), Some(0x240))
-        })
-        .layout();
+    fn a_store_past_the_options_size_refuses() {
+        let refused = run(&[LEA_RDX, TAG, RETRIES], 0x28c);
         assert_eq!(
             refused,
-            Err(super::native::LayoutError::PartsContentTypeMoved {
-                layout: None,
-                code: Some(0x150)
+            Err(DefaultsError::PastEnd {
+                at: 0x100b,
+                offset: 0x28c,
+                size: 0x28c
             })
         );
         assert_eq!(
             refused.unwrap_err().to_string(),
-            "the body parts content type is at 0x150 in Phoenix, the layout has none"
+            "request defaults: the store at 0x100b writes at 0x28c, past the 0x28c byte options"
+        );
+    }
+
+    #[test]
+    fn an_instruction_the_emulation_does_not_know_refuses_with_its_address() {
+        let refused = run(&[LEA_RDX, TAG, ADD], 0x290);
+        assert_eq!(refused, Err(DefaultsError::UnknownStore { at: 0x100b }));
+        assert_eq!(
+            LayoutError::Defaults(refused.unwrap_err()).to_string(),
+            "request defaults: unknown store at 0x100b"
+        );
+    }
+
+    #[test]
+    fn a_register_the_emulation_does_not_know_refuses_with_its_address() {
+        assert_eq!(
+            run(&[LEA_RDX, UNSET_RCX], 0x290),
+            Err(DefaultsError::UnknownValue { at: 0x1004 })
+        );
+    }
+
+    #[test]
+    fn a_run_with_two_base_registers_refuses() {
+        assert_eq!(
+            run(&[LEA_RDX, TAG, SECOND_REGISTER], 0x290),
+            Err(DefaultsError::TwoBases { at: 0x100e })
+        );
+        assert_eq!(
+            run(&[LEA_RDX, TAG, THROUGH_FRAME], 0x290),
+            Err(DefaultsError::TwoBases { at: 0x100b })
+        );
+    }
+
+    #[test]
+    fn a_pointer_made_from_the_options_that_is_not_followed_refuses() {
+        for derived in [LEA_FROM_BASE, LEA_INSIDE_SLOT, ADD_TO_BASE, XCHG_BASE, PUSH_BASE] {
+            assert_eq!(
+                run(&[LEA_RDX, derived], 0x290),
+                Err(DefaultsError::Derived { at: 0x1004 }),
+                "{derived:02x?}"
+            );
+        }
+        assert_eq!(
+            DefaultsError::Derived { at: 0x1004 }.to_string(),
+            "request defaults: the instruction at 0x1004 makes a pointer from the options that is not followed"
+        );
+    }
+
+    #[test]
+    fn a_run_that_is_not_handed_on_in_a_call_refuses() {
+        assert_eq!(
+            run_to_its_end(&[LEA_RDX, TAG, JMP_RAX], 0x290),
+            Err(DefaultsError::NotHandedOn { at: 0x100b })
+        );
+        assert_eq!(
+            run_to_its_end(&[LEA_RDX, TAG], 0x290),
+            Err(DefaultsError::NotHandedOn { at: 0x1004 })
+        );
+        assert_eq!(
+            run(&[LEA_RDX, TAG, OVERWRITE_BASE], 0x290),
+            Err(DefaultsError::NotHandedOn { at: 0x100e })
+        );
+        assert_eq!(
+            run(&[FILL_THROUGH_RBX], 0x290),
+            Err(DefaultsError::NotHandedOn { at: 0x100b })
+        );
+        let jumped = decoded(&[JMP_RAX, XOR_EAX, LEA_RDX, TAG, JMP_RAX, COPY_290]);
+        assert_eq!(
+            super::native::default_fill(&[jumped], 0x290, WIN64),
+            Err(DefaultsError::NotHandedOn { at: 0x100f })
+        );
+        assert_eq!(
+            DefaultsError::NotHandedOn { at: 0x100f }.to_string(),
+            "request defaults: the run of stores ends at 0x100f without a call that takes the options"
+        );
+    }
+
+    #[test]
+    fn options_in_rsi_are_handed_on_only_under_the_system_v_abi() {
+        let block = decoded(&[LEA_RSI, TAG_RSI, CALL]);
+        let found = super::native::emulate(&block, 0, 0x290, SYSV).unwrap().unwrap();
+        assert_eq!(found.written().next(), Some((0, 2)));
+        assert_eq!(
+            super::native::emulate(&block, 0, 0x290, WIN64),
+            Err(DefaultsError::NotHandedOn { at: 0x100b })
+        );
+    }
+
+    #[test]
+    fn a_partly_written_register_is_not_a_known_value() {
+        assert_eq!(
+            run(&[LEA_RDX, XOR_EAX, PARTIAL_AL], 0x290),
+            Err(DefaultsError::UnknownValue { at: 0x1008 })
+        );
+        assert_eq!(
+            run(&[LEA_RDX, XOR_EAX, FROM_AH], 0x290),
+            Err(DefaultsError::UnknownValue { at: 0x1006 })
+        );
+    }
+
+    #[test]
+    fn a_32_bit_move_clears_the_upper_half() {
+        let written: Vec<(usize, u8)> = located(&[LEA_RDX, ECX_ALL_ONES]).written().collect();
+        assert_eq!(
+            written,
+            [
+                (8, 0xff),
+                (9, 0xff),
+                (10, 0xff),
+                (11, 0xff),
+                (12, 0),
+                (13, 0),
+                (14, 0),
+                (15, 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_register_that_no_longer_holds_the_options_is_not_a_store() {
+        assert_eq!(run(&[LEA_RDX, RELOAD_BASE], 0x290), Ok(None));
+    }
+
+    #[test]
+    fn a_block_that_takes_the_slot_twice_is_one_fill() {
+        let code = decoded(&[JMP_RAX, XOR_EAX, LEA_RDX, TAG, LEA_RDX, TAG, CALL, COPY_290]);
+        let defaults = super::native::default_fill(&[code], 0x290, WIN64).unwrap();
+        assert_eq!(defaults.stores, 0x1002..0x101a);
+    }
+
+    #[test]
+    fn finds_the_fill_by_the_copy_of_its_slot_with_the_options_size() {
+        let function = decoded(&[JMP_RAX, XOR_EAX, LEA_RDX, TAG, CALL, COPY_290]);
+        let found = super::native::default_fill(std::slice::from_ref(&function), 0x290, WIN64).unwrap();
+        assert_eq!(found.stores, 0x1002..0x100f);
+        assert_eq!(
+            super::native::default_fill(std::slice::from_ref(&function), 0x298, WIN64),
+            Err(DefaultsError::NotFound)
+        );
+        assert_eq!(
+            super::native::default_fill(&[function.clone(), function], 0x290, WIN64),
+            Err(DefaultsError::NotUnique(2))
+        );
+        assert_eq!(
+            super::native::default_fill(&[], 0x1008, WIN64),
+            Err(DefaultsError::TooLarge(0x1008))
+        );
+    }
+
+    // ASM: mov w8, #8; str xzr, [sp, #0x2d8]; str x8, [sp, #0x2e0]; mov w8, #2; ret
+    const OUTLINED_LIST: [u32; 5] = [0x5280_0108, 0xf901_6fff, 0xf901_73e8, 0x5280_0048, 0xd65f_03c0];
+    // ASM: add x9, sp, #0x218; mov x10, #-1; str x10, [x9, #0x150]; str w10, [sp, #0x3d8]; ret
+    const OUTLINED_NONE: [u32; 5] = [0x9108_63e9, 0x9280_000a, 0xf900_a92a, 0xb903_dbea, 0xd65f_03c0];
+
+    // ASM: mov x2, #0x218; b to word 0
+    const COPY: [u32; 2] = [0xd280_4302, 0x17ff_fff4];
+
+    fn arm64_fill(run: &[u32]) -> (Vec<u8>, crate::utils::image::Image, usize) {
+        let mut words = vec![0x1400_000d];
+        words.extend(OUTLINED_LIST);
+        words.extend(OUTLINED_NONE);
+        words.extend(COPY);
+        words.extend(run);
+        words.extend([crate::utils::arm64::NOP; 32]);
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let image = crate::utils::image::Image::new(code.as_ptr() as usize, code.len());
+        let start = image.base + 4 * 13;
+        (code, image, start)
+    }
+
+    // ASM: bl from word `from` of the run to word `to` of the image
+    fn bl(from: usize, to: usize) -> u32 {
+        0x9400_0000 | (to.wrapping_sub(13 + from) as u32 & 0x03ff_ffff)
+    }
+
+    #[test]
+    fn follows_the_outlined_helpers_of_an_arm64_fill_into_the_slot_a_call_takes() {
+        let words = [
+            bl(0, 1),
+            // ASM: strb w8, [sp, #0x42e]
+            0x3910_bbe8,
+            bl(2, 6),
+            // ASM: add x0, sp, #0x218
+            0x9108_63e0,
+            bl(4, 0),
+            // ASM: add x0, sp, #0x218
+            0x9108_63e0,
+            bl(6, 11),
+        ];
+        let (_code, image, start) = arm64_fill(&words);
+        let found = super::native::default_fill_arm64(&image, &[(start, start + 4 * words.len())], 0x218).unwrap();
+        let mut expected: Vec<(usize, u8)> = (0xc0..0xc8).map(|at| (at, 0)).collect();
+        expected.push((0xc8, 8));
+        expected.extend((0xc9..0xd0).map(|at| (at, 0)));
+        expected.extend((0x150..0x158).map(|at| (at, 0xff)));
+        expected.extend((0x1c0..0x1c4).map(|at| (at, 0xff)));
+        expected.push((0x216, 2));
+        assert_eq!(found.written().collect::<Vec<_>>(), expected);
+        assert_eq!(found.stores, start..start + 16);
+    }
+
+    #[test]
+    fn an_arm64_fill_with_a_register_it_does_not_know_refuses() {
+        let words = [
+            // ASM: str x9, [sp, #0x220]
+            0xf901_13e9,
+            // ASM: add x0, sp, #0x218
+            0x9108_63e0,
+            bl(2, 11),
+        ];
+        let (_code, image, start) = arm64_fill(&words);
+        assert_eq!(
+            super::native::default_fill_arm64(&image, &[(start, start + 4 * words.len())], 0x218),
+            Err(DefaultsError::UnknownValue { at: start })
+        );
+    }
+
+    #[test]
+    fn an_arm64_fill_no_call_takes_or_that_is_never_copied_is_not_found() {
+        let returned = [
+            // ASM: str xzr, [sp, #0x220]
+            0xf901_13ff,
+            // ASM: add x0, sp, #0x218
+            0x9108_63e0,
+            // ASM: ret
+            0xd65f_03c0,
+        ];
+        let not_copied = [0xf901_13ff, 0x9108_63e0, bl(2, 0)];
+        for words in [returned, not_copied] {
+            let (_code, image, start) = arm64_fill(&words);
+            assert_eq!(
+                super::native::default_fill_arm64(&image, &[(start, start + 4 * words.len())], 0x218),
+                Err(DefaultsError::NotFound)
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_offsets_the_defaults_hold_empty() {
+        let layout = Layout::new(shape(0x280), located(&FILL)).unwrap();
+        let offsets = (
+            layout.size,
+            layout.content_type,
+            layout.parts_content_type,
+            layout.body,
+            layout.headers,
+            layout.flags,
+        );
+        assert_eq!(offsets, (0x290, 0x178, Some(0x1b0), 0x190, 0x1f8, 0x280));
+    }
+
+    #[test]
+    fn accepts_options_without_a_body_parts_content_type() {
+        let mut code = FILL.to_vec();
+        code.remove(4);
+        let layout = Layout::new(
+            Shape {
+                parts_content_type: None,
+                ..shape(0x280)
+            },
+            located(&code),
+        )
+        .unwrap();
+        assert_eq!(
+            (layout.content_type, layout.body, layout.parts_content_type),
+            (0x178, 0x190, None)
+        );
+    }
+
+    #[test]
+    fn a_content_type_reader_that_lands_on_a_slot_the_defaults_do_not_hold_empty_refuses() {
+        let refused = Layout::new(
+            Shape {
+                content_type: Some(0x160),
+                parts_content_type: Some(0x198),
+                ..shape(0x280)
+            },
+            located(&FILL),
+        );
+        assert_eq!(
+            refused,
+            Err(LayoutError::NotEmpty {
+                field: Field::ContentType,
+                offset: 0x160
+            })
+        );
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "Phoenix's request defaults do not hold the content type at 0x160 empty"
+        );
+        let mut no_parts = FILL.to_vec();
+        no_parts.remove(4);
+        assert_eq!(
+            Layout::new(shape(0x280), located(&no_parts)),
+            Err(LayoutError::NotEmpty {
+                field: Field::PartsContentType,
+                offset: 0x1b0
+            })
+        );
+    }
+
+    #[test]
+    fn two_runs_that_differ_only_in_the_flags_slot_give_different_flags_offsets() {
+        let mut moved = FILL;
+        moved[6] = FLAGS_288;
+        let first = Layout::new(shape(0x280), located(&FILL)).unwrap();
+        let second = Layout::new(shape(0x288), located(&moved)).unwrap();
+        assert_eq!((first.flags, second.flags), (0x280, 0x288));
+        assert_eq!(
+            Layout::new(shape(0x288), located(&FILL)),
+            Err(LayoutError::NotEmpty {
+                field: Field::Flags,
+                offset: 0x288
+            })
+        );
+    }
+
+    #[test]
+    fn a_body_slot_the_defaults_write_refuses() {
+        let mut code = FILL.to_vec();
+        code.push(BODY_NONE);
+        assert_eq!(
+            Layout::new(shape(0x280), located(&code)),
+            Err(LayoutError::NotEmpty {
+                field: Field::Body,
+                offset: 0x190
+            })
+        );
+    }
+
+    #[test]
+    fn a_parts_content_type_not_right_after_the_body_refuses() {
+        let mut code = FILL.to_vec();
+        code[4] = PARTS_NONE_1B8;
+        let refused = Layout::new(
+            Shape {
+                parts_content_type: Some(0x1b8),
+                ..shape(0x280)
+            },
+            located(&code),
+        );
+        assert_eq!(
+            refused,
+            Err(LayoutError::BodyUnplaced {
+                parts: 0x1b8,
+                expected: 0x1b0
+            })
+        );
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "the body is placed between the two content types, but the body parts content type is at 0x1b8, not 0x1b0"
+        );
+    }
+
+    #[test]
+    fn refuses_offsets_past_the_options_or_on_top_of_each_other() {
+        let refused = Layout::new(
+            Shape {
+                headers: Some(0x280),
+                ..shape(0x288)
+            },
+            located(&FILL),
+        );
+        assert_eq!(
+            refused,
+            Err(LayoutError::OutOfBounds {
+                field: Field::Headers,
+                offset: 0x280,
+                size: 0x290
+            })
+        );
+        let refused = Layout::new(
+            Shape {
+                headers: Some(0x1b8),
+                ..shape(0x280)
+            },
+            located(&FILL),
+        );
+        assert_eq!(
+            refused,
+            Err(LayoutError::Overlap {
+                first: Field::Headers,
+                second: Field::PartsContentType
+            })
+        );
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "the header list and the body parts content type overlap in the request options"
+        );
+    }
+
+    #[test]
+    fn refuses_a_field_off_its_8_byte_boundary() {
+        let refused = Layout::new(
+            Shape {
+                headers: Some(0x1fc),
+                ..shape(0x280)
+            },
+            located(&FILL),
+        );
+        assert_eq!(
+            refused,
+            Err(LayoutError::Misaligned {
+                field: Field::Headers,
+                offset: 0x1fc
+            })
+        );
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "the header list at 0x1fc is not on an 8 byte boundary"
         );
     }
 
     #[test]
     fn refuses_offsets_it_could_not_read() {
+        let unread = |shape: Shape| Layout::new(shape, located(&FILL));
         assert_eq!(
-            native(shape(0x258, None, Some(0x240))).layout(),
-            Err(super::native::LayoutError::ContentTypeUnread)
+            unread(Shape {
+                content_type: None,
+                ..shape(0x280)
+            }),
+            Err(LayoutError::ContentTypeUnread)
         );
         assert_eq!(
-            native(shape(0x218, Some(0x150), None)).layout(),
-            Err(super::native::LayoutError::FlagsUnread)
+            unread(Shape {
+                flags: None,
+                ..shape(0x280)
+            }),
+            Err(LayoutError::FlagsUnread)
+        );
+        assert_eq!(
+            unread(Shape {
+                headers: None,
+                ..shape(0x280)
+            }),
+            Err(LayoutError::HeadersUnread)
         );
     }
 
     #[test]
-    fn accepts_each_layout_its_code_agrees_with() {
-        assert_eq!(
-            native(shape(0x218, Some(0x150), Some(0x208))).layout(),
-            Ok(&super::native::OPTIONS_218)
+    fn reads_the_header_list_from_its_entry_size() {
+        let header_reads = |bytes: &[u8]| super::native::header_list(&decoded(&[bytes]));
+        // ASM: cmp qword ptr [rdx+0x1f8], -1 then je +0x13 then mov rax, [rdx+0x200] then imul rdi, [rdx+0x208], 0x30
+        let found = [
+            0x48, 0x83, 0xba, 0xf8, 0x01, 0x00, 0x00, 0xff, 0x74, 0x13, 0x48, 0x8b, 0x82, 0x00, 0x02, 0x00, 0x00, 0x48,
+            0x6b, 0xba, 0x08, 0x02, 0x00, 0x00, 0x30,
+        ];
+        assert_eq!(header_reads(&found), Some(0x1f8));
+        // ASM: the same, with a 0x28 byte entry
+        let other_entry = [
+            0x48, 0x83, 0xba, 0xf8, 0x01, 0x00, 0x00, 0xff, 0x74, 0x13, 0x48, 0x8b, 0x82, 0x00, 0x02, 0x00, 0x00, 0x48,
+            0x6b, 0xba, 0x08, 0x02, 0x00, 0x00, 0x28,
+        ];
+        assert_eq!(header_reads(&other_entry), None);
+        // ASM: cmp qword ptr [rdx+0x1e0], -1 then je +0x13 then mov rax, [rdx+0x200] then imul rdi, [rdx+0x208], 0x30
+        let other_list = [
+            0x48, 0x83, 0xba, 0xe0, 0x01, 0x00, 0x00, 0xff, 0x74, 0x13, 0x48, 0x8b, 0x82, 0x00, 0x02, 0x00, 0x00, 0x48,
+            0x6b, 0xba, 0x08, 0x02, 0x00, 0x00, 0x30,
+        ];
+        assert_eq!(header_reads(&other_list), None);
+    }
+
+    #[test]
+    fn reads_the_arm64_header_list_from_its_entry_size() {
+        let reads = |words: &[u32]| {
+            let code: Vec<(usize, u32, crate::utils::arm64::Ins)> = words
+                .iter()
+                .enumerate()
+                .map(|(at, &word)| {
+                    (
+                        0x1000 + 4 * at,
+                        word,
+                        crate::utils::arm64::decode(word, 0x1000 + 4 * at),
+                    )
+                })
+                .collect();
+            super::native::header_list_arm64(&code)
+        };
+        // ASM: ldr x8, [x20, #0x1a0]; cmn x8, #1; b.eq +0x34; ldp x8, x9, [x20, #0x1a8]; add x9, x9, x9, lsl #1;
+        // lsl x22, x9, #4; cbz x22, +0x138; add x23, x8, #0x30
+        let found = [
+            0xf940_d288,
+            0xb100_051f,
+            0x5400_01a0,
+            0xa95a_a688,
+            0x8b09_0529,
+            0xd37c_ed36,
+            0xb400_09b6,
+            0x9100_c117,
+        ];
+        assert_eq!(reads(&found), Some(0x1a0));
+        let mut other_entry = found;
+        // ASM: add x23, x8, #0x28
+        other_entry[7] = 0x9100_a117;
+        assert_eq!(reads(&other_entry), None);
+    }
+
+    #[test]
+    fn fills_the_fields_it_sets_over_phoenixs_defaults() {
+        static CONTENT_TYPE: &str = "application/json";
+        static BODY: &[u8] = b"{}";
+        let layout = Layout::new(shape(0x280), located(&FILL)).unwrap();
+        let headers = vec![[1, 2, 3, 4, 5, 6]];
+        let options = super::native::fill(
+            &layout,
+            true,
+            CONTENT_TYPE,
+            Some((BODY, super::native::StaticBytesVtable::new(0x5150))),
+            &headers,
         );
-        assert_eq!(
-            native(shape(0x258, Some(0x170), Some(0x240))).layout(),
-            Ok(&super::native::OPTIONS_258)
-        );
-        assert_eq!(
-            native(parts_shape(Some(0x1c8), 0x190)).layout(),
-            Ok(&super::native::OPTIONS_290)
-        );
-        assert_eq!(
-            native(super::native::Shape {
-                parts_content_type: Some(0x1c8),
-                ..shape(0x298, Some(0x190), Some(0x288))
-            })
-            .layout(),
-            Ok(&super::native::OPTIONS_298)
-        );
+        let [text, body, list] = [CONTENT_TYPE.as_ptr(), BODY.as_ptr(), headers.as_ptr().cast()].map(|at| at as u64);
+        let mut expected = vec![0u64; 0x52];
+        expected[0] = 2;
+        expected[0x178 / 8..0x178 / 8 + 3].copy_from_slice(&[0, text, 16]);
+        expected[0x190 / 8..0x190 / 8 + 4].copy_from_slice(&[0x5150, body, 2, 0]);
+        expected[0x1b0 / 8] = u64::MAX;
+        expected[0x1f8 / 8..0x1f8 / 8 + 3].copy_from_slice(&[1, list, 1]);
+        expected[0x280 / 8] = 0x0000_0101_0000_0001;
+        expected[0x288 / 8] = 0x0000_0002_0000_0000;
+        assert_eq!(options, expected);
+    }
+
+    #[test]
+    fn leaves_content_type_and_headers_unset_without_them() {
+        let layout = Layout::new(shape(0x280), located(&FILL)).unwrap();
+        let options = super::native::fill(&layout, false, "", None, &[]);
+        let read: Vec<u64> = [0x178, 0x190, 0x1b0, 0x1f8, 0x280]
+            .iter()
+            .map(|at| options[at / 8])
+            .collect();
+        assert_eq!(read, [u64::MAX, 0, u64::MAX, u64::MAX, 0]);
+        assert_eq!(options, super::native::defaults(&layout));
     }
 
     #[cfg(windows)]
