@@ -1453,12 +1453,8 @@ fn on_user_area_click(arg: &'static str) {
     };
     {
         let app = gpui::click_app();
-        if !app.is_null() {
-            if owner == "MicLoopbackTester" {
-                crate::patches::mic_loopback_tester::toggle_mic_loopback(app);
-            } else if owner == "AltKrispSwitch" {
-                crate::patches::alt_krisp_switch::toggle_alt_krisp(app);
-            }
+        if !app.is_null() && owner == "MicLoopbackTester" {
+            crate::patches::mic_loopback_tester::toggle_mic_loopback(app);
         }
     }
     let ctx = crate::api::extensions::live_context();

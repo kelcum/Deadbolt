@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{MemorySize, Mnemonic, OpKind, Register};
 
@@ -15,7 +15,6 @@ use crate::utils::image::Image;
 
 static ALT_KRISP_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static VOICE_PROC_PATCH_FN: AtomicUsize = AtomicUsize::new(0);
-static ALT_KRISP_ACTIVE: AtomicBool = AtomicBool::new(true);
 
 #[derive(Debug, Clone, Copy)]
 pub struct AltKrispSwitchTargets {
@@ -291,27 +290,11 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
     })
 }
 
-pub fn toggle_alt_krisp(app: *mut c_void) {
-    if app.is_null() {
-        return;
-    }
-    let patch_fn = VOICE_PROC_PATCH_FN.load(Ordering::Acquire);
-    if patch_fn == 0 {
-        return;
-    }
-    let next = !ALT_KRISP_ACTIVE.load(Ordering::Relaxed);
-    ALT_KRISP_ACTIVE.store(next, Ordering::Relaxed);
-    let patch: [u8; 4] = [2, 0, u8::from(next), 2];
-    let f: extern "C-unwind" fn(*mut c_void, u32, u8, *const [u8; 4]) = unsafe { std::mem::transmute(patch_fn) };
-    f(app, 0x0000_0101, 1, &patch);
-}
-
 fn switch_alt_krisp(checked: u8, app: *mut c_void) -> bool {
     if !app.is_null() && settings_model::get_or("plugins.AltKrispSwitch.enabled", false) {
         let patch_fn = VOICE_PROC_PATCH_FN.load(Ordering::Acquire);
         if patch_fn != 0 {
             let krisp_on = (checked & 1) != 0;
-            ALT_KRISP_ACTIVE.store(krisp_on, Ordering::Relaxed);
             // `[echo_cancellation=None(2), noise_suppression=Some(false)(0), noise_cancellation=Some(krisp_on), agc=None(2)]`
             let patch: [u8; 4] = [2, 0, u8::from(krisp_on), 2];
             let f: extern "C-unwind" fn(*mut c_void, u32, u8, *const [u8; 4]) =
