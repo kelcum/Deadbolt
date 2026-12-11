@@ -331,7 +331,7 @@ fn change(key: &str, value: impl FnOnce(&Setting) -> Option<Value>) {
 }
 
 // Button arguments are "<key> <choice index>" or "<key> <step>".
-fn choose(arg: &'static str) {
+pub(crate) fn choose(arg: &'static str) {
     let Some((key, index)) = arg.rsplit_once(' ') else {
         return;
     };
@@ -392,6 +392,19 @@ fn parse_edit(default: Literal, text: &str) -> Option<Value> {
         Literal::Custom(_) => serde_json::from_str::<Value>(text.trim()).ok(),
         _ => Some(Value::from(text)),
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn menu_setting_available(setting: &Setting) -> bool {
+    setting.requires.is_none_or(|key| settings_model::get_or(key, false))
+}
+
+#[cfg(windows)]
+pub(crate) fn toggle_menu_setting(key: &'static str) {
+    change(key, |setting| {
+        if !menu_setting_available(setting) { return None; }
+        setting.value().as_bool().map(|checked| Value::Bool(!checked))
+    });
 }
 
 fn edit(key: &'static str, text: &str) {
@@ -1718,7 +1731,7 @@ fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting) -
 }
 
 // The body of Phoenix's modal for a plugin, laid out like Equicord's PluginModal.
-fn modal(g: &Gpui, name: &'static str) -> Div {
+pub(crate) fn modal(g: &Gpui, name: &'static str) -> Div {
     *MODAL_PLUGIN.lock().unwrap_or_else(|err| err.into_inner()) = Some(name);
     let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
         return g.div();

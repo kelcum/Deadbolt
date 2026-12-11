@@ -1,3 +1,5 @@
+#[cfg(windows)]
+pub(crate) mod menu_navigation;
 mod locate;
 mod modal;
 mod widgets;
@@ -27,6 +29,8 @@ pub use modal::{
 #[cfg(any(windows, target_os = "macos"))]
 pub use modal::ViewRefusal;
 pub use widgets::Choice;
+#[cfg(windows)]
+pub(crate) use widgets::MenuMark;
 
 #[repr(C, align(8))]
 pub struct Div([u8; 0x88]);
@@ -117,10 +121,12 @@ unsafe extern "C-unwind" fn on_button_for(
     unsafe {
         let [click, arg, len] = *action;
         let click: fn(&'static str) = transmute(click);
-        click(std::str::from_utf8_unchecked(std::slice::from_raw_parts(
-            arg as *const u8,
-            len,
-        )));
+        let arg = std::str::from_utf8_unchecked(std::slice::from_raw_parts(arg as *const u8, len));
+        #[cfg(windows)]
+        if arg.starts_with("equicord-header-") {
+            return with_window(app, _window, || click(arg));
+        }
+        click(arg);
     }
 }
 
@@ -140,6 +146,8 @@ static HOVER: OnceLock<(usize, usize, usize, Option<usize>)> = OnceLock::new();
 static OVERLAY: OnceLock<(usize, usize)> = OnceLock::new();
 // Interactivity mouse_down_listeners and element_id offsets, the Window rendered view stack
 // (ptr, len) offsets and App::notify. See docs/re/select.md.
+#[cfg(windows)]
+static MENU_MOVEMENT: OnceLock<usize> = OnceLock::new();
 static DISMISS: OnceLock<(usize, usize, [usize; 2], usize)> = OnceLock::new();
 const STYLE_REFINEMENT_SIZE: usize = 0x280;
 // App's clipboard read, ClipboardItem::text and the drops of the item and the text.
@@ -898,9 +906,10 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
     let [paint] = paints[..] else {
         return Err(format!("Interactivity::paint not unique ({} functions)", paints.len()));
     };
-    let mouse_down = body(paint)
+    let paint = body(paint);
+    let mut listeners = paint
         .windows(2)
-        .find_map(|window| {
+        .filter_map(|window| {
             let [vec, len] = window else { return None };
             (vec.mnemonic() == Mnemonic::Lea
                 && !matches!(vec.memory_base(), Register::RSP | Register::RBP | Register::RIP)
@@ -908,9 +917,13 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
                 && len.op1_kind() == OpKind::Memory
                 && len.memory_base() == vec.memory_base()
                 && len.memory_displacement64() == vec.memory_displacement64() + 0x10)
-                .then(|| vec.memory_displacement64() as usize)
-        })
-        .ok_or("mouse_down_listeners missing")?;
+                .then(|| (vec.memory_base(), vec.memory_displacement64() as usize))
+        });
+    let (_base, mouse_down) = listeners.next().ok_or("mouse_down_listeners missing")?;
+    #[cfg(windows)]
+    if listeners.take(3).eq((1..=3).map(|i| (_base, mouse_down + i * size_of::<Vec<usize>>()))) {
+        let _ = MENU_MOVEMENT.set(mouse_down + 3 * size_of::<Vec<usize>>());
+    }
     // Drawable<Div>::request_layout first checks the Div's element_id for None.
     let code = image.code().ok_or("code section missing")?;
     let element_id = body(into_any)
@@ -1762,7 +1775,7 @@ impl Gpui {
     ) -> Div {
         let box_size = if title_bar { 20.0 } else { 24.0 };
         let icon_size = button.icon_size.unwrap_or(16.0).clamp(1.0, box_size);
-        let color = [0.646, 0.04, 0.604, 1.0];
+        let color = if button.selected { [0.0, 0.0, 0.83, 1.0] } else { [0.646, 0.04, 0.604, 1.0] };
         let hover = [0.0, 0.0, 0.83, 1.0];
         let mut cell = if button.disabled {
             self.hover_icon(button.icon, icon_size, color, color)

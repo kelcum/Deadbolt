@@ -132,6 +132,7 @@ fn on_attach() {
     #[cfg(all(windows, target_arch = "x86_64"))]
     if let Some(image) = host.as_ref() {
         status.push(components::title_bar_buttons::install(image));
+        status.push(patches::middle_click_tweaks::install_toolbox_input(image));
     }
     status.push(host.as_ref().map_or_else(
         || "user_area: host image not found".to_owned(),

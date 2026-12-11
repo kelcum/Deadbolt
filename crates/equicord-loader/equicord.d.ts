@@ -205,6 +205,8 @@ declare namespace Equicord {
         onBeforeMessageSend?(channelId: string, message: Equicord.OutgoingMessage): void | Equicord.Cancel;
         /** Runs before a message edit is saved. Change message.content to rewrite it, return { cancel: true } to stop it. */
         onBeforeMessageEdit?(channelId: string, messageId: string, message: Equicord.EditedMessage): void | Equicord.Cancel;
+        /** Labelled quick actions shown in Equicord Toolbox. */
+        toolboxActions?: Record<string, () => void>;
         /** Runs before any Discord REST request is sent. Mutate request.body to rewrite JSON, return { cancel: true } to cancel. */
         onBeforeRestRequest?(request: Equicord.OutgoingRestRequest): void | Equicord.Cancel;
         /** Declarative slash commands registered automatically while the plugin is running. */

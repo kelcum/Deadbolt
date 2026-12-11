@@ -57,7 +57,7 @@ fn open_themes_folder(_: &'static str) {
     super::equicord::open(dir.as_os_str());
 }
 
-fn open_quick_css_file(_: &'static str) {
+pub(crate) fn open_quick_css_file(_: &'static str) {
     let path = styles::quick_css_file_path();
     if !path.exists() {
         let _ = styles::set_quick_css(

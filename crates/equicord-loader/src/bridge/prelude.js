@@ -1,6 +1,8 @@
 (function (host, manifest) {
     "use strict";
 
+    const toolboxActions = new Map();
+
     const handlers = { before: new Map(), after: new Map() };
     const timers = new Map();
     const requests = new Map();
@@ -617,6 +619,9 @@
     const definePlugin = definition => {
         if (plugin) throw new Error("definePlugin was already called");
         plugin = definition;
+        for (const [label, run] of Object.entries(definition.toolboxActions ?? {})) {
+            if (label.trim() && typeof run === "function") toolboxActions.set(label, run);
+        }
         const settings = Object.entries(definition.settings?.def ?? {}).map(([key, def]) => ({
             key,
             label: key.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase()),
@@ -1737,6 +1742,8 @@
     defineLazy("Intl", buildIntl);
 
     return {
+        toolboxLabels: () => [...toolboxActions.keys()],
+        toolboxClick: (label) => toolboxActions.get(label)?.(),
         ready: () => plugin !== null,
         start() {
             for (const kind of ["before", "after"]) {

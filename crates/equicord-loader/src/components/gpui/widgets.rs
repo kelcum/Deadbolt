@@ -10,6 +10,50 @@ use super::{
     STYLE_REFINEMENT_SIZE,
 };
 
+#[cfg(windows)]
+use super::menu_navigation::{self, Item};
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+pub(crate) enum MenuMark { None, Submenu, Checkbox(bool), Radio(bool) }
+#[cfg(windows)]
+type MenuAction = fn(&'static str);
+#[cfg(windows)]
+static MENU_MODAL_CALLBACK: CallbackVtable = CallbackVtable::new(open_menu_modal as *const c_void);
+#[cfg(windows)]
+static SUBMENU_HOVER: CallbackVtable = CallbackVtable::new(submenu_hover as *const c_void);
+
+#[cfg(windows)]
+fn menu_border(style: &Style, color: [f32;4]) {
+    style.put(style.layout.border_color, 1u32);
+    style.put(style.layout.border_color + 4, color);
+}
+#[cfg(windows)]
+fn modal_action(title: &'static str, content: super::modal::Content) -> ([usize;3], &'static CallbackVtable) {
+    ([content as usize, title.as_ptr() as usize, title.len()], &MENU_MODAL_CALLBACK)
+}
+
+#[cfg(windows)]
+unsafe extern "C-unwind" fn open_menu_modal(action: *const [usize;3], _event: *const c_void, _window: *mut c_void, app: *mut c_void) {
+    // SAFETY: modal_action stores the content function and the static title in this capture.
+    let (content, title) = unsafe {
+        let [content, pointer, len] = *action;
+        (transmute::<usize, super::modal::Content>(content), std::str::from_utf8_unchecked(std::slice::from_raw_parts(pointer as *const u8, len)))
+    };
+    super::modal::open_view_modal(app, title, content);
+}
+
+#[cfg(windows)]
+unsafe extern "C-unwind" fn submenu_hover(action: *const [usize;3], event: *const [f32;2], phase:u8, hitbox:*const u8, window:*mut c_void, app:*mut c_void) {
+    if phase != 1 { return; }
+    // SAFETY: native mouse movement provides event coordinates and the hitbox bounds and clip.
+    let ([x,y], bounds) = unsafe { (*event, hitbox.add(8).cast::<[[f32;4];2]>().read_unaligned()) };
+    if bounds.into_iter().all(|[left,top,width,height]| x >= left && x < left+width && y >= top && y < top+height) {
+        menu_navigation::mouse_navigation();
+        // SAFETY: both listeners use the native Captured button action ABI.
+        unsafe { super::on_button_for(action, event.cast(), window, app) };
+    }
+}
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
 const FIELD: [f32; 4] = [0.65, 0.08, 0.52, 0.08];
@@ -331,7 +375,133 @@ pub struct Choice {
     pub icon: Option<&'static str>,
 }
 
+#[cfg(windows)]
+use super::MENU_MOVEMENT;
+
 impl Gpui {
+    #[cfg(windows)]
+    pub(crate) fn menu_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        mark: MenuMark,
+        selected: bool,
+        click: MenuAction,
+    ) -> Div {
+        let action = [click as usize, id.as_ptr() as usize, id.len()];
+        let has_submenu = matches!(mark, MenuMark::Submenu);
+        let focused = menu_navigation::record(Item {
+            id,
+            click: Some((action, &BUTTON_FOR_CALLBACK)),
+            enter: has_submenu.then_some((click, id)),
+        });
+        let mut row = self.menu_surface(label, &mark, selected || focused);
+        if has_submenu && !selected {
+            self.menu_hover(&mut row, action);
+        }
+        self.pressable(row, id, action, &BUTTON_FOR_CALLBACK)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn menu_modal_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        title: &'static str,
+        content: super::modal::Content,
+        submenu: Option<(bool, MenuAction)>,
+    ) -> Div {
+        let mark = if submenu.is_some() {
+            MenuMark::Submenu
+        } else {
+            MenuMark::None
+        };
+        let click = Some(modal_action(title, content));
+        let focused = menu_navigation::record(Item {
+            id,
+            click,
+            enter: submenu.map(|(_, enter)| (enter, label)),
+        });
+        let selected = submenu.is_some_and(|(selected, _)| selected);
+        let mut row = self.menu_surface(label, &mark, selected || focused);
+        if let Some((false, enter)) = submenu {
+            self.menu_hover(&mut row, [enter as usize, label.as_ptr() as usize, label.len()]);
+        }
+        match click {
+            Some((action, callback)) => self.pressable(row, id, action, callback),
+            None => row,
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn disabled_menu_row(&self, label: &'static str, mark: MenuMark) -> Div {
+        self.style(self.menu_surface(label, &mark, false), |style| { style.put(style.layout.opacity, 1u32); style.put(style.layout.opacity + 4, 0.5f32); })
+    }
+
+    #[cfg(windows)]
+    fn menu_hover(&self, row: &mut Div, action: [usize; 3]) {
+        if let Some(&movement) = MENU_MOVEMENT.get() {
+            // SAFETY: menu rows are fresh Divs with an empty native movement listener list.
+            unsafe { row.add_mouse_listener(movement, action, &SUBMENU_HOVER) };
+        }
+    }
+
+    #[cfg(windows)]
+    fn menu_surface(&self, label: &'static str, mark: &MenuMark, selected: bool) -> Div {
+        // The original menu's selected fill is #35353b at full opacity.
+        const SELECTED: [f32; 4] = [2.0 / 3.0, 0.05357, 56.0 / 255.0, 1.0];
+        const MARK_BORDER: [f32; 4] = [2.0 / 3.0, 0.02, 113.0 / 255.0, 1.0];
+        let row = self.style(self.flex(self.div()), |style| {
+            style.put(style.layout.align_items, CENTER);
+            style.put(style.layout.justify_content, SPACE_BETWEEN);
+            style.px::<1>(style.layout.size + 8, 26.0);
+            style.put(style.layout.flex_shrink, 1u64);
+            style.px::<1>(style.layout.padding + 8, 8.0);
+            style.px::<1>(style.layout.padding + 24, 8.0);
+            style.px::<4>(style.layout.corner_radii, 4.0);
+            if selected {
+                style.background(SELECTED);
+            }
+        });
+        let mut row = self.child(row, self.text(label, 11.0, 600.0, TEXT));
+        let mark = match *mark {
+            MenuMark::None => None,
+            MenuMark::Submenu => Some(self.hover_icon("icons/ChevronSmallRight.svg", 14.0, MUTED, TEXT)),
+            MenuMark::Radio(checked) => {
+                let circle = self.style(self.div(), |style| {
+                    style.px::<2>(style.layout.size, 16.0);
+                    style.px::<4>(style.layout.corner_radii, 8.0);
+                    style.px::<4>(style.layout.border_widths, if checked { 4.0 } else { 1.0 });
+                    menu_border(&style, if checked { BRAND } else { MARK_BORDER });
+                });
+                Some(circle)
+            }
+            MenuMark::Checkbox(checked) => {
+                let square = self.style(self.div(), |style| {
+                    style.px::<2>(style.layout.size, 16.0);
+                    style.px::<4>(style.layout.corner_radii, 4.0);
+                    style.px::<4>(style.layout.border_widths, 1.0);
+                    menu_border(&style, if checked { BRAND } else { MARK_BORDER });
+                    if checked {
+                        style.background(BRAND);
+                    }
+                });
+                Some(if checked {
+                    self.svg_layer(square, CHECK, |style| {
+                        style.px::<4>(style.layout.inset, 2.0);
+                        style.px::<2>(style.layout.size, 9.0);
+                    })
+                } else {
+                    square
+                })
+            }
+        };
+        if let Some(mark) = mark {
+            row = self.child(row, mark);
+        }
+        self.hover_background(row, SELECTED)
+    }
+
     // Makes content clickable with a transparent Mana button over it. A run of em spaces
     // makes the button wider than any row, and content clips it.
     fn pressable(&self, content: Div, id: &'static str, action: [usize; 3], vtable: &'static CallbackVtable) -> Div {
@@ -695,6 +865,42 @@ impl Gpui {
 
     /// Attach a native GPUI vertical scroll container with an independent per-`id` scroll offset
     /// (powered by GPUI's `Interactivity::scroll_offset` + `overflow: [Hidden, Scroll]`).
+    #[cfg(windows)]
+    pub(crate) fn menu_scroll(&self, content: Div, key: &'static str, height: f32) -> Div {
+        self.scroll_box(key, Some(height), None, None, false, content)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn reset_menu_scroll(&self, key: &'static str) {
+        self.menu_offset(key, |offset| *offset = 0.0);
+    }
+
+    #[cfg(windows)]
+    fn menu_offset<R>(&self, key: &'static str, update: impl FnOnce(&mut f32) -> R) -> Option<R> {
+        let handles = SCROLL_BOXES.lock().unwrap_or_else(|error| error.into_inner());
+        let &address = handles.get(key)?;
+        // SAFETY: the map owns the scroll ref, and the menu callback runs on the GPUI thread.
+        unsafe {
+            let data = address as *mut u8;
+            if data.add(0x10).cast::<isize>().read() != 0 { return None; }
+            Some(update(&mut *data.add(0x1c).cast::<f32>()))
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn menu_scroll_offset(&self, key: &'static str) -> f32 {
+        self.menu_offset(key, |offset| *offset).unwrap_or(0.0)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn reveal_menu_row(&self, key: &'static str, height: f32, row: f32, index: usize) {
+        self.menu_offset(key, |offset| {
+            let top = row * index as f32;
+            if top < -*offset { *offset = -top; }
+            else if top + row > height - *offset { *offset = height - top - row; }
+        });
+    }
+
     pub fn scroll_box(
         &self,
         id: &'static str,

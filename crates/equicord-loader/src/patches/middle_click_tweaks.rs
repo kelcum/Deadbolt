@@ -285,6 +285,26 @@ type DispatchEvent = extern "Rust" fn(*mut c_void, *const u8, *mut c_void) -> (b
 
 #[cfg(target_arch = "x86_64")]
 extern "Rust" fn dispatch_event_detour(window: *mut c_void, event: *const u8, cx: *mut c_void) -> (bool, bool) {
+    #[cfg(windows)]
+    if crate::plugins::equicord_toolbox::PLUGIN.enabled() {
+        // SAFETY: the validated dispatch entry receives a PlatformInput; key-down owns these String and modifier fields.
+        let handled = std::panic::catch_unwind(|| unsafe {
+            if event.cast::<u32>().read() != 7 || event.add(0x38).cast::<u32>().read_unaligned() != 0 {
+                return false;
+            }
+            let key = event.add(0x10).cast::<*const u8>().read_unaligned();
+            let size = event.add(0x18).cast::<usize>().read_unaligned();
+            if key.is_null() || !(1..=8).contains(&size) { return false; }
+            let Ok(key) = std::str::from_utf8(std::slice::from_raw_parts(key, size)) else { return false };
+            if key == "escape" {
+                crate::components::gpui::with_input_app(cx, crate::plugins::equicord_toolbox::dismiss_on_escape);
+                return false;
+            }
+            matches!(key, "left" | "right" | "up" | "down" | "enter")
+                && crate::components::gpui::with_input_app(cx, || crate::plugins::equicord_toolbox::navigate(key, window, cx))
+        }).unwrap_or(false);
+        if handled { return (false, true); }
+    }
     // SAFETY: event is the PlatformInput being dispatched. Its kind is a u32 at 0, and a
     // mouse_down or mouse_up keeps its button at BUTTON.
     if unsafe { matches!(event.cast::<u32>().read(), MOUSE_DOWN | MOUSE_UP) && event.add(BUTTON).read() == MIDDLE } {
@@ -319,6 +339,22 @@ extern "C-unwind" fn open_url_detour(platform: *const c_void, url_ptr: *const u8
     original(platform, url_ptr, url_len);
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn install_toolbox_input(image: &Image) -> String {
+    if DISPATCH_EVENT_TRAMP.load(Ordering::Acquire) != 0 {
+        return "toolbox keyboard: ready".into();
+    }
+    let target = match locate_dispatch_event(image).and_then(|at| x86_entry(image, at, 3)) {
+        Ok(at) => at,
+        Err(error) => return format!("toolbox keyboard: {error}"),
+    };
+    // SAFETY: the shared dispatch locator validates all three arguments.
+    match unsafe { Hook::install(target, dispatch_event_detour as *const () as usize, &DISPATCH_EVENT_TRAMP) } {
+        Ok(hook) => { std::mem::forget(hook); "toolbox keyboard: ready".into() }
+        Err(error) => format!("toolbox keyboard: {error}"),
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> String {
     let (dispatch_event, open_url) = match entries(image) {
@@ -329,6 +365,13 @@ pub fn install(image: &Image) -> String {
         OpenUrl::Target(target) => (target, open_target_detour as *const () as usize),
         OpenUrl::Platform(target) => (target, open_url_detour as *const () as usize),
     };
+    if DISPATCH_EVENT_TRAMP.load(Ordering::Acquire) != 0 {
+        // SAFETY: the dispatch hook is already shared; the validated URL wrapper still needs its own hook.
+        return match unsafe { Hook::install(open_url, open_url_detour, &OPEN_URL_TRAMP) } {
+            Ok(hook) => { std::mem::forget(hook); "MiddleClickTweaks: reused input dispatch and installed URL hook".into() }
+            Err(error) => format!("MiddleClickTweaks: {error}"),
+        };
+    }
     // SAFETY: dispatch_event starts Window::dispatch_event(&mut Window, PlatformInput, &mut App),
     // which returns (bool, bool) in two registers like the detour. open_url starts open_target(&String)
     // returning io::Result<()> on Windows, or LinuxPlatform::open_url(&self, &str) on Linux. None

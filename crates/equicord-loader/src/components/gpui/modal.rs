@@ -100,7 +100,7 @@ static CURRENT_MODAL_SIZE: AtomicU8 = AtomicU8::new(MODAL_SIZE_LG);
 #[repr(C, align(16))]
 struct ModalBuffer([u8; 0x400]);
 
-type Content = fn(&Gpui, &'static str) -> Div;
+pub(super) type Content = fn(&Gpui, &'static str) -> Div;
 
 static MODALS: OnceLock<Modals> = OnceLock::new();
 static CONFIRM: OnceLock<Confirm> = OnceLock::new();
@@ -4411,6 +4411,63 @@ pub fn remember_workspace(view: *const u8, app: *mut c_void) {
     }
 }
 
+fn create_field(inputs: &Inputs, app: usize, window: usize, value: &str, placeholder: &str) -> Option<Field> {
+    // SAFETY: the native FieldState is created with the current App and Window and the located setters consume its verified buffer.
+    unsafe {
+                let mut handle = [0u8; 0x20];
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    let new: extern "C" fn(*mut u8, usize, usize) = transmute(inputs.field_new);
+                    new(handle.as_mut_ptr(), app, window);
+                }
+                #[cfg(target_arch = "aarch64")]
+                arm64::call_sret(inputs.field_new, handle.as_mut_ptr(), [app, window, 0, 0, 0, 0, 0, 0]);
+                let [generation, slot] = [0, 4].map(|at| u32::from_le_bytes(handle[at..at + 4].try_into().unwrap()));
+                let lookup: extern "C" fn(usize, u32, u32) -> *mut u8 = transmute(inputs.lookup.function);
+                let state = lookup(app + inputs.lookup.entities, generation, slot);
+                if state.is_null() {
+                    return None;
+                }
+                let mut moved = InputBuffer([0; 0x400]);
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    let set: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(inputs.field_value);
+                    set(moved.0.as_mut_ptr(), state, value.as_ptr(), value.len());
+                }
+                #[cfg(target_arch = "aarch64")]
+                arm64::call_sret(
+                    inputs.field_value,
+                    moved.0.as_mut_ptr(),
+                    [state as usize, value.as_ptr() as usize, value.len(), 0, 0, 0, 0, 0],
+                );
+                std::ptr::copy_nonoverlapping(moved.0.as_ptr(), state, inputs.field_size);
+                if let Some(&setter) = PLACEHOLDER.get().filter(|_| !placeholder.is_empty()) {
+                    #[cfg(not(target_arch = "aarch64"))]
+                    {
+                        let set: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(setter);
+                        set(moved.0.as_mut_ptr(), state, placeholder.as_ptr(), placeholder.len());
+                    }
+                    #[cfg(target_arch = "aarch64")]
+                    arm64::call_sret(
+                        setter,
+                        moved.0.as_mut_ptr(),
+                        [
+                            state as usize,
+                            placeholder.as_ptr() as usize,
+                            placeholder.len(),
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                        ],
+                    );
+                    std::ptr::copy_nonoverlapping(moved.0.as_ptr(), state, inputs.field_size);
+                }
+                Some(Field { handle, text: value.to_owned(), value: Some(value.to_owned()) })
+    }
+}
+
 impl Gpui {
     // Phoenix's own avatar for a user it has cached, at a Mana size index (1 = 20px).
     // Only inside our modal's render, which provides the app.
@@ -4524,6 +4581,27 @@ impl Gpui {
     // A Mana text input showing value, or placeholder while empty. edited gets the text
     // after each change the user makes. Only inside our modal's render, which provides
     // the app and window.
+    #[cfg(windows)]
+    pub(crate) fn prepare_text_input(&self, id: &'static str, value: &str, placeholder: &str) {
+        let (app, window) = (RENDER_APP.load(Ordering::Relaxed), RENDER_WINDOW.load(Ordering::Relaxed));
+        let Some(inputs) = INPUTS.get() else { return };
+        if app != 0 && window != 0 {
+            if let Some(field) = create_field(inputs, app, window, value, placeholder) {
+                FIELDS.lock().unwrap_or_else(|err| err.into_inner()).insert(id, field);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn prepared_search_input(
+        &self, id: &'static str, value: &str, edited: fn(&'static str, &str),
+    ) -> Option<(Div, bool)> {
+        if !FIELDS.lock().unwrap_or_else(|err| err.into_inner()).contains_key(id) {
+            return None;
+        }
+        self.text_input(|| self.div(), id, value, "", edited).map(|input| (input, false))
+    }
+
     pub fn text_input(
         &self,
         parent: impl FnOnce() -> Div,
@@ -4582,62 +4660,7 @@ impl Gpui {
                 }
             }
             if !fields.contains_key(id) {
-                let mut handle = [0u8; 0x20];
-                #[cfg(not(target_arch = "aarch64"))]
-                {
-                    let new: extern "C" fn(*mut u8, usize, usize) = transmute(inputs.field_new);
-                    new(handle.as_mut_ptr(), app, window);
-                }
-                #[cfg(target_arch = "aarch64")]
-                arm64::call_sret(inputs.field_new, handle.as_mut_ptr(), [app, window, 0, 0, 0, 0, 0, 0]);
-                let state = state(&handle);
-                if state.is_null() {
-                    return None;
-                }
-                let mut moved = InputBuffer([0; 0x400]);
-                #[cfg(not(target_arch = "aarch64"))]
-                {
-                    let set: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(inputs.field_value);
-                    set(moved.0.as_mut_ptr(), state, value.as_ptr(), value.len());
-                }
-                #[cfg(target_arch = "aarch64")]
-                arm64::call_sret(
-                    inputs.field_value,
-                    moved.0.as_mut_ptr(),
-                    [state as usize, value.as_ptr() as usize, value.len(), 0, 0, 0, 0, 0],
-                );
-                std::ptr::copy_nonoverlapping(moved.0.as_ptr(), state, inputs.field_size);
-                if let Some(&setter) = PLACEHOLDER.get().filter(|_| !placeholder.is_empty()) {
-                    #[cfg(not(target_arch = "aarch64"))]
-                    {
-                        let set: extern "C" fn(*mut u8, *mut u8, *const u8, usize) = transmute(setter);
-                        set(moved.0.as_mut_ptr(), state, placeholder.as_ptr(), placeholder.len());
-                    }
-                    #[cfg(target_arch = "aarch64")]
-                    arm64::call_sret(
-                        setter,
-                        moved.0.as_mut_ptr(),
-                        [
-                            state as usize,
-                            placeholder.as_ptr() as usize,
-                            placeholder.len(),
-                            0,
-                            0,
-                            0,
-                            0,
-                            0,
-                        ],
-                    );
-                    std::ptr::copy_nonoverlapping(moved.0.as_ptr(), state, inputs.field_size);
-                }
-                fields.insert(
-                    id,
-                    Field {
-                        handle,
-                        text: value.to_owned(),
-                        value: Some(value.to_owned()),
-                    },
-                );
+                fields.insert(id, create_field(inputs, app, window, value, placeholder)?);
             }
             let mut input = InputBuffer([0; 0x400]);
             let mut parent = parent();

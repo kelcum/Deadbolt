@@ -8,6 +8,8 @@ macro_rules! define_plugin {
 pub mod build_expiry;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod devtools;
+#[cfg(windows)]
+pub mod equicord_toolbox;
 pub mod natives;
 pub mod notrack;
 
@@ -16,6 +18,12 @@ use std::sync::RwLock;
 #[cfg(windows)]
 use crate::api::header_bar::{self, HeaderBarButtonData};
 use crate::api::settings_model::{Literal, Setting};
+
+#[cfg(windows)]
+pub struct ToolboxAction {
+    pub label: &'static str,
+    pub run: fn(),
+}
 
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Dev {
@@ -35,6 +43,8 @@ pub struct Plugin {
     pub userplugin: bool,
     #[cfg(windows)]
     pub header_bar_button: Option<HeaderBarButtonData>,
+    #[cfg(windows)]
+    pub toolbox_actions: &'static [ToolboxAction],
     pub settings: &'static [Setting],
 }
 
@@ -51,6 +61,8 @@ impl Plugin {
         settings: &[],
         #[cfg(windows)]
         header_bar_button: None,
+        #[cfg(windows)]
+        toolbox_actions: &[],
     };
 
     pub fn key(&self) -> String {
@@ -130,5 +142,7 @@ pub fn register_native() {
     register(&notrack::PLUGIN);
     #[cfg(any(windows, target_os = "macos"))]
     register(&devtools::PLUGIN);
+    #[cfg(windows)]
+    equicord_toolbox::register();
     register(&build_expiry::PLUGIN);
 }
