@@ -1,7 +1,7 @@
 //! Live native Server List / Guild Rail (`equicord.ui.serverList`) injection hook.
 //!
-//! Locates Phoenix's guild rail "Add a Server" item renderer via the call graph
-//! from `"ADD_A_SERVER"` (zero hex byte patterns). When visible `server_list`
+//! Locates Phoenix's guild rail "Add a Server" item renderer as the one function
+//! loading `"rail-download"` (zero hex byte patterns). When visible `server_list`
 //! extensions exist in `api::extensions`, wraps the returned 32-byte `AnyElement`
 //! in a vertical `flex_col` and stacks compact native Mana buttons directly in
 //! the left server rail.
@@ -36,33 +36,19 @@ fn intern(s: &str) -> &'static str {
     leaked
 }
 
-/// Locate Phoenix's guild rail "Add a Server" button renderer via `"ADD_A_SERVER"` -> unique caller.
+/// Locate Phoenix's guild rail special item renderer via `"rail-download"`.
 pub fn locate_server_list_render(image: &Image) -> Result<usize, String> {
-    let mut intl_fns: Vec<usize> = image
-        .find(b"ADD_A_SERVER")
+    let mut hits: Vec<usize> = image
+        .find(b"rail-download")
         .into_iter()
         .flat_map(|at| image.lea_refs(at))
         .filter_map(|site| image.function_start(site))
         .collect();
-    intl_fns.sort_unstable();
-    intl_fns.dedup();
-    let [intl_fn] = intl_fns[..] else {
-        return Err(format!("ADD_A_SERVER helper not unique ({} matches)", intl_fns.len()));
-    };
-
-    let mut callers: Vec<usize> = image
-        .call_refs(intl_fn)
-        .into_iter()
-        .filter_map(|site| image.function_start(site))
-        .collect();
-    callers.sort_unstable();
-    callers.dedup();
-    match callers[..] {
+    hits.sort_unstable();
+    hits.dedup();
+    match hits[..] {
         [target] => Ok(target),
-        _ => Err(format!(
-            "server_list renderer caller not unique ({} matches for {intl_fn:#x})",
-            callers.len()
-        )),
+        _ => Err(format!("server_list renderer not unique ({} matches)", hits.len())),
     }
 }
 

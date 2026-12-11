@@ -333,6 +333,7 @@ fn render_when_ready(g: &gpui::Gpui, title: &'static str, render: fn(&gpui::Gpui
 /// Locate Phoenix's native `user-settings-content` outer scroll container renderer (zero hex).
 /// The outer content renderer references `"user-settings-content"` without `"user-settings-content-anchor"`
 /// and receives `x1 = &gpui::ScrollHandle`.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_settings_content_scroll(image: &Image) -> Result<usize, String> {
     let mut with_content: Vec<usize> = image
         .find(b"user-settings-content")

@@ -1,7 +1,7 @@
 //! Live native Channel Header Bar (`equicord.ui.headerBar`) injection hook.
 //!
 //! Hooks Phoenix's channel header toolbar renderer (located uniquely via the
-//! intersection of the `"tb-pins"` and `"app-channel-header-overflow"` string
+//! intersection of the `"tb-pins"` and `"tb-toolbar"` string
 //! anchors — zero hex byte patterns). When visible `header_bar` extensions are
 //! registered in `api::extensions`, wraps the returned 32-byte `AnyElement` in
 //! a horizontal `flex` row and prepends compact native Mana buttons whose
@@ -46,18 +46,18 @@ fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
         .collect()
 }
 
-/// Locate Phoenix's channel header toolbar renderer via `"tb-pins"` ∩ `"app-channel-header-overflow"`.
+/// Locate Phoenix's channel header toolbar renderer via `"tb-pins"` ∩ `"tb-toolbar"`.
 pub fn locate_header_bar_render(image: &Image) -> Result<usize, String> {
     let pins = functions_referencing(image, b"tb-pins");
-    let overflow = functions_referencing(image, b"app-channel-header-overflow");
-    let hits: Vec<usize> = pins.intersection(&overflow).copied().collect();
+    let toolbar = functions_referencing(image, b"tb-toolbar");
+    let hits: Vec<usize> = pins.intersection(&toolbar).copied().collect();
     match hits[..] {
         [target] => Ok(target),
         _ => Err(format!(
-            "header_bar renderer not unique ({} matches; pins={}, overflow={})",
+            "header_bar renderer not unique ({} matches; pins={}, toolbar={})",
             hits.len(),
             pins.len(),
-            overflow.len()
+            toolbar.len()
         )),
     }
 }

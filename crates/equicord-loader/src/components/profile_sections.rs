@@ -30,6 +30,10 @@ const MAX_PROFILE_SECTIONS: usize = 8;
 const HOST_DIV_SIZE: usize = 0x88;
 #[cfg(target_arch = "x86_64")]
 const BODY_ARGUMENTS: usize = 5;
+#[cfg(all(target_arch = "x86_64", windows))]
+const ABOUT_ARGUMENTS: usize = 5;
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+const ABOUT_ARGUMENTS: usize = 8;
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
@@ -127,10 +131,11 @@ fn function_using(image: &Image, needle: &[u8]) -> Result<usize, String> {
 pub fn locate_profile_bodies(image: &Image) -> Result<ProfileBodies, String> {
     let popout_any = function_using(image, b"profile_upsell.profile_popout")?;
     let about_div = function_using(image, b"prof-add-connection")?;
-    if !functions_referencing(image, b"prof-note").contains(&about_div) {
-        return Err("the about section has no prof-note".to_owned());
+    if !functions_referencing(image, b"profile-bio-emoji").contains(&about_div) {
+        return Err("the about section has no profile-bio-emoji".to_owned());
     }
-    let footer = function_using(image, b"prof-footer-view-full")?;
+    let footer =
+        function_using(image, b"prof-footer-view-full").or_else(|_| function_using(image, b"prof-view-full"))?;
     let (start, end) = image
         .function_bounds(footer)
         .ok_or_else(|| format!("no bounds for the card footer at {footer:#x}"))?;
@@ -503,11 +508,33 @@ extern "C-unwind" fn popout_detour(out: *mut u8, card: usize, a: usize, b: usize
     result
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", windows))]
 extern "C-unwind" fn about_detour(out: *mut u8, card: usize, a: usize, b: usize, cx: usize) -> *mut u8 {
     // SAFETY: set before the entry is patched.
     let original: Body = unsafe { core::mem::transmute(MODAL_TRAMP.load(Ordering::Acquire)) };
     let result = original(out, card, a, b, cx);
+    eq_profile_div_post(out, card_user(card));
+    result
+}
+
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+type About = extern "C-unwind" fn(*mut u8, usize, usize, usize, usize, usize, usize, usize) -> *mut u8;
+
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+#[allow(clippy::too_many_arguments)]
+extern "C-unwind" fn about_detour(
+    out: *mut u8,
+    card: usize,
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+    e: usize,
+    f: usize,
+) -> *mut u8 {
+    // SAFETY: set before the entry is patched.
+    let original: About = unsafe { core::mem::transmute(MODAL_TRAMP.load(Ordering::Acquire)) };
+    let result = original(out, card, a, b, c, d, e, f);
     eq_profile_div_post(out, card_user(card));
     result
 }
@@ -519,14 +546,17 @@ pub fn install(image: &Image) -> String {
         Ok(bodies) => bodies,
         Err(err) => return format!("profile_sections: {err}"),
     };
-    for (target, what) in [(bodies.popout_any, "popout body"), (bodies.about_div, "about section")] {
-        if let Err(refusal) = crate::utils::arguments::forwards(image, target, BODY_ARGUMENTS) {
+    for (target, what, count) in [
+        (bodies.popout_any, "popout body", BODY_ARGUMENTS),
+        (bodies.about_div, "about section", ABOUT_ARGUMENTS),
+    ] {
+        if let Err(refusal) = crate::utils::arguments::forwards(image, target, count) {
             return refusal.describe(&format!("profile_sections: {what}"));
         }
     }
     let _ = CARD_USER.set(bodies.card_user);
     // SAFETY: both targets start the builders found by their strings, return their element in the sret
-    // they take first, and the detours forward all five arguments.
+    // they take first, and the detours forward every argument the check counted.
     match unsafe {
         Hook::install_all(&[
             (bodies.popout_any, popout_detour as *const () as usize, &POPOUT_TRAMP),
@@ -562,27 +592,20 @@ mod tests {
 
     #[test]
     fn locates_the_x86_profile_bodies_and_the_card_user() {
-        let Some((_mem, image)) = load("EQUICORD_TEST_PE") else {
-            return;
-        };
-        let bodies = locate_profile_bodies(&image).unwrap();
-        let mut pins = Pins::open(&image, "profile_sections");
-        pins.address("popout_any", bodies.popout_any);
-        pins.address("about_div", bodies.about_div);
-        pins.pin("card_user_offset", Offset(bodies.card_user));
-        for target in [bodies.popout_any, bodies.about_div] {
-            assert_eq!(crate::utils::arguments::forwards(&image, target, 5), Ok(()));
+        for (variable, about_arguments) in [("EQUICORD_TEST_PE", 5), ("EQUICORD_TEST_ELF", 8)] {
+            let Some((_mem, image)) = load(variable) else {
+                continue;
+            };
+            let bodies = locate_profile_bodies(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let mut pins = Pins::open(&image, "profile_sections");
+            pins.address("popout_any", bodies.popout_any);
+            pins.address("about_div", bodies.about_div);
+            pins.pin("card_user_offset", Offset(bodies.card_user));
+            assert_eq!(crate::utils::arguments::forwards(&image, bodies.popout_any, 5), Ok(()));
+            assert_eq!(
+                crate::utils::arguments::forwards(&image, bodies.about_div, about_arguments),
+                Ok(())
+            );
         }
-    }
-
-    #[test]
-    fn the_linux_profile_is_refused_while_its_about_section_has_no_note() {
-        let Some((_mem, image)) = load("EQUICORD_TEST_ELF") else {
-            return;
-        };
-        assert_eq!(
-            locate_profile_bodies(&image),
-            Err("the about section has no prof-note".to_owned())
-        );
     }
 }
