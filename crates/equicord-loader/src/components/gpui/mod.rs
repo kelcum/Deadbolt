@@ -12,7 +12,9 @@ use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::image::{choose, Image, Survivors};
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
-pub use locate::{anchor, asset_loader, install, mana_asset_loader, readiness, sidebar, SharedString, Sidebar};
+pub use locate::{
+    abi, anchor, asset_loader, call_target, install, mana_asset_loader, readiness, sidebar, SharedString, Sidebar,
+};
 use locate::{Basics, Builders, RasterArg, Style, BASICS, PREPARED};
 pub use modal::{
     close_view_modal, open_custom_view_modal, open_plugin_confirm, open_plugin_info, open_view_modal, prepare_modals,
