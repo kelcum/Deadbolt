@@ -56,6 +56,8 @@ const CHKSTK: [u8; 78] = [
 ];
 
 const PAGE: i64 = 0x1000;
+const TAIL_HOPS: usize = 8;
+const LEAF_BYTES: usize = 0x100;
 
 #[allow(dead_code)]
 #[derive(Debug, PartialEq, Eq)]
@@ -400,14 +402,17 @@ struct Reader<'a> {
     function: Range<usize>,
     targets: &'a HashSet<u64>,
     starts: &'a HashSet<u64>,
+    pops: &'a HashSet<u64>,
     mixed: &'a HashSet<u64>,
     indirect: Option<FramePointer>,
     probe: &'a dyn Fn(usize) -> bool,
+    tail: &'a dyn Fn(usize) -> Option<usize>,
     info: InstructionInfoFactory,
     phase: Phase,
     frame: Frame,
     body_start: u64,
     arriving: HashMap<u64, FramePointer>,
+    depths: HashMap<u64, i64>,
     reachable: bool,
     highest: usize,
 }
@@ -435,10 +440,12 @@ impl Reader<'_> {
         }
     }
 
-    fn branch(&self, entry: Frame, at: usize) -> Result<(), Refusal> {
+    fn branch(&self, entry: Frame, at: usize, popped_at: Option<u64>) -> Result<(), Refusal> {
         if let Phase::Restored { .. } = self.phase {
             Err(Refusal::BranchAfterRestore(at))
-        } else if self.frame.depth == entry.depth {
+        } else if self.frame.depth == entry.depth
+            || (self.frame.depth == entry.depth + 8 && popped_at.is_some_and(|target| self.pops.contains(&target)))
+        {
             Ok(())
         } else {
             Err(Refusal::FrameDiffersAtBranch(at))
@@ -452,6 +459,9 @@ impl Reader<'_> {
                 target: target as usize,
             }
             .into());
+        }
+        if *self.depths.entry(target).or_insert(self.frame.depth) != self.frame.depth {
+            return Err(Refusal::FrameDiffersAtBranch(at).into());
         }
         match self.arriving.entry(target) {
             Entry::Occupied(mut known) => {
@@ -472,9 +482,12 @@ impl Reader<'_> {
 
     fn arrive(&mut self, at: usize, entry: Frame) -> Result<(), Stop> {
         let ip = at as u64;
-        let base = if self.targets.contains(&ip) {
+        let (base, depth) = if self.targets.contains(&ip) {
             let falling = if self.reachable {
-                self.branch(entry, at)?;
+                self.branch(entry, at, Some(ip))?;
+                if *self.depths.entry(ip).or_insert(self.frame.depth) != self.frame.depth {
+                    return Err(Refusal::FrameDiffersAtBranch(at).into());
+                }
                 Some(self.frame.base)
             } else {
                 None
@@ -490,16 +503,13 @@ impl Reader<'_> {
                 base
             };
             self.arriving.insert(ip, base);
-            base
+            (base, *self.depths.entry(ip).or_insert(entry.depth))
         } else if !self.reachable {
-            self.indirect.unwrap_or(entry.base)
+            (self.indirect.unwrap_or(entry.base), entry.depth)
         } else {
             return Ok(());
         };
-        self.frame = Frame {
-            depth: entry.depth,
-            base,
-        };
+        self.frame = Frame { depth, base };
         self.phase = Phase::Body { entry };
         self.reachable = true;
         Ok(())
@@ -545,7 +555,7 @@ impl Reader<'_> {
             Effect::RestoreFromFramePointer => self.phase = Phase::Restored { entry },
             Effect::OtherStackChange => return Err(Refusal::UnknownStackChange(at).into()),
             Effect::Jump(target) => {
-                self.branch(entry, at)?;
+                self.branch(entry, at, target)?;
                 match target {
                     Some(target) => self.reach(target, at)?,
                     None => self.jump_indirect()?,
@@ -554,7 +564,7 @@ impl Reader<'_> {
             }
             Effect::Exit => self.reachable = false,
             Effect::ConditionalJump(target) => {
-                self.branch(entry, at)?;
+                self.branch(entry, at, None)?;
                 self.reach(target, at)?;
             }
             Effect::Other => {}
@@ -600,9 +610,7 @@ impl Reader<'_> {
         if ins.is_invalid() {
             return Err(Refusal::Undecodable(at).into());
         }
-        if let Some(target) = leaves_function(ins, &self.function) {
-            return Err(Refusal::TailJump { at, target }.into());
-        }
+        let leaving = leaves_function(ins, &self.function);
         if let Some(target) = calls_inside_function(ins, &self.function) {
             return Err(Refusal::CallInsideFunction { at, target }.into());
         }
@@ -623,9 +631,24 @@ impl Reader<'_> {
             RbpWrite::Unfollowed if self.landing(base_before) == FramePointer::Absent => {}
             RbpWrite::Unfollowed => return Err(Refusal::UnfollowedFramePointerWrite(at).into()),
         }
+        let effect = match leaving {
+            Some(target) => {
+                let slots = (self.frame.depth == 0 && !matches!(self.phase, Phase::Restored { .. }))
+                    .then(|| (self.tail)(target))
+                    .flatten()
+                    .ok_or(Refusal::TailJump { at, target })?;
+                self.highest = self.highest.max(slots);
+                if ins.mnemonic() == Mnemonic::Jmp {
+                    Effect::Exit
+                } else {
+                    Effect::Other
+                }
+            }
+            None => effect(ins),
+        };
         let after = match self.phase {
-            Phase::Prologue => self.prologue_step(effect(ins), at, base_before)?,
-            Phase::Body { entry } | Phase::Restored { entry } => self.body_step(effect(ins), at, entry)?,
+            Phase::Prologue => self.prologue_step(effect, at, base_before)?,
+            Phase::Body { entry } | Phase::Restored { entry } => self.body_step(effect, at, entry)?,
         };
         if self.frame.depth < 0 {
             return Err(Refusal::FrameUnderflow(at).into());
@@ -1243,10 +1266,21 @@ fn read_arm64<'a>(
     Ok(reader.highest)
 }
 
+#[cfg(test)]
 pub fn read(code: &[u8], start: usize, abi: Abi, probe: impl Fn(usize) -> bool) -> Result<usize, Refusal> {
     if abi == Abi::Arm64 {
         return read_arm64(code, start, probe, |_| None);
     }
+    read_x86(code, start, abi, &probe, &|_| None)
+}
+
+fn read_x86(
+    code: &[u8],
+    start: usize,
+    abi: Abi,
+    probe: &dyn Fn(usize) -> bool,
+    tail: &dyn Fn(usize) -> Option<usize>,
+) -> Result<usize, Refusal> {
     let instructions: Vec<Instruction> = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
         .into_iter()
         .collect();
@@ -1256,6 +1290,13 @@ pub fn read(code: &[u8], start: usize, abi: Abi, probe: impl Fn(usize) -> bool) 
         .map(|ins| ins.near_branch_target())
         .collect();
     let starts = instructions.iter().map(Instruction::ip).collect();
+    let pops = instructions
+        .iter()
+        .filter(|ins| {
+            ins.mnemonic() == Mnemonic::Pop && ins.op0_kind() == OpKind::Register && !is_register(ins, 0, Register::RSP)
+        })
+        .map(Instruction::ip)
+        .collect();
     let mut mixed = HashSet::new();
     let mut indirect = None;
     loop {
@@ -1264,9 +1305,11 @@ pub fn read(code: &[u8], start: usize, abi: Abi, probe: impl Fn(usize) -> bool) 
             function: start..start + code.len(),
             targets: &targets,
             starts: &starts,
+            pops: &pops,
             mixed: &mixed,
             indirect,
-            probe: &probe,
+            probe,
+            tail,
             info: InstructionInfoFactory::new(),
             phase: Phase::Prologue,
             frame: Frame {
@@ -1275,6 +1318,7 @@ pub fn read(code: &[u8], start: usize, abi: Abi, probe: impl Fn(usize) -> bool) 
             },
             body_start: start as u64,
             arriving: HashMap::new(),
+            depths: HashMap::new(),
             reachable: true,
             highest: abi.registers(),
         };
@@ -1308,6 +1352,7 @@ fn compare(found: usize, forwarded: usize, abi: Abi) -> Result<(), Refusal> {
     }
 }
 
+#[cfg(test)]
 pub fn check(
     code: &[u8],
     start: usize,
@@ -1325,6 +1370,10 @@ pub fn forwards(image: &Image, target: usize, forwarded: usize) -> Result<(), Re
         .function_bounds(target)
         .filter(|&(start, _)| start == target)
         .ok_or(Refusal::NotAFunctionStart(target))?;
+    compare(slots(image, abi, start, end, TAIL_HOPS)?, forwarded, abi)
+}
+
+fn slots(image: &Image, abi: Abi, start: usize, end: usize, hops: usize) -> Result<usize, Refusal> {
     let code = image.read(start, end - start).ok_or(Refusal::OutsideImage)?;
     let probe = stack_probe(image, abi);
     if abi == Abi::Arm64 {
@@ -1337,14 +1386,44 @@ pub fn forwards(image: &Image, target: usize, forwarded: usize) -> Result<(), Re
             let max = (range.end - at).min(64);
             image.read(at, max)
         };
-        return compare(read_arm64(code, start, probe, outlined)?, forwarded, abi);
+        return read_arm64(code, start, probe, outlined);
     }
-    check(code, start, forwarded, abi, probe)
+    read_x86(code, start, abi, &probe, &|to| {
+        let hops = hops.checked_sub(1)?;
+        let end = match image.function_bounds(to) {
+            Some((start, end)) => (start == to).then_some(end)?,
+            None => {
+                let mut furthest = to as u64;
+                let mut end = None;
+                for ins in Decoder::with_ip(64, image.read(to, LEAF_BYTES)?, to as u64, DecoderOptions::NONE) {
+                    if ins.is_invalid() || image.function_bounds(ins.ip() as usize).is_some() {
+                        return None;
+                    }
+                    let effect = effect(&ins);
+                    match effect {
+                        Effect::Jump(None) => return None,
+                        Effect::Jump(Some(target)) | Effect::ConditionalJump(target)
+                            if target > ins.ip() && image.function_bounds(target as usize).is_none() =>
+                        {
+                            furthest = furthest.max(target);
+                        }
+                        _ => {}
+                    }
+                    if matches!(effect, Effect::Jump(_) | Effect::Exit) && ins.next_ip() > furthest {
+                        end = Some(ins.next_ip() as usize);
+                        break;
+                    }
+                }
+                end?
+            }
+        };
+        slots(image, abi, to, end, hops).ok()
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{check, read, Abi, Refusal};
+    use super::{check, read, read_x86, Abi, Refusal};
 
     fn no_probe(_: usize) -> bool {
         false
@@ -1409,6 +1488,10 @@ mod tests {
             (&[0x50, 0x74, 0x00], body + 1),
             (&[0x74, 0x01, 0x50, 0x48, 0x8B, 0x44, 0x24, 0x70], body + 3),
             (&[0x74, 0x02, 0x6A, 0x01, 0x59], body + 4),
+            (&[0x6A, 0x01, 0x74, 0x00, 0x58], body + 2),
+            (&[0x6A, 0x01, 0x6A, 0x02, 0xEB, 0x00, 0x58, 0x59], body + 4),
+            (&[0x74, 0x04, 0x6A, 0x01, 0xEB, 0x01, 0x90, 0x58], body + 7),
+            (&[0x74, 0x04, 0x58, 0x50, 0xEB, 0x04, 0x6A, 0x01, 0xEB, 0xF8], body + 8),
         ] {
             assert_eq!(
                 read(&entry_reading(code), 0x1000, Abi::Win64, no_probe),
@@ -1416,6 +1499,14 @@ mod tests {
                 "{code:02X?}"
             );
         }
+    }
+
+    #[test]
+    fn a_constant_pushed_on_each_path_and_popped_where_they_meet_keeps_the_frame() {
+        let code = entry_reading(&[
+            0x85, 0xC9, 0x74, 0x04, 0x6A, 0x01, 0xEB, 0x02, 0x6A, 0xFF, 0x58, 0x48, 0x8B, 0x44, 0x24, 0x60,
+        ]);
+        assert_eq!(read(&code, 0x1000, Abi::Win64, no_probe), Ok(5));
     }
 
     #[test]
@@ -1737,6 +1828,72 @@ mod tests {
             Err(Refusal::TailJump {
                 at: 0x1002,
                 target: 0x2008
+            })
+        );
+    }
+
+    #[test]
+    fn a_tail_jump_after_the_frame_is_restored_reads_what_its_target_reads() {
+        let restored = [
+            &PROLOGUE[..],
+            &[0x48, 0x8B, 0x4D, 0x40],
+            &EPILOGUE[..6],
+            &[0xE9, 0x00, 0x10, 0x00, 0x00],
+        ]
+        .concat();
+        for (target_reads, expected) in [(Some(4), Ok(5)), (Some(7), Ok(7))] {
+            assert_eq!(
+                read_x86(&restored, 0x1000, Abi::Win64, &no_probe, &|target| {
+                    (target == 0x201A).then_some(target_reads).flatten()
+                }),
+                expected
+            );
+        }
+        let conditional = [0x85, 0xFF, 0x0F, 0x84, 0x00, 0x10, 0x00, 0x00, 0xC3];
+        assert_eq!(
+            read_x86(&conditional, 0x1000, Abi::SysV, &no_probe, &|_| Some(6)),
+            Ok(6)
+        );
+        assert_eq!(
+            read_x86(&conditional, 0x1000, Abi::SysV, &no_probe, &|_| Some(7)),
+            Ok(7)
+        );
+    }
+
+    #[test]
+    fn refuses_a_tail_jump_its_target_cannot_be_followed_for_or_while_the_frame_is_up() {
+        let restored = [&PROLOGUE[..], &EPILOGUE[..6], &[0xE9, 0x00, 0x10, 0x00, 0x00]].concat();
+        assert_eq!(
+            read_x86(&restored, 0x1000, Abi::Win64, &no_probe, &|_| None),
+            Err(Refusal::TailJump {
+                at: 0x1011,
+                target: 0x2016
+            })
+        );
+        let framed = [&PROLOGUE[..], &[0xE9, 0x00, 0x10, 0x00, 0x00]].concat();
+        assert_eq!(
+            read_x86(&framed, 0x1000, Abi::Win64, &no_probe, &|_| Some(4)),
+            Err(Refusal::TailJump {
+                at: 0x100B,
+                target: 0x2010
+            })
+        );
+        let saved = [&PROLOGUE[..], &EPILOGUE[..5], &[0xE9, 0x00, 0x10, 0x00, 0x00]].concat();
+        assert_eq!(
+            read_x86(&saved, 0x1000, Abi::Win64, &no_probe, &|_| Some(4)),
+            Err(Refusal::TailJump {
+                at: 0x1010,
+                target: 0x2015
+            })
+        );
+        let from_rbp = [
+            0x55, 0x48, 0x89, 0xE5, 0x31, 0xC0, 0x48, 0x89, 0xEC, 0x5D, 0xE9, 0x00, 0x10, 0x00, 0x00,
+        ];
+        assert_eq!(
+            read_x86(&from_rbp, 0x1000, Abi::SysV, &no_probe, &|_| Some(6)),
+            Err(Refusal::TailJump {
+                at: 0x100A,
+                target: 0x200F
             })
         );
     }

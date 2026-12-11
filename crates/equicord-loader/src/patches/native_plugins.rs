@@ -5511,6 +5511,7 @@ mod tests {
 
     #[test]
     fn locates_the_x86_native_plugin_sites() {
+        use crate::utils::arguments::{abi, forwards, Abi};
         use crate::utils::pins::{Address, Offset, Pins};
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
@@ -5652,7 +5653,12 @@ mod tests {
             pins.pin("collapsible_ui.header_bar", collapse.map(|t| at(t.header_bar)));
             pins.pin("collapsible_ui.user_area", collapse.map(|t| at(t.user_area)));
             pins.pin("font_loader.resolve_font", locate_font_loader(&image).ok().map(at));
-            let audio = locate_native_audio(&image).ok();
+            let play_slots = if abi(&image) == Ok(Abi::Win64) { 8 } else { 7 };
+            let audio = locate_native_audio(&image).ok().filter(|t| {
+                forwards(&image, t.load_bundled_sound, 3)
+                    .and(forwards(&image, t.play_bundled_core, play_slots))
+                    .is_ok()
+            });
             pins.pin(
                 "native_audio.load_bundled_sound",
                 audio.map(|t| at(t.load_bundled_sound)),
