@@ -26,7 +26,8 @@ const ENTRY_SIZE: usize = 0x210;
 const ITEM_OFFSET: usize = 0x20;
 const SUBMENU_ITEM_OFFSET: usize = 0x30;
 const ITEM_LABEL_OFFSET: usize = 0x90;
-const ITEM_LEADING_ICON_OFFSET: usize = 0x1c8;
+const ITEM_ICON_NAME_TAG: u64 = 5;
+const ITEM_LEADING_ICON_OFFSET: usize = 0x8;
 const ITEM_SIZE: usize = 0x1e0;
 const MAX_INJECTED_ITEMS: usize = 24;
 const MAX_SUBMENU_DEPTH: u8 = 4;
@@ -730,12 +731,22 @@ unsafe fn build_menu_item(item_new: usize, label_static: &'static str, meta: &se
         let item_new: extern "C" fn(*mut u8, *const SharedString, u8, u8) = core::mem::transmute(item_new);
         item_new(item_buf, &shared, kind, checked);
     }
-    // Native leading icon (+0x1c8): copy dynamically harvested native icon IDs when requested.
-    if meta["nativeIcon"].as_str() == Some("history") {
-        let icon_id = HARVESTED_CLOCK_ICON.load(Ordering::Relaxed);
-        if icon_id != 0xffff {
-            // SAFETY: `item_buf` points to an initialized 0x1e0-byte MenuItem.
-            unsafe { item_buf.add(ITEM_LEADING_ICON_OFFSET).cast::<u16>().write_unaligned(icon_id) };
+    let icon = if meta["nativeIcon"].as_str() == Some("history") {
+        Some(HARVESTED_CLOCK_ICON.load(Ordering::Relaxed)).filter(|&id| id != 0xffff)
+    } else {
+        meta["icon"].as_str().and_then(|path| {
+            gpui::ICONS
+                .get()?
+                .iter()
+                .find(|(name, _)| name == path)
+                .map(|&(_, id)| id)
+        })
+    };
+    if let Some(id) = icon {
+        // SAFETY: `item_buf` points to an initialized 0x1e0-byte MenuItem whose leading icon is `None`.
+        unsafe {
+            item_buf.cast::<u64>().write_unaligned(ITEM_ICON_NAME_TAG);
+            item_buf.add(ITEM_LEADING_ICON_OFFSET).cast::<u16>().write_unaligned(id);
         }
     }
     // Apply Phoenix's exact harvested Danger (red) flag byte (never hardcode an unverified enum offset).
@@ -996,7 +1007,10 @@ fn harvest_native_styles(entries: &[MenuEntry]) {
         let Some(label) = (unsafe { read_shared_string(ptr.add(off + ITEM_LABEL_OFFSET)) }) else {
             continue;
         };
-        if need_clock && label.eq_ignore_ascii_case("Create Reminder") {
+        if need_clock
+            && label.eq_ignore_ascii_case("Create Reminder")
+            && unsafe { ptr.add(off).cast::<u64>().read_unaligned() } == ITEM_ICON_NAME_TAG
+        {
             let icon = unsafe { ptr.add(off + ITEM_LEADING_ICON_OFFSET).cast::<u16>().read_unaligned() };
             if icon != 0xffff {
                 HARVESTED_CLOCK_ICON.store(icon, Ordering::Relaxed);

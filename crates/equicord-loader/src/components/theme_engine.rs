@@ -84,15 +84,26 @@ pub struct ThemeEngineTargets {
 }
 
 static CURRENT_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "x86_64")]
 static WRAPPER_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "x86_64")]
 static SCOPES: AtomicUsize = AtomicUsize::new(0);
 static STATIC_THEME_FOR_BASE: AtomicUsize = AtomicUsize::new(0);
 static PALETTE_MIX: AtomicUsize = AtomicUsize::new(0);
 
-static CACHED_REV: AtomicU64 = AtomicU64::new(0);
-static CACHED_THEME: AtomicPtr<ManaTheme> = AtomicPtr::new(core::ptr::null_mut());
+#[derive(Clone, Copy, PartialEq)]
+struct ThemeKey {
+    revision: u64,
+    base: u8,
+    saturation: u32,
+    flags: [u8; 12],
+}
+
+struct CachedTheme {
+    key: ThemeKey,
+    theme: *const ManaTheme,
+}
+
+static CACHED: [AtomicPtr<CachedTheme>; 8] = [const { AtomicPtr::new(core::ptr::null_mut()) }; 8];
+static NEXT_CACHED: AtomicUsize = AtomicUsize::new(0);
 static REBUILD_LOCK: Mutex<()> = Mutex::new(());
 
 static DELETED_TEXT_REV: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -241,8 +252,7 @@ pub fn locate_theme_engine(image: &Image) -> Result<ThemeEngineTargets, String> 
 }
 
 // The wrapper is the getter caller with the most callers, and its first call is `try_global::<Scopes>`.
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
-fn locate_wrapper_x86(image: &Image, getter: usize) -> Result<(usize, usize), String> {
+fn locate_wrapper(image: &Image, getter: usize) -> Result<(usize, usize), String> {
     let (wrapper, callers) = image
         .callers(getter)
         .into_iter()
@@ -420,6 +430,17 @@ fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTh
             let mix: extern "C-unwind" fn(*mut Palette, *const Palette, *const MixSpec) -> *mut Palette =
                 core::mem::transmute(mix_fn_addr);
             mix(&mut mixed, &custom_static.palette, &spec);
+        }
+        // `Palette::mix` pulls text, icons and status colours toward the background too.
+        for (mixed, &base) in mixed.colors.iter_mut().zip(&custom_static.palette.colors) {
+            let [r, g, b, a] = base.to_be_bytes();
+            let light = rgba_u32_to_hsl(base).2;
+            if a >= 200
+                && (r.max(g).max(b) - r.min(g).min(b) >= 64
+                    || if is_light_base { light <= 0.55 } else { light >= 0.45 })
+            {
+                *mixed = base;
+            }
         }
         custom_static.palette = mixed;
     }
@@ -731,7 +752,6 @@ extern "C-unwind" fn mana_theme_current_detour(app: *const c_void, location: *co
     themed(orig_fn(app, location))
 }
 
-#[cfg(target_arch = "x86_64")]
 extern "C-unwind" fn mana_theme_wrapper_detour(app: *const c_void) -> *const ManaTheme {
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(*const c_void) -> *const ManaTheme =
@@ -740,10 +760,12 @@ extern "C-unwind" fn mana_theme_wrapper_detour(app: *const c_void) -> *const Man
     // SAFETY: `try_global::<Scopes>` takes the app and returns the `Vec` of pushed themes or null.
     let scopes: extern "C-unwind" fn(*const c_void) -> *const [usize; 3] =
         unsafe { core::mem::transmute(SCOPES.load(Ordering::Relaxed)) };
-    // SAFETY: the scopes `Vec` is an app global and outlives this call.
+    // SAFETY: the scopes `Vec` is an app global and outlives this call, and cache entries are never freed.
     // The wrapper returns the top scope whenever one is pushed. Those are deliberately different themes.
     if unsafe { scopes(app).as_ref() }.is_some_and(|scopes| scopes[2] != 0)
-        || theme == CACHED_THEME.load(Ordering::Acquire).cast_const()
+        || CACHED
+            .iter()
+            .any(|slot| unsafe { slot.load(Ordering::Acquire).as_ref() }.is_some_and(|c| c.theme == theme))
         || theme == DELETED_TEXT_THEME.load(Ordering::Acquire).cast_const()
     {
         return theme;
@@ -752,25 +774,41 @@ extern "C-unwind" fn mana_theme_wrapper_detour(app: *const c_void) -> *const Man
 }
 
 fn themed(orig: *const ManaTheme) -> *const ManaTheme {
-    let orig_is_light = !orig.is_null() && unsafe { (*orig).base_theme == 1 };
+    // SAFETY: `orig` is null or the live `&ManaTheme` Phoenix returned.
+    let (base, saturation, flags) = unsafe { orig.as_ref() }.map_or((0, 1.0f32.to_bits(), [0; 12]), |o| {
+        (o.base_theme, o.saturation.to_bits(), o.flags)
+    });
+    let key = ThemeKey {
+        revision: styles::theme_revision(),
+        base,
+        saturation,
+        flags,
+    };
+    let orig_is_light = base == 1;
     styles::set_host_light_mode(orig_is_light);
 
-    let rev = (styles::theme_revision() << 1) | u64::from(orig_is_light);
-    let active = if CACHED_REV.load(Ordering::Acquire) == rev {
-        let ptr = CACHED_THEME.load(Ordering::Acquire);
-        if ptr.is_null() { orig } else { ptr }
-    } else {
-        let _guard = REBUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if CACHED_REV.load(Ordering::Acquire) == rev {
-            let ptr = CACHED_THEME.load(Ordering::Acquire);
-            if ptr.is_null() { orig } else { ptr }
-        } else {
-            let next = rebuild_theme(orig, orig_is_light);
-            CACHED_THEME.store(next, Ordering::Release);
-            CACHED_REV.store(rev, Ordering::Release);
-            if next.is_null() { orig } else { next }
+    // SAFETY: cache entries are leaked and never freed.
+    let cached = || {
+        CACHED
+            .iter()
+            .find_map(|slot| unsafe { slot.load(Ordering::Acquire).as_ref() }.filter(|c| c.key == key))
+    };
+    let active = match cached() {
+        Some(c) => c.theme,
+        None => {
+            let _guard = REBUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            cached().map_or_else(
+                || {
+                    let theme = rebuild_theme(orig, orig_is_light).cast_const();
+                    let entry = Box::leak(Box::new(CachedTheme { key, theme }));
+                    CACHED[NEXT_CACHED.fetch_add(1, Ordering::Relaxed) % CACHED.len()].store(entry, Ordering::Release);
+                    theme
+                },
+                |c| c.theme,
+            )
         }
     };
+    let active = if active.is_null() { orig } else { active };
 
     if DELETED_TEXT_OVERRIDE.with(Cell::get) {
         let base_theme_byte = if !active.is_null() {
@@ -778,7 +816,7 @@ fn themed(orig: *const ManaTheme) -> *const ManaTheme {
         } else {
             0
         };
-        let key = (rev << 3) | (base_theme_byte & 0x7);
+        let key = (key.revision << 4) | (u64::from(orig_is_light) << 3) | (base_theme_byte & 0x7);
         return deleted_text_theme(active, key);
     }
     active
@@ -815,20 +853,20 @@ pub fn install(image: &Image) -> String {
     } {
         Ok(h) => {
             std::mem::forget(h);
-            #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
             let mut msg = format!(
                 "theme_engine: hooked ManaTheme::current at {:#x} (static={:#x}, mix={:#x})",
                 targets.mana_theme_current - image.base,
                 targets.static_theme_for_base - image.base,
                 targets.palette_mix - image.base,
             );
-            #[cfg(target_arch = "x86_64")]
             msg.push_str(
-                &match locate_wrapper_x86(image, targets.mana_theme_current).and_then(|(wrapper, scopes)| {
-                    crate::utils::arguments::forwards(image, wrapper, 1)
-                        .map_err(|refusal| refusal.describe("the wrapper"))?;
+                &match locate_wrapper(image, targets.mana_theme_current).and_then(|(wrapper, scopes)| {
+                    if !image.arm64 {
+                        crate::utils::arguments::forwards(image, wrapper, 1)
+                            .map_err(|refusal| refusal.describe("the wrapper"))?;
+                    }
                     SCOPES.store(scopes, Ordering::Relaxed);
-                    // SAFETY: the wrapper takes only the app (checked above) and returns `&ManaTheme`.
+                    // SAFETY: the wrapper takes only the app (checked above on x86) and returns `&ManaTheme`.
                     let hook = unsafe {
                         Hook::install(wrapper, mana_theme_wrapper_detour as *const () as usize, &WRAPPER_TRAMP)
                     }?;
@@ -915,6 +953,11 @@ mod tests {
         assert!(targets.static_theme_for_base > image.base);
         assert!(targets.palette_mix > image.base);
         assert_ne!(targets.static_theme_for_base, targets.palette_mix);
+        let (wrapper, scopes) = locate_wrapper(&image, targets.mana_theme_current).expect("ManaTheme wrapper");
+        let mut pins = crate::utils::pins::Pins::open(&image, "theme_engine");
+        pins.address("mana_theme_current", targets.mana_theme_current);
+        pins.address("wrapper", wrapper);
+        pins.address("scopes", scopes);
         // `static_theme_for_base` is the OnceLock-backed `[StaticTheme; 4]` accessor (~0x50 bytes, 1 init BL).
         let (ss, se) = image
             .function_bounds(targets.static_theme_for_base)
@@ -947,8 +990,8 @@ mod tests {
             pins.address("palette_mix", targets.palette_mix);
             crate::utils::arguments::forwards(&image, targets.mana_theme_current, 2)
                 .unwrap_or_else(|refusal| panic!("{}", refusal.describe(variable)));
-            let (wrapper, scopes) = locate_wrapper_x86(&image, targets.mana_theme_current)
-                .unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let (wrapper, scopes) =
+                locate_wrapper(&image, targets.mana_theme_current).unwrap_or_else(|err| panic!("{variable}: {err}"));
             pins.address("wrapper", wrapper);
             pins.address("scopes", scopes);
             crate::utils::arguments::forwards(&image, wrapper, 1)

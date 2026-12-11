@@ -144,7 +144,7 @@ static CLIPBOARD: OnceLock<(usize, usize, [usize; 2], [usize; 2])> = OnceLock::n
 // and every IconName path with its id.
 static BUTTON_FIELDS: OnceLock<(usize, usize)> = OnceLock::new();
 static SWITCH_DISABLED: OnceLock<usize> = OnceLock::new();
-static ICONS: OnceLock<Vec<(String, u16)>> = OnceLock::new();
+pub(crate) static ICONS: OnceLock<Vec<(String, u16)>> = OnceLock::new();
 static ICON_SET: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
 static CLICK_APP: AtomicUsize = AtomicUsize::new(0);
 static IMAGE_APP: AtomicUsize = AtomicUsize::new(0);
