@@ -855,7 +855,7 @@ fn profile_drop_in(image: &Image, profile: &Profile) -> Option<usize> {
             _ => false,
         })
         .filter_map(|at| {
-            let instructions = code_from(&image, image.function_start(at)?, at + 0x40)?;
+            let instructions = code_from(image, image.function_start(at)?, at + 0x40)?;
             let call = instructions.iter().position(|ins| ins.ip() as usize == at)?;
             let slot = |ins: &Instruction| {
                 (ins.mnemonic() == Mnemonic::Lea && ins.op0_register() == args[0])
@@ -870,7 +870,7 @@ fn profile_drop_in(image: &Image, profile: &Profile) -> Option<usize> {
             {
                 return None;
             }
-            direct_calls(&image, after[next].ip() as usize, after[next].len(), false)
+            direct_calls(image, after[next].ip() as usize, after[next].len(), false)
                 .ok()?
                 .first()
                 .copied()
@@ -1208,9 +1208,7 @@ unsafe fn synthesize_weak_workspace(app: *mut c_void) -> Option<[u8; 0x20]> {
             if (state & WRITER_MASK) != 0 {
                 return None;
             }
-            let Some(next) = state.checked_add(ONE_READER) else {
-                return None;
-            };
+            let next = state.checked_add(ONE_READER)?;
             match rwlock.compare_exchange_weak(state, next, Ordering::Acquire, Ordering::Relaxed) {
                 Ok(_) => {
                     acquired = true;
