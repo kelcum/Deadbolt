@@ -163,6 +163,16 @@ pub fn click_app() -> *mut c_void {
     CLICK_APP.load(Ordering::Relaxed) as *mut c_void
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+pub fn allocate(align: usize, size: usize) -> *mut u8 {
+    let Some(controls) = CONTROLS.get() else {
+        return core::ptr::null_mut();
+    };
+    // SAFETY: `allocate` is Phoenix's allocator, the one its own Vecs and Boxes are freed with.
+    let allocate: extern "C" fn(usize, usize) -> *mut u8 = unsafe { transmute(controls.builders.allocate) };
+    allocate(align, size)
+}
+
 pub fn render_with_app<R>(app: *mut c_void, render: impl FnOnce() -> R) -> R {
     IMAGE_APP.store(app as usize, Ordering::Relaxed);
     let rendered = render();

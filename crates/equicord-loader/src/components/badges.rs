@@ -16,13 +16,7 @@ use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
 const DISPLAY_BADGE_SIZE: usize = 0x1d8;
-const ARM64_BADGE_ITEM_SIZE: usize = 0x130;
-const X86_BADGE_ITEM_SIZE: usize = 0x148;
-const BADGE_ITEM_SIZE: usize = if cfg!(target_arch = "aarch64") {
-    ARM64_BADGE_ITEM_SIZE
-} else {
-    X86_BADGE_ITEM_SIZE
-};
+const BADGE_ITEM_SIZES: [usize; 2] = [0x130, 0x148];
 const USER_ID_PTR_OFFSET: usize = 0x40;
 const MAX_INJECTED_BADGES: usize = 12;
 #[cfg(target_arch = "x86_64")]
@@ -33,11 +27,13 @@ pub struct Targets {
     pub collect_badge_items: usize,
     pub reserve_badges: usize,
     pub badge_item_new: usize,
+    pub item_size: usize,
 }
 
 static COLLECT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static RESERVE_BADGES: AtomicUsize = AtomicUsize::new(0);
 static BADGE_ITEM_NEW: AtomicUsize = AtomicUsize::new(0);
+static BADGE_ITEM_SIZE: AtomicUsize = AtomicUsize::new(0);
 
 #[repr(C)]
 struct RawVecBadgeItem {
@@ -47,7 +43,7 @@ struct RawVecBadgeItem {
 }
 
 #[repr(C, align(8))]
-struct BadgeItem([u8; BADGE_ITEM_SIZE]);
+struct BadgeItem([u8; BADGE_ITEM_SIZES[1]]);
 
 fn intern_str(s: &str) -> &'static str {
     static STRINGS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
@@ -158,7 +154,8 @@ fn append_badges(out: *mut RawVecBadgeItem, user_id: u64) {
     }
     let reserve_ptr = RESERVE_BADGES.load(Ordering::Relaxed);
     let item_new = BADGE_ITEM_NEW.load(Ordering::Relaxed);
-    if reserve_ptr == 0 || item_new == 0 {
+    let item_size = BADGE_ITEM_SIZE.load(Ordering::Relaxed);
+    if reserve_ptr == 0 || item_new == 0 || item_size == 0 {
         return;
     }
 
@@ -197,14 +194,14 @@ fn append_badges(out: *mut RawVecBadgeItem, user_id: u64) {
             unsafe {
                 core::ptr::copy(
                     v.ptr,
-                    v.ptr.add(start_badges.len() * BADGE_ITEM_SIZE),
-                    v.len * BADGE_ITEM_SIZE,
+                    v.ptr.add(start_badges.len() * item_size),
+                    v.len * item_size,
                 );
             }
         }
         for (idx, b) in start_badges.iter().enumerate() {
             let tooltip = SharedString::new(intern_str(&b.description));
-            let mut item = BadgeItem([0u8; BADGE_ITEM_SIZE]);
+            let mut item = BadgeItem([0u8; BADGE_ITEM_SIZES[1]]);
             unsafe {
                 eq_call_badge_item_new(
                     item_new,
@@ -215,8 +212,8 @@ fn append_badges(out: *mut RawVecBadgeItem, user_id: u64) {
                 );
                 core::ptr::copy_nonoverlapping(
                     item.0.as_ptr(),
-                    v.ptr.add(idx * BADGE_ITEM_SIZE),
-                    BADGE_ITEM_SIZE,
+                    v.ptr.add(idx * item_size),
+                    item_size,
                 );
             }
         }
@@ -224,7 +221,7 @@ fn append_badges(out: *mut RawVecBadgeItem, user_id: u64) {
 
         for b in &end_badges {
             let tooltip = SharedString::new(intern_str(&b.description));
-            let mut item = BadgeItem([0u8; BADGE_ITEM_SIZE]);
+            let mut item = BadgeItem([0u8; BADGE_ITEM_SIZES[1]]);
             unsafe {
                 eq_call_badge_item_new(
                     item_new,
@@ -235,8 +232,8 @@ fn append_badges(out: *mut RawVecBadgeItem, user_id: u64) {
                 );
                 core::ptr::copy_nonoverlapping(
                     item.0.as_ptr(),
-                    v.ptr.add(v.len * BADGE_ITEM_SIZE),
-                    BADGE_ITEM_SIZE,
+                    v.ptr.add(v.len * item_size),
+                    item_size,
                 );
             }
             v.len += 1;
@@ -314,12 +311,18 @@ fn immediates(image: &Image, func: usize) -> Option<((usize, usize), Vec<u64>)> 
 }
 
 pub fn locate(image: &Image) -> Result<Targets, String> {
-    let item_size = if image.arm64 {
-        ARM64_BADGE_ITEM_SIZE
-    } else {
-        X86_BADGE_ITEM_SIZE
-    } as u64;
-    let sizes = [DISPLAY_BADGE_SIZE as u64, item_size];
+    let callees = |from: usize, to: usize| {
+        let mut found: Vec<usize> = image.calls_in(from, to).into_iter().map(|(_, target)| target).collect();
+        if let Some(code) = image.read(from, to - from).filter(|_| !image.arm64) {
+            found.extend(
+                Decoder::with_ip(64, code, from as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .filter(|ins| ins.is_ip_rel_memory_operand())
+                    .filter_map(|ins| crate::components::gpui::call_target(image, &ins)),
+            );
+        }
+        found
+    };
     // 1. Anchor on "Customize your badges" and find the unique `collect_badge_items` callee
     //    across all referencing functions (whose body mentions both 0x1d8 and the BadgeItem size).
     let mut section_funcs: Vec<(usize, usize)> = image
@@ -337,46 +340,59 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     // 2. Find `collect_badge_items`: callee of badge section that mentions both 0x1d8 and the BadgeItem size.
     let mut collectors = Vec::new();
     for &(sec_from, sec_to) in &section_funcs {
-        for (_, target) in image.calls_in(sec_from, sec_to) {
+        for target in callees(sec_from, sec_to) {
             if let Some(((c_from, c_to), cimms)) = immediates(image, target) {
-                if sizes.iter().all(|size| cimms.contains(size)) {
-                    collectors.push((c_from, c_to));
+                for item_size in BADGE_ITEM_SIZES {
+                    if cimms.contains(&(DISPLAY_BADGE_SIZE as u64)) && cimms.contains(&(item_size as u64)) {
+                        collectors.push((c_from, c_to, item_size));
+                    }
                 }
             }
         }
     }
     collectors.sort_unstable();
     collectors.dedup();
-    let [(collect_badge_items, collect_to)] = collectors[..] else {
+    let [(collect_badge_items, collect_to, item_size)] = collectors[..] else {
         return Err(format!(
             "collect_badge_items not unique ({} matches)",
             collectors.len()
         ));
     };
+    let sizes = [DISPLAY_BADGE_SIZE as u64, item_size as u64];
 
-    // 3. Find `map_display_badges`: callee of `collect_badge_items` that also mentions both sizes.
+    // 3. Find `map_display_badges`: callee of `collect_badge_items`, or of one of its callees, that also mentions
+    //    both sizes.
     let mut mappers = Vec::new();
-    for (_, target) in image.calls_in(collect_badge_items, collect_to) {
-        if let Some(((m_from, m_to), mimms)) = immediates(image, target) {
-            if sizes.iter().all(|size| mimms.contains(size)) {
-                mappers.push((m_from, m_to));
+    for (parent_from, parent_to) in std::iter::once((collect_badge_items, collect_to)).chain(
+        callees(collect_badge_items, collect_to)
+            .into_iter()
+            .filter_map(|target| image.function_bounds(target)),
+    ) {
+        for target in callees(parent_from, parent_to) {
+            if let Some(((m_from, m_to), mimms)) = immediates(image, target) {
+                if m_from != collect_badge_items && sizes.iter().all(|size| mimms.contains(size)) {
+                    mappers.push((m_from, m_to, parent_from, parent_to));
+                }
             }
         }
     }
     mappers.sort_unstable();
     mappers.dedup();
-    let [(map_from, map_to)] = mappers[..] else {
+    let [(map_from, map_to, parent_from, parent_to)] = mappers[..] else {
         return Err(format!("map_display_badges not unique ({} matches)", mappers.len()));
     };
 
-    // 4. Inside `map_display_badges`, locate `Vec<BadgeItem>::reserve` (small function with the item size + align 8)
-    //    and `BadgeItem::new_with_tooltip` (stores the tooltip SharedString's last word at +0xe8).
+    // 4. Inside `map_display_badges` and its caller, locate `Vec<BadgeItem>::reserve` (small function with the item
+    //    size + align 8) and `BadgeItem::new_with_tooltip` (stores the tooltip SharedString's last word at +0xe8).
     let small = if image.arm64 { 14 * 4 } else { 0x40 };
     let mut reserves = Vec::new();
     let mut builders = Vec::new();
-    for (_, target) in image.calls_in(map_from, map_to) {
+    for target in callees(map_from, map_to)
+        .into_iter()
+        .chain(callees(parent_from, parent_to))
+    {
         if let Some(((from, to), imms)) = immediates(image, target) {
-            if to - from <= small && imms.contains(&item_size) && imms.contains(&8) {
+            if to - from <= small && imms.contains(&(item_size as u64)) && imms.contains(&8) {
                 reserves.push(target);
             }
         }
@@ -442,6 +458,7 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
         collect_badge_items,
         reserve_badges,
         badge_item_new,
+        item_size,
     })
 }
 
@@ -460,6 +477,7 @@ pub fn install(image: &Image) -> String {
     let detour = collect_detour as *const () as usize;
     RESERVE_BADGES.store(targets.reserve_badges, Ordering::Relaxed);
     BADGE_ITEM_NEW.store(targets.badge_item_new, Ordering::Relaxed);
+    BADGE_ITEM_SIZE.store(targets.item_size, Ordering::Relaxed);
     // SAFETY: targets.collect_badge_items starts with a relocatable stack-frame prologue and
     // matches the detour's ABI (&mut BadgeMapIter, sret Vec<BadgeItem> in x8 or as the first argument).
     match unsafe { Hook::install(targets.collect_badge_items, detour, &COLLECT_TRAMP) } {
@@ -478,7 +496,7 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use super::*;
     use crate::utils::image::testing::load;
-    use crate::utils::pins::{Address, Pins};
+    use crate::utils::pins::{Address, Pins, Size};
 
     #[test]
     fn locates_profile_badges_hooks() {
@@ -497,6 +515,7 @@ mod tests {
                 "item_new",
                 found.map(|found| Address(found.badge_item_new - image.base)),
             );
+            pins.pin("item_size", found.map(|found| Size(found.item_size)));
             if let Some(found) = found.filter(|_| !image.arm64) {
                 assert_eq!(
                     crate::utils::arguments::forwards(&image, found.collect_badge_items, 2),

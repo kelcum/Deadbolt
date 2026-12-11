@@ -5,7 +5,8 @@
 //! Phoenix has no active global banner of its own (`Option<AnyElement>::None`)
 //! and a plugin has queued a notice via `equicord.notices.show(...)`, we render
 //! a native GPUI banner bar with color-coded severity, message text, an action
-//! button (dispatching `equicord:notice-action`), and a Dismiss button.
+//! button (dispatching `equicord:notice-action`), and a Dismiss button. Builds without the
+//! live banner get the same bar as their only frame notice when Phoenix shows none.
 
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -14,13 +15,23 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
-use crate::components::gpui::{self, Gpui};
+use crate::components::gpui::{self, Div, Gpui};
 use crate::utils::arguments;
 use crate::utils::image::Image;
 
 static BANNER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 const ARGUMENTS: usize = 4;
+const FRAME_NOTICES_ARGUMENTS: usize = 3;
+
+#[cfg(target_arch = "x86_64")]
+#[repr(C)]
+struct FrameNotices {
+    cap: usize,
+    ptr: *mut [u64; 4],
+    len: usize,
+    shown: bool,
+}
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
@@ -61,13 +72,46 @@ pub fn locate_render_live_global_banner(image: &Image) -> Result<usize, String> 
     }
 }
 
-fn entry(image: &Image) -> Result<usize, String> {
-    let target = locate_render_live_global_banner(image)?;
-    if !image.arm64 {
-        arguments::forwards(image, target, ARGUMENTS)
-            .map_err(|refusal| refusal.describe("render_live_global_banner"))?;
+// Builds without the live banner show notices through frame_notices.rs, whose renderer returns
+// `(Vec<AnyElement>, bool)` through a wrapper with one caller.
+fn locate_frame_notices(image: &Image) -> Result<usize, String> {
+    let [(render, _)] = image.functions_at_column(b"frame_notices.rs", 44)[..] else {
+        return Err("frame notices renderer not unique".to_owned());
+    };
+    let mut wrappers: Vec<usize> = image
+        .callers(render)
+        .into_iter()
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    wrappers.sort_unstable();
+    wrappers.dedup();
+    match wrappers[..] {
+        [wrapper] => Ok(wrapper),
+        _ => Err(format!("frame notices wrapper not unique ({} matches)", wrappers.len())),
     }
-    Ok(target)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Site {
+    Live(usize),
+    FrameNotices(usize),
+}
+
+fn entry(image: &Image) -> Result<Site, String> {
+    let site = if image.find(b"live-global-banner-").is_empty() {
+        Site::FrameNotices(locate_frame_notices(image)?)
+    } else {
+        Site::Live(locate_render_live_global_banner(image)?)
+    };
+    if !image.arm64 {
+        match site {
+            Site::Live(target) => arguments::forwards(image, target, ARGUMENTS)
+                .map_err(|refusal| refusal.describe("render_live_global_banner"))?,
+            Site::FrameNotices(target) => arguments::forwards(image, target, FRAME_NOTICES_ARGUMENTS)
+                .map_err(|refusal| refusal.describe("the frame notices wrapper"))?,
+        }
+    }
+    Ok(site)
 }
 
 fn on_notice_action(id: &'static str) {
@@ -100,7 +144,12 @@ extern "C" fn eq_global_banner_post(out: *mut [u64; 4], _app: *mut c_void) {
     let Some(notice) = crate::api::notices::current_notice() else {
         return;
     };
+    // SAFETY: `out` is an `Option<AnyElement>` slot currently holding `None`; writing a valid
+    // 32-byte `AnyElement` (non-null first word) populates `Some(AnyElement)`.
+    Gpui.into_any(notice_bar(&notice), out.cast());
+}
 
+fn notice_bar(notice: &crate::api::notices::Notice) -> Div {
     let g = Gpui;
     let bg = banner_bg(&notice.kind);
     let trimmed_msg = notice.message.trim();
@@ -142,11 +191,33 @@ extern "C" fn eq_global_banner_post(out: *mut [u64; 4], _app: *mut c_void) {
         let dismiss_id = intern(&format!("dismiss:{}", notice.id));
         actions = g.button_for_with(actions, dismiss_id, "Dismiss", 1, 0, false, on_notice_dismiss_arg);
     }
-    let bar = g.child(bar, actions);
+    g.child(bar, actions)
+}
 
-    // SAFETY: `out` is an `Option<AnyElement>` slot currently holding `None`; writing a valid
-    // 32-byte `AnyElement` (non-null first word) populates `Some(AnyElement)`.
-    g.into_any(bar, out.cast());
+#[cfg(target_arch = "x86_64")]
+fn frame_notices_post(out: *mut FrameNotices) {
+    if out.is_null() || !gpui::is_ready() {
+        return;
+    }
+    // SAFETY: the original initialized `out`, a `Vec<AnyElement>` followed by its shown flag.
+    let notices = unsafe { &mut *out };
+    if notices.len != 0 {
+        return;
+    }
+    let Some(notice) = crate::api::notices::current_notice() else {
+        return;
+    };
+    if notices.cap == 0 {
+        let ptr = gpui::allocate(8, size_of::<[u64; 4]>()).cast::<[u64; 4]>();
+        if ptr.is_null() {
+            return;
+        }
+        notices.ptr = ptr;
+        notices.cap = 1;
+    }
+    Gpui.into_any(notice_bar(&notice), notices.ptr.cast());
+    notices.len = 1;
+    notices.shown = true;
 }
 
 fn on_notice_dismiss_arg(arg: &'static str) {
@@ -194,31 +265,50 @@ extern "C-unwind" fn detour(out: *mut [u64; 4], a: usize, app: *mut c_void, b: u
     out
 }
 
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn frame_notices_detour(out: *mut FrameNotices, a: usize, b: usize) -> *mut FrameNotices {
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(*mut FrameNotices, usize, usize) -> *mut FrameNotices =
+        unsafe { std::mem::transmute(BANNER_TRAMP.load(Ordering::Acquire)) };
+    original(out, a, b);
+    frame_notices_post(out);
+    out
+}
+
 pub fn install(image: &Image) -> String {
     use crate::utils::hook::Hook;
-    let target = match entry(image) {
-        Ok(t) => t,
+    let site = match entry(image) {
+        Ok(site) => site,
         Err(err) => return format!("banner: {err}"),
     };
     #[cfg(target_arch = "aarch64")]
-    let detour = eq_global_banner_entry as *const () as usize;
+    let (target, detour) = match site {
+        Site::Live(target) => (target, eq_global_banner_entry as *const () as usize),
+        Site::FrameNotices(target) => return format!("banner: no arm64 entry for the frame notices at {target:#x}"),
+    };
     #[cfg(target_arch = "x86_64")]
-    let detour = detour as *const () as usize;
+    let (target, detour) = match site {
+        Site::Live(target) => (target, detour as *const () as usize),
+        Site::FrameNotices(target) => (target, frame_notices_detour as *const () as usize),
+    };
     // SAFETY: `target` is Phoenix's `render_live_global_banner`, which writes an `Option<AnyElement>` to its
-    // sret and takes no stack argument the detour does not forward. Both detours pass every argument through.
+    // sret, or the frame notices wrapper, which writes `(Vec<AnyElement>, bool)`. Neither takes a stack argument
+    // the detours do not forward, and every detour passes all arguments through.
     let hook = match unsafe { Hook::install(target, detour, &BANNER_TRAMP) } {
         Ok(h) => h,
         Err(err) => return format!("banner: hook install failed at {target:#x}: {err}"),
     };
     std::mem::forget(hook);
-    format!(
-        "banner: hooked render_live_global_banner at {:#x}",
-        target - image.base
-    )
+    let what = match site {
+        Site::Live(_) => "render_live_global_banner",
+        Site::FrameNotices(_) => "the frame notices",
+    };
+    format!("banner: hooked {what} at {:#x}", target - image.base)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::Site;
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Address, Pins};
 
@@ -228,8 +318,22 @@ mod tests {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
-            let found = super::entry(&image).ok().map(|at| Address(at - image.base));
-            Pins::open(&image, "banner").pin("render_live_global_banner", found);
+            let found = super::entry(&image).ok();
+            let mut pins = Pins::open(&image, "banner");
+            pins.pin(
+                "render_live_global_banner",
+                found.and_then(|site| match site {
+                    Site::Live(at) => Some(Address(at - image.base)),
+                    Site::FrameNotices(_) => None,
+                }),
+            );
+            pins.pin(
+                "frame_notices",
+                found.and_then(|site| match site {
+                    Site::FrameNotices(at) => Some(Address(at - image.base)),
+                    Site::Live(_) => None,
+                }),
+            );
         }
     }
 }

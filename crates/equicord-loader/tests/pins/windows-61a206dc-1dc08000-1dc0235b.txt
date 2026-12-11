@@ -2,7 +2,9 @@
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
 badges.collect = 0x12597a6
 badges.item_new = 0x12af4d9
+badges.item_size = 0x148
 badges.reserve = 0x113a115
+banner.frame_notices = none
 banner.render_live_global_banner = 0x5d19da0
 build_expiry.state = 0x9fac6a0
 chat_bar.entry = 0x6e4eb14

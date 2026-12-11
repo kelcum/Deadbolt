@@ -26,6 +26,12 @@ use crate::utils::image::Image;
 static USER_AREA_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
 static RENDER_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static PANELS_CHILD_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static PANELS_CHILD_CALLS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static PANELS_CHILD_LEFT: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_USER_AREA_BUTTONS: usize = 4;
 const HOST: &[u8] = b"user-panels-host";
@@ -353,6 +359,49 @@ fn locate(image: &Image) -> Result<Site, String> {
         .find(|&(call, target)| image.callers(target) == [call])
         .map(|(_, target)| Site::LastChild(target, render))
         .ok_or_else(|| "no call after the user-panels-host reference has a caller of its own".to_owned())
+}
+
+// Without the host Div the overlays go on UserPanels' own element, which its render finishes with the last
+// `child` call. Returns that `child`, the render and how many times the render calls it.
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn locate_panels(image: &Image) -> Result<(usize, usize, usize), String> {
+    let mut renders: Vec<(usize, usize)> = image
+        .find(b"user-panels")
+        .into_iter()
+        .filter(|&at| image.read(at + 11, 1) != Some(b"-"))
+        .flat_map(|at| image.lea_refs(at))
+        .filter_map(|site| image.function_bounds(site))
+        .collect();
+    renders.sort_unstable();
+    renders.dedup();
+    let [(render, end)] = renders[..] else {
+        return Err(format!("UserPanels render not unique ({} matches)", renders.len()));
+    };
+    let code = image
+        .read(render, end - render)
+        .ok_or("UserPanels render outside the image")?;
+    let calls: Vec<usize> = iced_x86::Decoder::with_ip(64, code, render as u64, iced_x86::DecoderOptions::NONE)
+        .into_iter()
+        .filter_map(|ins| gpui::call_target(image, &ins))
+        .collect();
+    let mut latest: Vec<usize> = Vec::new();
+    for &target in calls.iter().rev() {
+        if !latest.contains(&target) {
+            latest.push(target);
+        }
+    }
+    latest
+        .iter()
+        .filter(|&&target| image.call_refs(target).iter().all(|site| (render..end).contains(site)))
+        .find_map(|&target| {
+            let callers = image.callers(target);
+            (!callers.is_empty() && callers.iter().all(|site| (render..end).contains(site))).then_some((
+                target,
+                render,
+                callers.len(),
+            ))
+        })
+        .ok_or_else(|| "no call in the UserPanels render has callers only there".to_owned())
 }
 
 // ---------------------------------------------------------------------------
@@ -1558,24 +1607,46 @@ extern "C-unwind" fn host_detour(out: *mut Div, host: *mut Div, child: usize) ->
             // SAFETY: the original wrote the host Div to `out`, and it moves through `g.child` back into it.
             unsafe { out.write_unaligned(g.child(out.read_unaligned(), row)) };
         }
-        let Some((music, popover_open)) = pending_overlays(core::ptr::null_mut()) else {
-            return;
-        };
-        Gpui::enter_render_guard();
-        // SAFETY: as above, the host Div moves out of `out` and back into it.
-        let mut host = unsafe { out.read_unaligned() };
-        host = g.style(host, |style| style.put(style.layout.overflow, [0u8; 2]));
-        if let Some((track, show_player, show_lyrics)) = music {
-            host = g.child(host, build_music_player_div(&g, track, show_player, show_lyrics));
-        }
-        if popover_open {
-            host = g.deferred_overlay(host, render_game_activity_popover(&g), Some(dismiss_game_activity_menu));
-        }
-        // SAFETY: as above.
-        unsafe { out.write_unaligned(host) };
-        Gpui::leave_render_guard();
+        attach_overlays(out);
     }));
     out
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn panels_child_detour(out: *mut Div, host: *mut Div, child: usize) -> *mut Div {
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(*mut Div, *mut Div, usize) -> *mut Div =
+        unsafe { core::mem::transmute(PANELS_CHILD_TRAMP.load(Ordering::Acquire)) };
+    original(out, host, child);
+    if PANELS_CHILD_LEFT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| left.checked_sub(1)) == Ok(1) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if gpui::is_ready() {
+                attach_overlays(out);
+            }
+        }));
+    }
+    out
+}
+
+#[cfg(target_arch = "x86_64")]
+fn attach_overlays(out: *mut Div) {
+    let Some((music, popover_open)) = pending_overlays(core::ptr::null_mut()) else {
+        return;
+    };
+    let g = Gpui;
+    Gpui::enter_render_guard();
+    // SAFETY: the original wrote the Div to `out`, and it moves out of `out` and back into it.
+    let mut host = unsafe { out.read_unaligned() };
+    host = g.style(host, |style| style.put(style.layout.overflow, [0u8; 2]));
+    if let Some((track, show_player, show_lyrics)) = music {
+        host = g.child(host, build_music_player_div(&g, track, show_player, show_lyrics));
+    }
+    if popover_open {
+        host = g.deferred_overlay(host, render_game_activity_popover(&g), Some(dismiss_game_activity_menu));
+    }
+    // SAFETY: as above.
+    unsafe { out.write_unaligned(host) };
+    Gpui::leave_render_guard();
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1586,6 +1657,7 @@ extern "C-unwind" fn render_detour(out: usize, a: usize, b: usize, window: *mut 
     if gpui::is_ready() {
         Gpui::capture_user_panels_view(window);
     }
+    PANELS_CHILD_LEFT.store(PANELS_CHILD_CALLS.load(Ordering::Relaxed), Ordering::Release);
     original(out, a, b, window, cx)
 }
 
@@ -1656,10 +1728,24 @@ pub fn install(image: &Image) -> String {
     let render = "";
     #[cfg(target_arch = "x86_64")]
     let render = match site {
-        Site::Controls(_) => String::new(),
-        Site::LastChild(_, render) => match crate::utils::arguments::forwards(image, render, RENDER_ARGUMENTS) {
-            // SAFETY: `render` starts the function that references "user-panels-host", and the detour
-            // forwards every argument the check counted.
+        Site::Controls(_) => locate_panels(image).and_then(|(child, render, calls)| {
+            crate::utils::arguments::forwards(image, child, HOST_ARGUMENTS)
+                .map_err(|refusal| refusal.describe("the UserPanels child"))?;
+            // SAFETY: `child` adds a child to the Div the UserPanels render builds (sret `Div`), and the
+            // detour forwards its three arguments.
+            let hook = unsafe { Hook::install(child, panels_child_detour as *const () as usize, &PANELS_CHILD_TRAMP) }
+                .map_err(|err| format!("UserPanels child hook failed at {child:#x}: {err}"))?;
+            std::mem::forget(hook);
+            PANELS_CHILD_CALLS.store(calls, Ordering::Relaxed);
+            Ok(render)
+        }),
+        Site::LastChild(_, render) => Ok(render),
+    };
+    #[cfg(target_arch = "x86_64")]
+    let render = match render {
+        Ok(render) => match crate::utils::arguments::forwards(image, render, RENDER_ARGUMENTS) {
+            // SAFETY: `render` starts the user panels render, and the detour forwards every argument the check
+            // counted.
             Ok(()) => match unsafe { Hook::install(render, render_detour as *const () as usize, &RENDER_TRAMP) } {
                 Ok(hook) => {
                     std::mem::forget(hook);
@@ -1669,6 +1755,7 @@ pub fn install(image: &Image) -> String {
             },
             Err(refusal) => format!(", {}", refusal.describe("the user panels render")),
         },
+        Err(err) => format!(", {err}"),
     };
     format!("user_area: hooked {what} at {:#x}{render}", target - image.base)
 }
@@ -1676,7 +1763,7 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::pins::Pins;
+    use crate::utils::pins::{Address, Count, Pins};
 
     #[test]
     fn locates_user_area_hook() {
@@ -1686,7 +1773,16 @@ mod tests {
             };
             let mut pins = Pins::open(&image, "user_area");
             match locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}")) {
-                Site::Controls(target) => pins.address("controls", target),
+                Site::Controls(target) => {
+                    pins.address("controls", target);
+                    let panels = locate_panels(&image).ok().filter(|_| !image.arm64);
+                    pins.pin("panels_child", panels.map(|(child, ..)| Address(child - image.base)));
+                    pins.pin(
+                        "panels_render",
+                        panels.map(|(_, render, _)| Address(render - image.base)),
+                    );
+                    pins.pin("panels_child_calls", panels.map(|(.., calls)| Count(calls)));
+                }
                 Site::LastChild(target, render) => {
                     pins.address("last_child", target);
                     pins.address("render", render);
@@ -1702,7 +1798,21 @@ mod tests {
                 continue;
             };
             let (target, count) = match locate(&image).unwrap() {
-                Site::Controls(target) => (target, 8),
+                Site::Controls(target) => {
+                    if let Ok((child, render, _)) = locate_panels(&image) {
+                        assert_eq!(
+                            crate::utils::arguments::forwards(&image, child, 3),
+                            Ok(()),
+                            "{variable}"
+                        );
+                        assert_eq!(
+                            crate::utils::arguments::forwards(&image, render, 5),
+                            Ok(()),
+                            "{variable}"
+                        );
+                    }
+                    (target, 8)
+                }
                 Site::LastChild(target, render) => {
                     assert_eq!(
                         crate::utils::arguments::forwards(&image, render, 5),

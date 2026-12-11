@@ -1,8 +1,10 @@
 # Locator pins for linux build d4213d3f6d595e3b8798256a4025d5789dfa1351.
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
-badges.collect = none
-badges.item_new = none
-badges.reserve = none
+badges.collect = 0xcf0688f
+badges.item_new = 0xcb8be51
+badges.item_size = 0x130
+badges.reserve = 0xbdb8183
+banner.frame_notices = 0x10dd3518
 banner.render_live_global_banner = none
 build_expiry.state = 0xb1a8790
 chat_bar.entry = 0x10beaf58
@@ -266,6 +268,9 @@ theme_engine.palette_mix = 0x16402210
 theme_engine.static_theme_for_base = 0xae2dcab
 typing.entry = 0xbb84530
 user_area.controls = 0xfd2bbe4
+user_area.panels_child = 0xb795527
+user_area.panels_child_calls = 2
+user_area.panels_render = 0xb76d4fe
 users.avatar_url.builder = 0x15bddf5c
 users.avatar_url.store.current_offset = 0x8d68
 users.avatar_url.store.lookup = 0x1a339170
