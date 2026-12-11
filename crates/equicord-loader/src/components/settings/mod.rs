@@ -6,6 +6,8 @@ use core::arch::global_asm;
 use core::fmt;
 use core::mem::transmute;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::thread::ThreadId;
 
 use crate::components::gpui;
 use crate::utils::arguments;
@@ -35,6 +37,80 @@ static OUTER_SCROLL_Y: AtomicU32 = AtomicU32::new(0);
 static OUTER_VIEWPORT_H: AtomicU32 = AtomicU32::new(0);
 static OUTER_SCROLL_RESET: AtomicBool = AtomicBool::new(false);
 static SETTINGS_SCROLL_LOGGED: AtomicBool = AtomicBool::new(false);
+static UI_THREAD: OnceLock<ThreadId> = OnceLock::new();
+static SECTION_TABLE: OnceLock<Mutex<SectionTable>> = OnceLock::new();
+
+struct SectionTable {
+    reloc: usize,
+    entry: usize,
+    native_bytes: Vec<u8>,
+    native_ids: Vec<String>,
+    eq_entry: [usize; 8],
+}
+
+fn section_index(location: &str, native_ids: &[String]) -> usize {
+    let after = |id: &str, fallback: usize| {
+        native_ids
+            .iter()
+            .position(|other| other == id)
+            .map_or(fallback.min(native_ids.len()), |index| index + 1)
+    };
+    match location {
+        "belowGeneral" => after("USER_SETTINGS_USER_SECTION", 1),
+        "belowBilling" => after("BILLING", 2),
+        "belowExperience" => after("USER_SETTINGS_EXPERIENCE_SECTION", 3),
+        "belowGames" => after("USER_SETTINGS_GAMES_AND_APPS_SECTION", 4),
+        "bottom" => native_ids.len(),
+        _ => 0,
+    }
+}
+
+fn write_section_table(table: &SectionTable, location: &str) {
+    let count = table.native_bytes.len() / table.entry;
+    let index = section_index(location, &table.native_ids).min(count);
+    let prefix = index * table.entry;
+    let suffix = table.native_bytes.len() - prefix;
+    // SAFETY: `table.reloc` is a writable allocation of `table.entry + table.native_bytes.len()`
+    // bytes, and callers run either before host threads exist or on the GPUI main thread.
+    unsafe {
+        let dst = table.reloc as *mut u8;
+        if prefix > 0 {
+            std::ptr::copy_nonoverlapping(table.native_bytes.as_ptr(), dst, prefix);
+        }
+        std::ptr::copy_nonoverlapping(
+            table.eq_entry.as_ptr().cast::<u8>(),
+            dst.add(prefix),
+            table.entry.min(size_of_val(&table.eq_entry)),
+        );
+        if suffix > 0 {
+            std::ptr::copy_nonoverlapping(
+                table.native_bytes.as_ptr().add(prefix),
+                dst.add(prefix + table.entry),
+                suffix,
+            );
+        }
+    }
+}
+
+pub fn apply_section_location() {
+    let Some(lock) = SECTION_TABLE.get() else {
+        return;
+    };
+    let on_ui = UI_THREAD.get().is_some_and(|&id| id == std::thread::current().id());
+    if on_ui {
+        let table = lock.lock().unwrap_or_else(|err| err.into_inner());
+        write_section_table(&table, &crate::plugins::settings::location());
+        let _ = gpui::redraw_view();
+        return;
+    }
+    let _ = crate::api::notifications::run_on_app(|_| {
+        if let Some(lock) = SECTION_TABLE.get() {
+            let table = lock.lock().unwrap_or_else(|err| err.into_inner());
+            write_section_table(&table, &crate::plugins::settings::location());
+            let _ = gpui::redraw_view();
+        }
+    });
+}
 
 const EQ_ID: &str = "DESKTOP_EQUICORD_SECTION";
 const EQ_NAME: &str = "Equicord Settings";
@@ -310,6 +386,7 @@ extern "C-unwind" fn eq_section_render(
 }
 
 fn render_section(sret: *mut u8, view: *mut u8, window: *mut core::ffi::c_void, cx: *const *mut core::ffi::c_void) {
+    let _ = UI_THREAD.set(std::thread::current().id());
     let g = gpui::Gpui::new(IMAGE_BASE.load(Ordering::Relaxed));
     // SAFETY: the settings locator found the active-page field used by the detour.
     let page = unsafe { *view.add(PAGE_AT.load(Ordering::Relaxed)) };
@@ -830,11 +907,36 @@ fn install_section(image: &Image, s: &gpui::Sidebar) -> Result<String, String> {
         EQ_SECTION_PAGEIDS.as_ptr() as usize,
         EQ_SECTION_PAGEIDS.len(),
     ];
+    let mut native_bytes = vec![0u8; native];
+    let mut native_ids = Vec::with_capacity(native / s.entry);
     // SAFETY: the allocation fits both tables. The native sections contain
     // absolute pointers already relocated by the host loader.
     unsafe {
-        std::ptr::copy_nonoverlapping(entry.as_ptr(), reloc as *mut usize, entry.len());
-        std::ptr::copy_nonoverlapping(s.table as *const u8, (reloc + s.entry) as *mut u8, native);
+        std::ptr::copy_nonoverlapping(s.table as *const u8, native_bytes.as_mut_ptr(), native);
+        for chunk in native_bytes.chunks_exact(s.entry) {
+            let id = if chunk.len() >= 24 {
+                let ptr = usize::from_le_bytes(chunk[8..16].try_into().unwrap_or([0; 8]));
+                let len = usize::from_le_bytes(chunk[16..24].try_into().unwrap_or([0; 8]));
+                (ptr != 0 && len <= 128)
+                    .then(|| image.read(ptr, len))
+                    .flatten()
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                String::new()
+            };
+            native_ids.push(id);
+        }
+        let table = SectionTable {
+            reloc,
+            entry: s.entry,
+            native_bytes,
+            native_ids,
+            eq_entry: entry,
+        };
+        write_section_table(&table, &crate::plugins::settings::location());
+        let _ = SECTION_TABLE.set(Mutex::new(table));
         let icons = icon_table as *mut u16;
         std::ptr::copy_nonoverlapping(s.icon_table as *const u16, icons, usize::from(FIRST_PAGE));
         std::ptr::copy_nonoverlapping(s.icons.as_ptr(), icons.add(usize::from(FIRST_PAGE)), s.icons.len());
@@ -1467,5 +1569,46 @@ mod tests {
             };
             assert_eq!((NAMED.lock().unwrap().clone(), failed), expected);
         }
+    }
+
+    #[test]
+    fn section_location_places_equicord_at_requested_slot() {
+        let ids: Vec<String> = [
+            "USER_SETTINGS_USER_SECTION",
+            "BILLING",
+            "USER_SETTINGS_EXPERIENCE_SECTION",
+            "USER_SETTINGS_GAMES_AND_APPS_SECTION",
+            "USER_SETTINGS_STAFF_ONLY_SECTION",
+            "USER_SETTINGS_UTILITY_SECTION",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(section_index("top", &ids), 0);
+        assert_eq!(section_index("belowGeneral", &ids), 1);
+        assert_eq!(section_index("belowBilling", &ids), 2);
+        assert_eq!(section_index("belowExperience", &ids), 3);
+        assert_eq!(section_index("belowGames", &ids), 4);
+        assert_eq!(section_index("bottom", &ids), 6);
+
+        let entry = 0x40;
+        let mut native = vec![0u8; entry * 6];
+        for (i, slot) in native.chunks_exact_mut(entry).enumerate() {
+            slot[0] = (i + 1) as u8;
+        }
+        let mut buf = vec![0u8; entry * 7];
+        let table = SectionTable {
+            reloc: buf.as_mut_ptr() as usize,
+            entry,
+            native_bytes: native,
+            native_ids: ids,
+            eq_entry: [0x99, 0, 0, 0, 0, 0, 0, 0],
+        };
+        write_section_table(&table, "belowBilling");
+        let order: Vec<u8> = buf.chunks_exact(entry).map(|slot| slot[0]).collect();
+        assert_eq!(order, [1, 2, 0x99, 3, 4, 5, 6]);
+        write_section_table(&table, "bottom");
+        let order: Vec<u8> = buf.chunks_exact(entry).map(|slot| slot[0]).collect();
+        assert_eq!(order, [1, 2, 3, 4, 5, 6, 0x99]);
     }
 }

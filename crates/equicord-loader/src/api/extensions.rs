@@ -302,10 +302,6 @@ pub fn entry_matches_context(entry: &ExtensionEntry, msg_id: &str, ch_id: &str, 
     true
 }
 
-pub fn total_count() -> usize {
-    REGISTRY.read().unwrap_or_else(|e| e.into_inner()).len()
-}
-
 pub fn list(slot: Option<&str>, target: Option<&str>) -> Value {
     let reg = REGISTRY.read().unwrap_or_else(|e| e.into_inner());
     let items: Vec<Value> = reg

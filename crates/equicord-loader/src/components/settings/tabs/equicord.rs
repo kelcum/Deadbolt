@@ -7,16 +7,16 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::plugins::intern;
-use crate::api::{badges, commands, extensions, notices, notifications, recognition, settings_model, styles};
+use crate::api::{notices, notifications, recognition, settings_model, styles};
 use crate::components::artwork;
-use crate::components::gpui::{Choice, Div, Gpui, SharedString};
+use crate::components::gpui::{open_custom_view_modal, redraw_view, Choice, Div, Gpui, SharedString, MODAL_SIZE_MD};
 use crate::patches::relaunch;
-use crate::{home, log, plugins};
+use crate::{home, log};
 
-const HASH: &str = env!("EQUICORD_GIT_HASH");
 const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
+const BLUE: [f32; 4] = [0.60, 0.85, 0.65, 1.0];
 
 static RESTART: AtomicBool = AtomicBool::new(false);
 
@@ -102,10 +102,6 @@ fn contributors() {
     open(OsStr::new("https://github.com/Equicord/Equicord/graphs/contributors"));
 }
 
-fn clear_notification_log(_: &'static str) {
-    notifications::clear_log();
-}
-
 fn dismiss_top_notice(_: &'static str) {
     let _ = notices::pop();
 }
@@ -118,40 +114,9 @@ fn send_test_toast(_: &'static str) {
     }));
 }
 
-fn copy_debug_info(_: &'static str) {
-    let Ok(info) = plugins::natives::call("getDebugInfo", &serde_json::json!([])) else {
-        notifications::show_with_kind("Debug info is unavailable.", 2);
-        return;
-    };
-    let summary = info["summary"].as_str().unwrap_or("Equicord Debug Info");
-    let enabled: Vec<&str> = info["enabledPlugins"]
-        .as_array()
-        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
-        .unwrap_or_default();
-    let full = format!("{summary}\nEnabled ({}): {}", enabled.len(), enabled.join(", "));
-    let _ = plugins::natives::call("copyToClipboard", &serde_json::json!([full]));
-    notifications::show_with_kind("Copied Equicord debug info to clipboard!", 1);
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-fn toggle_devtools(_: &'static str) {
-    if plugins::devtools::toggle() {
-        notifications::show_with_kind("Toggled Phoenix DevTools.", 1);
-    } else {
-        notifications::show_with_kind("Enable the DevTools plugin first.", 2);
-    }
-}
-
 fn set_log_limit(val: &'static str) {
     if let Ok(n) = val.parse::<u64>() {
         settings_model::put("notifications.logLimit", serde_json::json!(n));
-    }
-}
-
-fn toggle_ui_element(token: &'static str, shown: bool) {
-    let mut parts = token.splitn(3, '\x1f');
-    if let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) {
-        extensions::set_hidden(slot, owner, id, !shown);
     }
 }
 
@@ -163,10 +128,53 @@ fn open_quick_css() {
     let path = styles::quick_css_file_path();
     if !path.exists() {
         let _ = styles::set_quick_css(
-            "/* Equicord QuickCSS — CSS variables like --background-primary and --brand-500 apply live. */\n:root {\n}\n",
+            "/* Equicord QuickCSS. CSS variables like --background-primary and --brand-500 apply live. */\n:root {\n}\n",
         );
     }
     open(path.as_os_str());
+}
+
+fn open_settings_plugin(_: &'static str) {
+    open_custom_view_modal("Settings", MODAL_SIZE_MD, super::plugins::modal);
+}
+
+fn clear_notification_log() {
+    notifications::clear_log();
+    let _ = redraw_view();
+}
+
+fn notification_log_modal(g: &Gpui, _: &'static str) -> Div {
+    let entries = notifications::log_entries();
+    let list = entries.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if list.is_empty() {
+        return g.text("No notifications recorded yet.", 14.0, 0.0, MUTED);
+    }
+    let mut body = g.stack(12.0);
+    body = g.button(body, "Clear Notification Log", 2, clear_notification_log);
+    let mut log = g.stack(8.0);
+    for entry in list {
+        let title = entry["title"].as_str().unwrap_or("Equicord");
+        let mut card = g.child(
+            g.card(4.0, 10.0, SURFACE, true),
+            g.text(intern(title.to_owned()), 14.0, 600.0, TEXT),
+        );
+        if let Some(message) = entry["body"].as_str().filter(|text| !text.is_empty()) {
+            card = g.child(card, g.text(intern(message.to_owned()), 13.0, 0.0, MUTED));
+        }
+        log = g.child(log, card);
+    }
+    #[cfg(windows)]
+    {
+        g.child(body, g.menu_scroll(log, "equicord-notification-log", 420.0))
+    }
+    #[cfg(not(windows))]
+    {
+        g.child(body, log)
+    }
+}
+
+fn open_notification_log() {
+    open_custom_view_modal("Notification Log", MODAL_SIZE_MD, notification_log_modal);
 }
 
 const LOG_LIMIT_CHOICES: [Choice; 6] = [
@@ -216,7 +224,7 @@ pub fn render(g: &Gpui) -> Div {
     let support = g.recognition_card(artwork::DONATIONS, mascot, 148.0, color);
     let support = if donor {
         let description = match (equicord_donor, vencord_donor) {
-            (true, true) => "Equicord and Vencord users can see your donor badges. Manage Equicord perks in its server or contact @vending.machine about your Vencord badge.",
+            (true, true) => "All Vencord users can see your Vencord donor badge, and Equicord users can see your Equicord donor badge. To change your Vencord donor badge, contact @vending.machine. For your Equicord donor badge, make a ticket in Equicord's server.",
             (false, true) => "All Vencord users can see your badge! You can manage your perks by messaging @vending.machine.",
             _ => "All Equicord users can see your badge! You can manage your perks by making a ticket in Equicord's server.",
         };
@@ -251,26 +259,34 @@ pub fn render(g: &Gpui) -> Div {
     );
 
     let actions = g.stack(10.0);
-    let actions = g.child(actions, text(
-        "Quick Actions",
-        "Common actions you might want to perform. These shortcuts give you quick access to frequently used features without navigating through menus.",
-    ));
-    let action_card = g.card(0.0, 3.0, [0.65, 0.08, 0.52, 0.05], true);
-    let action_row = g.action_row(
-        true,
-        None,
+    let actions = g.child(
+        actions,
+        text(
+            "Quick Actions",
+            "Common actions you might want to perform. These shortcuts give you quick access to frequently used features without navigating through menus.",
+        ),
+    );
+    let action_card = g.card(0.0, 6.0, SURFACE, true);
+    let action_grid = g.action_grid(
+        3,
         &[
+            (
+                "\u{2003}\u{2002}Notification Log",
+                "icons/Paper.svg",
+                96.0,
+                open_notification_log,
+            ),
+            (
+                "\u{2003}\u{2002}Edit QuickCSS",
+                artwork::PAINTBRUSH,
+                88.0,
+                open_quick_css,
+            ),
             (
                 "\u{2003}\u{2002}Relaunch Discord",
                 artwork::RESTART,
                 101.0,
                 relaunch::request,
-            ),
-            (
-                "\u{2003}\u{2002}Edit QuickCSS",
-                "icons/Pencil.svg",
-                88.0,
-                open_quick_css,
             ),
             (
                 "\u{2003}\u{2002}Open Settings Folder",
@@ -281,29 +297,47 @@ pub fn render(g: &Gpui) -> Div {
             ("\u{2003}\u{2002}View Source Code", artwork::GITHUB, 107.0, open_source),
         ],
     );
-    let actions = g.child(actions, g.child(action_card, action_row));
+    let actions = g.child(actions, g.child(action_card, action_grid));
 
     let client = g.stack(16.0);
-    let client = g.child(client, text(
-        "Client Settings",
-        "Configure how Equicord behaves and integrates with Discord. These settings affect the Discord client's appearance and behavior.",
-    ));
-    let analytics = g.switch_row(
-        ANALYTICS.key,
-        ANALYTICS.label,
-        "Block Discord's tracking analytics.",
-        settings_model::get(ANALYTICS.key),
-        set_restartable,
+    let client = g.child(
+        client,
+        text(
+            "Client Settings",
+            "Configure how Equicord behaves and integrates with Discord. These settings affect the Discord client's appearance and behavior.",
+        ),
     );
-    let mut client = g.child(client, analytics);
+    let settings_hint = g.rich_text(
+        &[
+            (
+                "You can customize where this settings section appears in Discord's settings menu by configuring the",
+                None,
+            ),
+            ("Settings Plugin.", Some("Settings")),
+        ],
+        14.0,
+        BLUE,
+        open_settings_plugin,
+    );
+    let mut client = g.child(client, g.notice("icons/CircleInformation.svg", BLUE, settings_hint));
     client = g.child(
         client,
         g.switch_row(
             "useQuickCss",
             "Enable Custom CSS",
-            "Apply your QuickCSS stylesheet and color variables live.",
+            "Apply your configured QuickCSS",
             settings_model::get("useQuickCss"),
             toggle_quick_css,
+        ),
+    );
+    client = g.child(
+        client,
+        g.switch_row(
+            ANALYTICS.key,
+            ANALYTICS.label,
+            "Block Discord's tracking analytics",
+            settings_model::get(ANALYTICS.key),
+            set_restartable,
         ),
     );
     #[cfg(windows)]
@@ -313,7 +347,7 @@ pub fn render(g: &Gpui) -> Div {
             g.switch_row(
                 CTRL_Q.key,
                 CTRL_Q.label,
-                "Alternative to Alt+F4.",
+                "Alternative to Alt+F4",
                 settings_model::get(CTRL_Q.key),
                 set_restartable,
             ),
@@ -327,49 +361,7 @@ pub fn render(g: &Gpui) -> Div {
         let banner = g.child(banner, g.button(g.div(), "Restart Now", 0, relaunch::request));
         client = g.child(client, banner);
     }
-    let short_hash = HASH.get(..7).unwrap_or(HASH);
-    let enabled_count = plugins::all().iter().filter(|p| p.enabled()).count();
-    let cmd_count = commands::list().as_array().map_or(0, Vec::len);
-    let ext_count = extensions::total_count();
-    let badge_count = badges::list_plugin_badges().as_array().map_or(0, Vec::len);
-    let style_count = styles::list_styles().as_array().map_or(0, Vec::len);
-    let build_line = intern(format!(
-        "Equicord {} ({}) • {} {} • {}/{} plugins enabled",
-        env!("CARGO_PKG_VERSION"),
-        if short_hash.is_empty() { "dev" } else { short_hash },
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        enabled_count,
-        plugins::all().len(),
-    ));
-    let runtime_line = intern(format!(
-        "Active runtime: {cmd_count} slash commands • {ext_count} UI elements • {badge_count} badges • {style_count} styles",
-    ));
-    let build_card = g.child(
-        g.child(
-            g.child(
-                g.card(6.0, 12.0, SURFACE, true),
-                g.text("Support & Build Info", 16.0, 600.0, TEXT),
-            ),
-            g.text(build_line, 14.0, 0.0, MUTED),
-        ),
-        g.text(runtime_line, 12.0, 0.0, MUTED),
-    );
-    let mut build_actions = g.style(g.flex(g.div()), |style| {
-        style.px::<2>(style.layout.gap, 8.0);
-    });
-    build_actions = g.child(
-        build_actions,
-        g.button_for(g.div(), "eq-copy-debug", "Copy Debug Info", 1, copy_debug_info),
-    );
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        build_actions = g.child(
-            build_actions,
-            g.button_for(g.div(), "eq-toggle-devtools", "Toggle DevTools", 1, toggle_devtools),
-        );
-    }
-    let build_card = g.child(build_card, build_actions);
+
     let content = g.child(g.stack(16.0), support);
     let content = if flags & recognition::CONTRIBUTOR != 0 {
         let card = g.recognition_card(
@@ -383,7 +375,7 @@ pub fn render(g: &Gpui) -> Div {
         let card = g.child(
             card,
             g.card_text(
-                "Since you've contributed to Equicord, you have a contributor badge.",
+                "Since you've contributed to Equicord, you now have a cool new badge!",
                 14.0,
                 false,
                 true,
@@ -395,9 +387,9 @@ pub fn render(g: &Gpui) -> Div {
                 false,
                 Some([0.10, 0.15, 0.10, 0.7]),
                 &[(
-                    "\u{2003}\u{2002}View Equicord contributors",
+                    "\u{2003}\u{2002}See what you've contributed to",
                     artwork::GITHUB,
-                    151.0,
+                    176.0,
                     contributors,
                 )],
             ),
@@ -408,10 +400,8 @@ pub fn render(g: &Gpui) -> Div {
     };
     let content = g.child(content, actions);
     let content = g.child(content, g.divider());
-    let content = g.child(content, client);
+    let mut content = g.child(content, client);
 
-    // Active Notice banner (if any plugin posted via equicord.notices.show)
-    let mut content = content;
     if let Some(current) = notices::current() {
         let kind = current["type"].as_str().unwrap_or("GENERIC");
         let msg = current["message"].as_str().unwrap_or("Notice").to_owned();
@@ -430,25 +420,21 @@ pub fn render(g: &Gpui) -> Div {
         content = g.child(content, notice_card);
     }
 
-    // Notification Settings (log limit + live test toast)
     let cur_limit = settings_model::value("notifications.logLimit")
         .and_then(|v| v.as_u64())
         .unwrap_or(50);
     let cur_limit_str = intern(cur_limit.to_string());
-    let notif_settings = g.child(
-        g.child(
-            g.card(8.0, 12.0, SURFACE, true),
-            g.text("Notification Settings", 16.0, 600.0, TEXT),
-        ),
-        g.text(
-            "Configure how many notifications are kept in the log and test live Phoenix Mana toasts.",
-            14.0,
-            0.0,
-            MUTED,
+    let notif = g.stack(12.0);
+    let notif = g.child(
+        notif,
+        text(
+            "Notification Settings",
+            "Configure how Equicord displays and logs notifications.",
         ),
     );
-    let notif_settings = g.child(
-        notif_settings,
+    let notif = g.child(notif, g.text("Notification Log Limit", 14.0, 600.0, TEXT));
+    let notif = g.child(
+        notif,
         g.select(
             "eq-notif-log-limit",
             &LOG_LIMIT_CHOICES,
@@ -457,98 +443,10 @@ pub fn render(g: &Gpui) -> Div {
             set_log_limit,
         ),
     );
-    let notif_settings = g.child(
-        notif_settings,
-        g.button_for(g.div(), "eq-test-toast", "Send Test Toast", 1, send_test_toast),
+    let notif = g.child(
+        notif,
+        g.button_for(g.div(), "eq-test-toast", "Send Test Notification", 1, send_test_toast),
     );
-    content = g.child(content, notif_settings);
-
-    // Persistent Notification Log viewer (matching Equicord's Notification Log)
-    let log_val = notifications::log_entries();
-    let entries = log_val.as_array().map(Vec::as_slice).unwrap_or(&[]);
-    let mut notif_card = g.child(
-        g.card(6.0, 12.0, SURFACE, true),
-        g.text(
-            intern(format!("Notification Log ({})", entries.len())),
-            16.0,
-            600.0,
-            TEXT,
-        ),
-    );
-    if entries.is_empty() {
-        notif_card = g.child(notif_card, g.text("No notifications recorded yet.", 14.0, 0.0, MUTED));
-    } else {
-        for entry in entries.iter().take(5) {
-            let title = entry["title"].as_str().unwrap_or("Equicord");
-            let body = entry["body"].as_str().unwrap_or("");
-            let line = if body.is_empty() {
-                title.to_owned()
-            } else {
-                format!("{title}: {body}")
-            };
-            notif_card = g.child(notif_card, g.text(intern(line), 14.0, 0.0, MUTED));
-        }
-        if entries.len() > 5 {
-            notif_card = g.child(
-                notif_card,
-                g.text(
-                    intern(format!("+ {} more recorded notification(s)", entries.len() - 5)),
-                    12.0,
-                    0.0,
-                    MUTED,
-                ),
-            );
-        }
-        notif_card = g.child(
-            notif_card,
-            g.button_for(
-                g.div(),
-                "eq-clear-notif-log",
-                "Clear Notification Log",
-                2,
-                clear_notification_log,
-            ),
-        );
-    }
-    content = g.child(content, notif_card);
-
-    // UI Elements Manager (toggle visibility of plugin-registered UI extensions)
-    let all_exts = extensions::all_entries();
-    let mut ui_card = g.child(
-        g.card(8.0, 12.0, SURFACE, true),
-        g.text(intern(format!("UI Elements ({})", all_exts.len())), 16.0, 600.0, TEXT),
-    );
-    if all_exts.is_empty() {
-        ui_card = g.child(
-            ui_card,
-            g.text("No plugin UI elements currently registered.", 14.0, 0.0, MUTED),
-        );
-    } else {
-        for ext in all_exts.iter().take(12) {
-            let token = intern(format!("{}\x1f{}\x1f{}", ext.slot, ext.owner, ext.id));
-            let shown = !extensions::is_hidden(&ext.slot, &ext.owner, &ext.id);
-            let label = ext.meta["label"]
-                .as_str()
-                .or_else(|| ext.meta["tooltip"].as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&ext.id);
-            let title = intern(format!("{} - {}", ext.owner, label));
-            let desc = intern(format!("Slot: {}", ext.slot));
-            ui_card = g.child(ui_card, g.switch_row(token, title, desc, shown, toggle_ui_element));
-        }
-        if all_exts.len() > 12 {
-            ui_card = g.child(
-                ui_card,
-                g.text(
-                    intern(format!("+ {} more registered UI element(s)", all_exts.len() - 12)),
-                    12.0,
-                    0.0,
-                    MUTED,
-                ),
-            );
-        }
-    }
-    content = g.child(content, ui_card);
-
-    g.center(g.child(content, build_card))
+    content = g.child(content, g.divider());
+    g.center(g.child(content, notif))
 }

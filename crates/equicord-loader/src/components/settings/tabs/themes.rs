@@ -1,6 +1,6 @@
 // Native GPUI Themes & QuickCSS Settings tab matching original Equicord's ThemesTab:
 // Local Themes (.theme.css / .css with header metadata), Built-in Presets, Online Themes
-// (themeLinks), QuickCSS editor/controls, and Plugin Stylesheets.
+// (themeLinks), and QuickCSS editor/controls.
 
 use std::ffi::OsStr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -231,12 +231,6 @@ fn paste_online_link(_: &'static str) {
 fn remove_online_link(token: &'static str) {
     styles::remove_theme_link(strip_prefix_token(token));
     notifications::show_with_kind("Removed online theme link.", 1);
-}
-
-fn toggle_plugin_style(token: &'static str, enabled: bool) {
-    if let Some((owner, id)) = token.split_once('\x1f') {
-        let _ = styles::set_style_enabled(owner, id, enabled);
-    }
 }
 
 fn format_byte_size(len: usize) -> &'static str {
@@ -653,33 +647,6 @@ pub fn render(g: &Gpui) -> Div {
         online_card = g.child(online_card, entry);
     }
     page = g.child(page, online_card);
-
-    // 6. Plugin Stylesheets
-    let plugin_styles_val = styles::list_styles();
-    let plugin_styles = plugin_styles_val.as_array().map(Vec::as_slice).unwrap_or(&[]);
-    if !plugin_styles.is_empty() {
-        let mut ps_card = g.card(8.0, 14.0, surface, true);
-        ps_card = g.child(
-            ps_card,
-            g.text(
-                intern(format!("Plugin Stylesheets ({})", plugin_styles.len())),
-                16.0,
-                600.0,
-                text,
-            ),
-        );
-        for st in plugin_styles.iter().take(12) {
-            let owner = st["owner"].as_str().unwrap_or("Plugin");
-            let id = st["id"].as_str().unwrap_or("style");
-            let enabled = st["enabled"].as_bool().unwrap_or(true);
-            let len = st["css"].as_str().map_or(0, str::len);
-            let token = intern(format!("{owner}\x1f{id}"));
-            let title = intern(format!("{owner} - {id}"));
-            let desc = format_byte_size(len);
-            ps_card = g.child(ps_card, g.switch_row(token, title, desc, enabled, toggle_plugin_style));
-        }
-        page = g.child(page, ps_card);
-    }
 
     g.center(page)
 }

@@ -19,7 +19,6 @@ pub const EQUICORD_BADGE: &str = "equicord/settings/equicord-badge.png";
 pub const MODIFIED_BADGE: &str = "equicord/settings/modified-badge.png";
 pub const USERPLUGIN_BADGE: &str = "equicord/settings/userplugin-badge.png";
 pub const CHEVRON_RIGHT: &str = "equicord/settings/chevron-right.svg";
-#[allow(dead_code)]
 pub const PAINTBRUSH: &str = "equicord/settings/paintbrush.svg";
 // Equicord SpecialCard artwork from sticker 1311070116305436712, wrapped for GPUI.
 static ASSETS: [(&str, &[u8]); 14] = [

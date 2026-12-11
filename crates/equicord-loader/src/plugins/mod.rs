@@ -12,6 +12,7 @@ pub mod devtools;
 pub mod equicord_toolbox;
 pub mod natives;
 pub mod notrack;
+pub mod settings;
 
 use std::sync::RwLock;
 
@@ -140,6 +141,7 @@ pub fn register_native() {
     #[cfg(windows)]
     crate::api::settings_model::on_change(header_bar_setting_changed);
     register(&notrack::PLUGIN);
+    settings::register();
     #[cfg(any(windows, target_os = "macos"))]
     register(&devtools::PLUGIN);
     #[cfg(windows)]

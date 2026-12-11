@@ -1780,7 +1780,7 @@ pub(crate) fn modal(g: &Gpui, name: &'static str) -> Div {
     });
     if plugin.userplugin {
         badges = g.child(badges, chip(g, "Userplugin"));
-    } else if matches!(plugin.name, "NoTrack" | "DevTools" | "BuildExpiry") {
+    } else if matches!(plugin.name, "NoTrack" | "DevTools" | "NoBuildExpiry" | "Settings") {
         badges = g.child(badges, chip(g, "Native"));
     } else if is_modified_plugin(plugin.name) {
         badges = g.child(badges, chip(g, "Modified Vencord"));

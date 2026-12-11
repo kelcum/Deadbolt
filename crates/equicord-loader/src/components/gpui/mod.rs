@@ -2895,6 +2895,27 @@ impl Gpui {
         backplate: Option<[f32; 4]>,
         actions: &[(&'static str, &'static str, f32, fn())],
     ) -> Div {
+        self.action_row_sized(equal_width.then(|| actions.len().max(1)), backplate, actions)
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub fn action_grid(&self, columns: usize, actions: &[(&'static str, &'static str, f32, fn())]) -> Div {
+        let columns = columns.max(1);
+        let mut grid = self.stack(0.0);
+        for chunk in actions.chunks(columns) {
+            grid = self.child(grid, self.action_row_sized(Some(columns), None, chunk));
+        }
+        grid
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn action_row_sized(
+        &self,
+        columns: Option<usize>,
+        backplate: Option<[f32; 4]>,
+        actions: &[(&'static str, &'static str, f32, fn())],
+    ) -> Div {
+        let equal_width = columns.is_some();
         let mut row = self.style(self.flex(self.div()), |style| {
             if cfg!(windows) {
                 style.px::<2>(style.layout.gap, if equal_width { 0.0 } else { 8.0 });
@@ -2908,10 +2929,10 @@ impl Gpui {
         let (icon_width, icon_size) = if cfg!(windows) { (28.0, 18.0) } else { (20.0, 14.0) };
         for &(label, icon, label_width, click) in actions {
             let mut cell = self.div();
-            if equal_width {
+            if let Some(cols) = columns {
                 cell = self.style(cell, |style| {
                     if cfg!(windows) {
-                        style.width(1.0 / actions.len().max(1) as f32);
+                        style.width(1.0 / cols.max(1) as f32);
                         style.px::<4>(style.layout.padding, 3.0);
                     } else {
                         style.px::<1>(style.layout.flex_basis, 0.0);
