@@ -2,9 +2,11 @@ use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use iced_x86::Mnemonic;
+
 use super::locate::{
-    address_loads, external_callees_of, follow_tail_branches, functions_referencing, read_vtable_fn, unique_caller_of,
-    x86_code,
+    address_loads, external_callees_of, follow_tail_branches, functions_referencing, read_vtable_fn, unique_caller,
+    x86_calls, x86_code,
 };
 use crate::api::settings_model;
 use crate::utils::hook::Hook;
@@ -26,8 +28,8 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
     if fns.len() != 1 {
         return Err(format!("guild_folder_clicked logger not unique ({} matches)", fns.len()));
     }
-    let track_fn = unique_caller_of(image, *fns.iter().next().unwrap(), "track_guild_folder_clicked")?;
-    let toggle = unique_caller_of(image, track_fn, "toggle_guild_folder")?;
+    let track_fn = unique_caller(image, *fns.iter().next().unwrap(), "track_guild_folder_clicked")?;
+    let toggle = unique_caller(image, track_fn, "toggle_guild_folder")?;
     let Some((ts, te)) = image.function_bounds(toggle) else {
         return Err("toggle_guild_folder missing bounds".to_owned());
     };
@@ -70,14 +72,38 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
         .collect();
     desc_users.sort_unstable();
     desc_users.dedup();
-    if !image.arm64 {
-        // On x86 only `load` leas the descriptor, the writers copy it with plain loads.
-        let [load] = desc_users[..] else {
-            return Err(format!(
-                "guilds_bar.expanded_folders loader not unique ({} matches)",
-                desc_users.len()
-            ));
-        };
+    if !image.arm64 && desc_users.len() == 1 {
+        let mut setters = BTreeSet::new();
+        for &save in toggle_callees
+            .iter()
+            .filter(|&&c| c != desc_users[0] && !(ts..te).contains(&c))
+        {
+            let Some((ss, se)) = image.function_bounds(save) else {
+                continue;
+            };
+            let code = x86_code(image, ss, se);
+            let Some(at) = code
+                .iter()
+                .position(|ins| ins.is_ip_rel_memory_operand() && ins.ip_rel_memory_address() as usize == desc)
+            else {
+                continue;
+            };
+            if let Some(call) = code[at..].iter().find(|ins| ins.mnemonic() == Mnemonic::Call) {
+                setters.extend(x86_calls(image, call.ip() as usize, call.next_ip() as usize));
+            }
+        }
+        if let [setter] = setters.into_iter().collect::<Vec<_>>()[..] {
+            desc_users = image
+                .callers(setter)
+                .into_iter()
+                .filter_map(|site| image.function_start(site))
+                .collect();
+            desc_users.sort_unstable();
+            desc_users.dedup();
+        }
+    }
+    if let (false, &[load]) = (image.arm64, &desc_users[..]) {
+        // On Windows only `load` leas the descriptor, the writers copy it with plain loads.
         let load_callees = external_callees_of(image, load);
         let mut writers = Vec::new();
         for &save in toggle_callees.iter().filter(|&&c| load_callees.contains(&c)) {
@@ -305,7 +331,13 @@ mod tests {
             }
             let at = |address: usize| Address(address - image.base);
             let mut pins = Pins::open(&image, "better_folders");
-            let folders = locate_better_folders(&image).ok();
+            let folders = locate_better_folders(&image).ok().filter(|t| {
+                use crate::utils::arguments::forwards;
+                forwards(&image, t.toggle_guild_folder, 3)
+                    .and(forwards(&image, t.set_guild_folder_expanded, 3))
+                    .and(forwards(&image, t.collapse_all_guild_folders, 1))
+                    .is_ok()
+            });
             pins.pin("toggle", folders.map(|t| at(t.toggle_guild_folder)));
             pins.pin("set_expanded", folders.map(|t| at(t.set_guild_folder_expanded)));
             pins.pin("collapse_all", folders.map(|t| at(t.collapse_all_guild_folders)));
@@ -314,12 +346,18 @@ mod tests {
 
     #[test]
     fn locates_the_arm64_hooks() {
+        use crate::utils::pins::{Address, Pins};
         let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
             return;
         };
+        let at = |address: usize| Address(address - image.base);
+        let mut pins = Pins::open(&image, "better_folders");
         let folders = locate_better_folders(&image).expect("BetterFolders");
         assert!(folders.toggle_guild_folder > image.base);
         assert!(folders.collapse_all_guild_folders > image.base);
         assert!(folders.set_guild_folder_expanded > image.base);
+        pins.pin("toggle", at(folders.toggle_guild_folder));
+        pins.pin("set_expanded", at(folders.set_guild_folder_expanded));
+        pins.pin("collapse_all", at(folders.collapse_all_guild_folders));
     }
 }

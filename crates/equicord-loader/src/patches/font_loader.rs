@@ -28,12 +28,23 @@ pub fn locate_font_loader(image: &Image) -> Result<usize, String> {
         return Err("gpui::text_system not found".to_owned());
     }
     let slow = ts_fns
-        .into_iter()
-        .filter_map(|f| image.function_bounds(f).map(|(s, e)| (e - s, f)))
+        .iter()
+        .filter_map(|&f| image.function_bounds(f).map(|(s, e)| (e - s, f)))
         .min_by_key(|&(sz, _)| sz)
         .map(|(_, f)| f)
         .ok_or_else(|| "gpui::text_system missing bounds".to_owned())?;
-    unique_caller_of(image, slow, "TextSystem::resolve_font")
+    match unique_caller_of(image, slow, "TextSystem::resolve_font") {
+        Err(_)
+            if ts_fns.iter().filter(|&&f| f != slow).any(|&f| {
+                image
+                    .function_bounds(f)
+                    .is_some_and(|(s, e)| image.calls_in(s, e).iter().any(|&(_, callee)| callee == slow))
+            }) =>
+        {
+            Ok(slow)
+        }
+        found => found,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -465,7 +476,9 @@ mod tests {
             }
             let at = |address: usize| Address(address - image.base);
             let mut pins = Pins::open(&image, "font_loader");
-            pins.pin("resolve_font", locate_font_loader(&image).ok().map(at));
+            let resolve_font =
+                locate_font_loader(&image).and_then(|target| super::super::locate::x86_entry(&image, target, 2));
+            pins.pin("resolve_font", resolve_font.ok().map(at));
             let fonts = locate_font_registration(&image).ok();
             pins.pin("add_fonts", fonts.map(|t| at(t.add_fonts)));
             pins.pin("alloc", fonts.map(|t| at(t.alloc)));
@@ -479,5 +492,6 @@ mod tests {
         };
         let font_loader = locate_font_loader(&image).expect("FontLoader");
         assert!(font_loader > image.base);
+        crate::utils::pins::Pins::open(&image, "font_loader").address("resolve_font", font_loader);
     }
 }

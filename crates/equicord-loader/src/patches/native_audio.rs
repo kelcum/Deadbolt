@@ -59,11 +59,19 @@ pub fn locate_native_audio(image: &Image) -> Result<NativeAudioTargets, String> 
 
     // Soundboard & soundmoji players share `ensure_sound_thread` and `Sender::<Command>::send`
     // with `play_bundled_core`, whereas generic runtime helpers in `S0` do not.
-    let sb_fns = functions_referencing(image, b"soundboard sound, by key");
+    let sound_module = play_voice.min(play_notif)..play_voice.max(play_notif);
+    let players = |keyed: &[u8], short: &[u8]| match functions_referencing(image, keyed) {
+        found if found.is_empty() => functions_referencing(image, short)
+            .into_iter()
+            .filter(|f| sound_module.contains(f))
+            .collect(),
+        found => found,
+    };
+    let sb_fns = players(b"soundboard sound, by key", b"soundboard sound");
     if sb_fns.len() != 1 {
         return Err(format!("play_soundboard not unique ({} matches)", sb_fns.len()));
     }
-    let sm_fns = functions_referencing(image, b"soundmoji, by key");
+    let sm_fns = players(b"soundmoji, by key", b"soundmoji");
     if sm_fns.len() != 1 {
         return Err(format!("play_soundmoji not unique ({} matches)", sm_fns.len()));
     }
@@ -115,7 +123,7 @@ pub fn locate_native_audio(image: &Image) -> Result<NativeAudioTargets, String> 
         let formats_bundled_mp3 = address_loads(image, fs, fe).into_iter().any(|(_, target)| {
             image
                 .read(target, 32)
-                .is_some_and(|raw| raw.windows(7).any(|w| w == b"sounds/") && raw.windows(4).any(|w| w == b".mp3"))
+                .is_some_and(|raw| raw.windows(4).any(|w| w == b".mp3"))
         });
         if formats_bundled_mp3 {
             load_hits.push(f);
@@ -400,5 +408,8 @@ mod tests {
         assert!(native_audio.play_bundled_core > image.base);
         assert!(native_audio.load_bundled_sound > image.base);
         assert_ne!(native_audio.play_bundled_core, native_audio.load_bundled_sound);
+        let mut pins = crate::utils::pins::Pins::open(&image, "native_audio");
+        pins.address("load_bundled_sound", native_audio.load_bundled_sound);
+        pins.address("play_bundled_core", native_audio.play_bundled_core);
     }
 }

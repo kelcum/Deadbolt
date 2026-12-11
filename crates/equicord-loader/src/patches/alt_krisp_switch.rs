@@ -59,7 +59,7 @@ fn follow_wrapper_tail_b(image: &Image, mut func: usize) -> usize {
 }
 
 pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, String> {
-    let render_fns = functions_referencing(image, b"noise-cancellation-popout-switch");
+    let render_fns = functions_referencing(image, b"noise-cancellation-popout-switch-wrap");
     if render_fns.len() != 1 {
         return Err(format!("noise_popout::render not unique ({} matches)", render_fns.len()));
     }
@@ -176,7 +176,7 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
             if let Some(call_mut) = read_vtable_fn(image, vt + 32) {
                 if image.function_bounds(call_mut).is_some() {
                     let target = follow_wrapper_tail_b(image, call_mut);
-                    if external_bl_targets(image, target).len() >= 2 {
+                    if !external_bl_targets(image, target).is_empty() {
                         switch_handlers.push(target);
                     }
                 }
@@ -195,7 +195,8 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
     let bls = external_bl_targets(image, popout_switch_on_change);
     let set_nc = *bls
         .get(1)
-        .ok_or_else(|| "popout switch on_change missing 2nd BL (set_noise_cancellation)".to_owned())?;
+        .or(bls.last())
+        .ok_or_else(|| "popout switch on_change missing set_noise_cancellation BL".to_owned())?;
     let nc_callees: HashSet<usize> = external_callees_of(image, set_nc).into_iter().collect();
 
     let cam_fns = functions_referencing(image, b"NO_CAMERA_ACCESS");
@@ -218,6 +219,45 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
     }
     patch_fns.sort_unstable();
     patch_fns.dedup();
+    if patch_fns.is_empty() {
+        let mut siblings: Vec<usize> = nc_callees
+            .iter()
+            .flat_map(|&c| image.call_refs(c))
+            .filter_map(|site| image.function_start(site))
+            .collect();
+        siblings.sort_unstable();
+        siblings.dedup();
+        patch_fns = siblings
+            .into_iter()
+            .filter(|&f| {
+                f != set_nc
+                    && external_callees_of(image, f)
+                        .into_iter()
+                        .filter(|c| nc_callees.contains(c))
+                        .count()
+                        >= 10
+                    && image.function_bounds(f).is_some_and(|(s, e)| {
+                        address_loads(image, s, e).into_iter().any(|(_, vt)| {
+                            read_vtable_fn(image, vt + 32)
+                                .and_then(|body| image.function_bounds(body))
+                                .is_some_and(|(bs, be)| {
+                                    (bs..be).step_by(4).any(|pc| {
+                                        read_u32(image, pc).is_some_and(|w| match arm64::decode(w, pc) {
+                                            Ins::Load {
+                                                rn,
+                                                size: 4,
+                                                simd: false,
+                                                ..
+                                            } => rn != 29 && rn != 31,
+                                            _ => false,
+                                        })
+                                    })
+                                })
+                        })
+                    })
+            })
+            .collect();
+    }
     let [set_voice_processing_patch] = patch_fns[..] else {
         return Err(format!(
             "set_voice_processing_patch not unique ({} matches)",
@@ -353,5 +393,8 @@ mod tests {
         let alt_krisp = locate_alt_krisp_switch(&image).expect("AltKrispSwitch");
         assert!(alt_krisp.popout_switch_on_change > image.base);
         assert!(alt_krisp.set_voice_processing_patch > image.base);
+        let mut pins = crate::utils::pins::Pins::open(&image, "alt_krisp_switch");
+        pins.address("popout_switch_on_change", alt_krisp.popout_switch_on_change);
+        pins.address("set_voice_processing_patch", alt_krisp.set_voice_processing_patch);
     }
 }

@@ -1620,9 +1620,16 @@ extern "C-unwind" fn panels_child_detour(out: *mut Div, host: *mut Div, child: u
     original(out, host, child);
     if PANELS_CHILD_LEFT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| left.checked_sub(1)) == Ok(1) {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if gpui::is_ready() {
-                attach_overlays(out);
+            if !gpui::is_ready() {
+                return;
             }
+            let g = Gpui;
+            if let Some(hidden) = crate::patches::collapsible_ui::hidden_user_area(&g) {
+                // SAFETY: the original wrote the Div to `out`, and it moves into the hidden wrapper written back.
+                unsafe { out.write_unaligned(g.child(hidden, out.read_unaligned())) };
+                return;
+            }
+            attach_overlays(out);
         }));
     }
     out

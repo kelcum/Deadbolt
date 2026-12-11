@@ -172,6 +172,21 @@ pub(super) fn unique_caller_of(image: &Image, func: usize, label: &str) -> Resul
     }
 }
 
+pub(super) fn unique_caller(image: &Image, func: usize, label: &str) -> Result<usize, String> {
+    if image.arm64 || !image.call_refs(func).is_empty() {
+        return unique_caller_of(image, func, label);
+    }
+    let callers: BTreeSet<usize> = image
+        .callers(func)
+        .into_iter()
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    match callers.into_iter().collect::<Vec<_>>()[..] {
+        [only] => Ok(only),
+        ref all => Err(format!("{label} not unique ({} matches)", all.len())),
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct LivePatchTarget {
     pub site: usize,

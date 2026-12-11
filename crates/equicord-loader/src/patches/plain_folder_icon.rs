@@ -37,8 +37,9 @@ pub fn locate_plain_folder_icon(image: &Image) -> Result<LivePatchTarget, String
     let mut hits = Vec::new();
     if !image.arm64 {
         // `ucomiss xmm, [1.0]; jae plain` becomes `jmp plain`: `0f 83` to `90 e9` or `73` to `eb`, same rel.
-        for pair in x86_code(image, fs, fe).windows(2) {
-            let [cmp, jae] = pair else {
+        let code = x86_code(image, fs, fe);
+        for (i, cmp) in code.iter().enumerate() {
+            let Some(jae) = code[i + 1..].iter().find(|ins| ins.mnemonic() != Mnemonic::Mov) else {
                 continue;
             };
             if cmp.mnemonic() != Mnemonic::Ucomiss
@@ -148,10 +149,13 @@ mod tests {
 
     #[test]
     fn locates_the_arm64_hooks() {
+        use crate::utils::pins::{Address, Pins};
         let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
             return;
         };
+        let mut pins = Pins::open(&image, "plain_folder_icon");
         let plain_folder = locate_plain_folder_icon(&image).expect("PlainFolderIcon");
         assert!(plain_folder.site > image.base && plain_folder.orig_word != plain_folder.enabled_word);
+        pins.pin("branch", Address(plain_folder.site - image.base));
     }
 }

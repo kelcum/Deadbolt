@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{MemorySize, Mnemonic, OpKind, Register};
 
-use super::locate::{functions_referencing, read_u32, unique_caller_of, x86_code};
+use super::locate::{functions_referencing, read_u32, unique_caller, x86_code};
 use crate::api::settings_model;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
@@ -54,8 +54,8 @@ pub fn locate_better_gif_picker(image: &Image) -> Result<BetterGifPickerTargets,
     if fav_cl.len() != 1 {
         return Err(format!("GifPicker::load_favorites closure not unique ({} matches)", fav_cl.len()));
     }
-    let fav_spawn = unique_caller_of(image, *fav_cl.iter().next().unwrap(), "load_favorites spawn")?;
-    let load_favorites = unique_caller_of(image, fav_spawn, "GifPicker::load_favorites")?;
+    let fav_spawn = unique_caller(image, *fav_cl.iter().next().unwrap(), "load_favorites spawn")?;
+    let load_favorites = unique_caller(image, fav_spawn, "GifPicker::load_favorites")?;
 
     let fp_cl = functions_referencing(
         image,
@@ -64,8 +64,8 @@ pub fn locate_better_gif_picker(image: &Image) -> Result<BetterGifPickerTargets,
     if fp_cl.len() != 1 {
         return Err(format!("GifPicker::fetch_front_page closure not unique ({} matches)", fp_cl.len()));
     }
-    let fp_spawn = unique_caller_of(image, *fp_cl.iter().next().unwrap(), "fetch_front_page spawn")?;
-    let gif_picker_new = unique_caller_of(image, fp_spawn, "GifPicker::new")?;
+    let fp_spawn = unique_caller(image, *fp_cl.iter().next().unwrap(), "fetch_front_page spawn")?;
+    let gif_picker_new = unique_caller(image, fp_spawn, "GifPicker::new")?;
     let Some((gif_picker_new_start, gif_picker_new_end)) = image.function_bounds(gif_picker_new) else {
         return Err("GifPicker::new missing bounds".to_owned());
     };
@@ -290,7 +290,12 @@ mod tests {
             }
             let at = |address: usize| Address(address - image.base);
             let mut pins = Pins::open(&image, "better_gif_picker");
-            let gif = locate_better_gif_picker(&image).ok();
+            let gif = locate_better_gif_picker(&image).ok().filter(|t| {
+                use crate::utils::arguments::forwards;
+                forwards(&image, t.gif_picker_new_start, 5)
+                    .and(forwards(&image, t.load_favorites, 4))
+                    .is_ok()
+            });
             pins.pin("load_favorites", gif.map(|t| at(t.load_favorites)));
             pins.pin("new", gif.map(|t| at(t.gif_picker_new_start)));
             pins.pin("mode_offset", gif.map(|t| Offset(t.mode_off)));
@@ -299,12 +304,18 @@ mod tests {
 
     #[test]
     fn locates_the_arm64_hooks() {
+        use crate::utils::pins::{Address, Offset, Pins};
         let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
             return;
         };
+        let at = |address: usize| Address(address - image.base);
+        let mut pins = Pins::open(&image, "better_gif_picker");
         let gif_picker = locate_better_gif_picker(&image).expect("BetterGifPicker");
         assert!(gif_picker.load_favorites > image.base);
         assert!(gif_picker.gif_picker_new_end > gif_picker.gif_picker_new_start);
         assert!((0x100..=0x800).contains(&gif_picker.mode_off));
+        pins.pin("load_favorites", at(gif_picker.load_favorites));
+        pins.pin("new", at(gif_picker.gif_picker_new_start));
+        pins.pin("mode_offset", Offset(gif_picker.mode_off));
     }
 }

@@ -111,6 +111,30 @@ pub fn locate_cleaner_channel_groups(image: &Image) -> Result<LivePatchTarget, S
     }
     vis_fns.sort_unstable();
     vis_fns.dedup();
+    let mut guard_tbz = 2;
+    if vis_fns.len() > 1 {
+        vis_fns.retain(|&(_, fe, movk_pc)| {
+            (movk_pc + 4..(movk_pc + 96).min(fe))
+                .step_by(4)
+                .find_map(|pc| {
+                    decode_tbz(read_u32(image, pc)?)
+                        .filter(|&(_, bit, _)| bit == 0)
+                        .map(|(rt, ..)| (pc, rt))
+                })
+                .is_some_and(|(pc, rt)| {
+                    read_u32(image, pc - 4).is_some_and(|w| match arm64::decode(w, pc - 4) {
+                        arm64::Ins::Load {
+                            rt: loaded,
+                            size: 1,
+                            simd: false,
+                            ..
+                        } => loaded == rt,
+                        _ => false,
+                    })
+                })
+        });
+        guard_tbz = 1;
+    }
     let [(fs, fe, movk_pc)] = vis_fns[..] else {
         return Err(format!(
             "collapsed-category visibility pass not unique ({} matches)",
@@ -127,7 +151,7 @@ pub fn locate_cleaner_channel_groups(image: &Image) -> Result<LivePatchTarget, S
         if let Some(w) = read_u32(image, pc) {
             if let Some((_rt, 0, delta)) = decode_tbz(w) {
                 tbz_count += 1;
-                if tbz_count == 2 {
+                if tbz_count == guard_tbz {
                     let enabled_word = arm64::encode_b(pc, pc.wrapping_add(delta as usize))
                         .ok_or_else(|| format!("CleanerChannelGroups: out-of-range TBZ delta {delta}"))?;
                     return Ok(LivePatchTarget {
@@ -205,5 +229,6 @@ mod tests {
         };
         let cleaner = locate_cleaner_channel_groups(&image).expect("CleanerChannelGroups");
         assert!(cleaner.site > image.base && cleaner.orig_word != cleaner.enabled_word);
+        crate::utils::pins::Pins::open(&image, "cleaner_channel_groups").address("unread_guard", cleaner.site);
     }
 }

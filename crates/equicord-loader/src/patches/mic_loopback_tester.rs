@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use iced_x86::Code;
 
-use super::locate::{address_loads, functions_referencing, last_external_b, lea_sites_in, read_vtable_fn, x86_code};
+use super::locate::{
+    address_loads, functions_referencing, last_external_b, lea_sites_in, read_vtable_fn, x86_calls, x86_code,
+};
 use crate::utils::image::Image;
 
 static SET_MIC_TEST_FN: AtomicUsize = AtomicUsize::new(0);
@@ -19,16 +21,26 @@ pub fn locate_mic_loopback_tester(image: &Image) -> Result<usize, String> {
         return Err("noise_popout::render missing bounds".to_owned());
     };
     let start_pc = *lea_sites_in(image, b"noise-popout-mic-test", rs, re)
-        .first()
+        .last()
         .ok_or_else(|| "noise-popout-mic-test ref missing".to_owned())?;
-    let end_pc = *lea_sites_in(image, b"NOISE_CANCELLATION_POPOUT_MIC_TEST_TITLE", rs, re)
+    let end_pc = lea_sites_in(image, b"NOISE_CANCELLATION_POPOUT_MIC_TEST_TITLE", rs, re)
         .first()
-        .ok_or_else(|| "NOISE_CANCELLATION_POPOUT_MIC_TEST_TITLE ref missing".to_owned())?;
+        .copied()
+        .unwrap_or(re);
     if start_pc >= end_pc {
         return Err("noise-popout-mic-test range inverted".to_owned());
     }
+    let callees = if image.arm64 {
+        image
+            .calls_in(start_pc, end_pc)
+            .into_iter()
+            .map(|(_, callee)| callee)
+            .collect()
+    } else {
+        x86_calls(image, start_pc, end_pc)
+    };
     let mut hits = Vec::new();
-    for (_, callee) in image.calls_in(start_pc, end_pc) {
+    for callee in callees {
         if callee >= rs && callee < re {
             continue;
         }
@@ -128,7 +140,9 @@ mod tests {
             }
             let at = |address: usize| Address(address - image.base);
             let mut pins = Pins::open(&image, "mic_loopback_tester");
-            pins.pin("set_mic_test", locate_mic_loopback_tester(&image).ok().map(at));
+            let found = locate_mic_loopback_tester(&image)
+                .and_then(|target| super::super::locate::x86_entry(&image, target, 2));
+            pins.pin("set_mic_test", found.ok().map(at));
         }
     }
 
@@ -139,5 +153,6 @@ mod tests {
         };
         let mic_test = locate_mic_loopback_tester(&image).expect("MicLoopbackTester");
         assert!(mic_test > image.base);
+        crate::utils::pins::Pins::open(&image, "mic_loopback_tester").address("set_mic_test", mic_test);
     }
 }

@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::locate::functions_referencing;
+use iced_x86::{InstructionInfoFactory, Mnemonic, OpAccess, Register};
+
+use super::locate::{functions_referencing, x86_calls, x86_code};
 use crate::api::settings_model;
 use crate::components::gpui::{self, Gpui};
 use crate::utils::hook::Hook;
@@ -17,7 +19,17 @@ pub struct NoRoleHeadersTargets {
 }
 
 pub fn locate_no_role_headers(image: &Image) -> Result<NoRoleHeadersTargets, String> {
-    let rows = functions_referencing(image, b"member-group-host");
+    let callees = |start: usize, end: usize| -> HashSet<usize> {
+        let mut out: HashSet<usize> = image.calls_in(start, end).into_iter().map(|(_, c)| c).collect();
+        if !image.arm64 {
+            out.extend(x86_calls(image, start, end));
+        }
+        out
+    };
+    let mut rows = functions_referencing(image, b"member-group-host");
+    if rows.is_empty() {
+        rows = functions_referencing(image, b"member-group-label");
+    }
     if rows.len() != 1 {
         return Err(format!("member-group-host row renderer not unique ({} matches)", rows.len()));
     }
@@ -26,10 +38,9 @@ pub fn locate_no_role_headers(image: &Image) -> Result<NoRoleHeadersTargets, Str
         return Err("member-group-host missing bounds".to_owned());
     };
     let a11y_fns = functions_referencing(image, b"CHANNEL_MEMBERS_A11Y_LABEL");
-    let mut header_builders: Vec<usize> = image
-        .calls_in(rs, re)
+    let mut header_builders: Vec<usize> = callees(rs, re)
         .into_iter()
-        .map(|(_, c)| c)
+        .chain([row_render_fn])
         .filter(|c| a11y_fns.contains(c))
         .collect();
     header_builders.sort_unstable();
@@ -50,11 +61,9 @@ pub fn locate_no_role_headers(image: &Image) -> Result<NoRoleHeadersTargets, Str
     else {
         return Err("NoRoleHeaders: missing function bounds".to_owned());
     };
-    let ml_callees: HashSet<usize> = image.calls_in(ms, me).into_iter().map(|(_, c)| c).collect();
-    let mut height_fns: Vec<usize> = image
-        .calls_in(hs, he)
+    let ml_callees = callees(ms, me);
+    let mut height_fns: Vec<usize> = callees(hs, he)
         .into_iter()
-        .map(|(_, c)| c)
         .filter(|c| {
             ml_callees.contains(c)
                 && image
@@ -64,6 +73,27 @@ pub fn locate_no_role_headers(image: &Image) -> Result<NoRoleHeadersTargets, Str
         .collect();
     height_fns.sort_unstable();
     height_fns.dedup();
+    if height_fns.len() > 1 && image.arm64 {
+        height_fns.retain(|&c| image.call_refs(c).len() < 32);
+    } else if height_fns.len() > 1 {
+        let code = x86_code(image, ms, me);
+        let mut info = InstructionInfoFactory::new();
+        height_fns.retain(|&c| {
+            code.iter().enumerate().all(|(i, call)| {
+                call.mnemonic() != Mnemonic::Call
+                    || x86_calls(image, call.ip() as usize, call.next_ip() as usize) != [c]
+                    || code[i + 1..]
+                        .iter()
+                        .find(|ins| ins.mnemonic() != Mnemonic::Nop)
+                        .is_some_and(|ins| {
+                            info.info(ins).used_registers().iter().any(|used| {
+                                used.register() == Register::XMM0
+                                    && matches!(used.access(), OpAccess::Read | OpAccess::ReadWrite)
+                            })
+                        })
+            })
+        });
+    }
     let [height_fn] = height_fns[..] else {
         return Err(format!(
             "member_group_header_height not unique ({} matches)",
@@ -117,14 +147,16 @@ extern "C-unwind" fn role_header_row_detour(
     c: usize,
     d: usize,
     e: usize,
+    f: usize,
+    g: usize,
 ) -> *mut u8 {
     if eq_role_header_try_skip(row, sret) != 0 {
         return sret;
     }
     // SAFETY: set before the entry is patched.
-    let original: extern "C-unwind" fn(*mut u8, *const u8, usize, usize, usize, usize, usize) -> *mut u8 =
+    let original: extern "C-unwind" fn(*mut u8, *const u8, usize, usize, usize, usize, usize, usize, usize) -> *mut u8 =
         unsafe { std::mem::transmute(ROLE_HEADER_ROW_TRAMP.load(Ordering::Acquire)) };
-    original(sret, row, a, b, c, d, e)
+    original(sret, row, a, b, c, d, e, f, g)
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -137,25 +169,27 @@ core::arch::global_asm!(
     ".globl _eq_role_header_row_entry",
     ".p2align 2",
     "_eq_role_header_row_entry:",
-    "    stp x29, x30, [sp, #-80]!",
+    "    stp x29, x30, [sp, #-96]!",
     "    mov x29, sp",
     "    stp x0, x1, [sp, #16]",
     "    stp x2, x3, [sp, #32]",
     "    stp x4, x5, [sp, #48]",
-    "    str x8, [sp, #64]",
+    "    stp x6, x7, [sp, #64]",
+    "    str x8, [sp, #80]",
     "    mov x1, x8",
     "    bl _eq_role_header_try_skip",
     "    cbnz w0, 1f",
-    "    ldr x8, [sp, #64]",
+    "    ldr x8, [sp, #80]",
+    "    ldp x6, x7, [sp, #64]",
     "    ldp x4, x5, [sp, #48]",
     "    ldp x2, x3, [sp, #32]",
     "    ldp x0, x1, [sp, #16]",
-    "    ldp x29, x30, [sp], #80",
+    "    ldp x29, x30, [sp], #96",
     "    adrp x16, {role_row_tramp}@PAGE",
     "    ldr x16, [x16, {role_row_tramp}@PAGEOFF]",
     "    br x16",
     "1:",
-    "    ldp x29, x30, [sp], #80",
+    "    ldp x29, x30, [sp], #96",
     "    ret",
     role_row_tramp = sym ROLE_HEADER_ROW_TRAMP,
 );
@@ -204,9 +238,11 @@ pub fn install(image: &Image) -> String {
     use crate::utils::arguments::forwards;
 
     match locate_no_role_headers(image) {
-        Ok(t) => match forwards(image, t.height_fn, 0).and(forwards(image, t.row_render_fn, 7)) {
+        Ok(t) => match forwards(image, t.height_fn, 0)
+            .and(forwards(image, t.row_render_fn, 7).or_else(|_| forwards(image, t.row_render_fn, 9)))
+        {
             Ok(()) => {
-                // SAFETY: the row renderer writes to its first argument, the detours forward every argument.
+                // SAFETY: the row renderer writes to its first argument and reads 7 or 9, the detour passes 9.
                 match unsafe {
                     Hook::install_all(&[
                         (
@@ -241,6 +277,7 @@ mod tests {
 
     #[test]
     fn locates_the_x86_sites() {
+        use crate::utils::arguments::forwards;
         use crate::utils::pins::{Address, Pins};
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
@@ -252,17 +289,36 @@ mod tests {
             let at = |address: usize| Address(address - image.base);
             let mut pins = Pins::open(&image, "no_role_headers");
             let roles = locate_no_role_headers(&image).ok();
-            pins.pin("header_height", roles.map(|t| at(t.height_fn)));
-            pins.pin("row_render", roles.map(|t| at(t.row_render_fn)));
+            pins.pin(
+                "header_height",
+                roles
+                    .filter(|t| forwards(&image, t.height_fn, 0).is_ok())
+                    .map(|t| at(t.height_fn)),
+            );
+            pins.pin(
+                "row_render",
+                roles
+                    .filter(|t| {
+                        forwards(&image, t.row_render_fn, 7)
+                            .or_else(|_| forwards(&image, t.row_render_fn, 9))
+                            .is_ok()
+                    })
+                    .map(|t| at(t.row_render_fn)),
+            );
         }
     }
 
     #[test]
     fn locates_the_arm64_hooks() {
+        use crate::utils::pins::{Address, Pins};
         let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
             return;
         };
+        let at = |address: usize| Address(address - image.base);
+        let mut pins = Pins::open(&image, "no_role_headers");
         let no_roles = locate_no_role_headers(&image).expect("NoRoleHeaders");
         assert!(no_roles.height_fn > image.base && no_roles.row_render_fn > image.base);
+        pins.pin("header_height", at(no_roles.height_fn));
+        pins.pin("row_render", at(no_roles.row_render_fn));
     }
 }

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::atomic::AtomicUsize;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::Ordering;
@@ -48,7 +49,20 @@ pub fn locate_collapsible_ui(image: &Image) -> Result<CollapsibleUiTargets, Stri
 
     let hdr_a11y = functions_referencing(image, b"CHANNEL_HEADER_BAR_A11Y_LABEL");
     let hdr_jump = functions_referencing(image, b"channel-header-jump");
-    let hdr_hits: Vec<usize> = hdr_a11y.intersection(&hdr_jump).copied().collect();
+    let mut hdr_hits: Vec<usize> = hdr_a11y.intersection(&hdr_jump).copied().collect();
+    if hdr_hits.is_empty() {
+        let reaching = |refs: &BTreeSet<usize>| -> BTreeSet<usize> {
+            refs.iter()
+                .flat_map(|&f| image.call_refs(f))
+                .filter_map(|site| image.function_start(site))
+                .chain(refs.iter().copied())
+                .collect()
+        };
+        hdr_hits = reaching(&hdr_a11y)
+            .intersection(&reaching(&hdr_jump))
+            .copied()
+            .collect();
+    }
     let [header_bar] = hdr_hits[..] else {
         return Err(format!("ChannelHeader render not unique ({} matches)", hdr_hits.len()));
     };
@@ -418,7 +432,7 @@ pub fn install(image: &Image) -> Vec<String> {
                 }
             }
             lines.push(format!(
-                "CollapsibleUI: user area at {:#x} is hidden by the user_area host hook, builds without user-panels-host keep it",
+                "CollapsibleUI: user area at {:#x} is hidden by the user_area hook",
                 t.user_area - image.base
             ));
         }
@@ -434,6 +448,7 @@ mod tests {
 
     #[test]
     fn locates_the_x86_sites() {
+        use crate::utils::arguments::forwards;
         use crate::utils::pins::{Address, Pins};
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
@@ -445,22 +460,30 @@ mod tests {
             let at = |address: usize| Address(address - image.base);
             let mut pins = Pins::open(&image, "collapsible_ui");
             let collapse = locate_collapsible_ui(&image).ok();
-            pins.pin("guild_bar", collapse.map(|t| at(t.guild_bar)));
-            pins.pin("channel_list", collapse.map(|t| at(t.channel_list)));
-            pins.pin("header_bar", collapse.map(|t| at(t.header_bar)));
+            let hooked = |target: usize, count: usize| forwards(&image, target, count).is_ok().then(|| at(target));
+            pins.pin("guild_bar", collapse.and_then(|t| hooked(t.guild_bar, 4)));
+            pins.pin("channel_list", collapse.and_then(|t| hooked(t.channel_list, 4)));
+            pins.pin("header_bar", collapse.and_then(|t| hooked(t.header_bar, 6)));
             pins.pin("user_area", collapse.map(|t| at(t.user_area)));
         }
     }
 
     #[test]
     fn locates_the_arm64_hooks() {
+        use crate::utils::pins::{Address, Pins};
         let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
             return;
         };
+        let at = |address: usize| Address(address - image.base);
+        let mut pins = Pins::open(&image, "collapsible_ui");
         let collapse = locate_collapsible_ui(&image).expect("CollapsibleUI");
         assert!(collapse.guild_bar > image.base);
         assert!(collapse.channel_list > image.base);
         assert!(collapse.header_bar > image.base);
         assert!(collapse.user_area > image.base);
+        pins.pin("guild_bar", at(collapse.guild_bar));
+        pins.pin("channel_list", at(collapse.channel_list));
+        pins.pin("header_bar", at(collapse.header_bar));
+        pins.pin("user_area", at(collapse.user_area));
     }
 }

@@ -8,7 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use iced_x86::{
-    Code, Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
+    Code, ConditionCode, Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
+    Register,
 };
 
 use crate::utils::arm64::{self, Addressing, Ins};
@@ -38,6 +39,30 @@ impl Abi {
         }
     }
 
+    fn preserved(self) -> &'static [Register] {
+        match self {
+            Abi::Win64 => &[
+                Register::RBX,
+                Register::RBP,
+                Register::RSI,
+                Register::RDI,
+                Register::R12,
+                Register::R13,
+                Register::R14,
+                Register::R15,
+            ],
+            Abi::SysV => &[
+                Register::RBX,
+                Register::RBP,
+                Register::R12,
+                Register::R13,
+                Register::R14,
+                Register::R15,
+            ],
+            Abi::Arm64 => &[],
+        }
+    }
+
     fn stack_probe(self) -> Option<&'static [u8]> {
         match self {
             Abi::Win64 => Some(&CHKSTK),
@@ -60,6 +85,7 @@ const TAIL_HOPS: usize = 8;
 const LEAF_BYTES: usize = 0x100;
 const TABLE_ENTRIES: usize = 0x400;
 const VALUES: usize = 4;
+const PASSES: usize = 8;
 
 #[allow(dead_code)]
 #[derive(Debug, PartialEq, Eq)]
@@ -73,7 +99,6 @@ pub enum Refusal {
     BranchOutsideBody { at: usize, target: usize },
     NotStackProbe { at: usize, target: usize },
     UnknownStackChange(usize),
-    PushInPrologue(usize),
     FrameDiffersAtBranch(usize),
     MixedFramePointer(usize),
     IndirectJumpFramePointer(usize),
@@ -109,9 +134,6 @@ impl Refusal {
             ),
             Refusal::UnknownStackChange(at) => {
                 format!("{what} moves the stack pointer at {at:#x} in a way the argument check does not follow.")
-            }
-            Refusal::PushInPrologue(at) => {
-                format!("{what} pushes something other than a register at {at:#x} before its body starts.")
             }
             Refusal::FrameDiffersAtBranch(at) => {
                 format!("{what} branches, or is branched to, at {at:#x} with a stack depth other than its body's.")
@@ -401,31 +423,116 @@ impl Values {
         }
         Some(self)
     }
+
+    fn covers(&self, other: &Values) -> bool {
+        other.get().iter().all(|value| self.get().contains(value))
+    }
+
+    fn map(self, step: impl Fn(i64) -> i64) -> Values {
+        let mut mapped = Values { len: 0, ..self };
+        for &value in self.get() {
+            mapped = mapped.union(Values::one(step(value))).unwrap_or(mapped);
+        }
+        mapped
+    }
+
+    fn retain(self, keep: impl Fn(i64) -> bool) -> Values {
+        let mut kept = Values { len: 0, ..self };
+        for &value in self.get().iter().filter(|&&value| keep(value)) {
+            kept.known[kept.len] = value;
+            kept.len += 1;
+        }
+        kept
+    }
 }
 
 #[derive(Clone, Copy, Default)]
 struct Constants {
     registers: [Option<Values>; 16],
     pushed: Option<Values>,
+    compared: Option<(Register, i64, usize)>,
 }
 
 impl Constants {
+    fn unreached() -> Constants {
+        let none = Some(Values {
+            known: [0; VALUES],
+            len: 0,
+        });
+        Constants {
+            registers: [none; 16],
+            pushed: none,
+            compared: None,
+        }
+    }
+
     fn merge(self, other: Constants) -> Constants {
         let union = |a: Option<Values>, b: Option<Values>| a.zip(b).and_then(|(a, b)| a.union(b));
         Constants {
             registers: std::array::from_fn(|at| union(self.registers[at], other.registers[at])),
             pushed: union(self.pushed, other.pushed),
+            compared: self.compared.filter(|_| self.compared == other.compared),
         }
+    }
+
+    fn covers(&self, other: &Constants) -> bool {
+        let covers = |a: &Option<Values>, b: &Option<Values>| match (a, b) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(a), Some(b)) => a.covers(b),
+        };
+        self.registers.iter().zip(&other.registers).all(|(a, b)| covers(a, b))
+            && covers(&self.pushed, &other.pushed)
+            && (self.compared.is_none() || self.compared == other.compared)
     }
 
     fn get(&self, register: Register) -> Option<Values> {
         register.is_gpr64().then(|| self.registers[register.number()]).flatten()
     }
 
-    fn after(mut self, info: &mut InstructionInfoFactory, ins: &Instruction) -> Constants {
+    fn branched(mut self, compared: Option<(Register, i64, usize)>, ins: &Instruction, taken: bool) -> Constants {
+        let Some((register, against, size)) = compared else {
+            return self;
+        };
+        let operands = |value: i64| match size {
+            4 => (value as u32 as u64, i64::from(value as i32)),
+            _ => (value as u64, value),
+        };
+        let (bound, signed_bound) = operands(against);
+        let holds = |value: i64| {
+            let (unsigned, signed) = operands(value);
+            match ins.condition_code() {
+                ConditionCode::e => Some(unsigned == bound),
+                ConditionCode::ne => Some(unsigned != bound),
+                ConditionCode::b => Some(unsigned < bound),
+                ConditionCode::ae => Some(unsigned >= bound),
+                ConditionCode::be => Some(unsigned <= bound),
+                ConditionCode::a => Some(unsigned > bound),
+                ConditionCode::l => Some(signed < signed_bound),
+                ConditionCode::ge => Some(signed >= signed_bound),
+                ConditionCode::le => Some(signed <= signed_bound),
+                ConditionCode::g => Some(signed > signed_bound),
+                _ => None,
+            }
+        };
+        let Some(values) = self.get(register) else {
+            return self;
+        };
+        if !ins.is_jcc_short_or_near() || values.get().iter().any(|&value| holds(value).is_none()) {
+            return self;
+        }
+        self.registers[register.number()] = Some(values.retain(|value| holds(value) == Some(taken)));
+        self
+    }
+
+    fn after(mut self, abi: Abi, info: &mut InstructionInfoFactory, ins: &Instruction) -> Constants {
         let before = self;
         if ins.mnemonic() == Mnemonic::Call {
-            return Constants::default();
+            let mut kept = Constants::default();
+            for register in abi.preserved() {
+                kept.registers[register.number()] = before.registers[register.number()];
+            }
+            return kept;
         }
         for used in info.info(ins).used_registers() {
             let register = used.register().full_register();
@@ -433,13 +540,45 @@ impl Constants {
                 self.registers[register.number()] = None;
             }
         }
+        let size = (ins.op0_kind() == OpKind::Register)
+            .then(|| ins.op0_register().size())
+            .filter(|size| matches!(size, 4 | 8));
+        let operand = matches!(
+            ins.op1_kind(),
+            OpKind::Immediate32 | OpKind::Immediate8to32 | OpKind::Immediate8to64 | OpKind::Immediate32to64
+        )
+        .then(|| ins.immediate(1) as i64);
+        let step = match ins.mnemonic() {
+            Mnemonic::Inc => Some(1),
+            Mnemonic::Dec => Some(-1),
+            Mnemonic::Add => operand,
+            Mnemonic::Sub => operand.map(i64::wrapping_neg),
+            _ => None,
+        };
         let values = match ins.code() {
             Code::Mov_r32_imm32 => Some(Values::one(i64::from(ins.immediate32()))),
             Code::Mov_r64_imm64 => Some(Values::one(ins.immediate64() as i64)),
             Code::Mov_rm64_imm32 if ins.op0_kind() == OpKind::Register => immediate(ins, 1).map(Values::one),
             Code::Pop_r64 => before.pushed,
-            _ => None,
+            _ if size.is_some()
+                && ins.mnemonic() == Mnemonic::Xor
+                && ins.op1_kind() == OpKind::Register
+                && ins.op1_register() == ins.op0_register() =>
+            {
+                Some(Values::one(0))
+            }
+            _ => size.zip(step).and_then(|(size, step)| {
+                let values = before.get(ins.op0_register().full_register())?;
+                Some(values.map(|value| match size {
+                    4 => i64::from(value.wrapping_add(step) as u32),
+                    _ => value.wrapping_add(step),
+                }))
+            }),
         };
+        self.compared = size
+            .zip(operand)
+            .filter(|_| ins.mnemonic() == Mnemonic::Cmp)
+            .map(|(size, operand)| (ins.op0_register().full_register(), operand, size));
         if values.is_some() {
             self.registers[ins.op0_register().full_register().number()] = values;
         }
@@ -485,8 +624,11 @@ struct Reader<'a> {
     pops: &'a HashSet<u64>,
     mixed: &'a HashSet<u64>,
     unsettled: &'a HashSet<u64>,
+    heads: &'a HashSet<u64>,
+    assumed: &'a HashMap<u64, Constants>,
     indirect: Option<FramePointer>,
     probe: &'a dyn Fn(usize) -> bool,
+    table: &'a dyn Fn(usize) -> Option<i32>,
     tail: &'a dyn Fn(usize) -> Option<usize>,
     info: InstructionInfoFactory,
     phase: Phase,
@@ -495,6 +637,7 @@ struct Reader<'a> {
     body_start: u64,
     arriving: HashMap<u64, FramePointer>,
     arriving_constants: HashMap<u64, Constants>,
+    entered: HashMap<u64, Constants>,
     depths: HashMap<u64, i64>,
     reachable: bool,
     highest: usize,
@@ -607,7 +750,6 @@ impl Reader<'_> {
         match effect {
             Effect::PushRegister => self.frame.depth += 8,
             Effect::Reserve(size) => self.frame.depth += size,
-            Effect::PushValue => return Err(Refusal::PushInPrologue(at).into()),
             Effect::Release(_) | Effect::RestoreFromFramePointer | Effect::OtherStackChange => {
                 return Err(Refusal::UnknownStackChange(at).into())
             }
@@ -620,7 +762,7 @@ impl Reader<'_> {
                 self.start_body(base_before);
                 self.frame.depth -= 8;
             }
-            Effect::Jump(_) | Effect::ConditionalJump(_) | Effect::Exit | Effect::Other => {
+            Effect::PushValue | Effect::Jump(_) | Effect::ConditionalJump(_) | Effect::Exit | Effect::Other => {
                 let entry = self.start_body(self.frame.base);
                 return self.body_step(effect, at, entry);
             }
@@ -717,12 +859,24 @@ impl Reader<'_> {
             return Err(Refusal::CallInsideFunction { at, target }.into());
         }
         let arrived = self.arriving_constants.get(&ins.ip()).copied();
-        self.constants = match (self.reachable.then_some(self.constants), arrived) {
-            _ if self.unsettled.contains(&ins.ip()) => Constants::default(),
-            (Some(falling), Some(arrived)) => falling.merge(arrived),
-            (Some(constants), None) | (None, Some(constants)) => constants,
-            (None, None) => Constants::default(),
+        let head = self.heads.contains(&ins.ip());
+        let assumed = head.then(|| {
+            self.assumed
+                .get(&ins.ip())
+                .copied()
+                .unwrap_or_else(Constants::unreached)
+        });
+        self.constants = match [self.reachable.then_some(self.constants), arrived, assumed]
+            .into_iter()
+            .flatten()
+            .reduce(Constants::merge)
+        {
+            Some(constants) if !self.unsettled.contains(&ins.ip()) => constants,
+            _ => Constants::default(),
         };
+        if head {
+            self.entered.insert(ins.ip(), self.constants);
+        }
         match self.phase {
             Phase::Prologue => {
                 if let Some(reserved) = reserved_frame(next, self.targets, self.probe)? {
@@ -742,10 +896,11 @@ impl Reader<'_> {
             RbpWrite::Unfollowed => return Err(Refusal::UnfollowedFramePointerWrite(at).into()),
         }
         let constants = self.constants;
-        self.constants = constants.after(&mut self.info, ins);
+        self.constants = constants.after(self.abi, &mut self.info, ins);
+        let framed = self.frame.depth != 0 || matches!(self.phase, Phase::Restored { .. });
         let effect = match leaving {
             Some(target) => {
-                let slots = (self.frame.depth == 0 && !matches!(self.phase, Phase::Restored { .. }))
+                let slots = (!framed)
                     .then(|| (self.tail)(target))
                     .flatten()
                     .ok_or(Refusal::TailJump { at, target })?;
@@ -756,8 +911,29 @@ impl Reader<'_> {
                     Effect::Other
                 }
             }
-            None => effect(ins),
+            None => {
+                let slot = ins.ip_rel_memory_address() as usize;
+                let through_slot = (!framed && ins.is_jmp_near_indirect() && ins.is_ip_rel_memory_operand())
+                    .then(|| {
+                        Some((self.table)(slot)? as u32 as usize | ((self.table)(slot + 4)? as u32 as usize) << 32)
+                    })
+                    .flatten()
+                    .filter(|target| !self.function.contains(target))
+                    .and_then(|target| (self.tail)(target));
+                match through_slot {
+                    Some(slots) => {
+                        self.highest = self.highest.max(slots);
+                        Effect::Exit
+                    }
+                    None => effect(ins),
+                }
+            }
         };
+        let conditional = matches!(effect, Effect::ConditionalJump(_));
+        let falling = self.constants;
+        if conditional {
+            self.constants = falling.branched(constants.compared, ins, true);
+        }
         let after = match self.phase {
             // CET's endbr64 and MSVC's spill of a saved register into the caller's home space come before the pushes.
             Phase::Prologue
@@ -773,6 +949,9 @@ impl Reader<'_> {
             Phase::Prologue => self.prologue_step(effect, at, base_before)?,
             Phase::Body { entry } | Phase::Restored { entry } => self.body_step(effect, at, entry)?,
         };
+        if conditional {
+            self.constants = falling.branched(constants.compared, ins, false);
+        }
         if self.frame.depth < 0 {
             return Err(Refusal::FrameUnderflow(at).into());
         }
@@ -1414,11 +1593,18 @@ fn read_x86(
         .map(|ins| ins.near_branch_target())
         .collect();
     let starts: HashSet<u64> = instructions.iter().map(Instruction::ip).collect();
-    let mut unsettled: HashSet<u64> = instructions
+    let mut heads: HashSet<u64> = instructions
         .iter()
         .filter(|ins| ins.mnemonic() != Mnemonic::Call && branch_target(ins).is_some_and(|target| target <= ins.ip()))
         .map(Instruction::near_branch_target)
         .collect();
+    let mut unsettled = HashSet::new();
+    if !instructions
+        .iter()
+        .any(|ins| ins.memory_index() != Register::None && matches!(ins.memory_base(), Register::RSP | Register::RBP))
+    {
+        unsettled = std::mem::take(&mut heads);
+    }
     for (at, jump) in instructions.iter().enumerate() {
         if !jump.is_jmp_near_indirect() {
             continue;
@@ -1464,6 +1650,8 @@ fn read_x86(
         .collect();
     let mut mixed = HashSet::new();
     let mut indirect = None;
+    let mut assumed = HashMap::new();
+    let mut passes = 0;
     loop {
         let mut reader = Reader {
             abi,
@@ -1473,8 +1661,11 @@ fn read_x86(
             pops: &pops,
             mixed: &mixed,
             unsettled: &unsettled,
+            heads: &heads,
+            assumed: &assumed,
             indirect,
             probe,
+            table,
             tail,
             info: InstructionInfoFactory::new(),
             phase: Phase::Prologue,
@@ -1486,6 +1677,7 @@ fn read_x86(
             body_start: start as u64,
             arriving: HashMap::new(),
             arriving_constants: HashMap::new(),
+            entered: HashMap::new(),
             depths: HashMap::new(),
             reachable: true,
             highest: abi.registers(),
@@ -1493,21 +1685,45 @@ fn read_x86(
         let mut index = 0;
         let stop = loop {
             if index == instructions.len() {
-                return Ok(reader.highest);
+                break None;
             }
             match reader.step(&instructions[index..]) {
                 Ok(taken) => index += taken,
-                Err(stop) => break stop,
+                Err(stop) => break Some(stop),
             }
         };
         match stop {
-            Stop::Refused(refusal) => return Err(refusal),
-            Stop::Mixed(target) => {
+            None => {
+                let mut settled = true;
+                let seen: HashMap<u64, Constants> = reader
+                    .entered
+                    .iter()
+                    .map(|(&head, &entered)| {
+                        let seen = reader
+                            .arriving_constants
+                            .get(&head)
+                            .map_or(entered, |&arrived| entered.merge(arrived));
+                        settled &= entered.covers(&seen);
+                        (head, seen)
+                    })
+                    .collect();
+                if settled {
+                    return Ok(reader.highest);
+                }
+                passes += 1;
+                assumed = if passes < PASSES {
+                    seen
+                } else {
+                    seen.into_keys().map(|head| (head, Constants::default())).collect()
+                };
+            }
+            Some(Stop::Refused(refusal)) => return Err(refusal),
+            Some(Stop::Mixed(target)) => {
                 if !mixed.insert(target) {
                     return Err(Refusal::UnsettledFramePointer(target as usize));
                 }
             }
-            Stop::Indirect(landing) => indirect = Some(landing),
+            Some(Stop::Indirect(landing)) => indirect = Some(landing),
         }
     }
 }
@@ -2106,14 +2322,12 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_push_of_anything_but_a_register_in_the_prologue() {
+    fn a_push_of_anything_but_a_register_starts_the_body() {
+        let popped = [0x53, 0x6A, 0x10, 0x5F, 0x48, 0x8B, 0x44, 0x24, 0x10, 0x5B, 0xC3];
+        assert_eq!(read(&popped, 0x1000, Abi::SysV, no_probe), Ok(7));
         assert_eq!(
-            read(&[0x6A, 0x01, 0xC3], 0x1000, Abi::SysV, no_probe),
-            Err(Refusal::PushInPrologue(0x1000))
-        );
-        assert_eq!(
-            read(&[0xFF, 0x74, 0x24, 0x08, 0xC3], 0x1000, Abi::SysV, no_probe),
-            Err(Refusal::PushInPrologue(0x1000))
+            read(&[0xFF, 0x74, 0x24, 0x08, 0x58, 0xC3], 0x1000, Abi::SysV, no_probe),
+            Ok(7)
         );
     }
 
@@ -2200,7 +2414,7 @@ mod tests {
             Err(Refusal::IndexedStackRead(0x1015))
         );
         let looped = entry_reading(&[
-            0xB8, 0x20, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x4C, 0x05, 0x10, 0x85, 0xC9, 0x75, 0xF7,
+            0xB8, 0x20, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x4C, 0x05, 0x10, 0xFF, 0xC0, 0x85, 0xC9, 0x75, 0xF5,
         ]);
         assert_eq!(
             read(&looped, 0x1000, Abi::Win64, no_probe),
@@ -2213,6 +2427,44 @@ mod tests {
             read(&indirect, 0x1000, Abi::Win64, no_probe),
             Err(Refusal::IndexedStackRead(0x1016))
         );
+    }
+
+    #[test]
+    fn a_loop_counter_bounded_by_a_compare_reads_each_slot_it_reaches() {
+        let counted = |bound: u8| {
+            entry_reading(&[
+                0x31, 0xF6, 0x48, 0x83, 0xFE, bound, 0x74, 0x0F, 0x48, 0x8B, 0x4C, 0xF5, 0x30, 0xE8, 0x00, 0x10, 0x00,
+                0x00, 0x48, 0xFF, 0xC6, 0xEB, 0xEB,
+            ])
+        };
+        assert_eq!(read(&counted(2), 0x1000, Abi::Win64, no_probe), Ok(4));
+        assert_eq!(read(&counted(3), 0x1000, Abi::Win64, no_probe), Ok(5));
+        assert_eq!(
+            read(&counted(2), 0x1000, Abi::SysV, no_probe),
+            Err(Refusal::IndexedStackRead(0x1013))
+        );
+        let kept = entry_reading(&[
+            0xB8, 0x20, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x4C, 0x05, 0x10, 0x85, 0xC9, 0x75, 0xF7,
+        ]);
+        assert_eq!(read(&kept, 0x1000, Abi::Win64, no_probe), Ok(4));
+    }
+
+    #[test]
+    fn a_tail_jump_through_a_slot_reads_what_its_target_reads() {
+        let code = [0xFF, 0x25, 0x00, 0x01, 0x00, 0x00];
+        let slot = |at| match at {
+            0x1106 => Some(0x5000),
+            0x110A => Some(0),
+            _ => None,
+        };
+        for (target_reads, expected) in [(Some(7), Ok(7)), (None, Ok(6))] {
+            assert_eq!(
+                read_x86(&code, 0x1000, Abi::SysV, &no_probe, &slot, &|target| {
+                    (target == 0x5000).then_some(target_reads).flatten()
+                }),
+                expected
+            );
+        }
     }
 
     #[test]
