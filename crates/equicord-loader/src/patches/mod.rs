@@ -13,6 +13,7 @@ pub mod ctrl_q;
 pub mod declared;
 pub mod disable_call_idle;
 pub mod font_loader;
+pub mod force_owner_crown;
 pub mod gate;
 pub mod gateway;
 pub mod gif_paste;

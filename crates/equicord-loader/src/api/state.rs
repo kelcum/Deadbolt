@@ -99,6 +99,7 @@ struct ClientState {
     users: HashMap<String, Box<str>>,
     user_order: VecDeque<String>,
     guilds: HashMap<String, Box<str>>,
+    guild_owners: HashMap<u64, u64>,
     channels: HashMap<String, (Option<String>, Box<str>)>,
     relationships: HashMap<String, (Option<u64>, Box<str>)>,
     voice_states: HashMap<String, (String, Box<str>)>,
@@ -118,6 +119,7 @@ impl Default for ClientState {
             users: HashMap::new(),
             user_order: VecDeque::new(),
             guilds: HashMap::new(),
+            guild_owners: HashMap::new(),
             channels: HashMap::new(),
             relationships: HashMap::new(),
             voice_states: HashMap::new(),
@@ -389,6 +391,9 @@ fn record_guild(state: &mut ClientState, guild: &Value) {
         "member_count": guild.get("member_count").or_else(|| existing.as_ref().and_then(|e| e.get("member_count"))).cloned().unwrap_or(Value::Null),
         "channel_ids": channel_ids,
     });
+    if let (Ok(id), Some(owner)) = (gid.parse(), summary["owner_id"].as_str().and_then(|o| o.parse().ok())) {
+        state.guild_owners.insert(id, owner);
+    }
     state.guilds.insert(gid.to_owned(), compact(&summary));
 }
 
@@ -504,6 +509,7 @@ pub fn ingest(event: &str, data_json: &str) {
             state.users.clear();
             state.user_order.clear();
             state.guilds.clear();
+            state.guild_owners.clear();
             state.channels.clear();
             state.relationships.clear();
             state.voice_states.clear();
@@ -669,6 +675,9 @@ pub fn ingest(event: &str, data_json: &str) {
         "GUILD_DELETE" => {
             if let Some(id) = data.get("id").and_then(Value::as_str) {
                 state.guilds.remove(id);
+                if let Ok(id) = id.parse() {
+                    state.guild_owners.remove(&id);
+                }
                 let removed_channels: Vec<String> = state
                     .channels
                     .iter()
@@ -1310,4 +1319,30 @@ pub fn patch_message(channel_id: &str, message_id: &str, patch: &Value) -> bool 
     #[cfg(not(all(target_arch = "aarch64", not(test))))]
     let _ = override_changed;
     updated
+}
+
+pub fn is_guild_owner(guild_id: u64, user_id: u64) -> bool {
+    with_state(|s| s.guild_owners.get(&guild_id) == Some(&user_id)).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_guild_owner_is_known_from_ready_and_forgotten_on_delete() {
+        reset();
+        ingest(
+            "READY",
+            &json!({
+                "user": { "id": "848339671629299742", "username": "thororen" },
+                "guilds": [{ "id": "100", "name": "Test", "owner_id": "848339671629299742" }]
+            })
+            .to_string(),
+        );
+        assert!(is_guild_owner(100, 848339671629299742));
+        assert!(!is_guild_owner(100, 1));
+        ingest("GUILD_DELETE", &json!({ "id": "100" }).to_string());
+        assert!(!is_guild_owner(100, 848339671629299742));
+    }
 }

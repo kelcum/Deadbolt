@@ -6080,7 +6080,6 @@ fn batch11_tabs_rpc_spoilers_voicebuttons_and_friendcodes_plugins() {
         "/nowplaying Daft Punk | Harder Better",
         "/friendcode create",
         "/top",
-        "/owner g1",
         "/vcmute self",
     ] {
         let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "3" }).to_string();
