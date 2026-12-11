@@ -3118,27 +3118,33 @@ fn locate_modal_size_offset(image: &Image, modal_size: usize) -> Option<usize> {
                 _ => None,
             })?;
         let mut hits: Vec<usize> = insns
-            .windows(2)
-            .filter_map(|w| match (w[0].1, w[1].1) {
-                (
-                    Ins::Load {
-                        rt,
-                        rn,
-                        offset,
-                        size: 1,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    },
-                    Ins::Add {
-                        rd: 31,
-                        rn: cmp_rn,
-                        imm: -255,
-                        flags: true,
-                    },
-                ) if rn == self_reg && cmp_rn == rt && offset >= 0 && (offset as usize) < modal_size => {
-                    Some(offset as usize)
+            .iter()
+            .enumerate()
+            .filter_map(|(at, &(_, ins))| {
+                let next = insns[at + 1..]
+                    .iter()
+                    .find(|(_, next)| !matches!(next, Ins::Store { .. }))?;
+                match (ins, next.1) {
+                    (
+                        Ins::Load {
+                            rt,
+                            rn,
+                            offset,
+                            size: 1,
+                            mode: Addressing::Offset,
+                            simd: false,
+                        },
+                        Ins::Add {
+                            rd: 31,
+                            rn: cmp_rn,
+                            imm: -255,
+                            flags: true,
+                        },
+                    ) if rn == self_reg && cmp_rn == rt && offset >= 0 && (offset as usize) < modal_size => {
+                        Some(offset as usize)
+                    }
+                    _ => None,
                 }
-                _ => None,
             })
             .collect();
         hits.sort_unstable();
@@ -3150,17 +3156,55 @@ fn locate_modal_size_offset(image: &Image, modal_size: usize) -> Option<usize> {
     }
     let (args, _) = abi(image);
     let insns = code(image, render_once, 0x500).ok()?;
-    let self_regs: Vec<Register> = insns
+    // Windows probes large frames with a call followed by `sub rsp, rax`.
+    let prologue: Vec<&Instruction> = insns
         .iter()
-        .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
-        .filter_map(|ins| {
-            (ins.mnemonic() == Mnemonic::Mov
+        .enumerate()
+        .take_while(|&(at, ins)| {
+            ins.mnemonic() != Mnemonic::Call
+                || insns.get(at + 1).is_some_and(|next| {
+                    next.mnemonic() == Mnemonic::Sub
+                        && next.op0_register() == Register::RSP
+                        && next.op1_register() == Register::RAX
+                })
+        })
+        .map(|(_, ins)| ins)
+        .collect();
+    let spills: Vec<(Register, u64)> = prologue
+        .iter()
+        .filter(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
+                && ins.op0_kind() == OpKind::Memory
+                && ins.op1_kind() == OpKind::Register
+                && (ins.op1_register() == args[0] || ins.op1_register() == args[1])
+                && matches!(ins.memory_base(), Register::RSP | Register::RBP)
+                && ins.memory_index() == Register::None
+        })
+        .map(|ins| (ins.memory_base(), ins.memory_displacement64()))
+        .collect();
+    let mut self_regs: Vec<Register> = prologue
+        .iter()
+        .filter(|ins| {
+            ins.mnemonic() == Mnemonic::Mov
                 && ins.op0_kind() == OpKind::Register
                 && ins.op1_kind() == OpKind::Register
-                && (ins.op1_register() == args[0] || ins.op1_register() == args[1]))
-                .then(|| ins.op0_register())
+                && (ins.op1_register() == args[0] || ins.op1_register() == args[1])
         })
+        .map(|ins| ins.op0_register())
         .collect();
+    self_regs.extend(
+        insns
+            .iter()
+            .filter(|ins| {
+                ins.mnemonic() == Mnemonic::Mov
+                    && ins.op0_kind() == OpKind::Register
+                    && ins.op1_kind() == OpKind::Memory
+                    && ins.memory_size() == MemorySize::UInt64
+                    && ins.memory_index() == Register::None
+                    && spills.contains(&(ins.memory_base(), ins.memory_displacement64()))
+            })
+            .map(|ins| ins.op0_register()),
+    );
     let mut hits: Vec<usize> = Vec::new();
     for (idx, ins) in insns.iter().enumerate() {
         if ins.mnemonic() == Mnemonic::Cmp
@@ -3181,7 +3225,7 @@ fn locate_modal_size_offset(image: &Image, modal_size: usize) -> Option<usize> {
             && self_regs.contains(&ins.memory_base())
             && ins.memory_index() == Register::None
         {
-            if let Some(next) = insns.get(idx + 1) {
+            if let Some(next) = insns[idx + 1..].iter().find(|next| next.op0_kind() != OpKind::Memory) {
                 if next.mnemonic() == Mnemonic::Cmp
                     && next.op0_kind() == OpKind::Register
                     && next.op0_register().full_register() == ins.op0_register().full_register()
@@ -4924,9 +4968,8 @@ mod tests {
         pins.address("views.modal_any", v.modal_any);
         pins.pin("views.modal_size", Size(v.modal_size));
         pins.pin("views.on_close_offset", Offset(v.on_close));
-        if let Some(size_offset) = v.size_offset {
-            pins.pin("views.size_offset", Offset(size_offset));
-        }
+        let size_offset = v.size_offset.unwrap_or_else(|| panic!("{variable}: views.size_offset not found"));
+        pins.pin("views.size_offset", Offset(size_offset));
 
         match confirm_body(&image, &m).unwrap_or_else(|refusal| refused("confirm", refusal)) {
             Confirm::Records { cancel_drop } => pins.address("confirm_body.cancel_drop", cancel_drop),

@@ -1,90 +1,77 @@
-use std::collections::{HashSet, VecDeque};
-#[cfg(target_arch = "aarch64")]
+use std::collections::HashMap;
 use std::ffi::c_void;
-#[cfg(target_arch = "aarch64")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::locate::{adrp_add_targets, follow_tail_branches, read_u32, read_vtable_fn};
-#[cfg(target_arch = "aarch64")]
+use iced_x86::Mnemonic;
+
+use super::locate::{read_u32, x86_code, x86_entry, x86_has_immediate};
 use crate::api::settings_model;
-#[cfg(target_arch = "aarch64")]
+use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
-#[cfg(target_arch = "aarch64")]
 static UPLOAD_BTN_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_better_upload_button(image: &Image) -> Result<usize, String> {
-    let sites: Vec<usize> = image
-        .find(b"CHAT_ATTACH_PLUS_BUTTON_A11Y_LABEL")
-        .into_iter()
-        .flat_map(|at| image.lea_refs(at))
+    let closers = image.functions_at_column(b"chat/actions/pickers.rs", 47);
+    if closers.is_empty() {
+        return Err("pickers.rs closer not found".to_owned());
+    }
+    let mut sites: Vec<usize> = closers.iter().flat_map(|&(start, _)| image.call_refs(start)).collect();
+    let slots: Vec<usize> = closers
+        .iter()
+        .filter(|_| !image.arm64)
+        .flat_map(|&(start, _)| image.pointer_refs(start))
         .collect();
-    if sites.is_empty() {
-        return Err("CHAT_ATTACH_PLUS_BUTTON_A11Y_LABEL not found".to_owned());
-    }
-
-    // `cmp x22, #2` = `subs xzr, x22, #2` = `0xf100_0adf`.
-    const CMP_X22_2: u32 = 0xf100_0adf;
-
-    let mut visited = HashSet::new();
-    let mut queue = VecDeque::new();
-    for site in sites {
-        if let Some((_, fe)) = image.function_bounds(site) {
-            let end = (site + 0x2a0).min(fe);
-            for (_, callee) in image.calls_in(site, end) {
-                queue.push_back((follow_tail_branches(image, callee), 0usize));
+    if let Some(code) = image.code().filter(|_| !slots.is_empty()) {
+        let bytes = code.read(code.base, code.size).unwrap_or_default();
+        for at in memchr::memchr_iter(0xFF, &bytes[..bytes.len().saturating_sub(6)]) {
+            let rel = i32::from_le_bytes([bytes[at + 2], bytes[at + 3], bytes[at + 4], bytes[at + 5]]) as usize;
+            if matches!(bytes[at + 1], 0x15 | 0x25) && slots.contains(&(code.base + at + 6).wrapping_add(rel)) {
+                sites.push(code.base + at);
             }
         }
     }
-
-    let mut matches = Vec::new();
-    while let Some((func, depth)) = queue.pop_front() {
-        if depth > 5 || visited.len() > 2500 || !visited.insert(func) {
-            continue;
-        }
-        let Some((fs, fe)) = image.function_bounds(func) else {
-            continue;
-        };
-        let fsize = fe - fs;
-        if fsize <= 0x100 {
-            let cmp_count = (fs..fe)
-                .step_by(4)
-                .filter(|&pc| read_u32(image, pc) == Some(CMP_X22_2))
-                .count();
-            if cmp_count >= 2 {
-                matches.push(func);
-                continue;
+    let mut matches: Vec<usize> = sites
+        .into_iter()
+        .filter_map(|site| image.function_bounds(site))
+        .filter(|&(start, end)| {
+            if end - start > 0x100 {
+                return false;
             }
-        }
-        if depth < 5 && fsize <= 0x2000 {
-            for (_, raw_callee) in image.calls_in(fs, fe) {
-                let next = follow_tail_branches(image, raw_callee);
-                if !visited.contains(&next) && image.function_bounds(next).is_some_and(|(s, e)| e - s <= 0x2000) {
-                    queue.push_back((next, depth + 1));
+            let mut compares: HashMap<u32, usize> = HashMap::new();
+            if image.arm64 {
+                for pc in (start..end).step_by(4) {
+                    if let Some(Ins::Add {
+                        rd: 31,
+                        rn,
+                        imm: -2,
+                        flags: true,
+                    }) = read_u32(image, pc).map(|word| arm64::decode(word, pc))
+                    {
+                        *compares.entry(rn as u32).or_default() += 1;
+                    }
                 }
-            }
-            for (_, vt) in adrp_add_targets(image, fs, fe) {
-                if let Some(vf) = read_vtable_fn(image, vt + 0x20) {
-                    let next = follow_tail_branches(image, vf);
-                    if !visited.contains(&next) && image.function_bounds(next).is_some_and(|(s, e)| e - s <= 0x2000) {
-                        queue.push_back((next, depth + 1));
+            } else {
+                for ins in x86_code(image, start, end) {
+                    if ins.mnemonic() == Mnemonic::Cmp && ins.op0_register().is_gpr64() && x86_has_immediate(&ins, 2) {
+                        *compares.entry(ins.op0_register().full_register() as u32).or_default() += 1;
                     }
                 }
             }
-        }
-    }
+            compares.values().any(|&count| count >= 2)
+        })
+        .map(|(start, _)| start)
+        .collect();
     matches.sort_unstable();
     matches.dedup();
     match matches[..] {
-        [target] => Ok(target),
+        [target] => x86_entry(image, target, 4),
         _ => Err(format!("ChatPane::on_attach_click not unique ({} matches)", matches.len())),
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn upload_button_detour(pane: *mut c_void, click_count: usize, window: *mut c_void, cx: *mut c_void) {
+extern "C-unwind" fn upload_button_detour(pane: *mut c_void, click_count: usize, window: *mut c_void, cx: *mut c_void) {
     let effective = if settings_model::get_or("plugins.BetterUploadButton.enabled", false) {
         match click_count {
             1 => 2,
@@ -95,13 +82,13 @@ extern "C" fn upload_button_detour(pane: *mut c_void, click_count: usize, window
         click_count
     };
     let orig = UPLOAD_BTN_TRAMP.load(Ordering::Acquire);
-    let f: extern "C" fn(*mut c_void, usize, *mut c_void, *mut c_void) = unsafe { std::mem::transmute(orig) };
+    let f: extern "C-unwind" fn(*mut c_void, usize, *mut c_void, *mut c_void) = unsafe { std::mem::transmute(orig) };
     f(pane, effective, window, cx);
 }
 
-#[cfg(target_arch = "aarch64")]
 pub fn install(image: &Image) -> String {
     match locate_better_upload_button(image) {
+        // SAFETY: `target` starts on_attach_click, the detour forwards all four arguments.
         Ok(target) => match unsafe {
             Hook::install(target, upload_button_detour as *const () as usize, &UPLOAD_BTN_TRAMP)
         } {
@@ -118,25 +105,17 @@ pub fn install(image: &Image) -> String {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
-pub fn install(_image: &Image) -> String {
-    "BetterUploadButton: arm64 only, on_attach_click is not found on x86".to_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn locates_the_arm64_sites() {
+    fn locates_on_attach_click() {
         use crate::utils::pins::{Address, Pins};
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            if !image.arm64 {
-                continue;
-            }
             let at = |address: usize| Address(address - image.base);
             let mut pins = Pins::open(&image, "better_upload_button");
             pins.pin("on_attach_click", locate_better_upload_button(&image).ok().map(at));
