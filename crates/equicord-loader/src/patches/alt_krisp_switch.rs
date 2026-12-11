@@ -21,6 +21,8 @@ static ALT_KRISP_ACTIVE: AtomicBool = AtomicBool::new(true);
 pub struct AltKrispSwitchTargets {
     pub popout_switch_on_change: usize,
     pub set_voice_processing_patch: usize,
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub on_change_is_call_mut: bool,
 }
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
@@ -160,9 +162,11 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
         return Ok(AltKrispSwitchTargets {
             popout_switch_on_change: x86_entry(image, popout_switch_on_change, 2)?,
             set_voice_processing_patch: x86_entry(image, set_voice_processing_patch, 4)?,
+            on_change_is_call_mut: false,
         });
     }
 
+    let voice_fns = functions_referencing(image, b"voice processing");
     let mut switch_handlers = Vec::new();
     for (_, callee) in image.calls_in(start_pc, end_pc) {
         if callee >= rs && callee < re {
@@ -176,8 +180,8 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
             if let Some(call_mut) = read_vtable_fn(image, vt + 32) {
                 if image.function_bounds(call_mut).is_some() {
                     let target = follow_wrapper_tail_b(image, call_mut);
-                    if !external_bl_targets(image, target).is_empty() {
-                        switch_handlers.push(target);
+                    if external_bl_targets(image, target).iter().any(|f| voice_fns.contains(f)) {
+                        switch_handlers.push((target, target == call_mut));
                     }
                 }
             }
@@ -185,7 +189,7 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
     }
     switch_handlers.sort_unstable();
     switch_handlers.dedup();
-    let [popout_switch_on_change] = switch_handlers[..] else {
+    let [(popout_switch_on_change, on_change_is_call_mut)] = switch_handlers[..] else {
         return Err(format!(
             "noise popout switch on_change not unique ({} matches)",
             switch_handlers.len()
@@ -268,6 +272,7 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
     Ok(AltKrispSwitchTargets {
         popout_switch_on_change,
         set_voice_processing_patch,
+        on_change_is_call_mut,
     })
 }
 
@@ -286,7 +291,7 @@ pub fn toggle_alt_krisp(app: *mut c_void) {
     f(app, 0x0000_0101, 1, &patch);
 }
 
-extern "C-unwind" fn alt_krisp_switch_detour(checked: u8, app: *mut c_void) {
+fn switch_alt_krisp(checked: u8, app: *mut c_void) -> bool {
     if !app.is_null() && settings_model::get_or("plugins.AltKrispSwitch.enabled", false) {
         let patch_fn = VOICE_PROC_PATCH_FN.load(Ordering::Acquire);
         if patch_fn != 0 {
@@ -297,12 +302,29 @@ extern "C-unwind" fn alt_krisp_switch_detour(checked: u8, app: *mut c_void) {
             let f: extern "C-unwind" fn(*mut c_void, u32, u8, *const [u8; 4]) =
                 unsafe { std::mem::transmute(patch_fn) };
             f(app, 0x0000_0101, 1, &patch);
-            return;
+            return true;
         }
+    }
+    false
+}
+
+extern "C-unwind" fn alt_krisp_switch_detour(checked: u8, app: *mut c_void) {
+    if switch_alt_krisp(checked, app) {
+        return;
     }
     let orig = ALT_KRISP_TRAMP.load(Ordering::Acquire);
     let f: extern "C-unwind" fn(u8, *mut c_void) = unsafe { std::mem::transmute(orig) };
     f(checked, app);
+}
+
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+extern "C-unwind" fn alt_krisp_call_mut_detour(this: *mut c_void, checked: u8, window: *mut c_void, app: *mut c_void) {
+    if switch_alt_krisp(checked, app) {
+        return;
+    }
+    let orig = ALT_KRISP_TRAMP.load(Ordering::Acquire);
+    let f: extern "C-unwind" fn(*mut c_void, u8, *mut c_void, *mut c_void) = unsafe { std::mem::transmute(orig) };
+    f(this, checked, window, app);
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -310,13 +332,12 @@ pub fn install(image: &Image) -> String {
     match locate_alt_krisp_switch(image) {
         Ok(targets) => {
             VOICE_PROC_PATCH_FN.store(targets.set_voice_processing_patch, Ordering::Release);
-            match unsafe {
-                Hook::install(
-                    targets.popout_switch_on_change,
-                    alt_krisp_switch_detour as *const () as usize,
-                    &ALT_KRISP_TRAMP,
-                )
-            } {
+            let detour = if targets.on_change_is_call_mut {
+                alt_krisp_call_mut_detour as *const () as usize
+            } else {
+                alt_krisp_switch_detour as *const () as usize
+            };
+            match unsafe { Hook::install(targets.popout_switch_on_change, detour, &ALT_KRISP_TRAMP) } {
                 Ok(h) => {
                     std::mem::forget(h);
                     format!(

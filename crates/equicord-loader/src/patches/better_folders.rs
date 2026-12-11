@@ -28,7 +28,27 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
     if fns.len() != 1 {
         return Err(format!("guild_folder_clicked logger not unique ({} matches)", fns.len()));
     }
-    let track_fn = unique_caller(image, *fns.iter().next().unwrap(), "track_guild_folder_clicked")?;
+    let logger = *fns.iter().next().unwrap();
+    let track_fn = if image.arm64 && image.call_refs(logger).is_empty() {
+        // The name comes from an analytics event vtable, the tracker leas that vtable.
+        let vtable = image
+            .pointer_refs(logger)
+            .into_iter()
+            .flat_map(|slot| (1..8).map(move |k| slot - 8 * k))
+            .find(|&slot| !image.lea_refs(slot).is_empty())
+            .ok_or("guild_folder_clicked event vtable not found")?;
+        let trackers: BTreeSet<usize> = image
+            .lea_refs(vtable)
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .collect();
+        let [track_fn] = trackers.into_iter().collect::<Vec<_>>()[..] else {
+            return Err("track_guild_folder_clicked not unique".to_owned());
+        };
+        track_fn
+    } else {
+        unique_caller(image, logger, "track_guild_folder_clicked")?
+    };
     let toggle = unique_caller(image, track_fn, "toggle_guild_folder")?;
     let Some((ts, te)) = image.function_bounds(toggle) else {
         return Err("toggle_guild_folder missing bounds".to_owned());
@@ -148,29 +168,8 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
             set_guild_folder_expanded: set_expanded,
         });
     }
-    if desc_users.len() != 3 {
-        return Err(format!(
-            "guilds_bar.expanded_folders users expected 3, got {}",
-            desc_users.len()
-        ));
-    }
-    let not_called_by_toggle: Vec<usize> = desc_users
-        .iter()
-        .copied()
-        .filter(|f| !toggle_callees.contains(f))
-        .collect();
-    let [collapse_all] = not_called_by_toggle[..] else {
-        return Err(format!(
-            "collapse_all_guild_folders not unique ({} matches)",
-            not_called_by_toggle.len()
-        ));
-    };
-
     let mut set_expanded_hits = Vec::new();
     for &user in &desc_users {
-        if user == collapse_all {
-            continue;
-        }
         let mut callers: Vec<usize> = image
             .call_refs(user)
             .into_iter()
@@ -192,6 +191,29 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
         return Err(format!(
             "set_guild_folder_expanded not unique ({} matches)",
             set_expanded_hits.len()
+        ));
+    };
+
+    // `collapse_all` only writes, so it calls nothing the toggle-called `save` and `load` don't.
+    let written: BTreeSet<usize> = desc_users
+        .iter()
+        .filter(|f| toggle_callees.contains(f))
+        .flat_map(|&f| external_callees_of(image, f))
+        .collect();
+    let not_called_by_toggle: Vec<usize> = desc_users
+        .iter()
+        .copied()
+        .filter(|&f| {
+            f != toggle
+                && f != set_expanded
+                && !toggle_callees.contains(&f)
+                && external_callees_of(image, f).iter().all(|c| written.contains(c))
+        })
+        .collect();
+    let [collapse_all] = not_called_by_toggle[..] else {
+        return Err(format!(
+            "collapse_all_guild_folders not unique ({} matches)",
+            not_called_by_toggle.len()
         ));
     };
 

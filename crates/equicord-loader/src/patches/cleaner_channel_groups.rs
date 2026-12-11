@@ -88,25 +88,29 @@ pub fn locate_cleaner_channel_groups(image: &Image) -> Result<LivePatchTarget, S
     let mut direct_callees: Vec<usize> = image.calls_in(ms, me).into_iter().map(|(_, c)| c).collect();
     direct_callees.sort_unstable();
     direct_callees.dedup();
+    let mut bodies = image.functions_at_column(b"libdiscord/crates/channels/src/lib.rs", 17);
     for callee in direct_callees {
-        for site in image.call_refs(callee) {
-            let Some((fs, fe)) = image.function_bounds(site) else {
-                continue;
-            };
-            // Check for the `0x0029dc21` text/announcement/forum channel-type bitmask
-            // (`movz wR, #0xdc21` + `movk wR, #0x29, lsl #16`).
-            let mut pc = fs;
-            while pc + 8 <= fe {
-                if let (Some(w0), Some(w1)) = (read_u32(image, pc), read_u32(image, pc + 4)) {
-                    if let (Some((r0, 0xdc21, 0)), Some((r1, 0x0029, 1))) = (decode_movz_w(w0), decode_movk_w(w1)) {
-                        if r0 == r1 {
-                            vis_fns.push((fs, fe, pc + 4));
-                            break;
-                        }
+        bodies.extend(
+            image
+                .call_refs(callee)
+                .into_iter()
+                .filter_map(|site| image.function_bounds(site)),
+        );
+    }
+    for (fs, fe) in bodies {
+        // Check for the `0x0029dc21` text/announcement/forum channel-type bitmask
+        // (`movz wR, #0xdc21` + `movk wR, #0x29, lsl #16`).
+        let mut pc = fs;
+        while pc + 8 <= fe {
+            if let (Some(w0), Some(w1)) = (read_u32(image, pc), read_u32(image, pc + 4)) {
+                if let (Some((r0, 0xdc21, 0)), Some((r1, 0x0029, 1))) = (decode_movz_w(w0), decode_movk_w(w1)) {
+                    if r0 == r1 {
+                        vis_fns.push((fs, fe, pc + 4));
+                        break;
                     }
                 }
-                pc += 4;
             }
+            pc += 4;
         }
     }
     vis_fns.sort_unstable();

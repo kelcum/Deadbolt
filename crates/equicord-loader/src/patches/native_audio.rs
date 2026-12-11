@@ -95,7 +95,7 @@ pub fn locate_native_audio(image: &Image) -> Result<NativeAudioTargets, String> 
             .into_iter()
             .filter(|c| sound_thread_helpers.contains(c))
             .count();
-        if shared >= 2 {
+        if shared >= 2 && (!image.arm64 || image.call_refs(f).iter().any(|site| sound_module.contains(site))) {
             hits.push(f);
         }
     }
@@ -116,7 +116,10 @@ pub fn locate_native_audio(image: &Image) -> Result<NativeAudioTargets, String> 
         }
     }
     let mut load_hits = Vec::new();
-    for f in s0.into_iter().filter(|f| core_caller_callees.contains(f)) {
+    for f in s0
+        .into_iter()
+        .filter(|f| *f != play_bundled_core && core_caller_callees.contains(f))
+    {
         let Some((fs, fe)) = image.function_bounds(f) else {
             continue;
         };
