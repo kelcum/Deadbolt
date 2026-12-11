@@ -129,6 +129,10 @@ fn on_attach() {
         || "header_bar: host image not found".to_owned(),
         components::header_bar::install,
     ));
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Some(image) = host.as_ref() {
+        status.push(components::title_bar_buttons::install(image));
+    }
     status.push(host.as_ref().map_or_else(
         || "user_area: host image not found".to_owned(),
         components::user_area::install,

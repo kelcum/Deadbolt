@@ -6,6 +6,8 @@ pub mod commands;
 pub mod context_menu;
 pub mod gpui;
 pub mod header_bar;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod title_bar_buttons;
 pub mod member_list;
 pub mod message_popover;
 pub mod message_row;

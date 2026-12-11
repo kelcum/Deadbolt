@@ -78,6 +78,8 @@ impl CallbackVtable {
 static SWITCH_CALLBACK: CallbackVtable = CallbackVtable::new(on_switch as *const c_void);
 static BUTTON_CALLBACK: CallbackVtable = CallbackVtable::new(on_button as *const c_void);
 static BUTTON_FOR_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_for as *const c_void);
+#[cfg(windows)]
+static HEADER_DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_header_dismiss as *const c_void);
 
 unsafe extern "C-unwind" fn on_switch(action: *const [usize; 3], checked: bool, _window: *mut c_void, _app: *mut c_void) {
     // SAFETY: our GPUI closure captures a change handler and the &'static str id it is called with.
@@ -1628,7 +1630,81 @@ fn controls(image: &Image, developer_mode: usize, basics: &Basics) -> Result<Con
     })
 }
 
+pub fn intern(text: String) -> &'static str {
+    static TEXTS: std::sync::Mutex<Option<std::collections::HashSet<&'static str>>> = std::sync::Mutex::new(None);
+    let mut texts = TEXTS.lock().unwrap_or_else(|error| error.into_inner());
+    let texts = texts.get_or_insert_default();
+    match texts.get(text.as_str()) {
+        Some(text) => text,
+        None => {
+            let text: &'static str = Box::leak(text.into_boxed_str());
+            texts.insert(text);
+            text
+        }
+    }
+}
+
+
 pub struct Gpui;
+
+#[cfg(windows)]
+pub(crate) fn redraw_workspace() {
+    let app = click_app();
+    if app.is_null() {
+        let _ = crate::api::notifications::on_app(Gpui::notify_current_view);
+    } else {
+        Gpui::notify_current_view(app);
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn with_input_app<R>(app: *mut c_void, run: impl FnOnce() -> R) -> R {
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CLICK_APP.store(self.0, Ordering::Relaxed);
+        }
+    }
+    let _restore = Restore(CLICK_APP.swap(app as usize, Ordering::Relaxed));
+    run()
+}
+
+#[cfg(windows)]
+unsafe extern "C-unwind" fn on_header_dismiss(
+    action: *const [usize; 3], event: *const [f32; 2], phase: u8,
+    hitbox: *const u8, _window: *mut c_void, app: *mut c_void,
+) {
+    if phase != 0 { return; }
+    // SAFETY: GPUI provides the pointer event, hitbox and captured close callback.
+    let ([x,y], [left,top,width,height], close) = unsafe {
+        (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned(), transmute::<usize, fn()>((*action)[0]))
+    };
+    if !(left..=left+width).contains(&x) || !(top-32.0..=top+height).contains(&y) {
+        close();
+        Gpui::notify_current_view(app);
+    }
+}
+
+#[cfg(windows)]
+impl Div {
+    // The offset must point to an empty boxed mouse-listener Vec of this Div.
+    unsafe fn add_mouse_listener(&mut self, offset: usize, action: [usize; 3], callback: &'static CallbackVtable) {
+        let Some(&(_, interactivity_off)) = OVERLAY.get() else {
+            return;
+        };
+        // SAFETY: Phoenix owns the fresh Vec and frees the callback and buffer using its own allocator.
+        unsafe {
+            let data = allocate(align_of::<usize>(), size_of::<[usize; 3]>()).cast::<[usize; 3]>();
+            data.write(action);
+            let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+            boxed.write([data as usize, callback as *const CallbackVtable as usize]);
+            self.0.as_mut_ptr().add(interactivity_off).cast::<*mut u8>().read_unaligned()
+                .add(offset)
+                .cast::<[usize; 3]>()
+                .write_unaligned([1, boxed as usize, 1]);
+        }
+    }
+}
 
 impl Gpui {
     pub fn new(_base: usize) -> Gpui {
@@ -1674,6 +1750,49 @@ impl Gpui {
     ) -> Div {
         let action = [click as usize, arg.as_ptr() as usize, arg.len()];
         self.any_button(parent, arg, label, variant, action, &BUTTON_FOR_CALLBACK)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn header_bar_button(
+        &self,
+        parent: Div,
+        id: &'static str,
+        button: crate::api::header_bar::HeaderBarButton,
+        title_bar: bool,
+    ) -> Div {
+        let box_size = if title_bar { 20.0 } else { 24.0 };
+        let icon_size = button.icon_size.unwrap_or(16.0).clamp(1.0, box_size);
+        let color = [0.646, 0.04, 0.604, 1.0];
+        let hover = [0.0, 0.0, 0.83, 1.0];
+        let mut cell = if button.disabled {
+            self.hover_icon(button.icon, icon_size, color, color)
+        } else {
+            self.slot_icon_button(
+                id, button.tooltip.unwrap_or(button.label), button.icon, box_size, icon_size,
+                0.0, color, hover, None, crate::api::header_bar::click,
+            )
+        };
+        if !button.disabled && button.on_right_click.is_some() {
+            cell = self.attach_right_click(cell, id, |id, app| {
+                with_input_app(app, || crate::api::header_bar::right_click(id));
+            });
+        }
+        if title_bar {
+            cell = self.block_mouse(cell);
+        }
+        if let Some(render) = button.popout {
+            let mut layer = self.style(render(self), |style| {
+                style.put(style.layout.position, 1u8);
+                style.px::<1>(style.layout.inset, 23.0);
+                style.px::<1>(style.layout.inset + 8, 0.0);
+            });
+            if let (Some(close), Some(&(down, ..))) = (button.on_dismiss, DISMISS.get()) {
+                // SAFETY: the new layer has an empty native mouse-down listener list.
+                unsafe { layer.add_mouse_listener(down, [close as usize, 0, 0], &HEADER_DISMISS_CALLBACK) };
+            }
+            cell = self.deferred_overlay(cell, layer, None);
+        }
+        self.child(parent, cell)
     }
 
     pub fn can_paste(&self) -> bool {

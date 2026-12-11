@@ -1,0 +1,180 @@
+// Phoenix threads each toolbar Div through its button builders.
+
+use core::ffi::c_void;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use iced_x86::{Mnemonic, OpKind, Register};
+
+use crate::api::header_bar::{self, Placement};
+use crate::components::gpui::{self, Div, Gpui};
+use crate::utils::arguments;
+use crate::utils::hook::Hook;
+use crate::utils::image::Image;
+
+fn string_refs(image: &Image, label: &[u8]) -> impl Iterator<Item = usize> + use<> {
+    image.find(label).into_iter().flat_map(|address| image.lea_refs(address)).collect::<Vec<_>>().into_iter()
+}
+
+fn unique(mut values: Vec<usize>, name: &str) -> Result<usize, String> {
+    values.sort_unstable();
+    values.dedup();
+    match values.as_slice() {
+        [one] => Ok(*one),
+        _ => Err(format!("{name}: {} candidates", values.len())),
+    }
+}
+
+const TITLE_HELP: &[u8] = b"help-link";
+const HELP_LABEL: &[u8] = b"HelpHELP";
+const ARGUMENTS: usize = 4;
+const SCOPE_ARGUMENTS: usize = 5;
+
+static TITLE: AtomicUsize = AtomicUsize::new(0);
+static TITLE_SCOPE: AtomicUsize = AtomicUsize::new(0);
+
+type TitleScope = extern "C-unwind" fn(usize, *mut c_void, *const *mut c_void, usize, usize) -> usize;
+type Builder = extern "C-unwind" fn(*mut Div, *mut Div, usize, usize) -> *mut Div;
+
+fn locate(image: &Image, first: &[u8], second: &[u8], name: &str) -> Result<usize, String> {
+    let functions = |label| {
+        string_refs(image, label)
+            .filter_map(|site| image.function_start(site))
+            .collect::<Vec<_>>()
+    };
+    let other = functions(second);
+    let mut both = functions(first);
+    both.retain(|start| other.contains(start));
+    unique(both, name)
+}
+
+fn title_scope(image: &Image) -> Result<usize, String> {
+    let mut entry = locate(image, TITLE_HELP, HELP_LABEL, "title bar")?;
+    // The button builder is called by the title buttons helper, then the title bar
+    // renderer and the workspace wrapper. That wrapper also renders the inbox.
+    for _ in 0..3 {
+        entry = unique(
+            image
+                .call_refs(entry)
+                .into_iter()
+                .filter_map(|site| image.function_start(site))
+                .collect(),
+            "title bar parent",
+        )?;
+    }
+    if !string_refs(image, b"notifications-inbox")
+        .any(|site| image.function_start(site) == Some(entry))
+    {
+        return Err("title bar render does not reference the inbox".into());
+    }
+
+    let bytes = image.read(entry, 0x80).ok_or("title bar render is not mapped")?;
+    let code = iced_x86::Decoder::with_ip(64, bytes, entry as u64, iced_x86::DecoderOptions::NONE);
+    let mut window = false;
+    let mut app_register = Register::None;
+    for ins in code {
+        if ins.mnemonic() == Mnemonic::Call {
+            break;
+        }
+        if ins.mnemonic() != Mnemonic::Mov || ins.op0_kind() != OpKind::Register {
+            continue;
+        }
+        let target = ins.op0_register();
+        if target == Register::RCX {
+            window = ins.op1_register() == Register::RDX;
+        }
+        if ins.op1_kind() == OpKind::Memory && ins.memory_base() == Register::R8
+            && ins.memory_index() == Register::None && ins.memory_displacement64() == 0
+            || app_register != Register::None && ins.op1_register() == app_register
+        {
+            app_register = target;
+        } else if target == app_register {
+            app_register = Register::None;
+        }
+    }
+    if !window || app_register != Register::RDX {
+        return Err("title bar wrapper does not forward the verified window and app".into());
+    }
+    arguments::forwards(image, entry, SCOPE_ARGUMENTS)
+        .map_err(|refusal| refusal.describe("title bar render"))?;
+    Ok(entry)
+}
+
+extern "C-unwind" fn scope(
+    out: usize,
+    window: *mut c_void,
+    cx: *const *mut c_void,
+    owner: usize,
+    state: usize,
+) -> usize {
+    // SAFETY: the locator verified the native title renderer's argument count
+    // and that it reads the App from the first word of its Context argument.
+    let (original, app) = unsafe { (std::mem::transmute::<usize, TitleScope>(TITLE_SCOPE.load(Ordering::Acquire)), cx.read()) };
+    gpui::with_window(app, window, || original(out, window, cx, owner, state))
+}
+
+fn install_title_scope(image: &Image) -> String {
+    let at = match title_scope(image) {
+        Ok(at) => at,
+        Err(error) => return format!("title bar native inputs: {error}"),
+    };
+    // SAFETY: title_scope checks the workspace render wrapper and scope forwards its ABI.
+    match unsafe { Hook::install(at, scope as *const () as usize, &TITLE_SCOPE) } {
+        Ok(hook) => { std::mem::forget(hook); "title bar native inputs ready".into() },
+        Err(error) => format!("title bar native inputs: {error}"),
+    }
+}
+
+extern "C-unwind" fn title(out: *mut Div, row: *mut Div, state: usize, closure: usize) -> *mut Div {
+    // SAFETY: the trampoline forwards the native Div builder's original arguments.
+    let original: Builder = unsafe { std::mem::transmute(TITLE.load(Ordering::Acquire)) };
+    original(out, row, state, closure);
+    let buttons = header_bar::buttons(Placement::HeaderBar);
+    if gpui::is_ready() && !buttons.is_empty() {
+        let g = Gpui;
+        // SAFETY: the native builder initialized the Div at out.
+        let mut row = unsafe { out.read() };
+        for (id, button) in buttons {
+            row = g.header_bar_button(row, id, button, true);
+        }
+        // SAFETY: the caller owns the rebuilt Div through out.
+        unsafe { out.write(row) };
+    }
+    out
+}
+
+pub fn install(image: &Image) -> String {
+    let at = match locate(image, TITLE_HELP, HELP_LABEL, "title bar") {
+        Ok(at) => at,
+        Err(error) => return error,
+    };
+    if let Err(refusal) = arguments::forwards(image, at, ARGUMENTS) {
+        return refusal.describe("title bar");
+    }
+    // SAFETY: the anchors identify the title builder and its four arguments.
+    match unsafe { Hook::install(at, title as *const () as usize, &TITLE) } {
+        Ok(hook) => { std::mem::forget(hook); format!("title bar: hooked; {}", install_title_scope(image)) }
+        Err(error) => format!("title bar: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::utils::image::testing::load;
+
+    #[test]
+    fn locates_native_title_bar_input_context() {
+        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        super::title_scope(&image).unwrap();
+    }
+
+    #[test]
+    fn locates_the_title_bar_help_builder() {
+        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let at = super::locate(&image, super::TITLE_HELP, super::HELP_LABEL, "title bar").unwrap();
+        assert_eq!(crate::utils::arguments::forwards(&image, at, super::ARGUMENTS), Ok(()));
+    }
+}
