@@ -1,4 +1,4 @@
-//! Live full-client GPUI Theme Engine for ARM64 macOS Phoenix.
+//! Live full-client GPUI Theme Engine.
 //!
 //! Hooks `ManaTheme::current(app: &App) -> &ManaTheme` (the single universal read choke point
 //! with ~2,000 call sites across every Phoenix GPUI widget) and constructs contrast-checked
@@ -7,31 +7,20 @@
 //! zero hardcoded token indices, zero Nitro requirement, and instant lossless restore.
 
 use std::cell::Cell;
-#[cfg(any(target_arch = "aarch64", test))]
-use std::collections::BTreeSet;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
-#[cfg(target_arch = "x86_64")]
-use std::sync::atomic::AtomicBool;
-#[cfg(target_arch = "aarch64")]
-use std::sync::atomic::AtomicPtr;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
-#[cfg(target_arch = "x86_64")]
-use std::sync::OnceLock;
 
 use iced_x86::{Decoder, DecoderOptions, Mnemonic};
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(test)]
 use iced_x86::{Instruction, OpKind, Register};
 
 use crate::api::{settings_model, styles};
 use crate::components::gpui;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
-#[cfg(target_arch = "aarch64")]
 use crate::utils::hook::Hook;
-#[cfg(any(target_arch = "x86_64", test))]
-use crate::utils::arguments::{self, Abi};
 use crate::utils::image::Image;
 
 #[repr(C)]
@@ -86,7 +75,6 @@ const _: () = {
     assert!(core::mem::size_of::<ManaTheme>() == 0xc0);
 };
 
-#[cfg(any(target_arch = "aarch64", test))]
 #[derive(Debug, Clone, Copy)]
 pub struct ThemeEngineTargets {
     pub mana_theme_current: usize,
@@ -94,39 +82,16 @@ pub struct ThemeEngineTargets {
     pub palette_mix: usize,
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
-#[derive(Debug, Clone, Copy)]
-pub struct ThemeTableTargets {
-    pub static_theme_for_base: usize,
-    pub palette_mix: usize,
-    pub set_theme: usize,
-    pub try_current: usize,
-}
-
-#[cfg(target_arch = "aarch64")]
 static CURRENT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static STATIC_THEME_FOR_BASE: AtomicUsize = AtomicUsize::new(0);
 static PALETTE_MIX: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "x86_64")]
-static SET_THEME: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "x86_64")]
-static TRY_CURRENT: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "x86_64")]
-static TABLE_QUEUED: AtomicBool = AtomicBool::new(false);
-#[cfg(target_arch = "x86_64")]
-static ORIGINAL_TABLE: OnceLock<Box<[StaticTheme; 4]>> = OnceLock::new();
 
 static CACHED_REV: AtomicU64 = AtomicU64::new(0);
-#[cfg(target_arch = "aarch64")]
 static CACHED_THEME: AtomicPtr<ManaTheme> = AtomicPtr::new(core::ptr::null_mut());
-#[cfg(target_arch = "aarch64")]
 static REBUILD_LOCK: Mutex<()> = Mutex::new(());
 
-#[cfg(target_arch = "aarch64")]
 static DELETED_TEXT_REV: AtomicU64 = AtomicU64::new(u64::MAX);
-#[cfg(target_arch = "aarch64")]
 static DELETED_TEXT_THEME: AtomicPtr<ManaTheme> = AtomicPtr::new(core::ptr::null_mut());
-#[cfg(target_arch = "aarch64")]
 static DELETED_TEXT_LOCK: Mutex<()> = Mutex::new(());
 
 thread_local! {
@@ -218,7 +183,7 @@ fn calls(image: &Image, start: usize, end: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(test)]
 fn decode(image: &Image, (start, end): (usize, usize)) -> Vec<Instruction> {
     image
         .read(start, end - start)
@@ -231,7 +196,6 @@ fn decode(image: &Image, (start, end): (usize, usize)) -> Vec<Instruction> {
 }
 
 /// Locate `ManaTheme::current`, `static_theme_for_base`, and `Palette::mix` via zero-hex anchors.
-#[cfg(any(target_arch = "aarch64", test))]
 pub fn locate_theme_engine(image: &Image) -> Result<ThemeEngineTargets, String> {
     // 1. `ManaTheme::current` — unique highest-caller function referencing `"mana_gpui::theme::ManaTheme"`.
     let theme_fns: BTreeSet<usize> = image
@@ -243,12 +207,16 @@ pub fn locate_theme_engine(image: &Image) -> Result<ThemeEngineTargets, String> 
     if theme_fns.is_empty() {
         return Err("no functions reference mana_gpui::theme::ManaTheme".to_owned());
     }
+    // On x86 ManaTheme::current is a wrapper, so the hook goes on the global getter it falls back to.
+    if !image.arm64 && theme_fns.len() != 1 {
+        return Err(format!("ManaTheme getter not unique ({} matches)", theme_fns.len()));
+    }
     let (mana_theme_current, call_count) = theme_fns
         .into_iter()
         .map(|f| (f, image.call_refs(f).len()))
         .max_by_key(|&(_, count)| count)
         .ok_or_else(|| "ManaTheme::current not found".to_owned())?;
-    if call_count < 100 {
+    if image.arm64 && call_count < 100 {
         return Err(format!(
             "ManaTheme::current caller count unexpectedly low ({call_count})"
         ));
@@ -315,109 +283,6 @@ pub fn locate_palette_mix(image: &Image) -> Result<(usize, usize), String> {
         return Err("could not resolve static_theme_for_base and Palette::mix from theme_mix.rs".to_owned());
     };
     Ok((static_theme_for_base, palette_mix))
-}
-
-// set_theme(id, cx) tail-jumps to the theme update with (cx, 0, static_theme_for_base(id)).
-#[cfg(any(target_arch = "x86_64", test))]
-pub fn locate_theme_table(image: &Image) -> Result<ThemeTableTargets, String> {
-    let [first, second, third] = match arguments::abi(image) {
-        Ok(Abi::Win64) => [Register::RCX, Register::RDX, Register::R8],
-        Ok(Abi::SysV) => [Register::RDI, Register::RSI, Register::RDX],
-        Ok(Abi::Arm64) | Err(_) => return Err("the theme table is only patched on x86_64".to_owned()),
-    };
-    let (static_theme_for_base, palette_mix) = locate_palette_mix(image)?;
-    let updates: Vec<usize> = image
-        .functions_at_column(b"mana-gpui/src/theme.rs", 13)
-        .into_iter()
-        .map(|(start, _)| start)
-        .collect();
-    let moves = |ins: &Instruction, to: Register, from: Register| {
-        ins.mnemonic() == Mnemonic::Mov
-            && ins.op0_kind() == OpKind::Register
-            && ins.op1_kind() == OpKind::Register
-            && ins.op0_register() == to
-            && ins.op1_register() == from
-    };
-    let mut found: Vec<(usize, usize)> = image
-        .callers(static_theme_for_base)
-        .into_iter()
-        .filter_map(|site| image.function_bounds(site))
-        .filter(|&(start, end)| end - start <= 0x80)
-        .filter_map(|bounds| {
-            let code = decode(image, bounds);
-            let call = code
-                .iter()
-                .position(|ins| gpui::call_target(image, ins) == Some(static_theme_for_base))?;
-            let jump = code.iter().rposition(|ins| ins.mnemonic() == Mnemonic::Jmp)?;
-            let update = gpui::branch_target(image, &code[jump]).filter(|target| updates.contains(target))?;
-            let saved = code[..call].iter().find_map(|ins| {
-                (ins.mnemonic() == Mnemonic::Mov
-                    && ins.op0_kind() == OpKind::Register
-                    && ins.op1_kind() == OpKind::Register
-                    && ins.op1_register() == second)
-                    .then(|| ins.op0_register())
-            })?;
-            let keeps_id = !code[..call]
-                .iter()
-                .any(|ins| ins.op0_kind() == OpKind::Register && ins.op0_register().full_register() == first);
-            let after = code.get(call + 1..jump)?;
-            let zeroes = after.iter().any(|ins| {
-                ins.mnemonic() == Mnemonic::Xor
-                    && ins.op0_kind() == OpKind::Register
-                    && ins.op1_kind() == OpKind::Register
-                    && ins.op0_register() == ins.op1_register()
-                    && ins.op0_register().full_register() == second
-            });
-            (keeps_id
-                && zeroes
-                && after.iter().any(|ins| moves(ins, first, saved))
-                && after.iter().any(|ins| moves(ins, third, Register::RAX)))
-            .then_some((bounds.0, update))
-        })
-        .collect();
-    found.sort_unstable();
-    found.dedup();
-    let [(set_theme, update)] = found[..] else {
-        return Err(format!("set_theme not unique ({} matches)", found.len()));
-    };
-    let code = image
-        .function_bounds(update)
-        .map(|bounds| decode(image, bounds))
-        .unwrap_or_default();
-    let cx = code.iter().take(0x20).find_map(|ins| {
-        (ins.mnemonic() == Mnemonic::Mov
-            && ins.op0_kind() == OpKind::Register
-            && ins.op1_kind() == OpKind::Register
-            && ins.op1_register() == first)
-            .then(|| ins.op0_register())
-    });
-    let try_current = code
-        .iter()
-        .enumerate()
-        .find_map(|(at, ins)| {
-            let target = gpui::call_target(image, ins)?;
-            let passes_cx = code[at.saturating_sub(2)..at]
-                .iter()
-                .any(|before| cx.is_some_and(|cx| moves(before, first, cx)));
-            (passes_cx && target != static_theme_for_base).then_some(())?;
-            code[at + 1..]
-                .iter()
-                .take(3)
-                .any(|next| {
-                    next.mnemonic() == Mnemonic::Test
-                        && next.op0_kind() == OpKind::Register
-                        && next.op0_register() == Register::RAX
-                        && next.op1_register() == Register::RAX
-                })
-                .then_some(target)
-        })
-        .ok_or_else(|| format!("the theme update at {update:#x} reads no current theme"))?;
-    Ok(ThemeTableTargets {
-        static_theme_for_base,
-        palette_mix,
-        set_theme,
-        try_current,
-    })
 }
 
 fn lerp_rgba_rgb(orig: u32, target_rgb: [f32; 3], t: f32) -> u32 {
@@ -618,7 +483,6 @@ fn rebuild_static(orig_is_light: bool, static_fn: impl Fn(u8) -> *const StaticTh
     Some((custom_static, base_theme))
 }
 
-#[cfg(target_arch = "aarch64")]
 fn rebuild_theme(orig: *const ManaTheme, orig_is_light: bool) -> *mut ManaTheme {
     let static_fn_addr = STATIC_THEME_FOR_BASE.load(Ordering::Relaxed);
     if static_fn_addr == 0 {
@@ -733,7 +597,6 @@ pub fn deleted_text_palette(src: *const Palette, is_light: bool) -> *const Palet
     leaked as *const Palette
 }
 
-#[cfg(target_arch = "aarch64")]
 fn build_deleted_text_theme(active: *const ManaTheme) -> *mut ManaTheme {
     if active.is_null() {
         return core::ptr::null_mut();
@@ -771,7 +634,6 @@ fn build_deleted_text_theme(active: *const ManaTheme) -> *mut ManaTheme {
     Box::into_raw(Box::new(custom_mana))
 }
 
-#[cfg(target_arch = "aarch64")]
 fn deleted_text_theme(active: *const ManaTheme, rev_key: u64) -> *const ManaTheme {
     if DELETED_TEXT_REV.load(Ordering::Acquire) == rev_key {
         let ptr = DELETED_TEXT_THEME.load(Ordering::Acquire);
@@ -796,11 +658,10 @@ fn deleted_text_theme(active: *const ManaTheme, rev_key: u64) -> *const ManaThem
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C-unwind" fn mana_theme_current_detour(app: *const c_void) -> *const ManaTheme {
-    let orig_fn: extern "C-unwind" fn(*const c_void) -> *const ManaTheme =
+extern "C-unwind" fn mana_theme_current_detour(app: *const c_void, location: *const c_void) -> *const ManaTheme {
+    let orig_fn: extern "C-unwind" fn(*const c_void, *const c_void) -> *const ManaTheme =
         unsafe { core::mem::transmute(CURRENT_TRAMP.load(Ordering::Acquire)) };
-    let orig = orig_fn(app);
+    let orig = orig_fn(app, location);
     let orig_is_light = !orig.is_null() && unsafe { (*orig).base_theme == 1 };
     styles::set_host_light_mode(orig_is_light);
 
@@ -839,17 +700,22 @@ fn on_setting_change(key: &str) {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 pub fn install(image: &Image) -> String {
     let targets = match locate_theme_engine(image) {
         Ok(t) => t,
         Err(err) => return format!("theme_engine: {err}"),
     };
+    if !image.arm64 {
+        if let Err(refusal) = crate::utils::arguments::forwards(image, targets.mana_theme_current, 2) {
+            return refusal.describe("theme_engine: the ManaTheme getter");
+        }
+    }
     STATIC_THEME_FOR_BASE.store(targets.static_theme_for_base, Ordering::Relaxed);
     PALETTE_MIX.store(targets.palette_mix, Ordering::Relaxed);
     settings_model::on_change(on_setting_change);
 
-    // SAFETY: `ManaTheme::current` has 8 PC-independent prologue instructions and standard C ABI `(x0) -> x0`.
+    // SAFETY: the getter takes the app and at most a panic `Location` (checked above on x86) and returns
+    // `&ManaTheme`, and the detour forwards both registers.
     match unsafe {
         Hook::install(
             targets.mana_theme_current,
@@ -868,108 +734,6 @@ pub fn install(image: &Image) -> String {
         }
         Err(err) => format!("theme_engine: hook failed: {err}"),
     }
-}
-
-// ManaTheme::current is inlined on x86, so the colors go into the table every theme is built from.
-#[cfg(target_arch = "x86_64")]
-fn apply_table(app: *mut c_void) {
-    TABLE_QUEUED.store(false, Ordering::Release);
-    // SAFETY: try_global::<ManaTheme>(&App) returns the current theme or null, and app is the main thread's App.
-    let current = unsafe {
-        let try_current: extern "C-unwind" fn(*mut c_void) -> *const ManaTheme =
-            core::mem::transmute(TRY_CURRENT.load(Ordering::Relaxed));
-        try_current(app)
-    };
-    // SAFETY: a non-null answer is the live ManaTheme global, read before anything changes it.
-    let current = unsafe { current.as_ref() }.map(|theme| {
-        (
-            theme.base_tag,
-            theme.base_static_theme,
-            theme.gradient_tag,
-            theme.base_theme,
-        )
-    });
-    if let Some((_, _, _, base)) = current {
-        styles::set_host_light_mode(base == 1);
-    }
-    let rev = styles::theme_revision();
-    if CACHED_REV.swap(rev, Ordering::AcqRel) == rev {
-        return;
-    }
-    // SAFETY: static_theme_for_base is fn(u8) -> &'static StaticTheme for 0..=3 and runs the table's init first.
-    let static_fn: extern "C-unwind" fn(u8) -> *mut StaticTheme =
-        unsafe { core::mem::transmute(STATIC_THEME_FOR_BASE.load(Ordering::Relaxed)) };
-    let table: [*mut StaticTheme; 4] = core::array::from_fn(|base| static_fn(base as u8));
-    if (1..4).any(|base| table[base] as usize != table[0] as usize + base * core::mem::size_of::<StaticTheme>()) {
-        crate::log("theme_engine: the built-in themes are not one table, nothing is written");
-        return;
-    }
-    // SAFETY: the four entries are one initialized table, and nothing has been written to it yet.
-    let originals = ORIGINAL_TABLE.get_or_init(|| Box::new(core::array::from_fn(|base| unsafe { *table[base] })));
-    let mut changed = false;
-    for (base, &entry) in table.iter().enumerate() {
-        let palette = rebuild_static(base == 1, |from| &originals[usize::from(from)] as *const StaticTheme)
-            .map_or(originals[base].palette, |(built, _)| built.palette);
-        // SAFETY: entry is Phoenix's own static theme, only written here on the main thread.
-        unsafe {
-            if (*entry).palette.colors != palette.colors {
-                (*entry).palette = palette;
-                changed = true;
-            }
-        }
-    }
-    let Some((0, theme, 2, base)) = current else {
-        return;
-    };
-    if !changed
-        || table
-            .get(usize::from(base))
-            .is_none_or(|&entry| theme != entry.cast_const())
-    {
-        return;
-    }
-    // SAFETY: set_theme is Phoenix's fn(id, &mut App), its locator checked that it hands the id to
-    // static_theme_for_base and app to the theme update, and both ids are entries of the table.
-    unsafe {
-        let set_theme: extern "C-unwind" fn(u8, *mut c_void) = core::mem::transmute(SET_THEME.load(Ordering::Relaxed));
-        set_theme(
-            match base {
-                0 => 2,
-                2 => 3,
-                _ => 0,
-            },
-            app,
-        );
-        set_theme(base, app);
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-pub fn install(image: &Image) -> String {
-    let targets = match locate_theme_table(image) {
-        Ok(t) => t,
-        Err(err) => return format!("theme_engine: {err}"),
-    };
-    if cfg!(target_os = "linux") {
-        return "theme_engine: off, nothing runs on Phoenix's main thread on Linux".to_owned();
-    }
-    STATIC_THEME_FOR_BASE.store(targets.static_theme_for_base, Ordering::Relaxed);
-    PALETTE_MIX.store(targets.palette_mix, Ordering::Relaxed);
-    SET_THEME.store(targets.set_theme, Ordering::Relaxed);
-    TRY_CURRENT.store(targets.try_current, Ordering::Relaxed);
-    settings_model::on_change(on_setting_change);
-    std::thread::spawn(|| loop {
-        if !TABLE_QUEUED.swap(true, Ordering::AcqRel) && crate::api::notifications::on_app(apply_table).is_err() {
-            TABLE_QUEUED.store(false, Ordering::Release);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    });
-    format!(
-        "theme_engine: writing the theme table through {:#x} (set_theme={:#x}, mix={:#x})",
-        targets.static_theme_for_base - image.base,
-        targets.set_theme - image.base,
-        targets.palette_mix - image.base,
-    )
 }
 
 #[cfg(test)]
@@ -1006,17 +770,26 @@ mod tests {
     }
 
     #[test]
-    fn locates_the_theme_table_on_x86() {
+    fn locates_the_mana_theme_getter_on_x86() {
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
             let Some((_mem, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let targets = locate_theme_table(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let targets = locate_theme_engine(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
             let mut pins = crate::utils::pins::Pins::open(&image, "theme_engine");
+            pins.address("mana_theme_current", targets.mana_theme_current);
             pins.address("static_theme_for_base", targets.static_theme_for_base);
             pins.address("palette_mix", targets.palette_mix);
-            pins.address("set_theme", targets.set_theme);
-            pins.address("try_current", targets.try_current);
+            crate::utils::arguments::forwards(&image, targets.mana_theme_current, 2)
+                .unwrap_or_else(|refusal| panic!("{}", refusal.describe(variable)));
+            assert!(
+                image
+                    .callers(targets.mana_theme_current)
+                    .into_iter()
+                    .filter_map(|site| image.function_start(site))
+                    .any(|wrapper| image.callers(wrapper).len() >= 1000),
+                "{variable}: ManaTheme::current does not fall back to the getter"
+            );
             let reads = |at: usize, fits: &dyn Fn(&Instruction) -> bool| {
                 image
                     .function_bounds(at)
