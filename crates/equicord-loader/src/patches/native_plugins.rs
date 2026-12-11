@@ -44,25 +44,20 @@ use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
-#[cfg(target_arch = "aarch64")]
 static CALL_IDLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static UNLIMITED_ACC_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static PIN_A_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static PIN_B_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static SCREENSHARE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static CODEC_OFFERS_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static NO_RPC_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static AMP_TO_PERC_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static AMP_TO_PERC_INNER: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static KRISP_INIT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static NO_MOSAIC_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -74,9 +69,7 @@ static NO_MOSAIC_DEALLOC: AtomicUsize = AtomicUsize::new(0);
 static APP_VISIBLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static VIDEO_VISIBLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static CALLS_VIS_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static VIDEO_POLICY_VIS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static UPLOAD_BTN_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -84,7 +77,6 @@ static UPLOAD_BTN_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static TYPING_DOTS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static PULSE_ANIM_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static GIF_PASTE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static TOGGLE_FOLDER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SET_FOLDER_EXP_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -133,9 +125,12 @@ static FONT_REGISTERED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static VOL_PERCEPTUAL_SITES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 #[cfg(target_arch = "aarch64")]
 static VOL_AMPLITUDE_SITES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-// Live-patchable `fmov s1, #2.0` (`0x1e201001`) addresses for UnlockedAvatarZoom.
-#[cfg(target_arch = "aarch64")]
+// Live-patchable `fmov s1, #2.0` (`0x1e201001`) addresses for UnlockedAvatarZoom, `movss` loads of 2.0 on x86-64.
 static ZOOM_CLAMP_SITES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+#[cfg(target_arch = "x86_64")]
+static ZOOM_CELL: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static TYPING_PULSE_CONFIG: Mutex<Option<(usize, [u8; 32])>> = Mutex::new(None);
 // Live-patchable `(addr, orig_word, enabled_word)` for CleanerChannelGroups.
 #[cfg(target_arch = "aarch64")]
 static CLEANER_GROUPS_SITE: Mutex<Option<(usize, u32, u32)>> = Mutex::new(None);
@@ -253,15 +248,82 @@ fn find_mov_w8_200f(image: &Image, start: usize, end: usize) -> Option<usize> {
     None
 }
 
+fn functions_referencing_cells(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
+    image
+        .find(needle)
+        .into_iter()
+        .flat_map(|at| image.pointer_refs(at))
+        .flat_map(|cell| image.lea_refs(cell))
+        .filter_map(|site| image.function_start(site))
+        .collect()
+}
+
+fn x86_body(image: &Image, func: usize) -> Option<((usize, usize), Vec<Instruction>)> {
+    let (start, end) = image.function_bounds(func)?;
+    Some(((start, end), x86_code(image, start, end)))
+}
+
+fn x86_has_immediate(ins: &Instruction, value: u64) -> bool {
+    (0..ins.op_count()).any(|op| {
+        matches!(
+            ins.op_kind(op),
+            OpKind::Immediate8
+                | OpKind::Immediate16
+                | OpKind::Immediate32
+                | OpKind::Immediate64
+                | OpKind::Immediate8to16
+                | OpKind::Immediate8to32
+                | OpKind::Immediate8to64
+                | OpKind::Immediate32to64
+        ) && ins.immediate(op) == value
+    })
+}
+
+fn x86_entry(image: &Image, target: usize, arguments: usize) -> Result<usize, String> {
+    if !image.arm64 {
+        crate::utils::arguments::forwards(image, target, arguments)
+            .map_err(|refusal| refusal.describe("hook target"))?;
+    }
+    Ok(target)
+}
+
 // ---------------------------------------------------------------------------
 // 1. DisableCallIdle — `CallIdleManager::arm_idle_timer`
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_disable_call_idle(image: &Image) -> Result<usize, String> {
     let f1 = functions_referencing(image, b"CallIdleManager");
     let f2 = functions_referencing(image, b"2026-10-camp-in-dm");
     let mut tail_targets = Vec::new();
+    if !image.arm64 {
+        let cells = functions_referencing_cells(image, b"2026-10-camp-in-dm");
+        for wrapper in f1.iter().filter(|f| f2.contains(f) || cells.contains(f)) {
+            let Some(((start, end), code)) = x86_body(image, *wrapper) else {
+                continue;
+            };
+            for ins in code
+                .iter()
+                .filter(|ins| ins.mnemonic() == Mnemonic::Jmp && ins.op0_kind() == OpKind::NearBranch64)
+            {
+                let target = ins.near_branch_target() as usize;
+                if !(start..end).contains(&target)
+                    && x86_body(image, target)
+                        .is_some_and(|(_, body)| body.iter().any(|ins| x86_has_immediate(ins, 180)))
+                {
+                    tail_targets.push(target);
+                }
+            }
+        }
+        tail_targets.sort_unstable();
+        tail_targets.dedup();
+        return match tail_targets[..] {
+            [arm_timer] => x86_entry(image, arm_timer, 2),
+            _ => Err(format!(
+                "CallIdleManager::arm_idle_timer not unique ({})",
+                tail_targets.len()
+            )),
+        };
+    }
     for wrapper in f1.intersection(&f2).copied() {
         let Some((start, end)) = image.function_bounds(wrapper) else {
             continue;
@@ -301,14 +363,13 @@ pub fn locate_disable_call_idle(image: &Image) -> Result<usize, String> {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn call_idle_detour(app: *const c_void, force_reset: u8) {
+extern "C-unwind" fn call_idle_detour(app: *const c_void, force_reset: u8) {
     if settings_model::get_or("plugins.DisableCallIdle.enabled", false) {
         return;
     }
     let orig = CALL_IDLE_TRAMP.load(Ordering::Acquire);
     if orig != 0 {
-        let f: extern "C" fn(*const c_void, u8) = unsafe { std::mem::transmute(orig) };
+        let f: extern "C-unwind" fn(*const c_void, u8) = unsafe { std::mem::transmute(orig) };
         f(app, force_reset);
     }
 }
@@ -477,15 +538,26 @@ pub fn locate_bypass_pin_prompt(image: &Image) -> Result<(usize, usize), String>
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn pin_a_detour(a0: usize, a1: usize, skip_confirm: usize, a3: usize, a4: usize) -> usize {
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+pub fn locate_bypass_pin_prompt_x86(image: &Image) -> Result<usize, String> {
+    let toggles = image.functions_at_column(b"dialogs/pin_message_shared.rs", 10);
+    let [(toggle, _)] = toggles[..] else {
+        return Err(format!(
+            "pin_message_shared::toggle not unique ({} matches)",
+            toggles.len()
+        ));
+    };
+    x86_entry(image, toggle, 5)
+}
+
+extern "C-unwind" fn pin_a_detour(a0: usize, a1: usize, skip_confirm: usize, a3: usize, a4: usize) -> usize {
     let skip = if settings_model::get_or("plugins.BypassPinPrompt.enabled", false) {
         1
     } else {
         skip_confirm
     };
     let orig = PIN_A_TRAMP.load(Ordering::Acquire);
-    let f: extern "C" fn(usize, usize, usize, usize, usize) -> usize = unsafe { std::mem::transmute(orig) };
+    let f: extern "C-unwind" fn(usize, usize, usize, usize, usize) -> usize = unsafe { std::mem::transmute(orig) };
     f(a0, a1, skip, a3, a4)
 }
 
@@ -505,10 +577,45 @@ extern "C" fn pin_b_detour(a0: usize, a1: usize, skip_confirm: usize, a3: usize,
 // 4. LimitlessScreenshare — `can_use_stream_quality(...) -> bool`
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_limitless_screenshare(image: &Image) -> Result<usize, String> {
     let f1 = functions_referencing(image, b"2026-05-frontier-tuning");
     let f2 = functions_referencing(image, b"useStreamSettingsItems");
+    if !image.arm64 {
+        let mut hits = Vec::new();
+        for owner in f1.union(&f2) {
+            let Some(((os, oe), _)) = x86_body(image, *owner) else {
+                continue;
+            };
+            for (_, callee) in image.calls_in(os, oe) {
+                let Some((_, code)) = x86_body(image, callee) else {
+                    continue;
+                };
+                for (i, ins) in code
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, ins)| ins.mnemonic() == Mnemonic::Call)
+                {
+                    let sixth = code[i.saturating_sub(8)..i].iter().any(|prev| {
+                        prev.mnemonic() == Mnemonic::Mov
+                            && x86_has_immediate(prev, 60)
+                            && (matches!(prev.op0_register(), Register::R9 | Register::R9D)
+                                || prev.op0_kind() == OpKind::Memory
+                                    && prev.memory_base() == Register::RSP
+                                    && prev.memory_displacement64() == 0x28)
+                    });
+                    if sixth && ins.op0_kind() == OpKind::NearBranch64 {
+                        hits.push(ins.near_branch_target() as usize);
+                    }
+                }
+            }
+        }
+        hits.sort_unstable();
+        hits.dedup();
+        return match hits[..] {
+            [pred] => x86_entry(image, pred, 6),
+            _ => Err(format!("can_use_stream_quality not unique ({})", hits.len())),
+        };
+    }
     let owners: Vec<usize> = f1.intersection(&f2).copied().collect();
     let [owner] = owners[..] else {
         return Err(format!(
@@ -544,8 +651,7 @@ pub fn locate_limitless_screenshare(image: &Image) -> Result<usize, String> {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn screenshare_quality_detour(
+extern "C-unwind" fn screenshare_quality_detour(
     a0: usize,
     a1: usize,
     a2: usize,
@@ -557,7 +663,7 @@ extern "C" fn screenshare_quality_detour(
         return 1;
     }
     let orig = SCREENSHARE_TRAMP.load(Ordering::Acquire);
-    let f: extern "C" fn(usize, usize, usize, usize, usize, usize) -> u8 = unsafe { std::mem::transmute(orig) };
+    let f: extern "C-unwind" fn(usize, usize, usize, usize, usize, usize) -> u8 = unsafe { std::mem::transmute(orig) };
     f(a0, a1, a2, a3, a4, a5)
 }
 
@@ -699,7 +805,6 @@ core::arch::global_asm!(
 // 6. NoRPC — `RpcServerFuture::poll` -> `Poll::Ready(())` (`0`)
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_no_rpc(image: &Image) -> Result<usize, String> {
     let fns: Vec<usize> = functions_referencing(
         image,
@@ -708,19 +813,18 @@ pub fn locate_no_rpc(image: &Image) -> Result<usize, String> {
     .into_iter()
     .collect();
     match fns[..] {
-        [poll_fn] => Ok(poll_fn),
+        [poll_fn] => x86_entry(image, poll_fn, 2),
         _ => Err(format!("RpcServerFuture::poll not unique ({})", fns.len())),
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn no_rpc_poll_detour(fut: *mut c_void, cx: *mut c_void) -> u8 {
+extern "C-unwind" fn no_rpc_poll_detour(fut: *mut c_void, cx: *mut c_void) -> u8 {
     if settings_model::get_or("plugins.NoRPC.enabled", false) {
         // Leave generator state at 0 (Unresumed) so `drop_in_place` frees all fields cleanly.
         return 0;
     }
     let orig = NO_RPC_TRAMP.load(Ordering::Acquire);
-    let f: extern "C" fn(*mut c_void, *mut c_void) -> u8 = unsafe { std::mem::transmute(orig) };
+    let f: extern "C-unwind" fn(*mut c_void, *mut c_void) -> u8 = unsafe { std::mem::transmute(orig) };
     f(fut, cx)
 }
 
@@ -976,24 +1080,22 @@ fn on_volume_setting_change(key: &str) {
 // 8. BlockKrisp — `krispGlobalInit(working_dir, log_cb, log_level) -> i32`
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_block_krisp(image: &Image) -> Result<usize, String> {
     let fns: Vec<usize> = functions_referencing(image, b"krispGlobalInit: Null input argument")
         .into_iter()
         .collect();
     match fns[..] {
-        [target] => Ok(target),
+        [target] => x86_entry(image, target, 3),
         _ => Err(format!("krispGlobalInit not unique ({} matches)", fns.len())),
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn krisp_init_detour(working_dir: *const c_void, log_cb: *const c_void, log_level: i32) -> i32 {
+extern "C-unwind" fn krisp_init_detour(working_dir: *const c_void, log_cb: *const c_void, log_level: i32) -> i32 {
     if settings_model::get_or("plugins.BlockKrisp.enabled", false) {
         return 1;
     }
     let orig = KRISP_INIT_TRAMP.load(Ordering::Acquire);
-    let f: extern "C" fn(*const c_void, *const c_void, i32) -> i32 = unsafe { std::mem::transmute(orig) };
+    let f: extern "C-unwind" fn(*const c_void, *const c_void, i32) -> i32 = unsafe { std::mem::transmute(orig) };
     f(working_dir, log_cb, log_level)
 }
 
@@ -1002,16 +1104,13 @@ extern "C" fn krisp_init_detour(working_dir: *const c_void, log_cb: *const c_voi
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub struct UnlockedAvatarZoomTargets {
     pub slider_max_site: usize,
     pub set_zoom_max_site: usize,
 }
 
 const FMOV_S0_1_0: u32 = 0x1e2e_1000;
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const FMOV_S1_1_0: u32 = 0x1e2e_1001;
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const FMOV_S1_2_0: u32 = 0x1e20_1001;
 
 // Exact ARM64 FMOV S1, #imm8 encodings for integer zoom multipliers 2..=16.
@@ -1041,7 +1140,6 @@ fn encode_fmov_s1_zoom(mult: usize) -> u32 {
     0x1e20_1001u32 | (imm8 << 13)
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_unlocked_avatar_zoom(image: &Image) -> Result<UnlockedAvatarZoomTargets, String> {
     let mut crop_fns: Vec<usize> = image
         .functions_at_column(b"discord-desktop-profile/src/nav/settings/image_crop.rs", 25)
@@ -1052,6 +1150,94 @@ pub fn locate_unlocked_avatar_zoom(image: &Image) -> Result<UnlockedAvatarZoomTa
     crop_fns.dedup();
     if crop_fns.is_empty() {
         return Err("ImageCrop::new not found via image_crop.rs col 25".to_owned());
+    }
+    if !image.arm64 {
+        let loads = |ins: &Instruction, value: f32| {
+            ins.mnemonic() == Mnemonic::Movss
+                && ins.is_ip_rel_memory_operand()
+                && image.read(ins.ip_rel_memory_address() as usize, 4) == Some(&value.to_le_bytes()[..])
+        };
+        let mut slider_sites = Vec::new();
+        let mut roots = Vec::new();
+        for &cand in &crop_fns {
+            let Some(((cs, ce), _)) = x86_body(image, cand) else {
+                continue;
+            };
+            for (_, callee) in image.calls_in(cs, ce) {
+                let Some((_, code)) = x86_body(image, callee) else {
+                    continue;
+                };
+                for pair in code
+                    .windows(2)
+                    .filter(|pair| loads(&pair[0], 1.0) && loads(&pair[1], 2.0))
+                {
+                    slider_sites.push(pair[1].ip() as usize);
+                    roots.push(cand);
+                }
+            }
+        }
+        slider_sites.sort_unstable();
+        slider_sites.dedup();
+        roots.sort_unstable();
+        roots.dedup();
+        let (&[slider_max_site], &[crop_new]) = (slider_sites.as_slice(), roots.as_slice()) else {
+            return Err(format!(
+                "UnlockedAvatarZoom slider max site not unique (sites={}, roots={})",
+                slider_sites.len(),
+                roots.len()
+            ));
+        };
+        let mut visited = HashSet::new();
+        let mut queue = VecDeque::from([(crop_new, 0usize)]);
+        let mut set_zoom_sites = Vec::new();
+        while let Some((func, depth)) = queue.pop_front() {
+            if depth > 6 || visited.len() > 2500 || !visited.insert(func) {
+                continue;
+            }
+            let Some(((fs, fe), code)) = x86_body(image, func) else {
+                continue;
+            };
+            if fe - fs <= 0x100 {
+                for (i, _) in code.iter().enumerate().filter(|(_, ins)| loads(ins, 1.0)) {
+                    set_zoom_sites.extend(
+                        code[i + 1..]
+                            .iter()
+                            .take(3)
+                            .filter(|next| loads(next, 2.0))
+                            .map(|next| next.ip() as usize),
+                    );
+                }
+            }
+            if depth == 6 || fe - fs > 0x2000 {
+                continue;
+            }
+            let vtables = code
+                .iter()
+                .filter(|ins| ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand())
+                .filter_map(|ins| read_vtable_fn(image, ins.ip_rel_memory_address() as usize + 0x20));
+            let calls = image.calls_in(fs, fe).into_iter().map(|(_, target)| target);
+            for next in calls.chain(vtables) {
+                if !(fs..fe).contains(&next)
+                    && image
+                        .function_bounds(next)
+                        .is_some_and(|(s, e)| s == next && e - s <= 0x2000)
+                {
+                    queue.push_back((next, depth + 1));
+                }
+            }
+        }
+        set_zoom_sites.sort_unstable();
+        set_zoom_sites.dedup();
+        let [set_zoom_max_site] = set_zoom_sites[..] else {
+            return Err(format!(
+                "UnlockedAvatarZoom set_zoom max site not unique ({} matches)",
+                set_zoom_sites.len()
+            ));
+        };
+        return Ok(UnlockedAvatarZoomTargets {
+            slider_max_site,
+            set_zoom_max_site,
+        });
     }
 
     // Site 1: direct callee of an image_crop.rs col 25 function containing `fmov s0, #1.0; fmov s1, #2.0`.
@@ -1152,7 +1338,6 @@ pub fn locate_unlocked_avatar_zoom(image: &Image) -> Result<UnlockedAvatarZoomTa
     })
 }
 
-#[cfg(target_arch = "aarch64")]
 fn avatar_zoom_multiplier() -> usize {
     if !settings_model::get_or("plugins.UnlockedAvatarZoom.enabled", false) {
         return 2;
@@ -1175,7 +1360,15 @@ fn apply_avatar_zoom() {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_arch = "x86_64")]
+fn apply_avatar_zoom() {
+    let cell = ZOOM_CELL.load(Ordering::Acquire);
+    if cell != 0 {
+        // SAFETY: the cell is our own allocation, only read by the redirected `movss` loads.
+        unsafe { (cell as *mut f32).write_volatile(avatar_zoom_multiplier() as f32) };
+    }
+}
+
 fn on_avatar_zoom_setting_change(key: &str) {
     if key == "plugins.UnlockedAvatarZoom.enabled" || key == "plugins.UnlockedAvatarZoom.zoomMultiplier" {
         apply_avatar_zoom();
@@ -1578,8 +1771,24 @@ pub fn locate_never_pause_previews(image: &Image) -> Result<NeverPausePreviewsTa
     })
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn calls_visibility_update_detour(state: *mut c_void, popouts_visible: usize) {
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+pub fn locate_never_pause_previews_x86(image: &Image) -> Result<(usize, usize), String> {
+    let unique = |needle: &[u8], label: &str| {
+        let hits: Vec<usize> = functions_referencing(image, needle).into_iter().collect();
+        match hits[..] {
+            [only] => Ok(only),
+            _ => Err(format!("{label} not unique ({} matches)", hits.len())),
+        }
+    };
+    let calls = unique(b"video: app visibility for calls changed", "calls visibility update")?;
+    let policy = unique(
+        b"video policy: hidden-app timer started",
+        "video policy set_app_visible",
+    )?;
+    Ok((x86_entry(image, calls, 2)?, x86_entry(image, policy, 4)?))
+}
+
+extern "C-unwind" fn calls_visibility_update_detour(state: *mut c_void, popouts_visible: usize) {
     // When `popouts_visible != 0`, `window_visibility` keeps `calls_visible = true`, preventing
     // both the `"Paused to save resources"` overlay and the downstream media-engine pause.
     let effective = if settings_model::get_or("plugins.NeverPausePreviews.enabled", false) {
@@ -1588,12 +1797,11 @@ extern "C" fn calls_visibility_update_detour(state: *mut c_void, popouts_visible
         popouts_visible
     };
     let orig = CALLS_VIS_TRAMP.load(Ordering::Acquire);
-    let f: extern "C" fn(*mut c_void, usize) = unsafe { std::mem::transmute(orig) };
+    let f: extern "C-unwind" fn(*mut c_void, usize) = unsafe { std::mem::transmute(orig) };
     f(state, effective);
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn video_policy_set_app_visible_detour(
+extern "C-unwind" fn video_policy_set_app_visible_detour(
     policy: *mut c_void,
     visible: u8,
     now_a: u64,
@@ -1605,7 +1813,7 @@ extern "C" fn video_policy_set_app_visible_detour(
         visible
     };
     let orig = VIDEO_POLICY_VIS_TRAMP.load(Ordering::Acquire);
-    let f: extern "C" fn(*mut c_void, u8, u64, u64) -> u8 = unsafe { std::mem::transmute(orig) };
+    let f: extern "C-unwind" fn(*mut c_void, u8, u64, u64) -> u8 = unsafe { std::mem::transmute(orig) };
     f(policy, effective, now_a, now_b)
 }
 
@@ -1775,6 +1983,57 @@ pub fn locate_no_typing_animation(image: &Image) -> Result<NoTypingAnimationTarg
         typing_dots_render,
         run_pulse_animation,
     })
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+pub fn locate_typing_pulse_config(image: &Image) -> Result<usize, String> {
+    let renders = image.functions_at_column(b"leyline/src/typing_dots_native.rs", 9);
+    let [(render, _)] = renders[..] else {
+        return Err(format!("TypingDots::render not unique ({} matches)", renders.len()));
+    };
+    let Some((_, code)) = x86_body(image, render) else {
+        return Err("TypingDots::render missing bounds".to_owned());
+    };
+    let blocks: BTreeSet<usize> = code
+        .iter()
+        .filter(|ins| {
+            ins.mnemonic() == Mnemonic::Movups && ins.is_ip_rel_memory_operand() && ins.op1_kind() == OpKind::Memory
+        })
+        .map(|ins| ins.ip_rel_memory_address() as usize)
+        .collect();
+    let configs: Vec<usize> = blocks
+        .iter()
+        .copied()
+        .filter(|&at| !blocks.contains(&(at - 16)) && (1..5).all(|i| blocks.contains(&(at + i * 16))))
+        .collect();
+    match configs[..] {
+        [config] => Ok(config),
+        _ => Err(format!(
+            "run_pulse_animation config not unique ({} matches)",
+            configs.len()
+        )),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn apply_typing_pulse_config() {
+    let Some((config, original)) = *TYPING_PULSE_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) else {
+        return;
+    };
+    let bytes = if settings_model::get_or("plugins.NoTypingAnimation.enabled", false) {
+        [0; 32]
+    } else {
+        original
+    };
+    // SAFETY: `config` starts the read-only pulse config TypingDots::render copies, `original` holds its first 32 bytes.
+    let _ = unsafe { crate::utils::sys::write_code(config, &bytes) };
+}
+
+#[cfg(target_arch = "x86_64")]
+fn on_typing_setting_change(key: &str) {
+    if key == "plugins.NoTypingAnimation.enabled" {
+        apply_typing_pulse_config();
+    }
 }
 
 thread_local! {
@@ -1976,7 +2235,6 @@ fn unique_caller_of(image: &Image, func: usize, label: &str) -> Result<usize, St
 // 14. GifPaste — `<ChatPaneView as PanePickers>::on_gif_picked`
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_gif_paste(image: &Image) -> Result<usize, String> {
     let fns = functions_referencing(
         image,
@@ -1989,11 +2247,11 @@ pub fn locate_gif_paste(image: &Image) -> Result<usize, String> {
     let spawn_fn = unique_caller_of(image, closure_fn, "chat_send_gif_link spawn")?;
     let send_fn = unique_caller_of(image, spawn_fn, "chat_send_gif_link")?;
     let inner_fn = unique_caller_of(image, send_fn, "on_gif_picked inner")?;
-    unique_caller_of(image, inner_fn, "PanePickers::on_gif_picked vtable thunk")
+    let thunk = unique_caller_of(image, inner_fn, "PanePickers::on_gif_picked vtable thunk")?;
+    x86_entry(image, thunk, 7)
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn gif_paste_detour(
+extern "C-unwind" fn gif_paste_detour(
     pane: *mut c_void,
     url: *mut c_void,
     title: *mut c_void,
@@ -2009,15 +2267,8 @@ extern "C" fn gif_paste_detour(
         insert_into_composer
     };
     let orig = GIF_PASTE_TRAMP.load(Ordering::Acquire);
-    let f: extern "C" fn(
-        *mut c_void,
-        *mut c_void,
-        *mut c_void,
-        *mut c_void,
-        usize,
-        *mut c_void,
-        *mut c_void,
-    ) = unsafe { std::mem::transmute(orig) };
+    let f: extern "C-unwind" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void, usize, *mut c_void, *mut c_void) =
+        unsafe { std::mem::transmute(orig) };
     f(pane, url, title, meta, effective, win, cx);
 }
 
@@ -4823,6 +5074,175 @@ pub fn install(image: &Image) -> Vec<String> {
 
     let mut lines = Vec::new();
 
+    match locate_disable_call_idle(image) {
+        Ok(target) => match unsafe { Hook::install(target, call_idle_detour as *const () as usize, &CALL_IDLE_TRAMP) } {
+            Ok(h) => {
+                std::mem::forget(h);
+                lines.push(format!("DisableCallIdle: hooked arm_idle_timer at {:#x}", target - image.base));
+            }
+            Err(e) => lines.push(format!("DisableCallIdle: hook failed: {e}")),
+        },
+        Err(e) => lines.push(format!("DisableCallIdle: {e}")),
+    }
+
+    lines.push("UnlimitedAccounts: arm64 only, can_add_account is not found on x86".to_owned());
+
+    match locate_bypass_pin_prompt_x86(image) {
+        // SAFETY: `target` starts pin_message_shared::toggle and the detour forwards all 5 arguments.
+        Ok(target) => match unsafe { Hook::install(target, pin_a_detour as *const () as usize, &PIN_A_TRAMP) } {
+            Ok(h) => {
+                std::mem::forget(h);
+                lines.push(format!("BypassPinPrompt: hooked toggle at {:#x}", target - image.base));
+            }
+            Err(e) => lines.push(format!("BypassPinPrompt: hook failed: {e}")),
+        },
+        Err(e) => lines.push(format!("BypassPinPrompt: {e}")),
+    }
+
+    match locate_limitless_screenshare(image) {
+        Ok(target) => match unsafe {
+            Hook::install(target, screenshare_quality_detour as *const () as usize, &SCREENSHARE_TRAMP)
+        } {
+            Ok(h) => {
+                std::mem::forget(h);
+                lines.push(format!(
+                    "LimitlessScreenshare: hooked can_use_stream_quality at {:#x}",
+                    target - image.base
+                ));
+            }
+            Err(e) => lines.push(format!("LimitlessScreenshare: hook failed: {e}")),
+        },
+        Err(e) => lines.push(format!("LimitlessScreenshare: {e}")),
+    }
+
+    lines.push("StreamingCodecDisabler: arm64 only, build_video_codec_offers is not found on x86".to_owned());
+
+    match locate_no_rpc(image) {
+        Ok(target) => match unsafe { Hook::install(target, no_rpc_poll_detour as *const () as usize, &NO_RPC_TRAMP) } {
+            Ok(h) => {
+                std::mem::forget(h);
+                lines.push(format!("NoRPC: hooked RpcServerFuture::poll at {:#x}", target - image.base));
+            }
+            Err(e) => lines.push(format!("NoRPC: hook failed: {e}")),
+        },
+        Err(e) => lines.push(format!("NoRPC: {e}")),
+    }
+
+    lines.push("VolumeBooster: arm64 only, the x86 volume clamps are not ported".to_owned());
+
+    match locate_block_krisp(image) {
+        Ok(target) => match unsafe { Hook::install(target, krisp_init_detour as *const () as usize, &KRISP_INIT_TRAMP) } {
+            Ok(h) => {
+                std::mem::forget(h);
+                lines.push(format!("BlockKrisp: hooked krispGlobalInit at {:#x}", target - image.base));
+            }
+            Err(e) => lines.push(format!("BlockKrisp: hook failed: {e}")),
+        },
+        Err(e) => lines.push(format!("BlockKrisp: {e}")),
+    }
+
+    let zoom = locate_unlocked_avatar_zoom(image).and_then(|targets| {
+        let cell = crate::utils::sys::alloc_data_near(targets.slider_max_site, 4);
+        if cell == 0 {
+            return Err("no memory near the zoom loads".to_owned());
+        }
+        // SAFETY: a fresh allocation of at least 4 bytes.
+        unsafe { (cell as *mut f32).write(2.0) };
+        for site in [targets.slider_max_site, targets.set_zoom_max_site] {
+            // SAFETY: `site` is a `movss` load the locator decoded inside the image.
+            let code = unsafe { std::slice::from_raw_parts(site as *const u8, 15) };
+            let mut decoder = Decoder::with_ip(64, code, site as u64, DecoderOptions::NONE);
+            let ins = decoder.decode();
+            let at = site + decoder.get_constant_offsets(&ins).displacement_offset();
+            let disp = i32::try_from(cell as i64 - (site + ins.len()) as i64)
+                .map_err(|_| format!("cell out of reach of {site:#x}"))?;
+            // SAFETY: points the load's rip displacement at our cell, which holds the original 2.0.
+            if !unsafe { crate::utils::sys::write_code(at, &disp.to_le_bytes()) } {
+                return Err(format!("write failed at {at:#x}"));
+            }
+        }
+        ZOOM_CELL.store(cell, Ordering::Release);
+        Ok(targets)
+    });
+    match zoom {
+        Ok(targets) => {
+            *ZOOM_CLAMP_SITES.lock().unwrap_or_else(|e| e.into_inner()) =
+                vec![targets.slider_max_site, targets.set_zoom_max_site];
+            apply_avatar_zoom();
+            settings_model::on_change(on_avatar_zoom_setting_change);
+            lines.push(format!(
+                "UnlockedAvatarZoom: patched slider at {:#x} and set_zoom at {:#x}",
+                targets.slider_max_site - image.base,
+                targets.set_zoom_max_site - image.base,
+            ));
+        }
+        Err(e) => lines.push(format!("UnlockedAvatarZoom: {e}")),
+    }
+
+    lines.push("NoMosaic: arm64 only, mosaicclip-message-notice is not in x86 builds".to_owned());
+
+    match locate_never_pause_previews_x86(image) {
+        // SAFETY: both targets start the functions that log their visibility strings, and each detour
+        // forwards every argument its target reads.
+        Ok((calls, policy)) => match unsafe {
+            Hook::install_all(&[
+                (
+                    calls,
+                    calls_visibility_update_detour as *const () as usize,
+                    &CALLS_VIS_TRAMP,
+                ),
+                (
+                    policy,
+                    video_policy_set_app_visible_detour as *const () as usize,
+                    &VIDEO_POLICY_VIS_TRAMP,
+                ),
+            ])
+        } {
+            Ok(()) => lines.push(format!(
+                "NeverPausePreviews: hooked calls visibility at {:#x} and video policy at {:#x}",
+                calls - image.base,
+                policy - image.base
+            )),
+            Err((idx, e)) => lines.push(format!("NeverPausePreviews: hook {idx} failed: {e}")),
+        },
+        Err(e) => lines.push(format!("NeverPausePreviews: {e}")),
+    }
+
+    lines.push("BetterUploadButton: arm64 only, on_attach_click is not found on x86".to_owned());
+
+    match locate_typing_pulse_config(image) {
+        Ok(config) => match image
+            .read(config, 32)
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        {
+            Some(original) => {
+                *TYPING_PULSE_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some((config, original));
+                apply_typing_pulse_config();
+                settings_model::on_change(on_typing_setting_change);
+                lines.push(format!(
+                    "NoTypingAnimation: patched pulse config at {:#x}",
+                    config - image.base
+                ));
+            }
+            None => lines.push(format!(
+                "NoTypingAnimation: pulse config at {:#x} unreadable",
+                config - image.base
+            )),
+        },
+        Err(e) => lines.push(format!("NoTypingAnimation: {e}")),
+    }
+
+    match locate_gif_paste(image) {
+        Ok(target) => match unsafe { Hook::install(target, gif_paste_detour as *const () as usize, &GIF_PASTE_TRAMP) } {
+            Ok(h) => {
+                std::mem::forget(h);
+                lines.push(format!("GifPaste: hooked on_gif_picked at {:#x}", target - image.base));
+            }
+            Err(e) => lines.push(format!("GifPaste: hook failed: {e}")),
+        },
+        Err(e) => lines.push(format!("GifPaste: {e}")),
+    }
+
     match locate_better_folders(image) {
         Ok(t) => match forwards(image, t.toggle_guild_folder, 3)
             .and(forwards(image, t.set_guild_folder_expanded, 3))
@@ -5092,12 +5512,113 @@ mod tests {
     #[test]
     fn locates_the_x86_native_plugin_sites() {
         use crate::utils::pins::{Address, Offset, Pins};
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
             let at = |address: usize| Address(address - image.base);
             let mut pins = Pins::open(&image, "native_plugins");
+            if image.arm64 {
+                pins.pin(
+                    "disable_call_idle.arm_idle_timer",
+                    locate_disable_call_idle(&image).ok().map(at),
+                );
+                pins.pin(
+                    "unlimited_accounts.can_add_account",
+                    locate_unlimited_accounts(&image).ok().map(at),
+                );
+                let pin = locate_bypass_pin_prompt(&image).ok();
+                pins.pin("bypass_pin_prompt.dispatcher_a", pin.map(|(a, _)| at(a)));
+                pins.pin("bypass_pin_prompt.dispatcher_b", pin.map(|(_, b)| at(b)));
+                pins.pin(
+                    "limitless_screenshare.can_use_stream_quality",
+                    locate_limitless_screenshare(&image).ok().map(at),
+                );
+                pins.pin(
+                    "streaming_codec_disabler.build_video_codec_offers",
+                    locate_streaming_codec_disabler(&image).ok().map(at),
+                );
+                pins.pin("no_rpc.poll", locate_no_rpc(&image).ok().map(at));
+                pins.pin(
+                    "volume_booster.amp_to_perceptual",
+                    locate_volume_booster(&image).ok().map(|t| at(t.amp_to_perceptual_f32)),
+                );
+                pins.pin("block_krisp.krisp_global_init", locate_block_krisp(&image).ok().map(at));
+                let zoom = locate_unlocked_avatar_zoom(&image).ok();
+                pins.pin(
+                    "unlocked_avatar_zoom.slider_max",
+                    zoom.clone().map(|t| at(t.slider_max_site)),
+                );
+                pins.pin(
+                    "unlocked_avatar_zoom.set_zoom_max",
+                    zoom.map(|t| at(t.set_zoom_max_site)),
+                );
+                pins.pin(
+                    "no_mosaic.layout_mosaic",
+                    locate_no_mosaic(&image).ok().map(|t| at(t.layout_mosaic)),
+                );
+                let previews = locate_never_pause_previews(&image).ok();
+                pins.pin(
+                    "never_pause_previews.set_app_visible",
+                    previews.map(|t| at(t.set_app_visible)),
+                );
+                pins.pin(
+                    "never_pause_previews.set_window_visible",
+                    previews.map(|t| at(t.set_window_visible)),
+                );
+                pins.pin(
+                    "better_upload_button.on_attach_click",
+                    locate_better_upload_button(&image).ok().map(at),
+                );
+                let typing = locate_no_typing_animation(&image).ok();
+                pins.pin(
+                    "no_typing_animation.typing_dots_render",
+                    typing.map(|t| at(t.typing_dots_render)),
+                );
+                pins.pin(
+                    "no_typing_animation.run_pulse_animation",
+                    typing.map(|t| at(t.run_pulse_animation)),
+                );
+                pins.pin("gif_paste.on_gif_picked", locate_gif_paste(&image).ok().map(at));
+                continue;
+            }
+            pins.pin(
+                "disable_call_idle.arm_idle_timer",
+                locate_disable_call_idle(&image).ok().map(at),
+            );
+            pins.pin(
+                "bypass_pin_prompt.toggle",
+                locate_bypass_pin_prompt_x86(&image).ok().map(at),
+            );
+            pins.pin(
+                "limitless_screenshare.can_use_stream_quality",
+                locate_limitless_screenshare(&image).ok().map(at),
+            );
+            pins.pin("no_rpc.poll", locate_no_rpc(&image).ok().map(at));
+            pins.pin("block_krisp.krisp_global_init", locate_block_krisp(&image).ok().map(at));
+            let zoom = locate_unlocked_avatar_zoom(&image).ok();
+            pins.pin(
+                "unlocked_avatar_zoom.slider_max",
+                zoom.clone().map(|t| at(t.slider_max_site)),
+            );
+            pins.pin(
+                "unlocked_avatar_zoom.set_zoom_max",
+                zoom.map(|t| at(t.set_zoom_max_site)),
+            );
+            let previews = locate_never_pause_previews_x86(&image).ok();
+            pins.pin(
+                "never_pause_previews.calls_visibility_update",
+                previews.map(|(calls, _)| at(calls)),
+            );
+            pins.pin(
+                "never_pause_previews.video_policy_set_app_visible",
+                previews.map(|(_, policy)| at(policy)),
+            );
+            pins.pin(
+                "no_typing_animation.pulse_config",
+                locate_typing_pulse_config(&image).ok().map(at),
+            );
+            pins.pin("gif_paste.on_gif_picked", locate_gif_paste(&image).ok().map(at));
             let folders = locate_better_folders(&image).ok();
             pins.pin("better_folders.toggle", folders.map(|t| at(t.toggle_guild_folder)));
             pins.pin(
@@ -5145,20 +5666,6 @@ mod tests {
         let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
             return;
         };
-        let idle = locate_disable_call_idle(&image).expect("DisableCallIdle");
-        let acc = locate_unlimited_accounts(&image).expect("UnlimitedAccounts");
-        let (pin_a, pin_b) = locate_bypass_pin_prompt(&image).expect("BypassPinPrompt");
-        let screen = locate_limitless_screenshare(&image).expect("LimitlessScreenshare");
-        let codec = locate_streaming_codec_disabler(&image).expect("StreamingCodecDisabler");
-        let rpc = locate_no_rpc(&image).expect("NoRPC");
-        let vol = locate_volume_booster(&image).expect("VolumeBooster");
-        let krisp = locate_block_krisp(&image).expect("BlockKrisp");
-        let zoom = locate_unlocked_avatar_zoom(&image).expect("UnlockedAvatarZoom");
-        let mosaic = locate_no_mosaic(&image).expect("NoMosaic");
-        let preview = locate_never_pause_previews(&image).expect("NeverPausePreviews");
-        let upload = locate_better_upload_button(&image).expect("BetterUploadButton");
-        let typing = locate_no_typing_animation(&image).expect("NoTypingAnimation");
-        let gif_paste = locate_gif_paste(&image).expect("GifPaste");
         let folders = locate_better_folders(&image).expect("BetterFolders");
         let mid_click = locate_middle_click_tweaks(&image).expect("MiddleClickTweaks");
         let blur_nsfw = locate_blur_nsfw(&image).expect("BlurNSFW");
@@ -5173,25 +5680,6 @@ mod tests {
         let font_loader = locate_font_loader(&image).expect("FontLoader");
         let native_audio = locate_native_audio(&image).expect("NativeAudio");
 
-        assert!(idle > image.base);
-        assert!(acc > image.base);
-        assert!(pin_a > image.base && pin_b > image.base && pin_a != pin_b);
-        assert!(screen > image.base);
-        assert!(codec > image.base);
-        assert!(rpc > image.base);
-        assert!(vol.amp_to_perceptual_f32 > image.base);
-        assert!(vol.amp_to_perceptual_inner > image.base);
-        assert!(vol.perceptual_sites.len() >= 4);
-        assert!(vol.amplitude_sites.len() >= 2);
-        assert!(krisp > image.base);
-        assert!(zoom.slider_max_site > image.base && zoom.set_zoom_max_site > image.base);
-        assert_ne!(zoom.slider_max_site, zoom.set_zoom_max_site);
-        assert!(mosaic.layout_mosaic > image.base);
-        assert!(mosaic.host_alloc > image.base && mosaic.host_dealloc > image.base);
-        assert!(preview.set_app_visible > image.base && preview.set_window_visible > image.base);
-        assert!(upload > image.base);
-        assert!(typing.typing_dots_render > image.base && typing.run_pulse_animation > image.base);
-        assert!(gif_paste > image.base);
         assert!(folders.toggle_guild_folder > image.base);
         assert!(folders.collapse_all_guild_folders > image.base);
         assert!(folders.set_guild_folder_expanded > image.base);
