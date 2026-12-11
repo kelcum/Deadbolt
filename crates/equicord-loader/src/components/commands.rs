@@ -3,34 +3,26 @@
 // call-graph anchors (no hex byte signatures) to locate the static `BUILT_IN_COMMANDS`
 // table and `collect_built_in_commands`.
 
-#[cfg(target_arch = "aarch64")]
-use std::collections::HashSet;
-#[cfg(target_arch = "aarch64")]
+use std::collections::{BTreeSet, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-#[cfg(target_arch = "aarch64")]
 use std::sync::atomic::{AtomicUsize, Ordering};
-#[cfg(target_arch = "aarch64")]
 use std::sync::{Arc, Mutex};
 
-#[cfg(target_arch = "aarch64")]
+use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, Register};
+
 use crate::api::commands;
-#[cfg(target_arch = "aarch64")]
+use crate::components::gpui::call_target;
 use crate::log;
+use crate::utils::arguments;
 use crate::utils::arm64::{self, Ins};
-#[cfg(target_arch = "aarch64")]
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const BUILT_IN_STRIDE: usize = 0x58;
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const COMMAND_SIZE: usize = 0x238;
-#[cfg(target_arch = "aarch64")]
 const FIRST_EQUICORD_ID: u8 = 32;
-#[cfg(target_arch = "aarch64")]
 const MAX_EQUICORD_COMMANDS: usize = 220;
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Targets {
     pub table_start: usize,
@@ -38,18 +30,12 @@ pub struct Targets {
     pub collect_fn: usize,
 }
 
-#[cfg(target_arch = "aarch64")]
 static COLLECT_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static REWRITE_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static TRY_ALLOC_FN: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static TABLE_START: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static TABLE_END: AtomicUsize = AtomicUsize::new(0);
 
-#[cfg(target_arch = "aarch64")]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct BuiltInOption {
@@ -64,13 +50,10 @@ struct BuiltInOption {
     flags: u64,
 }
 
-#[cfg(target_arch = "aarch64")]
 // SAFETY: pointers inside BuiltInOption only reference &'static str data.
 unsafe impl Send for BuiltInOption {}
-#[cfg(target_arch = "aarch64")]
 unsafe impl Sync for BuiltInOption {}
 
-#[cfg(target_arch = "aarch64")]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct BuiltInCommand {
@@ -88,35 +71,28 @@ struct BuiltInCommand {
     flags: u64,
 }
 
-#[cfg(target_arch = "aarch64")]
 // SAFETY: pointers inside BuiltInCommand only reference &'static str / &'static [BuiltInOption].
 unsafe impl Send for BuiltInCommand {}
-#[cfg(target_arch = "aarch64")]
 unsafe impl Sync for BuiltInCommand {}
 
-#[cfg(target_arch = "aarch64")]
 const _: () = {
     assert!(size_of::<BuiltInOption>() == BUILT_IN_STRIDE);
     assert!(size_of::<BuiltInCommand>() == BUILT_IN_STRIDE);
 };
 
-#[cfg(target_arch = "aarch64")]
 #[repr(C)]
 struct BuiltInIterHead {
     ptr: *const BuiltInCommand,
     end: *const BuiltInCommand,
 }
 
-#[cfg(target_arch = "aarch64")]
 struct CachedTable {
     version: u64,
     commands: Arc<Vec<BuiltInCommand>>,
 }
 
-#[cfg(target_arch = "aarch64")]
 static CACHED: Mutex<Option<CachedTable>> = Mutex::new(None);
 
-#[cfg(target_arch = "aarch64")]
 fn intern_str(s: &str) -> &'static str {
     static STRINGS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
     let mut guard = STRINGS.lock().unwrap_or_else(|e| e.into_inner());
@@ -129,7 +105,6 @@ fn intern_str(s: &str) -> &'static str {
     leaked
 }
 
-#[cfg(target_arch = "aarch64")]
 fn option_for_usage(usage: &str) -> &'static [BuiltInOption] {
     static OPTIONS: Mutex<Option<std::collections::HashMap<&'static str, &'static [BuiltInOption]>>> =
         Mutex::new(None);
@@ -158,7 +133,6 @@ fn option_for_usage(usage: &str) -> &'static [BuiltInOption] {
     leaked
 }
 
-#[cfg(target_arch = "aarch64")]
 fn is_valid_command_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 32
@@ -167,7 +141,6 @@ fn is_valid_command_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-#[cfg(target_arch = "aarch64")]
 fn combined_table(orig_start: usize, orig_end: usize) -> Option<Arc<Vec<BuiltInCommand>>> {
     let ver = commands::version();
     if let Ok(guard) = CACHED.lock() {
@@ -287,7 +260,6 @@ extern "C" {
     fn eq_rewrite_command_entry();
 }
 
-#[cfg(target_arch = "aarch64")]
 extern "C" fn eq_rewrite_command_post(ptr: *const u8, len: usize, out: *mut [usize; 4]) {
     if out.is_null() || ptr.is_null() || len == 0 || len > 4096 {
         return;
@@ -326,11 +298,23 @@ extern "C" fn eq_rewrite_command_post(ptr: *const u8, len: usize, out: *mut [usi
         let mut alloc_out = [usize::MAX, 0usize, 0usize];
         // SAFETY: `alloc_fn` is Phoenix's `RawVec::try_allocate_in(cap, zeroed=0, size=1, align=1)`,
         // returning `Result<(cap, ptr), Err>` in `x8` (`alloc_out[0] == 0` => Ok, `[1] = cap`, `[2] = ptr`).
+        #[cfg(target_arch = "aarch64")]
         unsafe {
             arm64::call_sret(
                 alloc_fn,
                 alloc_out.as_mut_ptr().cast(),
                 [full.len(), 0, 1, 1, 0, 0, 0, 0],
+            );
+        }
+        // SAFETY: as above, with the result slot as the hidden first argument.
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            std::mem::transmute::<usize, extern "C" fn(*mut usize, usize, usize, usize, usize)>(alloc_fn)(
+                alloc_out.as_mut_ptr(),
+                full.len(),
+                0,
+                1,
+                1,
             );
         }
         if alloc_out[0] != 0 || alloc_out[2] == 0 {
@@ -347,15 +331,11 @@ extern "C" fn eq_rewrite_command_post(ptr: *const u8, len: usize, out: *mut [usi
     }));
 }
 
-#[cfg(target_arch = "aarch64")]
-#[no_mangle]
-extern "C" fn eq_collect_commands_detour(iter: *mut BuiltInIterHead, out: *mut u8) {
-    let tramp = COLLECT_TRAMP.load(Ordering::Acquire);
+fn swap_in_combined_table(iter: *mut BuiltInIterHead) -> Option<Arc<Vec<BuiltInCommand>>> {
     let orig_start = TABLE_START.load(Ordering::Relaxed);
     let orig_end = TABLE_END.load(Ordering::Relaxed);
 
-    // Keep the Arc alive on our stack until collect_built_in_commands finishes iterating it.
-    let mut _keep_alive: Option<Arc<Vec<BuiltInCommand>>> = None;
+    let mut keep_alive: Option<Arc<Vec<BuiltInCommand>>> = None;
     if !iter.is_null() && orig_start != 0 && orig_end > orig_start {
         let _ = catch_unwind(AssertUnwindSafe(|| {
             // SAFETY: iter points to the stack-allocated FilterMap<slice::Iter<BuiltInCommand>, ...>.
@@ -366,24 +346,53 @@ extern "C" fn eq_collect_commands_detour(iter: *mut BuiltInIterHead, out: *mut u
                         head.ptr = table.as_ptr();
                         // SAFETY: table.len() is the exact length of the slice.
                         head.end = unsafe { table.as_ptr().add(table.len()) };
-                        _keep_alive = Some(table);
+                        keep_alive = Some(table);
                     }
                 }
             }
         }));
     }
+    keep_alive
+}
 
+#[cfg(target_arch = "aarch64")]
+#[no_mangle]
+extern "C" fn eq_collect_commands_detour(iter: *mut BuiltInIterHead, out: *mut u8) {
+    let tramp = COLLECT_TRAMP.load(Ordering::Acquire);
+    // Keep the Arc alive on our stack until collect_built_in_commands finishes iterating it.
+    let _keep_alive = swap_in_combined_table(iter);
     // SAFETY: tramp is the original collect_built_in_commands entry; ABI passes iter in x0, sret in x8.
     unsafe { eq_call_collect_commands_tramp(tramp, iter, out) };
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+#[cfg(target_arch = "x86_64")]
+type Collect = extern "C-unwind" fn(*mut u8, *mut BuiltInIterHead) -> *mut u8;
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn collect_detour(out: *mut u8, iter: *mut BuiltInIterHead) -> *mut u8 {
+    let _keep_alive = swap_in_combined_table(iter);
+    // SAFETY: set before the entry is patched.
+    let original: Collect = unsafe { std::mem::transmute(COLLECT_TRAMP.load(Ordering::Acquire)) };
+    original(out, iter)
+}
+
+#[cfg(target_arch = "x86_64")]
+type Rewrite = extern "C-unwind" fn(*mut [usize; 4], *const u8, usize) -> *mut [usize; 4];
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn rewrite_detour(out: *mut [usize; 4], ptr: *const u8, len: usize) -> *mut [usize; 4] {
+    // SAFETY: set before the entry is patched.
+    let original: Rewrite = unsafe { std::mem::transmute(REWRITE_TRAMP.load(Ordering::Acquire)) };
+    original(out, ptr, len);
+    eq_rewrite_command_post(ptr, len, out);
+    out
+}
+
 fn read_usize(image: &Image, addr: usize) -> Option<usize> {
     let bytes = image.read(addr, size_of::<usize>())?;
     Some(usize::from_ne_bytes(bytes.try_into().ok()?))
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn is_built_in_entry(image: &Image, addr: usize) -> bool {
     let Some(name_ptr) = read_usize(image, addr + 0x10) else {
         return false;
@@ -413,7 +422,6 @@ fn is_built_in_entry(image: &Image, addr: usize) -> bool {
             .all(|&b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 #[allow(clippy::type_complexity)]
 fn decode_func_arm64(image: &Image, func: usize) -> Option<((usize, usize), Vec<(usize, Ins)>)> {
     let (from, to) = image.function_bounds(func)?;
@@ -432,42 +440,7 @@ fn decode_func_arm64(image: &Image, func: usize) -> Option<((usize, usize), Vec<
     Some(((from, to), words))
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-fn locate_arm64(image: &Image) -> Result<Targets, String> {
-    // 1. Anchor on "COMMAND_SHRUG_DESCRIPTION" inside the static BUILT_IN_COMMANDS table.
-    let shrug_entries: Vec<usize> = image
-        .find(b"COMMAND_SHRUG_DESCRIPTION")
-        .into_iter()
-        .flat_map(|at| image.pointer_refs(at))
-        .filter_map(|ptr_slot| ptr_slot.checked_sub(0x20))
-        .filter(|&entry| is_built_in_entry(image, entry))
-        .collect();
-    let [shrug_entry] = shrug_entries[..] else {
-        return Err(format!(
-            "COMMAND_SHRUG_DESCRIPTION entry not unique ({} matches)",
-            shrug_entries.len()
-        ));
-    };
-
-    // 2. Walk backwards and forwards by stride 0x58 to recover exact table bounds.
-    let mut table_start = shrug_entry;
-    while let Some(prev) = table_start.checked_sub(BUILT_IN_STRIDE) {
-        if is_built_in_entry(image, prev) {
-            table_start = prev;
-        } else {
-            break;
-        }
-    }
-    let mut table_end = shrug_entry + BUILT_IN_STRIDE;
-    while is_built_in_entry(image, table_end) {
-        table_end += BUILT_IN_STRIDE;
-    }
-    let span = table_end - table_start;
-    if span < 5 * BUILT_IN_STRIDE {
-        return Err(format!("BUILT_IN_COMMANDS table unexpectedly small ({span:#x})"));
-    }
-
-    // 3. Find callers referencing table_start that compute `table_start + span` and call `collect_built_in_commands`.
+fn collectors_arm64(image: &Image, table_start: usize, span: usize) -> Vec<usize> {
     let mut collectors = Vec::new();
     for site in image.lea_refs(table_start) {
         let Some((from, to)) = image.function_bounds(site) else {
@@ -509,40 +482,110 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
             }
         }
     }
-    collectors.sort_unstable();
-    collectors.dedup();
-    let [collect_fn] = collectors[..] else {
-        return Err(format!(
-            "collect_built_in_commands not unique ({} matches)",
-            collectors.len()
-        ));
-    };
-
-    Ok(Targets {
-        table_start,
-        table_end,
-        collect_fn,
-    })
+    collectors
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-/// Locate Phoenix's built-in command rewriter (`rewrite_built_in_command`) and its
-/// `RawVec::try_allocate_in` callee via the `"¯\_(ツ)_/¯sides"` literal (zero hex patterns).
-pub fn locate_executor_arm64(image: &Image) -> Result<(usize, usize), String> {
-    let needle = "¯\\_(ツ)_/¯sides".as_bytes();
-    let mut hits: Vec<usize> = image
-        .find(needle)
+fn collectors_x86(image: &Image, table_start: usize, table_end: usize) -> Vec<usize> {
+    let ends = image.lea_refs(table_end);
+    image
+        .lea_refs(table_start)
         .into_iter()
-        .flat_map(|at| image.lea_refs(at))
-        .filter_map(|site| image.function_start(site))
+        .filter_map(|site| {
+            let (from, to) = image.function_bounds(site)?;
+            if !ends.iter().any(|end| (from..to).contains(end)) {
+                return None;
+            }
+            let target = Decoder::with_ip(64, image.read(site, to - site)?, site as u64, DecoderOptions::NONE)
+                .into_iter()
+                .filter_map(|ins| call_target(image, &ins))
+                .find(|target| !(from..to).contains(target))?;
+            let (start, end) = image.function_bounds(target).filter(|&(start, _)| start == target)?;
+            let (mut stride, mut command_size) = (false, false);
+            for ins in Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE) {
+                let imm = ins.try_immediate(1).ok();
+                stride |= imm == Some(BUILT_IN_STRIDE as u64)
+                    || ins.mnemonic() == Mnemonic::Lea && ins.memory_displacement64() == BUILT_IN_STRIDE as u64;
+                command_size |= ins.mnemonic() == Mnemonic::Mov && imm == Some(COMMAND_SIZE as u64);
+            }
+            (stride && command_size).then_some(target)
+        })
+        .collect()
+}
+
+pub fn locate(image: &Image) -> Result<Targets, String> {
+    // 1. Anchor on "COMMAND_SHRUG_DESCRIPTION" inside the static BUILT_IN_COMMANDS table. Some builds carry two copies.
+    let shrug_entries: Vec<usize> = image
+        .find(b"COMMAND_SHRUG_DESCRIPTION")
+        .into_iter()
+        .flat_map(|at| image.pointer_refs(at))
+        .filter_map(|ptr_slot| ptr_slot.checked_sub(0x20))
+        .filter(|&entry| is_built_in_entry(image, entry))
         .collect();
-    hits.sort_unstable();
-    hits.dedup();
-    let [rewrite_fn] = hits[..] else {
+    if shrug_entries.is_empty() {
+        return Err("COMMAND_SHRUG_DESCRIPTION entry not found".to_owned());
+    }
+
+    let mut found = Vec::new();
+    for shrug_entry in shrug_entries {
+        // 2. Walk backwards and forwards by stride 0x58 to recover exact table bounds.
+        let mut table_start = shrug_entry;
+        while let Some(prev) = table_start.checked_sub(BUILT_IN_STRIDE) {
+            if is_built_in_entry(image, prev) {
+                table_start = prev;
+            } else {
+                break;
+            }
+        }
+        let mut table_end = shrug_entry + BUILT_IN_STRIDE;
+        while is_built_in_entry(image, table_end) {
+            table_end += BUILT_IN_STRIDE;
+        }
+        let span = table_end - table_start;
+        if span < 5 * BUILT_IN_STRIDE {
+            return Err(format!("BUILT_IN_COMMANDS table unexpectedly small ({span:#x})"));
+        }
+
+        // 3. Find callers referencing table_start that compute `table_start + span` and call `collect_built_in_commands`.
+        let collectors = if image.arm64 {
+            collectors_arm64(image, table_start, span)
+        } else {
+            collectors_x86(image, table_start, table_end)
+        };
+        found.extend(collectors.into_iter().map(|collect_fn| Targets {
+            table_start,
+            table_end,
+            collect_fn,
+        }));
+    }
+    found.sort_unstable_by_key(|targets| targets.collect_fn);
+    found.dedup();
+    let [targets] = found[..] else {
         return Err(format!(
-            "rewrite_built_in_command not unique ({} matches)",
-            hits.len()
+            "collect_built_in_commands not unique ({} matches)",
+            found.len()
         ));
+    };
+    Ok(targets)
+}
+
+/// Locate Phoenix's built-in command rewriter (`rewrite_built_in_command`) and its
+/// `RawVec::try_allocate_in` callee, the one function writing the shrug and table flip faces that names no command.
+pub fn locate_executor(image: &Image) -> Result<(usize, usize), String> {
+    let [shrug, flip, names] = ["¯\\_(ツ)_/¯", "(╯°□°)╯︵ ┻━┻", "tableflip"].map(|needle| {
+        image
+            .find(needle.as_bytes())
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+            .filter_map(|site| image.function_start(site))
+            .collect::<BTreeSet<usize>>()
+    });
+    let hits: Vec<usize> = shrug
+        .intersection(&flip)
+        .filter(|at| !names.contains(at))
+        .copied()
+        .collect();
+    let [rewrite_fn] = hits[..] else {
+        return Err(format!("rewrite_built_in_command not unique ({} matches)", hits.len()));
     };
 
     let (start, end) = image
@@ -552,17 +595,34 @@ pub fn locate_executor_arm64(image: &Image) -> Result<(usize, usize), String> {
         .read(start, end - start)
         .ok_or("rewrite_built_in_command bytes unreadable")?;
     let mut allocs = Vec::new();
-    let mut saw_align_one = 0usize;
-    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
-        let pc = start + idx * 4;
-        let word = u32::from_le_bytes(chunk.try_into().unwrap());
-        match arm64::decode(word, pc) {
-            Ins::Mov { rd: 3, imm: 1 } => saw_align_one = 3,
-            Ins::Bl(target) if saw_align_one > 0 => {
-                allocs.push(target);
-                saw_align_one = 0;
+    if image.arm64 {
+        let mut saw_align_one = 0usize;
+        for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+            let pc = start + idx * 4;
+            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            match arm64::decode(word, pc) {
+                Ins::Mov { rd: 3, imm: 1 } => saw_align_one = 3,
+                Ins::Bl(target) if saw_align_one > 0 => {
+                    allocs.push(target);
+                    saw_align_one = 0;
+                }
+                _ => saw_align_one = saw_align_one.saturating_sub(1),
             }
-            _ => saw_align_one = saw_align_one.saturating_sub(1),
+        }
+    } else {
+        let code: Vec<Instruction> = Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+            .into_iter()
+            .collect();
+        for window in code.windows(3) {
+            let checks_result = window[1..].iter().any(|ins| {
+                ins.mnemonic() == Mnemonic::Cmp
+                    && ins.memory_size() == MemorySize::UInt32
+                    && matches!(ins.memory_base(), Register::RSP | Register::RBP)
+                    && ins.try_immediate(1).ok() == Some(1)
+            });
+            if checks_result {
+                allocs.extend(call_target(image, &window[0]));
+            }
         }
     }
     allocs.sort_unstable();
@@ -576,33 +636,27 @@ pub fn locate_executor_arm64(image: &Image) -> Result<(usize, usize), String> {
     Ok((rewrite_fn, try_alloc))
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-pub fn locate(image: &Image) -> Result<Targets, String> {
-    if image.arm64 {
-        locate_arm64(image)
-    } else {
-        Err("built-in command collector locator reads only arm64 code".to_owned())
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
 pub fn install(image: &Image) -> String {
     let targets = match locate(image) {
         Ok(found) => found,
         Err(err) => return format!("commands: {err}"),
     };
+    if !image.arm64 {
+        if let Err(refusal) = arguments::forwards(image, targets.collect_fn, 2) {
+            return format!("commands: {}", refusal.describe("collector"));
+        }
+    }
     TABLE_START.store(targets.table_start, Ordering::Relaxed);
     TABLE_END.store(targets.table_end, Ordering::Relaxed);
     let native_count = (targets.table_end - targets.table_start) / BUILT_IN_STRIDE;
+    #[cfg(target_arch = "aarch64")]
+    let collect_detour = eq_collect_commands_entry as *const () as usize;
+    #[cfg(target_arch = "x86_64")]
+    let collect_detour = collect_detour as *const () as usize;
     // SAFETY: targets.collect_fn starts with a relocatable stack-frame prologue and matches
-    // eq_collect_commands_entry's ARM64 ABI (x0 = &mut BuiltInIterHead, x8 = sret Vec<Command>).
-    let collect_status = match unsafe {
-        Hook::install(
-            targets.collect_fn,
-            eq_collect_commands_entry as *const () as usize,
-            &COLLECT_TRAMP,
-        )
-    } {
+    // eq_collect_commands_entry's ARM64 ABI (x0 = &mut BuiltInIterHead, x8 = sret Vec<Command>), or on x86
+    // collect_detour's (sret first, then &mut BuiltInIterHead).
+    let collect_status = match unsafe { Hook::install(targets.collect_fn, collect_detour, &COLLECT_TRAMP) } {
         Ok(_) => format!(
             "commands: hooked built-in slash command collector at {:#x} ({native_count} native entries at {:#x})",
             targets.collect_fn, targets.table_start
@@ -613,18 +667,21 @@ pub fn install(image: &Image) -> String {
         }
     };
 
-    match locate_executor_arm64(image) {
+    match locate_executor(image) {
         Ok((rewrite_fn, try_alloc)) => {
+            if !image.arm64 {
+                if let Err(refusal) = arguments::forwards(image, rewrite_fn, 3) {
+                    return format!("{collect_status}; executor {}", refusal.describe("rewriter"));
+                }
+            }
             TRY_ALLOC_FN.store(try_alloc, Ordering::Relaxed);
+            #[cfg(target_arch = "aarch64")]
+            let rewrite_detour = eq_rewrite_command_entry as *const () as usize;
+            #[cfg(target_arch = "x86_64")]
+            let rewrite_detour = rewrite_detour as *const () as usize;
             // SAFETY: `rewrite_fn` has a standard 4-instruction frame prologue (zero PC-relative ops)
-            // and takes `(x0: ptr, x1: len, x8: sret Option<(String, bool)>)`.
-            match unsafe {
-                Hook::install(
-                    rewrite_fn,
-                    eq_rewrite_command_entry as *const () as usize,
-                    &REWRITE_TRAMP,
-                )
-            } {
+            // and takes `(x0: ptr, x1: len, x8: sret Option<(String, bool)>)`, or on x86 `(sret, ptr, len)`.
+            match unsafe { Hook::install(rewrite_fn, rewrite_detour, &REWRITE_TRAMP) } {
                 Ok(h) => {
                     std::mem::forget(h);
                     format!(
@@ -640,35 +697,44 @@ pub fn install(image: &Image) -> String {
     }
 }
 
-#[cfg(not(target_arch = "aarch64"))]
-pub fn install(_image: &Image) -> String {
-    "commands: off on x86_64, the built-in command collector and executor are located on arm64 only".to_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::utils::image::testing::load;
+    use crate::utils::pins::{Address, Pins};
 
     #[test]
     fn locates_builtin_slash_command_collector() {
-        let Some((_memory, image)) = load("EQUICORD_TEST_MACHO") else {
-            return;
-        };
-        let found = locate(&image).expect("commands locator should resolve on macOS Mach-O");
-        let count = (found.table_end - found.table_start) / BUILT_IN_STRIDE;
-        assert!(count >= 10, "expected >= 10 built-in commands, got {count}");
-        assert!(found.collect_fn > image.base, "{found:?}");
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            let found = locate(&image).expect("commands locator should resolve");
+            let count = (found.table_end - found.table_start) / BUILT_IN_STRIDE;
+            assert!(count >= 10, "expected >= 10 built-in commands, got {count}");
+            if !image.arm64 {
+                arguments::forwards(&image, found.collect_fn, 2).expect("collector forwards its arguments");
+            }
+            let mut pins = Pins::open(&image, "commands.collector");
+            pins.pin("table", Address(found.table_start - image.base));
+            pins.pin("function", Address(found.collect_fn - image.base));
+        }
     }
 
     #[test]
     fn locates_builtin_slash_command_executor() {
-        let Some((_memory, image)) = load("EQUICORD_TEST_MACHO") else {
-            return;
-        };
-        let (rewrite_fn, try_alloc) =
-            locate_executor_arm64(&image).expect("rewrite_built_in_command executor should resolve");
-        assert!(rewrite_fn > image.base);
-        assert!(try_alloc > image.base);
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            let (rewrite_fn, try_alloc) =
+                locate_executor(&image).expect("rewrite_built_in_command executor should resolve");
+            if !image.arm64 {
+                arguments::forwards(&image, rewrite_fn, 3).expect("rewriter forwards its arguments");
+            }
+            let mut pins = Pins::open(&image, "commands.executor");
+            pins.pin("function", Address(rewrite_fn - image.base));
+            pins.pin("try_alloc", Address(try_alloc - image.base));
+        }
     }
 }

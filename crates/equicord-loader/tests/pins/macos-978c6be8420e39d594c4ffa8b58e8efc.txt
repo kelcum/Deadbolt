@@ -3,6 +3,10 @@
 banner.render_live_global_banner = 0x69bd744
 build_expiry.state = 0xbb49b50
 chat_bar.entry = 0x2eb4628
+commands.collector.function = 0xb21528c
+commands.collector.table = 0x14e469b8
+commands.executor.function = 0xb5b8a6c
+commands.executor.try_alloc = 0xbc37b3c
 gate.access = 0x4a8dbf0
 gateway.frame_handler = 0xa49d5f0
 gpui.builders.allocate = 0x4ee848

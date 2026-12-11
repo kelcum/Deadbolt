@@ -12,11 +12,13 @@ use std::sync::atomic::AtomicUsize;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::Ordering;
 
+use iced_x86::{Decoder, DecoderOptions, Mnemonic};
+
+use crate::components::gpui::branch_target;
 use crate::utils::arguments;
 use crate::utils::image::Image;
 
 static POPOVER_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static HOVER_BAR_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 const ARGUMENTS: usize = 6;
@@ -33,7 +35,6 @@ fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
 /// Locate Phoenix's real floating chat `MessageHoverBar::render` by finding the unique
 /// `"hover-bar"` ∩ `"MESSAGE_UTILITIES_A11Y_LABEL"` shell builder and picking its full-bar
 /// caller (`>= 0x180` bytes).
-#[cfg(any(target_arch = "aarch64", test))]
 pub fn locate_hover_bar_render(image: &Image) -> Result<usize, String> {
     let hb = functions_referencing(image, b"hover-bar");
     let a11y = functions_referencing(image, b"MESSAGE_UTILITIES_A11Y_LABEL");
@@ -42,7 +43,7 @@ pub fn locate_hover_bar_render(image: &Image) -> Result<usize, String> {
         return Err(format!("hover-bar shell not unique ({} matches)", shells.len()));
     };
     let mut callers: Vec<usize> = image
-        .call_refs(shell)
+        .callers(shell)
         .into_iter()
         .filter_map(|site| image.function_bounds(site))
         .filter(|&(from, to)| to.saturating_sub(from) >= 0x180)
@@ -50,6 +51,25 @@ pub fn locate_hover_bar_render(image: &Image) -> Result<usize, String> {
         .collect();
     callers.sort_unstable();
     callers.dedup();
+    if !image.arm64 {
+        // The x86 render tail-jumps into a second bar builder that calls the shell too.
+        let mut jumped_to = Vec::new();
+        for &from in &callers {
+            let Some(code) = image
+                .function_bounds(from)
+                .and_then(|(_, to)| image.read(from, to - from))
+            else {
+                continue;
+            };
+            jumped_to.extend(
+                Decoder::with_ip(64, code, from as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .filter(|ins| ins.mnemonic() == Mnemonic::Jmp)
+                    .filter_map(|ins| branch_target(image, &ins)),
+            );
+        }
+        callers.retain(|at| !jumped_to.contains(at));
+    }
     match callers[..] {
         [target] => Ok(target),
         _ => Err(format!("MessageHoverBar::render not unique ({} matches)", callers.len())),
@@ -90,7 +110,6 @@ extern "C" fn eq_message_popover_post(_out: *mut u8, ch_id: u64, msg_id: u64) {
     crate::api::extensions::record_hovered_message(message_id, ch_id, 0);
 }
 
-#[cfg(target_arch = "aarch64")]
 extern "C" fn eq_hover_bar_pre(props: *mut u8) {
     if props.is_null() || (props as usize) < 0x10000 {
         return;
@@ -98,7 +117,7 @@ extern "C" fn eq_hover_bar_pre(props: *mut u8) {
     if !crate::api::settings_model::get_or("plugins.ShowAllMessageButtons.enabled", false) {
         return;
     }
-    // SAFETY: `props` is `&HoverBarProps` passed as `x0` to `MessageHoverBar::render`.
+    // SAFETY: `props` is `&HoverBarProps` passed as `x0` (`rcx` or `rdi` on x86) to `MessageHoverBar::render`.
     // Verified field offsets on live binary (`0x103e59558`):
     //   +49 = show_quick_reacts, +52 = show_delete, +68 = can_add_reaction, +69 = can_edit.
     unsafe {
@@ -170,6 +189,81 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "x86_64")]
+extern "C" {
+    fn eq_hover_bar_entry();
+}
+
+// The render tail-jumps, which arguments::forwards cannot follow, so this keeps every argument register and the stack.
+#[cfg(all(target_arch = "x86_64", windows))]
+core::arch::global_asm!(
+    ".globl eq_hover_bar_entry",
+    ".p2align 4",
+    "eq_hover_bar_entry:",
+    "    push rcx",
+    "    push rdx",
+    "    push r8",
+    "    push r9",
+    "    sub rsp, 0x68",
+    "    movdqu [rsp + 0x20], xmm0",
+    "    movdqu [rsp + 0x30], xmm1",
+    "    movdqu [rsp + 0x40], xmm2",
+    "    movdqu [rsp + 0x50], xmm3",
+    "    call {hb_pre}",
+    "    movdqu xmm0, [rsp + 0x20]",
+    "    movdqu xmm1, [rsp + 0x30]",
+    "    movdqu xmm2, [rsp + 0x40]",
+    "    movdqu xmm3, [rsp + 0x50]",
+    "    add rsp, 0x68",
+    "    pop r9",
+    "    pop r8",
+    "    pop rdx",
+    "    pop rcx",
+    "    jmp qword ptr [rip + {hb_tramp}]",
+    hb_pre = sym eq_hover_bar_pre,
+    hb_tramp = sym HOVER_BAR_TRAMP,
+);
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+core::arch::global_asm!(
+    ".globl eq_hover_bar_entry",
+    ".p2align 4",
+    "eq_hover_bar_entry:",
+    "    push rdi",
+    "    push rsi",
+    "    push rdx",
+    "    push rcx",
+    "    push r8",
+    "    push r9",
+    "    sub rsp, 0x88",
+    "    movdqu [rsp], xmm0",
+    "    movdqu [rsp + 0x10], xmm1",
+    "    movdqu [rsp + 0x20], xmm2",
+    "    movdqu [rsp + 0x30], xmm3",
+    "    movdqu [rsp + 0x40], xmm4",
+    "    movdqu [rsp + 0x50], xmm5",
+    "    movdqu [rsp + 0x60], xmm6",
+    "    movdqu [rsp + 0x70], xmm7",
+    "    call {hb_pre}",
+    "    movdqu xmm0, [rsp]",
+    "    movdqu xmm1, [rsp + 0x10]",
+    "    movdqu xmm2, [rsp + 0x20]",
+    "    movdqu xmm3, [rsp + 0x30]",
+    "    movdqu xmm4, [rsp + 0x40]",
+    "    movdqu xmm5, [rsp + 0x50]",
+    "    movdqu xmm6, [rsp + 0x60]",
+    "    movdqu xmm7, [rsp + 0x70]",
+    "    add rsp, 0x88",
+    "    pop r9",
+    "    pop r8",
+    "    pop rcx",
+    "    pop rdx",
+    "    pop rsi",
+    "    pop rdi",
+    "    jmp qword ptr [rip + {hb_tramp}]",
+    hb_pre = sym eq_hover_bar_pre,
+    hb_tramp = sym HOVER_BAR_TRAMP,
+);
+
+#[cfg(target_arch = "x86_64")]
 type Render = extern "C-unwind" fn(*mut u8, *const u8, usize, usize, f32, usize) -> *mut u8;
 
 #[cfg(target_arch = "x86_64")]
@@ -214,10 +308,8 @@ pub fn install(image: &Image) -> String {
         "message_popover: hooked message hover toolbar at {:#x}",
         target - image.base
     );
-    #[cfg(target_arch = "x86_64")]
-    msg.push_str(" (MessageHoverBar is arm64 only)");
-    #[cfg(target_arch = "aarch64")]
     if let Ok(hb) = locate_hover_bar_render(image) {
+        // SAFETY: `hb` is `MessageHoverBar::render`, and its entry keeps every argument register before it jumps on.
         if let Ok(h) = unsafe { Hook::install(hb, eq_hover_bar_entry as *const () as usize, &HOVER_BAR_TRAMP) } {
             std::mem::forget(h);
             msg.push_str(&format!(" (+ MessageHoverBar at {:#x})", hb - image.base));

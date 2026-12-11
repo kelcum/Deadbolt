@@ -9,7 +9,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use iced_x86::{Decoder, DecoderOptions, MemorySize, Mnemonic, OpKind};
+use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use serde_json::json;
 
 use crate::api::extensions;
@@ -42,10 +42,31 @@ pub struct Targets {
     pub menu_item_new: usize,
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+struct Leyline {
+    row_new: usize,
+    push: usize,
+    danger: usize,
+    check: Option<usize>,
+}
+
+#[cfg(target_arch = "x86_64")]
+#[repr(C, align(8))]
+struct LeylineRow([u8; LEYLINE_ROW_LIMIT]);
+
+const LEYLINE_ROW_LIMIT: usize = 0x800;
+#[cfg(target_arch = "x86_64")]
+const LEYLINE_ID_PREFIX: &str = "equicord-menu-";
+
 static MENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static MENU_EXTEND_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static GUILD_CLICK_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static LEYLINE: std::sync::OnceLock<Leyline> = std::sync::OnceLock::new();
+#[cfg(target_arch = "x86_64")]
+static LEYLINE_ACTIONS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static CHAT_MSG_MENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static GROW_ONE: AtomicUsize = AtomicUsize::new(0);
 static MENU_ITEM_NEW: AtomicUsize = AtomicUsize::new(0);
@@ -719,6 +740,15 @@ unsafe fn build_menu_item(item_new: usize, label_static: &'static str, meta: &se
     }
 }
 
+fn action_value(meta: &serde_json::Value) -> Option<String> {
+    match &meta["value"] {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
 unsafe fn build_action_entry(
     item_new: usize,
     cb_target: &'static str,
@@ -727,13 +757,7 @@ unsafe fn build_action_entry(
     label_static: &'static str,
     meta: &serde_json::Value,
 ) -> MenuEntry {
-    let val_owned: Option<String> = match &meta["value"] {
-        serde_json::Value::String(s) => Some(s.clone()),
-        serde_json::Value::Number(n) => Some(n.to_string()),
-        serde_json::Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    };
-    let cb_ptr = callback_for(cb_target, owner, id, label_static, val_owned.as_deref());
+    let cb_ptr = callback_for(cb_target, owner, id, label_static, action_value(meta).as_deref());
     let mut entry = MenuEntry([0u8; ENTRY_SIZE]);
     entry.0[0..8].copy_from_slice(&2u64.to_le_bytes()); // MenuEntry::Action
     entry.0[8..16].copy_from_slice(&0u64.to_le_bytes()); // Rc callback variant
@@ -1242,7 +1266,6 @@ fn transform_menu_vec_inner(vec: *mut RawVecMenuEntry) -> Option<&'static str> {
     .flatten()
 }
 
-#[cfg(target_arch = "aarch64")]
 fn strip_custom_header_from_vec(vec: *mut RawVecMenuEntry) {
     if vec.is_null() {
         return;
@@ -1287,8 +1310,7 @@ extern "C" fn eq_transform_menu_vec(vec: *mut RawVecMenuEntry) {
     let _ = transform_menu_vec_inner(vec);
 }
 
-#[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[cfg_attr(target_arch = "aarch64", no_mangle)]
 extern "C" fn eq_transform_menu_extend(dst: *mut RawVecMenuEntry, src: *mut RawVecMenuEntry) {
     let target = transform_menu_vec_inner(src);
     if target == Some("message") {
@@ -1742,6 +1764,33 @@ pub fn locate_entity_capture_arm64(image: &Image) -> EntityCaptureTargets {
 }
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn at_column_x86(image: &Image, file: &[u8], col: u32) -> Result<usize, String> {
+    match image.functions_at_column(file, col)[..] {
+        [(start, _)] => Ok(start),
+        ref found => Err(format!(
+            "{}:{col} is in {} functions",
+            String::from_utf8_lossy(file),
+            found.len()
+        )),
+    }
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn outside_calls_x86(image: &Image, function: usize) -> Vec<(usize, usize)> {
+    let Some((start, end)) = image.function_bounds(function) else {
+        return Vec::new();
+    };
+    let Some(code) = image.read(start, end - start) else {
+        return Vec::new();
+    };
+    Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
+        .into_iter()
+        .filter_map(|ins| Some((ins.ip() as usize, gpui::call_target(image, &ins)?)))
+        .filter(|(_, target)| !(start..end).contains(target))
+        .collect()
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn locate_builders_x86(image: &Image) -> [(&'static str, Result<usize, String>); 5] {
     let anchored = |key: &[u8]| {
         let site = gpui::anchor(image, key)?;
@@ -1749,24 +1798,16 @@ fn locate_builders_x86(image: &Image) -> [(&'static str, Result<usize, String>);
             .function_start(site)
             .ok_or_else(|| format!("no function around {site:#x}"))
     };
-    let at_column = |file: &[u8], col: u32| match image.functions_at_column(file, col)[..] {
-        [(start, _)] => Ok(start),
-        ref found => Err(format!(
-            "{}:{col} is in {} functions",
-            String::from_utf8_lossy(file),
-            found.len()
-        )),
-    };
     [
         ("message", anchored(b"message_context_menu")),
         ("user", anchored(b"guild channel user menu")),
         (
             "channel",
-            at_column(b"discord-desktop-channel-list/src/channel_menu.rs", 84),
+            at_column_x86(image, b"discord-desktop-channel-list/src/channel_menu.rs", 84),
         ),
         (
             "gdm",
-            at_column(b"discord-desktop-friends/src/nav/menus/group_dm.rs", 15),
+            at_column_x86(image, b"discord-desktop-friends/src/nav/menus/group_dm.rs", 15),
         ),
         ("guild", anchored(b"[STAFF] Test Guild Report")),
     ]
@@ -1775,31 +1816,18 @@ fn locate_builders_x86(image: &Image) -> [(&'static str, Result<usize, String>);
 // `MenuItem::new` is the first call of the submenu row built just before `message-details`.
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn locate_rows_x86(image: &Image, message: usize) -> Result<(usize, usize), String> {
-    let outside_calls = |function: usize| -> Vec<(usize, usize)> {
-        let Some((start, end)) = image.function_bounds(function) else {
-            return Vec::new();
-        };
-        let Some(code) = image.read(start, end - start) else {
-            return Vec::new();
-        };
-        Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
-            .into_iter()
-            .filter_map(|ins| Some((ins.ip() as usize, gpui::call_target(image, &ins)?)))
-            .filter(|(_, target)| !(start..end).contains(target))
-            .collect()
-    };
     let site = gpui::anchor(image, b"message-details")?;
     if image.function_start(site) != Some(message) {
         return Err(format!("message-details is outside the message menu, at {site:#x}"));
     }
-    let calls = outside_calls(message);
+    let calls = outside_calls_x86(image, message);
     let submenu = calls
         .iter()
         .rev()
         .find(|(at, _)| *at < site)
         .ok_or("no submenu row before message-details")?
         .1;
-    let menu_item_new = outside_calls(submenu)
+    let menu_item_new = outside_calls_x86(image, submenu)
         .first()
         .ok_or_else(|| format!("the submenu row at {submenu:#x} calls nothing"))?
         .1;
@@ -1837,6 +1865,166 @@ fn locate_rows_x86(image: &Image, message: usize) -> Result<(usize, usize), Stri
         })
         .ok_or("no Vec<MenuEntry>::push after message-details")?;
     Ok((grow_one, menu_item_new))
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn locate_extend_x86(image: &Image, message: usize) -> Result<usize, String> {
+    let mut shared: Option<HashSet<usize>> = None;
+    for site in image.call_refs(message) {
+        let Some(code) = image.read(site, 0x80) else {
+            continue;
+        };
+        let found: HashSet<usize> = Decoder::with_ip(64, code, site as u64, DecoderOptions::NONE)
+            .into_iter()
+            .filter_map(|ins| gpui::call_target(image, &ins))
+            .filter(|&target| {
+                target != message
+                    && image
+                        .function_bounds(target)
+                        .is_some_and(|(start, end)| start == target && end - start <= 0x40)
+                    && image.read(target, 0x40).is_some_and(|body| {
+                        Decoder::with_ip(64, body, target as u64, DecoderOptions::NONE)
+                            .into_iter()
+                            .any(|ins| {
+                                ins.mnemonic() == Mnemonic::Imul
+                                    && ins.op_count() == 3
+                                    && ins.immediate(2) as usize == ENTRY_SIZE
+                            })
+                    })
+            })
+            .collect();
+        shared = Some(match shared {
+            Some(before) => before.intersection(&found).copied().collect(),
+            None => found,
+        });
+    }
+    match shared.unwrap_or_default().into_iter().collect::<Vec<_>>()[..] {
+        [extend] => Ok(extend),
+        ref found => Err(format!(
+            "Vec<MenuEntry>::extend after the message menu not unique ({} matches)",
+            found.len()
+        )),
+    }
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn locate_from_entries_x86(image: &Image, gdm: usize) -> Result<usize, String> {
+    let mut found: Vec<usize> = outside_calls_x86(image, gdm)
+        .into_iter()
+        .filter_map(|(_, call)| {
+            let first = Decoder::with_ip(64, image.read(call, 16)?, call as u64, DecoderOptions::NONE).decode();
+            let target = match (first.mnemonic(), first.op0_kind()) {
+                (Mnemonic::Jmp, OpKind::NearBranch64) => first.near_branch_target() as usize,
+                (Mnemonic::Jmp, OpKind::Memory) if first.is_ip_rel_memory_operand() => {
+                    usize::from_le_bytes(image.read(first.ip_rel_memory_address() as usize, 8)?.try_into().ok()?)
+                }
+                _ => call,
+            };
+            let (start, end) = image
+                .function_bounds(target)
+                .filter(|&(start, end)| start == target && end - start <= 0x1000)?;
+            let (mut stride, mut separator) = (false, false);
+            for ins in Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE) {
+                stride |=
+                    ins.mnemonic() == Mnemonic::Imul && ins.op_count() == 3 && ins.immediate(2) as usize == ENTRY_SIZE;
+                separator |= ins.mnemonic() == Mnemonic::Cmp
+                    && ins.op_count() == 2
+                    && !matches!(ins.op1_kind(), OpKind::Register | OpKind::Memory)
+                    && ins.immediate(1) == 4;
+            }
+            (stride && separator).then_some(target)
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    match found[..] {
+        [collapse] => Ok(collapse),
+        ref found => Err(format!("Menu::from_entries not unique ({} matches)", found.len())),
+    }
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn byte_store(ins: &Instruction, value: Option<u8>) -> Option<usize> {
+    let stored = match value {
+        Some(value) => ins.op1_kind() == OpKind::Immediate8 && ins.immediate8() == value,
+        None => ins.op1_kind() == OpKind::Register,
+    };
+    (ins.mnemonic() == Mnemonic::Mov
+        && ins.op0_kind() == OpKind::Memory
+        && ins.memory_size() == MemorySize::UInt8
+        && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
+        && stored)
+        .then(|| ins.memory_displacement64() as usize)
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn locate_leyline_x86(image: &Image, guild: usize) -> Result<Leyline, String> {
+    let site = gpui::anchor(image, b"[STAFF] Test Guild Report")?;
+    let calls = outside_calls_x86(image, guild);
+    let after: Vec<(usize, usize)> = calls.iter().copied().filter(|(at, _)| *at > site).collect();
+    let &(call, row_new) = after.first().ok_or("no row after the staff report label")?;
+    let danger = image
+        .read(call, 0x40)
+        .and_then(|code| {
+            Decoder::with_ip(64, code, call as u64, DecoderOptions::NONE)
+                .into_iter()
+                .find_map(|ins| byte_store(&ins, Some(2)))
+        })
+        .ok_or("the staff report row is not made red")?;
+    let (push, size) = after[1..]
+        .iter()
+        .take(3)
+        .find_map(|&(_, push)| {
+            let code = image.read(push, 0x60)?;
+            Decoder::with_ip(64, code, push as u64, DecoderOptions::NONE)
+                .into_iter()
+                .find(|ins| ins.mnemonic() == Mnemonic::Imul && ins.op_count() == 3)
+                .map(|ins| (push, ins.immediate(2) as usize))
+        })
+        .ok_or("no row push after the staff report row")?;
+    if size == ENTRY_SIZE {
+        return Err("the server menu holds mana rows".to_owned());
+    }
+    if danger >= size || size > LEYLINE_ROW_LIMIT {
+        return Err(format!("leyline row of {size:#x} bytes with its color at {danger:#x}"));
+    }
+    let check = image
+        .find(b"hide-muted-channels")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .find(|&at| image.function_start(at) == Some(guild))
+        .and_then(|at| calls.iter().find(|(call, _)| *call > at))
+        .and_then(|&(_, constructor)| {
+            let (start, end) = image.function_bounds(constructor)?;
+            let body: Vec<_> =
+                Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .collect();
+            body.windows(2).find_map(|pair| {
+                let offset = byte_store(&pair[0], Some(1))?;
+                (byte_store(&pair[1], None) == Some(offset + 1) && offset + 1 < size).then_some(offset)
+            })
+        });
+    Ok(Leyline {
+        row_new,
+        push,
+        danger,
+        check,
+    })
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn locate_guild_click_x86(image: &Image) -> Result<usize, String> {
+    let select = at_column_x86(image, b"discord-desktop-channel-list-view/src/guild_menu.rs", 47)?;
+    match image.callers(select)[..] {
+        [site] => image
+            .function_start(site)
+            .ok_or_else(|| format!("no function around {site:#x}")),
+        ref found => Err(format!(
+            "the server menu choice at {select:#x} has {} callers",
+            found.len()
+        )),
+    }
 }
 
 extern "C" fn record_guild_menu_id(guild_id: u64) {
@@ -2085,7 +2273,9 @@ extern "C-unwind" fn eq_message_menu_x86(
     let original: extern "C-unwind" fn(Rows, *const u8, usize, usize, usize, usize, usize, usize) -> Rows =
         unsafe { core::mem::transmute(CHAT_MSG_MENU_TRAMP.load(Ordering::Acquire)) };
     let ret = original(out, menu, a2, a3, a4, a5, a6, a7);
-    transform_menu_vec_inner(out);
+    if MENU_EXTEND_TRAMP.load(Ordering::Acquire) == 0 {
+        transform_menu_vec_inner(out);
+    }
     ret
 }
 
@@ -2136,7 +2326,110 @@ extern "C-unwind" fn eq_guild_menu_x86(out: usize, a1: usize, guild_id: u64, a3:
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(usize, usize, u64, usize, usize) -> usize =
         unsafe { core::mem::transmute(GUILD_MENU_TRAMP.load(Ordering::Acquire)) };
-    original(out, a1, guild_id, a3, a4)
+    let ret = original(out, a1, guild_id, a3, a4);
+    let Some(leyline) = LEYLINE.get() else {
+        return ret;
+    };
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let ctx = extensions::live_context();
+        let items: Vec<_> = select_menu_entries(extensions::all_entries(), "guild-context", MAX_INJECTED_ITEMS)
+            .into_iter()
+            .filter(|ext| entry_matches_context(&ext.meta, &ctx, None))
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        // SAFETY: row_new is the leyline row constructor called right after the staff report label.
+        let row_new: extern "C" fn(*mut u8, *const u8, usize, *const u8, usize) =
+            unsafe { core::mem::transmute(leyline.row_new) };
+        // SAFETY: push is the leyline Vec push that takes the staff report row.
+        let push: extern "C" fn(usize, *const u8) = unsafe { core::mem::transmute(leyline.push) };
+        let mut separator = LeylineRow([0; LEYLINE_ROW_LIMIT]);
+        separator.0[..8].copy_from_slice(&4u64.to_le_bytes());
+        push(out, separator.0.as_ptr());
+        for (i, ext) in items.into_iter().enumerate() {
+            if i > 0 && ext.meta["separatorBefore"].as_bool() == Some(true) {
+                push(out, separator.0.as_ptr());
+            }
+            let label = intern_str(entry_label(&ext));
+            let target = if ext.target.is_empty() {
+                "guild-context"
+            } else {
+                intern_str(&ext.target)
+            };
+            let action = callback_for(target, &ext.owner, &ext.id, label, action_value(&ext.meta).as_deref()) as usize;
+            let index = {
+                let mut actions = LEYLINE_ACTIONS.lock().unwrap_or_else(|e| e.into_inner());
+                actions.iter().position(|&known| known == action).unwrap_or_else(|| {
+                    actions.push(action);
+                    actions.len() - 1
+                })
+            };
+            let id = format!("{LEYLINE_ID_PREFIX}{index}");
+            let mut row = LeylineRow([0; LEYLINE_ROW_LIMIT]);
+            row_new(row.0.as_mut_ptr(), id.as_ptr(), id.len(), label.as_ptr(), label.len());
+            if ext.meta["danger"].as_bool() == Some(true) || ext.meta["color"].as_str() == Some("danger") {
+                row.0[leyline.danger] = 2;
+            }
+            if let (Some(checked), Some(check)) = (ext.meta["checked"].as_bool(), leyline.check) {
+                row.0[check] = 1;
+                row.0[check + 1] = u8::from(checked);
+            }
+            push(out, row.0.as_ptr());
+        }
+    }));
+    ret
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn eq_guild_click_x86(closure: *const u8, a1: usize, a2: usize, a3: usize) {
+    let ours = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the click closure holds the row id as a SharedString, then the server id.
+        let (id, guild) = unsafe {
+            (
+                read_shared_string(closure)?,
+                closure.add(0x18).cast::<u64>().read_unaligned(),
+            )
+        };
+        let index: usize = id.strip_prefix(LEYLINE_ID_PREFIX)?.parse().ok()?;
+        let action = *LEYLINE_ACTIONS.lock().unwrap_or_else(|e| e.into_inner()).get(index)?;
+        Some((action, guild))
+    }));
+    if let Ok(Some((action, guild))) = ours {
+        record_guild_menu_id(guild);
+        *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(extensions::live_context());
+        // SAFETY: action is a leaked RcMenuCallback from callback_for.
+        unsafe {
+            on_menu_click(
+                &raw const (*(action as *const RcMenuCallback)).action,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            )
+        };
+        return;
+    }
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(*const u8, usize, usize, usize) =
+        unsafe { core::mem::transmute(GUILD_CLICK_TRAMP.load(Ordering::Acquire)) };
+    original(closure, a1, a2, a3)
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn eq_menu_extend_x86(dst: Rows, src: Rows) {
+    eq_transform_menu_extend(dst, src);
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(Rows, Rows) =
+        unsafe { core::mem::transmute(MENU_EXTEND_TRAMP.load(Ordering::Acquire)) };
+    original(dst, src)
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn eq_menu_from_entries_x86(out: Rows, entries: Rows) -> Rows {
+    transform_menu_vec_inner(entries);
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(Rows, Rows) -> Rows =
+        unsafe { core::mem::transmute(MENU_TRAMP.load(Ordering::Acquire)) };
+    original(out, entries)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2152,18 +2445,57 @@ pub fn install(image: &Image) -> String {
     };
     GROW_ONE.store(grow_one, Ordering::Relaxed);
     MENU_ITEM_NEW.store(menu_item_new, Ordering::Relaxed);
+    let extend = builders[0]
+        .1
+        .clone()
+        .and_then(|message| locate_extend_x86(image, message));
+    let from_entries = builders[3]
+        .1
+        .clone()
+        .and_then(|gdm| locate_from_entries_x86(image, gdm));
+    let leyline = builders[4].1.clone().and_then(|guild| locate_leyline_x86(image, guild));
+    let guild_click = leyline.clone().and_then(|_| locate_guild_click_x86(image));
     let mut hooked = Vec::new();
-    for ((label, found), (arguments, detour, tramp)) in builders.into_iter().zip([
-        (8, eq_message_menu_x86 as *const () as usize, &CHAT_MSG_MENU_TRAMP),
-        (7, eq_user_menu_x86 as *const () as usize, &USER_MENU_TRAMP),
-        (4, eq_channel_menu_x86 as *const () as usize, &CHANNEL_MENU_TRAMP),
-        (3, eq_gdm_menu_x86 as *const () as usize, &GDM_MENU_TRAMP),
-        (5, eq_guild_menu_x86 as *const () as usize, &GUILD_MENU_TRAMP),
-    ]) {
+    for (label, found, arguments, detour, tramp) in [
+        (
+            "extend",
+            extend,
+            2,
+            eq_menu_extend_x86 as *const () as usize,
+            &MENU_EXTEND_TRAMP,
+        ),
+        (
+            "from_entries",
+            from_entries,
+            2,
+            eq_menu_from_entries_x86 as *const () as usize,
+            &MENU_TRAMP,
+        ),
+        (
+            "guild_click",
+            guild_click,
+            4,
+            eq_guild_click_x86 as *const () as usize,
+            &GUILD_CLICK_TRAMP,
+        ),
+    ]
+    .into_iter()
+    .chain(
+        builders
+            .into_iter()
+            .zip([
+                (8, eq_message_menu_x86 as *const () as usize, &CHAT_MSG_MENU_TRAMP),
+                (7, eq_user_menu_x86 as *const () as usize, &USER_MENU_TRAMP),
+                (4, eq_channel_menu_x86 as *const () as usize, &CHANNEL_MENU_TRAMP),
+                (3, eq_gdm_menu_x86 as *const () as usize, &GDM_MENU_TRAMP),
+                (5, eq_guild_menu_x86 as *const () as usize, &GUILD_MENU_TRAMP),
+            ])
+            .map(|((label, found), (arguments, detour, tramp))| (label, found, arguments, detour, tramp)),
+    ) {
         let hooked_at = found.and_then(|target| {
             crate::utils::arguments::forwards(image, target, arguments)
                 .map_err(|refusal| refusal.describe("builder"))?;
-            // SAFETY: target starts the menu builder its anchor names, and the detour forwards every argument it reads.
+            // SAFETY: target starts the function its anchor names, and the detour forwards every argument it reads.
             let hook = unsafe { Hook::install(target, detour, tramp) }?;
             std::mem::forget(hook);
             Ok(target)
@@ -2172,6 +2504,9 @@ pub fn install(image: &Image) -> String {
             Ok(at) => format!("{label}={:#x}", at - image.base),
             Err(err) => format!("{label} off: {err}"),
         });
+    }
+    if let (Ok(found), true) = (leyline, GUILD_CLICK_TRAMP.load(Ordering::Acquire) != 0) {
+        let _ = LEYLINE.set(found);
     }
     format!(
         "context_menu: hooked menu builders [{}] (grow={:#x}, item_new={:#x})",
@@ -2185,7 +2520,7 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use super::*;
     use crate::utils::image::testing::load;
-    use crate::utils::pins::Pins;
+    use crate::utils::pins::{Address, Offset, Pins};
 
     #[test]
     fn classifies_context_menu_targets() {
@@ -2291,6 +2626,38 @@ mod tests {
                 locate_rows_x86(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"));
             pins.address("rows.grow_one", grow_one);
             pins.address("rows.menu_item_new", menu_item_new);
+            let extend = locate_extend_x86(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let from_entries = locate_from_entries_x86(&image, builders[3].1.clone().unwrap())
+                .unwrap_or_else(|err| panic!("{variable}: {err}"));
+            pins.address("rows.extend", extend);
+            pins.address("rows.from_entries", from_entries);
+            for (label, target) in [("extend", extend), ("from_entries", from_entries)] {
+                assert_eq!(
+                    crate::utils::arguments::forwards(&image, target, 2),
+                    Ok(()),
+                    "{variable} {label}"
+                );
+            }
+            let leyline = locate_leyline_x86(&image, builders[4].1.clone().unwrap()).ok();
+            let guild_click = leyline.and(locate_guild_click_x86(&image).ok());
+            if let Some(click) = guild_click {
+                assert_eq!(
+                    crate::utils::arguments::forwards(&image, click, 4),
+                    Ok(()),
+                    "{variable} guild_click"
+                );
+            }
+            pins.pin(
+                "leyline.row_new",
+                leyline.map(|found| Address(found.row_new - image.base)),
+            );
+            pins.pin("leyline.push", leyline.map(|found| Address(found.push - image.base)));
+            pins.pin("leyline.danger_offset", leyline.map(|found| Offset(found.danger)));
+            pins.pin(
+                "leyline.check_offset",
+                leyline.and_then(|found| found.check).map(Offset),
+            );
+            pins.pin("leyline.guild_click", guild_click.map(|at| Address(at - image.base)));
         }
     }
 

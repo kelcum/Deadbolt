@@ -560,7 +560,7 @@ pub fn call_target(image: &Image, ins: &Instruction) -> Option<usize> {
     branch_target(image, ins)
 }
 
-pub(super) fn branch_target(image: &Image, ins: &Instruction) -> Option<usize> {
+pub fn branch_target(image: &Image, ins: &Instruction) -> Option<usize> {
     match ins.op0_kind() {
         OpKind::NearBranch64 => Some(ins.near_branch_target() as usize),
         OpKind::Memory if ins.is_ip_rel_memory_operand() => {
