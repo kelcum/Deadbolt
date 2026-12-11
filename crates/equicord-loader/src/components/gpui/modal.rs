@@ -1464,20 +1464,22 @@ fn prepare_scope(image: &Image) -> Result<usize, String> {
         let lookup = *direct_calls(image, reader, 0x10, false)?
             .first()
             .ok_or("no entity lookup")?;
-        let loads = |at: u64| {
+        let loads = |at: u64, size: MemorySize| {
             move |ins: &Instruction| {
                 ins.mnemonic() == Mnemonic::Mov
                     && ins.memory_base() == args[0]
                     && ins.memory_index() == Register::None
                     && ins.memory_displacement64() == at
-                    && ins.memory_size() == MemorySize::UInt64
+                    && ins.memory_size() == size
             }
         };
         let head: Vec<_> = code(image, lookup, 0x20)?
             .into_iter()
-            .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
+            .take_while(|ins| !matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp | Mnemonic::Ret))
             .collect();
-        if !head.iter().any(loads(0)) || !head.iter().any(loads(8)) {
+        let id = head.iter().any(loads(8, MemorySize::UInt64))
+            || (head.iter().any(loads(8, MemorySize::UInt32)) && head.iter().any(loads(12, MemorySize::UInt32)));
+        if !head.iter().any(loads(0, MemorySize::UInt64)) || !id {
             return Err(format!("{lookup:#x} does not read an app and an entity id"));
         }
         choose(callers(image, reader), Survivors::One, |site| {
@@ -2648,49 +2650,64 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
         return prepare_views_arm64(image, api);
     }
     let (args, args32) = abi(image);
-    // Download Apps builds its Modal: new, on_close, child, in that order.
-    let footer = anchor(image, b"download-apps-footer")?;
-    let calls = direct_calls(image, footer, 0x1a0, false)?;
-    let [_, _, _, modal_new, setter, modal_child, ..] = calls.as_slice() else {
-        return Err("Download Apps modal calls missing".to_owned());
+    // Folder Settings builds its Modal: new, on_close, its form, then child last before the Done button.
+    let done = anchor(image, b"folder-done")?;
+    let start = image.function_start(done).ok_or("Folder Settings outside a function")?;
+    let calls = direct_calls(image, start, done - start, false)?;
+    let copy_size = |function: usize| {
+        code(image, function, 0x200)
+            .ok()?
+            .iter()
+            .find(|ins| {
+                ins.mnemonic() == Mnemonic::Mov
+                    && ins.op0_register() == Register::ECX
+                    && ins.op1_kind() == OpKind::Immediate32
+                    && ins.immediate32() < 0x10000
+            })
+            .map(|ins| ins.immediate32() as usize)
     };
-    let modal_size = code(image, *modal_child, 0x80)?
-        .iter()
-        .find(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_register() == Register::ECX
-                && ins.op1_kind() == OpKind::Immediate32
-                && ins.immediate32() < 0x10000
-        })
-        .map(|ins| ins.immediate32() as usize)
-        .ok_or("Modal size missing")?;
 
     // The on_close setter stores the Rc and its vtable as a pair; the vtable's
     // call jumps to code that reads the close slot from the app API table.
-    let mut lea = (Register::None, 0);
-    let mut stores = Vec::new();
-    for ins in code(image, *setter, 0x200)? {
-        if ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == Register::RIP {
-            lea = (ins.op0_register(), ins.memory_displacement64() as usize);
-        } else if ins.mnemonic() == Mnemonic::Mov
-            && ins.op0_kind() == OpKind::Memory
-            && ins.op1_kind() == OpKind::Register
-            && ins.memory_base() != Register::RSP
-            && ins.memory_base() != Register::RBP
-        {
-            let vtable = if ins.op1_register() == lea.0 { lea.1 } else { 0 };
-            stores.push((ins.memory_displacement64() as usize, vtable));
-        }
-    }
-    let (on_close, vtable) = stores
+    let (at, on_close, vtable) = calls
         .iter()
-        .find_map(|&(at, _)| {
-            stores
-                .iter()
-                .find(|&&(next, vtable)| next == at + 8 && vtable != 0)
-                .map(|&(_, vtable)| (at, vtable))
+        .enumerate()
+        .skip(1)
+        .find_map(|(at, &setter)| {
+            let mut lea = (Register::None, 0);
+            let mut stores = Vec::new();
+            for ins in code(image, setter, 0x200).ok()? {
+                if ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == Register::RIP {
+                    lea = (ins.op0_register(), ins.memory_displacement64() as usize);
+                } else if ins.mnemonic() == Mnemonic::Mov
+                    && ins.op0_kind() == OpKind::Memory
+                    && ins.op1_kind() == OpKind::Register
+                    && ins.memory_base() != Register::RSP
+                    && ins.memory_base() != Register::RBP
+                {
+                    let vtable = if ins.op1_register() == lea.0 { lea.1 } else { 0 };
+                    stores.push((ins.memory_displacement64() as usize, vtable));
+                }
+            }
+            let (field, vtable) = stores.iter().find_map(|&(field, _)| {
+                stores
+                    .iter()
+                    .find(|&&(next, vtable)| Some(next) == field.checked_add(8) && vtable != 0)
+                    .map(|&(_, vtable)| (field, vtable))
+            })?;
+            let call = usize::from_le_bytes(image.read(vtable + 0x20, 8)?.try_into().ok()?);
+            let shim = code(image, call, 3).ok()?;
+            let mov = shim.first()?;
+            (mov.mnemonic() == Mnemonic::Mov && mov.op0_register() == args[1] && mov.op1_register() == args[2])
+                .then_some((at, field, vtable))
         })
         .ok_or("Modal on_close field missing")?;
+    let modal_new = &calls[at - 1];
+    let modal_size = copy_size(calls[at]).ok_or("Modal size missing")?;
+    let modal_child = calls[at + 1..]
+        .iter()
+        .rfind(|&&call| copy_size(call) == Some(modal_size))
+        .ok_or("Modal child missing")?;
     let call = image
         .read(vtable + 0x20, 8)
         .map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()))
@@ -2729,7 +2746,7 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
 
     // Every view modal wrapper loads the open slot right before the type name.
     let mut opens: Vec<usize> = image
-        .find(b"discord_desktop_user_settings::nav::download_apps::DownloadAppsModal")
+        .find(b"discord_desktop_guild_rail::rail::folder_settings::FolderSettings")
         .into_iter()
         .flat_map(|string| image.lea_refs(string))
         .filter_map(|site| {
@@ -3220,7 +3237,10 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
     let (args, _) = abi(image);
     // The settings section reads its user view entity, clones the view's
     // workspace handle and updates that view through update_entity.
-    let section = code(image, settings_section, 0x1000)?;
+    let (start, end) = image
+        .function_bounds(settings_section)
+        .ok_or("settings section has no unwind info")?;
+    let section = code(image, start, end - start)?;
     let calls: Vec<(usize, usize)> = section
         .iter()
         .enumerate()
@@ -3300,62 +3320,78 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
         _ => return Err("settings update_entity not unique".to_owned()),
     };
 
-    // Reset Voice and Video Settings builds a confirm body, then hands it to
-    // the app API's confirm modal slot from its wrapper.
-    let body_key = b"RESET_VOICE_SETTINGS_BODY";
+    // Reset Voice and Video Settings and other confirm dialogs build a confirm
+    // body, then hand it to the app API's confirm modal slot from a wrapper.
     let resets: Vec<usize> = image
         .find(b"RESET_VOICE_AND_VIDEO_SETTINGS")
         .into_iter()
         .flat_map(|at| image.lea_refs(at))
         .chain(
-            image
-                .find(body_key)
-                .into_iter()
-                .flat_map(|at| image.pointer_refs(at))
-                .filter(|&record| image.read(record + 8, 8) == Some(&body_key.len().to_le_bytes()[..]))
-                .flat_map(|record| image.lea_refs(record)),
+            [
+                &b"RESET_VOICE_SETTINGS_BODY"[..],
+                b"SWITCH_SUBSYSTEM_BODY",
+                b"USER_SETTINGS_VOICE_SYSTEM_PICKER_RESTART_REQUIRED_BODY",
+                b"E2EE_CLEAR_VERIFICATION_CONFIRM_SUBTITLE",
+            ]
+            .into_iter()
+            .flat_map(|body_key| {
+                image
+                    .find(body_key)
+                    .into_iter()
+                    .flat_map(|at| image.pointer_refs(at))
+                    .filter(|&record| image.read(record + 8, 8) == Some(&body_key.len().to_le_bytes()[..]))
+                    .flat_map(|record| image.lea_refs(record))
+                    .collect::<Vec<_>>()
+            }),
         )
         .collect();
-    let [reset] = resets[..] else {
-        return Err(format!("reset voice settings not unique ({} matches)", resets.len()));
-    };
-    let (builder, wrapper, api, confirm, body) = direct_calls(image, reset, 0x100, false)?
+    let walked: Vec<(usize, usize, usize, usize, usize)> = resets
         .into_iter()
-        .find_map(|opener| {
-            let calls = direct_calls(image, opener, 0x80, false).ok()?;
-            let [builder, wrapper, ..] = calls.as_slice() else {
-                return None;
-            };
-            let wrapper_code = code(image, *wrapper, 0x80).ok()?;
-            let at = wrapper_code.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
-            let api = direct_calls(image, wrapper_code[at].ip() as usize, wrapper_code[at].len(), false)
-                .ok()?
-                .pop()?;
-            let rest = &wrapper_code[at + 1..];
-            let confirm = rest
-                .iter()
-                .find(|ins| {
-                    ins.mnemonic() == Mnemonic::Mov
-                        && ins.op1_kind() == OpKind::Memory
-                        && ins.memory_base() == Register::RAX
-                })?
-                .memory_displacement64() as usize;
-            let body = rest
-                .windows(2)
-                .find_map(|pair| match (pair[0].mnemonic(), pair[1].mnemonic()) {
-                    (Mnemonic::Push, Mnemonic::Pop) if pair[1].op0_register() == Register::RCX => {
-                        Some(pair[0].immediate8to64() as usize)
-                    }
-                    (Mnemonic::Mov, _)
-                        if pair[0].op0_register() == Register::ECX && pair[0].op1_kind() == OpKind::Immediate32 =>
-                    {
-                        Some(pair[0].immediate32() as usize)
-                    }
-                    _ => None,
-                })?;
-            Some((*builder, *wrapper, api, confirm, body))
+        .filter_map(|reset| {
+            direct_calls(image, reset, 0x100, false).ok()?.into_iter().find_map(|opener| {
+                let calls = direct_calls(image, opener, 0x80, false).ok()?;
+                let [builder, wrapper, ..] = calls.as_slice() else {
+                    return None;
+                };
+                let wrapper_code = code(image, *wrapper, 0x80).ok()?;
+                let at = wrapper_code.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
+                let api = direct_calls(image, wrapper_code[at].ip() as usize, wrapper_code[at].len(), false)
+                    .ok()?
+                    .pop()?;
+                let rest = &wrapper_code[at + 1..];
+                let confirm = rest
+                    .iter()
+                    .find(|ins| {
+                        ins.mnemonic() == Mnemonic::Mov
+                            && ins.op1_kind() == OpKind::Memory
+                            && ins.memory_base() == Register::RAX
+                    })?
+                    .memory_displacement64() as usize;
+                let body = rest
+                    .windows(2)
+                    .find_map(|pair| match (pair[0].mnemonic(), pair[1].mnemonic()) {
+                        (Mnemonic::Push, Mnemonic::Pop) if pair[1].op0_register() == Register::RCX => {
+                            Some(pair[0].immediate8to64() as usize)
+                        }
+                        (Mnemonic::Mov, _)
+                            if pair[0].op0_register() == Register::ECX && pair[0].op1_kind() == OpKind::Immediate32 =>
+                        {
+                            Some(pair[0].immediate32() as usize)
+                        }
+                        _ => None,
+                    })?;
+                Some((*builder, *wrapper, api, confirm, body))
+            })
         })
-        .ok_or("confirm modal API missing")?;
+        .collect();
+    let [(builder, wrapper, api, confirm, body), ..] = walked[..] else {
+        return Err("confirm modal API missing".to_owned());
+    };
+    if walked.iter().any(|&(other, _, other_api, other_confirm, other_body)| {
+        (other, other_api, other_confirm, other_body) != (builder, api, confirm, body)
+    }) {
+        return Err("confirm dialogs disagree on the confirm modal API".to_owned());
+    }
     if body > 0x100 || confirm > 0x4000 {
         return Err("confirm modal API layout changed".to_owned());
     }

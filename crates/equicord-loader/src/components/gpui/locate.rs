@@ -126,7 +126,9 @@ impl Raster {
             let fourth = decode(image, site, 0x20)?
                 .into_iter()
                 .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
-                .filter(|ins| ins.op0_register() == args[3] && ins.op1_kind() == OpKind::Memory)
+                .filter(|ins| {
+                    ins.op0_register() == args[3] && matches!(ins.op1_kind(), OpKind::Memory | OpKind::Register)
+                })
                 .find_map(|ins| match ins.mnemonic() {
                     Mnemonic::Lea if ins.is_ip_rel_memory_operand() => Some(RasterArg::Location),
                     Mnemonic::Mov if !ins.is_ip_rel_memory_operand() => Some(RasterArg::App),
