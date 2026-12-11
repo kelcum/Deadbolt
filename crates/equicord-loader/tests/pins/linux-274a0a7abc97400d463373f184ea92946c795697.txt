@@ -1,0 +1,3 @@
+# Locator pins for linux build 274a0a7abc97400d463373f184ea92946c795697.
+# Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+gate.access = 0xff104a4

@@ -38,10 +38,11 @@ fn access(image: &Image) -> Result<usize, String> {
     };
     let calls = image.calls_in(start, end);
     let mut found = Vec::new();
-    for &(_, wrapper) in &calls {
-        let Some((from, to)) = image.function_bounds(wrapper).filter(|&(from, _)| from == wrapper) else {
-            continue;
-        };
+    // Builds that inline the wrapper compare the access fn's result in the blocked function itself.
+    let wrappers = calls
+        .iter()
+        .filter_map(|&(_, wrapper)| image.function_bounds(wrapper).filter(|&(from, _)| from == wrapper));
+    for (from, to) in std::iter::once((start, end)).chain(wrappers) {
         for (site, target) in image.calls_in(from, to) {
             if !calls.iter().any(|&(_, called)| called == target) {
                 continue;

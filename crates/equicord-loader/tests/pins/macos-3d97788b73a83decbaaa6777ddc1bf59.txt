@@ -1,0 +1,3 @@
+# Locator pins for macos build 3d97788b73a83decbaaa6777ddc1bf59.
+# Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+gate.access = 0x5b218cc

@@ -1,0 +1,3 @@
+# Locator pins for windows build df5bd19f-1fc58000-1fc5377c.
+# Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+gate.access = 0x767c8bf
