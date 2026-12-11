@@ -184,12 +184,7 @@ pub fn parse_update(bytes: &[u8]) -> Result<Package, ManifestError> {
 
 #[derive(Deserialize)]
 struct RawPhoenixIndex {
-    latest: RawLatest,
-}
-
-#[derive(Deserialize)]
-struct RawLatest {
-    phoenix: BTreeMap<String, BTreeMap<String, RawPhoenixTarget>>,
+    phoenix: BTreeMap<String, BTreeMap<String, BTreeMap<String, Option<RawPhoenixTarget>>>>,
 }
 
 #[derive(Deserialize)]
@@ -205,10 +200,11 @@ pub fn parse_phoenix_index(bytes: &[u8], target: crate::target::Target) -> Resul
         column: err.column(),
     })?;
     let entry = raw
-        .latest
         .phoenix
-        .get(target.os.server_name())
+        .get(&crate::template::channel())
+        .and_then(|platforms| platforms.get(target.os.server_name()))
         .and_then(|arches| arches.get(target.arch.server_name()))
+        .and_then(Option::as_ref)
         .ok_or_else(|| ManifestError::MissingPhoenixTarget(target.to_string()))?;
     if !entry.url.starts_with("https://") {
         return Err(ManifestError::NotHttps);

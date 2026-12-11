@@ -1029,9 +1029,9 @@ mod tests {
         assert_eq!(
             addresses,
             [
-                "https://example.invalid/development/win-x64.json",
-                "https://example.invalid/development/linux-x64.json",
-                "https://example.invalid/development/osx-arm64.json",
+                "https://example.invalid/canary/win-x64.json",
+                "https://example.invalid/canary/linux-x64.json",
+                "https://example.invalid/canary/osx-arm64.json",
             ]
         );
         assert_eq!(
@@ -1044,11 +1044,11 @@ mod tests {
         );
         assert_eq!(
             written,
-            "::add-mask::https://example.invalid/development/win-x64.json\n\
+            "::add-mask::https://example.invalid/canary/win-x64.json\n\
              ::add-mask::https://packages.invalid/win-x64/full.distro\n\
-             ::add-mask::https://example.invalid/development/linux-x64.json\n\
+             ::add-mask::https://example.invalid/canary/linux-x64.json\n\
              ::add-mask::https://packages.invalid/linux-x64/full.distro\n\
-             ::add-mask::https://example.invalid/development/osx-arm64.json\n\
+             ::add-mask::https://example.invalid/canary/osx-arm64.json\n\
              ::add-mask::https://packages.invalid/osx-arm64/full.distro\n"
         );
     }

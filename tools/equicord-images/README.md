@@ -24,7 +24,8 @@ The update server's address is not in the repository. Put its address in
 `tools/equicord-images/manifest-url.local` (git ignores that file), or set
 `EQUICORD_IMAGES_MANIFEST_URL`. Use either a manifest template with
 `{platform}`, `{arch}` and `{channel}`, or a direct Discord Tracker index URL.
-For the tracker, the tool reads `latest.phoenix` and selects the requested
+For the tracker, the tool reads `phoenix.canary` (set `EQUICORD_IMAGES_CHANNEL` to `development`, `ptb`
+or `stable` for another channel) and selects the requested
 platform and architecture. Without either address, the tool stops and says
 which file to create.
 

@@ -6,7 +6,12 @@ use crate::target::Target;
 
 pub const LOCAL_FILE: &str = "manifest-url.local";
 pub const ENV_VAR: &str = "EQUICORD_IMAGES_MANIFEST_URL";
-pub const CHANNEL: &str = "development";
+pub const CHANNEL: &str = "canary";
+pub const CHANNEL_VAR: &str = "EQUICORD_IMAGES_CHANNEL";
+
+pub fn channel() -> String {
+    std::env::var(CHANNEL_VAR).unwrap_or_else(|_| CHANNEL.to_owned())
+}
 
 const PLACEHOLDERS: [&str; 3] = ["{platform}", "{arch}", "{channel}"];
 
@@ -86,7 +91,7 @@ impl ManifestTemplate {
         self.0
             .replace("{platform}", target.os.server_name())
             .replace("{arch}", target.arch.server_name())
-            .replace("{channel}", CHANNEL)
+            .replace("{channel}", &channel())
     }
 }
 
@@ -164,14 +169,14 @@ mod tests {
                 os: Os::Macos,
                 arch: Arch::Arm64
             }),
-            "https://example.invalid/development/osx-arm64.json"
+            "https://example.invalid/canary/osx-arm64.json"
         );
         assert_eq!(
             template.address(Target {
                 os: Os::Windows,
                 arch: Arch::X64
             }),
-            "https://example.invalid/development/win-x64.json"
+            "https://example.invalid/canary/win-x64.json"
         );
     }
 
@@ -187,11 +192,11 @@ mod tests {
         let from_file = ManifestTemplate::load(&file, None).unwrap();
         assert_eq!(
             from_file.address(linux),
-            "https://example.invalid/development/linux-x64.json"
+            "https://example.invalid/canary/linux-x64.json"
         );
         let env = OsString::from("https://other.invalid/{platform}/{arch}/{channel}");
         let from_env = ManifestTemplate::load(&file, Some(env)).unwrap();
-        assert_eq!(from_env.address(linux), "https://other.invalid/linux/x64/development");
+        assert_eq!(from_env.address(linux), "https://other.invalid/linux/x64/canary");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
