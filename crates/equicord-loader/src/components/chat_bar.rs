@@ -23,7 +23,7 @@ use crate::utils::image::Image;
 static COMPOSER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_CHAT_BUTTONS: usize = 12;
-const ARGUMENTS: usize = 4;
+const ARGUMENTS: usize = 6;
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
@@ -71,17 +71,26 @@ pub fn locate_composer_render(image: &Image) -> Result<usize, String> {
 }
 
 fn entry(image: &Image) -> Result<usize, String> {
+    let render = locate_composer_render(image)?;
     if image.arm64 {
-        return locate_composer_render(image);
+        return Ok(render);
     }
-    let found: Vec<usize> = functions_referencing(image, b"STICKER_BUTTON_LABEL")
+    // The argument check refuses ComposerPane::render (a local read through an index register), not its one wrapper.
+    let mut callers: Vec<(usize, usize)> = image
+        .callers(render)
         .into_iter()
+        .filter_map(|site| image.function_bounds(site))
         .collect();
-    let [target] = found[..] else {
-        return Err(format!("sticker button builder not unique ({} matches)", found.len()));
+    callers.sort_unstable();
+    callers.dedup();
+    let [(wrapper, end)] = callers[..] else {
+        return Err(format!("ComposerPane::render has {} callers, expected one wrapper", callers.len()));
     };
-    arguments::forwards(image, target, ARGUMENTS).map_err(|refusal| refusal.describe("sticker button builder"))?;
-    Ok(target)
+    if end - wrapper > 0x80 {
+        return Err(format!("ComposerPane::render caller at {wrapper:#x} is not a thin wrapper"));
+    }
+    arguments::forwards(image, wrapper, ARGUMENTS).map_err(|refusal| refusal.describe("ComposerPane::render wrapper"))?;
+    Ok(wrapper)
 }
 
 fn on_chat_button_click(arg: &'static str) {
@@ -123,7 +132,6 @@ fn display_label(entry: &ExtensionEntry) -> String {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 extern "C" fn eq_chat_bar_post(out: *mut [u64; 4]) {
     if out.is_null() || !gpui::is_ready() {
         return;
@@ -232,21 +240,14 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "x86_64")]
-type Sticker = extern "C-unwind" fn(*mut Div, *mut Div, usize, usize) -> *mut Div;
+type Render = extern "C-unwind" fn(*mut [u64; 4], usize, usize, usize, usize, usize) -> *mut [u64; 4];
 
 #[cfg(target_arch = "x86_64")]
-extern "C-unwind" fn detour(out: *mut Div, row: *mut Div, state: usize, closure: usize) -> *mut Div {
+extern "C-unwind" fn detour(out: *mut [u64; 4], a: usize, b: usize, c: usize, d: usize, e: usize) -> *mut [u64; 4] {
     // SAFETY: set before the entry is patched.
-    let original: Sticker = unsafe { std::mem::transmute(COMPOSER_TRAMP.load(Ordering::Acquire)) };
-    original(out, row, state, closure);
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let entries = crate::api::extensions::visible_for_slot("chat_button");
-        if out.is_null() || entries.is_empty() || !gpui::is_ready() {
-            return;
-        }
-        // SAFETY: the builder wrote the row to `out`, and the row moves through the buttons back into it.
-        unsafe { out.write_unaligned(add_buttons(&Gpui, out.read_unaligned(), &entries)) };
-    }));
+    let original: Render = unsafe { std::mem::transmute(COMPOSER_TRAMP.load(Ordering::Acquire)) };
+    original(out, a, b, c, d, e);
+    eq_chat_bar_post(out);
     out
 }
 
@@ -259,10 +260,10 @@ pub fn install(image: &Image) -> String {
     #[cfg(target_arch = "aarch64")]
     let (detour, name) = (eq_chat_bar_entry as *const () as usize, "ComposerPane::render");
     #[cfg(target_arch = "x86_64")]
-    let (detour, name) = (detour as *const () as usize, "the sticker button builder");
+    let (detour, name) = (detour as *const () as usize, "the ComposerPane::render wrapper");
     // SAFETY: on arm64 `target` is Phoenix's `ComposerPane::render` and `_eq_chat_bar_entry` forwards `x0..x4`
-    // and `x8` unchanged. On x86-64 it is the sticker button builder, which takes and returns the composer's
-    // button row, and the detour forwards its four arguments.
+    // and `x8` unchanged. On x86-64 it is the wrapper that writes the render's `AnyElement` to its sret, and the
+    // detour forwards the six arguments it reads.
     let hook = match unsafe { Hook::install(target, detour, &COMPOSER_TRAMP) } {
         Ok(h) => h,
         Err(err) => return format!("chat_bar: hook install failed at {target:#x}: {err}"),

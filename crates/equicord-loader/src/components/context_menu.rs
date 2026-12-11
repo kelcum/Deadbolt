@@ -49,11 +49,20 @@ struct Leyline {
     push: usize,
     danger: usize,
     check: Option<usize>,
+    submenu_flag: Option<usize>,
+    submenu_rows: Option<usize>,
 }
 
 #[cfg(target_arch = "x86_64")]
 #[repr(C, align(8))]
 struct LeylineRow([u8; LEYLINE_ROW_LIMIT]);
+
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeylineAction {
+    Click(usize),
+    Submenu(usize),
+}
 
 const LEYLINE_ROW_LIMIT: usize = 0x800;
 #[cfg(target_arch = "x86_64")]
@@ -66,7 +75,9 @@ static GUILD_CLICK_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
 static LEYLINE: std::sync::OnceLock<Leyline> = std::sync::OnceLock::new();
 #[cfg(target_arch = "x86_64")]
-static LEYLINE_ACTIONS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static LEYLINE_ACTIONS: Mutex<Vec<LeylineAction>> = Mutex::new(Vec::new());
+#[cfg(target_arch = "x86_64")]
+static GUILD_SUBMENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CHAT_MSG_MENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static GROW_ONE: AtomicUsize = AtomicUsize::new(0);
 static MENU_ITEM_NEW: AtomicUsize = AtomicUsize::new(0);
@@ -820,83 +831,92 @@ extern "C" fn eq_submenu_call_detour(action: *const SubmenuAction, out: *mut Raw
     let _ = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `action` points inside a leaked `RcSubmenuCallback`.
         let act = unsafe { &*action };
-        let ctx = snapshotted_menu_context();
-        let msg_ov = crate::api::state::message_override(ctx.message_id);
-        let Some(ext) = extensions::all_entries().into_iter().find(|e| {
-            e.slot == "context_menu"
-                && e.owner == act.owner
-                && e.id == act.id
-                && (e.target == act.target || e.target.is_empty())
-        }) else {
-            return;
-        };
-        let mut current_children = ext.meta["children"].as_array();
-        if !act.path.is_empty() {
-            for seg in act.path.split('\x1f') {
-                let Some(arr) = current_children else {
-                    return;
-                };
-                let matched = arr.iter().find(|ch| {
-                    let cid = ch["id"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| ch["label"].as_str().map(str::trim));
-                    cid == Some(seg)
-                });
-                current_children = matched.and_then(|ch| ch["children"].as_array());
-            }
-        }
-        let Some(children) = current_children else {
-            return;
-        };
-        let mut pending_sep = false;
-        let mut pushed_any = false;
-        for child in children {
-            if child["type"].as_str() == Some("separator") || child["separator"].as_bool() == Some(true) {
-                if pushed_any {
-                    pending_sep = true;
-                }
-                continue;
-            }
-            if !entry_matches_context(child, &ctx, msg_ov.as_ref()) {
-                continue;
-            }
-            let Some(label) = child["label"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let child_id = child["id"].as_str().filter(|s| !s.is_empty()).unwrap_or(label);
-            let label_static = intern_str(label);
-            if pending_sep {
-                let sep = separator_entry();
-                unsafe { push_entry(out, &sep) };
-                pending_sep = false;
-            }
-            let has_nested = child["children"].as_array().is_some_and(|c| !c.is_empty());
-            let entry = if has_nested && act.depth < MAX_SUBMENU_DEPTH {
-                let next_path = if act.path.is_empty() {
-                    child_id.to_owned()
-                } else {
-                    format!("{}\x1f{child_id}", act.path)
-                };
-                unsafe {
-                    build_submenu_entry(
-                        item_new,
-                        act.target,
-                        act.owner,
-                        act.id,
-                        &next_path,
-                        act.depth + 1,
-                        label_static,
-                        child,
-                    )
-                }
-            } else {
-                unsafe { build_action_entry(item_new, act.target, act.owner, child_id, label_static, child) }
+        submenu_rows(act, |row| {
+            // SAFETY: `item_new` is `MenuItem::new` and `out` is the sret `Vec<MenuEntry>` set up above.
+            let entry = match row {
+                None => separator_entry(),
+                Some(SubmenuRow { label, meta, path: Some(path), .. }) => unsafe {
+                    build_submenu_entry(item_new, act.target, act.owner, act.id, &path, act.depth + 1, label, meta)
+                },
+                Some(SubmenuRow { id, label, meta, path: None }) => unsafe {
+                    build_action_entry(item_new, act.target, act.owner, id, label, meta)
+                },
             };
             unsafe { push_entry(out, &entry) };
-            pushed_any = true;
-        }
+        });
     }));
+}
+
+struct SubmenuRow<'a> {
+    id: &'a str,
+    label: &'static str,
+    meta: &'a serde_json::Value,
+    path: Option<String>,
+}
+
+fn submenu_rows(act: &SubmenuAction, mut push: impl FnMut(Option<SubmenuRow>)) {
+    let ctx = snapshotted_menu_context();
+    let msg_ov = crate::api::state::message_override(ctx.message_id);
+    let Some(ext) = extensions::all_entries().into_iter().find(|e| {
+        e.slot == "context_menu" && e.owner == act.owner && e.id == act.id && (e.target == act.target || e.target.is_empty())
+    }) else {
+        return;
+    };
+    let mut current_children = ext.meta["children"].as_array();
+    if !act.path.is_empty() {
+        for seg in act.path.split('\x1f') {
+            let Some(arr) = current_children else {
+                return;
+            };
+            let matched = arr.iter().find(|ch| {
+                let cid = ch["id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| ch["label"].as_str().map(str::trim));
+                cid == Some(seg)
+            });
+            current_children = matched.and_then(|ch| ch["children"].as_array());
+        }
+    }
+    let Some(children) = current_children else {
+        return;
+    };
+    let mut pending_sep = false;
+    let mut pushed_any = false;
+    for child in children {
+        if child["type"].as_str() == Some("separator") || child["separator"].as_bool() == Some(true) {
+            if pushed_any {
+                pending_sep = true;
+            }
+            continue;
+        }
+        if !entry_matches_context(child, &ctx, msg_ov.as_ref()) {
+            continue;
+        }
+        let Some(label) = child["label"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let child_id = child["id"].as_str().filter(|s| !s.is_empty()).unwrap_or(label);
+        if pending_sep {
+            push(None);
+            pending_sep = false;
+        }
+        let has_nested = child["children"].as_array().is_some_and(|c| !c.is_empty());
+        let path = (has_nested && act.depth < MAX_SUBMENU_DEPTH).then(|| {
+            if act.path.is_empty() {
+                child_id.to_owned()
+            } else {
+                format!("{}\x1f{child_id}", act.path)
+            }
+        });
+        push(Some(SubmenuRow {
+            id: child_id,
+            label: intern_str(label),
+            meta: child,
+            path,
+        }));
+        pushed_any = true;
+    }
 }
 
 fn find_entry_index_by_labels(entries: &[MenuEntry], needles: &[&str], last: bool) -> Option<usize> {
@@ -2005,11 +2025,61 @@ fn locate_leyline_x86(image: &Image, guild: usize) -> Result<Leyline, String> {
                 (byte_store(&pair[1], None) == Some(offset + 1) && offset + 1 < size).then_some(offset)
             })
         });
+    let submenu_new = image
+        .find(b"mute-guild")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .find(|&at| image.function_start(at) == Some(guild))
+        .and_then(|at| calls.iter().find(|(call, _)| *call > at))
+        .map(|&(_, constructor)| constructor);
+    let submenu_flag = submenu_new.and_then(|constructor| {
+        let (start, end) = image.function_bounds(constructor)?;
+        let flags: Vec<usize> = Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE)
+            .into_iter()
+            .filter_map(|ins| byte_store(&ins, Some(1)))
+            .collect();
+        match flags[..] {
+            [flag] if flag < size && flag != danger => Some(flag),
+            _ => None,
+        }
+    });
+    let submenu_rows = submenu_new.and_then(|constructor| {
+        let (start, end) = image.function_bounds(guild)?;
+        let mut id = None;
+        let mut builders: Option<HashSet<usize>> = None;
+        for ins in Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE) {
+            if ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand() {
+                id = Some(ins.ip_rel_memory_address() as usize);
+            }
+            let Some(target) = gpui::call_target(image, &ins) else {
+                continue;
+            };
+            if let (true, Some(id)) = (target == constructor, id) {
+                let found: HashSet<usize> = image
+                    .lea_refs(id)
+                    .into_iter()
+                    .filter_map(|site| image.function_start(site))
+                    .filter(|&function| function != guild)
+                    .collect();
+                builders = Some(match builders {
+                    Some(before) => before.intersection(&found).copied().collect(),
+                    None => found,
+                });
+            }
+            id = None;
+        }
+        match builders?.into_iter().collect::<Vec<_>>()[..] {
+            [rows] => Some(rows),
+            _ => None,
+        }
+    });
     Ok(Leyline {
         row_new,
         push,
         danger,
         check,
+        submenu_flag: submenu_rows.and(submenu_flag),
+        submenu_rows: submenu_flag.and(submenu_rows),
     })
 }
 
@@ -2257,67 +2327,197 @@ pub fn install(image: &Image) -> String {
 type Rows = *mut RawVecMenuEntry;
 
 #[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments)]
-extern "C-unwind" fn eq_message_menu_x86(
-    out: Rows,
-    menu: *const u8,
-    a2: usize,
-    a3: usize,
-    a4: usize,
-    a5: usize,
-    a6: usize,
-    a7: usize,
-) -> Rows {
-    record_chat_message_menu_ids(menu);
-    // SAFETY: set before the entry is patched.
-    let original: extern "C-unwind" fn(Rows, *const u8, usize, usize, usize, usize, usize, usize) -> Rows =
-        unsafe { core::mem::transmute(CHAT_MSG_MENU_TRAMP.load(Ordering::Acquire)) };
-    let ret = original(out, menu, a2, a3, a4, a5, a6, a7);
-    if MENU_EXTEND_TRAMP.load(Ordering::Acquire) == 0 {
-        transform_menu_vec_inner(out);
+extern "C" fn record_menu_ids_x86(tramp: *const AtomicUsize, a1: usize, a2: usize, a3: usize, a4: usize) {
+    if std::ptr::eq(tramp, &CHAT_MSG_MENU_TRAMP) {
+        record_chat_message_menu_ids(a1 as *const u8);
+    } else if std::ptr::eq(tramp, &USER_MENU_TRAMP) {
+        record_user_menu_ids(a1 as u64, a2, a3, a4 as *const u64);
+    } else if std::ptr::eq(tramp, &CHANNEL_MENU_TRAMP) {
+        record_channel_menu_id(a1 as u64);
+    } else if std::ptr::eq(tramp, &GDM_MENU_TRAMP) {
+        record_gdm_menu_id(a1 as u64);
+    } else if std::ptr::eq(tramp, &GUILD_MENU_TRAMP) {
+        record_guild_menu_id(a1 as u64);
     }
-    ret
 }
 
 #[cfg(target_arch = "x86_64")]
-extern "C-unwind" fn eq_user_menu_x86(
-    out: Rows,
-    user_id: u64,
-    a1: usize,
-    a2: usize,
-    opts_ptr: *const u64,
-    a5: usize,
-    a6: usize,
-) -> Rows {
-    record_user_menu_ids(user_id, a1, a2, opts_ptr);
-    // SAFETY: set before the entry is patched.
-    let original: extern "C-unwind" fn(Rows, u64, usize, usize, *const u64, usize, usize) -> Rows =
-        unsafe { core::mem::transmute(USER_MENU_TRAMP.load(Ordering::Acquire)) };
-    let ret = original(out, user_id, a1, a2, opts_ptr, a5, a6);
-    transform_menu_vec_inner(out);
-    ret
+extern "C" {
+    fn eq_message_menu_capture();
+    fn eq_user_menu_capture();
+    fn eq_channel_menu_capture();
+    fn eq_gdm_menu_capture();
+    fn eq_guild_menu_capture();
 }
 
-#[cfg(target_arch = "x86_64")]
-extern "C-unwind" fn eq_channel_menu_x86(out: Rows, channel_id: u64, a2: usize, a3: usize) -> Rows {
-    record_channel_menu_id(channel_id);
-    // SAFETY: set before the entry is patched.
-    let original: extern "C-unwind" fn(Rows, u64, usize, usize) -> Rows =
-        unsafe { core::mem::transmute(CHANNEL_MENU_TRAMP.load(Ordering::Acquire)) };
-    let ret = original(out, channel_id, a2, a3);
-    transform_menu_vec_inner(out);
-    ret
-}
+// Records the ids, then jumps on with every argument register and the stack as they came.
+#[cfg(all(target_arch = "x86_64", windows))]
+core::arch::global_asm!(
+    ".globl eq_message_menu_capture",
+    ".p2align 4",
+    "eq_message_menu_capture:",
+    "    lea r11, [rip + {message}]",
+    "    jmp eq_menu_capture_entry",
+    ".globl eq_user_menu_capture",
+    ".p2align 4",
+    "eq_user_menu_capture:",
+    "    lea r11, [rip + {user}]",
+    "    jmp eq_menu_capture_entry",
+    ".globl eq_channel_menu_capture",
+    ".p2align 4",
+    "eq_channel_menu_capture:",
+    "    lea r11, [rip + {channel}]",
+    "    jmp eq_menu_capture_entry",
+    ".globl eq_gdm_menu_capture",
+    ".p2align 4",
+    "eq_gdm_menu_capture:",
+    "    lea r11, [rip + {gdm}]",
+    "    jmp eq_menu_capture_entry",
+    ".globl eq_guild_menu_capture",
+    ".p2align 4",
+    "eq_guild_menu_capture:",
+    "    lea r11, [rip + {guild}]",
+    "    jmp eq_menu_capture_entry",
+    ".p2align 4",
+    "eq_menu_capture_entry:",
+    "    push rcx",
+    "    push rdx",
+    "    push r8",
+    "    push r9",
+    "    push r11",
+    "    sub rsp, 0x70",
+    "    movdqu [rsp + 0x30], xmm0",
+    "    movdqu [rsp + 0x40], xmm1",
+    "    movdqu [rsp + 0x50], xmm2",
+    "    movdqu [rsp + 0x60], xmm3",
+    "    mov rax, qword ptr [rsp + 0xc0]",
+    "    mov qword ptr [rsp + 0x20], rax",
+    "    mov rcx, r11",
+    "    call {record}",
+    "    movdqu xmm0, [rsp + 0x30]",
+    "    movdqu xmm1, [rsp + 0x40]",
+    "    movdqu xmm2, [rsp + 0x50]",
+    "    movdqu xmm3, [rsp + 0x60]",
+    "    add rsp, 0x70",
+    "    pop r11",
+    "    pop r9",
+    "    pop r8",
+    "    pop rdx",
+    "    pop rcx",
+    "    jmp qword ptr [r11]",
+    message = sym CHAT_MSG_MENU_TRAMP,
+    user = sym USER_MENU_TRAMP,
+    channel = sym CHANNEL_MENU_TRAMP,
+    gdm = sym GDM_MENU_TRAMP,
+    guild = sym GUILD_MENU_TRAMP,
+    record = sym record_menu_ids_x86,
+);
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+core::arch::global_asm!(
+    ".globl eq_message_menu_capture",
+    ".p2align 4",
+    "eq_message_menu_capture:",
+    "    lea r11, [rip + {message}]",
+    "    jmp eq_menu_capture_entry",
+    ".globl eq_user_menu_capture",
+    ".p2align 4",
+    "eq_user_menu_capture:",
+    "    lea r11, [rip + {user}]",
+    "    jmp eq_menu_capture_entry",
+    ".globl eq_channel_menu_capture",
+    ".p2align 4",
+    "eq_channel_menu_capture:",
+    "    lea r11, [rip + {channel}]",
+    "    jmp eq_menu_capture_entry",
+    ".globl eq_gdm_menu_capture",
+    ".p2align 4",
+    "eq_gdm_menu_capture:",
+    "    lea r11, [rip + {gdm}]",
+    "    jmp eq_menu_capture_entry",
+    ".globl eq_guild_menu_capture",
+    ".p2align 4",
+    "eq_guild_menu_capture:",
+    "    lea r11, [rip + {guild}]",
+    "    jmp eq_menu_capture_entry",
+    ".p2align 4",
+    "eq_menu_capture_entry:",
+    "    push rdi",
+    "    push rsi",
+    "    push rdx",
+    "    push rcx",
+    "    push r8",
+    "    push r9",
+    "    push r11",
+    "    sub rsp, 0x80",
+    "    movdqu [rsp], xmm0",
+    "    movdqu [rsp + 0x10], xmm1",
+    "    movdqu [rsp + 0x20], xmm2",
+    "    movdqu [rsp + 0x30], xmm3",
+    "    movdqu [rsp + 0x40], xmm4",
+    "    movdqu [rsp + 0x50], xmm5",
+    "    movdqu [rsp + 0x60], xmm6",
+    "    movdqu [rsp + 0x70], xmm7",
+    "    mov rdi, r11",
+    "    call {record}",
+    "    movdqu xmm0, [rsp]",
+    "    movdqu xmm1, [rsp + 0x10]",
+    "    movdqu xmm2, [rsp + 0x20]",
+    "    movdqu xmm3, [rsp + 0x30]",
+    "    movdqu xmm4, [rsp + 0x40]",
+    "    movdqu xmm5, [rsp + 0x50]",
+    "    movdqu xmm6, [rsp + 0x60]",
+    "    movdqu xmm7, [rsp + 0x70]",
+    "    add rsp, 0x80",
+    "    pop r11",
+    "    pop r9",
+    "    pop r8",
+    "    pop rcx",
+    "    pop rdx",
+    "    pop rsi",
+    "    pop rdi",
+    "    jmp qword ptr [r11]",
+    message = sym CHAT_MSG_MENU_TRAMP,
+    user = sym USER_MENU_TRAMP,
+    channel = sym CHANNEL_MENU_TRAMP,
+    gdm = sym GDM_MENU_TRAMP,
+    guild = sym GUILD_MENU_TRAMP,
+    record = sym record_menu_ids_x86,
+);
 
 #[cfg(target_arch = "x86_64")]
-extern "C-unwind" fn eq_gdm_menu_x86(out: Rows, channel_id: u64, a2: usize) -> Rows {
-    record_gdm_menu_id(channel_id);
-    // SAFETY: set before the entry is patched.
-    let original: extern "C-unwind" fn(Rows, u64, usize) -> Rows =
-        unsafe { core::mem::transmute(GDM_MENU_TRAMP.load(Ordering::Acquire)) };
-    let ret = original(out, channel_id, a2);
-    transform_menu_vec_inner(out);
-    ret
+fn push_leyline_row(leyline: &Leyline, out: usize, row: Option<(LeylineAction, &'static str, &serde_json::Value)>) {
+    // SAFETY: push is the leyline Vec push that takes the staff report row.
+    let push: extern "C" fn(usize, *const u8) = unsafe { core::mem::transmute(leyline.push) };
+    let Some((action, label, meta)) = row else {
+        let mut separator = LeylineRow([0; LEYLINE_ROW_LIMIT]);
+        separator.0[..8].copy_from_slice(&4u64.to_le_bytes());
+        push(out, separator.0.as_ptr());
+        return;
+    };
+    // SAFETY: row_new is the leyline row constructor called right after the staff report label.
+    let row_new: extern "C" fn(*mut u8, *const u8, usize, *const u8, usize) =
+        unsafe { core::mem::transmute(leyline.row_new) };
+    let index = {
+        let mut actions = LEYLINE_ACTIONS.lock().unwrap_or_else(|e| e.into_inner());
+        actions.iter().position(|&known| known == action).unwrap_or_else(|| {
+            actions.push(action);
+            actions.len() - 1
+        })
+    };
+    let id = format!("{LEYLINE_ID_PREFIX}{index}");
+    let mut row = LeylineRow([0; LEYLINE_ROW_LIMIT]);
+    row_new(row.0.as_mut_ptr(), id.as_ptr(), id.len(), label.as_ptr(), label.len());
+    if meta["danger"].as_bool() == Some(true) || meta["color"].as_str() == Some("danger") {
+        row.0[leyline.danger] = 2;
+    }
+    if let (Some(checked), Some(check)) = (meta["checked"].as_bool(), leyline.check) {
+        row.0[check] = 1;
+        row.0[check + 1] = u8::from(checked);
+    }
+    if let (LeylineAction::Submenu(_), Some(flag)) = (action, leyline.submenu_flag) {
+        row.0[flag] = 1;
+    }
+    push(out, row.0.as_ptr());
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2339,17 +2539,11 @@ extern "C-unwind" fn eq_guild_menu_x86(out: usize, a1: usize, guild_id: u64, a3:
         if items.is_empty() {
             return;
         }
-        // SAFETY: row_new is the leyline row constructor called right after the staff report label.
-        let row_new: extern "C" fn(*mut u8, *const u8, usize, *const u8, usize) =
-            unsafe { core::mem::transmute(leyline.row_new) };
-        // SAFETY: push is the leyline Vec push that takes the staff report row.
-        let push: extern "C" fn(usize, *const u8) = unsafe { core::mem::transmute(leyline.push) };
-        let mut separator = LeylineRow([0; LEYLINE_ROW_LIMIT]);
-        separator.0[..8].copy_from_slice(&4u64.to_le_bytes());
-        push(out, separator.0.as_ptr());
+        *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+        push_leyline_row(leyline, out, None);
         for (i, ext) in items.into_iter().enumerate() {
             if i > 0 && ext.meta["separatorBefore"].as_bool() == Some(true) {
-                push(out, separator.0.as_ptr());
+                push_leyline_row(leyline, out, None);
             }
             let label = intern_str(entry_label(&ext));
             let target = if ext.target.is_empty() {
@@ -2357,28 +2551,71 @@ extern "C-unwind" fn eq_guild_menu_x86(out: usize, a1: usize, guild_id: u64, a3:
             } else {
                 intern_str(&ext.target)
             };
-            let action = callback_for(target, &ext.owner, &ext.id, label, action_value(&ext.meta).as_deref()) as usize;
-            let index = {
-                let mut actions = LEYLINE_ACTIONS.lock().unwrap_or_else(|e| e.into_inner());
-                actions.iter().position(|&known| known == action).unwrap_or_else(|| {
-                    actions.push(action);
-                    actions.len() - 1
-                })
+            let action = if leyline.submenu_flag.is_some() && ext.meta["children"].as_array().is_some_and(|c| !c.is_empty())
+            {
+                LeylineAction::Submenu(submenu_callback_for(target, &ext.owner, &ext.id, "", 0) as usize)
+            } else {
+                LeylineAction::Click(
+                    callback_for(target, &ext.owner, &ext.id, label, action_value(&ext.meta).as_deref()) as usize,
+                )
             };
-            let id = format!("{LEYLINE_ID_PREFIX}{index}");
-            let mut row = LeylineRow([0; LEYLINE_ROW_LIMIT]);
-            row_new(row.0.as_mut_ptr(), id.as_ptr(), id.len(), label.as_ptr(), label.len());
-            if ext.meta["danger"].as_bool() == Some(true) || ext.meta["color"].as_str() == Some("danger") {
-                row.0[leyline.danger] = 2;
-            }
-            if let (Some(checked), Some(check)) = (ext.meta["checked"].as_bool(), leyline.check) {
-                row.0[check] = 1;
-                row.0[check + 1] = u8::from(checked);
-            }
-            push(out, row.0.as_ptr());
+            push_leyline_row(leyline, out, Some((action, label, &ext.meta)));
         }
     }));
     ret
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn eq_guild_submenu_x86(out: usize, closure: usize, guild_id: u64, id: *const u8, len: usize) -> usize {
+    let ours = catch_unwind(AssertUnwindSafe(|| {
+        let leyline = LEYLINE.get()?;
+        if id.is_null() || len > 64 {
+            return None;
+        }
+        // SAFETY: `(id, len)` is the id of the submenu row Phoenix asks the rows for.
+        let id = std::str::from_utf8(unsafe { std::slice::from_raw_parts(id, len) }).ok()?;
+        let index: usize = id.strip_prefix(LEYLINE_ID_PREFIX)?.parse().ok()?;
+        let LeylineAction::Submenu(action) = *LEYLINE_ACTIONS.lock().unwrap_or_else(|e| e.into_inner()).get(index)? else {
+            return None;
+        };
+        // SAFETY: `out` is the sret `Vec` of rows, which an empty `Vec` starts the same way Phoenix starts it.
+        unsafe {
+            (out as *mut RawVecMenuEntry).write(RawVecMenuEntry {
+                cap: 0,
+                ptr: core::ptr::NonNull::<LeylineRow>::dangling().as_ptr().cast(),
+                len: 0,
+            })
+        };
+        record_guild_menu_id(guild_id);
+        // SAFETY: action is a leaked RcSubmenuCallback from submenu_callback_for.
+        let act = unsafe { &(*(action as *const RcSubmenuCallback)).action };
+        submenu_rows(act, |row| {
+            let row = row.map(|row| {
+                let action = match row.path {
+                    Some(path) => LeylineAction::Submenu(
+                        submenu_callback_for(act.target, act.owner, act.id, &path, act.depth + 1) as usize,
+                    ),
+                    None => LeylineAction::Click(callback_for(
+                        act.target,
+                        act.owner,
+                        row.id,
+                        row.label,
+                        action_value(row.meta).as_deref(),
+                    ) as usize),
+                };
+                (action, row.label, row.meta)
+            });
+            push_leyline_row(leyline, out, row);
+        });
+        Some(())
+    }));
+    if let Ok(Some(())) = ours {
+        return out;
+    }
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(usize, usize, u64, *const u8, usize) -> usize =
+        unsafe { core::mem::transmute(GUILD_SUBMENU_TRAMP.load(Ordering::Acquire)) };
+    original(out, closure, guild_id, id, len)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2396,6 +2633,9 @@ extern "C-unwind" fn eq_guild_click_x86(closure: *const u8, a1: usize, a2: usize
         Some((action, guild))
     }));
     if let Ok(Some((action, guild))) = ours {
+        let LeylineAction::Click(action) = action else {
+            return;
+        };
         record_guild_menu_id(guild);
         *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(extensions::live_context());
         // SAFETY: action is a leaked RcMenuCallback from callback_for.
@@ -2455,47 +2695,46 @@ pub fn install(image: &Image) -> String {
         .and_then(|gdm| locate_from_entries_x86(image, gdm));
     let leyline = builders[4].1.clone().and_then(|guild| locate_leyline_x86(image, guild));
     let guild_click = leyline.clone().and_then(|_| locate_guild_click_x86(image));
+    let submenu_rows = leyline
+        .clone()
+        .and_then(|found| found.submenu_rows.ok_or_else(|| "no server menu submenus".to_owned()));
+    let [message, user, channel, gdm, guild] = builders.map(|(_, found)| found);
+    let capture = |found: Result<usize, String>, entry: unsafe extern "C" fn()| (found, None, entry as *const () as usize);
+    let guild = if leyline.is_ok() {
+        (guild, Some(5), eq_guild_menu_x86 as *const () as usize)
+    } else {
+        capture(guild, eq_guild_menu_capture)
+    };
     let mut hooked = Vec::new();
-    for (label, found, arguments, detour, tramp) in [
-        (
-            "extend",
-            extend,
-            2,
-            eq_menu_extend_x86 as *const () as usize,
-            &MENU_EXTEND_TRAMP,
-        ),
+    for (label, (found, arguments, detour), tramp) in [
+        ("extend", (extend, Some(2), eq_menu_extend_x86 as *const () as usize), &MENU_EXTEND_TRAMP),
         (
             "from_entries",
-            from_entries,
-            2,
-            eq_menu_from_entries_x86 as *const () as usize,
+            (from_entries, Some(2), eq_menu_from_entries_x86 as *const () as usize),
             &MENU_TRAMP,
         ),
         (
             "guild_click",
-            guild_click,
-            4,
-            eq_guild_click_x86 as *const () as usize,
+            (guild_click, Some(4), eq_guild_click_x86 as *const () as usize),
             &GUILD_CLICK_TRAMP,
         ),
-    ]
-    .into_iter()
-    .chain(
-        builders
-            .into_iter()
-            .zip([
-                (8, eq_message_menu_x86 as *const () as usize, &CHAT_MSG_MENU_TRAMP),
-                (7, eq_user_menu_x86 as *const () as usize, &USER_MENU_TRAMP),
-                (4, eq_channel_menu_x86 as *const () as usize, &CHANNEL_MENU_TRAMP),
-                (3, eq_gdm_menu_x86 as *const () as usize, &GDM_MENU_TRAMP),
-                (5, eq_guild_menu_x86 as *const () as usize, &GUILD_MENU_TRAMP),
-            ])
-            .map(|((label, found), (arguments, detour, tramp))| (label, found, arguments, detour, tramp)),
-    ) {
+        (
+            "guild_submenus",
+            (submenu_rows, Some(5), eq_guild_submenu_x86 as *const () as usize),
+            &GUILD_SUBMENU_TRAMP,
+        ),
+        ("message", capture(message, eq_message_menu_capture), &CHAT_MSG_MENU_TRAMP),
+        ("user", capture(user, eq_user_menu_capture), &USER_MENU_TRAMP),
+        ("channel", capture(channel, eq_channel_menu_capture), &CHANNEL_MENU_TRAMP),
+        ("gdm", capture(gdm, eq_gdm_menu_capture), &GDM_MENU_TRAMP),
+        ("guild", guild, &GUILD_MENU_TRAMP),
+    ] {
         let hooked_at = found.and_then(|target| {
-            crate::utils::arguments::forwards(image, target, arguments)
-                .map_err(|refusal| refusal.describe("builder"))?;
-            // SAFETY: target starts the function its anchor names, and the detour forwards every argument it reads.
+            if let Some(arguments) = arguments {
+                crate::utils::arguments::forwards(image, target, arguments).map_err(|refusal| refusal.describe(label))?;
+            }
+            // SAFETY: target starts the function its anchor names. A detour with an argument count forwards every
+            // argument the target reads, a capture entry keeps every argument register and the stack.
             let hook = unsafe { Hook::install(target, detour, tramp) }?;
             std::mem::forget(hook);
             Ok(target)
@@ -2505,11 +2744,14 @@ pub fn install(image: &Image) -> String {
             Err(err) => format!("{label} off: {err}"),
         });
     }
-    if let (Ok(found), true) = (leyline, GUILD_CLICK_TRAMP.load(Ordering::Acquire) != 0) {
+    if let (Ok(mut found), true) = (leyline, GUILD_CLICK_TRAMP.load(Ordering::Acquire) != 0) {
+        if GUILD_SUBMENU_TRAMP.load(Ordering::Acquire) == 0 {
+            found.submenu_flag = None;
+        }
         let _ = LEYLINE.set(found);
     }
     format!(
-        "context_menu: hooked menu builders [{}] (grow={:#x}, item_new={:#x})",
+        "context_menu: hooked [{}] (grow={:#x}, item_new={:#x})",
         hooked.join(", "),
         grow_one - image.base,
         menu_item_new - image.base
@@ -2604,22 +2846,15 @@ mod tests {
 
     #[test]
     fn locates_the_x86_menu_builders() {
-        for (variable, arguments) in [("EQUICORD_TEST_PE", [8, 7, 4, 3, 5]), ("EQUICORD_TEST_ELF", [0, 7, 4, 3, 5])] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
             let builders = locate_builders_x86(&image);
             let mut pins = Pins::open(&image, "context_menu");
-            for ((label, found), arguments) in builders.iter().zip(arguments) {
+            for (label, found) in &builders {
                 let target = found.clone().unwrap_or_else(|err| panic!("{variable} {label}: {err}"));
                 pins.address(&format!("builders.{label}"), target);
-                if arguments != 0 {
-                    assert_eq!(
-                        crate::utils::arguments::forwards(&image, target, arguments),
-                        Ok(()),
-                        "{variable} {label}"
-                    );
-                }
             }
             let message = builders[0].1.clone().unwrap();
             let (grow_one, menu_item_new) =
@@ -2638,14 +2873,22 @@ mod tests {
                     "{variable} {label}"
                 );
             }
-            let leyline = locate_leyline_x86(&image, builders[4].1.clone().unwrap()).ok();
+            let guild = builders[4].1.clone().unwrap();
+            let leyline = locate_leyline_x86(&image, guild).ok();
             let guild_click = leyline.and(locate_guild_click_x86(&image).ok());
-            if let Some(click) = guild_click {
-                assert_eq!(
-                    crate::utils::arguments::forwards(&image, click, 4),
-                    Ok(()),
-                    "{variable} guild_click"
-                );
+            let submenu_rows = leyline.and_then(|found| found.submenu_rows);
+            for (label, target, arguments) in [
+                ("guild", leyline.map(|_| guild), 5),
+                ("guild_click", guild_click, 4),
+                ("submenu_rows", submenu_rows, 5),
+            ] {
+                if let Some(target) = target {
+                    assert_eq!(
+                        crate::utils::arguments::forwards(&image, target, arguments),
+                        Ok(()),
+                        "{variable} {label}"
+                    );
+                }
             }
             pins.pin(
                 "leyline.row_new",
@@ -2658,6 +2901,11 @@ mod tests {
                 leyline.and_then(|found| found.check).map(Offset),
             );
             pins.pin("leyline.guild_click", guild_click.map(|at| Address(at - image.base)));
+            pins.pin(
+                "leyline.submenu_flag_offset",
+                leyline.and_then(|found| found.submenu_flag).map(Offset),
+            );
+            pins.pin("leyline.submenu_rows", submenu_rows.map(|at| Address(at - image.base)));
         }
     }
 
