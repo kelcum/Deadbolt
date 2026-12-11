@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use iced_x86::{
-    Code, ConditionCode, Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
-    Register,
+    Code, ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess,
+    OpKind, Register,
 };
 
 use crate::utils::arm64::{self, Addressing, Ins};
@@ -84,6 +84,7 @@ const PAGE: i64 = 0x1000;
 const TAIL_HOPS: usize = 8;
 const LEAF_BYTES: usize = 0x100;
 const TABLE_ENTRIES: usize = 0x400;
+const TABLE_GAP: usize = 4;
 const VALUES: usize = 4;
 const PASSES: usize = 8;
 const SYSV_ARGUMENTS: [Register; 6] = [
@@ -633,6 +634,7 @@ struct Reader<'a> {
     mixed: &'a HashSet<u64>,
     unsettled: &'a HashSet<u64>,
     heads: &'a HashSet<u64>,
+    tables: &'a HashMap<u64, Vec<u64>>,
     assumed: &'a HashMap<u64, Constants>,
     indirect: Option<FramePointer>,
     probe: &'a dyn Fn(usize) -> bool,
@@ -811,7 +813,14 @@ impl Reader<'_> {
                 match target {
                     Some(target) => self.reach(target, at)?,
                     None if self.frame.depth != entry.depth => return Err(Refusal::FrameDiffersAtBranch(at).into()),
-                    None => self.jump_indirect()?,
+                    None => match self.tables.get(&(at as u64)) {
+                        Some(landings) => {
+                            for &landing in landings {
+                                self.reach(landing, at)?;
+                            }
+                        }
+                        None => self.jump_indirect()?,
+                    },
                 }
                 self.reachable = false;
             }
@@ -1654,7 +1663,7 @@ fn read_x86(
     for &(at, part) in cold {
         instructions.extend(Decoder::with_ip(64, part, at as u64, DecoderOptions::NONE));
     }
-    let targets: HashSet<u64> = instructions
+    let mut targets: HashSet<u64> = instructions
         .iter()
         .filter(|ins| ins.op0_kind() == OpKind::NearBranch64 && ins.mnemonic() != Mnemonic::Call)
         .map(|ins| ins.near_branch_target())
@@ -1685,11 +1694,29 @@ fn read_x86(
     {
         unsettled = std::mem::take(&mut heads);
     }
+    let mut tables = HashMap::new();
+    let mut info = InstructionInfoFactory::new();
     for (at, jump) in instructions.iter().enumerate() {
         if !jump.is_jmp_near_indirect() {
             continue;
         }
-        let base = match at.checked_sub(3).map(|from| &instructions[from..at]) {
+        let gap = instructions[..at]
+            .iter()
+            .rev()
+            .take(TABLE_GAP)
+            .take_while(|ins| {
+                ins.flow_control() == FlowControl::Next
+                    && !targets.contains(&ins.ip())
+                    && !info.info(ins).used_registers().iter().any(|used| {
+                        used.register().full_register() == jump.op0_register().full_register()
+                            && matches!(
+                                used.access(),
+                                OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+                            )
+                    })
+            })
+            .count();
+        let base = match (at - gap).checked_sub(3).map(|from| &instructions[from..at - gap]) {
             Some([lea, load, add])
                 if lea.code() == Code::Lea_r64_m
                     && lea.memory_base() == Register::RIP
@@ -1719,6 +1746,8 @@ fn read_x86(
             unsettled.clone_from(&starts);
             break;
         }
+        targets.extend(&landings);
+        tables.insert(jump.ip(), landings.clone());
         unsettled.extend(landings);
     }
     let pops = instructions
@@ -1742,6 +1771,7 @@ fn read_x86(
             mixed: &mixed,
             unsettled: &unsettled,
             heads: &heads,
+            tables: &tables,
             assumed: &assumed,
             indirect,
             probe,
@@ -2590,6 +2620,29 @@ mod tests {
                     Abi::Win64,
                     &no_probe,
                     &|at| (at == 0x101B).then_some(landing - 16),
+                    &|_| None
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_jump_table_gives_its_frame_pointer_only_to_its_landings() {
+        for (gap, expected) in [(0xB2, Ok(6)), (0xB0, Err(Refusal::IndirectJumpFramePointer(0x1029)))] {
+            let code = [
+                0x55, 0x48, 0x83, 0xEC, 0x20, 0x85, 0xFF, 0x74, 0x1D, 0x48, 0x8D, 0x6C, 0x24, 0x10, 0x48, 0x8D, 0x0D,
+                0x00, 0x00, 0x00, 0x00, 0x48, 0x63, 0x04, 0x81, 0x48, 0x01, 0xC8, gap, 0x01, 0xFF, 0xE0, 0x48, 0x83,
+                0xC4, 0x20, 0x5D, 0xC3, 0x48, 0x89, 0xFD, 0x48, 0x8B, 0x45, 0x00, 0x48, 0x83, 0xC4, 0x20, 0x5D, 0xC3,
+            ];
+            assert_eq!(
+                read_x86(
+                    &code,
+                    0x1000,
+                    &[],
+                    Abi::SysV,
+                    &no_probe,
+                    &|at| (at == 0x1015).then_some(0x0B),
                     &|_| None
                 ),
                 expected

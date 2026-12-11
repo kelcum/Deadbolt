@@ -1,12 +1,12 @@
-#[cfg(target_arch = "aarch64")]
 use std::ffi::c_void;
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_arch = "x86_64")]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(target_arch = "x86_64")]
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::locate::functions_referencing;
-#[cfg(target_arch = "aarch64")]
+use super::locate::{functions_referencing, x86_entry};
 use crate::api::settings_model;
-#[cfg(target_arch = "aarch64")]
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
@@ -14,6 +14,28 @@ use crate::utils::image::Image;
 static MAC_OPEN_URL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static PLATFORM_OPEN_URL_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static DISPATCH_EVENT_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static OPEN_URL_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static LAST_MIDDLE_CLICK_MS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_arch = "x86_64")]
+const MOUSE_DOWN: u32 = 10;
+#[cfg(target_arch = "x86_64")]
+const MOUSE_UP: u32 = 11;
+#[cfg(target_arch = "x86_64")]
+const BUTTON: usize = 0x18;
+#[cfg(target_arch = "x86_64")]
+const MIDDLE: u8 = 4;
+
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenUrl {
+    Target(usize),
+    Platform(usize),
+}
 
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
@@ -55,7 +77,86 @@ pub fn locate_middle_click_tweaks(image: &Image) -> Result<MiddleClickTweaksTarg
     })
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+fn locate_dispatch_event(image: &Image) -> Result<usize, String> {
+    let names = |table: usize, at: usize, name: &[u8]| {
+        image
+            .read(table + at * size_of::<usize>(), size_of::<usize>())
+            .and_then(|pointer| image.read(usize::from_le_bytes(pointer.try_into().ok()?), name.len()))
+            == Some(name)
+    };
+    let mut found: Vec<usize> = image
+        .find(b"key_down")
+        .into_iter()
+        .flat_map(|name| image.pointer_refs(name))
+        .filter(|&table| names(table, 1, b"key_up") && names(table, 2, b"modifiers_changed"))
+        .flat_map(|table| image.lea_refs(table))
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    let [dispatch_event] = found[..] else {
+        return Err(format!("Window::dispatch_event not unique ({} matches)", found.len()));
+    };
+    Ok(dispatch_event)
+}
+
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+fn locate_open_url(image: &Image) -> Result<OpenUrl, String> {
+    if image.read(image.base, 2) == Some(&b"MZ"[..]) {
+        let reveal = functions_referencing(image, b"Opening target parent folder");
+        let mut found: Vec<usize> = image
+            .find(b"Unable to open target: ")
+            .into_iter()
+            .flat_map(|at| [at, at - 1])
+            .flat_map(|at| image.lea_refs(at))
+            .filter_map(|site| image.function_start(site))
+            .filter(|function| !reveal.contains(function))
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        let [open_target] = found[..] else {
+            return Err(format!("open_target not unique ({} matches)", found.len()));
+        };
+        return Ok(OpenUrl::Target(open_target));
+    }
+    let open_uri: Vec<usize> = image
+        .functions_at_column(b"linux/platform.rs", 47)
+        .into_iter()
+        .map(|(start, _)| start)
+        .collect();
+    let wayland = image.functions_at_column(b"wayland/client.rs", 41);
+    let found: Vec<usize> = image
+        .functions_at_column(b"x11/client.rs", 23)
+        .into_iter()
+        .filter(|function| wayland.contains(function))
+        .filter(|&(start, end)| image.calls_in(start, end).iter().any(|(_, to)| open_uri.contains(to)))
+        .map(|(start, _)| start)
+        .collect();
+    let [open_url] = found[..] else {
+        return Err(format!("LinuxPlatform::open_url not unique ({} matches)", found.len()));
+    };
+    Ok(OpenUrl::Platform(open_url))
+}
+
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+fn entries(image: &Image) -> Result<(usize, OpenUrl), String> {
+    let dispatch_event = x86_entry(image, locate_dispatch_event(image)?, 3)?;
+    let open_url = match locate_open_url(image)? {
+        OpenUrl::Target(target) => OpenUrl::Target(x86_entry(image, target, 1)?),
+        OpenUrl::Platform(target) => OpenUrl::Platform(x86_entry(image, target, 3)?),
+    };
+    Ok((dispatch_event, open_url))
+}
+
+#[cfg(target_arch = "x86_64")]
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 fn is_media_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     if lower.contains("cdn.discordapp.com/")
@@ -75,7 +176,6 @@ fn is_media_url(url: &str) -> bool {
     .any(|ext| path.ends_with(ext))
 }
 
-#[cfg(target_arch = "aarch64")]
 fn should_block_middle_click_url(url_ptr: *const u8, url_len: usize) -> bool {
     if !settings_model::get_or("plugins.MiddleClickTweaks.enabled", false) {
         return false;
@@ -94,7 +194,11 @@ fn should_block_middle_click_url(url_ptr: *const u8, url_len: usize) -> bool {
     if crate::patches::macos_appkit::ms_since_middle_click() > threshold {
         return false;
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_arch = "x86_64")]
+    if now_ms().saturating_sub(LAST_MIDDLE_CLICK_MS.load(Ordering::Acquire)) > threshold {
+        return false;
+    }
+    #[cfg(not(any(target_os = "macos", target_arch = "x86_64")))]
     {
         let _ = threshold;
         return false;
@@ -177,8 +281,75 @@ pub fn install(image: &Image) -> String {
 }
 
 #[cfg(target_arch = "x86_64")]
-pub fn install(_image: &Image) -> String {
-    "MiddleClickTweaks: macOS only, it needs the AppKit middle-click time".to_owned()
+type DispatchEvent = extern "Rust" fn(*mut c_void, *const u8, *mut c_void) -> (bool, bool);
+
+#[cfg(target_arch = "x86_64")]
+extern "Rust" fn dispatch_event_detour(window: *mut c_void, event: *const u8, cx: *mut c_void) -> (bool, bool) {
+    // SAFETY: event is the PlatformInput being dispatched. Its kind is a u32 at 0, and a
+    // mouse_down or mouse_up keeps its button at BUTTON.
+    if unsafe { matches!(event.cast::<u32>().read(), MOUSE_DOWN | MOUSE_UP) && event.add(BUTTON).read() == MIDDLE } {
+        LAST_MIDDLE_CLICK_MS.store(now_ms(), Ordering::Release);
+    }
+    // SAFETY: set before the entry is patched.
+    let original: DispatchEvent = unsafe { std::mem::transmute(DISPATCH_EVENT_TRAMP.load(Ordering::Acquire)) };
+    original(window, event, cx)
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn open_target_detour(target: *const usize) -> usize {
+    // SAFETY: target is the String open_target opens: capacity, pointer, length.
+    let (url_ptr, url_len) = unsafe { (target.add(1).read() as *const u8, target.add(2).read()) };
+    if should_block_middle_click_url(url_ptr, url_len) {
+        return 0;
+    }
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(*const usize) -> usize =
+        unsafe { std::mem::transmute(OPEN_URL_TRAMP.load(Ordering::Acquire)) };
+    original(target)
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn open_url_detour(platform: *const c_void, url_ptr: *const u8, url_len: usize) {
+    if should_block_middle_click_url(url_ptr, url_len) {
+        return;
+    }
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(*const c_void, *const u8, usize) =
+        unsafe { std::mem::transmute(OPEN_URL_TRAMP.load(Ordering::Acquire)) };
+    original(platform, url_ptr, url_len);
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn install(image: &Image) -> String {
+    let (dispatch_event, open_url) = match entries(image) {
+        Ok(found) => found,
+        Err(err) => return format!("MiddleClickTweaks: {err}"),
+    };
+    let (open_url, open_url_detour) = match open_url {
+        OpenUrl::Target(target) => (target, open_target_detour as *const () as usize),
+        OpenUrl::Platform(target) => (target, open_url_detour as *const () as usize),
+    };
+    // SAFETY: dispatch_event starts Window::dispatch_event(&mut Window, PlatformInput, &mut App),
+    // which returns (bool, bool) in two registers like the detour. open_url starts open_target(&String)
+    // returning io::Result<()> on Windows, or LinuxPlatform::open_url(&self, &str) on Linux. None
+    // reads a stack argument.
+    match unsafe {
+        Hook::install_all(&[
+            (
+                dispatch_event,
+                dispatch_event_detour as *const () as usize,
+                &DISPATCH_EVENT_TRAMP,
+            ),
+            (open_url, open_url_detour, &OPEN_URL_TRAMP),
+        ])
+    } {
+        Ok(()) => format!(
+            "MiddleClickTweaks: hooked dispatch_event at {:#x} and open_url at {:#x}",
+            dispatch_event - image.base,
+            open_url - image.base,
+        ),
+        Err((position, err)) => format!("MiddleClickTweaks: hook {position} failed: {err}"),
+    }
 }
 
 #[cfg(test)]
@@ -193,5 +364,34 @@ mod tests {
         let mid_click = locate_middle_click_tweaks(&image).expect("MiddleClickTweaks");
         assert!(mid_click.mac_open_url > image.base && mid_click.platform_open_url > image.base);
         assert_ne!(mid_click.mac_open_url, mid_click.platform_open_url);
+    }
+
+    #[test]
+    fn locates_the_x86_hooks() {
+        use crate::utils::pins::{Address, Pins};
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let at = |address: usize| Address(address - image.base);
+            let mut pins = Pins::open(&image, "middle_click_tweaks");
+            let dispatch_event = locate_dispatch_event(&image).and_then(|target| x86_entry(&image, target, 3));
+            pins.pin("dispatch_event", dispatch_event.ok().map(at));
+            let open_url = locate_open_url(&image).ok();
+            pins.pin(
+                "open_target",
+                open_url.and_then(|open_url| match open_url {
+                    OpenUrl::Target(target) => x86_entry(&image, target, 1).ok().map(at),
+                    OpenUrl::Platform(_) => None,
+                }),
+            );
+            pins.pin(
+                "open_url",
+                open_url.and_then(|open_url| match open_url {
+                    OpenUrl::Target(_) => None,
+                    OpenUrl::Platform(target) => x86_entry(&image, target, 3).ok().map(at),
+                }),
+            );
+        }
     }
 }
