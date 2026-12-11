@@ -21,7 +21,6 @@ static ALT_KRISP_ACTIVE: AtomicBool = AtomicBool::new(true);
 pub struct AltKrispSwitchTargets {
     pub popout_switch_on_change: usize,
     pub set_voice_processing_patch: usize,
-    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub on_change_is_call_mut: bool,
 }
 
@@ -80,6 +79,7 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
         .find(|&p| p < end_pc)
         .ok_or_else(|| "noise-cancellation-popout-switch ref before wrap missing".to_owned())?;
 
+    let voice_fns = functions_referencing(image, b"voice processing");
     if !image.arm64 {
         let mut handlers = Vec::new();
         for (cs, ce) in x86_calls(image, start_pc, end_pc)
@@ -103,13 +103,18 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
                     _ => None,
                 });
                 if let Some(target) = target.filter(|&t| t >= call_mut + 0x20 || t < call_mut) {
-                    handlers.push(target);
+                    handlers.push((target, false));
+                } else if image
+                    .function_bounds(call_mut)
+                    .is_some_and(|(s, e)| x86_calls(image, s, e).iter().any(|f| voice_fns.contains(f)))
+                {
+                    handlers.push((call_mut, true));
                 }
             }
         }
         handlers.sort_unstable();
         handlers.dedup();
-        let [popout_switch_on_change] = handlers[..] else {
+        let [(popout_switch_on_change, on_change_is_call_mut)] = handlers[..] else {
             return Err(format!(
                 "noise popout switch on_change not unique ({} matches)",
                 handlers.len()
@@ -124,8 +129,9 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
             .map(|(s, e)| x86_calls(image, s, e).into_iter().collect())
             .unwrap_or_default();
         // The patch setter is the `voice processing` sibling whose closure reads the 4-byte patch by value.
-        let patch_fns: Vec<usize> = functions_referencing(image, b"voice processing")
-            .into_iter()
+        let patch_fns: Vec<usize> = voice_fns
+            .iter()
+            .copied()
             .filter(|&f| f != set_nc)
             .filter(|&f| {
                 image.function_bounds(f).is_some_and(|(s, e)| {
@@ -160,13 +166,16 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
             ));
         };
         return Ok(AltKrispSwitchTargets {
-            popout_switch_on_change: x86_entry(image, popout_switch_on_change, 2)?,
+            popout_switch_on_change: x86_entry(
+                image,
+                popout_switch_on_change,
+                if on_change_is_call_mut { 4 } else { 2 },
+            )?,
             set_voice_processing_patch: x86_entry(image, set_voice_processing_patch, 4)?,
-            on_change_is_call_mut: false,
+            on_change_is_call_mut,
         });
     }
 
-    let voice_fns = functions_referencing(image, b"voice processing");
     let mut switch_handlers = Vec::new();
     for (_, callee) in image.calls_in(start_pc, end_pc) {
         if callee >= rs && callee < re {
@@ -317,7 +326,6 @@ extern "C-unwind" fn alt_krisp_switch_detour(checked: u8, app: *mut c_void) {
     f(checked, app);
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 extern "C-unwind" fn alt_krisp_call_mut_detour(this: *mut c_void, checked: u8, window: *mut c_void, app: *mut c_void) {
     if switch_alt_krisp(checked, app) {
         return;
@@ -358,14 +366,13 @@ pub fn install(image: &Image) -> String {
     match locate_alt_krisp_switch(image) {
         Ok(targets) => {
             VOICE_PROC_PATCH_FN.store(targets.set_voice_processing_patch, Ordering::Release);
-            // SAFETY: the handler takes (checked, app) and the detour forwards both.
-            match unsafe {
-                Hook::install(
-                    targets.popout_switch_on_change,
-                    alt_krisp_switch_detour as *const () as usize,
-                    &ALT_KRISP_TRAMP,
-                )
-            } {
+            let detour = if targets.on_change_is_call_mut {
+                alt_krisp_call_mut_detour as *const () as usize
+            } else {
+                alt_krisp_switch_detour as *const () as usize
+            };
+            // SAFETY: the detour takes the handler's (checked, app) or call_mut's (self, checked, window, app) and forwards them.
+            match unsafe { Hook::install(targets.popout_switch_on_change, detour, &ALT_KRISP_TRAMP) } {
                 Ok(h) => {
                     std::mem::forget(h);
                     format!(

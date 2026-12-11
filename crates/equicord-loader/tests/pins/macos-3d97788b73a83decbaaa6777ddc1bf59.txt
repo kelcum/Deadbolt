@@ -81,6 +81,7 @@ messages.send.poll = 0xadd16c0
 mic_loopback_tester.set_mic_test = 0x4448ed8
 native_audio.load_bundled_sound = 0x79881ac
 native_audio.play_bundled_core = 0x79893b0
+native_audio.play_flag = 0x01
 never_pause_previews.set_app_visible = 0xb0dc9bc
 never_pause_previews.set_window_visible = 0xbffb2ac
 no_mosaic.host_alloc = none

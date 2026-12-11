@@ -5,8 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use iced_x86::Mnemonic;
 
 use super::locate::{
-    address_loads, external_callees_of, follow_tail_branches, functions_referencing, read_vtable_fn, unique_caller,
-    x86_calls, x86_code,
+    address_loads, external_callees_of, follow_tail_branches, read_vtable_fn, unique_caller, x86_calls, x86_code,
 };
 use crate::api::settings_model;
 use crate::utils::hook::Hook;
@@ -24,12 +23,18 @@ pub struct BetterFoldersTargets {
 }
 
 pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, String> {
-    let fns = functions_referencing(image, b"guild_folder_clicked");
+    // A leaf getter has no unwind entry on Windows, its lea is its first instruction.
+    let fns: BTreeSet<usize> = image
+        .find(b"guild_folder_clicked")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .map(|site| image.function_start(site).unwrap_or(site))
+        .collect();
     if fns.len() != 1 {
         return Err(format!("guild_folder_clicked logger not unique ({} matches)", fns.len()));
     }
     let logger = *fns.iter().next().unwrap();
-    let track_fn = if image.arm64 && image.call_refs(logger).is_empty() {
+    let track_fn = if image.call_refs(logger).is_empty() && (image.arm64 || image.callers(logger).is_empty()) {
         // The name comes from an analytics event vtable, the tracker leas that vtable.
         let vtable = image
             .pointer_refs(logger)
@@ -66,11 +71,20 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
     // load the `"guilds_bar.expanded_folders"` pref descriptor via `ADRP+ADD`.
     // Its exact 3 `lea_refs` are `[collapse_all, save, load]`.
     let mut pref_descs: BTreeSet<usize> = BTreeSet::new();
-    for &callee in &toggle_callees {
+    for &callee in toggle_callees.iter().chain([&toggle]) {
         let Some((cs, ce)) = image.function_bounds(callee) else {
             continue;
         };
-        for (_, target) in address_loads(image, cs, ce) {
+        let loads = if image.arm64 {
+            address_loads(image, cs, ce)
+        } else {
+            x86_code(image, cs, ce)
+                .into_iter()
+                .filter(|ins| ins.is_ip_rel_memory_operand())
+                .map(|ins| (ins.ip() as usize, ins.ip_rel_memory_address() as usize))
+                .collect()
+        };
+        for (_, target) in loads {
             if let Some(str_ptr) = read_vtable_fn(image, target) {
                 if image.read(str_ptr, 27) == Some(b"guilds_bar.expanded_folders") {
                     pref_descs.insert(target);
@@ -92,6 +106,68 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
         .collect();
     desc_users.sort_unstable();
     desc_users.dedup();
+    let refs_desc = |f: usize| {
+        image.function_bounds(f).is_some_and(|(s, e)| {
+            x86_code(image, s, e)
+                .iter()
+                .any(|ins| ins.is_ip_rel_memory_operand() && ins.ip_rel_memory_address() as usize == desc)
+        })
+    };
+    if !image.arm64 && !desc_users.iter().any(|f| toggle_callees.contains(f)) {
+        // `load` is inlined into `toggle` and `set_expanded`, which both call `save`.
+        let saves: Vec<usize> = toggle_callees
+            .iter()
+            .copied()
+            .filter(|&c| !(ts..te).contains(&c) && refs_desc(c))
+            .collect();
+        let [save] = saves[..] else {
+            return Err(format!("save_expanded_folders not unique ({} matches)", saves.len()));
+        };
+        let set_expanded_hits: BTreeSet<usize> = image
+            .callers(save)
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .filter(|&f| f != toggle && refs_desc(f))
+            .collect();
+        let [set_expanded] = set_expanded_hits.iter().copied().collect::<Vec<_>>()[..] else {
+            return Err(format!(
+                "set_guild_folder_expanded not unique ({} matches)",
+                set_expanded_hits.len()
+            ));
+        };
+        // `collapse_all` writes the pref through the same setter as `save`.
+        let code = image
+            .function_bounds(save)
+            .map(|(s, e)| x86_code(image, s, e))
+            .unwrap_or_default();
+        let setter = code
+            .iter()
+            .skip_while(|ins| !(ins.is_ip_rel_memory_operand() && ins.ip_rel_memory_address() as usize == desc))
+            .find(|ins| ins.mnemonic() == Mnemonic::Call)
+            .and_then(|call| {
+                x86_calls(image, call.ip() as usize, call.next_ip() as usize)
+                    .first()
+                    .copied()
+            })
+            .ok_or("guilds_bar.expanded_folders setter not found")?;
+        let collapse_hits: BTreeSet<usize> = image
+            .callers(setter)
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .filter(|&f| f != save && f != set_expanded && f != toggle && refs_desc(f))
+            .collect();
+        let [collapse_all] = collapse_hits.iter().copied().collect::<Vec<_>>()[..] else {
+            return Err(format!(
+                "collapse_all_guild_folders not unique ({} matches)",
+                collapse_hits.len()
+            ));
+        };
+        return Ok(BetterFoldersTargets {
+            toggle_guild_folder: toggle,
+            collapse_all_guild_folders: collapse_all,
+            set_guild_folder_expanded: set_expanded,
+        });
+    }
     if !image.arm64 && desc_users.len() == 1 {
         let mut setters = BTreeSet::new();
         for &save in toggle_callees

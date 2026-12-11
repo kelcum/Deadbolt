@@ -245,6 +245,7 @@ modal.hosted_types.text_input.count = 2
 modal.placeholder.setter = 0xca25a5d
 native_audio.load_bundled_sound = 0x7f974b5
 native_audio.play_bundled_core = 0x7f9993c
+native_audio.play_flag = 0x00
 never_pause_previews.calls_visibility_update = 0x72b2713
 never_pause_previews.set_app_visible = 0xbc11630
 never_pause_previews.set_window_visible = 0xd5edf14

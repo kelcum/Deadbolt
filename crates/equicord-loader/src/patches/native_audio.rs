@@ -1,19 +1,24 @@
 use std::collections::{HashSet, VecDeque};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use super::locate::{address_loads, external_callees_of, functions_referencing};
+use iced_x86::Mnemonic;
+
+use super::locate::{address_loads, external_callees_of, functions_referencing, read_u32, x86_body, x86_has_immediate};
+use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
 static NATIVE_AUDIO_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static LOAD_BUNDLED_SOUND_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static PLAY_FLAG: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy)]
 pub struct NativeAudioTargets {
     pub play_bundled_core: usize,
     pub load_bundled_sound: usize,
+    pub play_flag: bool,
 }
 
 pub fn locate_native_audio(image: &Image) -> Result<NativeAudioTargets, String> {
@@ -95,7 +100,10 @@ pub fn locate_native_audio(image: &Image) -> Result<NativeAudioTargets, String> 
             .into_iter()
             .filter(|c| sound_thread_helpers.contains(c))
             .count();
-        if shared >= 2 && (!image.arm64 || image.call_refs(f).iter().any(|site| sound_module.contains(site))) {
+        // On x86 canary the core reaches the sound thread through one helper, the players call it directly.
+        if (shared >= 2 || (!image.arm64 && shared == 1 && s0.contains(&f)))
+            && (!image.arm64 || image.call_refs(f).iter().any(|site| sound_module.contains(site)))
+        {
             hits.push(f);
         }
     }
@@ -141,9 +149,29 @@ pub fn locate_native_audio(image: &Image) -> Result<NativeAudioTargets, String> 
         ));
     };
 
+    // Newer cores take a should-play bool in the old route slot and the route in the old fallback slot.
+    let play_flag = if image.arm64 {
+        image.function_bounds(play_bundled_core).is_some_and(|(s, e)| {
+            (s..e)
+                .step_by(4)
+                .map_while(|pc| read_u32(image, pc).map(|w| arm64::decode(w, pc)))
+                .take_while(|ins| !matches!(ins, Ins::Bl(_)))
+                .any(|ins| matches!(ins, Ins::Tbz { rt: 3, bit: 0, .. }))
+        })
+    } else {
+        x86_body(image, play_bundled_core).is_some_and(|(_, code)| {
+            let head: Vec<_> = code.iter().take_while(|ins| ins.mnemonic() != Mnemonic::Call).collect();
+            head.iter().any(|ins| ins.mnemonic() == Mnemonic::Test)
+                && !head
+                    .iter()
+                    .any(|ins| ins.mnemonic() == Mnemonic::Cmp && x86_has_immediate(ins, 2))
+        })
+    };
+
     Ok(NativeAudioTargets {
         play_bundled_core,
         load_bundled_sound,
+        play_flag,
     })
 }
 
@@ -249,10 +277,10 @@ unsafe extern "C-unwind" fn play_bundled_core_detour(
     name_len: usize,
     bytes: *mut u8,
     volume: f32,
-    route: u8,
+    play_or_route: u8,
     id_present: u64,
     id_val: u64,
-    fallback_bytes: *mut u8,
+    route_or_fallback: *mut u8,
 ) {
     let orig: unsafe extern "C-unwind" fn(*const u8, usize, *mut u8, f32, u8, u64, u64, *mut u8) =
         std::mem::transmute(NATIVE_AUDIO_TRAMP.load(Ordering::Acquire));
@@ -272,22 +300,54 @@ unsafe extern "C-unwind" fn play_bundled_core_detour(
             .rposition(|(p, l, o, _)| *p == data_ptr && *l == byte_len && o == orig_name)?;
         q.remove(pos).map(|(_, _, _, mapped)| mapped)
     });
-    if route == 2 {
-        orig(name_ptr, name_len, bytes, volume, route, id_present, id_val, fallback_bytes);
+    let (silent, skip) = if PLAY_FLAG.load(Ordering::Acquire) {
+        (0, play_or_route == 0)
+    } else {
+        (2, play_or_route == 2)
+    };
+    if skip {
+        orig(
+            name_ptr,
+            name_len,
+            bytes,
+            volume,
+            play_or_route,
+            id_present,
+            id_val,
+            route_or_fallback,
+        );
         return;
     }
     let resolved = crate::api::audio::resolve_bundled(name.unwrap_or(""), f64::from(volume));
     if let Some(ref custom_url) = resolved.custom_url {
-        // Pass route = 2 so Phoenix runs its own `drop_in_place` on `bytes` and `fallback_bytes`
+        // Pass `silent` so Phoenix runs its own `drop_in_place` on `bytes` (and `fallback_bytes` on older cores)
         // without playing the built-in sound; play the custom URL asynchronously via `api::audio`.
-        orig(name_ptr, name_len, bytes, 0.0, 2, id_present, id_val, fallback_bytes);
+        orig(
+            name_ptr,
+            name_len,
+            bytes,
+            0.0,
+            silent,
+            id_present,
+            id_val,
+            route_or_fallback,
+        );
         if resolved.volume > 0.0 {
             crate::api::audio::play_oneshot(custom_url, resolved.volume);
         }
         return;
     }
     if resolved.volume <= 0.0 {
-        orig(name_ptr, name_len, bytes, 0.0, 2, id_present, id_val, fallback_bytes);
+        orig(
+            name_ptr,
+            name_len,
+            bytes,
+            0.0,
+            silent,
+            id_present,
+            id_val,
+            route_or_fallback,
+        );
         return;
     }
     // Only substitute the cache-key `name` when `load_bundled_sound` actually loaded the matching
@@ -301,16 +361,16 @@ unsafe extern "C-unwind" fn play_bundled_core_detour(
         out_len,
         bytes,
         (resolved.volume as f32).clamp(0.0, 2.0),
-        route,
+        play_or_route,
         id_present,
         id_val,
-        fallback_bytes,
+        route_or_fallback,
     );
 }
 
 #[cfg(target_arch = "aarch64")]
 pub fn install(image: &Image) -> String {
-    match locate_native_audio(image) {
+    match locate_native_audio(image).inspect(|t| PLAY_FLAG.store(t.play_flag, Ordering::Release)) {
         Ok(targets) => match unsafe {
             Hook::install_all(&[
                 (
@@ -344,7 +404,7 @@ pub fn install(image: &Image) -> String {
 
     // The volume takes a slot of its own only on Windows.
     let play_slots = if abi(image) == Ok(Abi::Win64) { 8 } else { 7 };
-    match locate_native_audio(image) {
+    match locate_native_audio(image).inspect(|t| PLAY_FLAG.store(t.play_flag, Ordering::Release)) {
         Ok(t) => match forwards(image, t.load_bundled_sound, 3).and(forwards(image, t.play_bundled_core, play_slots)) {
             // SAFETY: load_bundled_sound writes to its first argument, the detours forward every argument.
             Ok(()) => match unsafe {
@@ -381,7 +441,7 @@ mod tests {
     #[test]
     fn locates_the_x86_sites() {
         use crate::utils::arguments::{abi, forwards, Abi};
-        use crate::utils::pins::{Address, Pins};
+        use crate::utils::pins::{Address, Byte, Pins};
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
@@ -399,6 +459,7 @@ mod tests {
             });
             pins.pin("load_bundled_sound", audio.map(|t| at(t.load_bundled_sound)));
             pins.pin("play_bundled_core", audio.map(|t| at(t.play_bundled_core)));
+            pins.pin("play_flag", audio.map(|t| Byte(u8::from(t.play_flag))));
         }
     }
 
@@ -414,5 +475,6 @@ mod tests {
         let mut pins = crate::utils::pins::Pins::open(&image, "native_audio");
         pins.address("load_bundled_sound", native_audio.load_bundled_sound);
         pins.address("play_bundled_core", native_audio.play_bundled_core);
+        pins.pin("play_flag", crate::utils::pins::Byte(u8::from(native_audio.play_flag)));
     }
 }
