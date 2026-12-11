@@ -413,6 +413,37 @@ pub(crate) mod tests {
     // Every test that uses the settings store shares the cached store and EQUICORD_HOME.
     pub(crate) static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    pub(crate) struct Home {
+        path: PathBuf,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Home {
+        pub(crate) fn new(tag: &str) -> Home {
+            let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            static HOMES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let home = HOMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("eq-{tag}-test-{}-{home}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            std::env::set_var("EQUICORD_HOME", &path);
+            Home { path, _lock: lock }
+        }
+    }
+
+    impl std::ops::Deref for Home {
+        type Target = std::path::Path;
+
+        fn deref(&self) -> &std::path::Path {
+            &self.path
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
     #[test]
     fn import_reads_equicord_paths_and_export_round_trips() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());

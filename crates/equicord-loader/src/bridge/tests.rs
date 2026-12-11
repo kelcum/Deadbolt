@@ -16,7 +16,9 @@ struct Rig {
 impl Rig {
     fn new() -> Rig {
         let lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
-        let home = std::env::temp_dir().join(format!("eq-bridge-test-{}", std::process::id()));
+        static HOMES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = HOMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let home = std::env::temp_dir().join(format!("eq-bridge-test-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::env::set_var("EQUICORD_HOME", &home);
         let (sender, tasks) = channel();
