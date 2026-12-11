@@ -120,17 +120,14 @@ fn on_attach() {
         || "badges: host image not found".to_owned(),
         components::badges::install,
     ));
-    #[cfg(target_arch = "aarch64")]
     status.push(host.as_ref().map_or_else(
         || "banner: host image not found".to_owned(),
         components::banner::install,
     ));
-    #[cfg(target_arch = "aarch64")]
     status.push(host.as_ref().map_or_else(
         || "chat_bar: host image not found".to_owned(),
         components::chat_bar::install,
     ));
-    #[cfg(target_arch = "aarch64")]
     status.push(host.as_ref().map_or_else(
         || "header_bar: host image not found".to_owned(),
         components::header_bar::install,
@@ -139,7 +136,6 @@ fn on_attach() {
         || "user_area: host image not found".to_owned(),
         components::user_area::install,
     ));
-    #[cfg(target_arch = "aarch64")]
     status.push(host.as_ref().map_or_else(
         || "message_popover: host image not found".to_owned(),
         components::message_popover::install,
@@ -148,12 +144,10 @@ fn on_attach() {
         || "profile_sections: host image not found".to_owned(),
         components::profile_sections::install,
     ));
-    #[cfg(target_arch = "aarch64")]
     status.push(host.as_ref().map_or_else(
         || "server_list: host image not found".to_owned(),
         components::server_list::install,
     ));
-    #[cfg(target_arch = "aarch64")]
     status.push(host.as_ref().map_or_else(
         || "member_list: host image not found".to_owned(),
         components::member_list::install,

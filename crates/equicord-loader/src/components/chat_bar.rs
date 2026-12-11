@@ -9,17 +9,21 @@
 
 use std::collections::{HashSet, BTreeSet};
 use std::sync::atomic::AtomicUsize;
+#[cfg(target_arch = "x86_64")]
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use serde_json::json;
 
-use crate::components::gpui::{self, Gpui};
+use crate::api::extensions::ExtensionEntry;
+use crate::components::gpui::{self, Div, Gpui};
+use crate::utils::arguments;
 use crate::utils::image::Image;
 
-#[cfg(target_arch = "aarch64")]
 static COMPOSER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_CHAT_BUTTONS: usize = 12;
+const ARGUMENTS: usize = 4;
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
@@ -66,6 +70,20 @@ pub fn locate_composer_render(image: &Image) -> Result<usize, String> {
     }
 }
 
+fn entry(image: &Image) -> Result<usize, String> {
+    if image.arm64 {
+        return locate_composer_render(image);
+    }
+    let found: Vec<usize> = functions_referencing(image, b"STICKER_BUTTON_LABEL")
+        .into_iter()
+        .collect();
+    let [target] = found[..] else {
+        return Err(format!("sticker button builder not unique ({} matches)", found.len()));
+    };
+    arguments::forwards(image, target, ARGUMENTS).map_err(|refusal| refusal.describe("sticker button builder"))?;
+    Ok(target)
+}
+
 fn on_chat_button_click(arg: &'static str) {
     let mut parts = arg.splitn(3, '\x1f');
     let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
@@ -86,7 +104,7 @@ fn on_chat_button_click(arg: &'static str) {
     crate::bridge::dispatch_event("equicord:extension-click", payload);
 }
 
-fn display_label(entry: &crate::api::extensions::ExtensionEntry) -> String {
+fn display_label(entry: &ExtensionEntry) -> String {
     let raw = entry.meta["label"]
         .as_str()
         .or_else(|| entry.meta["text"].as_str())
@@ -127,7 +145,7 @@ extern "C" fn eq_chat_bar_post(out: *mut [u64; 4]) {
     });
     let outer = g.push_any(outer, orig);
 
-    let mut strip = g.style(g.flex(g.div()), |style| {
+    let strip = g.style(g.flex(g.div()), |style| {
         style.width(1.0);
         style.put(style.layout.flex_wrap, 1u8);
         style.px::<2>(style.layout.gap, 2.0);
@@ -137,13 +155,20 @@ extern "C" fn eq_chat_bar_post(out: *mut [u64; 4]) {
         style.put(style.layout.align_items, 4u8); // Center
         style.put(style.layout.justify_content, 3u8); // FlexEnd (right-aligned, clear of typing indicator)
     });
+    let strip = add_buttons(&g, strip, &entries);
 
+    let outer = g.child(outer, strip);
+    // SAFETY: `orig` was moved into `outer`, and `into_any` writes the replacement `AnyElement` into `out`.
+    g.into_any(outer, out.cast());
+}
+
+fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
     for entry in entries.iter().take(MAX_CHAT_BUTTONS) {
         if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
             let owner = intern(&entry.owner);
             let id = intern(&entry.id);
             let rendered = crate::components::settings::tabs::plugins::render_extension_node(
-                &g,
+                g,
                 "chat_button",
                 owner,
                 id,
@@ -177,10 +202,7 @@ extern "C" fn eq_chat_bar_post(out: *mut [u64; 4]) {
             strip = g.button_for_icon(strip, arg, label, variant, 0, icon, on_chat_button_click);
         }
     }
-
-    let outer = g.child(outer, strip);
-    // SAFETY: `orig` was moved into `outer`, and `into_any` writes the replacement `AnyElement` into `out`.
-    g.into_any(outer, out.cast());
+    strip
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -209,36 +231,59 @@ core::arch::global_asm!(
     post = sym eq_chat_bar_post,
 );
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_arch = "x86_64")]
+type Sticker = extern "C-unwind" fn(*mut Div, *mut Div, usize, usize) -> *mut Div;
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn detour(out: *mut Div, row: *mut Div, state: usize, closure: usize) -> *mut Div {
+    // SAFETY: set before the entry is patched.
+    let original: Sticker = unsafe { std::mem::transmute(COMPOSER_TRAMP.load(Ordering::Acquire)) };
+    original(out, row, state, closure);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let entries = crate::api::extensions::visible_for_slot("chat_button");
+        if out.is_null() || entries.is_empty() || !gpui::is_ready() {
+            return;
+        }
+        // SAFETY: the builder wrote the row to `out`, and the row moves through the buttons back into it.
+        unsafe { out.write_unaligned(add_buttons(&Gpui, out.read_unaligned(), &entries)) };
+    }));
+    out
+}
+
 pub fn install(image: &Image) -> String {
     use crate::utils::hook::Hook;
-    let target = match locate_composer_render(image) {
+    let target = match entry(image) {
         Ok(t) => t,
         Err(err) => return format!("chat_bar: {err}"),
     };
-    // SAFETY: `target` is Phoenix's `ComposerPane::render` whose prologue is safely relocatable;
-    // `_eq_chat_bar_entry` forwards `x0..x4` and `x8` unchanged to the trampoline.
-    let hook = match unsafe { Hook::install(target, eq_chat_bar_entry as *const () as usize, &COMPOSER_TRAMP) } {
+    #[cfg(target_arch = "aarch64")]
+    let (detour, name) = (eq_chat_bar_entry as *const () as usize, "ComposerPane::render");
+    #[cfg(target_arch = "x86_64")]
+    let (detour, name) = (detour as *const () as usize, "the sticker button builder");
+    // SAFETY: on arm64 `target` is Phoenix's `ComposerPane::render` and `_eq_chat_bar_entry` forwards `x0..x4`
+    // and `x8` unchanged. On x86-64 it is the sticker button builder, which takes and returns the composer's
+    // button row, and the detour forwards its four arguments.
+    let hook = match unsafe { Hook::install(target, detour, &COMPOSER_TRAMP) } {
         Ok(h) => h,
         Err(err) => return format!("chat_bar: hook install failed at {target:#x}: {err}"),
     };
     std::mem::forget(hook);
-    format!(
-        "chat_bar: hooked ComposerPane::render at {:#x}",
-        target - image.base
-    )
+    format!("chat_bar: hooked {name} at {:#x}", target - image.base)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::utils::image::testing::load;
+    use crate::utils::pins::{Address, Pins};
 
     #[test]
     fn locates_composer_render_hook() {
-        let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
-            return;
-        };
-        let target = locate_composer_render(&image).expect("ComposerPane::render");
-        assert!(target > image.base);
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            let found = super::entry(&image).ok().map(|at| Address(at - image.base));
+            Pins::open(&image, "chat_bar").pin("entry", found);
+        }
     }
 }

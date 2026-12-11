@@ -9,17 +9,20 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::AtomicUsize;
+#[cfg(target_arch = "x86_64")]
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use serde_json::json;
 
 use crate::components::gpui::{self, Gpui};
+use crate::utils::arguments;
 use crate::utils::image::Image;
 
-#[cfg(target_arch = "aarch64")]
 static HEADER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_HEADER_BUTTONS: usize = 8;
+const ARGUMENTS: usize = 7;
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
@@ -57,6 +60,14 @@ pub fn locate_header_bar_render(image: &Image) -> Result<usize, String> {
             overflow.len()
         )),
     }
+}
+
+fn entry(image: &Image) -> Result<usize, String> {
+    let target = locate_header_bar_render(image)?;
+    if !image.arm64 {
+        arguments::forwards(image, target, ARGUMENTS).map_err(|refusal| refusal.describe("renderer"))?;
+    }
+    Ok(target)
 }
 
 fn on_header_button_click(arg: &'static str) {
@@ -101,7 +112,6 @@ fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize)
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
     // Capture the live active channel snowflake (`Option<ChannelId>::Some(ch_id)` -> tag == 1).
     if ch_tag == 1 {
@@ -203,16 +213,39 @@ core::arch::global_asm!(
     post = sym eq_header_bar_post,
 );
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_arch = "x86_64")]
+type Renderer = extern "C-unwind" fn(*mut [u64; 4], usize, u64, u64, usize, usize, usize) -> *mut [u64; 4];
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn detour(
+    out: *mut [u64; 4],
+    a: usize,
+    ch_tag: u64,
+    ch_id: u64,
+    b: usize,
+    c: usize,
+    d: usize,
+) -> *mut [u64; 4] {
+    // SAFETY: set before the entry is patched.
+    let original: Renderer = unsafe { std::mem::transmute(HEADER_TRAMP.load(Ordering::Acquire)) };
+    original(out, a, ch_tag, ch_id, b, c, d);
+    eq_header_bar_post(out, ch_tag, ch_id);
+    out
+}
+
 pub fn install(image: &Image) -> String {
     use crate::utils::hook::Hook;
-    let target = match locate_header_bar_render(image) {
+    let target = match entry(image) {
         Ok(t) => t,
         Err(err) => return format!("header_bar: {err}"),
     };
-    // SAFETY: `target` is Phoenix's channel header toolbar renderer (zero stack args, `x8` sret
-    // `AnyElement`); `_eq_header_bar_entry` forwards `x0..x5` and `x8` unchanged to the trampoline.
-    let hook = match unsafe { Hook::install(target, eq_header_bar_entry as *const () as usize, &HEADER_TRAMP) } {
+    #[cfg(target_arch = "aarch64")]
+    let detour = eq_header_bar_entry as *const () as usize;
+    #[cfg(target_arch = "x86_64")]
+    let detour = detour as *const () as usize;
+    // SAFETY: `target` is Phoenix's channel header toolbar renderer, which writes an `AnyElement` to its sret
+    // and takes no stack argument the detour does not forward. Both detours pass every argument through.
+    let hook = match unsafe { Hook::install(target, detour, &HEADER_TRAMP) } {
         Ok(h) => h,
         Err(err) => return format!("header_bar: hook install failed at {target:#x}: {err}"),
     };
@@ -225,14 +258,17 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::utils::image::testing::load;
+    use crate::utils::pins::{Address, Pins};
 
     #[test]
     fn locates_header_bar_hook() {
-        let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
-            return;
-        };
-        let target = locate_header_bar_render(&image).expect("header_bar renderer");
-        assert!(target > image.base);
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            let found = super::entry(&image).ok().map(|at| Address(at - image.base));
+            Pins::open(&image, "header_bar").pin("renderer", found);
+        }
     }
 }

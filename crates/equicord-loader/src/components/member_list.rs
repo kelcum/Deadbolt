@@ -7,23 +7,23 @@
 //! decorator strip at the top of the member list sidebar whose clicks dispatch
 //! `equicord:extension-click`.
 
-#[cfg(target_arch = "aarch64")]
 use core::ffi::c_void;
 use std::collections::HashSet;
 use std::sync::atomic::AtomicUsize;
+#[cfg(target_arch = "x86_64")]
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use serde_json::json;
 
-#[cfg(target_arch = "aarch64")]
-use crate::components::gpui::Div;
-use crate::components::gpui::{self, Gpui};
+use crate::components::gpui::{self, Div, Gpui};
+use crate::utils::arguments;
 use crate::utils::image::Image;
 
-#[cfg(target_arch = "aarch64")]
 static MEMBER_LIST_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_MEMBER_LIST_ITEMS: usize = 6;
+const ARGUMENTS: usize = 4;
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
@@ -52,6 +52,14 @@ pub fn locate_member_list_render(image: &Image) -> Result<usize, String> {
         [target] => Ok(target),
         _ => Err(format!("MemberList::render not unique ({} matches)", hits.len())),
     }
+}
+
+fn entry(image: &Image) -> Result<usize, String> {
+    let target = locate_member_list_render(image)?;
+    if !image.arm64 {
+        arguments::forwards(image, target, ARGUMENTS).map_err(|refusal| refusal.describe("MemberList::render"))?;
+    }
+    Ok(target)
 }
 
 fn on_member_list_click(arg: &'static str) {
@@ -96,12 +104,10 @@ fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize)
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 fn on_member_list_left_click(arg: &'static str, _app: *mut c_void) {
     on_member_list_click(arg);
 }
 
-#[cfg(target_arch = "aarch64")]
 fn is_member_list_header_entry(
     entry: &crate::api::extensions::ExtensionEntry,
     guild_str: &str,
@@ -116,7 +122,6 @@ fn is_member_list_header_entry(
     crate::api::extensions::entry_matches_context(entry, "", ch_str, guild_str, "")
 }
 
-#[cfg(target_arch = "aarch64")]
 fn member_count_display_text(entry: &crate::api::extensions::ExtensionEntry) -> Option<String> {
     if let Some(tip) = entry.meta["tooltip"].as_str().map(str::trim).filter(|s| s.contains('·')) {
         return Some(tip.to_owned());
@@ -127,7 +132,6 @@ fn member_count_display_text(entry: &crate::api::extensions::ExtensionEntry) -> 
     None
 }
 
-#[cfg(target_arch = "aarch64")]
 extern "C" fn eq_member_list_post(out: *mut [u64; 4]) {
     if out.is_null() || !gpui::is_ready() {
         return;
@@ -294,8 +298,7 @@ extern "C" {
     fn eq_member_list_entry();
 }
 
-#[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[cfg_attr(target_arch = "aarch64", no_mangle)]
 extern "C" fn eq_member_list_try_collapse(out: *mut u8) -> u32 {
     if out.is_null() || !gpui::is_ready() {
         return 0;
@@ -340,16 +343,34 @@ core::arch::global_asm!(
     post = sym eq_member_list_post,
 );
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_arch = "x86_64")]
+type Render = extern "C-unwind" fn(*mut [u64; 4], usize, usize, usize) -> *mut [u64; 4];
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn detour(out: *mut [u64; 4], a: usize, b: usize, c: usize) -> *mut [u64; 4] {
+    if eq_member_list_try_collapse(out.cast()) != 0 {
+        return out;
+    }
+    // SAFETY: set before the entry is patched.
+    let original: Render = unsafe { std::mem::transmute(MEMBER_LIST_TRAMP.load(Ordering::Acquire)) };
+    original(out, a, b, c);
+    eq_member_list_post(out);
+    out
+}
+
 pub fn install(image: &Image) -> String {
     use crate::utils::hook::Hook;
-    let target = match locate_member_list_render(image) {
+    let target = match entry(image) {
         Ok(t) => t,
         Err(err) => return format!("member_list: {err}"),
     };
-    // SAFETY: `target` is Phoenix's `MemberList::render` (zero stack args, `x0..x2`, `x8` sret
-    // `AnyElement`); `_eq_member_list_entry` preserves `x0..x2` and `x8`.
-    let hook = match unsafe { Hook::install(target, eq_member_list_entry as *const () as usize, &MEMBER_LIST_TRAMP) } {
+    #[cfg(target_arch = "aarch64")]
+    let detour = eq_member_list_entry as *const () as usize;
+    #[cfg(target_arch = "x86_64")]
+    let detour = detour as *const () as usize;
+    // SAFETY: `target` is Phoenix's `MemberList::render`, which writes an `AnyElement` to its sret and takes
+    // no stack argument the detour does not forward. Both detours pass every argument through.
+    let hook = match unsafe { Hook::install(target, detour, &MEMBER_LIST_TRAMP) } {
         Ok(h) => h,
         Err(err) => return format!("member_list: hook install failed at {target:#x}: {err}"),
     };
@@ -362,14 +383,17 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::utils::image::testing::load;
+    use crate::utils::pins::{Address, Pins};
 
     #[test]
     fn locates_member_list_hook() {
-        let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
-            return;
-        };
-        let target = locate_member_list_render(&image).expect("MemberList::render");
-        assert!(target > image.base);
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            let found = super::entry(&image).ok().map(|at| Address(at - image.base));
+            Pins::open(&image, "member_list").pin("render", found);
+        }
     }
 }

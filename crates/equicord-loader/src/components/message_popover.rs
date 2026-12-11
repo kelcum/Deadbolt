@@ -9,13 +9,17 @@
 
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicUsize;
+#[cfg(target_arch = "x86_64")]
+use std::sync::atomic::Ordering;
 
+use crate::utils::arguments;
 use crate::utils::image::Image;
 
-#[cfg(target_arch = "aarch64")]
 static POPOVER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static HOVER_BAR_TRAMP: AtomicUsize = AtomicUsize::new(0);
+
+const ARGUMENTS: usize = 6;
 
 fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
     image
@@ -29,6 +33,7 @@ fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
 /// Locate Phoenix's real floating chat `MessageHoverBar::render` by finding the unique
 /// `"hover-bar"` ∩ `"MESSAGE_UTILITIES_A11Y_LABEL"` shell builder and picking its full-bar
 /// caller (`>= 0x180` bytes).
+#[cfg(any(target_arch = "aarch64", test))]
 pub fn locate_hover_bar_render(image: &Image) -> Result<usize, String> {
     let hb = functions_referencing(image, b"hover-bar");
     let a11y = functions_referencing(image, b"MESSAGE_UTILITIES_A11Y_LABEL");
@@ -66,7 +71,14 @@ pub fn locate_message_popover_render(image: &Image) -> Result<usize, String> {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+fn entry(image: &Image) -> Result<usize, String> {
+    let target = locate_message_popover_render(image)?;
+    if !image.arm64 {
+        arguments::forwards(image, target, ARGUMENTS).map_err(|refusal| refusal.describe("renderer"))?;
+    }
+    Ok(target)
+}
+
 extern "C" fn eq_message_popover_post(_out: *mut u8, ch_id: u64, msg_id: u64) {
     // Passively capture live Discord snowflakes (channel_id@0x80, message_id@0x88) loaded
     // before Phoenix moves `MessageActionContext` by value. When a specific row is actively
@@ -157,16 +169,43 @@ core::arch::global_asm!(
     hb_tramp = sym HOVER_BAR_TRAMP,
 );
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_arch = "x86_64")]
+type Render = extern "C-unwind" fn(*mut u8, *const u8, usize, usize, f32, usize) -> *mut u8;
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn detour(out: *mut u8, context: *const u8, a: usize, b: usize, c: f32, d: usize) -> *mut u8 {
+    let (ch_id, msg_id) = if context.is_null() || (context as usize) < 0x10000 {
+        (0, 0)
+    } else {
+        // SAFETY: `context` is the `MessageActionContext` the builder reads, read before the builder moves it.
+        unsafe {
+            (
+                context.add(0x80).cast::<u64>().read_unaligned(),
+                context.add(0x88).cast::<u64>().read_unaligned(),
+            )
+        }
+    };
+    // SAFETY: set before the entry is patched.
+    let original: Render = unsafe { std::mem::transmute(POPOVER_TRAMP.load(Ordering::Acquire)) };
+    original(out, context, a, b, c, d);
+    eq_message_popover_post(out, ch_id, msg_id);
+    out
+}
+
 pub fn install(image: &Image) -> String {
     use crate::utils::hook::Hook;
-    let target = match locate_message_popover_render(image) {
+    let target = match entry(image) {
         Ok(t) => t,
         Err(err) => return format!("message_popover: {err}"),
     };
-    // SAFETY: `target` is Phoenix's message hover menu button builder (zero stack args, `x0..x3`, `v0`,
-    // `x8` sret `AnyElement`); `_eq_message_popover_entry` preserves all registers including `v0` before `blr x16`.
-    let hook = match unsafe { Hook::install(target, eq_message_popover_entry as *const () as usize, &POPOVER_TRAMP) } {
+    #[cfg(target_arch = "aarch64")]
+    let detour = eq_message_popover_entry as *const () as usize;
+    #[cfg(target_arch = "x86_64")]
+    let detour = detour as *const () as usize;
+    // SAFETY: `target` is Phoenix's message hover menu button builder, which writes an `AnyElement` to its sret
+    // and takes no stack argument the detour does not forward. Both detours pass every argument through, the
+    // float in `v0` or `xmm0` included.
+    let hook = match unsafe { Hook::install(target, detour, &POPOVER_TRAMP) } {
         Ok(h) => h,
         Err(err) => return format!("message_popover: hook install failed at {target:#x}: {err}"),
     };
@@ -175,6 +214,9 @@ pub fn install(image: &Image) -> String {
         "message_popover: hooked message hover toolbar at {:#x}",
         target - image.base
     );
+    #[cfg(target_arch = "x86_64")]
+    msg.push_str(" (MessageHoverBar is arm64 only)");
+    #[cfg(target_arch = "aarch64")]
     if let Ok(hb) = locate_hover_bar_render(image) {
         if let Ok(h) = unsafe { Hook::install(hb, eq_hover_bar_entry as *const () as usize, &HOVER_BAR_TRAMP) } {
             std::mem::forget(h);
@@ -186,14 +228,19 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::utils::image::testing::load;
+    use crate::utils::pins::{Address, Pins};
 
     #[test]
     fn locates_message_popover_hook() {
-        let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
-            return;
-        };
-        let target = locate_message_popover_render(&image).expect("message_popover renderer");
-        assert!(target > image.base);
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            let mut pins = Pins::open(&image, "message_popover");
+            pins.pin("renderer", super::entry(&image).ok().map(|at| Address(at - image.base)));
+            let hover_bar = super::locate_hover_bar_render(&image).ok();
+            pins.pin("hover_bar", hover_bar.map(|at| Address(at - image.base)));
+        }
     }
 }

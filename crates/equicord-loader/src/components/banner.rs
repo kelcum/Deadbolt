@@ -10,13 +10,17 @@
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::sync::atomic::AtomicUsize;
+#[cfg(target_arch = "x86_64")]
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use crate::components::gpui::{self, Gpui};
+use crate::utils::arguments;
 use crate::utils::image::Image;
 
-#[cfg(target_arch = "aarch64")]
 static BANNER_TRAMP: AtomicUsize = AtomicUsize::new(0);
+
+const ARGUMENTS: usize = 4;
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
@@ -57,6 +61,15 @@ pub fn locate_render_live_global_banner(image: &Image) -> Result<usize, String> 
     }
 }
 
+fn entry(image: &Image) -> Result<usize, String> {
+    let target = locate_render_live_global_banner(image)?;
+    if !image.arm64 {
+        arguments::forwards(image, target, ARGUMENTS)
+            .map_err(|refusal| refusal.describe("render_live_global_banner"))?;
+    }
+    Ok(target)
+}
+
 fn on_notice_action(id: &'static str) {
     crate::api::notices::trigger_action(id);
 }
@@ -74,7 +87,6 @@ fn banner_bg(kind: &str) -> [f32; 4] {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 extern "C" fn eq_global_banner_post(out: *mut [u64; 4], _app: *mut c_void) {
     if out.is_null() || !gpui::is_ready() {
         return;
@@ -170,16 +182,31 @@ core::arch::global_asm!(
     post = sym eq_global_banner_post,
 );
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_arch = "x86_64")]
+type Render = extern "C-unwind" fn(*mut [u64; 4], usize, *mut c_void, usize) -> *mut [u64; 4];
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn detour(out: *mut [u64; 4], a: usize, app: *mut c_void, b: usize) -> *mut [u64; 4] {
+    // SAFETY: set before the entry is patched.
+    let original: Render = unsafe { std::mem::transmute(BANNER_TRAMP.load(Ordering::Acquire)) };
+    original(out, a, app, b);
+    eq_global_banner_post(out, app);
+    out
+}
+
 pub fn install(image: &Image) -> String {
     use crate::utils::hook::Hook;
-    let target = match locate_render_live_global_banner(image) {
+    let target = match entry(image) {
         Ok(t) => t,
         Err(err) => return format!("banner: {err}"),
     };
-    // SAFETY: `target` is Phoenix's `render_live_global_banner` whose prologue is safely relocatable;
-    // `_eq_global_banner_entry` preserves all registers and forwards `x0`, `x1`, `x8` to the trampoline.
-    let hook = match unsafe { Hook::install(target, eq_global_banner_entry as *const () as usize, &BANNER_TRAMP) } {
+    #[cfg(target_arch = "aarch64")]
+    let detour = eq_global_banner_entry as *const () as usize;
+    #[cfg(target_arch = "x86_64")]
+    let detour = detour as *const () as usize;
+    // SAFETY: `target` is Phoenix's `render_live_global_banner`, which writes an `Option<AnyElement>` to its
+    // sret and takes no stack argument the detour does not forward. Both detours pass every argument through.
+    let hook = match unsafe { Hook::install(target, detour, &BANNER_TRAMP) } {
         Ok(h) => h,
         Err(err) => return format!("banner: hook install failed at {target:#x}: {err}"),
     };
@@ -192,14 +219,17 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::utils::image::testing::load;
+    use crate::utils::pins::{Address, Pins};
 
     #[test]
     fn locates_global_banner_hook() {
-        let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
-            return;
-        };
-        let target = locate_render_live_global_banner(&image).expect("render_live_global_banner");
-        assert!(target > image.base);
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            let found = super::entry(&image).ok().map(|at| Address(at - image.base));
+            Pins::open(&image, "banner").pin("render_live_global_banner", found);
+        }
     }
 }

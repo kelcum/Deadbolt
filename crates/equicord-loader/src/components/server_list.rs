@@ -8,17 +8,20 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::AtomicUsize;
+#[cfg(target_arch = "x86_64")]
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use serde_json::json;
 
 use crate::components::gpui::{self, Gpui};
+use crate::utils::arguments;
 use crate::utils::image::Image;
 
-#[cfg(target_arch = "aarch64")]
 static SERVER_LIST_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_SERVER_LIST_BUTTONS: usize = 6;
+const ARGUMENTS: usize = 6;
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
@@ -63,6 +66,14 @@ pub fn locate_server_list_render(image: &Image) -> Result<usize, String> {
     }
 }
 
+fn entry(image: &Image) -> Result<usize, String> {
+    let target = locate_server_list_render(image)?;
+    if !image.arm64 {
+        arguments::forwards(image, target, ARGUMENTS).map_err(|refusal| refusal.describe("renderer"))?;
+    }
+    Ok(target)
+}
+
 fn on_server_list_click(arg: &'static str) {
     let mut parts = arg.splitn(3, '\x1f');
     let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
@@ -102,7 +113,6 @@ fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize)
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 extern "C" fn eq_server_list_post(out: *mut [u64; 4], kind: u32) {
     // Phoenix's special rail item renderer switches on `*(u32*)x2`:
     //   0xc = "rail-add", 0xd = "rail-discover", 0xe = "rail-download".
@@ -205,16 +215,44 @@ core::arch::global_asm!(
     post = sym eq_server_list_post,
 );
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_arch = "x86_64")]
+type Renderer = extern "C-unwind" fn(*mut [u64; 4], usize, usize, *const u32, usize, usize) -> *mut [u64; 4];
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn detour(
+    out: *mut [u64; 4],
+    a: usize,
+    b: usize,
+    item: *const u32,
+    c: usize,
+    d: usize,
+) -> *mut [u64; 4] {
+    let kind = if item.is_null() || (item as usize) < 0x10000 {
+        0
+    } else {
+        // SAFETY: `item` is the rail item the renderer switches on, read before the renderer takes it.
+        unsafe { item.read_unaligned() }
+    };
+    // SAFETY: set before the entry is patched.
+    let original: Renderer = unsafe { std::mem::transmute(SERVER_LIST_TRAMP.load(Ordering::Acquire)) };
+    original(out, a, b, item, c, d);
+    eq_server_list_post(out, kind);
+    out
+}
+
 pub fn install(image: &Image) -> String {
     use crate::utils::hook::Hook;
-    let target = match locate_server_list_render(image) {
+    let target = match entry(image) {
         Ok(t) => t,
         Err(err) => return format!("server_list: {err}"),
     };
-    // SAFETY: `target` is Phoenix's guild rail "Add a Server" button builder (zero stack args,
-    // `x8` sret `AnyElement`); `_eq_server_list_entry` preserves `x0..x4` and `x8`.
-    let hook = match unsafe { Hook::install(target, eq_server_list_entry as *const () as usize, &SERVER_LIST_TRAMP) } {
+    #[cfg(target_arch = "aarch64")]
+    let detour = eq_server_list_entry as *const () as usize;
+    #[cfg(target_arch = "x86_64")]
+    let detour = detour as *const () as usize;
+    // SAFETY: `target` is Phoenix's guild rail item renderer, which writes an `AnyElement` to its sret and
+    // takes no stack argument the detour does not forward. Both detours pass every argument through.
+    let hook = match unsafe { Hook::install(target, detour, &SERVER_LIST_TRAMP) } {
         Ok(h) => h,
         Err(err) => return format!("server_list: hook install failed at {target:#x}: {err}"),
     };
@@ -227,14 +265,17 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::utils::image::testing::load;
+    use crate::utils::pins::{Address, Pins};
 
     #[test]
     fn locates_server_list_hook() {
-        let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
-            return;
-        };
-        let target = locate_server_list_render(&image).expect("server_list renderer");
-        assert!(target > image.base);
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            let found = super::entry(&image).ok().map(|at| Address(at - image.base));
+            Pins::open(&image, "server_list").pin("renderer", found);
+        }
     }
 }

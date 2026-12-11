@@ -1,6 +1,13 @@
 # Locator pins for windows build 61a206dc-1dc08000-1dc0235b.
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+banner.render_live_global_banner = 0x5d19da0
+chat_bar.entry = 0x6bbcb48
+header_bar.renderer = 0x7066d7e
+member_list.render = 0xc0981ce
+message_popover.hover_bar = none
+message_popover.renderer = 0x69541a0
 profile_sections.about_div = 0x14a3041
 profile_sections.card_user_offset = 0x22c0
 profile_sections.popout_any = 0x14c1fad
+server_list.renderer = 0x2a64544
 user_area.last_child = 0x65270ba
