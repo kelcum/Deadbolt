@@ -29,13 +29,11 @@ static NORMALIZE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static PARENT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static PAGE_NAME_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static WRITE_STR: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static SETTINGS_SCROLL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static OUTER_SCROLL_VALID: AtomicBool = AtomicBool::new(false);
 static OUTER_SCROLL_Y: AtomicU32 = AtomicU32::new(0);
 static OUTER_VIEWPORT_H: AtomicU32 = AtomicU32::new(0);
 static OUTER_SCROLL_RESET: AtomicBool = AtomicBool::new(false);
-#[cfg(target_arch = "aarch64")]
 static SETTINGS_SCROLL_LOGGED: AtomicBool = AtomicBool::new(false);
 
 const EQ_ID: &str = "DESKTOP_EQUICORD_SECTION";
@@ -333,7 +331,6 @@ fn render_when_ready(g: &gpui::Gpui, title: &'static str, render: fn(&gpui::Gpui
 /// Locate Phoenix's native `user-settings-content` outer scroll container renderer (zero hex).
 /// The outer content renderer references `"user-settings-content"` without `"user-settings-content-anchor"`
 /// and receives `x1 = &gpui::ScrollHandle`.
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_settings_content_scroll(image: &Image) -> Result<usize, String> {
     let mut with_content: Vec<usize> = image
         .find(b"user-settings-content")
@@ -367,12 +364,11 @@ pub fn locate_settings_content_scroll(image: &Image) -> Result<usize, String> {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 extern "C" fn eq_capture_settings_scroll(handle_ptr: *const *mut usize) {
     if handle_ptr.is_null() || (handle_ptr as usize) < 0x10000 || (handle_ptr as usize) & 7 != 0 {
         return;
     }
-    // SAFETY: `handle_ptr` is a live `&gpui::ScrollHandle` passed in `x1` to Phoenix's
+    // SAFETY: `handle_ptr` is a live `&gpui::ScrollHandle` passed to Phoenix's
     // `user-settings-content` renderer on the GPUI main thread. We inspect it only during
     // this call without retaining the `Rc` (avoiding any refcount leak or dangling pointer).
     // `ScrollHandle` wraps `Rc<RefCell<ScrollHandleState>>` where:
@@ -426,6 +422,21 @@ extern "C" fn eq_capture_settings_scroll(handle_ptr: *const *mut usize) {
             ));
         }
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn settings_scroll_detour(
+    out: usize,
+    a: usize,
+    handle: *const *mut usize,
+    c: usize,
+    d: usize,
+) -> usize {
+    eq_capture_settings_scroll(handle);
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(usize, usize, *const *mut usize, usize, usize) -> usize =
+        unsafe { transmute(SETTINGS_SCROLL_TRAMP.load(Ordering::Acquire)) };
+    original(out, a, handle, c, d)
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -922,17 +933,25 @@ pub fn install(image: &Image) -> Result<Installed, String> {
         .map_err(|err| format!("{err}. The {} page hooks stay installed", hooks.len()))?;
 
     #[cfg(target_arch = "aarch64")]
-    match locate_settings_content_scroll(image) {
+    let (located, detour) = (
+        locate_settings_content_scroll(image),
+        eq_settings_scroll_entry as *const () as usize,
+    );
+    #[cfg(target_arch = "x86_64")]
+    let (located, detour) = (
+        locate_settings_content_scroll(image).and_then(|target| {
+            arguments::forwards(image, target, 5)
+                .map(|()| target)
+                .map_err(|refusal| refusal.describe("the user-settings-content scroll renderer"))
+        }),
+        settings_scroll_detour as *const () as usize,
+    );
+    match located {
         Ok(target) => {
-            // SAFETY: `target` starts with 5 pure `stp` prologue instructions and takes
-            // `&gpui::ScrollHandle` in `x1`; `_eq_settings_scroll_entry` preserves all registers.
-            match unsafe {
-                Hook::install(
-                    target,
-                    eq_settings_scroll_entry as *const () as usize,
-                    &SETTINGS_SCROLL_TRAMP,
-                )
-            } {
+            // SAFETY: `target` takes `&gpui::ScrollHandle` in `x1` on arm64, where `_eq_settings_scroll_entry`
+            // preserves all registers, and as its third argument on x86-64, where the detour forwards the five
+            // arguments the check counted.
+            match unsafe { Hook::install(target, detour, &SETTINGS_SCROLL_TRAMP) } {
                 Ok(hook) => {
                     std::mem::forget(hook);
                     crate::log(&format!(
@@ -956,11 +975,16 @@ mod tests {
 
     #[test]
     fn locates_settings_content_scroll_hook() {
-        let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
-            return;
-        };
-        let target = locate_settings_content_scroll(&image).expect("settings content scroll renderer");
-        assert!(target > image.base);
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let target = locate_settings_content_scroll(&image).expect("settings content scroll renderer");
+            if !image.arm64 {
+                assert_eq!(arguments::forwards(&image, target, 5), Ok(()), "{variable}");
+            }
+            Pins::open(&image, "settings.scroll").address("renderer", target);
+        }
     }
 
     #[test]

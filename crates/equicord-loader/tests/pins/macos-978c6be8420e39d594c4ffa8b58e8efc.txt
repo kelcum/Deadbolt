@@ -184,6 +184,7 @@ notifications.toast_path.1 = 0x4d0f79c
 notifications.toast_path.2 = 0x82e29fc
 notifications.toast_path.count = 3
 server_list.renderer = 0x49c5d6c
+settings.scroll.renderer = 0x49f6af4
 settings.sidebar.asset_loader = 0x65b55c0
 settings.sidebar.bounds.0 = 0x4e9438
 settings.sidebar.bounds.1 = 0x4ebe08

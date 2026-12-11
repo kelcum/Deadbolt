@@ -75,22 +75,8 @@ fn entry(image: &Image) -> Result<usize, String> {
     if image.arm64 {
         return Ok(render);
     }
-    // The argument check refuses ComposerPane::render (a local read through an index register), not its one wrapper.
-    let mut callers: Vec<(usize, usize)> = image
-        .callers(render)
-        .into_iter()
-        .filter_map(|site| image.function_bounds(site))
-        .collect();
-    callers.sort_unstable();
-    callers.dedup();
-    let [(wrapper, end)] = callers[..] else {
-        return Err(format!("ComposerPane::render has {} callers, expected one wrapper", callers.len()));
-    };
-    if end - wrapper > 0x80 {
-        return Err(format!("ComposerPane::render caller at {wrapper:#x} is not a thin wrapper"));
-    }
-    arguments::forwards(image, wrapper, ARGUMENTS).map_err(|refusal| refusal.describe("ComposerPane::render wrapper"))?;
-    Ok(wrapper)
+    arguments::forwards(image, render, ARGUMENTS).map_err(|refusal| refusal.describe("ComposerPane::render"))?;
+    Ok(render)
 }
 
 fn on_chat_button_click(arg: &'static str) {
@@ -258,18 +244,18 @@ pub fn install(image: &Image) -> String {
         Err(err) => return format!("chat_bar: {err}"),
     };
     #[cfg(target_arch = "aarch64")]
-    let (detour, name) = (eq_chat_bar_entry as *const () as usize, "ComposerPane::render");
+    let detour = eq_chat_bar_entry as *const () as usize;
     #[cfg(target_arch = "x86_64")]
-    let (detour, name) = (detour as *const () as usize, "the ComposerPane::render wrapper");
-    // SAFETY: on arm64 `target` is Phoenix's `ComposerPane::render` and `_eq_chat_bar_entry` forwards `x0..x4`
-    // and `x8` unchanged. On x86-64 it is the wrapper that writes the render's `AnyElement` to its sret, and the
-    // detour forwards the six arguments it reads.
+    let detour = detour as *const () as usize;
+    // SAFETY: `target` is Phoenix's `ComposerPane::render`. On arm64 `_eq_chat_bar_entry` forwards `x0..x4`
+    // and `x8` unchanged. On x86-64 the render writes its `AnyElement` to its sret, and the detour forwards
+    // the six arguments it reads.
     let hook = match unsafe { Hook::install(target, detour, &COMPOSER_TRAMP) } {
         Ok(h) => h,
         Err(err) => return format!("chat_bar: hook install failed at {target:#x}: {err}"),
     };
     std::mem::forget(hook);
-    format!("chat_bar: hooked {name} at {:#x}", target - image.base)
+    format!("chat_bar: hooked ComposerPane::render at {:#x}", target - image.base)
 }
 
 #[cfg(test)]

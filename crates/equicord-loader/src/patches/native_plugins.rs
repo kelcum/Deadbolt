@@ -110,8 +110,11 @@ static FONT_LOADER_ENABLED: AtomicBool = AtomicBool::new(false);
 static FONT_LOADER_CODE: AtomicBool = AtomicBool::new(false);
 static FONT_LOADER_FAMILY: AtomicPtr<&'static str> = AtomicPtr::new(std::ptr::null_mut());
 static FONT_INTERNED: Mutex<Option<HashMap<String, &'static &'static str>>> = Mutex::new(None);
-#[cfg(target_os = "macos")]
 static FONT_REGISTERED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static FONT_ADD_FONTS: AtomicUsize = AtomicUsize::new(0);
+static FONT_ALLOC: AtomicUsize = AtomicUsize::new(0);
+static FONT_PENDING: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+static FONT_PENDING_READY: AtomicBool = AtomicBool::new(false);
 
 // Live-patchable `mov w8, #0x43480000` (200.0f32) addresses for VolumeBooster:
 // UI sliders operate in perceptual %, while backend voice setters clamp linear amplitude %.
@@ -4042,7 +4045,6 @@ extern "C-unwind" fn collapse_channel_list_detour(out: *mut u8, a: usize, b: usi
 }
 
 #[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments)]
 extern "C-unwind" fn collapse_header_bar_detour(
     out: *mut u8,
     a: usize,
@@ -4050,15 +4052,28 @@ extern "C-unwind" fn collapse_header_bar_detour(
     c: usize,
     d: usize,
     e: usize,
-    f: usize,
 ) -> *mut u8 {
     if eq_try_collapse_div(out, 1) != 0 {
         return out;
     }
     // SAFETY: set before the entry is patched.
-    let original: extern "C-unwind" fn(*mut u8, usize, usize, usize, usize, usize, usize) -> *mut u8 =
+    let original: extern "C-unwind" fn(*mut u8, usize, usize, usize, usize, usize) -> *mut u8 =
         unsafe { std::mem::transmute(HEADER_BAR_TRAMP.load(Ordering::Acquire)) };
-    original(out, a, b, c, d, e, f)
+    original(out, a, b, c, d, e)
+}
+
+pub fn hidden_user_area(g: &Gpui) -> Option<gpui::Div> {
+    (settings_model::get_or("plugins.CollapsibleUI.enabled", false)
+        && settings_model::get_or("plugins.CollapsibleUI.userAreaCollapsed", false))
+    .then(|| {
+        g.style(g.div(), |style| {
+            style.px::<2>(style.layout.size, 0.0);
+            style.px::<2>(style.layout.max_size, 0.0);
+            style.put(style.layout.overflow, [2u8; 2]);
+            style.put(style.layout.opacity, 1u32);
+            style.put(style.layout.opacity + 4, 0.0f32);
+        })
+    })
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -4081,19 +4096,10 @@ extern "C" fn eq_user_area_post_collapse(
     if orig_any[0] == 0 {
         return;
     }
-    if settings_model::get_or("plugins.CollapsibleUI.enabled", false)
-        && settings_model::get_or("plugins.CollapsibleUI.userAreaCollapsed", false)
-    {
+    if let Some(hidden) = hidden_user_area(&Gpui) {
         // Keep `orig_any` inside a 0x0 hidden wrapper so GPUI still drops its ArenaCell/subtree
         // at frame teardown instead of leaking it every frame.
         let g = Gpui;
-        let hidden = g.style(g.div(), |style| {
-            style.px::<2>(style.layout.size, 0.0);
-            style.px::<2>(style.layout.max_size, 0.0);
-            style.put(style.layout.overflow, [2u8; 2]);
-            style.put(style.layout.opacity, 1u32);
-            style.put(style.layout.opacity + 4, 0.0f32);
-        });
         let hidden = g.push_any(hidden, orig_any);
         g.into_any(hidden, inner_ptr.cast());
         return;
@@ -4219,6 +4225,74 @@ pub fn locate_font_loader(image: &Image) -> Result<usize, String> {
     unique_caller_of(image, slow, "TextSystem::resolve_font")
 }
 
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+pub struct FontRegistration {
+    pub add_fonts: usize,
+    pub alloc: usize,
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+pub fn locate_font_registration(image: &Image) -> Result<FontRegistration, String> {
+    let sites: Vec<usize> = image
+        .find(b"mana-gpui: failed to register a font")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .collect();
+    let functions: Vec<usize> = sites
+        .iter()
+        .filter_map(|&site| image.function_start(site))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let (&[register], Some(&message)) = (&functions[..], sites.iter().min()) else {
+        return Err(format!("font registration not unique ({} matches)", functions.len()));
+    };
+    let code = image
+        .read(register, message - register)
+        .ok_or("font registration outside image")?;
+    let code: Vec<Instruction> = Decoder::with_ip(64, code, register as u64, DecoderOptions::NONE)
+        .into_iter()
+        .collect();
+    let checked: Vec<(usize, usize)> = code
+        .windows(4)
+        .enumerate()
+        .filter_map(|(at, next)| {
+            let target = gpui::call_target(image, &next[0])?;
+            let tests = |ins: &Instruction, register: Register| {
+                ins.mnemonic() == Mnemonic::Test && ins.op0_register() == register && ins.op1_register() == register
+            };
+            let after: Vec<&Instruction> = next[1..].iter().filter(|ins| ins.mnemonic() != Mnemonic::Nop).collect();
+            let first = *after.first()?;
+            let kept = (first.mnemonic() == Mnemonic::Mov && first.op1_register() == Register::RAX)
+                .then(|| first.op0_register());
+            let tested = tests(first, Register::RAX)
+                || kept.is_some_and(|kept| {
+                    after
+                        .get(1)
+                        .is_some_and(|ins| tests(ins, kept) || tests(ins, Register::RAX))
+                });
+            tested.then_some((at, target))
+        })
+        .collect();
+    let [.., (alloc_at, alloc), (_, add_fonts)] = checked[..] else {
+        return Err("TextSystem::add_fonts call not found".to_owned());
+    };
+    let args = match crate::utils::arguments::abi(image) {
+        Ok(crate::utils::arguments::Abi::Win64) => [Register::ECX, Register::EDX],
+        _ => [Register::EDI, Register::ESI],
+    };
+    let sets = |value: u64, register: Register| {
+        code[alloc_at.saturating_sub(2)..alloc_at].iter().any(|ins| {
+            ins.code() == Code::Mov_r32_imm32 && ins.op0_register() == register && u64::from(ins.immediate32()) == value
+        })
+    };
+    if !sets(0x18, args[0]) || !sets(8, args[1]) {
+        return Err(format!("font list allocation at {:#x} changed", code[alloc_at].ip()));
+    }
+    Ok(FontRegistration { add_fonts, alloc })
+}
+
 #[cfg(target_os = "macos")]
 mod coretext_fonts {
     use std::ffi::c_void;
@@ -4275,7 +4349,6 @@ fn intern_font_family(family: &str) -> &'static &'static str {
     leaked_ref
 }
 
-#[cfg(target_os = "macos")]
 fn ensure_google_font_registered(family: String) {
     {
         let mut guard = FONT_REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
@@ -4285,17 +4358,12 @@ fn ensure_google_font_registered(family: String) {
         }
     }
     std::thread::spawn(move || {
-        let Ok(home) = std::env::var("HOME") else {
-            return;
-        };
-        let dir = std::path::PathBuf::from(home)
-            .join(".local/share/equicord/fonts")
-            .join(
-                family
-                    .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                    .collect::<String>(),
-            );
+        let dir = crate::home().join("fonts").join(
+            family
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect::<String>(),
+        );
         let _ = std::fs::create_dir_all(&dir);
         let mut ttf_files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
             .ok()
@@ -4317,24 +4385,38 @@ fn ensure_google_font_registered(family: String) {
             let css_url = format!(
                 "https://fonts.googleapis.com/css2?family={encoded}:wght@400;500;600;700&display=swap"
             );
-            // Classic Safari UA instructs Google Fonts CSS2 to serve direct .ttf URLs.
-            let Ok(out) = std::process::Command::new("/usr/bin/curl")
-                .args([
-                    "-sL",
-                    "--max-time",
-                    "8",
-                    "-A",
-                    "Mozilla/5.0 (Macintosh; U; Intel Mac OS X 10_6_8; en-us) AppleWebKit/533.21.1",
-                    &css_url,
-                ])
-                .output()
-            else {
+            #[cfg(target_os = "macos")]
+            let css = {
+                // Classic Safari UA instructs Google Fonts CSS2 to serve direct .ttf URLs.
+                let Ok(out) = std::process::Command::new("/usr/bin/curl")
+                    .args([
+                        "-sL",
+                        "--max-time",
+                        "8",
+                        "-A",
+                        "Mozilla/5.0 (Macintosh; U; Intel Mac OS X 10_6_8; en-us) AppleWebKit/533.21.1",
+                        &css_url,
+                    ])
+                    .output()
+                else {
+                    return;
+                };
+                if !out.status.success() {
+                    return;
+                }
+                out.stdout
+            };
+            // Phoenix's HTTP client refuses requests until Discord is ready.
+            #[cfg(not(target_os = "macos"))]
+            let Some(css) = (0..20).find_map(|attempt| {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                }
+                crate::api::rest::download_https(&css_url)
+            }) else {
                 return;
             };
-            if !out.status.success() {
-                return;
-            }
-            let css = String::from_utf8_lossy(&out.stdout);
+            let css = String::from_utf8_lossy(&css);
             let mut idx = 0usize;
             for part in css.split("url(").skip(1) {
                 let Some(end) = part.find(')') else { continue };
@@ -4346,15 +4428,18 @@ fn ensure_google_font_registered(family: String) {
                 let ext = if url.ends_with(".otf") { "otf" } else { "ttf" };
                 let dest = dir.join(format!("face-{idx}.{ext}"));
                 idx += 1;
-                if let Ok(st) = std::process::Command::new("/usr/bin/curl")
+                #[cfg(target_os = "macos")]
+                let saved = std::process::Command::new("/usr/bin/curl")
                     .args(["-sL", "--max-time", "10", "-o"])
                     .arg(&dest)
                     .arg(url)
                     .status()
-                {
-                    if st.success() && dest.metadata().is_ok_and(|m| m.len() > 1024) {
-                        ttf_files.push(dest);
-                    }
+                    .is_ok_and(|st| st.success());
+                #[cfg(not(target_os = "macos"))]
+                let saved =
+                    crate::api::rest::download_https(url).is_some_and(|bytes| std::fs::write(&dest, bytes).is_ok());
+                if saved && dest.metadata().is_ok_and(|m| m.len() > 1024) {
+                    ttf_files.push(dest);
                 }
                 if idx >= 6 {
                     break;
@@ -4364,6 +4449,14 @@ fn ensure_google_font_registered(family: String) {
         #[cfg(target_os = "macos")]
         for file in ttf_files {
             let _ = coretext_fonts::register_font_file(&file);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let fonts: Vec<Vec<u8>> = ttf_files.iter().filter_map(|file| std::fs::read(file).ok()).collect();
+            if !fonts.is_empty() {
+                FONT_PENDING.lock().unwrap_or_else(|e| e.into_inner()).extend(fonts);
+                FONT_PENDING_READY.store(true, Ordering::Release);
+            }
         }
     });
 }
@@ -4379,7 +4472,6 @@ fn sync_font_loader_state() {
         let interned = intern_font_family(&family);
         FONT_LOADER_FAMILY.store((interned as *const &'static str).cast_mut(), Ordering::Release);
         FONT_LOADER_ENABLED.store(true, Ordering::Release);
-        #[cfg(target_os = "macos")]
         ensure_google_font_registered(family);
     } else {
         FONT_LOADER_ENABLED.store(false, Ordering::Release);
@@ -4417,6 +4509,41 @@ fn read_gpui_shared_str(raw: &[u8; 24]) -> Option<&str> {
 extern "C" fn resolve_font_detour(text_system: *const c_void, font: *const [u8; 48]) -> usize {
     let orig = RESOLVE_FONT_TRAMP.load(Ordering::Acquire);
     let f: extern "C" fn(*const c_void, *const [u8; 48]) -> usize = unsafe { std::mem::transmute(orig) };
+    let (add_fonts, alloc) = (
+        FONT_ADD_FONTS.load(Ordering::Acquire),
+        FONT_ALLOC.load(Ordering::Acquire),
+    );
+    if add_fonts != 0 && alloc != 0 && FONT_PENDING_READY.swap(false, Ordering::AcqRel) {
+        let mut fonts = std::mem::take(&mut *FONT_PENDING.lock().unwrap_or_else(|e| e.into_inner()));
+        fonts.retain(|bytes| !bytes.is_empty());
+        // SAFETY: both were located in the function where Phoenix registers its own fonts: `alloc` is its
+        // `__rust_alloc(size, align)`, `add_fonts` is `TextSystem::add_fonts(&self, Vec<Cow<'static, [u8]>>)`
+        // taking the Vec by pointer and returning a null error on success. Every buffer it takes ownership
+        // of comes from Phoenix's allocator, and `text_system` is the `&TextSystem` resolve_font was called with.
+        unsafe {
+            let alloc: extern "C" fn(usize, usize) -> *mut u8 = std::mem::transmute(alloc);
+            let add_fonts: extern "C" fn(*const c_void, *mut [usize; 3]) -> *mut c_void =
+                std::mem::transmute(add_fonts);
+            let list = if fonts.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                alloc(fonts.len() * 24, 8).cast::<[usize; 3]>()
+            };
+            if !list.is_null() {
+                let mut count = 0;
+                for bytes in &fonts {
+                    let data = alloc(bytes.len(), 1);
+                    if !data.is_null() {
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
+                        list.add(count).write([bytes.len(), data as usize, bytes.len()]);
+                        count += 1;
+                    }
+                }
+                let mut owned = [fonts.len(), list as usize, count];
+                add_fonts(text_system, &mut owned);
+            }
+        }
+    }
     if FONT_LOADER_ENABLED.load(Ordering::Acquire) && !font.is_null() {
         let fam_slot = FONT_LOADER_FAMILY.load(Ordering::Acquire);
         if !fam_slot.is_null() {
@@ -5880,7 +6007,7 @@ pub fn install(image: &Image) -> Vec<String> {
                 (
                     "header",
                     t.header_bar,
-                    7,
+                    6,
                     collapse_header_bar_detour as *const () as usize,
                     &HEADER_BAR_TRAMP,
                 ),
@@ -5900,7 +6027,7 @@ pub fn install(image: &Image) -> Vec<String> {
                 }
             }
             lines.push(format!(
-                "CollapsibleUI: user area at {:#x} is arm64 only, x86 builds return a leyline element there",
+                "CollapsibleUI: user area at {:#x} is hidden by the user_area host hook, builds without user-panels-host keep it",
                 t.user_area - image.base
             ));
         }
@@ -5910,6 +6037,14 @@ pub fn install(image: &Image) -> Vec<String> {
     match locate_font_loader(image) {
         Ok(target) => match forwards(image, target, 2) {
             Ok(()) => {
+                let registration = locate_font_registration(image).map(|found| {
+                    FONT_ADD_FONTS.store(found.add_fonts, Ordering::Release);
+                    FONT_ALLOC.store(found.alloc, Ordering::Release);
+                    format!(
+                        "downloaded fonts go through TextSystem::add_fonts at {:#x}",
+                        found.add_fonts - image.base
+                    )
+                });
                 sync_font_loader_state();
                 settings_model::on_change(on_font_loader_setting_change);
                 // SAFETY: resolve_font takes (&TextSystem, &Font), the detour forwards both.
@@ -5917,8 +6052,9 @@ pub fn install(image: &Image) -> Vec<String> {
                     Ok(h) => {
                         std::mem::forget(h);
                         lines.push(format!(
-                            "FontLoader: hooked TextSystem::resolve_font at {:#x}",
-                            target - image.base
+                            "FontLoader: hooked TextSystem::resolve_font at {:#x}, {}",
+                            target - image.base,
+                            registration.unwrap_or_else(|e| format!("only installed fonts work: {e}"))
                         ));
                     }
                     Err(e) => lines.push(format!("FontLoader: hook failed: {e}")),
@@ -6150,6 +6286,9 @@ mod tests {
             pins.pin("collapsible_ui.header_bar", collapse.map(|t| at(t.header_bar)));
             pins.pin("collapsible_ui.user_area", collapse.map(|t| at(t.user_area)));
             pins.pin("font_loader.resolve_font", locate_font_loader(&image).ok().map(at));
+            let fonts = (!image.arm64).then(|| locate_font_registration(&image).ok()).flatten();
+            pins.pin("font_loader.add_fonts", fonts.map(|t| at(t.add_fonts)));
+            pins.pin("font_loader.alloc", fonts.map(|t| at(t.alloc)));
             let play_slots = if abi(&image) == Ok(Abi::Win64) { 8 } else { 7 };
             let audio = locate_native_audio(&image).ok().filter(|t| {
                 forwards(&image, t.load_bundled_sound, 3)

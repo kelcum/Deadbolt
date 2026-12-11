@@ -1549,6 +1549,11 @@ extern "C-unwind" fn host_detour(out: *mut Div, host: *mut Div, child: usize) ->
             return;
         }
         let g = Gpui;
+        if let Some(hidden) = crate::patches::native_plugins::hidden_user_area(&g) {
+            // SAFETY: the original wrote the host Div to `out`, and it moves into the hidden wrapper written back.
+            unsafe { out.write_unaligned(g.child(hidden, out.read_unaligned())) };
+            return;
+        }
         if let Some(row) = user_area_row(&g) {
             // SAFETY: the original wrote the host Div to `out`, and it moves through `g.child` back into it.
             unsafe { out.write_unaligned(g.child(out.read_unaligned(), row)) };
