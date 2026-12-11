@@ -2,6 +2,9 @@
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
 alt_krisp_switch.popout_switch_on_change = 0x43a8094
 alt_krisp_switch.set_voice_processing_patch = 0x430afc0
+always_trust.server_name_check = 0x1ee889c
+always_trust.suspicious_download = 0xca1a414
+always_trust.trusted_domain = 0xaae57f8
 badges.collect = none
 badges.item_new = none
 badges.item_size = none
