@@ -6103,7 +6103,7 @@ fn backend_user_settings_audio_processors_local_socket_and_debug_info() {
     settings_model::put("plugins.OrbolayBridge.port", json!(6888));
 
     // 4. native.getDebugInfo()
-    plugins::natives::register_os();
+    plugins::natives::register("getDebugInfo", plugins::natives::get_debug_info);
     let dbg = plugins::natives::call("getDebugInfo", &json!([])).expect("getDebugInfo");
     assert!(dbg["summary"].as_str().unwrap().contains("Equicord"));
     assert!(dbg["os"].is_string() && dbg["arch"].is_string());

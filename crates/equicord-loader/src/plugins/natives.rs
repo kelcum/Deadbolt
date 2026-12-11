@@ -360,7 +360,7 @@ fn read_clipboard(_args: &Value) -> Result<Value, String> {
     Ok(Value::String(text.unwrap_or_default()))
 }
 
-fn get_debug_info(_args: &Value) -> Result<Value, String> {
+pub(crate) fn get_debug_info(_args: &Value) -> Result<Value, String> {
     let all = crate::plugins::all();
     let enabled: Vec<&str> = all.iter().filter(|p| p.enabled()).map(|p| p.name).collect();
     let userplugins: Vec<&str> = all.iter().filter(|p| p.userplugin).map(|p| p.name).collect();
