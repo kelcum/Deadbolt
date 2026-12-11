@@ -1,19 +1,29 @@
 // Must precede the plugin modules so they can use it.
 macro_rules! define_plugin {
-    ($($field:ident: $value:expr),* $(,)?) => {
-        $crate::plugins::Plugin { $($field: $value,)* ..$crate::plugins::Plugin::DEFAULT }
+    ($( $(#[$attr:meta])* $field:ident: $value:expr),* $(,)?) => {
+        $crate::plugins::Plugin { $( $(#[$attr])* $field: $value,)* ..$crate::plugins::Plugin::DEFAULT }
     };
 }
 
 pub mod build_expiry;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod devtools;
+#[cfg(windows)]
+pub mod equicord_toolbox;
 pub mod natives;
 pub mod notrack;
 
 use std::sync::RwLock;
 
+#[cfg(windows)]
+use crate::api::header_bar::{self, HeaderBarButtonData};
 use crate::api::settings_model::{Literal, Setting};
+
+#[cfg(windows)]
+pub struct ToolboxAction {
+    pub label: &'static str,
+    pub run: fn(),
+}
 
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Dev {
@@ -31,6 +41,10 @@ pub struct Plugin {
     pub required: bool,
     pub enabled_by_default: bool,
     pub userplugin: bool,
+    #[cfg(windows)]
+    pub header_bar_button: Option<HeaderBarButtonData>,
+    #[cfg(windows)]
+    pub toolbox_actions: &'static [ToolboxAction],
     pub settings: &'static [Setting],
 }
 
@@ -45,6 +59,10 @@ impl Plugin {
         enabled_by_default: false,
         userplugin: false,
         settings: &[],
+        #[cfg(windows)]
+        header_bar_button: None,
+        #[cfg(windows)]
+        toolbox_actions: &[],
     };
 
     pub fn key(&self) -> String {
@@ -65,11 +83,35 @@ pub fn register(plugin: &'static Plugin) {
             None => plugins.push(plugin),
         }
     }
+    #[cfg(windows)]
+    sync_header_bar(plugin);
 }
 
 pub fn unregister(name: &str) {
     if let Ok(mut plugins) = PLUGINS.write() {
         plugins.retain(|plugin| plugin.name != name);
+    }
+    #[cfg(windows)]
+    header_bar::release(name);
+}
+
+#[cfg(windows)]
+fn sync_header_bar(plugin: &'static Plugin) {
+    if !plugin.enabled() {
+        header_bar::release(plugin.name);
+    } else if let Some(button) = plugin.header_bar_button {
+        header_bar::add(plugin.name, button);
+    }
+}
+
+#[cfg(windows)]
+fn header_bar_setting_changed(key: &str) {
+    if let Some(plugin) = key
+        .strip_prefix("plugins.")
+        .and_then(|name| name.strip_suffix(".enabled"))
+        .and_then(|name| all().into_iter().find(|plugin| plugin.name == name))
+    {
+        sync_header_bar(plugin);
     }
 }
 
@@ -95,8 +137,12 @@ pub fn setting_keys() -> Vec<(String, Literal)> {
 
 pub fn register_native() {
     natives::register_os();
+    #[cfg(windows)]
+    crate::api::settings_model::on_change(header_bar_setting_changed);
     register(&notrack::PLUGIN);
     #[cfg(any(windows, target_os = "macos"))]
     register(&devtools::PLUGIN);
+    #[cfg(windows)]
+    equicord_toolbox::register();
     register(&build_expiry::PLUGIN);
 }

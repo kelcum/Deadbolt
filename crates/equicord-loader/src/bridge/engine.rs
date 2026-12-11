@@ -43,6 +43,8 @@ struct Shared {
 }
 
 struct LiveContext {
+    #[cfg(windows)]
+    toolbox_labels: std::sync::Arc<[&'static str]>,
     // Declared before `context` so the persistent value drops while its context is still alive.
     bridge: Persistent<Object<'static>>,
     context: Context,
@@ -1036,6 +1038,8 @@ impl Drop for Engine {
         for (id, _) in self.shared.subscriptions.borrow().values() {
             gateway::remove(*id);
         }
+        #[cfg(windows)]
+        super::TOOLBOX.lock().unwrap_or_else(|error| error.into_inner()).clear();
         self.shared.settings.borrow_mut().clear();
         for loaded in &self.loaded {
             let name = loaded.plugin.name;
@@ -1125,7 +1129,7 @@ impl Engine {
         let context = Context::full(&self.runtime).map_err(|err| err.to_string())?;
         let deadline = self.arm(TASK_LIMIT);
         let bridge = context.with(|ctx| {
-            let run = || -> rquickjs::Result<(bool, Persistent<Object<'static>>)> {
+            let run = || -> rquickjs::Result<(bool, Vec<String>, Persistent<Object<'static>>)> {
                 let setup: Function = ctx.eval(PRELUDE)?;
                 let manifest = ctx.json_parse(source.manifest.to_string())?;
                 let bridge: Object = setup.call((host(&ctx, &self.shared, &source.name)?, manifest))?;
@@ -1133,20 +1137,32 @@ impl Engine {
                 options.filename = Some(format!("{}.js", source.name));
                 ctx.eval_with_options::<(), _>(source.code.as_ref(), options)?;
                 let ready = bridge.get::<_, Function>("ready")?.call(())?;
-                Ok((ready, Persistent::save(&ctx, bridge)))
+                #[cfg(windows)]
+                let toolbox_labels = bridge.get::<_, Function>("toolboxLabels")?.call::<_, Vec<String>>(())?;
+                #[cfg(not(windows))]
+                let toolbox_labels = Vec::new();
+                Ok((ready, toolbox_labels, Persistent::save(&ctx, bridge)))
             };
             run().catch(&ctx).map_err(|err| err.to_string())
         });
         self.drain(&context, deadline);
         self.disarm();
-        let (ready, bridge) = bridge?;
+        let (ready, _toolbox_labels, bridge) = bridge?;
         if self.shared.interrupted.get() {
             return Err("the work it queued while loading took too long".to_owned());
         }
         if !ready {
             return Err("it never called definePlugin".to_owned());
         }
-        Ok(LiveContext { bridge, context })
+        Ok(LiveContext {
+            bridge,
+            context,
+            #[cfg(windows)]
+            toolbox_labels: _toolbox_labels
+                .into_iter()
+                .map(crate::components::gpui::intern)
+                .collect(),
+        })
     }
 
     fn ensure_live(&mut self, index: usize) -> bool {
@@ -1238,6 +1254,10 @@ impl Engine {
             enabled_by_default: source.enabled,
             userplugin: source.userplugin,
             settings: settings(&source.name, &defined),
+            #[cfg(windows)]
+            header_bar_button: None,
+            #[cfg(windows)]
+            toolbox_actions: &[],
         }));
         plugins::register(plugin);
         self.loaded.push(Loaded {
@@ -1345,6 +1365,11 @@ impl Engine {
     }
 
     fn release(&self, name: &str) {
+        #[cfg(windows)]
+        super::TOOLBOX
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(name);
         let keys: Vec<_> = self.shared.subscriptions.borrow().keys().cloned().collect();
         for (kind, event) in keys {
             unsubscribe(&self.shared, name, &kind, &event);
@@ -1388,6 +1413,19 @@ impl Engine {
             return;
         }
         self.loaded[index].running = true;
+        #[cfg(windows)]
+        {
+            let loaded = &self.loaded[index];
+            if let Some(live) = loaded.live.as_ref().filter(|live| !live.toolbox_labels.is_empty()) {
+                super::TOOLBOX.lock().unwrap_or_else(|error| error.into_inner()).insert(
+                    loaded.plugin.name,
+                    super::ToolboxActions {
+                        owner: loaded.plugin,
+                        labels: live.toolbox_labels.clone(),
+                    },
+                );
+            }
+        }
         let started = self.call(index, TASK_LIMIT, |_, bridge| {
             bridge.get::<_, Function>("start")?.call::<_, ()>(())
         });
@@ -1462,6 +1500,18 @@ impl Engine {
 
     pub fn handle(&mut self, task: Task) {
         match task {
+            #[cfg(windows)]
+            Task::ToolboxClick { owner, label } => {
+                if let Some(index) = self
+                    .loaded
+                    .iter()
+                    .position(|loaded| loaded.running && std::ptr::eq(loaded.plugin, owner) && owner.enabled())
+                {
+                    self.call(index, TASK_LIMIT, |_, bridge| {
+                        bridge.get::<_, Function>("toolboxClick")?.call::<_, ()>((label,))
+                    });
+                }
+            }
             Task::Before {
                 event,
                 data,

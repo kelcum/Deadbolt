@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
+#[cfg(windows)]
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -33,6 +35,11 @@ fn before_limit(event: &str) -> Duration {
 }
 
 pub enum Task {
+    #[cfg(windows)]
+    ToolboxClick {
+        owner: &'static plugins::Plugin,
+        label: &'static str,
+    },
     Before {
         event: String,
         data: String,
@@ -98,6 +105,33 @@ static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 fn send(task: Task) -> bool {
     let sender = TASKS.lock().ok().and_then(|tasks| tasks.clone());
     sender.is_some_and(|sender| sender.send(task).is_ok())
+}
+
+#[cfg(windows)]
+struct ToolboxActions {
+    owner: &'static plugins::Plugin,
+    labels: Arc<[&'static str]>,
+}
+
+#[cfg(windows)]
+static TOOLBOX: Mutex<BTreeMap<&'static str, ToolboxActions>> = Mutex::new(BTreeMap::new());
+
+#[cfg(windows)]
+pub(crate) fn toolbox_labels(plugin: &plugins::Plugin) -> Arc<[&'static str]> {
+    TOOLBOX
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(plugin.name)
+        .filter(|actions| std::ptr::eq(actions.owner, plugin) && plugin.enabled())
+        .map(|actions| actions.labels.clone())
+        .unwrap_or_default()
+}
+
+#[cfg(windows)]
+pub(crate) fn toolbox_click(owner: &'static plugins::Plugin, label: &'static str) {
+    if toolbox_labels(owner).contains(&label) {
+        send(Task::ToolboxClick { owner, label });
+    }
 }
 
 fn send_priority(task: Task) -> bool {

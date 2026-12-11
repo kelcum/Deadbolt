@@ -14,4 +14,6 @@ pub mod profile_sections;
 pub mod server_list;
 pub mod settings;
 pub mod theme_engine;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod title_bar_buttons;
 pub mod user_area;

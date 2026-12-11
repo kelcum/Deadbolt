@@ -126,7 +126,11 @@ extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
         return;
     }
     let entries = crate::api::extensions::visible_for_slot("header_bar");
-    if entries.is_empty() {
+    #[cfg(windows)]
+    let registered = crate::api::header_bar::channel_toolbar_buttons();
+    #[cfg(not(windows))]
+    let registered: Vec<()> = Vec::new();
+    if entries.is_empty() && registered.is_empty() {
         return;
     }
 
@@ -176,6 +180,10 @@ extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
         }
     }
 
+    #[cfg(windows)]
+    for (id, button) in registered {
+        row = g.header_bar_button(row, id, button, false);
+    }
     let row = g.push_any(row, orig);
     // SAFETY: `orig` was moved into `row`; `into_any` writes the wrapped `AnyElement` into `out`.
     g.into_any(row, out.cast());

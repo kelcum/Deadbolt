@@ -5,6 +5,8 @@ mod patches;
 mod plugins;
 #[cfg(windows)]
 mod proxy;
+#[cfg(windows)]
+mod taskbar_icon;
 mod utils;
 
 use std::io::{Read, Write};
@@ -129,6 +131,11 @@ fn on_attach() {
         || "header_bar: host image not found".to_owned(),
         components::header_bar::install,
     ));
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Some(image) = host.as_ref() {
+        status.push(components::title_bar_buttons::install(image));
+        status.push(patches::middle_click_tweaks::install_toolbox_input(image));
+    }
     status.push(host.as_ref().map_or_else(
         || "user_area: host image not found".to_owned(),
         components::user_area::install,
@@ -249,6 +256,7 @@ fn on_attach() {
             run_startup_step("windows_patches", || {
                 log(&patches::krisp::install());
                 patches::ctrl_q::install();
+                taskbar_icon::start();
             });
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             if let (Some(host), Some(Ok(_))) = (&host, &settings) {
