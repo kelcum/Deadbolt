@@ -620,14 +620,14 @@ pub fn decode(word: u32, pc: usize) -> Ins {
             target: relative(5, 14),
         },
         _ if word & 0xFFFF_FC1F == 0xD61F_0000
-            || word & 0xFFEF_FC1F == 0xD61F_081F
-            || word & 0xFFEF_FC00 == 0xD71F_0800 =>
+            || word & 0xFFFF_F81F == 0xD61F_081F
+            || word & 0xFFFF_F800 == 0xD71F_0800 =>
         {
             Ins::Br(reg(5))
         }
         _ if word & 0xFFFF_FC1F == 0xD63F_0000
-            || word & 0xFFEF_FC1F == 0xD63F_081F
-            || word & 0xFFEF_FC00 == 0xD73F_0800 =>
+            || word & 0xFFFF_F81F == 0xD63F_081F
+            || word & 0xFFFF_F800 == 0xD73F_0800 =>
         {
             Ins::Blr(reg(5))
         }
@@ -825,6 +825,10 @@ mod tests {
             (0x17ffffff, Ins::B(pc - 4)),
             (0xd61f0200, Ins::Br(16)),
             (0xd63f0200, Ins::Blr(16)),
+            (0xd61f0c7f, Ins::Br(3)),
+            (0xd71f0a11, Ins::Br(16)),
+            (0xd63f091f, Ins::Blr(8)),
+            (0xd73f0e11, Ins::Blr(16)),
             (
                 0x54000041,
                 Ins::BCond {

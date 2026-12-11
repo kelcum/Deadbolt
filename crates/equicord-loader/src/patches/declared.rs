@@ -115,7 +115,7 @@ fn locate_skip(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, St
                         _ => None,
                     }
                 })
-                .last();
+                .next_back();
             let Some((at, target)) = branch else { continue };
             let replace = if target <= load {
                 arm64::NOP.to_le_bytes().to_vec()

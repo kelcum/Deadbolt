@@ -361,7 +361,7 @@ mod macos_http {
         #[cfg(test)]
         {
             let _ = (request, body);
-            return done(Err("fetch is disabled in offline unit tests".to_owned()));
+            done(Err("fetch is disabled in offline unit tests".to_owned()))
         }
         #[cfg(not(test))]
         {
@@ -858,6 +858,7 @@ mod native {
     );
 
     #[cfg(target_arch = "aarch64")]
+    #[allow(clippy::too_many_arguments)]
     unsafe fn eq_call_fat(
         a: usize,
         b: usize,

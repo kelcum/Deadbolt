@@ -99,7 +99,6 @@ unsafe extern "C-unwind" fn on_right_click_event(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (listener, event, hitbox, app);
-        return;
     }
     #[cfg(target_os = "macos")]
     {
@@ -1037,7 +1036,7 @@ impl Gpui {
         // Vtable slot `+1` (`+8` bytes) is `size_of::<Drawable<Div>>()` (e.g. `0x110`), and
         // `Div` (`0x88` bytes) sits at the tail right after `Option<PrepaintState>`.
         let drawable_size = vt.add(1).read();
-        if drawable_size < HOST_DIV_SIZE || drawable_size > 0x400 {
+        if !(HOST_DIV_SIZE..=0x400).contains(&drawable_size) {
             return None;
         }
         Some(raw.add(drawable_size - HOST_DIV_SIZE))

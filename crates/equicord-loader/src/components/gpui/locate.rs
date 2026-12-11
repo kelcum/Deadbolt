@@ -300,7 +300,7 @@ pub struct Layout {
 }
 
 impl Layout {
-    fn fields<'a>(image: &'a Image, formatter: usize) -> Result<HashMap<&'a [u8], usize>, String> {
+    fn fields(image: &Image, formatter: usize) -> Result<HashMap<&[u8], usize>, String> {
         if image.arm64 {
             return Self::fields_arm64(image, formatter);
         }
@@ -362,7 +362,7 @@ impl Layout {
         Ok(fields)
     }
 
-    fn fields_arm64<'a>(image: &'a Image, formatter: usize) -> Result<HashMap<&'a [u8], usize>, String> {
+    fn fields_arm64(image: &Image, formatter: usize) -> Result<HashMap<&[u8], usize>, String> {
         let end = image
             .function_bounds(formatter)
             .map(|(_, end)| end)
@@ -479,10 +479,10 @@ impl Layout {
                         }
                         break;
                     }
-                    Ins::BCond { target, .. } | Ins::Cbz { target, .. } | Ins::Tbz { target, .. } => {
-                        if (formatter..formatter + code.len()).contains(&target) {
-                            blocks.push((target, derived.clone()));
-                        }
+                    Ins::BCond { target, .. } | Ins::Cbz { target, .. } | Ins::Tbz { target, .. }
+                        if (formatter..formatter + code.len()).contains(&target) =>
+                    {
+                        blocks.push((target, derived.clone()));
                     }
                     _ => {}
                 }
@@ -1988,8 +1988,12 @@ fn sidebar_arm64(image: &Image, developer_mode: usize, icons: &[&str]) -> Result
                         } = ins
                         {
                             let val = (-imm) as usize;
-                            if ((SECTIONS - 1) * ENTRY..=(SECTIONS + 1) * ENTRY).contains(&val) && val % 8 == 0 {
-                                bounds.push(Bound { at: pc, limit: val as u32 });
+                            if ((SECTIONS - 1) * ENTRY..=(SECTIONS + 1) * ENTRY).contains(&val) && val.is_multiple_of(8)
+                            {
+                                bounds.push(Bound {
+                                    at: pc,
+                                    limit: val as u32,
+                                });
                             }
                         }
                     }

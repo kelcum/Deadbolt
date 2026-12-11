@@ -361,7 +361,7 @@ fn apply_volume_clamps() {
     let enabled = settings_model::get_or("plugins.VolumeBooster.enabled", false);
     let max_f32 = volume_boost_max_percent();
 
-    let perc_hi16 = (max_f32.to_bits() >> 16) as u32;
+    let perc_hi16 = max_f32.to_bits() >> 16;
     let perc_bytes = (0x52a0_0008u32 | (perc_hi16 << 5)).to_le_bytes(); // movz w8, #hi16, lsl #16
     let perc_sites = VOL_PERCEPTUAL_SITES.lock().unwrap_or_else(|e| e.into_inner()).clone();
     for addr in perc_sites {

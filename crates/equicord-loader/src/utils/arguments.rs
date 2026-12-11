@@ -1079,7 +1079,7 @@ impl Arm64Reader<'_, '_> {
                     mode: Addressing::Offset,
                     ..
                 } => {
-                    if offset - depth + i64::from(size) - 1 >= 0 {
+                    if offset - depth + i64::from(size) > 0 {
                         return false;
                     }
                 }
@@ -1090,7 +1090,7 @@ impl Arm64Reader<'_, '_> {
                     mode: Addressing::Offset,
                     ..
                 } => {
-                    if offset - depth + i64::from(size) * 2 - 1 >= 0 {
+                    if offset - depth + i64::from(size) * 2 > 0 {
                         return false;
                     }
                 }
@@ -1101,7 +1101,7 @@ impl Arm64Reader<'_, '_> {
                     mode: Addressing::PostIndex,
                     ..
                 } if offset > 0 => {
-                    if -depth + i64::from(size) - 1 >= 0 {
+                    if -depth + i64::from(size) > 0 {
                         return false;
                     }
                     depth -= offset;
@@ -1116,7 +1116,7 @@ impl Arm64Reader<'_, '_> {
                     mode: Addressing::PostIndex,
                     ..
                 } if offset > 0 => {
-                    if -depth + i64::from(size) * 2 - 1 >= 0 {
+                    if -depth + i64::from(size) * 2 > 0 {
                         return false;
                     }
                     depth -= offset;
@@ -1600,7 +1600,7 @@ fn read_arm64<'a>(
     probe: impl Fn(usize) -> bool,
     outlined: impl Fn(usize) -> Option<&'a [u8]>,
 ) -> Result<usize, Refusal> {
-    if code.len() % 4 != 0 {
+    if !code.len().is_multiple_of(4) {
         return Err(Refusal::Undecodable(start + (code.len() & !3)));
     }
     let function = start..start + code.len();

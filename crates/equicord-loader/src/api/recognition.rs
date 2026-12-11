@@ -139,7 +139,7 @@ pub fn download(url: &str) -> Option<Vec<u8>> {
     std::fs::read(OsString::from_wide(&path[..len])).ok()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub fn download(url: &str) -> Option<Vec<u8>> {
     crate::api::rest::download_https(url)
 }
@@ -155,7 +155,6 @@ pub fn start() {
     }
     // Always download public donor badge registries even when `accounts.json` has 0 or
     // multiple saved accounts so Equicord/Vencord donor badges show on all profiles.
-    #[cfg(any(windows, target_os = "macos"))]
     std::thread::spawn(move || {
         let memory = Db::open(c":memory:", 2 | 4);
         let id = local_id.map(|v| v.to_string());

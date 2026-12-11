@@ -326,11 +326,7 @@ pub fn parse_theme_meta(file: &str, css: &str) -> ThemeMeta {
                     "author" => meta.author = val.to_owned(),
                     "description" => meta.description = val.to_owned(),
                     "version" => meta.version = val.to_owned(),
-                    "source" | "website" => {
-                        if meta.source.is_empty() {
-                            meta.source = val.to_owned();
-                        }
-                    }
+                    "source" | "website" if meta.source.is_empty() => meta.source = val.to_owned(),
                     _ => {}
                 }
             }
@@ -1045,6 +1041,7 @@ fn file_stamp(path: &std::path::Path) -> Option<(u64, u128)> {
     Some((meta.len(), mtime))
 }
 
+#[allow(clippy::type_complexity)]
 fn styles_disk_fingerprint() -> (Option<(u64, u128)>, Vec<(String, u64, u128)>) {
     let qcss = file_stamp(&quick_css_file_path());
     let mut themes = Vec::new();

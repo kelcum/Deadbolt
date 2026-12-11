@@ -1407,7 +1407,7 @@ pub(crate) mod testing {
                     loop {
                         let raw = int(bytes, slot, 8);
                         let value = if raw >> 63 == 0 {
-                            base + (raw & 0xf_ffff_ffff) | (raw >> 36 & 0xff) << 56
+                            (base + (raw & 0xf_ffff_ffff)) | ((raw >> 36 & 0xff) << 56)
                         } else {
                             0
                         };
@@ -1703,7 +1703,7 @@ mod tests {
     fn the_chooser_names_each_outcome() {
         use super::{choose, Chosen, Survivors};
         let check = |n: u32| {
-            if n % 2 == 0 {
+            if n.is_multiple_of(2) {
                 Ok(n / 2)
             } else {
                 Err(format!("{n} is odd"))

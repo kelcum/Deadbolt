@@ -317,6 +317,7 @@ impl PhoenixMirror {
     ///   1. `patches/messages.rs::create` -> `equicord:send`
     ///   2. `patches/messages.rs::edit` (`send_bytes`) -> `equicord:rest-before` on `POST /channels/{ch}/messages`
     ///   3. Server stores message and echoes `MESSAGE_CREATE` back over Gateway.
+    ///
     /// Returns `None` if cancelled by a plugin, or `Some(final_http_body)` if sent.
     fn send_message(&mut self, channel_id: &str, content: &str, reply_to: Option<&str>) -> Option<Value> {
         let nonce = self.next_snowflake();
@@ -644,7 +645,7 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
     assert!(
         mirror.client_messages["1001"]
             .iter()
-            .any(|m| m["id"] == rich_msg_2_id.to_string()),
+            .any(|m| m["id"].as_str() == Some(rich_msg_2_id.to_string().as_str())),
         "Phoenix client state should still hold the deleted message"
     );
     assert!(

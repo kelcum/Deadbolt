@@ -674,7 +674,8 @@ pub fn ingest(event: &str, data_json: &str) {
                 let removed_channels: Vec<String> = state
                     .channels
                     .iter()
-                    .filter_map(|(cid, (gid, _))| (gid.as_deref() == Some(id)).then(|| cid.clone()))
+                    .filter(|(_, (gid, _))| gid.as_deref() == Some(id))
+                    .map(|(cid, _)| cid.clone())
                     .collect();
                 for cid in &removed_channels {
                     state.channels.remove(cid);

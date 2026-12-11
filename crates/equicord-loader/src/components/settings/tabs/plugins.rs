@@ -936,6 +936,7 @@ fn shown(plugin: &Plugin, enabled: bool, search: &str, status: &str, tags: &[&st
         || plugin.description.to_lowercase().contains(&search)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shown_fast(
     plugin: &Plugin,
     meta: &CardMeta,
@@ -969,6 +970,7 @@ struct RenderSnapshot {
     favs: HashSet<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn grid(
     g: &Gpui,
     mut page: Div,

@@ -773,7 +773,7 @@ pub fn list() -> Value {
 
 pub fn clear_owner(owner: &str) {
     clear_rules(owner);
-    let to_kill: Vec<(Arc<Mutex<Option<Child>>>, Arc<AtomicU64>)> = with_players(|m| {
+    let to_kill: Vec<_> = with_players(|m| {
         let ids: Vec<u64> = m
             .iter()
             .filter_map(|(id, p)| (p.owner == owner).then_some(*id))

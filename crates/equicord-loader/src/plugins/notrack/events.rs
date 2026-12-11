@@ -189,12 +189,28 @@ fn locate(image: &Image) -> Result<[usize; 2], String> {
             .filter(|&function| calls(function).contains(&gate))
             .collect(),
     )?;
+    let callees = calls(launch);
+    let direct: Vec<usize> = callees
+        .iter()
+        .copied()
+        .filter(|&target| target != gate && calls(target).contains(&gate))
+        .collect();
+    // Windows 61a206dc reaches the tracker through a wrapper that takes the same arguments.
     let track = unique(
         "event tracker",
-        calls(launch)
-            .into_iter()
-            .filter(|&target| target != gate && calls(target).contains(&gate))
-            .collect(),
+        if direct.is_empty() {
+            callees
+                .into_iter()
+                .filter(|&target| {
+                    target != gate
+                        && calls(target)
+                            .into_iter()
+                            .any(|inner| inner != gate && calls(inner).contains(&gate))
+                })
+                .collect()
+        } else {
+            direct
+        },
     )?;
     // On AArch64, `out` is in x8 rather than counted among the 8 GP arg registers x0..x7.
     let track_args = if image.arm64 { TRACK_ARGUMENTS - 1 } else { TRACK_ARGUMENTS };

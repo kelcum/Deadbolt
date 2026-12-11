@@ -159,6 +159,7 @@ mod flusher {
         pending: HashMap<PathBuf, Instant>,
     }
 
+    #[allow(clippy::type_complexity)]
     static FLUSHER: OnceLock<Option<Arc<(Mutex<State>, Condvar)>>> = OnceLock::new();
 
     fn shared() -> Option<&'static Arc<(Mutex<State>, Condvar)>> {
@@ -219,7 +220,8 @@ mod flusher {
                         let due_paths: Vec<PathBuf> = state
                             .pending
                             .iter()
-                            .filter_map(|(p, &due)| (due <= now).then(|| p.clone()))
+                            .filter(|&(_, &due)| due <= now)
+                            .map(|(p, _)| p.clone())
                             .collect();
                         for p in &due_paths {
                             state.pending.remove(p);

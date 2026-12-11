@@ -21,9 +21,11 @@ pub use locate::{
 use locate::{Basics, Builders, RasterArg, Style, BASICS, PREPARED};
 pub use modal::{
     close_view_modal, open_custom_view_modal, open_plugin_confirm, open_plugin_info, open_view_modal, prepare_modals,
-    redraw_view, remember_workspace, set_view_modal_meta, Ask, ViewRefusal, MODAL_SIZE_LG, MODAL_SIZE_MD,
+    redraw_view, remember_workspace, set_view_modal_meta, Ask, MODAL_SIZE_LG, MODAL_SIZE_MD,
     MODAL_SIZE_SM, MODAL_SIZE_XL,
 };
+#[cfg(any(windows, target_os = "macos"))]
+pub use modal::ViewRefusal;
 pub use widgets::Choice;
 
 #[repr(C, align(8))]
@@ -1203,7 +1205,7 @@ fn prepare_button_fields_arm64(image: &Image, button_size: usize) -> Result<(usi
     let inner = direct_calls(image, icon_button, 0x40, true)?;
     let icon = [icon_button]
         .into_iter()
-        .chain(inner.into_iter())
+        .chain(inner)
         .find_map(|func| {
             decode_arm64(image, func, 0x90)
                 .ok()?
@@ -2415,6 +2417,7 @@ impl Gpui {
         out
     }
 
+    #[allow(clippy::type_complexity)]
     pub fn action_row(
         &self,
         equal_width: bool,
@@ -2669,6 +2672,7 @@ impl Gpui {
         parent
     }
 
+    #[allow(clippy::wrong_self_convention)]
     pub fn into_any(&self, mut d: Div, sret: *mut u8) {
         // SAFETY: sret points at the 32-byte AnyElement slot handed to the hook.
         unsafe {

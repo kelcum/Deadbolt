@@ -92,7 +92,7 @@ fn store_at(image: &Image, site: usize) -> Result<Store, String> {
     #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = site;
-        return Err("x86_64 store locator unavailable on this target".to_owned());
+        Err("x86_64 store locator unavailable on this target".to_owned())
     }
     #[cfg(any(windows, target_os = "linux"))]
     {

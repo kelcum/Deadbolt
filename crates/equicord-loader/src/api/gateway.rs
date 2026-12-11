@@ -109,6 +109,7 @@ pub fn remove(id: u64) {
     }
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
 pub fn has_before(event: &str) -> bool {
     if ENTRIES_COUNT.load(Ordering::Acquire) == 0 {
         return false;

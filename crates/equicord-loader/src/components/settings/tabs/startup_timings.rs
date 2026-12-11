@@ -47,7 +47,7 @@ fn copy_timings() {
     }
     let mut out = String::new();
     let _ = writeln!(out, "Equicord Startup Timings — {summary}");
-    let _ = writeln!(out, "{:<10} {:<11} {:<9} {}", "Start", "Interval", "Delta", "Event");
+    let _ = writeln!(out, "{:<10} {:<11} {:<9} Event", "Start", "Interval", "Delta");
     for row in &rows {
         let _ = writeln!(
             out,

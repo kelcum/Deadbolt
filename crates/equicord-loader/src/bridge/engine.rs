@@ -37,6 +37,7 @@ struct Shared {
     next_timer: Cell<u32>,
     next_request: Cell<u32>,
     timers: RefCell<BTreeMap<(Instant, u32), String>>,
+    #[allow(clippy::type_complexity)]
     subscriptions: RefCell<HashMap<(String, String), (u64, Vec<String>)>>,
     settings: RefCell<HashMap<String, Value>>,
 }
@@ -1013,7 +1014,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             .to_string()
         })?,
     )?;
-    host.set("natives", Function::new(ctx.clone(), || plugins::natives::names())?)?;
+    host.set("natives", Function::new(ctx.clone(), plugins::natives::names)?)?;
     host.set(
         "callNative",
         Function::new(ctx.clone(), |name: String, args: String| {
@@ -1279,9 +1280,7 @@ impl Engine {
         limit: Duration,
         run: impl for<'js> FnOnce(&Ctx<'js>, &Object<'js>) -> rquickjs::Result<T>,
     ) -> Option<T> {
-        let Some(live) = self.loaded[index].live.as_ref() else {
-            return None;
-        };
+        let live = self.loaded[index].live.as_ref()?;
         let began = Instant::now();
         let deadline = self.arm(limit);
         let result = live.context.with(|ctx| {
