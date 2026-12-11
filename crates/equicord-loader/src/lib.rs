@@ -153,7 +153,6 @@ fn on_attach() {
         || "message_row: host image not found".to_owned(),
         components::message_row::install,
     ));
-    #[cfg(target_arch = "aarch64")]
     status.push(host.as_ref().map_or_else(
         || "theme_engine: host image not found".to_owned(),
         components::theme_engine::install,

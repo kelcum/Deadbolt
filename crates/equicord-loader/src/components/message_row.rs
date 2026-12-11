@@ -9,9 +9,7 @@
 //! below the message row, both dispatching `equicord:extension-click` on click.
 
 use core::ffi::c_void;
-#[cfg(target_arch = "aarch64")]
-use std::collections::HashMap;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -19,17 +17,14 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKin
 use serde_json::json;
 
 use crate::components::gpui::{self, Gpui};
+use crate::utils::arguments::Abi;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::image::Image;
 
 static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static ROW_THEME_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static ROW_THEME_PALETTE_OFF: AtomicUsize = AtomicUsize::new(0x50);
-#[cfg(target_arch = "aarch64")]
 static ROW_THEME_SECONDARY_OFF: AtomicUsize = AtomicUsize::new(0x60);
-#[cfg(target_arch = "aarch64")]
 static ROW_THEME_FLAG1_OFF: AtomicUsize = AtomicUsize::new(0x166);
 static ROW_SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -195,7 +190,6 @@ pub fn locate_row_fields(image: &Image, row_render: usize) -> Result<RowFields, 
     }
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MessageRowThemeTarget {
     pub addr: usize,
@@ -204,19 +198,109 @@ pub struct MessageRowThemeTarget {
     pub flag1_off: usize,
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 /// Locate Phoenix's `MessageRowTheme::with_flags(&Rc<MessageRowTheme>, flag1, flag2) -> Rc<MessageRowTheme>`
-/// among the direct callees of `MessageRow::render` using pure structural ARM64 decode (zero hex
+/// among the direct callees of `MessageRow::render` using pure structural decode (zero hex
 /// patterns): the unique callee whose prologue compares two consecutive byte flags (`f` and `f+1`)
 /// and clones a `Cow<Palette>` + `Option<Cow<Palette>>` pair (`pal_off` and `pal_off + 0x10`) via
 /// the same clone helper.
 pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Result<MessageRowThemeTarget, String> {
-    if !image.arm64 {
-        return Err("MessageRowTheme::with_flags locator is arm64-only".to_owned());
-    }
     let Some((from, to)) = image.function_bounds(row_render) else {
         return Err("MessageRow::render bounds missing".to_owned());
     };
+    if !image.arm64 {
+        let first = match crate::utils::arguments::abi(image) {
+            Ok(Abi::SysV) => Register::RDI,
+            Ok(Abi::Win64 | Abi::Arm64) | Err(_) => Register::RCX,
+        };
+        let decode = |start: usize, len: usize| -> Vec<Instruction> {
+            image
+                .read(start, len)
+                .map(|code| {
+                    Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
+                        .into_iter()
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut callees: Vec<usize> = decode(from, to - from)
+            .iter()
+            .filter_map(|ins| gpui::call_target(image, ins))
+            .collect();
+        callees.sort_unstable();
+        callees.dedup();
+        let mut matches = Vec::new();
+        for callee in callees {
+            let Some((cf, ct)) = image.function_bounds(callee) else {
+                continue;
+            };
+            if cf != callee || ct - cf < 0x100 || ct - cf > 0x1000 {
+                continue;
+            }
+            let insns: Vec<Instruction> = decode(cf, (ct - cf).min(0x200)).into_iter().take(64).collect();
+            let Some(rc) = insns.iter().find_map(|ins| {
+                (ins.mnemonic() == Mnemonic::Mov
+                    && ins.op0_kind() == OpKind::Register
+                    && ins.op1_kind() == OpKind::Memory
+                    && ins.memory_base() == first
+                    && ins.memory_index() == Register::None
+                    && ins.memory_displacement64() == 0
+                    && ins.memory_size() == MemorySize::UInt64)
+                    .then(|| ins.op0_register())
+            }) else {
+                continue;
+            };
+            let at_rc = |ins: &Instruction| {
+                ins.op_kinds().any(|kind| kind == OpKind::Memory)
+                    && ins.memory_base() == rc
+                    && ins.memory_index() == Register::None
+            };
+            let flags: Vec<usize> = insns
+                .iter()
+                .filter(|ins| {
+                    ins.mnemonic() == Mnemonic::Cmp
+                        && ins.op_kinds().any(|kind| kind == OpKind::Register)
+                        && ins.memory_size() == MemorySize::UInt8
+                        && at_rc(ins)
+                })
+                .map(|ins| ins.memory_displacement64() as usize)
+                .filter(|offset| (0x100..0x400).contains(offset))
+                .collect();
+            let Some(&flag1_off) = flags.iter().find(|&&offset| flags.contains(&(offset + 1))) else {
+                continue;
+            };
+            let clones: Vec<(usize, usize)> = insns
+                .windows(2)
+                .filter_map(|pair| {
+                    (pair[0].mnemonic() == Mnemonic::Lea && pair[0].op0_register() == first && at_rc(&pair[0]))
+                        .then(|| {
+                            Some((
+                                pair[0].memory_displacement64() as usize,
+                                gpui::call_target(image, &pair[1])?,
+                            ))
+                        })
+                        .flatten()
+                })
+                .collect();
+            let found = clones
+                .iter()
+                .find(|&&(offset, clone)| (0x10..=0x120).contains(&offset) && clones.contains(&(offset + 0x10, clone)));
+            if let Some(&(palette_off, _)) = found {
+                matches.push(MessageRowThemeTarget {
+                    addr: callee,
+                    palette_off,
+                    secondary_off: palette_off + 0x10,
+                    flag1_off,
+                });
+            }
+        }
+        return match matches[..] {
+            [only] => Ok(only),
+            _ => Err(format!(
+                "MessageRowTheme::with_flags not unique ({} matches)",
+                matches.len()
+            )),
+        };
+    }
     let mut callees: Vec<usize> = image.calls_in(from, to).into_iter().map(|(_, t)| t).collect();
     callees.sort_unstable();
     callees.dedup();
@@ -317,14 +401,17 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
 }
 
 #[cfg(target_arch = "aarch64")]
+const ROW_THEME_RCBOX_SIZE: usize = 0x178;
+#[cfg(not(target_arch = "aarch64"))]
+const ROW_THEME_RCBOX_SIZE: usize = 0x170;
+
 fn hash_row_theme_non_palette(orig_rc: *const u8, pal_off: usize, sec_off: usize, flag1_off: usize) -> u64 {
-    const ROW_THEME_RCBOX_SIZE: usize = 0x178;
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut feed = |start: usize, end: usize| {
         if end <= start {
             return;
         }
-        // SAFETY: `orig_rc` is a live `RcBox<MessageRowTheme>` of size `0x178`.
+        // SAFETY: `orig_rc` is a live `RcBox<MessageRowTheme>` of size `ROW_THEME_RCBOX_SIZE`.
         let slice = unsafe { core::slice::from_raw_parts(orig_rc.add(start), end - start) };
         for &b in slice {
             h ^= u64::from(b);
@@ -337,7 +424,6 @@ fn hash_row_theme_non_palette(orig_rc: *const u8, pal_off: usize, sec_off: usize
     h
 }
 
-#[cfg(target_arch = "aarch64")]
 extern "C-unwind" fn eq_message_row_theme_detour(theme_rc_ptr: *const *mut u8, flag1: u8, flag2: u8) -> *mut u8 {
     let tramp = ROW_THEME_TRAMP.load(Ordering::Acquire);
     let orig: extern "C-unwind" fn(*const *mut u8, u8, u8) -> *mut u8 = unsafe { core::mem::transmute(tramp) };
@@ -375,7 +461,8 @@ extern "C-unwind" fn eq_message_row_theme_detour(theme_rc_ptr: *const *mut u8, f
         let meta_hash = hash_row_theme_non_palette(orig_rc, pal_off, sec_off, flag1_off);
         let key = (red_palette as usize, flag1, flag2, meta_hash);
 
-        static CACHE: Mutex<Option<HashMap<(usize, u8, u8, u64), usize>>> = Mutex::new(None);
+        type RowThemes = HashMap<(usize, u8, u8, u64), usize>;
+        static CACHE: Mutex<Option<RowThemes>> = Mutex::new(None);
         {
             let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(&cached_addr) = guard.as_ref().and_then(|m| m.get(&key)) {
@@ -705,7 +792,6 @@ fn extract_row_ids(row_self: *const u8) -> (u64, u64) {
     (row_msg_id, row_ch_id)
 }
 
-#[cfg(target_arch = "aarch64")]
 fn eq_message_row_pre(row_self: *const u8) -> bool {
     let (row_msg_id, _) = extract_row_ids(row_self);
     if row_msg_id == 0 {
@@ -1207,17 +1293,19 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
     g.into_any(outer, out.cast());
 }
 
+struct DeletedOverrideGuard(bool);
+
+impl Drop for DeletedOverrideGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            crate::components::theme_engine::set_deleted_text_override(false);
+        }
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 #[no_mangle]
 unsafe extern "C-unwind" fn eq_message_row_render_wrapper(out: *mut [u64; 4], args: *const [usize; 8]) {
-    struct DeletedOverrideGuard(bool);
-    impl Drop for DeletedOverrideGuard {
-        fn drop(&mut self) {
-            if self.0 {
-                crate::components::theme_engine::set_deleted_text_override(false);
-            }
-        }
-    }
     let saved = unsafe { *args };
     let row_self = saved[0] as *const u8;
     let did_override = eq_message_row_pre(row_self);
@@ -1264,6 +1352,7 @@ core::arch::global_asm!(
 );
 
 const ARGUMENTS: usize = 9;
+const THEME_ARGUMENTS: usize = 3;
 
 #[cfg(target_arch = "x86_64")]
 type Render =
@@ -1284,7 +1373,9 @@ extern "C-unwind" fn eq_message_row_render_detour(
 ) -> *mut [u64; 4] {
     // SAFETY: set before the entry is patched.
     let original: Render = unsafe { core::mem::transmute(MESSAGE_ROW_TRAMP.load(Ordering::Acquire)) };
+    let override_guard = DeletedOverrideGuard(eq_message_row_pre(row_self));
     let ret = original(out, row_self, a2, a3, a4, a5, a6, a7, a8);
+    drop(override_guard);
     eq_message_row_post(out, row_self);
     ret
 }
@@ -1318,14 +1409,15 @@ pub fn install(image: &Image) -> String {
         Err(err) => return format!("message_row: hook install failed at {target:#x}: {err}"),
     };
     std::mem::forget(hook);
-    #[cfg_attr(not(target_arch = "aarch64"), allow(unused_mut))]
     let mut msg = format!("message_row: hooked MessageRow::render at {:#x}", target - image.base);
-    #[cfg(target_arch = "aarch64")]
-    if let Ok(theme_t) = locate_message_row_theme_resolve(image, target) {
+    let theme = locate_message_row_theme_resolve(image, target).ok().filter(|theme_t| {
+        image.arm64 || crate::utils::arguments::forwards(image, theme_t.addr, THEME_ARGUMENTS).is_ok()
+    });
+    if let Some(theme_t) = theme {
         ROW_THEME_PALETTE_OFF.store(theme_t.palette_off, Ordering::Relaxed);
         ROW_THEME_SECONDARY_OFF.store(theme_t.secondary_off, Ordering::Relaxed);
         ROW_THEME_FLAG1_OFF.store(theme_t.flag1_off, Ordering::Relaxed);
-        // SAFETY: `theme_t.addr` begins with 4 relocatable `stp` instructions and uses standard C ABI `(x0, w1, w2) -> x0`.
+        // SAFETY: `theme_t.addr` takes `(&Rc<MessageRowTheme>, u8, u8)` in the first three argument registers and returns the `Rc`.
         if let Ok(th) = unsafe {
             Hook::install(
                 theme_t.addr,
@@ -1349,7 +1441,7 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use super::*;
     use crate::api::extensions::ExtensionEntry;
-    use crate::utils::pins::{Offset, Pins};
+    use crate::utils::pins::{Address, Offset, Pins};
 
     fn entry(slot: &str, target: &str, id: &str, meta: serde_json::Value) -> ExtensionEntry {
         ExtensionEntry {
@@ -1439,14 +1531,50 @@ mod tests {
 
     #[test]
     fn locates_message_row_theme() {
-        let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
-            return;
-        };
-        let target = locate_message_row_render(&image).expect("MessageRow::render");
-        let theme_t = locate_message_row_theme_resolve(&image, target).expect("MessageRowTheme::with_flags");
-        assert!(theme_t.addr > image.base);
-        assert_eq!(theme_t.palette_off, 0x50);
-        assert_eq!(theme_t.secondary_off, 0x60);
-        assert_eq!(theme_t.flag1_off, 0x166);
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_mem, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let target = locate_message_row_render(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let found = locate_message_row_theme_resolve(&image, target).ok();
+            let mut pins = Pins::open(&image, "message_row_theme");
+            pins.pin("with_flags", found.map(|theme| Address(theme.addr - image.base)));
+            pins.pin("palette_offset", found.map(|theme| Offset(theme.palette_off)));
+            pins.pin("flag_offset", found.map(|theme| Offset(theme.flag1_off)));
+            let Some(theme) = found.filter(|_| !image.arm64) else {
+                continue;
+            };
+            assert_eq!(
+                crate::utils::arguments::forwards(&image, theme.addr, THEME_ARGUMENTS),
+                Ok(()),
+                "{variable}"
+            );
+            let (from, to) = image.function_bounds(theme.addr).unwrap();
+            let decode = |start: usize, end: usize| -> Vec<Instruction> {
+                Decoder::with_ip(
+                    64,
+                    image.read(start, end - start).unwrap(),
+                    start as u64,
+                    DecoderOptions::NONE,
+                )
+                .into_iter()
+                .collect()
+            };
+            let allocates_the_box = decode(from, to)
+                .iter()
+                .filter_map(|ins| gpui::call_target(&image, ins))
+                .filter_map(|callee| image.function_bounds(callee))
+                .any(|(start, end)| {
+                    decode(start, end).iter().any(|ins| {
+                        ins.mnemonic() == Mnemonic::Mov
+                            && ins.op1_kind() == OpKind::Immediate32
+                            && ins.immediate(1) == ROW_THEME_RCBOX_SIZE as u64
+                    })
+                });
+            assert!(
+                allocates_the_box,
+                "{variable}: no callee allocates a {ROW_THEME_RCBOX_SIZE:#x} byte RcBox"
+            );
+        }
     }
 }

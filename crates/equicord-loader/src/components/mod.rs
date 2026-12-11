@@ -13,6 +13,5 @@ pub mod plugin_modal;
 pub mod profile_sections;
 pub mod server_list;
 pub mod settings;
-#[cfg(target_arch = "aarch64")]
 pub mod theme_engine;
 pub mod user_area;
