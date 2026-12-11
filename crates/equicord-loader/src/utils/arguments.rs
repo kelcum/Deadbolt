@@ -880,6 +880,19 @@ impl Reader<'_> {
         Ok(())
     }
 
+    fn saves_into_home_space(&self, ins: &Instruction) -> bool {
+        const HOME_SPACE: Range<i64> = 8..0x28;
+        let slot = ins.memory_displacement64() as i64 - self.frame.depth;
+        self.abi == Abi::Win64
+            && ins.code() == Code::Mov_rm64_r64
+            && ins.op0_kind() == OpKind::Memory
+            && ins.memory_base() == Register::RSP
+            && ins.memory_index() == Register::None
+            && HOME_SPACE.contains(&slot)
+            && HOME_SPACE.contains(&(slot + 7))
+            && !self.targets.contains(&ins.ip())
+    }
+
     fn step(&mut self, next: &[Instruction]) -> Result<usize, Stop> {
         let ins = &next[0];
         let at = ins.ip() as usize;
@@ -925,6 +938,9 @@ impl Reader<'_> {
                     self.frame.depth += reserved.size;
                     self.constants = Constants::default();
                     return Ok(reserved.instructions);
+                }
+                if self.saves_into_home_space(ins) {
+                    return Ok(1);
                 }
                 self.body_start = ins.next_ip();
             }
@@ -1007,17 +1023,8 @@ impl Reader<'_> {
             self.constants = falling.branched(constants.compared, ins, true);
         }
         let after = match self.phase {
-            // CET's endbr64 and MSVC's spill of a saved register into the caller's home space come before the pushes.
-            Phase::Prologue
-                if ins.mnemonic() == Mnemonic::Endbr64
-                    || (self.frame.depth == 0
-                        && ins.code() == Code::Mov_rm64_r64
-                        && ins.memory_base() == Register::RSP
-                        && ins.memory_index() == Register::None
-                        && (8..0x28).contains(&(ins.memory_displacement64() as i64))) =>
-            {
-                0
-            }
+            // CET's endbr64 comes before the pushes.
+            Phase::Prologue if ins.mnemonic() == Mnemonic::Endbr64 => 0,
             Phase::Prologue => self.prologue_step(effect, at, base_before)?,
             Phase::Body { entry } | Phase::Restored { entry } => self.body_step(effect, at, entry)?,
         };
@@ -2466,6 +2473,57 @@ mod tests {
         assert_eq!(
             read(&[0xFF, 0x74, 0x24, 0x08, 0x58, 0xC3], 0x1000, Abi::SysV, no_probe),
             Ok(7)
+        );
+    }
+
+    const HOME_SAVE_PROLOGUE: [u8; 13] = [
+        0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x81, 0xEC, 0xA0, 0x00, 0x00, 0x00,
+    ];
+    const HOME_SAVE_BODY: [u8; 24] = [
+        0x48, 0x85, 0xC9, 0x75, 0x02, 0x31, 0xC0, 0x48, 0x8B, 0x9C, 0x24, 0xB8, 0x00, 0x00, 0x00, 0x48, 0x81, 0xC4,
+        0xA0, 0x00, 0x00, 0x00, 0x5F, 0xC3,
+    ];
+
+    fn home_save(slot: u8) -> Vec<u8> {
+        let mut code = [&HOME_SAVE_PROLOGUE[..], &HOME_SAVE_BODY[..]].concat();
+        code[4] = slot;
+        code
+    }
+
+    #[test]
+    fn a_win64_prologue_stays_open_across_a_save_into_the_home_space() {
+        assert_eq!(read(&home_save(0x10), 0x1000, Abi::Win64, no_probe), Ok(4));
+        assert_eq!(check(&home_save(0x10), 0x1000, 3, Abi::Win64, no_probe), Ok(()));
+        assert_eq!(read(&home_save(0x08), 0x1000, Abi::Win64, no_probe), Ok(4));
+        assert_eq!(read(&home_save(0x20), 0x1000, Abi::Win64, no_probe), Ok(4));
+        let pushed_first = [
+            &[
+                0x57, 0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x81, 0xEC, 0xA0, 0x00, 0x00, 0x00,
+            ][..],
+            &HOME_SAVE_BODY[..],
+        ]
+        .concat();
+        assert_eq!(read(&pushed_first, 0x1000, Abi::Win64, no_probe), Ok(4));
+    }
+
+    #[test]
+    fn a_store_outside_the_home_space_ends_the_prologue() {
+        let branch = 0x1000 + HOME_SAVE_PROLOGUE.len() + 3;
+        for slot in [0x00, 0x24, 0x28] {
+            assert_eq!(
+                read(&home_save(slot), 0x1000, Abi::Win64, no_probe),
+                Err(Refusal::FrameDiffersAtBranch(branch)),
+                "{slot:#x}"
+            );
+        }
+        assert_eq!(
+            read(&home_save(0x10), 0x1000, Abi::SysV, no_probe),
+            Err(Refusal::FrameDiffersAtBranch(branch))
+        );
+        let branched_to = [&HOME_SAVE_PROLOGUE[..], &[0xEB, 0xF1][..]].concat();
+        assert_eq!(
+            read(&branched_to, 0x1000, Abi::Win64, no_probe),
+            Err(Refusal::FrameDiffersAtBranch(0x1000 + HOME_SAVE_PROLOGUE.len()))
         );
     }
 
