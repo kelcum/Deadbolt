@@ -157,10 +157,37 @@ fn on_attach() {
         || "theme_engine: host image not found".to_owned(),
         components::theme_engine::install,
     ));
-    status.extend(host.as_ref().map_or_else(
-        || vec!["native_plugins: host image not found".to_owned()],
-        patches::native_plugins::install,
-    ));
+    if let Some(host) = &host {
+        status.push(patches::disable_call_idle::install(host));
+        status.push(patches::unlimited_accounts::install(host));
+        status.push(patches::bypass_pin_prompt::install(host));
+        status.push(patches::limitless_screenshare::install(host));
+        status.push(patches::streaming_codec_disabler::install(host));
+        status.push(patches::no_rpc::install(host));
+        status.push(patches::volume_booster::install(host));
+        status.push(patches::block_krisp::install(host));
+        status.push(patches::unlocked_avatar_zoom::install(host));
+        status.push(patches::no_mosaic::install(host));
+        status.extend(patches::never_pause_previews::install(host));
+        status.push(patches::better_upload_button::install(host));
+        status.push(patches::no_typing_animation::install(host));
+        status.push(patches::gif_paste::install(host));
+        status.push(patches::better_folders::install(host));
+        status.push(patches::middle_click_tweaks::install(host));
+        status.push(patches::blur_nsfw::install(host));
+        status.push(patches::better_gif_picker::install(host));
+        status.push(patches::cleaner_channel_groups::install(host));
+        status.push(patches::plain_folder_icon::install(host));
+        status.push(patches::color_sighted::install(host));
+        status.push(patches::no_role_headers::install(host));
+        status.push(patches::alt_krisp_switch::install(host));
+        status.push(patches::mic_loopback_tester::install(host));
+        status.extend(patches::collapsible_ui::install(host));
+        status.push(patches::font_loader::install(host));
+        status.push(patches::native_audio::install(host));
+    } else {
+        status.push("native_plugins: host image not found".to_owned());
+    }
     #[cfg(any(windows, target_os = "macos"))]
     status.push(host.as_ref().map_or_else(
         || "messages: host image not found".to_owned(),

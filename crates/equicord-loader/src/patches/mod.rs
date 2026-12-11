@@ -1,15 +1,42 @@
+pub mod alt_krisp_switch;
+pub mod better_folders;
+pub mod better_gif_picker;
+pub mod better_upload_button;
+pub mod block_krisp;
+pub mod blur_nsfw;
+pub mod bypass_pin_prompt;
+pub mod cleaner_channel_groups;
+pub mod collapsible_ui;
+pub mod color_sighted;
 #[cfg(windows)]
 pub mod ctrl_q;
 pub mod declared;
+pub mod disable_call_idle;
+pub mod font_loader;
 pub mod gate;
 pub mod gateway;
+pub mod gif_paste;
 #[cfg(windows)]
 pub mod krisp;
+pub mod limitless_screenshare;
+mod locate;
 #[cfg(target_os = "macos")]
 pub mod macos_appkit;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod messages;
-pub mod native_plugins;
+pub mod mic_loopback_tester;
+pub mod middle_click_tweaks;
+pub mod native_audio;
+pub mod never_pause_previews;
+pub mod no_mosaic;
+pub mod no_role_headers;
+pub mod no_rpc;
+pub mod no_typing_animation;
+pub mod plain_folder_icon;
 pub mod relaunch;
+pub mod streaming_codec_disabler;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod typing;
+pub mod unlimited_accounts;
+pub mod unlocked_avatar_zoom;
+pub mod volume_booster;

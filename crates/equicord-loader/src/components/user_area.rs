@@ -1438,9 +1438,9 @@ fn on_user_area_click(arg: &'static str) {
         let app = gpui::click_app();
         if !app.is_null() {
             if owner == "MicLoopbackTester" {
-                crate::patches::native_plugins::toggle_mic_loopback(app);
+                crate::patches::mic_loopback_tester::toggle_mic_loopback(app);
             } else if owner == "AltKrispSwitch" {
-                crate::patches::native_plugins::toggle_alt_krisp(app);
+                crate::patches::alt_krisp_switch::toggle_alt_krisp(app);
             }
         }
     }
@@ -1598,7 +1598,7 @@ extern "C-unwind" fn host_detour(out: *mut Div, host: *mut Div, child: usize) ->
             return;
         }
         let g = Gpui;
-        if let Some(hidden) = crate::patches::native_plugins::hidden_user_area(&g) {
+        if let Some(hidden) = crate::patches::collapsible_ui::hidden_user_area(&g) {
             // SAFETY: the original wrote the host Div to `out`, and it moves into the hidden wrapper written back.
             unsafe { out.write_unaligned(g.child(hidden, out.read_unaligned())) };
             return;
