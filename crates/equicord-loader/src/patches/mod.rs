@@ -34,6 +34,7 @@ pub mod no_rpc;
 pub mod no_typing_animation;
 pub mod plain_folder_icon;
 pub mod relaunch;
+pub mod repatch;
 pub mod streaming_codec_disabler;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod typing;

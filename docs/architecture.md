@@ -37,6 +37,8 @@ The two tools are separate workspaces on purpose. Their GUI, download and TLS de
 - **Linux.** `LD_PRELOAD`. The library's constructor attaches only when the executable is named `discord-phoenix` or `DiscordDevelopment`, or is the `runtime_executable` of the `discord-packaging.json` next to it, so helper processes and everything else that inherits the variable are left alone. `scripts/check-linux-loader.sh` checks the names.
 - **macOS.** The shipped app uses the hardened runtime, which ignores `DYLD_INSERT_LIBRARIES`. The injector copies the app to `~/Applications/Equicord Phoenix.app`, writes the variable into the copy's `Info.plist`, signs the copy ad hoc and starts it. Phoenix can start itself a second time with its allocator settings, so the constructor skips the first image and attaches in the one that stays.
 
+Stable, PTB and Canary switched to Phoenix run from a `phoenix-<version>` folder, and an update goes into a new one that is named in `install-state/phoenix.toml`. `patches/repatch/` watches that file and patches the new folder the way the Equilotl installer does, before Phoenix restarts into it.
+
 ## What happens at attach
 
 `lib.rs` holds the entry points (`DllMain` on Windows, a constructor elsewhere) and `on_attach`, which runs before Phoenix's own code does:

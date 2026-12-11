@@ -17,7 +17,7 @@ extern "system" {
     fn GetFinalPathNameByHandleW(h: *mut c_void, buf: *mut u16, len: u32, flags: u32) -> u32;
 }
 
-const APP_DIR: u16 = 0x0200;
+use super::repatch::pe::APP_DIR;
 const PAGE_READONLY: u32 = 0x02;
 const PAGE_WRITECOPY: u32 = 0x08;
 
@@ -42,46 +42,13 @@ static DONE: AtomicBool = AtomicBool::new(false);
 static FLAGS_OFFSET: AtomicU64 = AtomicU64::new(0);
 static ORIGINAL_FLAGS: AtomicU32 = AtomicU32::new(0);
 static SECTIONS: RwLock<Option<HashSet<usize>>> = RwLock::new(None);
+static EXE_NAME: OnceLock<String> = OnceLock::new();
 
 // DependentLoadFlags file offset in Discord.exe and its value before our patch, or
 // None if the file is not patched (signature intact, nothing to spoof).
 fn original_flags() -> Option<(u64, u16)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
-    let mut h = vec![0u8; 0x2000];
-    f.read_exact(&mut h).ok()?;
-    let g16 = |o: usize| -> Option<u16> {
-        Some(u16::from_le_bytes(h.get(o..o.checked_add(2)?)?.try_into().ok()?))
-    };
-    let g32 = |o: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(h.get(o..o.checked_add(4)?)?.try_into().ok()?))
-    };
-    let pe = g32(0x3C)? as usize;
-    if h.get(pe..pe.checked_add(4)?) != Some(b"PE\0\0") {
-        return None;
-    }
-    let num_sec = g16(pe.checked_add(6)?)? as usize;
-    let opt = pe.checked_add(24)?;
-    let lc_rva = g32(opt.checked_add(112 + 10 * 8)?)? as u64;
-    if lc_rva == 0 {
-        return None;
-    }
-    let sec = opt.checked_add(g16(pe.checked_add(20)?)? as usize)?;
-    let mut lc_off = None;
-    for i in 0..num_sec {
-        let o = sec.checked_add(i.checked_mul(40)?)?;
-        let (vsize, vaddr, raw) = (g32(o + 8)? as u64, g32(o + 12)? as u64, g32(o + 20)? as u64);
-        if vaddr <= lc_rva && lc_rva < vaddr.saturating_add(vsize) {
-            lc_off = Some(raw.checked_add(lc_rva - vaddr)?);
-            break;
-        }
-    }
-    let off = lc_off?.checked_add(0x4E)?;
-    f.seek(SeekFrom::Start(off)).ok()?;
-    let mut b = [0u8; 2];
-    f.read_exact(&mut b).ok()?;
-    let cur = u16::from_le_bytes(b);
-    (cur & APP_DIR != 0).then_some((off, cur & !APP_DIR))
+    let flags = super::repatch::pe::load_flags(&std::env::current_exe().ok()?)?;
+    (flags.value & APP_DIR != 0).then_some((flags.offset, flags.value & !APP_DIR))
 }
 
 fn is_discord_exe(handle: *mut c_void) -> bool {
@@ -92,7 +59,7 @@ fn is_discord_exe(handle: *mut c_void) -> bool {
         return false;
     }
     let path = OsString::from_wide(&buf[..n as usize]).to_string_lossy().to_lowercase();
-    path.ends_with("discord.exe") || path.ends_with("discorddevelopment.exe")
+    EXE_NAME.get().is_some_and(|name| path.ends_with(name.as_str()))
 }
 
 extern "system" fn create_section_detour(
@@ -222,6 +189,13 @@ pub fn install() -> String {
     let Some((off, orig)) = original_flags() else {
         return "krisp: host signature intact; spoof not needed".to_owned();
     };
+    let Some(name) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(format!("\\{}", exe.file_name()?.to_string_lossy().to_lowercase())))
+    else {
+        return "krisp: could not name the host exe".to_owned();
+    };
+    let _ = EXE_NAME.set(name);
     FLAGS_OFFSET.store(off, Ordering::Relaxed);
     ORIGINAL_FLAGS.store(orig as u32, Ordering::Relaxed);
 

@@ -100,7 +100,7 @@ fn set(state: State) {
 }
 
 #[cfg(windows)]
-fn module() -> Result<PathBuf, &'static str> {
+pub(crate) fn module() -> Result<PathBuf, &'static str> {
     use std::os::windows::ffi::OsStringExt;
     const FROM_ADDRESS: u32 = 0x4;
     const UNCHANGED_REFCOUNT: u32 = 0x2;
@@ -120,7 +120,7 @@ fn module() -> Result<PathBuf, &'static str> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn module() -> Result<PathBuf, &'static str> {
+pub(crate) fn module() -> Result<PathBuf, &'static str> {
     use std::os::unix::ffi::OsStringExt;
     let mut info = DlInfo {
         file: std::ptr::null(),

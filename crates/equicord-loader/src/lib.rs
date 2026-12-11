@@ -225,6 +225,9 @@ fn on_attach() {
                 log(&line);
             }
             run_startup_step("hook::self_test", || log(&utils::hook::self_test()));
+            run_startup_step("repatch", || {
+                log(&patches::repatch::start(components::settings::tabs::updater::module()))
+            });
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             run_startup_step("settings", || match &settings {
                 Some(Ok(installed)) => {
@@ -426,16 +429,20 @@ pub(crate) fn home() -> PathBuf {
     }
 }
 
+pub(crate) fn phoenix_install() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()?
+        .ancestors()
+        .find(|dir| {
+            dir.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("phoenix-"))
+        })
+        .map(Path::to_owned)
+}
+
 pub(crate) fn phoenix_home() -> Option<PathBuf> {
-    if let Some(installed) = std::env::current_exe().ok().and_then(|exe| {
-        exe.ancestors()
-            .find(|dir| {
-                dir.file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with("phoenix-"))
-            })
-            .map(|dir| dir.with_file_name("phoenix"))
-    }) {
-        return Some(installed);
+    if let Some(installed) = phoenix_install() {
+        return Some(installed.with_file_name("phoenix"));
     }
     #[cfg(windows)]
     {
