@@ -9,21 +9,27 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::AtomicUsize;
+#[cfg(target_arch = "x86_64")]
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
+#[cfg(target_arch = "x86_64")]
+use std::sync::OnceLock;
 
+use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Register};
 use serde_json::json;
 
 use crate::components::gpui::{self, Div, Gpui};
 use crate::utils::image::Image;
 
-#[cfg(target_arch = "aarch64")]
 static POPOUT_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static MODAL_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static CARD_USER: OnceLock<usize> = OnceLock::new();
 
 const MAX_PROFILE_SECTIONS: usize = 8;
-#[cfg(target_arch = "aarch64")]
 const HOST_DIV_SIZE: usize = 0x88;
+#[cfg(target_arch = "x86_64")]
+const BODY_ARGUMENTS: usize = 5;
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
@@ -47,6 +53,7 @@ fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
         .collect()
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 pub struct ProfileSectionHooks {
     pub popout_div: usize,
@@ -54,6 +61,7 @@ pub struct ProfileSectionHooks {
 }
 
 /// Locate Phoenix's profile popout (`Div`) and full profile modal (`AnyElement`) body renderers.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_profile_section_hooks(image: &Image) -> Result<ProfileSectionHooks, String> {
     let member_since_fns: Vec<usize> = functions_referencing(image, b"USER_PROFILE_MEMBER_SINCE")
         .into_iter()
@@ -92,6 +100,76 @@ pub fn locate_profile_section_hooks(image: &Image) -> Result<ProfileSectionHooks
     };
 
     Ok(ProfileSectionHooks { popout_div, modal_any })
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProfileBodies {
+    pub popout_any: usize,
+    pub about_div: usize,
+    pub card_user: usize,
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn function_using(image: &Image, needle: &[u8]) -> Result<usize, String> {
+    let found: Vec<usize> = functions_referencing(image, needle).into_iter().collect();
+    let [function] = found[..] else {
+        return Err(format!(
+            "{} not unique ({} matches)",
+            String::from_utf8_lossy(needle),
+            found.len()
+        ));
+    };
+    Ok(function)
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+pub fn locate_profile_bodies(image: &Image) -> Result<ProfileBodies, String> {
+    let popout_any = function_using(image, b"profile_upsell.profile_popout")?;
+    let about_div = function_using(image, b"prof-add-connection")?;
+    if !functions_referencing(image, b"prof-note").contains(&about_div) {
+        return Err("the about section has no prof-note".to_owned());
+    }
+    let footer = function_using(image, b"prof-footer-view-full")?;
+    let (start, end) = image
+        .function_bounds(footer)
+        .ok_or_else(|| format!("no bounds for the card footer at {footer:#x}"))?;
+    let code = image
+        .read(start, end - start)
+        .ok_or_else(|| format!("card footer at {start:#x} outside the image"))?;
+    let plain_load = |ins: &Instruction| {
+        (ins.code() == Code::Mov_r64_rm64
+            && ins.memory_index() == Register::None
+            && !matches!(
+                ins.memory_base(),
+                Register::None | Register::RIP | Register::RSP | Register::RBP
+            ))
+        .then(|| (ins.memory_base(), ins.memory_displacement64() as usize))
+    };
+    let decoded: Vec<Instruction> = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
+        .into_iter()
+        .collect();
+    let mut offsets: Vec<usize> = decoded
+        .windows(3)
+        .filter_map(|loads| {
+            let [(card, user), (tag_base, 0), (id_base, 8)] =
+                [plain_load(&loads[0])?, plain_load(&loads[1])?, plain_load(&loads[2])?]
+            else {
+                return None;
+            };
+            (user >= 0x100 && card == tag_base && card == id_base).then_some(user)
+        })
+        .collect();
+    offsets.sort_unstable();
+    offsets.dedup();
+    let [card_user] = offsets[..] else {
+        return Err(format!("user id in the card not unique ({} matches)", offsets.len()));
+    };
+    Ok(ProfileBodies {
+        popout_any,
+        about_div,
+        card_user,
+    })
 }
 
 fn on_profile_section_click(arg: &'static str) {
@@ -217,7 +295,6 @@ fn build_profile_sections_div(
     Some(card)
 }
 
-#[cfg(target_arch = "aarch64")]
 fn entry_matches_profile_user(
     entry: &crate::api::extensions::ExtensionEntry,
     user_str: &str,
@@ -235,7 +312,6 @@ fn entry_matches_profile_user(
     crate::api::extensions::entry_matches_context(entry, "", ch_str, guild_str, user_str)
 }
 
-#[cfg(target_arch = "aarch64")]
 fn visible_profile_sections() -> Vec<crate::api::extensions::ExtensionEntry> {
     let all = crate::api::extensions::visible_for_slot("profile_section");
     if all.is_empty() {
@@ -252,8 +328,7 @@ fn visible_profile_sections() -> Vec<crate::api::extensions::ExtensionEntry> {
         .collect()
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn eq_profile_popout_post(out: *mut u8, user_id: u64) {
+extern "C" fn eq_profile_div_post(out: *mut u8, user_id: u64) {
     if crate::api::extensions::is_snowflake(user_id) {
         crate::api::extensions::record_profile_user(user_id);
     }
@@ -275,16 +350,14 @@ extern "C" fn eq_profile_popout_post(out: *mut u8, user_id: u64) {
         core::ptr::copy_nonoverlapping(out, orig_slot.as_mut_ptr().cast::<u8>(), HOST_DIV_SIZE);
         orig_slot.assume_init()
     };
-    let updated = g.child(orig, section);
+    let updated = core::mem::ManuallyDrop::new(g.child(orig, section));
     // SAFETY: writes exactly the 0x88-byte moved `Div` back into the caller's sret buffer.
     unsafe {
-        core::ptr::copy_nonoverlapping((&updated as *const Div).cast::<u8>(), out, HOST_DIV_SIZE);
-        core::mem::forget(updated);
+        core::ptr::copy_nonoverlapping((&*updated as *const Div).cast::<u8>(), out, HOST_DIV_SIZE);
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn eq_profile_modal_post(out: *mut [u64; 4], user_id: u64) {
+extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64) {
     if crate::api::extensions::is_snowflake(user_id) {
         crate::api::extensions::record_profile_user(user_id);
     }
@@ -367,9 +440,9 @@ core::arch::global_asm!(
     "    ldp x29, x30, [sp], #32",
     "    ret",
     pop_tramp = sym POPOUT_TRAMP,
-    pop_post = sym eq_profile_popout_post,
+    pop_post = sym eq_profile_div_post,
     mod_tramp = sym MODAL_TRAMP,
-    mod_post = sym eq_profile_modal_post,
+    mod_post = sym eq_profile_any_post,
 );
 
 #[cfg(target_arch = "aarch64")]
@@ -409,18 +482,107 @@ pub fn install(image: &Image) -> String {
     )
 }
 
+#[cfg(target_arch = "x86_64")]
+type Body = extern "C-unwind" fn(*mut u8, usize, usize, usize, usize) -> *mut u8;
+
+#[cfg(target_arch = "x86_64")]
+fn card_user(card: usize) -> u64 {
+    match CARD_USER.get() {
+        // SAFETY: `card` is the card Phoenix is rendering, and the offset was located in its footer.
+        Some(&offset) if card >= 0x10000 => unsafe { ((card + offset) as *const u64).read_unaligned() },
+        _ => 0,
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn popout_detour(out: *mut u8, card: usize, a: usize, b: usize, cx: usize) -> *mut u8 {
+    // SAFETY: set before the entry is patched.
+    let original: Body = unsafe { core::mem::transmute(POPOUT_TRAMP.load(Ordering::Acquire)) };
+    let result = original(out, card, a, b, cx);
+    eq_profile_any_post(out.cast(), card_user(card));
+    result
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn about_detour(out: *mut u8, card: usize, a: usize, b: usize, cx: usize) -> *mut u8 {
+    // SAFETY: set before the entry is patched.
+    let original: Body = unsafe { core::mem::transmute(MODAL_TRAMP.load(Ordering::Acquire)) };
+    let result = original(out, card, a, b, cx);
+    eq_profile_div_post(out, card_user(card));
+    result
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn install(image: &Image) -> String {
+    use crate::utils::hook::Hook;
+    let bodies = match locate_profile_bodies(image) {
+        Ok(bodies) => bodies,
+        Err(err) => return format!("profile_sections: {err}"),
+    };
+    for (target, what) in [(bodies.popout_any, "popout body"), (bodies.about_div, "about section")] {
+        if let Err(refusal) = crate::utils::arguments::forwards(image, target, BODY_ARGUMENTS) {
+            return refusal.describe(&format!("profile_sections: {what}"));
+        }
+    }
+    let _ = CARD_USER.set(bodies.card_user);
+    // SAFETY: both targets start the builders found by their strings, return their element in the sret
+    // they take first, and the detours forward all five arguments.
+    match unsafe {
+        Hook::install_all(&[
+            (bodies.popout_any, popout_detour as *const () as usize, &POPOUT_TRAMP),
+            (bodies.about_div, about_detour as *const () as usize, &MODAL_TRAMP),
+        ])
+    } {
+        Ok(()) => format!(
+            "profile_sections: hooked popout at {:#x} and about section at {:#x}, user at card {:#x}",
+            bodies.popout_any - image.base,
+            bodies.about_div - image.base,
+            bodies.card_user
+        ),
+        Err((target, err)) => format!("profile_sections: hook at {target:#x} failed: {err}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::image::testing::load;
+    use crate::utils::pins::{Offset, Pins};
 
     #[test]
     fn locates_profile_sections_hooks() {
-        let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
+        let Some((_mem, image)) = load("EQUICORD_TEST_MACHO") else {
             return;
         };
         let hooks = locate_profile_section_hooks(&image).expect("profile_sections hooks");
-        assert!(hooks.popout_div > image.base);
-        assert!(hooks.modal_any > image.base);
-        assert_ne!(hooks.popout_div, hooks.modal_any);
+        let mut pins = Pins::open(&image, "profile_sections");
+        pins.address("popout_div", hooks.popout_div);
+        pins.address("modal_any", hooks.modal_any);
+    }
+
+    #[test]
+    fn locates_the_x86_profile_bodies_and_the_card_user() {
+        let Some((_mem, image)) = load("EQUICORD_TEST_PE") else {
+            return;
+        };
+        let bodies = locate_profile_bodies(&image).unwrap();
+        let mut pins = Pins::open(&image, "profile_sections");
+        pins.address("popout_any", bodies.popout_any);
+        pins.address("about_div", bodies.about_div);
+        pins.pin("card_user_offset", Offset(bodies.card_user));
+        for target in [bodies.popout_any, bodies.about_div] {
+            assert_eq!(crate::utils::arguments::forwards(&image, target, 5), Ok(()));
+        }
+    }
+
+    #[test]
+    fn the_linux_profile_is_refused_while_its_about_section_has_no_note() {
+        let Some((_mem, image)) = load("EQUICORD_TEST_ELF") else {
+            return;
+        };
+        assert_eq!(
+            locate_profile_bodies(&image),
+            Err("the about section has no prof-note".to_owned())
+        );
     }
 }

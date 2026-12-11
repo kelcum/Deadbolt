@@ -91,6 +91,7 @@ pub const PRESETS: [ThemePreset; 6] = [
 ];
 
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub struct ThemePalette {
     pub surface: Option<[f32; 4]>,
     pub accent: Option<[f32; 4]>,
@@ -136,6 +137,7 @@ pub fn host_light_mode() -> bool {
     HOST_LIGHT_MODE.load(Ordering::Acquire)
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn set_host_light_mode(is_light: bool) {
     if HOST_LIGHT_MODE.swap(is_light, Ordering::AcqRel) != is_light {
         bump_theme_revision();

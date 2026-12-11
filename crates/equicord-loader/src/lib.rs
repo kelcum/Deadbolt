@@ -135,7 +135,6 @@ fn on_attach() {
         || "header_bar: host image not found".to_owned(),
         components::header_bar::install,
     ));
-    #[cfg(target_arch = "aarch64")]
     status.push(host.as_ref().map_or_else(
         || "user_area: host image not found".to_owned(),
         components::user_area::install,
@@ -145,7 +144,6 @@ fn on_attach() {
         || "message_popover: host image not found".to_owned(),
         components::message_popover::install,
     ));
-    #[cfg(target_arch = "aarch64")]
     status.push(host.as_ref().map_or_else(
         || "profile_sections: host image not found".to_owned(),
         components::profile_sections::install,

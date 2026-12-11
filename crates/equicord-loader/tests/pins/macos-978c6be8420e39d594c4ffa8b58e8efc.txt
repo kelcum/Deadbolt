@@ -1,0 +1,3 @@
+# Locator pins for macos build 978c6be8420e39d594c4ffa8b58e8efc.
+# Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+user_area.controls = 0x49eeeb4

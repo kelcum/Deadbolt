@@ -8,7 +8,9 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKin
 
 use super::locate::{abi, branch_target, call_target, decode_arm64, unwrap_arm64_call};
 use super::{anchor, direct_calls, Button, Callback, CallbackVtable, Div, Gpui, SharedString, BASICS, CONTROLS};
-use crate::utils::arm64::{self, Addressing, Ins};
+#[cfg(target_arch = "aarch64")]
+use crate::utils::arm64;
+use crate::utils::arm64::{Addressing, Ins};
 use crate::utils::image::{choose, Image, Survivors};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -189,24 +191,29 @@ static RENDER_APP: AtomicUsize = AtomicUsize::new(0);
 pub(super) static RENDER_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static WORKSPACE: AtomicU64 = AtomicU64::new(0);
 static GPUI_BUSY_DEPTH: AtomicUsize = AtomicUsize::new(0);
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 static REDRAW_CALLBACK: CallbackVtable = CallbackVtable::new(on_redraw_workspace as *const c_void);
 
 pub(super) fn workspace_id() -> u64 {
     WORKSPACE.load(Ordering::Relaxed)
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(super) fn enter_gpui_busy() {
     GPUI_BUSY_DEPTH.fetch_add(1, Ordering::AcqRel);
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(super) fn leave_gpui_busy() {
     GPUI_BUSY_DEPTH.fetch_sub(1, Ordering::AcqRel);
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(super) fn is_gpui_busy() -> bool {
     GPUI_BUSY_DEPTH.load(Ordering::Acquire) != 0
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 unsafe extern "C-unwind" fn on_redraw_workspace(
     _data: *mut c_void,
     _workspace: *mut c_void,
@@ -218,6 +225,7 @@ unsafe extern "C-unwind" fn on_redraw_workspace(
 
 /// Safely schedule a GPUI redraw of `UserPanels` from a top-level main-queue callback via
 /// `App::update_entity` (which runs `App::flush_effects()` and wakes macOS `CVDisplayLink`).
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(super) fn trigger_user_panels_redraw(app: *mut c_void) {
     if app.is_null() || is_gpui_busy() {
         return;

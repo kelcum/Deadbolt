@@ -1,0 +1,6 @@
+# Locator pins for windows build 61a206dc-1dc08000-1dc0235b.
+# Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+profile_sections.about_div = 0x14a3041
+profile_sections.card_user_offset = 0x22c0
+profile_sections.popout_any = 0x14c1fad
+user_area.last_child = 0x65270ba

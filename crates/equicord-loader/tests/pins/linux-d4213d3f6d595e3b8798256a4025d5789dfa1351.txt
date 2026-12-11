@@ -182,6 +182,7 @@ settings.writes.operands.8 = 0xc35aaaa
 settings.writes.operands.9 = 0xc329862
 settings.writes.operands.count = 10
 typing.entry = 0xbb84530
+user_area.controls = 0xfd2bbe4
 users.avatar_url.builder = 0x15bddf5c
 users.avatar_url.store.current_offset = 0x8d68
 users.avatar_url.store.lookup = 0x1a339170

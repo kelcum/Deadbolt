@@ -20,7 +20,9 @@ use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const DISPLAY_BADGE_SIZE: usize = 0x1d8;
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const BADGE_ITEM_SIZE: usize = 0x130;
 #[cfg(target_arch = "aarch64")]
 const USER_ID_PTR_OFFSET: usize = 0x40;
@@ -28,6 +30,7 @@ const USER_ID_PTR_OFFSET: usize = 0x40;
 const MAX_INJECTED_BADGES: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub struct Targets {
     pub collect_badge_items: usize,
     pub reserve_badges: usize,
@@ -218,7 +221,10 @@ extern "C" fn eq_collect_badges_detour(iter: *mut u8, out: *mut RawVecBadgeItem)
     }));
 }
 
-fn decode_func_arm64(image: &Image, func: usize) -> Option<((usize, usize), Vec<(usize, Ins)>)> {
+type Decoded = ((usize, usize), Vec<(usize, Ins)>);
+
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+fn decode_func_arm64(image: &Image, func: usize) -> Option<Decoded> {
     let (from, to) = image.function_bounds(func)?;
     if from != func || to <= from || to - from > 0x20_000 {
         return None;
@@ -235,12 +241,14 @@ fn decode_func_arm64(image: &Image, func: usize) -> Option<((usize, usize), Vec<
     Some(((from, to), words))
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn has_imm(words: &[(usize, Ins)], imm: u64) -> bool {
     words
         .iter()
         .any(|&(_, ins)| matches!(ins, Ins::Mov { imm: v, .. } if v == imm))
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn locate_arm64(image: &Image) -> Result<Targets, String> {
     // 1. Anchor on "Customize your badges" and find the unique `collect_badge_items` callee
     //    across all referencing functions (whose body mentions both 0x1d8 and 0x130).
@@ -349,6 +357,7 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
     })
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate(image: &Image) -> Result<Targets, String> {
     if image.arm64 {
         locate_arm64(image)
@@ -383,11 +392,6 @@ pub fn install(image: &Image) -> String {
             format!("badges: hook failed: {err}")
         }
     }
-}
-
-#[cfg(not(target_arch = "aarch64"))]
-pub fn install(_image: &Image) -> String {
-    "badges: x86_64 hook pending PE/ELF verification".to_owned()
 }
 
 #[cfg(test)]

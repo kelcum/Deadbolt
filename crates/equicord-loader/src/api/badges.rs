@@ -134,6 +134,7 @@ pub fn clear_owner(owner: &str) {
     with_write(|reg| reg.plugin_badges.retain(|b| b.owner != owner));
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub struct NativeBadge {
     pub description: String,
