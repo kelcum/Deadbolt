@@ -12,7 +12,6 @@ use core::ffi::c_void;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
-#[cfg(target_arch = "aarch64")]
 use std::sync::{Condvar, OnceLock};
 #[cfg(target_arch = "aarch64")]
 use std::time::Duration;
@@ -20,12 +19,13 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
-#[cfg(target_arch = "aarch64")]
 use crate::api::settings_model;
 use crate::components::gpui::{self, Div, Gpui};
 use crate::utils::image::Image;
 
 static USER_AREA_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static RENDER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_USER_AREA_BUTTONS: usize = 4;
 const HOST: &[u8] = b"user-panels-host";
@@ -33,25 +33,21 @@ const HOST: &[u8] = b"user-panels-host";
 const HOST_ARGUMENTS: usize = 3;
 #[cfg(target_arch = "x86_64")]
 const CONTROLS_ARGUMENTS: usize = 8;
+#[cfg(target_arch = "x86_64")]
+const RENDER_ARGUMENTS: usize = 5;
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 static GAME_ACTIVITY_MENU_OPEN: AtomicBool = AtomicBool::new(false);
-#[cfg(target_arch = "aarch64")]
 static MUSIC_CARD_HOVERED: AtomicBool = AtomicBool::new(false);
-#[cfg(target_arch = "aarch64")]
 static MUSIC_ANIMATING: AtomicBool = AtomicBool::new(false);
 static MUSIC_PLAYING: AtomicBool = AtomicBool::new(false);
 #[cfg(target_arch = "aarch64")]
 static MUSIC_TICKER_STARTED: AtomicBool = AtomicBool::new(false);
-#[cfg(target_arch = "aarch64")]
 static LAST_USER_PANELS_APP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static REDRAW_QUEUED: AtomicBool = AtomicBool::new(false);
-#[cfg(target_arch = "aarch64")]
 static MUSIC_TICKER_WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
-#[cfg(target_arch = "aarch64")]
 static MUSIC_ICONS_REGISTERED: OnceLock<()> = OnceLock::new();
-#[cfg(target_arch = "aarch64")]
 static MUSIC_HOVER_ANIM: Mutex<Option<HoverAnimState>> = Mutex::new(None);
 static SPOTIFY_SHARE_ENABLED: AtomicBool = AtomicBool::new(false);
 #[cfg(target_arch = "aarch64")]
@@ -63,28 +59,18 @@ static MM_SS_CACHE: Mutex<Option<HashMap<u64, &'static str>>> = Mutex::new(None)
 #[cfg(target_os = "macos")]
 static ARTWORK_CACHE: Mutex<Option<HashMap<String, &'static str>>> = Mutex::new(None);
 
-#[cfg(target_arch = "aarch64")]
 const HOVER_ANIM_SECS: f32 = 0.20;
 
-#[cfg(target_arch = "aarch64")]
 const ICON_SHUFFLE: &str = "equicord/music/shuffle.svg";
-#[cfg(target_arch = "aarch64")]
 const ICON_PREV: &str = "equicord/music/prev.svg";
-#[cfg(target_arch = "aarch64")]
 const ICON_NEXT: &str = "equicord/music/next.svg";
-#[cfg(target_arch = "aarch64")]
 const ICON_REPEAT: &str = "equicord/music/repeat.svg";
 
-#[cfg(target_arch = "aarch64")]
 const SVG_SHUFFLE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>"#;
-#[cfg(target_arch = "aarch64")]
 const SVG_PREV: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 6h2v12H6V6zm3.5 6 8.5 6V6l-8.5 6z"/></svg>"#;
-#[cfg(target_arch = "aarch64")]
 const SVG_NEXT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>"#;
-#[cfg(target_arch = "aarch64")]
 const SVG_REPEAT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>"#;
 
-#[cfg(target_arch = "aarch64")]
 fn ensure_music_icons() {
     MUSIC_ICONS_REGISTERED.get_or_init(|| {
         crate::components::artwork::add(ICON_SHUFFLE, SVG_SHUFFLE);
@@ -94,7 +80,6 @@ fn ensure_music_icons() {
     });
 }
 
-#[cfg(target_arch = "aarch64")]
 fn wake_music_ticker() {
     if let Some((lock, cvar)) = MUSIC_TICKER_WAKE.get() {
         if let Ok(mut seq) = lock.lock() {
@@ -105,14 +90,12 @@ fn wake_music_ticker() {
 }
 
 #[derive(Clone, Copy, Debug)]
-#[cfg(target_arch = "aarch64")]
 struct HoverAnimState {
     from: f32,
     to: f32,
     started: Instant,
 }
 
-#[cfg(target_arch = "aarch64")]
 impl HoverAnimState {
     fn sample(&self) -> (f32, bool) {
         let raw_t = (self.started.elapsed().as_secs_f32() / HOVER_ANIM_SECS).clamp(0.0, 1.0);
@@ -181,7 +164,6 @@ fn request_main_thread_redraw() {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 fn ensure_music_ticker() {
     #[cfg(target_os = "macos")]
     {
@@ -219,7 +201,6 @@ fn ensure_music_ticker() {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 fn on_music_card_hover(inside: bool, app: *mut c_void) {
     if let Ok(mut guard) = MUSIC_HOVER_ANIM.lock() {
         let cur = guard.map(|a| a.sample().0).unwrap_or(if inside { 0.0 } else { 1.0 });
@@ -236,7 +217,6 @@ fn on_music_card_hover(inside: bool, app: *mut c_void) {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 struct MusicPlayerState {
     service: String,
     track_id: String,
@@ -257,8 +237,9 @@ struct MusicPlayerState {
     repeating: bool,
 }
 
+type ActiveTrack = (MusicPlayerState, bool, bool);
+
 #[derive(Clone, Debug)]
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 struct MusicLyricsState {
     track_id: String,
     line_label: &'static str,
@@ -346,7 +327,7 @@ pub fn locate_user_area_controls(image: &Image) -> Result<usize, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Site {
     Controls(usize),
-    LastChild(usize),
+    LastChild(usize, usize),
 }
 
 // Builds that stack the user area as leyline cards in a "user-panels-host" Div get the row as that Div's last child.
@@ -362,7 +343,7 @@ fn locate(image: &Image) -> Result<Site, String> {
             sites.len()
         ));
     };
-    let (_, end) = image
+    let (render, end) = image
         .function_bounds(site)
         .ok_or_else(|| format!("no function around the user-panels-host reference at {site:#x}"))?;
     image
@@ -370,7 +351,7 @@ fn locate(image: &Image) -> Result<Site, String> {
         .into_iter()
         .rev()
         .find(|&(call, target)| image.callers(target) == [call])
-        .map(|(_, target)| Site::LastChild(target))
+        .map(|(_, target)| Site::LastChild(target, render))
         .ok_or_else(|| "no call after the user-panels-host reference has a caller of its own".to_owned())
 }
 
@@ -700,12 +681,10 @@ fn run_spotify_applescript(script: String) {
     });
 }
 
-#[cfg(target_arch = "aarch64")]
 fn on_music_left_click(action: &'static str, app: *mut c_void) {
     on_music_action_with_app(action, app);
 }
 
-#[cfg(target_arch = "aarch64")]
 fn on_music_seek(pct: f32, app: *mut c_void) {
     let pct = f64::from(pct.clamp(0.0, 1.0));
     let is_spotify = SPOTIFY_STATE
@@ -739,7 +718,6 @@ fn on_music_seek(pct: f32, app: *mut c_void) {
     Gpui::notify_current_view(app);
 }
 
-#[cfg(target_arch = "aarch64")]
 fn on_music_action_with_app(action: &'static str, app: *mut c_void) {
     let is_spotify = SPOTIFY_STATE
         .lock()
@@ -857,7 +835,6 @@ fn on_music_action_with_app(action: &'static str, app: *mut c_void) {
 // 1:1 MusicControls player card + GameActivityToggle right-click popover
 // ---------------------------------------------------------------------------
 
-#[cfg(target_arch = "aarch64")]
 fn render_music_control_btn(
     g: &Gpui,
     action: &'static str,
@@ -882,7 +859,6 @@ fn render_music_control_btn(
     g.child(btn, glyph)
 }
 
-#[cfg(target_arch = "aarch64")]
 fn render_lyrics_strip(g: &Gpui, line: &'static str) -> Div {
     let strip = g.style(g.flex(g.div()), |style| {
         style.width(1.0);
@@ -911,8 +887,7 @@ fn render_lyrics_strip(g: &Gpui, line: &'static str) -> Div {
     g.child(g.child(strip, note), txt)
 }
 
-#[cfg(target_arch = "aarch64")]
-fn active_music_track() -> Option<(MusicPlayerState, bool, bool)> {
+fn active_music_track() -> Option<ActiveTrack> {
     if !settings_model::get_or("plugins.MusicControls.enabled", false) {
         return None;
     }
@@ -958,7 +933,6 @@ fn active_music_track() -> Option<(MusicPlayerState, bool, bool)> {
     Some((track, show_player, show_lyrics))
 }
 
-#[cfg(target_arch = "aarch64")]
 fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, show_lyrics: bool) -> Div {
     let is_tidal = track.service == "Tidal";
 
@@ -1285,14 +1259,12 @@ fn on_user_area_right_click(arg: &'static str, app: *mut c_void) {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 fn dismiss_game_activity_menu(app: *mut c_void) {
     if GAME_ACTIVITY_MENU_OPEN.swap(false, Ordering::AcqRel) {
         Gpui::notify_current_view(app);
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 fn on_spotify_share_click(_arg: &'static str, app: *mut c_void) {
     let next = !SPOTIFY_SHARE_ENABLED.load(Ordering::Acquire);
     SPOTIFY_SHARE_ENABLED.store(next, Ordering::Release);
@@ -1310,7 +1282,6 @@ fn on_spotify_share_click(_arg: &'static str, app: *mut c_void) {
     Gpui::notify_current_view(app);
 }
 
-#[cfg(target_arch = "aarch64")]
 fn render_game_activity_popover(g: &Gpui) -> Div {
     let checked = SPOTIFY_SHARE_ENABLED.load(Ordering::Acquire);
 
@@ -1375,19 +1346,10 @@ fn render_game_activity_popover(g: &Gpui) -> Div {
 /// untouched in place.
 #[cfg(target_arch = "aarch64")]
 pub fn attach_user_panels_overlays(orig_any: [u64; 4], app: *mut c_void) {
-    if !app.is_null() {
-        LAST_USER_PANELS_APP.store(app as usize, Ordering::Release);
-    }
-    if !gpui::is_ready() {
+    let Some((music, popover_open)) = pending_overlays(app) else {
         return;
-    }
+    };
     let g = Gpui;
-    let music = active_music_track();
-    let popover_open = GAME_ACTIVITY_MENU_OPEN.load(Ordering::Acquire);
-    if music.is_none() && !popover_open {
-        return;
-    }
-
     if let Some((track, show_player, show_lyrics)) = music {
         let _ = g.append_to_any_div(orig_any, || {
             build_music_player_div(&g, track, show_player, show_lyrics)
@@ -1400,6 +1362,18 @@ pub fn attach_user_panels_overlays(orig_any: [u64; 4], app: *mut c_void) {
             Some(dismiss_game_activity_menu),
         );
     }
+}
+
+fn pending_overlays(app: *mut c_void) -> Option<(Option<ActiveTrack>, bool)> {
+    if !app.is_null() {
+        LAST_USER_PANELS_APP.store(app as usize, Ordering::Release);
+    }
+    if !gpui::is_ready() {
+        return None;
+    }
+    let music = active_music_track();
+    let popover_open = GAME_ACTIVITY_MENU_OPEN.load(Ordering::Acquire);
+    (music.is_some() || popover_open).then_some((music, popover_open))
 }
 
 // ---------------------------------------------------------------------------
@@ -1580,8 +1554,35 @@ extern "C-unwind" fn host_detour(out: *mut Div, host: *mut Div, child: usize) ->
             // SAFETY: the original wrote the host Div to `out`, and it moves through `g.child` back into it.
             unsafe { out.write_unaligned(g.child(out.read_unaligned(), row)) };
         }
+        let Some((music, popover_open)) = pending_overlays(core::ptr::null_mut()) else {
+            return;
+        };
+        Gpui::enter_render_guard();
+        // SAFETY: as above, the host Div moves out of `out` and back into it.
+        let mut host = unsafe { out.read_unaligned() };
+        host = g.style(host, |style| style.put(style.layout.overflow, [0u8; 2]));
+        if let Some((track, show_player, show_lyrics)) = music {
+            host = g.child(host, build_music_player_div(&g, track, show_player, show_lyrics));
+        }
+        if popover_open {
+            host = g.deferred_overlay(host, render_game_activity_popover(&g), Some(dismiss_game_activity_menu));
+        }
+        // SAFETY: as above.
+        unsafe { out.write_unaligned(host) };
+        Gpui::leave_render_guard();
     }));
     out
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn render_detour(out: usize, a: usize, b: usize, window: *mut c_void, cx: usize) -> usize {
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(usize, usize, usize, *mut c_void, usize) -> usize =
+        unsafe { core::mem::transmute(RENDER_TRAMP.load(Ordering::Acquire)) };
+    if gpui::is_ready() {
+        Gpui::capture_user_panels_view(window);
+    }
+    original(out, a, b, window, cx)
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1619,7 +1620,7 @@ pub fn install(image: &Image) -> String {
     #[cfg(target_arch = "aarch64")]
     let (target, detour) = match site {
         Site::Controls(target) => (target, eq_user_area_entry as *const () as usize),
-        Site::LastChild(target) => {
+        Site::LastChild(target, _) => {
             return format!("user_area: no arm64 entry for the host's last child at {target:#x}")
         }
     };
@@ -1627,7 +1628,7 @@ pub fn install(image: &Image) -> String {
     let (target, detour) = {
         let (target, detour, count) = match site {
             Site::Controls(target) => (target, controls_detour as *const () as usize, CONTROLS_ARGUMENTS),
-            Site::LastChild(target) => (target, host_detour as *const () as usize, HOST_ARGUMENTS),
+            Site::LastChild(target, _) => (target, host_detour as *const () as usize, HOST_ARGUMENTS),
         };
         if let Err(refusal) = crate::utils::arguments::forwards(image, target, count) {
             return refusal.describe("user_area: hook target");
@@ -1645,9 +1646,27 @@ pub fn install(image: &Image) -> String {
     ensure_spotify_poller();
     let what = match site {
         Site::Controls(_) => "account panel controls",
-        Site::LastChild(_) => "user panels host",
+        Site::LastChild(..) => "user panels host",
     };
-    format!("user_area: hooked {what} at {:#x}", target - image.base)
+    #[cfg(target_arch = "aarch64")]
+    let render = "";
+    #[cfg(target_arch = "x86_64")]
+    let render = match site {
+        Site::Controls(_) => String::new(),
+        Site::LastChild(_, render) => match crate::utils::arguments::forwards(image, render, RENDER_ARGUMENTS) {
+            // SAFETY: `render` starts the function that references "user-panels-host", and the detour
+            // forwards every argument the check counted.
+            Ok(()) => match unsafe { Hook::install(render, render_detour as *const () as usize, &RENDER_TRAMP) } {
+                Ok(hook) => {
+                    std::mem::forget(hook);
+                    format!(", its render at {:#x}", render - image.base)
+                }
+                Err(err) => format!(", render hook failed at {render:#x}: {err}"),
+            },
+            Err(refusal) => format!(", {}", refusal.describe("the user panels render")),
+        },
+    };
+    format!("user_area: hooked {what} at {:#x}{render}", target - image.base)
 }
 
 #[cfg(test)]
@@ -1664,7 +1683,10 @@ mod tests {
             let mut pins = Pins::open(&image, "user_area");
             match locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}")) {
                 Site::Controls(target) => pins.address("controls", target),
-                Site::LastChild(target) => pins.address("last_child", target),
+                Site::LastChild(target, render) => {
+                    pins.address("last_child", target);
+                    pins.address("render", render);
+                }
             }
         }
     }
@@ -1677,7 +1699,14 @@ mod tests {
             };
             let (target, count) = match locate(&image).unwrap() {
                 Site::Controls(target) => (target, 8),
-                Site::LastChild(target) => (target, 3),
+                Site::LastChild(target, render) => {
+                    assert_eq!(
+                        crate::utils::arguments::forwards(&image, render, 5),
+                        Ok(()),
+                        "{variable}"
+                    );
+                    (target, 3)
+                }
             };
             assert_eq!(
                 crate::utils::arguments::forwards(&image, target, count),

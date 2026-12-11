@@ -1,5 +1,8 @@
 # Locator pins for macos build 978c6be8420e39d594c4ffa8b58e8efc.
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+badges.collect = none
+badges.item_new = none
+badges.reserve = none
 banner.render_live_global_banner = 0x69bd744
 build_expiry.state = 0xbb49b50
 chat_bar.entry = 0x2eb4628

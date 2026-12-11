@@ -159,7 +159,6 @@ pub fn is_ready() -> bool {
 
 /// Returns the live GPUI `&mut App` pointer while inside a `button_for` / `slot_icon_button`
 /// click handler on the main thread, or null outside of a click callback.
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn click_app() -> *mut c_void {
     CLICK_APP.load(Ordering::Relaxed) as *mut c_void
 }

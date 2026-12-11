@@ -1,5 +1,8 @@
 # Locator pins for windows build 61a206dc-1dc08000-1dc0235b.
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+badges.collect = 0x12597a6
+badges.item_new = 0x12af4d9
+badges.reserve = 0x113a115
 banner.render_live_global_banner = 0x5d19da0
 build_expiry.state = 0x9fac6a0
 chat_bar.entry = 0x6bbcb48
@@ -142,6 +145,7 @@ settings.writes.operands.7 = 0x150d34
 settings.writes.operands.count = 8
 typing.entry = 0xbbd56f0
 user_area.last_child = 0x65270ba
+user_area.render = 0x65ab211
 users.avatar_url.builder = 0xa061820
 users.avatar_url.store.current_offset = 0x1460
 users.avatar_url.store.lookup = 0xacbef10

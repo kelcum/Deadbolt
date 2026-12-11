@@ -113,7 +113,6 @@ fn on_attach() {
         || "commands: host image not found".to_owned(),
         components::commands::install,
     ));
-    #[cfg(target_arch = "aarch64")]
     status.push(host.as_ref().map_or_else(
         || "badges: host image not found".to_owned(),
         components::badges::install,

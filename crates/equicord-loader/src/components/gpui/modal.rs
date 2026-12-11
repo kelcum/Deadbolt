@@ -198,12 +198,10 @@ pub(super) fn workspace_id() -> u64 {
     WORKSPACE.load(Ordering::Relaxed)
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(super) fn enter_gpui_busy() {
     GPUI_BUSY_DEPTH.fetch_add(1, Ordering::AcqRel);
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(super) fn leave_gpui_busy() {
     GPUI_BUSY_DEPTH.fetch_sub(1, Ordering::AcqRel);
 }

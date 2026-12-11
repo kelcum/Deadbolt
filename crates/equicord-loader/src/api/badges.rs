@@ -134,7 +134,6 @@ pub fn clear_owner(owner: &str) {
     with_write(|reg| reg.plugin_badges.retain(|b| b.owner != owner));
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub struct NativeBadge {
     pub description: String,
@@ -142,7 +141,6 @@ pub struct NativeBadge {
     pub position: u8,
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn native_entries_for_user(user_id: &str) -> Vec<NativeBadge> {
     with_read(|reg| {
         let mut out: Vec<NativeBadge> = Vec::new();

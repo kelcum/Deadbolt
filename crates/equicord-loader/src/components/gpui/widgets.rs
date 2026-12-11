@@ -33,9 +33,7 @@ static DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_dismiss as *con
 static TOGGLE_CALLBACK: CallbackVtable = CallbackVtable::new(on_toggle as *const c_void);
 static RIGHT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_right_click_event as *const c_void);
 static LEFT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_left_click_event as *const c_void);
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 static SEEK_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_seek_click_event as *const c_void);
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 static HOVER_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_move_event as *const c_void);
 static HOVER_ID_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_id_event as *const c_void);
 static OVERLAY_DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_overlay_dismiss as *const c_void);
@@ -155,7 +153,6 @@ unsafe extern "C-unwind" fn on_left_click_event(
     handler(arg, app);
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 unsafe extern "C-unwind" fn on_seek_click_event(
     listener: *const [usize; 3],
     event: *const [f32; 2],
@@ -183,7 +180,6 @@ unsafe extern "C-unwind" fn on_seek_click_event(
     handler(pct, app);
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 unsafe extern "C-unwind" fn on_hover_move_event(
     listener: *const [usize; 3],
     event: *const [f32; 2],
@@ -840,7 +836,6 @@ impl Gpui {
     }
 
     /// Attach a pixel-accurate seek bar click listener to `div` (passes normalized `[0.0, 1.0]` X fraction).
-    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub fn attach_seek_bar(&self, mut div: Div, handler: fn(f32, *mut c_void)) -> Div {
         let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
             return div;
@@ -873,7 +868,6 @@ impl Gpui {
     /// Track live pointer enter/leave across the full bounds of `div` into `state` via GPUI's
     /// `mouse_move_listeners` (the 4th listener Vec at `mouse_down + 0x48`), invoking `on_change`
     /// ONLY when `state` flips between `false` and `true`.
-    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub fn attach_hover_state(
         &self,
         mut div: Div,
@@ -1226,7 +1220,6 @@ impl Gpui {
 
     /// Record the active GPUI view `EntityId` while `UserPanels` is rendering so clicks on
     /// `MusicControls` / `GameActivityToggle` immediately re-render the bottom-left dock.
-    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub fn capture_user_panels_view(window: *mut c_void) {
         if window.is_null() {
             return;
@@ -1250,12 +1243,10 @@ impl Gpui {
     }
 
     /// Mark GPUI as actively inside a render/update pass (prevents main-queue timer re-entrancy).
-    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub fn enter_render_guard() {
         super::modal::enter_gpui_busy();
     }
 
-    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub fn leave_render_guard() {
         super::modal::leave_gpui_busy();
     }
