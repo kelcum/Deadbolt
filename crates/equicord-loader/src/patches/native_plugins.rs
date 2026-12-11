@@ -45,7 +45,6 @@ use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
 static CALL_IDLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static UNLIMITED_ACC_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static PIN_A_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
@@ -65,9 +64,7 @@ static NO_MOSAIC_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static NO_MOSAIC_ALLOC: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "aarch64")]
 static NO_MOSAIC_DEALLOC: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static APP_VISIBLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static VIDEO_VISIBLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CALLS_VIS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static VIDEO_POLICY_VIS_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -96,11 +93,8 @@ static GIF_PICKER_NEW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static COLOR_SIGHTED_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROLE_HEADER_HEIGHT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROLE_HEADER_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static ALT_KRISP_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static VOICE_PROC_PATCH_FN: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static ALT_KRISP_ACTIVE: AtomicBool = AtomicBool::new(true);
 static SET_MIC_TEST_FN: AtomicUsize = AtomicUsize::new(0);
 static MIC_TEST_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -130,9 +124,10 @@ static ZOOM_CLAMP_SITES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 #[cfg(target_arch = "x86_64")]
 static ZOOM_CELL: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
+static VOL_CELL: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
 static TYPING_PULSE_CONFIG: Mutex<Option<(usize, [u8; 32])>> = Mutex::new(None);
 // Live-patchable `(addr, orig_word, enabled_word)` for CleanerChannelGroups.
-#[cfg(target_arch = "aarch64")]
 static CLEANER_GROUPS_SITE: Mutex<Option<(usize, u32, u32)>> = Mutex::new(None);
 // Live-patchable `(addr, orig_word, enabled_word)` for PlainFolderIcon.
 static PLAIN_FOLDER_SITE: Mutex<Option<(usize, u32, u32)>> = Mutex::new(None);
@@ -258,6 +253,20 @@ fn functions_referencing_cells(image: &Image, needle: &[u8]) -> BTreeSet<usize> 
         .collect()
 }
 
+fn x86_calls(image: &Image, start: usize, end: usize) -> Vec<usize> {
+    x86_code(image, start, end)
+        .into_iter()
+        .filter(|ins| ins.mnemonic() == Mnemonic::Call)
+        .filter_map(|ins| match ins.op0_kind() {
+            OpKind::NearBranch64 => Some(ins.near_branch_target() as usize),
+            OpKind::Memory if ins.is_ip_rel_memory_operand() => {
+                read_vtable_fn(image, ins.ip_rel_memory_address() as usize)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn x86_body(image: &Image, func: usize) -> Option<((usize, usize), Vec<Instruction>)> {
     let (start, end) = image.function_bounds(func)?;
     Some(((start, end), x86_code(image, start, end)))
@@ -378,7 +387,6 @@ extern "C-unwind" fn call_idle_detour(app: *const c_void, force_reset: u8) {
 // 2. UnlimitedAccounts — `can_add_account(&mut NoticeState, count: usize) -> bool`
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
     let refs: Vec<usize> = image
         .find(b"accounts-add")
@@ -401,6 +409,11 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
         if e - s > 0x100 {
             return false;
         }
+        if !image.arm64 {
+            return x86_code(image, s, e).iter().any(|ins| {
+                ins.mnemonic() == Mnemonic::Cmp && ins.op0_kind() == OpKind::Register && x86_has_immediate(ins, 5)
+            });
+        }
         let mut pc = s;
         while pc + 4 <= e {
             if let Some(w) = read_u32(image, pc) {
@@ -412,35 +425,53 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
         }
         false
     };
+    let callees = |start: usize, end: usize| -> Vec<usize> {
+        if image.arm64 {
+            image
+                .calls_in(start, end)
+                .into_iter()
+                .map(|(_, target)| target)
+                .collect()
+        } else {
+            x86_calls(image, start, end)
+        }
+    };
 
     let mut hits = Vec::new();
-    for &(call_pc, reg_fn) in &image.calls_in(site, (site + 0x120).min(render_end)) {
-        let _ = call_pc;
+    for reg_fn in callees(site, (site + 0x120).min(render_end)) {
         let Some((rs, re)) = image.function_bounds(reg_fn) else {
             continue;
         };
-        for (_, vt1) in adrp_add_targets(image, rs, re) {
+        for (_, vt1) in address_loads(image, rs, re) {
             let Some(cb1) = read_vtable_fn(image, vt1 + 32) else {
                 continue;
             };
             let Some((c1s, c1e)) = image.function_bounds(cb1) else {
                 continue;
             };
-            for (_, vt2) in adrp_add_targets(image, c1s, c1e) {
+            for (_, vt2) in address_loads(image, c1s, c1e) {
                 let Some(cb2) = read_vtable_fn(image, vt2 + 32) else {
                     continue;
                 };
-                let on_add = follow_tail_branches(image, cb2);
+                let on_add = if image.arm64 {
+                    follow_tail_branches(image, cb2)
+                } else {
+                    x86_code(image, cb2, cb2 + 0x20)
+                        .into_iter()
+                        .take_while(|ins| !matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Ret))
+                        .find(|ins| ins.code() == Code::Jmp_rel32_64)
+                        .map_or(cb2, |ins| ins.near_branch_target() as usize)
+                };
                 let Some((os, oe)) = image.function_bounds(on_add) else {
                     continue;
                 };
-                for (_, callee) in image.calls_in(os, oe) {
+                for callee in callees(os, oe) {
                     if has_cmp_x1_5(callee) {
                         hits.push(callee);
                     }
                 }
                 // Also follow a single non-thunk tail `B` inside `cb2`.
-                let Some((c2s, c2e)) = image.function_bounds(cb2) else {
+                let Some((c2s, c2e)) = image.function_bounds(cb2).filter(|_| image.arm64) else {
                     continue;
                 };
                 let mut pc = c2s;
@@ -467,13 +498,12 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
     hits.sort_unstable();
     hits.dedup();
     match hits[..] {
-        [target] => Ok(target),
+        [target] => x86_entry(image, target, 2),
         _ => Err(format!("can_add_account not unique ({})", hits.len())),
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn can_add_account_detour(notice_state: *mut c_void, count: usize) -> u8 {
+extern "C-unwind" fn can_add_account_detour(notice_state: *mut c_void, count: usize) -> u8 {
     if settings_model::get_or("plugins.UnlimitedAccounts.enabled", false) {
         let max = settings_model::value("plugins.UnlimitedAccounts.maxAccounts")
             .and_then(|v| v.as_f64())
@@ -483,7 +513,7 @@ extern "C" fn can_add_account_detour(notice_state: *mut c_void, count: usize) ->
     }
     let orig = UNLIMITED_ACC_TRAMP.load(Ordering::Acquire);
     if orig != 0 {
-        let f: extern "C" fn(*mut c_void, usize) -> u8 = unsafe { std::mem::transmute(orig) };
+        let f: extern "C-unwind" fn(*mut c_void, usize) -> u8 = unsafe { std::mem::transmute(orig) };
         f(notice_state, count)
     } else {
         1
@@ -841,13 +871,104 @@ pub struct VolumeBoosterTargets {
     pub amplitude_sites: Vec<usize>,
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, String> {
     let f1 = functions_referencing(image, b"USER_VOLUME");
     let f2 = functions_referencing(image, b"user-volume");
     let slider_fns: Vec<usize> = f1.intersection(&f2).copied().collect();
     if slider_fns.is_empty() {
         return Err("USER_VOLUME slider_for not found".to_owned());
+    }
+
+    if !image.arm64 {
+        // x86 loads 200.0 from constant pools: the f32 slider and backend clamps and the f64 perceptual clamp.
+        let loads_200 = |start: usize, end: usize| -> Vec<(usize, MemorySize)> {
+            x86_code(image, start, end)
+                .into_iter()
+                .filter(|ins| ins.is_ip_rel_memory_operand())
+                .filter(|ins| {
+                    let at = ins.ip_rel_memory_address() as usize;
+                    match ins.memory_size() {
+                        MemorySize::Float32 => read_u32(image, at) == Some(200.0f32.to_bits()),
+                        MemorySize::Float64 => image.read(at, 8) == Some(&200.0f64.to_le_bytes()[..]),
+                        _ => false,
+                    }
+                })
+                .map(|ins| (ins.ip() as usize, ins.memory_size()))
+                .collect()
+        };
+        let mut amp_fns = Vec::new();
+        let mut perceptual_sites = Vec::new();
+        for (start, end) in slider_fns.iter().filter_map(|&f| image.function_bounds(f)) {
+            for (cs, ce) in x86_calls(image, start, end)
+                .into_iter()
+                .filter_map(|callee| image.function_bounds(callee))
+            {
+                for (site, size) in loads_200(cs, ce) {
+                    if size == MemorySize::Float32 {
+                        perceptual_sites.push(site);
+                    } else if ce - cs <= 0x100 {
+                        amp_fns.push(cs);
+                        perceptual_sites.push(site);
+                    }
+                }
+            }
+        }
+        amp_fns.sort_unstable();
+        amp_fns.dedup();
+        let [amp_to_perceptual_f32] = amp_fns[..] else {
+            return Err(format!(
+                "amplitude_to_perceptual not unique ({} matches)",
+                amp_fns.len()
+            ));
+        };
+        for (start, end) in functions_referencing(image, b"stream-volume-slider")
+            .into_iter()
+            .filter_map(|f| image.function_bounds(f))
+        {
+            perceptual_sites.extend(loads_200(start, end).into_iter().map(|(site, _)| site));
+        }
+        let mut amplitude_sites = Vec::new();
+        for anchor in [
+            b"discord_desktop_voice::voice::user_volume::slider_for::{{closure}}::{{closure}}".as_slice(),
+            b"discord_desktop_voice::voice::stream_volume::send_pending::{{closure}}".as_slice(),
+        ] {
+            for (cs, ce) in functions_referencing(image, anchor)
+                .into_iter()
+                .filter_map(|f| image.function_bounds(f))
+            {
+                for (_, vt) in address_loads(image, cs, ce) {
+                    for (ps, pe) in [24usize, 32]
+                        .into_iter()
+                        .filter_map(|off| read_vtable_fn(image, vt + off))
+                        .filter_map(|poll| image.function_bounds(poll))
+                    {
+                        for (vs, ve) in x86_calls(image, ps, pe)
+                            .into_iter()
+                            .filter_map(|set_vol| image.function_bounds(set_vol))
+                        {
+                            amplitude_sites.extend(loads_200(vs, ve).into_iter().map(|(site, _)| site));
+                        }
+                    }
+                }
+            }
+        }
+        perceptual_sites.sort_unstable();
+        perceptual_sites.dedup();
+        amplitude_sites.sort_unstable();
+        amplitude_sites.dedup();
+        if perceptual_sites.len() < 3 || amplitude_sites.len() < 2 {
+            return Err(format!(
+                "expected >=3 perceptual and >=2 amplitude VolumeBooster clamp sites, found {} perceptual and {} amplitude",
+                perceptual_sites.len(),
+                amplitude_sites.len(),
+            ));
+        }
+        return Ok(VolumeBoosterTargets {
+            amp_to_perceptual_f32,
+            amp_to_perceptual_inner: amp_to_perceptual_f32,
+            perceptual_sites,
+            amplitude_sites,
+        });
     }
 
     let mut amp_f32 = None;
@@ -1008,7 +1129,6 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
     })
 }
 
-#[cfg(target_arch = "aarch64")]
 fn volume_boost_max_percent() -> f32 {
     if !settings_model::get_or("plugins.VolumeBooster.enabled", false) {
         return 200.0;
@@ -1025,7 +1145,6 @@ fn volume_boost_max_percent() -> f32 {
 /// Convert a perceptual volume ceiling (`200..=1000%`) into the matching linear amplitude ceiling
 /// encoded as the upper 16 bits of an IEEE-754 `f32` for `movz w8, #hi16, lsl #16` (rounded up so
 /// the backend never under-clamps the slider max; `0x4348` = `200.0f32` when disabled).
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn volume_boost_amplitude_hi16(enabled: bool, max_pct: f32) -> u32 {
     if !enabled {
         return 0x4348;
@@ -1069,7 +1188,23 @@ fn apply_volume_clamps() {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_arch = "x86_64")]
+fn apply_volume_clamps() {
+    let cell = VOL_CELL.load(Ordering::Acquire);
+    if cell == 0 {
+        return;
+    }
+    let enabled = settings_model::get_or("plugins.VolumeBooster.enabled", false);
+    let max_pct = volume_boost_max_percent();
+    let amplitude = f32::from_bits(volume_boost_amplitude_hi16(enabled, max_pct) << 16);
+    // SAFETY: `cell` is our own 16-byte allocation, only read by the redirected loads.
+    unsafe {
+        (cell as *mut f32).write_volatile(max_pct);
+        (cell as *mut f32).add(1).write_volatile(amplitude);
+        (cell as *mut f64).add(1).write_volatile(f64::from(max_pct));
+    }
+}
+
 fn on_volume_setting_change(key: &str) {
     if key == "plugins.VolumeBooster.enabled" || key == "plugins.VolumeBooster.multiplier" {
         apply_volume_clamps();
@@ -1636,8 +1771,63 @@ pub struct NeverPausePreviewsTargets {
     pub video_policy_set_app_visible: Option<usize>,
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_never_pause_previews(image: &Image) -> Result<NeverPausePreviewsTargets, String> {
+    if !image.arm64 {
+        let unique = |needle: &[u8], label: &str| {
+            let hits: Vec<usize> = functions_referencing(image, needle).into_iter().collect();
+            match hits[..] {
+                [only] => Ok(only),
+                _ => Err(format!("{label} not unique ({} matches)", hits.len())),
+            }
+        };
+        let calls_before_ret = |func: usize| -> Vec<usize> {
+            let Some(((start, end), code)) = x86_body(image, func) else {
+                return Vec::new();
+            };
+            let end = code
+                .iter()
+                .find(|ins| ins.mnemonic() == Mnemonic::Ret)
+                .map_or(end, |ins| ins.ip() as usize);
+            x86_calls(image, start, end)
+        };
+        let set_app_visible = *calls_before_ret(unique(b"app: client told app visibility", "app visibility log")?)
+            .last()
+            .ok_or("app visibility log makes no call")?;
+        // `set_video_pip_open` sends `SetPipOpen` to the video actor, `set_window_visible` sends through the same call.
+        let pip_open = *calls_before_ret(unique(b"video: picture in picture reported", "video pip anchor")?)
+            .last()
+            .ok_or("video pip anchor makes no call")?;
+        let sends: Vec<usize> = calls_before_ret(pip_open)
+            .into_iter()
+            .filter_map(|sender| image.function_bounds(sender))
+            .filter(|(start, end)| end - start < 0x60)
+            .flat_map(|(start, end)| x86_calls(image, start, end))
+            .collect();
+        let mut senders: Vec<usize> =
+            calls_before_ret(unique(b"voice: app visibility changed", "voice visibility log")?)
+                .into_iter()
+                .filter(|&sender| {
+                    image
+                        .function_bounds(sender)
+                        .is_some_and(|(start, end)| x86_calls(image, start, end).iter().any(|c| sends.contains(c)))
+                })
+                .collect();
+        senders.sort_unstable();
+        senders.dedup();
+        let [set_window_visible] = senders[..] else {
+            return Err(format!(
+                "VideoWants::set_window_visible not unique ({} matches)",
+                senders.len()
+            ));
+        };
+        let pair = locate_never_pause_previews_x86(image).ok();
+        return Ok(NeverPausePreviewsTargets {
+            set_app_visible: x86_entry(image, set_app_visible, 2)?,
+            set_window_visible: x86_entry(image, set_window_visible, 2)?,
+            calls_visibility_update: pair.map(|(calls, _)| calls),
+            video_policy_set_app_visible: pair.map(|(_, policy)| policy),
+        });
+    }
     // Target A: `Client::set_app_visible` via `"set_app_visible"` command table entry.
     let mut app_visible_candidates = Vec::new();
     for str_addr in image.find(b"set_app_visible") {
@@ -1771,7 +1961,6 @@ pub fn locate_never_pause_previews(image: &Image) -> Result<NeverPausePreviewsTa
     })
 }
 
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub fn locate_never_pause_previews_x86(image: &Image) -> Result<(usize, usize), String> {
     let unique = |needle: &[u8], label: &str| {
         let hits: Vec<usize> = functions_referencing(image, needle).into_iter().collect();
@@ -1817,27 +2006,25 @@ extern "C-unwind" fn video_policy_set_app_visible_detour(
     f(policy, effective, now_a, now_b)
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn app_visible_detour(client: *const c_void, visible: u8) {
+extern "C-unwind" fn app_visible_detour(client: *const c_void, visible: u8) {
     let effective = if settings_model::get_or("plugins.NeverPausePreviews.enabled", false) {
         1
     } else {
         visible
     };
     let orig = APP_VISIBLE_TRAMP.load(Ordering::Acquire);
-    let f: extern "C" fn(*const c_void, u8) = unsafe { std::mem::transmute(orig) };
+    let f: extern "C-unwind" fn(*const c_void, u8) = unsafe { std::mem::transmute(orig) };
     f(client, effective);
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn video_visible_detour(actor: *const c_void, visible: u8) {
+extern "C-unwind" fn video_visible_detour(actor: *const c_void, visible: u8) {
     let effective = if settings_model::get_or("plugins.NeverPausePreviews.enabled", false) {
         1
     } else {
         visible
     };
     let orig = VIDEO_VISIBLE_TRAMP.load(Ordering::Acquire);
-    let f: extern "C" fn(*const c_void, u8) = unsafe { std::mem::transmute(orig) };
+    let f: extern "C-unwind" fn(*const c_void, u8) = unsafe { std::mem::transmute(orig) };
     f(actor, effective);
 }
 
@@ -2914,8 +3101,48 @@ pub struct LivePatchTarget {
     pub enabled_word: u32,
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_cleaner_channel_groups(image: &Image) -> Result<LivePatchTarget, String> {
+    if !image.arm64 {
+        // `cmp byte [is_unread], 0; jne visible` after the kind mask: the jne jumps to the next instruction.
+        let mut hits = Vec::new();
+        for (fs, fe) in image.functions_at_column(b"libdiscord/crates/channels/src/lib.rs", 17) {
+            let code = x86_code(image, fs, fe);
+            for (i, ins) in code.iter().enumerate() {
+                let Some([bt, _, cmp, jne]) = code.get(i + 1..i + 5) else {
+                    continue;
+                };
+                if ins.mnemonic() != Mnemonic::Mov
+                    || !x86_has_immediate(ins, 0x29dc21)
+                    || bt.mnemonic() != Mnemonic::Bt
+                    || cmp.mnemonic() != Mnemonic::Cmp
+                    || cmp.memory_size() != MemorySize::UInt8
+                    || !x86_has_immediate(cmp, 0)
+                {
+                    continue;
+                }
+                let at = jne.ip() as usize;
+                let site = match jne.code() {
+                    Code::Jne_rel8_64 => at,
+                    Code::Jne_rel32_64 => at + 2,
+                    _ => continue,
+                };
+                if let Some(orig_word) = read_u32(image, site) {
+                    hits.push(LivePatchTarget {
+                        site,
+                        orig_word,
+                        enabled_word: if site == at { orig_word & 0xffff_00ff } else { 0 },
+                    });
+                }
+            }
+        }
+        return match hits[..] {
+            [only] => Ok(only),
+            _ => Err(format!(
+                "collapsed-category unread guard not unique ({} matches)",
+                hits.len()
+            )),
+        };
+    }
     let cat_menus = functions_referencing(image, b"COLLAPSE_CATEGORY");
     if cat_menus.len() != 1 {
         return Err(format!("COLLAPSE_CATEGORY menu not unique ({} matches)", cat_menus.len()));
@@ -2983,7 +3210,6 @@ pub fn locate_cleaner_channel_groups(image: &Image) -> Result<LivePatchTarget, S
     Err("CleanerChannelGroups: unread TBZ guard not found".to_owned())
 }
 
-#[cfg(target_arch = "aarch64")]
 fn apply_cleaner_channel_groups() {
     let site = *CLEANER_GROUPS_SITE.lock().unwrap_or_else(|e| e.into_inner());
     let Some((addr, orig_word, enabled_word)) = site else {
@@ -2994,7 +3220,6 @@ fn apply_cleaner_channel_groups() {
     let _ = unsafe { crate::utils::sys::write_code(addr, &word.to_le_bytes()) };
 }
 
-#[cfg(target_arch = "aarch64")]
 fn on_cleaner_groups_setting_change(path: &str) {
     if path == "plugins.CleanerChannelGroups.enabled" {
         apply_cleaner_channel_groups();
@@ -3325,7 +3550,6 @@ core::arch::global_asm!(
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub struct AltKrispSwitchTargets {
     pub popout_switch_on_change: usize,
     pub set_voice_processing_patch: usize,
@@ -3409,7 +3633,6 @@ fn lea_sites_in(image: &Image, needle: &[u8], start: usize, end: usize) -> Vec<u
     sites
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, String> {
     let render_fns = functions_referencing(image, b"noise-cancellation-popout-switch");
     if render_fns.len() != 1 {
@@ -3429,6 +3652,91 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
         .into_iter()
         .find(|&p| p < end_pc)
         .ok_or_else(|| "noise-cancellation-popout-switch ref before wrap missing".to_owned())?;
+
+    if !image.arm64 {
+        let mut handlers = Vec::new();
+        for (cs, ce) in x86_calls(image, start_pc, end_pc)
+            .into_iter()
+            .filter(|callee| !(rs..re).contains(callee))
+            .filter_map(|callee| image.function_bounds(callee))
+        {
+            for (_, vt) in address_loads(image, cs, ce) {
+                let Some(call_mut) = read_vtable_fn(image, vt + 32) else {
+                    continue;
+                };
+                let jump = x86_code(image, call_mut, call_mut + 0x20)
+                    .into_iter()
+                    .take_while(|ins| !matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Ret))
+                    .find(|ins| ins.mnemonic() == Mnemonic::Jmp);
+                let target = jump.and_then(|ins| match ins.op0_kind() {
+                    OpKind::NearBranch64 => Some(ins.near_branch_target() as usize),
+                    OpKind::Memory if ins.is_ip_rel_memory_operand() => {
+                        read_vtable_fn(image, ins.ip_rel_memory_address() as usize)
+                    }
+                    _ => None,
+                });
+                if let Some(target) = target.filter(|&t| t >= call_mut + 0x20 || t < call_mut) {
+                    handlers.push(target);
+                }
+            }
+        }
+        handlers.sort_unstable();
+        handlers.dedup();
+        let [popout_switch_on_change] = handlers[..] else {
+            return Err(format!(
+                "noise popout switch on_change not unique ({} matches)",
+                handlers.len()
+            ));
+        };
+        let set_nc = image
+            .function_bounds(popout_switch_on_change)
+            .and_then(|(s, e)| x86_calls(image, s, e).last().copied())
+            .ok_or("popout switch on_change makes no call")?;
+        let nc_callees: HashSet<usize> = image
+            .function_bounds(set_nc)
+            .map(|(s, e)| x86_calls(image, s, e).into_iter().collect())
+            .unwrap_or_default();
+        // The patch setter is the `voice processing` sibling whose closure reads the 4-byte patch by value.
+        let patch_fns: Vec<usize> = functions_referencing(image, b"voice processing")
+            .into_iter()
+            .filter(|&f| f != set_nc)
+            .filter(|&f| {
+                image.function_bounds(f).is_some_and(|(s, e)| {
+                    x86_calls(image, s, e)
+                        .into_iter()
+                        .filter(|c| nc_callees.contains(c))
+                        .count()
+                        >= 8
+                        && address_loads(image, s, e).into_iter().any(|(_, vt)| {
+                            read_vtable_fn(image, vt + 32)
+                                .and_then(|body| x86_body(image, body))
+                                .is_some_and(|(_, code)| {
+                                    code.iter().any(|ins| {
+                                        ins.mnemonic() == Mnemonic::Mov
+                                            && ins.op0_kind() == OpKind::Register
+                                            && ins.op1_kind() == OpKind::Memory
+                                            && ins.memory_size() == MemorySize::UInt32
+                                            && !matches!(
+                                                ins.memory_base(),
+                                                Register::RSP | Register::RBP | Register::RIP
+                                            )
+                                    })
+                                })
+                        })
+                })
+            })
+            .collect();
+        let [set_voice_processing_patch] = patch_fns[..] else {
+            return Err(format!(
+                "set_voice_processing_patch not unique ({} matches)",
+                patch_fns.len()
+            ));
+        };
+        return Ok(AltKrispSwitchTargets {
+            popout_switch_on_change: x86_entry(image, popout_switch_on_change, 2)?,
+            set_voice_processing_patch: x86_entry(image, set_voice_processing_patch, 4)?,
+        });
+    }
 
     let mut switch_handlers = Vec::new();
     for (_, callee) in image.calls_in(start_pc, end_pc) {
@@ -3498,7 +3806,6 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
     })
 }
 
-#[cfg(target_arch = "aarch64")]
 pub fn toggle_alt_krisp(app: *mut c_void) {
     if app.is_null() {
         return;
@@ -3510,12 +3817,11 @@ pub fn toggle_alt_krisp(app: *mut c_void) {
     let next = !ALT_KRISP_ACTIVE.load(Ordering::Relaxed);
     ALT_KRISP_ACTIVE.store(next, Ordering::Relaxed);
     let patch: [u8; 4] = [2, 0, u8::from(next), 2];
-    let f: extern "C" fn(*mut c_void, u32, u8, *const [u8; 4]) = unsafe { std::mem::transmute(patch_fn) };
+    let f: extern "C-unwind" fn(*mut c_void, u32, u8, *const [u8; 4]) = unsafe { std::mem::transmute(patch_fn) };
     f(app, 0x0000_0101, 1, &patch);
 }
 
-#[cfg(target_arch = "aarch64")]
-extern "C" fn alt_krisp_switch_detour(checked: u8, app: *mut c_void) {
+extern "C-unwind" fn alt_krisp_switch_detour(checked: u8, app: *mut c_void) {
     if !app.is_null() && settings_model::get_or("plugins.AltKrispSwitch.enabled", false) {
         let patch_fn = VOICE_PROC_PATCH_FN.load(Ordering::Acquire);
         if patch_fn != 0 {
@@ -3523,13 +3829,14 @@ extern "C" fn alt_krisp_switch_detour(checked: u8, app: *mut c_void) {
             ALT_KRISP_ACTIVE.store(krisp_on, Ordering::Relaxed);
             // `[echo_cancellation=None(2), noise_suppression=Some(false)(0), noise_cancellation=Some(krisp_on), agc=None(2)]`
             let patch: [u8; 4] = [2, 0, u8::from(krisp_on), 2];
-            let f: extern "C" fn(*mut c_void, u32, u8, *const [u8; 4]) = unsafe { std::mem::transmute(patch_fn) };
+            let f: extern "C-unwind" fn(*mut c_void, u32, u8, *const [u8; 4]) =
+                unsafe { std::mem::transmute(patch_fn) };
             f(app, 0x0000_0101, 1, &patch);
             return;
         }
     }
     let orig = ALT_KRISP_TRAMP.load(Ordering::Acquire);
-    let f: extern "C" fn(u8, *mut c_void) = unsafe { std::mem::transmute(orig) };
+    let f: extern "C-unwind" fn(u8, *mut c_void) = unsafe { std::mem::transmute(orig) };
     f(checked, app);
 }
 
@@ -5085,7 +5392,26 @@ pub fn install(image: &Image) -> Vec<String> {
         Err(e) => lines.push(format!("DisableCallIdle: {e}")),
     }
 
-    lines.push("UnlimitedAccounts: arm64 only, can_add_account is not found on x86".to_owned());
+    match locate_unlimited_accounts(image) {
+        // SAFETY: `target` starts can_add_account and the detour forwards both arguments.
+        Ok(target) => match unsafe {
+            Hook::install(
+                target,
+                can_add_account_detour as *const () as usize,
+                &UNLIMITED_ACC_TRAMP,
+            )
+        } {
+            Ok(h) => {
+                std::mem::forget(h);
+                lines.push(format!(
+                    "UnlimitedAccounts: hooked can_add_account at {:#x}",
+                    target - image.base
+                ));
+            }
+            Err(e) => lines.push(format!("UnlimitedAccounts: hook failed: {e}")),
+        },
+        Err(e) => lines.push(format!("UnlimitedAccounts: {e}")),
+    }
 
     match locate_bypass_pin_prompt_x86(image) {
         // SAFETY: `target` starts pin_message_shared::toggle and the detour forwards all 5 arguments.
@@ -5128,7 +5454,58 @@ pub fn install(image: &Image) -> Vec<String> {
         Err(e) => lines.push(format!("NoRPC: {e}")),
     }
 
-    lines.push("VolumeBooster: arm64 only, the x86 volume clamps are not ported".to_owned());
+    let volume = locate_volume_booster(image).and_then(|targets| {
+        let cell = crate::utils::sys::alloc_data_near(targets.amp_to_perceptual_f32, 16);
+        if cell == 0 {
+            return Err("no memory near the volume loads".to_owned());
+        }
+        // SAFETY: a fresh allocation of at least 16 bytes.
+        unsafe {
+            (cell as *mut f32).write(200.0);
+            (cell as *mut f32).add(1).write(200.0);
+            (cell as *mut f64).add(1).write(200.0);
+        }
+        let mut patches = Vec::new();
+        for (sites, f32_offset) in [(&targets.perceptual_sites, 0), (&targets.amplitude_sites, 4)] {
+            for &site in sites {
+                let code = image
+                    .read(site, 15)
+                    .ok_or_else(|| format!("load at {site:#x} unreadable"))?;
+                let mut decoder = Decoder::with_ip(64, code, site as u64, DecoderOptions::NONE);
+                let ins = decoder.decode();
+                let slot = cell
+                    + if ins.memory_size() == MemorySize::Float64 {
+                        8
+                    } else {
+                        f32_offset
+                    };
+                let disp = i32::try_from(slot as i64 - (site + ins.len()) as i64)
+                    .map_err(|_| format!("cell out of reach of {site:#x}"))?;
+                patches.push((site + decoder.get_constant_offsets(&ins).displacement_offset(), disp));
+            }
+        }
+        for (at, disp) in patches {
+            // SAFETY: points a 200.0 load's rip displacement at our cell, which holds the same 200.0.
+            if !unsafe { crate::utils::sys::write_code(at, &disp.to_le_bytes()) } {
+                return Err(format!("write failed at {at:#x}"));
+            }
+        }
+        VOL_CELL.store(cell, Ordering::Release);
+        Ok(targets)
+    });
+    match volume {
+        Ok(targets) => {
+            apply_volume_clamps();
+            settings_model::on_change(on_volume_setting_change);
+            lines.push(format!(
+                "VolumeBooster: redirected {} perceptual and {} amplitude clamps (amp_to_perceptual at {:#x})",
+                targets.perceptual_sites.len(),
+                targets.amplitude_sites.len(),
+                targets.amp_to_perceptual_f32 - image.base,
+            ));
+        }
+        Err(e) => lines.push(format!("VolumeBooster: {e}")),
+    }
 
     match locate_block_krisp(image) {
         Ok(target) => match unsafe { Hook::install(target, krisp_init_detour as *const () as usize, &KRISP_INIT_TRAMP) } {
@@ -5138,6 +5515,26 @@ pub fn install(image: &Image) -> Vec<String> {
             }
             Err(e) => lines.push(format!("BlockKrisp: hook failed: {e}")),
         },
+        #[cfg(windows)]
+        Err(_) => lines.push(format!(
+            "BlockKrisp: {}",
+            crate::patches::krisp::watch_media_library(|base, size| {
+                match locate_block_krisp(&Image::loaded(base, size)) {
+                    // SAFETY: `target` starts krispGlobalInit, the detour forwards all three arguments.
+                    Ok(target) => match unsafe {
+                        Hook::install(target, krisp_init_detour as *const () as usize, &KRISP_INIT_TRAMP)
+                    } {
+                        Ok(h) => {
+                            std::mem::forget(h);
+                            format!("hooked krispGlobalInit at {:#x} in the media library", target - base)
+                        }
+                        Err(e) => format!("hook failed: {e}"),
+                    },
+                    Err(e) => format!("media library: {e}"),
+                }
+            })
+        )),
+        #[cfg(not(windows))]
         Err(e) => lines.push(format!("BlockKrisp: {e}")),
     }
 
@@ -5202,6 +5599,32 @@ pub fn install(image: &Image) -> Vec<String> {
                 "NeverPausePreviews: hooked calls visibility at {:#x} and video policy at {:#x}",
                 calls - image.base,
                 policy - image.base
+            )),
+            Err((idx, e)) => lines.push(format!("NeverPausePreviews: hook {idx} failed: {e}")),
+        },
+        Err(e) => lines.push(format!("NeverPausePreviews: {e}")),
+    }
+
+    match locate_never_pause_previews(image) {
+        // SAFETY: both targets take (self, visible) and the detours forward both.
+        Ok(t) => match unsafe {
+            Hook::install_all(&[
+                (
+                    t.set_app_visible,
+                    app_visible_detour as *const () as usize,
+                    &APP_VISIBLE_TRAMP,
+                ),
+                (
+                    t.set_window_visible,
+                    video_visible_detour as *const () as usize,
+                    &VIDEO_VISIBLE_TRAMP,
+                ),
+            ])
+        } {
+            Ok(()) => lines.push(format!(
+                "NeverPausePreviews: hooked set_app_visible at {:#x} and set_window_visible at {:#x}",
+                t.set_app_visible - image.base,
+                t.set_window_visible - image.base
             )),
             Err((idx, e)) => lines.push(format!("NeverPausePreviews: hook {idx} failed: {e}")),
         },
@@ -5317,7 +5740,19 @@ pub fn install(image: &Image) -> Vec<String> {
         Err(e) => lines.push(format!("BetterGifPicker: {e}")),
     }
 
-    lines.push("CleanerChannelGroups: arm64 only, the x86 unread guard is not located yet".to_owned());
+    match locate_cleaner_channel_groups(image) {
+        Ok(target) => {
+            *CLEANER_GROUPS_SITE.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((target.site, target.orig_word, target.enabled_word));
+            apply_cleaner_channel_groups();
+            settings_model::on_change(on_cleaner_groups_setting_change);
+            lines.push(format!(
+                "CleanerChannelGroups: patched collapsed-category unread guard at {:#x}",
+                target.site - image.base
+            ));
+        }
+        Err(e) => lines.push(format!("CleanerChannelGroups: {e}")),
+    }
 
     match locate_plain_folder_icon(image) {
         Ok(target) => {
@@ -5385,7 +5820,30 @@ pub fn install(image: &Image) -> Vec<String> {
         Err(e) => lines.push(format!("NoRoleHeaders: {e}")),
     }
 
-    lines.push("AltKrispSwitch: arm64 only, the x86 voice processing setter is not located yet".to_owned());
+    match locate_alt_krisp_switch(image) {
+        Ok(targets) => {
+            VOICE_PROC_PATCH_FN.store(targets.set_voice_processing_patch, Ordering::Release);
+            // SAFETY: the handler takes (checked, app) and the detour forwards both.
+            match unsafe {
+                Hook::install(
+                    targets.popout_switch_on_change,
+                    alt_krisp_switch_detour as *const () as usize,
+                    &ALT_KRISP_TRAMP,
+                )
+            } {
+                Ok(h) => {
+                    std::mem::forget(h);
+                    lines.push(format!(
+                        "AltKrispSwitch: hooked popout switch at {:#x} (patch_fn={:#x})",
+                        targets.popout_switch_on_change - image.base,
+                        targets.set_voice_processing_patch - image.base,
+                    ));
+                }
+                Err(e) => lines.push(format!("AltKrispSwitch: hook failed: {e}")),
+            }
+        }
+        Err(e) => lines.push(format!("AltKrispSwitch: {e}")),
+    }
 
     match locate_mic_loopback_tester(image).and_then(|target| {
         forwards(image, target, 2)
@@ -5512,7 +5970,7 @@ mod tests {
     #[test]
     fn locates_the_x86_native_plugin_sites() {
         use crate::utils::arguments::{abi, forwards, Abi};
-        use crate::utils::pins::{Address, Offset, Pins};
+        use crate::utils::pins::{Address, Count, Offset, Pins};
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
@@ -5588,6 +6046,10 @@ mod tests {
                 locate_disable_call_idle(&image).ok().map(at),
             );
             pins.pin(
+                "unlimited_accounts.can_add_account",
+                locate_unlimited_accounts(&image).ok().map(at),
+            );
+            pins.pin(
                 "bypass_pin_prompt.toggle",
                 locate_bypass_pin_prompt_x86(&image).ok().map(at),
             );
@@ -5596,6 +6058,19 @@ mod tests {
                 locate_limitless_screenshare(&image).ok().map(at),
             );
             pins.pin("no_rpc.poll", locate_no_rpc(&image).ok().map(at));
+            let volume = locate_volume_booster(&image).ok();
+            pins.pin(
+                "volume_booster.amp_to_perceptual",
+                volume.as_ref().map(|t| at(t.amp_to_perceptual_f32)),
+            );
+            pins.pin(
+                "volume_booster.perceptual_sites",
+                volume.as_ref().map(|t| Count(t.perceptual_sites.len())),
+            );
+            pins.pin(
+                "volume_booster.amplitude_sites",
+                volume.map(|t| Count(t.amplitude_sites.len())),
+            );
             pins.pin("block_krisp.krisp_global_init", locate_block_krisp(&image).ok().map(at));
             let zoom = locate_unlocked_avatar_zoom(&image).ok();
             pins.pin(
@@ -5614,6 +6089,15 @@ mod tests {
             pins.pin(
                 "never_pause_previews.video_policy_set_app_visible",
                 previews.map(|(_, policy)| at(policy)),
+            );
+            let previews = locate_never_pause_previews(&image).ok();
+            pins.pin(
+                "never_pause_previews.set_app_visible",
+                previews.map(|t| at(t.set_app_visible)),
+            );
+            pins.pin(
+                "never_pause_previews.set_window_visible",
+                previews.map(|t| at(t.set_window_visible)),
             );
             pins.pin(
                 "no_typing_animation.pulse_config",
@@ -5634,6 +6118,10 @@ mod tests {
             pins.pin("better_gif_picker.load_favorites", gif.map(|t| at(t.load_favorites)));
             pins.pin("better_gif_picker.new", gif.map(|t| at(t.gif_picker_new_start)));
             pins.pin("better_gif_picker.mode_offset", gif.map(|t| Offset(t.mode_off)));
+            pins.pin(
+                "cleaner_channel_groups.unread_guard",
+                locate_cleaner_channel_groups(&image).ok().map(|t| at(t.site)),
+            );
             let plain = locate_plain_folder_icon(&image).ok();
             pins.pin("plain_folder_icon.branch", plain.map(|t| at(t.site)));
             pins.pin(
@@ -5643,6 +6131,15 @@ mod tests {
             let roles = locate_no_role_headers(&image).ok();
             pins.pin("no_role_headers.header_height", roles.map(|t| at(t.height_fn)));
             pins.pin("no_role_headers.row_render", roles.map(|t| at(t.row_render_fn)));
+            let krisp = locate_alt_krisp_switch(&image).ok();
+            pins.pin(
+                "alt_krisp_switch.popout_switch_on_change",
+                krisp.map(|t| at(t.popout_switch_on_change)),
+            );
+            pins.pin(
+                "alt_krisp_switch.set_voice_processing_patch",
+                krisp.map(|t| at(t.set_voice_processing_patch)),
+            );
             pins.pin(
                 "mic_loopback_tester.set_mic_test",
                 locate_mic_loopback_tester(&image).ok().map(at),

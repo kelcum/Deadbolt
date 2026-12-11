@@ -1391,7 +1391,6 @@ fn on_user_area_click(arg: &'static str) {
             if owner == "MicLoopbackTester" {
                 crate::patches::native_plugins::toggle_mic_loopback(app);
             } else if owner == "AltKrispSwitch" {
-                #[cfg(target_arch = "aarch64")]
                 crate::patches::native_plugins::toggle_alt_krisp(app);
             }
         }
