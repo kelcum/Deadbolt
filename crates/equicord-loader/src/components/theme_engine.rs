@@ -84,6 +84,10 @@ pub struct ThemeEngineTargets {
 }
 
 static CURRENT_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static WRAPPER_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static SCOPES: AtomicUsize = AtomicUsize::new(0);
 static STATIC_THEME_FOR_BASE: AtomicUsize = AtomicUsize::new(0);
 static PALETTE_MIX: AtomicUsize = AtomicUsize::new(0);
 
@@ -234,6 +238,32 @@ pub fn locate_theme_engine(image: &Image) -> Result<ThemeEngineTargets, String> 
         static_theme_for_base,
         palette_mix,
     })
+}
+
+// The wrapper is the getter caller with the most callers, and its first call is `try_global::<Scopes>`.
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn locate_wrapper_x86(image: &Image, getter: usize) -> Result<(usize, usize), String> {
+    let (wrapper, callers) = image
+        .callers(getter)
+        .into_iter()
+        .filter_map(|site| image.function_start(site))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|wrapper| (wrapper, image.callers(wrapper).len()))
+        .max_by_key(|&(_, count)| count)
+        .ok_or("the ManaTheme getter has no callers")?;
+    if callers < 1000 {
+        return Err(format!("ManaTheme wrapper at {wrapper:#x} has only {callers} callers"));
+    }
+    let (start, end) = image
+        .function_bounds(wrapper)
+        .ok_or_else(|| format!("no bounds for the ManaTheme wrapper at {wrapper:#x}"))?;
+    let scopes = calls(image, start, end)
+        .first()
+        .map(|&(_, scopes)| scopes)
+        .filter(|&scopes| scopes != getter)
+        .ok_or_else(|| format!("the ManaTheme wrapper at {wrapper:#x} does not read the theme scopes first"))?;
+    Ok((wrapper, scopes))
 }
 
 pub fn locate_palette_mix(image: &Image) -> Result<(usize, usize), String> {
@@ -698,7 +728,30 @@ fn deleted_text_theme(active: *const ManaTheme, rev_key: u64) -> *const ManaThem
 extern "C-unwind" fn mana_theme_current_detour(app: *const c_void, location: *const c_void) -> *const ManaTheme {
     let orig_fn: extern "C-unwind" fn(*const c_void, *const c_void) -> *const ManaTheme =
         unsafe { core::mem::transmute(CURRENT_TRAMP.load(Ordering::Acquire)) };
-    let orig = orig_fn(app, location);
+    themed(orig_fn(app, location))
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn mana_theme_wrapper_detour(app: *const c_void) -> *const ManaTheme {
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(*const c_void) -> *const ManaTheme =
+        unsafe { core::mem::transmute(WRAPPER_TRAMP.load(Ordering::Acquire)) };
+    let theme = original(app);
+    // SAFETY: `try_global::<Scopes>` takes the app and returns the `Vec` of pushed themes or null.
+    let scopes: extern "C-unwind" fn(*const c_void) -> *const [usize; 3] =
+        unsafe { core::mem::transmute(SCOPES.load(Ordering::Relaxed)) };
+    // SAFETY: the scopes `Vec` is an app global and outlives this call.
+    // The wrapper returns the top scope whenever one is pushed. Those are deliberately different themes.
+    if unsafe { scopes(app).as_ref() }.is_some_and(|scopes| scopes[2] != 0)
+        || theme == CACHED_THEME.load(Ordering::Acquire).cast_const()
+        || theme == DELETED_TEXT_THEME.load(Ordering::Acquire).cast_const()
+    {
+        return theme;
+    }
+    themed(theme)
+}
+
+fn themed(orig: *const ManaTheme) -> *const ManaTheme {
     let orig_is_light = !orig.is_null() && unsafe { (*orig).base_theme == 1 };
     styles::set_host_light_mode(orig_is_light);
 
@@ -762,12 +815,31 @@ pub fn install(image: &Image) -> String {
     } {
         Ok(h) => {
             std::mem::forget(h);
-            format!(
+            #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
+            let mut msg = format!(
                 "theme_engine: hooked ManaTheme::current at {:#x} (static={:#x}, mix={:#x})",
                 targets.mana_theme_current - image.base,
                 targets.static_theme_for_base - image.base,
                 targets.palette_mix - image.base,
-            )
+            );
+            #[cfg(target_arch = "x86_64")]
+            msg.push_str(
+                &match locate_wrapper_x86(image, targets.mana_theme_current).and_then(|(wrapper, scopes)| {
+                    crate::utils::arguments::forwards(image, wrapper, 1)
+                        .map_err(|refusal| refusal.describe("the wrapper"))?;
+                    SCOPES.store(scopes, Ordering::Relaxed);
+                    // SAFETY: the wrapper takes only the app (checked above) and returns `&ManaTheme`.
+                    let hook = unsafe {
+                        Hook::install(wrapper, mana_theme_wrapper_detour as *const () as usize, &WRAPPER_TRAMP)
+                    }?;
+                    std::mem::forget(hook);
+                    Ok(wrapper)
+                }) {
+                    Ok(wrapper) => format!("; wrapper={:#x}", wrapper - image.base),
+                    Err(err) => format!("; wrapper off: {err}"),
+                },
+            );
+            msg
         }
         Err(err) => format!("theme_engine: hook failed: {err}"),
     }
@@ -875,14 +947,12 @@ mod tests {
             pins.address("palette_mix", targets.palette_mix);
             crate::utils::arguments::forwards(&image, targets.mana_theme_current, 2)
                 .unwrap_or_else(|refusal| panic!("{}", refusal.describe(variable)));
-            assert!(
-                image
-                    .callers(targets.mana_theme_current)
-                    .into_iter()
-                    .filter_map(|site| image.function_start(site))
-                    .any(|wrapper| image.callers(wrapper).len() >= 1000),
-                "{variable}: ManaTheme::current does not fall back to the getter"
-            );
+            let (wrapper, scopes) = locate_wrapper_x86(&image, targets.mana_theme_current)
+                .unwrap_or_else(|err| panic!("{variable}: {err}"));
+            pins.address("wrapper", wrapper);
+            pins.address("scopes", scopes);
+            crate::utils::arguments::forwards(&image, wrapper, 1)
+                .unwrap_or_else(|refusal| panic!("{}", refusal.describe(variable)));
             let reads = |at: usize, fits: &dyn Fn(&Instruction) -> bool| {
                 image
                     .function_bounds(at)

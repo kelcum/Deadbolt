@@ -75,6 +75,8 @@ static GUILD_CLICK_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
 static LEYLINE: std::sync::OnceLock<Leyline> = std::sync::OnceLock::new();
 #[cfg(target_arch = "x86_64")]
+static EXTEND_RETURNS: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
+#[cfg(target_arch = "x86_64")]
 static LEYLINE_ACTIONS: Mutex<Vec<LeylineAction>> = Mutex::new(Vec::new());
 #[cfg(target_arch = "x86_64")]
 static GUILD_SUBMENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -1182,6 +1184,14 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
             .into_iter()
             .filter(|ext| entry_matches_context(&ext.meta, &ctx, msg_ov.as_ref()))
             .collect();
+        // The server list menu already got these as leyline rows.
+        #[cfg(target_arch = "x86_64")]
+        let items: Vec<_> = items
+            .into_iter()
+            .filter(|ext| {
+                target != "guild-context" || LEYLINE.get().is_none() || !labels.iter().any(|l| l == entry_label(ext))
+            })
+            .collect();
         if items.is_empty() {
             return is_deleted_message.then_some((target, buf));
         }
@@ -1888,16 +1898,17 @@ fn locate_rows_x86(image: &Image, message: usize) -> Result<(usize, usize), Stri
 }
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
-fn locate_extend_x86(image: &Image, message: usize) -> Result<usize, String> {
+fn locate_extend_x86(image: &Image, message: usize) -> Result<(usize, Vec<usize>), String> {
     let mut shared: Option<HashSet<usize>> = None;
+    let mut returns = Vec::new();
     for site in image.call_refs(message) {
         let Some(code) = image.read(site, 0x80) else {
             continue;
         };
-        let found: HashSet<usize> = Decoder::with_ip(64, code, site as u64, DecoderOptions::NONE)
+        let calls: Vec<(usize, usize)> = Decoder::with_ip(64, code, site as u64, DecoderOptions::NONE)
             .into_iter()
-            .filter_map(|ins| gpui::call_target(image, &ins))
-            .filter(|&target| {
+            .filter_map(|ins| Some((gpui::call_target(image, &ins)?, ins.next_ip() as usize)))
+            .filter(|&(target, _)| {
                 target != message
                     && image
                         .function_bounds(target)
@@ -1913,13 +1924,22 @@ fn locate_extend_x86(image: &Image, message: usize) -> Result<usize, String> {
                     })
             })
             .collect();
+        let found: HashSet<usize> = calls.iter().map(|&(target, _)| target).collect();
+        returns.extend(calls);
         shared = Some(match shared {
             Some(before) => before.intersection(&found).copied().collect(),
             None => found,
         });
     }
     match shared.unwrap_or_default().into_iter().collect::<Vec<_>>()[..] {
-        [extend] => Ok(extend),
+        [extend] => Ok((
+            extend,
+            returns
+                .into_iter()
+                .filter(|&(target, _)| target == extend)
+                .map(|(_, at)| at)
+                .collect(),
+        )),
         ref found => Err(format!(
             "Vec<MenuEntry>::extend after the message menu not unique ({} matches)",
             found.len()
@@ -2655,8 +2675,35 @@ extern "C-unwind" fn eq_guild_click_x86(closure: *const u8, a1: usize, a2: usize
 }
 
 #[cfg(target_arch = "x86_64")]
-extern "C-unwind" fn eq_menu_extend_x86(dst: Rows, src: Rows) {
-    eq_transform_menu_extend(dst, src);
+extern "C" {
+    fn eq_menu_extend_entry();
+}
+
+// Passes the return address on as a third argument. Every other caller of extend appends one part of a menu.
+#[cfg(all(target_arch = "x86_64", windows))]
+core::arch::global_asm!(
+    ".globl eq_menu_extend_entry",
+    ".p2align 4",
+    "eq_menu_extend_entry:",
+    "    mov r8, qword ptr [rsp]",
+    "    jmp {detour}",
+    detour = sym eq_menu_extend_x86,
+);
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+core::arch::global_asm!(
+    ".globl eq_menu_extend_entry",
+    ".p2align 4",
+    "eq_menu_extend_entry:",
+    "    mov rdx, qword ptr [rsp]",
+    "    jmp {detour}",
+    detour = sym eq_menu_extend_x86,
+);
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn eq_menu_extend_x86(dst: Rows, src: Rows, from: usize) {
+    if EXTEND_RETURNS.get().is_some_and(|returns| returns.contains(&from)) {
+        eq_transform_menu_extend(dst, src);
+    }
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(Rows, Rows) =
         unsafe { core::mem::transmute(MENU_EXTEND_TRAMP.load(Ordering::Acquire)) };
@@ -2688,7 +2735,11 @@ pub fn install(image: &Image) -> String {
     let extend = builders[0]
         .1
         .clone()
-        .and_then(|message| locate_extend_x86(image, message));
+        .and_then(|message| locate_extend_x86(image, message))
+        .map(|(extend, returns)| {
+            let _ = EXTEND_RETURNS.set(returns);
+            extend
+        });
     let from_entries = builders[3]
         .1
         .clone()
@@ -2707,7 +2758,11 @@ pub fn install(image: &Image) -> String {
     };
     let mut hooked = Vec::new();
     for (label, (found, arguments, detour), tramp) in [
-        ("extend", (extend, Some(2), eq_menu_extend_x86 as *const () as usize), &MENU_EXTEND_TRAMP),
+        (
+            "extend",
+            (extend, Some(2), eq_menu_extend_entry as *const () as usize),
+            &MENU_EXTEND_TRAMP,
+        ),
         (
             "from_entries",
             (from_entries, Some(2), eq_menu_from_entries_x86 as *const () as usize),
@@ -2861,7 +2916,9 @@ mod tests {
                 locate_rows_x86(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"));
             pins.address("rows.grow_one", grow_one);
             pins.address("rows.menu_item_new", menu_item_new);
-            let extend = locate_extend_x86(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let (extend, returns) =
+                locate_extend_x86(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            assert!(!returns.is_empty(), "{variable}: no extend call after the message menu");
             let from_entries = locate_from_entries_x86(&image, builders[3].1.clone().unwrap())
                 .unwrap_or_else(|err| panic!("{variable}: {err}"));
             pins.address("rows.extend", extend);
