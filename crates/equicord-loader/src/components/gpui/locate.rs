@@ -878,12 +878,13 @@ fn immediate_arm64(image: &Image, func: usize, reg: u8) -> Result<usize, String>
         .ok_or_else(|| "GPUI setter size missing".to_owned())
 }
 
-fn callback_layout(image: &Image, setter: usize) -> Result<(usize, usize), String> {
+pub(super) fn callback_layout(image: &Image, setter: usize) -> Result<(usize, usize), String> {
     if image.arm64 {
         return callback_layout_arm64(image, setter);
     }
     // The two stores after the allocator put the Rc data and vtable in the
     // widget. They are followed by the widget's size for the return copy.
+    let (_, args32) = abi(image);
     let code: Vec<Instruction> = decode(image, setter, 0x150)?.into_iter().collect();
     let (data, vtable, size) = code
         .windows(4)
@@ -900,7 +901,7 @@ fn callback_layout(image: &Image, setter: usize) -> Result<(usize, usize), Strin
                 && vtable.op1_kind() == OpKind::Register
                 && vtable.op1_register() == lea.op0_register()
                 && size.mnemonic() == Mnemonic::Mov
-                && size.op0_register() == Register::ECX
+                && [Register::ECX, args32[2]].contains(&size.op0_register())
                 && size.op1_kind() == OpKind::Immediate32)
                 .then(|| {
                     (
@@ -996,22 +997,27 @@ fn callback_layout_arm64(image: &Image, setter: usize) -> Result<(usize, usize),
     Err("GPUI callback setter stores missing".to_owned())
 }
 
-pub fn install(image: &Image, developer_mode: usize) -> Result<(), String> {
-    let basics = basics(image, developer_mode)?;
+pub fn install(image: &Image) -> Result<(), String> {
+    let basics = basics(image)?;
     BASICS
         .set(basics)
         .map_err(|_| "GPUI builders already located".to_owned())
 }
 
-pub(super) fn basics(image: &Image, developer_mode: usize) -> Result<Basics, String> {
+pub(super) fn basics(image: &Image) -> Result<Basics, String> {
     let (args, _) = abi(image);
     let sign_in = anchor(image, b"phoenix-updates-sign-in")?;
-    let test = anchor(image, b"phoenix-external-test")?;
-    let buttons = direct_calls(image, test, 0x1b0, false)?;
-    let [_, _, _, _, _, _, _, row, ..] = buttons.as_slice() else {
-        return Err("External token row builders missing".to_owned());
-    };
-    let calls = direct_calls(image, *row, 0x300, true)?;
+    let token = anchor(image, b"External token")?;
+    let divs = image.column_refs(b"settings/user/phoenix.rs", 5);
+    let row = direct_calls(image, token, 0x100, false)?
+        .into_iter()
+        .find(|&call| {
+            image
+                .function_bounds(call)
+                .is_some_and(|(start, end)| divs.iter().any(|site| (start..end).contains(site)))
+        })
+        .ok_or("External token row builders missing")?;
+    let calls = direct_calls(image, row, 0x300, true)?;
     let [div_new, _, pad_axes, div_flex, _, _, _, _, text_block, .., div_child_button, div_child] = calls.as_slice()
     else {
         return Err("Settings row builders missing".to_owned());
@@ -1020,11 +1026,16 @@ pub(super) fn basics(image: &Image, developer_mode: usize) -> Result<Basics, Str
         .first()
         .ok_or("ActionRow style accessor missing")?;
 
+    let parties: Vec<usize> = image
+        .find(b"party-mode-settings")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .collect();
     let (location, flex_col) = if image.arm64 {
-        (developer_mode.saturating_sub(0x100)..developer_mode)
-            .step_by(4)
-            .rev()
-            .find_map(|site| {
+        parties
+            .iter()
+            .flat_map(|&party| (party.saturating_sub(0x100)..party).step_by(4).rev().map(move |site| (site, party)))
+            .find_map(|(site, party)| {
                 let pair = decode_arm64(image, site, 8).ok()?;
                 let [(_, Ins::Adrp { rd: 0, page }), (_, Ins::Add {
                     rd: 0,
@@ -1038,7 +1049,7 @@ pub(super) fn basics(image: &Image, developer_mode: usize) -> Result<Basics, Str
                 if imm < 0 {
                     return None;
                 }
-                let calls = direct_calls(image, site, developer_mode - site, false).ok()?;
+                let calls = direct_calls(image, site, party - site, false).ok()?;
                 match calls.as_slice() {
                     [new, flex, flex_col, ..] if new == div_new && flex == div_flex => {
                         Some((page.wrapping_add(imm as usize), *flex_col))
@@ -1046,16 +1057,17 @@ pub(super) fn basics(image: &Image, developer_mode: usize) -> Result<Basics, Str
                     _ => None,
                 }
             })
-            .ok_or("Developer Mode row builders missing")?
+            .ok_or("Party Mode row builders missing")?
     } else {
-        (developer_mode.saturating_sub(0x100)..developer_mode)
-            .rev()
-            .find_map(|site| {
+        parties
+            .iter()
+            .flat_map(|&party| (party.saturating_sub(0x100)..party).rev().map(move |site| (site, party)))
+            .find_map(|(site, party)| {
                 let lea = decode(image, site, 0x10).ok()?.decode();
                 if lea.mnemonic() != Mnemonic::Lea || lea.op0_register() != args[1] || !lea.is_ip_rel_memory_operand() {
                     return None;
                 }
-                let calls = direct_calls(image, site, developer_mode - site, false).ok()?;
+                let calls = direct_calls(image, site, party - site, false).ok()?;
                 match calls.as_slice() {
                     [new, flex, flex_col, ..] if new == div_new && flex == div_flex => {
                         Some((lea.ip_rel_memory_address() as usize, *flex_col))
@@ -1063,7 +1075,7 @@ pub(super) fn basics(image: &Image, developer_mode: usize) -> Result<Basics, Str
                     _ => None,
                 }
             })
-            .ok_or("Developer Mode row builders missing")?
+            .ok_or("Party Mode row builders missing")?
     };
 
     let calls = direct_calls(image, *div_child, 0x80, true)?;
@@ -1408,9 +1420,12 @@ fn row_last_section_tests(code: &[Instruction]) -> Vec<usize> {
         .collect()
 }
 
-pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<Sidebar, String> {
+pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
+    let [(render, _)] = image.functions_at_column(b"settings/user/host/section.rs", 38)[..] else {
+        return Err("settings section renderer missing".to_owned());
+    };
     if image.arm64 {
-        return sidebar_arm64(image, developer_mode, icons);
+        return sidebar_arm64(image, render, icons);
     }
     let (args, _) = abi(image);
     let bytes = if args[0] == Register::RDI {
@@ -1419,9 +1434,6 @@ pub fn sidebar(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<S
         [Register::CL, Register::DL]
     };
 
-    let render = image
-        .function_start(developer_mode)
-        .ok_or("settings section renderer missing")?;
     let page_at = page_read(image, render, args[1]).ok_or("settings active page field missing")?;
 
     // The settings view stores a new page byte, then calls the nav bridge.
@@ -1844,10 +1856,7 @@ fn page_read_arm64(image: &Image, function: usize, arg: u8) -> Option<usize> {
     None
 }
 
-fn sidebar_arm64(image: &Image, developer_mode: usize, icons: &[&str]) -> Result<Sidebar, String> {
-    let render = image
-        .function_start(developer_mode)
-        .ok_or("settings section renderer missing")?;
+fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar, String> {
     let page_at = page_read_arm64(image, render, 0).ok_or("settings active page field missing")?;
 
     // The settings view stores a new page byte (`strb Wt, [Xn, #page_at]`), then calls the nav bridge.
@@ -2506,47 +2515,97 @@ pub fn mana_asset_loader(image: &Image) -> Result<usize, String> {
     asset_loader_for(image, b"lottie/OrbsEarnSpend.json", "mana")
 }
 
-pub fn builders(
-    image: &Image,
-    developer_mode: usize,
-    basics: &Basics,
-    switch: usize,
-    button: usize,
-    svg: usize,
-) -> Result<Builders, String> {
-    let switches = direct_calls(image, developer_mode, 0x202, false)?;
-    let [switch_new, _, _, _, _, _, _, on_change, switch_into_div, ..] = switches.as_slice() else {
-        return Err("Developer Mode switch builders missing".to_owned());
+pub fn builders(image: &Image, basics: &Basics, switch: usize, button: usize, svg: usize) -> Result<Builders, String> {
+    let switches = direct_calls(image, anchor(image, b"a11y-image-descriptions")?, 0x300, false)?;
+    let into = switches.iter().position(|&call| {
+        direct_calls(image, call, 0x60, true).is_ok_and(|calls| calls.first() == Some(&basics.div_new))
+    });
+    let (Some(switch_new), Some(into)) = (switches.first(), into.filter(|&into| into > 1)) else {
+        return Err("Image descriptions switch builders missing".to_owned());
     };
+    let (on_change, switch_into_div) = (&switches[into - 1], &switches[into]);
     let (switch_change, switch_size) = callback_layout(image, *on_change)?;
     if switch_size > switch {
-        return Err("Developer Mode switch layout changed".to_owned());
+        return Err("Image descriptions switch layout changed".to_owned());
     }
-    let allocate = *direct_calls(image, *on_change, 0x80, true)?
-        .first()
-        .ok_or("GPUI callback allocator missing")?;
+    // Each `__rust_alloc(size, align)` call follows a call to an empty shim. Older builds reach it through an
+    // `(align, size)` wrapper.
+    let empty = |function: usize| {
+        if image.arm64 {
+            decode_arm64(image, function, 4).is_ok_and(|code| matches!(code[..], [(_, Ins::Ret)]))
+        } else {
+            decode(image, function, 1).is_ok_and(|mut code| code.decode().mnemonic() == Mnemonic::Ret)
+        }
+    };
+    let mut calls = direct_calls(image, *on_change, 0x80, true)?;
+    if !calls.first().is_some_and(|&shim| empty(shim)) {
+        let wrapper = *calls.first().ok_or("GPUI callback allocator missing")?;
+        calls = direct_calls(image, wrapper, 0x40, true)?;
+    }
+    let [shim, allocate, ..] = calls[..] else {
+        return Err("GPUI callback allocator missing".to_owned());
+    };
+    if !empty(shim) {
+        return Err("GPUI callback allocator shim missing".to_owned());
+    }
 
     let buttons = direct_calls(image, basics.sign_in, 0x1b0, false)?;
-    let [button_new, on_click, ..] = buttons.as_slice() else {
+    let [button_new, after @ ..] = buttons.as_slice() else {
         return Err("Updates sign-in button builders missing".to_owned());
     };
-    let (button_click, button_size) = callback_layout(image, *on_click)?;
+    let (button_click, button_size) = after
+        .iter()
+        .take(2)
+        .find_map(|&on_click| callback_layout(image, on_click).ok())
+        .ok_or("Updates sign-in button click setter missing")?;
     if button_size > button {
         return Err("Updates sign-in button exceeds its buffer".to_owned());
     }
     let button_variant = if image.arm64 {
-        decode_arm64(image, basics.sign_in, 0x50)?
+        // The variant store may go through a frame register, so follow stack offsets from the function start.
+        let start = image.function_start(basics.sign_in).ok_or("Updates sign-in has no unwind info")?;
+        let mut frame = HashMap::from([(31u8, 0i64)]);
+        let mut sret = None;
+        decode_arm64(image, start, basics.sign_in + 0x50 - start)?
             .into_iter()
-            .find_map(|(_, ins)| match ins {
-                Ins::Store {
-                    rt: 31,
-                    rn,
-                    offset,
-                    size: 1,
-                    mode: Addressing::Offset,
-                    simd: false,
-                } if rn < 29 && offset >= 0 => Some(offset as usize),
-                _ => None,
+            .find_map(|(pc, ins)| {
+                match ins {
+                    Ins::Add {
+                        rd,
+                        rn,
+                        imm,
+                        flags: false,
+                    } if rd != 31 => match frame.get(&rn).copied() {
+                        Some(base) => {
+                            frame.insert(rd, base + imm);
+                        }
+                        None => {
+                            frame.remove(&rd);
+                        }
+                    },
+                    Ins::MovReg { rd, .. } | Ins::Load { rt: rd, .. } if rd != 31 => {
+                        frame.remove(&rd);
+                    }
+                    Ins::Bl(target) => {
+                        if pc >= basics.sign_in && sret.is_none() && unwrap_arm64_call(image, pc, target) == Some(*button_new) {
+                            sret = frame.get(&8).copied();
+                        }
+                        frame.retain(|&reg, _| reg > 18);
+                    }
+                    Ins::Store {
+                        rt: 31,
+                        rn,
+                        offset,
+                        size: 1,
+                        mode: Addressing::Offset,
+                        simd: false,
+                    } => {
+                        let variant = frame.get(&rn)? + offset - sret?;
+                        return usize::try_from(variant).ok();
+                    }
+                    _ => {}
+                }
+                None
             })
             .ok_or("Updates sign-in button variant missing")?
     } else {
@@ -2847,10 +2906,9 @@ mod tests {
 
     fn located(variable: &str) -> Option<(Vec<u64>, Image, Builders)> {
         let (memory, image) = load(variable)?;
-        let developer_mode = anchor(&image, b"set-devmode").unwrap();
-        let basics = basics(&image, developer_mode).unwrap();
-        let builders = builders(&image, developer_mode, &basics, 0x258, 0x400, 0x600).unwrap();
-        let sidebar = sidebar(&image, developer_mode, &SIDEBAR_ICONS).unwrap();
+        let basics = basics(&image).unwrap();
+        let builders = builders(&image, &basics, 0x258, 0x400, 0x600).unwrap();
+        let sidebar = sidebar(&image, &SIDEBAR_ICONS).unwrap();
         let (svg, raster) = (builders.svg.as_ref().unwrap(), builders.raster.as_ref().unwrap());
         assert!(sidebar.last_native_page > 0 && sidebar.last_native_page < 100);
 

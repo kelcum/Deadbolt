@@ -251,9 +251,9 @@ fn on_attach() {
                 patches::ctrl_q::install();
             });
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-            if let (Some(host), Some(Ok(installed))) = (&host, &settings) {
+            if let (Some(host), Some(Ok(_))) = (&host, &settings) {
                 run_startup_step("gpui::prepare", || {
-                    if let Err(err) = components::gpui::prepare(host, installed.developer_mode) {
+                    if let Err(err) = components::gpui::prepare(host) {
                         log(&format!("settings: GPUI controls unavailable: {err}"));
                     }
                 });

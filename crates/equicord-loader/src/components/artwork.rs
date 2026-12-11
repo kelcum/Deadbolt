@@ -102,7 +102,7 @@ unsafe extern "C-unwind" fn load(sret: *mut Loaded, path: *const u8, len: usize)
             // SAFETY: the host owns the returned Vec and frees it with this allocator.
             unsafe {
                 let allocate: extern "C" fn(usize, usize) -> *mut u8 = core::mem::transmute(allocate);
-                let bytes = allocate(1, asset.len());
+                let bytes = allocate(asset.len(), 1);
                 core::ptr::copy_nonoverlapping(asset.as_ptr(), bytes, asset.len());
                 sret.write(Loaded {
                     capacity: asset.len(),
@@ -172,7 +172,7 @@ unsafe extern "C-unwind" fn eq_artwork_load(
             // SAFETY: the host owns the returned Vec and frees it with this allocator.
             unsafe {
                 let allocate: extern "C" fn(usize, usize) -> *mut u8 = core::mem::transmute(allocate);
-                let bytes = allocate(1, asset.len());
+                let bytes = allocate(asset.len(), 1);
                 core::ptr::copy_nonoverlapping(asset.as_ptr(), bytes, asset.len());
                 sret.write(Loaded {
                     capacity: asset.len(),

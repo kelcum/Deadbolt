@@ -7,7 +7,6 @@ use std::sync::{Mutex, OnceLock};
 use super::modal::RENDER_WINDOW;
 use super::{
     CallbackVtable, Div, Gpui, Style, BASICS, BUTTON_FOR_CALLBACK, CONTROLS, DISMISS, DIV_VTABLE, HOVER, OVERLAY,
-    STYLE_REFINEMENT_SIZE,
 };
 
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -533,13 +532,13 @@ impl Gpui {
             } else if picked {
                 option = self.child(option, self.hover_icon(CHECK, 16.0, TEXT, TEXT));
             }
-            if let (Some(&(default, offset, _, _)), Some(&(_, interactivity))) = (HOVER.get(), OVERLAY.get()) {
+            if let (Some(&(default, offset, _, _, size)), Some(&(_, interactivity))) = (HOVER.get(), OVERLAY.get()) {
                 // SAFETY: the Div boxes its Interactivity, and gpui owns the Box<StyleRefinement> and
                 // frees it with the element.
                 unsafe {
                     let controls = &CONTROLS.get().unwrap().builders;
                     let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
-                    let refinement = allocate(8, STYLE_REFINEMENT_SIZE);
+                    let refinement = allocate(size, 8);
                     #[cfg(not(target_arch = "aarch64"))]
                     {
                         let default: extern "C" fn(*mut u8) = transmute(default);
@@ -568,7 +567,7 @@ impl Gpui {
             let action = [choose as usize, choice.value.as_ptr() as usize, choice.value.len()];
             list = self.child(list, self.pressable(option, choice.value, action, vtable));
         }
-        let (Some(&(_, _, behaviour, scroll)), Some(&(deferred, interactivity))) = (HOVER.get(), OVERLAY.get()) else {
+        let (Some(&(_, _, behaviour, scroll, _)), Some(&(deferred, interactivity))) = (HOVER.get(), OVERLAY.get()) else {
             return self.child(select, list);
         };
         let occlude = |mut div: Div| {
@@ -601,9 +600,9 @@ impl Gpui {
                 }
                 let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
                     transmute(CONTROLS.get().unwrap().builders.allocate);
-                let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+                let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
                 listener.write([0; 3]);
-                let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+                let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
                 boxed.write([listener as usize, &DISMISS_CALLBACK as *const CallbackVtable as usize]);
                 let interactivity = list
                     .0
@@ -631,7 +630,7 @@ impl Gpui {
                 if rc.is_null() {
                     let allocate: extern "C" fn(usize, usize) -> *mut usize =
                         transmute(CONTROLS.get().unwrap().builders.allocate);
-                    rc = allocate(align_of::<usize>(), size_of::<[usize; 4]>());
+                    rc = allocate(size_of::<[usize; 4]>(), align_of::<usize>());
                     rc.cast::<[usize; 4]>().write([1, 1, 0, 0]);
                     SCROLL.store(rc as usize, Ordering::Relaxed);
                 }
@@ -721,7 +720,7 @@ impl Gpui {
             }
             style.put(style.layout.overflow, [2u8, 3u8]);
         });
-        let (Some(&(_, _, _, Some(field))), Some(&(_, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
+        let (Some(&(_, _, _, Some(field), _)), Some(&(_, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
             return content;
         };
         let Some(controls) = CONTROLS.get() else {
@@ -733,7 +732,7 @@ impl Gpui {
             let mut map = SCROLL_BOXES.lock().unwrap_or_else(|e| e.into_inner());
             let rc = *map.entry(id).or_insert_with(|| {
                 let allocate: extern "C" fn(usize, usize) -> *mut usize = transmute(controls.builders.allocate);
-                let ptr = allocate(align_of::<usize>(), size_of::<[usize; 4]>());
+                let ptr = allocate(size_of::<[usize; 4]>(), align_of::<usize>());
                 ptr.cast::<[usize; 4]>().write([1, 1, 0, 0]);
                 ptr as usize
             }) as *mut usize;
@@ -778,9 +777,9 @@ impl Gpui {
         unsafe {
             let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
                 transmute(CONTROLS.get().unwrap().builders.allocate);
-            let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+            let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
             listener.write([handler as usize, arg.as_ptr() as usize, arg.len()]);
-            let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+            let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
             boxed.write([
                 listener as usize,
                 &RIGHT_CLICK_CALLBACK as *const CallbackVtable as usize,
@@ -813,9 +812,9 @@ impl Gpui {
         unsafe {
             let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
                 transmute(CONTROLS.get().unwrap().builders.allocate);
-            let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+            let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
             listener.write([handler as usize, arg.as_ptr() as usize, arg.len()]);
-            let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+            let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
             boxed.write([
                 listener as usize,
                 &LEFT_CLICK_CALLBACK as *const CallbackVtable as usize,
@@ -843,9 +842,9 @@ impl Gpui {
         unsafe {
             let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
                 transmute(CONTROLS.get().unwrap().builders.allocate);
-            let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+            let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
             listener.write([handler as usize, 0, 0]);
-            let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+            let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
             boxed.write([
                 listener as usize,
                 &SEEK_CLICK_CALLBACK as *const CallbackVtable as usize,
@@ -885,9 +884,9 @@ impl Gpui {
         unsafe {
             let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
                 transmute(CONTROLS.get().unwrap().builders.allocate);
-            let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+            let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
             listener.write([state as *const AtomicBool as usize, on_change as usize, 0]);
-            let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+            let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
             boxed.write([
                 listener as usize,
                 &HOVER_MOVE_CALLBACK as *const CallbackVtable as usize,
@@ -925,13 +924,13 @@ impl Gpui {
         unsafe {
             let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
                 transmute(CONTROLS.get().unwrap().builders.allocate);
-            let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+            let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
             listener.write([
                 target_id as usize,
                 current as *const AtomicU64 as usize,
                 on_change as usize,
             ]);
-            let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+            let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
             boxed.write([
                 listener as usize,
                 &HOVER_ID_CALLBACK as *const CallbackVtable as usize,
@@ -952,7 +951,7 @@ impl Gpui {
 
     /// Add a hover-only background highlight refinement to `div`.
     pub fn hover_background(&self, mut div: Div, color: [f32; 4]) -> Div {
-        let (Some(&(default, offset, _, _)), Some(&(_, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
+        let (Some(&(default, offset, _, _, size)), Some(&(_, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
             return div;
         };
         // SAFETY: allocates a host-owned `Box<StyleRefinement>` initialized via `StyleRefinement::default`
@@ -960,7 +959,7 @@ impl Gpui {
         unsafe {
             let controls = &CONTROLS.get().unwrap().builders;
             let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
-            let refinement = allocate(8, STYLE_REFINEMENT_SIZE);
+            let refinement = allocate(size, 8);
             #[cfg(not(target_arch = "aarch64"))]
             {
                 let default: extern "C" fn(*mut u8) = transmute(default);
@@ -987,7 +986,7 @@ impl Gpui {
     /// Add a hover-only opacity refinement to `div` (used by `MusicControls` `hoverControls`).
     #[allow(dead_code)]
     pub fn hover_opacity(&self, mut div: Div, hover_alpha: f32) -> Div {
-        let (Some(&(default, offset, _, _)), Some(&(_, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
+        let (Some(&(default, offset, _, _, size)), Some(&(_, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
             return div;
         };
         // SAFETY: allocates a host-owned `Box<StyleRefinement>` initialized via `StyleRefinement::default`
@@ -995,7 +994,7 @@ impl Gpui {
         unsafe {
             let controls = &CONTROLS.get().unwrap().builders;
             let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
-            let refinement = allocate(8, STYLE_REFINEMENT_SIZE);
+            let refinement = allocate(size, 8);
             #[cfg(not(target_arch = "aarch64"))]
             {
                 let default: extern "C" fn(*mut u8) = transmute(default);
@@ -1081,7 +1080,7 @@ impl Gpui {
         layer: impl FnOnce() -> Div,
         dismiss: Option<fn(*mut c_void)>,
     ) -> bool {
-        let (Some(&(_, _, behaviour, _)), Some(&(deferred, interactivity_off)), Some(basics)) =
+        let (Some(&(_, _, behaviour, _, _)), Some(&(deferred, interactivity_off)), Some(basics)) =
             (HOVER.get(), OVERLAY.get(), BASICS.get())
         else {
             return self.append_to_any_div(target_any, layer);
@@ -1102,9 +1101,9 @@ impl Gpui {
             if let (Some(dismiss_fn), Some(&(mouse_down, _, _, _))) = (dismiss, DISMISS.get()) {
                 let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
                     transmute(CONTROLS.get().unwrap().builders.allocate);
-                let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+                let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
                 listener.write([dismiss_fn as usize, 0, 0]);
-                let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+                let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
                 boxed.write([
                     listener as usize,
                     &OVERLAY_DISMISS_CALLBACK as *const CallbackVtable as usize,
@@ -1138,7 +1137,7 @@ impl Gpui {
     /// Set `HitboxBehavior::BlockMouse` on `div` so mouse events on floating cards don't pass
     /// through to sidebar/list items rendered underneath.
     pub fn block_mouse(&self, mut div: Div) -> Div {
-        let (Some(&(_, _, behaviour, _)), Some(&(_, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
+        let (Some(&(_, _, behaviour, _, _)), Some(&(_, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
             return div;
         };
         // SAFETY: `Interactivity` sits at `interactivity_off`, and `1` is `HitboxBehavior::BlockMouse`.
@@ -1163,7 +1162,7 @@ impl Gpui {
         mut layer: Div,
         dismiss: Option<fn(*mut c_void)>,
     ) -> Div {
-        let (Some(&(_, _, behaviour, _)), Some(&(deferred, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
+        let (Some(&(_, _, behaviour, _, _)), Some(&(deferred, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
             return self.child(parent, layer);
         };
         // SAFETY: `Interactivity` sits at `interactivity_off`, and `1` is `HitboxBehavior::BlockMouse`.
@@ -1178,9 +1177,9 @@ impl Gpui {
             if let (Some(dismiss_fn), Some(&(mouse_down, _, _, _))) = (dismiss, DISMISS.get()) {
                 let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
                     transmute(CONTROLS.get().unwrap().builders.allocate);
-                let listener = allocate(align_of::<usize>(), size_of::<[usize; 3]>());
+                let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
                 listener.write([dismiss_fn as usize, 0, 0]);
-                let boxed = allocate(align_of::<usize>(), size_of::<[usize; 2]>()).cast::<[usize; 2]>();
+                let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
                 boxed.write([
                     listener as usize,
                     &OVERLAY_DISMISS_CALLBACK as *const CallbackVtable as usize,

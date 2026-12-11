@@ -38,7 +38,7 @@ static SETTINGS_SCROLL_LOGGED: AtomicBool = AtomicBool::new(false);
 
 const EQ_ID: &str = "DESKTOP_EQUICORD_SECTION";
 const EQ_NAME: &str = "Equicord Settings";
-const FIRST_PAGE: u8 = 30;
+const FIRST_PAGE: u8 = 31;
 const PAGE_LABELS: [(&str, &str, &str); 8] = [
     ("Equicord", "DESKTOP_EQUICORD", "icons/Settings.svg"),
     ("Plugins", "DESKTOP_EQUICORD_PLUGINS", "icons/PuzzlePiece.svg"),
@@ -860,14 +860,12 @@ fn install_section(image: &Image, s: &gpui::Sidebar) -> Result<String, String> {
 }
 
 pub struct Installed {
-    pub developer_mode: usize,
     pub status: String,
 }
 
 pub fn install(image: &Image) -> Result<Installed, String> {
     IMAGE_BASE.store(image.base, Ordering::Relaxed);
-    let developer_mode = gpui::anchor(image, b"set-devmode")?;
-    let sidebar = gpui::sidebar(image, developer_mode, &PAGE_LABELS.map(|(_, _, icon)| icon))?;
+    let sidebar = gpui::sidebar(image, &PAGE_LABELS.map(|(_, _, icon)| icon))?;
     if sidebar.last_native_page >= FIRST_PAGE {
         return Err(format!(
             "Phoenix has a settings page {}, and Equicord's pages start at {FIRST_PAGE}",
@@ -877,7 +875,7 @@ pub fn install(image: &Image) -> Result<Installed, String> {
     if image.read(sidebar.icon_table, usize::from(FIRST_PAGE) * 2).is_none() {
         return Err("sidebar icon table outside image".to_owned());
     }
-    gpui::install(image, developer_mode)?;
+    gpui::install(image)?;
     if let Err(err) = gpui::prepare_modals(image, sidebar.render) {
         crate::log(&format!("settings: plugin modals unavailable: {err}"));
     }
@@ -965,7 +963,7 @@ pub fn install(image: &Image) -> Result<Installed, String> {
         Err(err) => crate::log(&format!("settings: outer scroll locator: {err}")),
     }
 
-    Ok(Installed { developer_mode, status })
+    Ok(Installed { status })
 }
 
 #[cfg(test)]
@@ -993,8 +991,7 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let developer_mode = gpui::anchor(&image, b"set-devmode").unwrap();
-            let sidebar = gpui::sidebar(&image, developer_mode, &PAGE_LABELS.map(|(_, _, icon)| icon));
+            let sidebar = gpui::sidebar(&image, &PAGE_LABELS.map(|(_, _, icon)| icon));
             assert!(sidebar.is_ok(), "{variable}: {:?}", sidebar.err());
         }
     }
@@ -1010,11 +1007,9 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let developer_mode = gpui::anchor(&image, b"set-devmode").unwrap();
-            let sidebar = gpui::sidebar(&image, developer_mode, &PAGE_LABELS.map(|(_, _, icon)| icon)).unwrap();
+            let sidebar = gpui::sidebar(&image, &PAGE_LABELS.map(|(_, _, icon)| icon)).unwrap();
             assert_eq!(sidebar.entry, 0x40, "{variable}");
             assert_eq!(sidebar.table_end, sidebar.table + 0x180, "{variable}");
-            assert_eq!(sidebar.native_starts, Vec::<usize>::new(), "{variable}");
             let reloc = sidebar.table + 0x10_0000;
             let icon_table = reloc + 0x800;
             let plan = section_plan(&sidebar, reloc, icon_table).unwrap();
@@ -1027,13 +1022,8 @@ mod tests {
                 plan.windows(2).all(|pair| rank(pair[0].site) <= rank(pair[1].site)),
                 "{variable}: {plan:?}"
             );
-            for site in [
-                Site::IconRead,
-                Site::TableStart,
-                Site::TableEnd,
-                Site::Bound,
-                Site::LastSectionTest,
-            ] {
+            // Canary 2.0.101441 bounds every loop by index and has no end pointer to move.
+            for site in [Site::IconRead, Site::TableStart, Site::Bound, Site::LastSectionTest] {
                 assert!(
                     plan.iter().any(|write| write.site == site),
                     "{variable}: no {}",
@@ -1261,8 +1251,7 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let developer_mode = gpui::anchor(&image, b"set-devmode").unwrap();
-            let sidebar = gpui::sidebar(&image, developer_mode, &PAGE_LABELS.map(|(_, _, icon)| icon)).unwrap();
+            let sidebar = gpui::sidebar(&image, &PAGE_LABELS.map(|(_, _, icon)| icon)).unwrap();
             assert_eq!(
                 arguments::forwards(&image, sidebar.render, SECTION_ARGUMENTS),
                 Ok(()),
@@ -1285,8 +1274,7 @@ mod tests {
         let Some((_memory, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
             return;
         };
-        let developer_mode = gpui::anchor(&image, b"set-devmode").unwrap();
-        let sidebar = gpui::sidebar(&image, developer_mode, &PAGE_LABELS.map(|(_, _, icon)| icon)).unwrap();
+        let sidebar = gpui::sidebar(&image, &PAGE_LABELS.map(|(_, _, icon)| icon)).unwrap();
         assert_eq!(sidebar.entry, 0x40);
         assert_eq!(sidebar.table_end, sidebar.table + 0x180);
         assert_eq!(sidebar.native_starts, Vec::<usize>::new());

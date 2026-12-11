@@ -2494,7 +2494,7 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
             field_size.ok_or("FieldState size missing")?,
         )
     } else {
-        let setter = code(image, field_value, 0xc0)?;
+        let setter = code(image, field_value, 0x110)?;
         let value_at = setter
             .iter()
             .find(|ins| {
@@ -2507,7 +2507,7 @@ fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String>
             .iter()
             .find(|ins| {
                 ins.mnemonic() == Mnemonic::Mov
-                    && ins.op0_register() == Register::ECX
+                    && [Register::ECX, args32[2]].contains(&ins.op0_register())
                     && ins.op1_kind() == OpKind::Immediate32
             })
             .map(|ins| ins.immediate32() as usize)
@@ -2632,7 +2632,7 @@ fn prepare_placeholder(image: &Image, inputs: &Inputs) -> Result<usize, String> 
             .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
             .any(|ins| {
                 ins.mnemonic() == Mnemonic::Mov
-                    && ins.op0_register() == Register::ECX
+                    && [Register::ECX, abi(image).1[2]].contains(&ins.op0_register())
                     && ins.op1_kind() == OpKind::Immediate32
                     && ins.immediate32() as usize == inputs.field_size
             })
@@ -2649,7 +2649,13 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
     }
     let (args, args32) = abi(image);
     // Folder Settings builds its Modal: new, on_close, its form, then child last before the Done button.
-    let done = anchor(image, b"folder-done")?;
+    // Newer builds reference the Done button's id more than once; the first one opens the button.
+    let done = image
+        .find(b"folder-done")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .min()
+        .ok_or("Folder Settings Done button missing")?;
     let start = image.function_start(done).ok_or("Folder Settings outside a function")?;
     let calls = direct_calls(image, start, done - start, false)?;
     let copy_size = |function: usize| {
@@ -2658,7 +2664,7 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
             .iter()
             .find(|ins| {
                 ins.mnemonic() == Mnemonic::Mov
-                    && ins.op0_register() == Register::ECX
+                    && [Register::ECX, args32[2]].contains(&ins.op0_register())
                     && ins.op1_kind() == OpKind::Immediate32
                     && ins.immediate32() < 0x10000
             })
@@ -3276,7 +3282,7 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
     if image.arm64 {
         return modals_arm64(image, settings_section);
     }
-    let (args, _) = abi(image);
+    let (args, args32) = abi(image);
     // The settings section reads its user view entity, clones the view's
     // workspace handle and updates that view through update_entity.
     let (start, end) = image
@@ -3322,11 +3328,24 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
     let (read, workspace) = calls
         .windows(2)
         .find_map(|pair| {
-            let body = code(image, pair[1].1, 13).ok()?;
-            let [offset, jump, ..] = body.as_slice() else {
-                return None;
-            };
-            (jump.mnemonic() == Mnemonic::Jmp).then_some((pair[0].1, add(offset)?))
+            // Either a thunk that offsets the view and jumps to WeakEntity::clone, or the clone inlined at that offset.
+            let body = code(image, pair[1].1, 0x40).ok()?;
+            match body.as_slice() {
+                [offset, jump, ..] if jump.mnemonic() == Mnemonic::Jmp => Some((pair[0].1, add(offset)?)),
+                [id, ..]
+                    if id.mnemonic() == Mnemonic::Mov
+                        && id.op1_kind() == OpKind::Memory
+                        && id.memory_base() == args[1]
+                        && id.memory_size() == MemorySize::UInt32
+                        && body
+                            .iter()
+                            .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
+                            .any(|ins| ins.has_lock_prefix() && ins.mnemonic() == Mnemonic::Inc) =>
+                {
+                    Some((pair[0].1, id.memory_displacement64() as usize))
+                }
+                _ => None,
+            }
         })
         .ok_or("settings workspace handle missing")?;
     let entity = entity_lookup(image, read, args).map(|lookup| EntityRead {
@@ -3334,7 +3353,7 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
         workspace,
         lookup,
     });
-    let updates: Vec<usize> = calls
+    let mut updates: Vec<usize> = calls
         .iter()
         .filter(|&&(at, _)| {
             let moves = section[..at]
@@ -3357,6 +3376,36 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
         })
         .map(|&(_, target)| target)
         .collect();
+    // Newer builds update the view outside the section, so take the calls that pass its type name and length.
+    if updates.is_empty() {
+        let name = b"discord_desktop_app_api::nav::settings::user::view::UserSettings";
+        updates = image
+            .find(name)
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+            .filter_map(|site| {
+                let code = code(image, site, 0x20).ok()?;
+                let [lea, rest @ ..] = code.as_slice() else {
+                    return None;
+                };
+                let call = rest.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
+                let length = rest[..call].iter().any(|ins| {
+                    ins.mnemonic() == Mnemonic::Mov
+                        && ins.op0_register() == args32[3]
+                        && ins.op1_kind() == OpKind::Immediate32
+                        && ins.immediate32() as usize == name.len()
+                });
+                (lea.op0_register() == args[2] && length).then_some(())?;
+                direct_calls(image, rest[call].ip() as usize, rest[call].len(), false).ok()?.first().copied()
+            })
+            .collect();
+        // A few go through a wrapper that forwards to it, so keep the callee most of them use.
+        let count = |target: &usize| updates.iter().filter(|other| *other == target).count();
+        let most = updates.iter().map(count).max().unwrap_or(0);
+        let mut common: Vec<usize> = updates.iter().copied().filter(|target| count(target) == most).collect();
+        common.dedup();
+        updates = common;
+    }
     let update = match updates.as_slice() {
         [first, rest @ ..] if rest.iter().all(|other| other == first) => *first,
         _ => return Err("settings update_entity not unique".to_owned()),
@@ -3390,39 +3439,44 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
     let walked: Vec<(usize, usize, usize, usize, usize)> = resets
         .into_iter()
         .filter_map(|reset| {
-            direct_calls(image, reset, 0x100, false).ok()?.into_iter().find_map(|opener| {
-                let calls = direct_calls(image, opener, 0x80, false).ok()?;
-                let [builder, wrapper, ..] = calls.as_slice() else {
-                    return None;
-                };
-                let wrapper_code = code(image, *wrapper, 0x80).ok()?;
-                let at = wrapper_code.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
-                let api = direct_calls(image, wrapper_code[at].ip() as usize, wrapper_code[at].len(), false)
-                    .ok()?
-                    .pop()?;
-                let rest = &wrapper_code[at + 1..];
-                let confirm = rest
-                    .iter()
-                    .find(|ins| {
-                        ins.mnemonic() == Mnemonic::Mov
-                            && ins.op1_kind() == OpKind::Memory
-                            && ins.memory_base() == Register::RAX
-                    })?
-                    .memory_displacement64() as usize;
-                let body = rest
-                    .windows(2)
-                    .find_map(|pair| match (pair[0].mnemonic(), pair[1].mnemonic()) {
-                        (Mnemonic::Push, Mnemonic::Pop) if pair[1].op0_register() == Register::RCX => {
-                            Some(pair[0].immediate8to64() as usize)
-                        }
-                        (Mnemonic::Mov, _)
-                            if pair[0].op0_register() == Register::ECX && pair[0].op1_kind() == OpKind::Immediate32 =>
-                        {
-                            Some(pair[0].immediate32() as usize)
-                        }
-                        _ => None,
-                    })?;
-                Some((*builder, *wrapper, api, confirm, body))
+            // The opener that calls the builder and then the wrapper may be inlined into the dialog.
+            let calls = direct_calls(image, reset, 0x100, false).ok()?;
+            let openers = calls.iter().filter_map(|&opener| direct_calls(image, opener, 0x80, false).ok());
+            [calls.clone()].into_iter().chain(openers).find_map(|calls| {
+                calls.windows(2).find_map(|pair| {
+                    let [builder, wrapper] = pair else {
+                        return None;
+                    };
+                    let wrapper_code = code(image, *wrapper, 0x80).ok()?;
+                    let at = wrapper_code.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
+                    let api = direct_calls(image, wrapper_code[at].ip() as usize, wrapper_code[at].len(), false)
+                        .ok()?
+                        .pop()?;
+                    let rest = &wrapper_code[at + 1..];
+                    let confirm = rest
+                        .iter()
+                        .find(|ins| {
+                            ins.mnemonic() == Mnemonic::Mov
+                                && ins.op1_kind() == OpKind::Memory
+                                && ins.memory_base() == Register::RAX
+                        })?
+                        .memory_displacement64() as usize;
+                    let body = rest
+                        .windows(2)
+                        .find_map(|pair| match (pair[0].mnemonic(), pair[1].mnemonic()) {
+                            (Mnemonic::Push, Mnemonic::Pop) if pair[1].op0_register() == Register::RCX => {
+                                Some(pair[0].immediate8to64() as usize)
+                            }
+                            (Mnemonic::Mov, _)
+                                if [Register::ECX, args32[2]].contains(&pair[0].op0_register())
+                                    && pair[0].op1_kind() == OpKind::Immediate32 =>
+                            {
+                                Some(pair[0].immediate32() as usize)
+                            }
+                            _ => None,
+                        })?;
+                    Some((*builder, *wrapper, api, confirm, body))
+                })
             })
         })
         .collect();
@@ -4936,7 +4990,7 @@ mod tests {
         };
         let m = modals(
             &image,
-            image.function_start(anchor(&image, b"set-devmode").unwrap()).unwrap(),
+            image.functions_at_column(b"settings/user/host/section.rs", 38)[0].0,
         )
         .unwrap();
         let entity = m.entity.clone().unwrap();
@@ -5698,7 +5752,7 @@ mod tests {
             };
             let m = modals(
                 &image,
-                image.function_start(anchor(&image, b"set-devmode").unwrap()).unwrap(),
+                image.functions_at_column(b"settings/user/host/section.rs", 38)[0].0,
             )
             .unwrap();
             let inputs = prepare_inputs(&image, m.entity.unwrap().lookup).unwrap();

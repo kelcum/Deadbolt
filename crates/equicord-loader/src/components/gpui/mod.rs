@@ -133,13 +133,12 @@ struct Controls {
 static CONTROLS: OnceLock<Controls> = OnceLock::new();
 // StyleRefinement::default and the Interactivity hover_style, hitbox behaviour and
 // scroll_offset offsets. See docs/re/hover.md and docs/re/select.md.
-static HOVER: OnceLock<(usize, usize, usize, Option<usize>)> = OnceLock::new();
+static HOVER: OnceLock<(usize, usize, usize, Option<usize>, usize)> = OnceLock::new();
 // Deferred's into_any and the Div's Interactivity box offset. See docs/re/select.md.
 static OVERLAY: OnceLock<(usize, usize)> = OnceLock::new();
 // Interactivity mouse_down_listeners and element_id offsets, the Window rendered view stack
 // (ptr, len) offsets and App::notify. See docs/re/select.md.
 static DISMISS: OnceLock<(usize, usize, [usize; 2], usize)> = OnceLock::new();
-const STYLE_REFINEMENT_SIZE: usize = 0x280;
 // App's clipboard read, ClipboardItem::text and the drops of the item and the text.
 static CLIPBOARD: OnceLock<(usize, usize, [usize; 2], [usize; 2])> = OnceLock::new();
 // Mana Button icon (Option<IconName> u16) and disabled offsets, Switch disabled offset,
@@ -172,7 +171,7 @@ pub fn allocate(align: usize, size: usize) -> *mut u8 {
     };
     // SAFETY: `allocate` is Phoenix's allocator, the one its own Vecs and Boxes are freed with.
     let allocate: extern "C" fn(usize, usize) -> *mut u8 = unsafe { transmute(controls.builders.allocate) };
-    allocate(align, size)
+    allocate(size, align)
 }
 
 pub fn render_with_app<R>(app: *mut c_void, render: impl FnOnce() -> R) -> R {
@@ -252,7 +251,7 @@ fn prepare_clipboard(image: &Image) -> Result<(usize, usize, [usize; 2], [usize;
         follow(after, 2)?.try_into().ok()
     };
     let from_paste_error = image
-        .find(b"the clipboard holds no text")
+        .find(b"\x14the clipboard holds ")
         .into_iter()
         .flat_map(|at| image.lea_refs(at))
         .filter_map(|site| image.function_start(site))
@@ -413,7 +412,7 @@ fn prepare_clipboard_arm64(image: &Image) -> Result<(usize, usize, [usize; 2], [
         }
     };
     let from_paste_error: Vec<(usize, usize, [usize; 2], [usize; 2])> = image
-        .find(b"the clipboard holds no text")
+        .find(b"\x14the clipboard holds ")
         .into_iter()
         .flat_map(|at| image.lea_refs(at))
         .filter_map(|site| image.function_start(site))
@@ -424,11 +423,15 @@ fn prepare_clipboard_arm64(image: &Image) -> Result<(usize, usize, [usize; 2], [
             let Ok(insns) = decode_arm64(image, start, end - start) else {
                 return Vec::new();
             };
+            // The read may be followed by a reload of the Option's tag before the test.
             insns
-                .windows(3)
+                .windows(4)
                 .filter_map(|w| {
-                    let [(read_pc, Ins::Bl(read_target)), (cmp_pc, cmp_ins), (br_pc, Ins::BCond { cond: 0, .. })] = w
-                    else {
+                    let [(read_pc, Ins::Bl(read_target)), ..] = w else {
+                        return None;
+                    };
+                    let rest = if matches!(w[1].1, Ins::Load { .. }) { &w[2..] } else { &w[1..3] };
+                    let [(cmp_pc, cmp_ins), (br_pc, Ins::BCond { cond: 0, .. })] = rest else {
                         return None;
                     };
                     if !is_cmn_one(*cmp_pc, *cmp_ins) {
@@ -478,11 +481,15 @@ fn prepare_clipboard_arm64(image: &Image) -> Result<(usize, usize, [usize; 2], [
     }
 }
 
-fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize, usize, Option<usize>), String> {
+fn prepare_hover(
+    image: &Image,
+    text_block: usize,
+    div_new: usize,
+) -> Result<(usize, usize, usize, Option<usize>, usize), String> {
     if image.arm64 {
-        return prepare_hover_arm64(image, text_block);
+        return prepare_hover_arm64(image, text_block, div_new);
     }
-    let (_, args) = locate::abi(image);
+    let (registers, args) = locate::abi(image);
     let calls = |function: usize| -> Vec<usize> {
         image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
             direct_calls(image, start, end - start, false)
@@ -492,24 +499,41 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize, usiz
                 .collect()
         })
     };
-    // The text element starts from StyleRefinement::default and copies it into itself.
-    let defaults: Vec<usize> = calls(text_block)
+    // The text element starts from StyleRefinement::default and copies that buffer into itself. The Div it
+    // opens does the same with its Interactivity.
+    let mut defaults: Vec<(usize, usize)> = calls(text_block)
         .into_iter()
+        .filter(|&element| element != div_new)
         .filter_map(|element| {
             let default = *calls(element).first()?;
             let (start, end) = image.function_bounds(element)?;
-            Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE)
-                .into_iter()
-                .any(|ins| {
-                    ins.mnemonic() == Mnemonic::Mov
-                        && ins.op0_register() == args[2]
-                        && ins.op1_kind() == OpKind::Immediate32
-                        && ins.immediate32() as usize == STYLE_REFINEMENT_SIZE
-                })
-                .then_some(default)
+            let code: Vec<Instruction> =
+                Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .collect();
+            let at = code.iter().position(|ins| {
+                ins.mnemonic() == Mnemonic::Call
+                    && direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [default])
+            })?;
+            let buffer = code[..at]
+                .iter()
+                .rfind(|ins| ins.mnemonic() == Mnemonic::Lea && ins.op0_register() == registers[0])?;
+            code[at..].windows(2).find_map(|pair| {
+                let [source, size] = pair else { return None };
+                (source.mnemonic() == Mnemonic::Lea
+                    && source.op0_register() == registers[1]
+                    && source.memory_base() == buffer.memory_base()
+                    && source.memory_displacement64() == buffer.memory_displacement64()
+                    && size.mnemonic() == Mnemonic::Mov
+                    && size.op0_register() == args[2]
+                    && size.op1_kind() == OpKind::Immediate32)
+                    .then(|| (default, size.immediate32() as usize))
+            })
         })
         .collect();
-    let [default] = defaults[..] else {
+    defaults.sort_unstable();
+    defaults.dedup();
+    let [(default, size)] = defaults[..] else {
         return Err(format!(
             "StyleRefinement::default not unique ({} matches)",
             defaults.len()
@@ -582,10 +606,14 @@ fn prepare_hover(image: &Image, text_block: usize) -> Result<(usize, usize, usiz
     if offset + 8 > size_of::<Svg>() {
         return Err("hover style outside the svg".to_owned());
     }
-    Ok((default, offset, behaviour, scroll))
+    Ok((default, offset, behaviour, scroll, size))
 }
 
-fn prepare_hover_arm64(image: &Image, text_block: usize) -> Result<(usize, usize, usize, Option<usize>), String> {
+fn prepare_hover_arm64(
+    image: &Image,
+    text_block: usize,
+    div_new: usize,
+) -> Result<(usize, usize, usize, Option<usize>, usize), String> {
     let calls = |function: usize| -> Vec<usize> {
         image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
             direct_calls(image, start, end - start, false)
@@ -595,30 +623,45 @@ fn prepare_hover_arm64(image: &Image, text_block: usize) -> Result<(usize, usize
                 .collect()
         })
     };
-    let mut defaults: Vec<usize> = calls(text_block)
+    // The text element starts from StyleRefinement::default and copies that buffer into itself. The Div it
+    // opens does the same with its Interactivity.
+    let mut defaults: Vec<(usize, usize)> = calls(text_block)
         .into_iter()
+        .filter(|&element| element != div_new)
         .filter_map(|element| {
             let default = *calls(element).first()?;
             let (start, end) = image.function_bounds(element)?;
             let insns = decode_arm64(image, start, end - start).ok()?;
-            // Element constructor allocates or copies StyleRefinement (size 0x280) or passes &mut StyleRefinement to default.
-            let is_style = insns.iter().any(|&(_, ins)| matches!(ins, Ins::Mov { imm, .. } if imm as usize == STYLE_REFINEMENT_SIZE))
-                || decode_arm64(image, default, 0x60).ok()?.iter().any(|&(_, ins)| {
-                    matches!(
-                        ins,
-                        Ins::Store {
-                            rn: 8,
-                            offset: 0x270,
-                            ..
-                        }
-                    )
-                });
-            is_style.then_some(default)
+            let at = insns.iter().position(|&(pc, ins)| {
+                matches!(ins, Ins::Bl(target) if unwrap_arm64_call(image, pc, target) == Some(default))
+            })?;
+            let buffer = insns[..at].iter().rev().find_map(|&(_, ins)| match ins {
+                Ins::Add {
+                    rd: 8,
+                    rn,
+                    imm,
+                    flags: false,
+                } => Some((rn, imm)),
+                _ => None,
+            })?;
+            insns[at..].windows(2).find_map(|pair| match pair {
+                [(_, Ins::Add {
+                    rd: 1,
+                    rn,
+                    imm,
+                    flags: false,
+                }), (_, Ins::Mov { rd: 2, imm: size })]
+                    if (*rn, *imm) == buffer =>
+                {
+                    Some((default, *size as usize))
+                }
+                _ => None,
+            })
         })
         .collect();
     defaults.sort_unstable();
     defaults.dedup();
-    let [default] = defaults[..] else {
+    let [(default, size)] = defaults[..] else {
         return Err(format!(
             "StyleRefinement::default not unique ({} matches)",
             defaults.len()
@@ -730,7 +773,7 @@ fn prepare_hover_arm64(image: &Image, text_block: usize) -> Result<(usize, usize
     if offset + 8 > size_of::<Svg>() {
         return Err("hover style outside the svg".to_owned());
     }
-    Ok((default, offset, behaviour, scroll))
+    Ok((default, offset, behaviour, scroll, size))
 }
 
 fn prepare_overlay(image: &Image, style_mut: usize) -> Result<(usize, usize), String> {
@@ -926,8 +969,8 @@ fn prepare_dismiss(image: &Image, into_any: usize) -> Result<(usize, usize, [usi
                 return None;
             }
             let thunk = Decoder::with_ip(64, image.read(layout, 0x10)?, layout as u64, DecoderOptions::NONE).decode();
-            if thunk.mnemonic() == Mnemonic::Jmp && thunk.op0_kind() == OpKind::NearBranch64 {
-                layout = thunk.near_branch_target() as usize;
+            if thunk.mnemonic() == Mnemonic::Jmp {
+                layout = locate::branch_target(image, &thunk).unwrap_or(layout);
             }
             Decoder::with_ip(64, image.read(layout, 0x100)?, layout as u64, DecoderOptions::NONE)
                 .into_iter()
@@ -1162,13 +1205,14 @@ fn prepare_button_fields(image: &Image, button_size: usize) -> Result<(usize, us
         .into_iter()
         .collect();
     let test = code
-        .windows(2)
+        .windows(3)
         .rposition(|pair| {
             pair[0].mnemonic() == Mnemonic::Test
                 && pair[0].op0_kind() == OpKind::Register
                 && pair[0].op1_kind() == OpKind::Register
                 && pair[0].op0_register() == pair[0].op1_register()
-                && pair[1].mnemonic() == Mnemonic::Je
+                && (pair[1].mnemonic() == Mnemonic::Je
+                    || pair[1].mnemonic() == Mnemonic::Mov && pair[2].mnemonic() == Mnemonic::Je)
         })
         .ok_or("subscribed flag test missing")?;
     let flag = code[test].op0_register().full_register();
@@ -1343,12 +1387,12 @@ fn prepare_switch_disabled(image: &Image, switch_new: usize, switch_size: usize)
         .into_iter()
         .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
         .find(|ins| {
-            ins.mnemonic() == Mnemonic::And
+            matches!(ins.mnemonic(), Mnemonic::And | Mnemonic::Mov)
                 && ins.op0_kind() == OpKind::Memory
                 && ins.memory_size() == MemorySize::UInt16
                 && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
-                && ins.op1_kind() == OpKind::Immediate8to16
-                && ins.immediate8to16() == 0
+                && matches!(ins.op1_kind(), OpKind::Immediate8to16 | OpKind::Immediate16)
+                && ins.immediate(1) == 0
         })
         .ok_or("switch disabled field missing")?
         .memory_displacement64() as usize;
@@ -1358,17 +1402,17 @@ fn prepare_switch_disabled(image: &Image, switch_new: usize, switch_size: usize)
     Ok(disabled)
 }
 
-pub fn prepare(image: &Image, developer_mode: usize) -> Result<(), String> {
-    let result = prepare_controls(image, developer_mode);
+pub fn prepare(image: &Image) -> Result<(), String> {
+    let result = prepare_controls(image);
     let _ = PREPARED.set(result.is_ok());
     result
 }
 
-fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> {
+fn prepare_controls(image: &Image) -> Result<(), String> {
     let basics = BASICS.get().ok_or("GPUI builders not located")?;
-    let controls = controls(image, developer_mode, basics)?;
+    let controls = controls(image, basics)?;
     artwork::ready(controls.builders.allocate);
-    match prepare_hover(image, basics.text_block) {
+    match prepare_hover(image, basics.text_block, basics.div_new) {
         Ok(hover) => {
             let _ = HOVER.set(hover);
         }
@@ -1423,74 +1467,121 @@ fn prepare_controls(image: &Image, developer_mode: usize) -> Result<(), String> 
         .map_err(|_| "GPUI controls already prepared".to_owned())
 }
 
-fn controls(image: &Image, developer_mode: usize, basics: &Basics) -> Result<Controls, String> {
-    let builders = locate::builders(
-        image,
-        developer_mode,
-        basics,
-        size_of::<Switch>(),
-        size_of::<Button>(),
-        size_of::<Svg>(),
-    )?;
-    let switches = direct_calls(image, developer_mode, 0x202, false)?;
-    let [_, _, label, _, _, description, ..] = switches.as_slice() else {
-        return Err("Developer Mode switch builders missing".to_owned());
-    };
-    // On Linux the setter sits one call below a wrapper.
+fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
+    let builders = locate::builders(image, basics, size_of::<Switch>(), size_of::<Button>(), size_of::<Svg>())?;
+    let switches = direct_calls(image, anchor(image, b"a11y-image-descriptions")?, 0x300, false)?;
+    let (args, _) = locate::abi(image);
+    // On Linux the setter sits one call below a wrapper. A setter can also drop the old value through a helper
+    // that gets the field's address.
     let field = |setter: usize| -> Result<usize, String> {
-        let inner = direct_calls(image, setter, 0x80, true)?;
-        [setter]
-            .into_iter()
-            .chain(inner.first().copied())
-            .find_map(|function| {
-                if image.arm64 {
-                    let insns: Vec<_> = decode_arm64(image, function, 0x150)
-                        .ok()?
-                        .into_iter()
-                        .take_while(|&(_, ins)| !matches!(ins, Ins::Ret))
-                        .collect();
-                    insns.windows(2).find_map(|window| {
-                        let [(_, Ins::Load {
-                            rt,
-                            rn,
-                            offset,
-                            size: 1,
-                            simd: false,
-                            ..
-                        }), (_, Ins::Add {
-                            rd: 31,
-                            rn: crn,
-                            imm: -0xff,
-                            flags: true,
-                        })] = window
-                        else {
-                            return None;
-                        };
-                        (*rn < 29 && *offset > 0 && *crn == *rt).then_some(*offset as usize)
-                    })
-                } else {
-                    let code: Vec<Instruction> =
-                        Decoder::with_ip(64, image.read(function, 0x150)?, function as u64, DecoderOptions::NONE)
-                            .into_iter()
-                            .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
-                            .collect();
-                    code.windows(2).find_map(|window| {
-                        let [tag, check] = window else { return None };
-                        (tag.mnemonic() == Mnemonic::Movzx
+        let (mut function, mut base) = (setter, None);
+        for _ in 0..3 {
+            let found = if image.arm64 {
+                let insns: Vec<_> = decode_arm64(image, function, 0x150)?
+                    .into_iter()
+                    .take_while(|&(_, ins)| !matches!(ins, Ins::Ret))
+                    .collect();
+                insns.windows(2).find_map(|window| {
+                    let [(_, Ins::Load {
+                        rt,
+                        rn,
+                        offset,
+                        size: 1,
+                        simd: false,
+                        ..
+                    }), (_, Ins::Add {
+                        rd: 31,
+                        rn: crn,
+                        imm: -0xff,
+                        flags: true,
+                    })] = window
+                    else {
+                        return None;
+                    };
+                    (*rn < 29 && (*offset > 0 || base.is_some()) && *crn == *rt)
+                        .then(|| base.unwrap_or(0) + *offset as usize)
+                })
+            } else {
+                let code: Vec<Instruction> = Decoder::with_ip(
+                    64,
+                    image.read(function, 0x150).ok_or("setter outside image")?,
+                    function as u64,
+                    DecoderOptions::NONE,
+                )
+                .into_iter()
+                .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
+                .collect();
+                code.windows(2).find_map(|window| {
+                    let [tag, check] = window else { return None };
+                    let compared = base.is_some()
+                        && tag.mnemonic() == Mnemonic::Cmp
+                        && tag.op0_kind() == OpKind::Memory
+                        && tag.memory_size() == MemorySize::UInt8
+                        && tag.op1_kind() == OpKind::Immediate8
+                        && tag.immediate8() == 0xff;
+                    (compared
+                        || matches!(tag.mnemonic(), Mnemonic::Movzx | Mnemonic::Mov)
                             && tag.memory_size() == MemorySize::UInt8
                             && check.mnemonic() == Mnemonic::Cmp
                             && check.op1_kind() == OpKind::Immediate8
                             && check.immediate8() == 0xff)
-                            .then(|| tag.memory_displacement64() as usize)
+                        .then(|| base.unwrap_or(0) + tag.memory_displacement64() as usize)
+                })
+            };
+            if let Some(found) = found {
+                return Ok(found);
+            }
+            base = if image.arm64 {
+                decode_arm64(image, function, 0x80)?
+                    .into_iter()
+                    .take_while(|&(_, ins)| !matches!(ins, Ins::Bl(_)))
+                    .filter_map(|(_, ins)| match ins {
+                        Ins::Add {
+                            rd: 0,
+                            rn: 0,
+                            imm,
+                            flags: false,
+                        } if imm > 0 => Some(imm as usize),
+                        _ => None,
                     })
-                }
-            })
-            .ok_or_else(|| "GPUI setter field missing".to_owned())
+                    .last()
+            } else {
+                Decoder::with_ip(
+                    64,
+                    image.read(function, 0x80).ok_or("setter outside image")?,
+                    function as u64,
+                    DecoderOptions::NONE,
+                )
+                .into_iter()
+                .take_while(|ins| ins.mnemonic() != Mnemonic::Call)
+                .filter(|ins| {
+                    ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == args[1] && ins.memory_index() == Register::None
+                })
+                .map(|ins| ins.memory_displacement64() as usize)
+                .last()
+            };
+            function = *direct_calls(image, function, 0x80, true)?
+                .first()
+                .ok_or("GPUI setter field missing")?;
+        }
+        Err("GPUI setter field missing".to_owned())
     };
-    let switch_label = field(*label)?;
-    let switch_description = field(*description)?;
+    // The label and description setters run once each, between the text conversions and copies they share.
+    let between: Vec<usize> = switches
+        .iter()
+        .skip(1)
+        .take_while(|&&call| call != builders.switch_into_div)
+        .copied()
+        .collect();
+    let mut setters = between
+        .iter()
+        .filter(|&&call| between.iter().filter(|&&other| other == call).count() == 1)
+        .filter_map(|&setter| field(setter).ok());
+    let (Some(switch_label), Some(switch_description)) = (setters.next(), setters.next()) else {
+        return Err("Image descriptions switch setters missing".to_owned());
+    };
     if switch_label.max(switch_description) + size_of::<SharedString>() > builders.switch_size {
-        return Err("Developer Mode switch layout changed".to_owned());
+        return Err("Image descriptions switch layout changed".to_owned());
     }
     let remove = anchor(image, b"forum-reaction-remove")?;
     let arm64_button_byte_store = |site: usize| -> Option<usize> {
@@ -1640,7 +1731,7 @@ impl Gpui {
         // SAFETY: Phoenix allocates and later drops this Rc using its own allocator.
         unsafe {
             let allocate: extern "C" fn(usize, usize) -> *mut Callback = transmute(controls.allocate);
-            let rc = allocate(align_of::<Callback>(), size_of::<Callback>());
+            let rc = allocate(size_of::<Callback>(), align_of::<Callback>());
             rc.write(Callback {
                 strong: 1,
                 weak: 1,
@@ -2061,10 +2152,10 @@ impl Gpui {
             style.put(style.layout.text_color, 1u32);
             style.put(style.layout.text_color + 4, [0.0f32, 0.0, 1.0, 1.0]);
             layout(&style);
-            if let (Some(color), Some(&(default, offset, _, _))) = (hover, HOVER.get()) {
+            if let (Some(color), Some(&(default, offset, _, _, size))) = (hover, HOVER.get()) {
                 // gpui owns the Box<StyleRefinement> and frees it with the element.
                 let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
-                let refinement = allocate(8, STYLE_REFINEMENT_SIZE);
+                let refinement = allocate(size, 8);
                 #[cfg(not(target_arch = "aarch64"))]
                 {
                     let default: extern "C" fn(*mut u8) = transmute(default);
@@ -2700,7 +2791,7 @@ impl Gpui {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::pins::{Id, Offset, Pins};
+    use crate::utils::pins::{Id, Offset, Pins, Size};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static SWITCH: AtomicUsize = AtomicUsize::new(0);
@@ -2729,13 +2820,14 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let basics = locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
-            let (default, style, behaviour, scroll) = prepare_hover(&image, basics.text_block).unwrap();
+            let basics = locate::basics(&image).unwrap();
+            let (default, style, behaviour, scroll, size) = prepare_hover(&image, basics.text_block, basics.div_new).unwrap();
             let mut pins = Pins::open(&image, "gpui.hover");
             pins.address("default_style", default);
             pins.pin("style_offset", Offset(style));
             pins.pin("behaviour_offset", Offset(behaviour));
             pins.pin("scroll_offset", scroll.map(Offset));
+            pins.pin("style_size", Size(size));
         }
     }
 
@@ -2778,7 +2870,7 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let basics = locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
+            let basics = locate::basics(&image).unwrap();
             let (mouse_down, element_id, views, notify) = prepare_dismiss(&image, basics.into_any).unwrap();
             assert!(views[0] < views[1], "{variable}");
             let mut pins = Pins::open(&image, "gpui.dismiss");
@@ -2795,7 +2887,7 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let basics = locate::basics(&image, anchor(&image, b"set-devmode").unwrap()).unwrap();
+            let basics = locate::basics(&image).unwrap();
             let (into_any, interactivity) = prepare_overlay(&image, basics.style_mut).unwrap();
             let mut pins = Pins::open(&image, "gpui.overlay");
             pins.address("deferred_into_any", into_any);
@@ -2824,9 +2916,8 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let developer_mode = anchor(&image, b"set-devmode").unwrap();
-            let basics = locate::basics(&image, developer_mode).unwrap();
-            let controls = controls(&image, developer_mode, &basics).unwrap();
+            let basics = locate::basics(&image).unwrap();
+            let controls = controls(&image, &basics).unwrap();
             let mut pins = Pins::open(&image, "gpui.controls");
             pins.pin("switch_label_offset", Offset(controls.switch_label));
             pins.pin("switch_description_offset", Offset(controls.switch_description));
@@ -2841,9 +2932,8 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let developer_mode = anchor(&image, b"set-devmode").unwrap();
-            let basics = locate::basics(&image, developer_mode).unwrap();
-            let controls = controls(&image, developer_mode, &basics).unwrap();
+            let basics = locate::basics(&image).unwrap();
+            let controls = controls(&image, &basics).unwrap();
             let builders = &controls.builders;
             let (icon, button_disabled) = prepare_button_fields(&image, builders.button_size).unwrap();
             let disabled = prepare_switch_disabled(&image, builders.switch_new, builders.switch_size).unwrap();
