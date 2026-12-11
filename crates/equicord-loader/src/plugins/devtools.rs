@@ -31,6 +31,8 @@ pub static PLUGIN: Plugin = define_plugin! {
     tags: &["Developers"],
     enabled_by_default: true,
     restart_needed: true,
+    #[cfg(windows)]
+    toolbox_actions: &[crate::plugins::ToolboxAction { label: "Toggle DevTools", run: || { toggle(); } }],
 };
 
 #[cfg(windows)]
@@ -61,6 +63,125 @@ pub fn toggle() -> bool {
     }
     PENDING.store(true, Ordering::Relaxed);
     true
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn string_refs(image: &Image, label: &[u8]) -> Vec<usize> {
+    image.find(label).into_iter().flat_map(|at| image.lea_refs(at)).collect()
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn decode(image: &Image, at: usize, len: usize) -> Option<Decoder<'_>> {
+    Some(Decoder::with_ip(64, image.read(at, len)?, at as u64, DecoderOptions::NONE))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn unique(mut gates: Vec<(usize, usize)>, name: &str) -> Result<(usize, usize), String> {
+    gates.sort_unstable();
+    gates.dedup();
+    match gates.as_slice() {
+        [gate] => Ok(*gate),
+        _ => Err(format!("{name}: {} candidates", gates.len())),
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn locate_header_menu(image: &Image) -> Result<(usize, usize), String> {
+    let popouts = string_refs(image, b"devtools-popout");
+    let actions = string_refs(image, b"DESKTOP_DEVTOOLS_ACTIONS");
+    let anchors = string_refs(image, b"DESKTOP_DEVTOOLS_THROTTLED");
+    choose(anchors, Survivors::One, |at| {
+        let (start, end) = image.function_bounds(at).ok_or("header render bounds missing")?;
+        let last_popout = popouts
+            .iter()
+            .copied()
+            .filter(|&site| (at..end).contains(&site))
+            .max()
+            .ok_or("header popout missing")?;
+        if !actions.iter().any(|&site| (at..last_popout).contains(&site)) {
+            return Err("header action menu missing".into());
+        }
+        let code = decode(image, start, end - start).map(|code| code.into_iter().collect::<Vec<_>>()).ok_or("header render unmapped")?;
+        let gates = code
+            .windows(3)
+            .filter_map(|part| {
+                let [test, save, branch] = part else { return None };
+                let branch_at = branch.ip() as usize;
+                if test.mnemonic() != Mnemonic::Test
+                    || test.op0_kind() != OpKind::Register
+                    || test.op0_register() != test.op1_register()
+                    || test.op0_register().size() != 1
+                    || save.mnemonic() != Mnemonic::Mov
+                    || save.op0_kind() != OpKind::Memory
+                    || save.memory_base() != Register::RBP
+                    || !matches!(branch.code(), Code::Je_rel8_64 | Code::Je_rel32_64)
+                    || !(at.saturating_sub(0x100)..at).contains(&branch_at)
+                {
+                    return None;
+                }
+                let skip = branch.near_branch_target() as usize;
+                if !(branch_at..last_popout).contains(&skip) {
+                    return None;
+                }
+                // A hidden button skips the entire native popout construction.
+                let skips_menu = decode(image, skip, (last_popout - skip).min(0x60))?
+                    .into_iter()
+                    .take(8)
+                    .any(|ins| {
+                        ins.mnemonic() == Mnemonic::Jmp
+                            && ins.op0_kind() == OpKind::NearBranch64
+                            && (last_popout..end).contains(&(ins.near_branch_target() as usize))
+                    });
+                skips_menu.then_some((branch_at, branch.len()))
+            })
+            .collect();
+        unique(gates, "native DevTools visibility branch")
+    })
+    .named("devtools: native header menu")
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn locate_menu_selection(image: &Image, readiness: usize) -> Result<(usize, usize), String> {
+    // The menu's tab action uses the same readiness check as the dock renderer.
+    let sidebar = b"discord_desktop_devtools::ui::devtools::sidebar::DevToolsSidebar";
+    let gates = string_refs(image, sidebar)
+        .into_iter()
+        .flat_map(|at| {
+            let Some((start, _)) = image.function_bounds(at) else {
+                return Vec::new();
+            };
+            image
+                .calls_in(start, at)
+                .into_iter()
+                .filter(|&(_, target)| target == readiness)
+                .filter_map(|(call, _)| {
+                    let mut code = decode(image, call, 0x20)?.into_iter();
+                    code.next()?;
+                    let (test, branch) = (code.next()?, code.next()?);
+                    (test.mnemonic() == Mnemonic::Test
+                        && test.op0_register() == Register::AL
+                        && test.op1_register() == Register::AL
+                        && matches!(branch.code(), Code::Je_rel8_64 | Code::Je_rel32_64)
+                        && branch.near_branch_target() as usize > at)
+                        .then_some((branch.ip() as usize, branch.len()))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    unique(gates, "native DevTools tab selection branch")
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn enable_header_menu(image: &Image, readiness: usize) -> Result<(), String> {
+    let button = locate_header_menu(image)?;
+    let selection = locate_menu_selection(image, readiness)?;
+    for (at, len) in [selection, button] {
+        // SAFETY: both branches skip only the native menu UI or its tab navigation.
+        if !unsafe { crate::utils::sys::write_code(at, &[0x90; 6][..len]) } {
+            return Err("native title bar branch could not be written".into());
+        }
+    }
+    Ok(())
 }
 
 extern "C" fn bitfield_detour(settings: *mut c_void) -> u64 {
@@ -111,7 +232,16 @@ fn foreground_is_ours() -> bool {
 
 // (render-gate je, bitfield getter, popout jne sites, record resolver)
 #[cfg(windows)]
-fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), String> {
+struct DevToolsSites {
+    render_je: usize,
+    getter: usize,
+    popout: Vec<usize>,
+    resolver: Option<usize>,
+    readiness: usize,
+}
+
+#[cfg(windows)]
+fn locate(image: &Image) -> Result<DevToolsSites, String> {
     let refs: Vec<usize> = image
         .find(b"DISCORD_DESKTOP_DEVTOOLS_OPEN")
         .into_iter()
@@ -200,7 +330,7 @@ fn locate(image: &Image) -> Result<(usize, usize, Vec<usize>, Option<usize>), St
                 })
         })
         .map(|(_, target)| target);
-    Ok((je, getter, popout, resolver))
+    Ok(DevToolsSites { render_je: je, getter, popout, resolver, readiness })
 }
 
 // ARM64: (readiness fn, bitfield getter, record resolver).
@@ -291,7 +421,7 @@ pub fn enable(image: &Image) -> String {
     // SAFETY: two null-terminated UTF-16 strings.
     unsafe { SetEnvironmentVariableW(name.as_ptr(), one.as_ptr()) };
 
-    let (render_je, getter, popout, resolver) = match locate(image) {
+    let DevToolsSites { render_je, getter, popout, resolver, readiness } = match locate(image) {
         Ok(found) => found,
         Err(error) => return error,
     };
@@ -361,6 +491,11 @@ pub fn enable(image: &Image) -> String {
         }
     });
 
+    #[cfg(target_arch = "x86_64")]
+    match enable_header_menu(image, readiness) {
+        Ok(()) => status.push_str("; native header menu ready"),
+        Err(error) => status.push_str(&format!("; header menu unavailable: {error}")),
+    }
     status
 }
 
@@ -405,8 +540,13 @@ mod tests {
         let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
             return;
         };
-        let (render_je, getter, popout, resolver) = super::locate(&image).unwrap();
+        let super::DevToolsSites { render_je, getter, popout, resolver, readiness } = super::locate(&image).unwrap();
         let mut pins = Pins::open(&image, "devtools");
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            pins.address("header_button", super::locate_header_menu(&image).unwrap().0);
+            pins.address("header_selection", super::locate_menu_selection(&image, readiness).unwrap().0);
+        }
         pins.address("render_branch", render_je);
         pins.address("getter", getter);
         pins.addresses("popout", popout);

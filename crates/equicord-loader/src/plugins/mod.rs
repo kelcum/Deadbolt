@@ -1,7 +1,7 @@
 // Must precede the plugin modules so they can use it.
 macro_rules! define_plugin {
-    ($($field:ident: $value:expr),* $(,)?) => {
-        $crate::plugins::Plugin { $($field: $value,)* ..$crate::plugins::Plugin::DEFAULT }
+    ($( $(#[$attr:meta])* $field:ident: $value:expr),* $(,)?) => {
+        $crate::plugins::Plugin { $( $(#[$attr])* $field: $value,)* ..$crate::plugins::Plugin::DEFAULT }
     };
 }
 
