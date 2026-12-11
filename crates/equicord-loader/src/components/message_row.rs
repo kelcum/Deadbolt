@@ -102,9 +102,11 @@ pub fn locate_row_fields(image: &Image, row_render: usize) -> Result<RowFields, 
     let mut found = BTreeSet::new();
     if image.arm64 {
         let words: Vec<Ins> = code
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
-            .map(|(i, c)| arm64::decode(u32::from_le_bytes(c.try_into().unwrap()), from + i * 4))
+            .map(|(i, c)| arm64::decode(u32::from_le_bytes(*c), from + i * 4))
             .collect();
         for (i, ins) in words.iter().enumerate() {
             let Ins::Load {
@@ -312,9 +314,11 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
         Some(
             image
                 .read(at, count * 4)?
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .enumerate()
-                .map(|(i, c)| arm64::decode(u32::from_le_bytes(c.try_into().unwrap()), at + i * 4))
+                .map(|(i, c)| arm64::decode(u32::from_le_bytes(*c), at + i * 4))
                 .collect(),
         )
     };
@@ -331,9 +335,11 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
             continue;
         };
         let insns: Vec<Ins> = bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
-            .map(|(i, c)| arm64::decode(u32::from_le_bytes(c.try_into().unwrap()), cf + i * 4))
+            .map(|(i, c)| arm64::decode(u32::from_le_bytes(*c), cf + i * 4))
             .collect();
 
         // 1. Find two consecutive 1-byte loads `[base, #f]` and `[base, #(f+1)]` (`f >= 0x100`)

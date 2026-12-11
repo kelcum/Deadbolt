@@ -1068,9 +1068,9 @@ impl Arm64Reader<'_, '_> {
         if bytes.is_empty() || bytes.len() % 4 != 0 {
             return false;
         }
-        for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+        for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
             let at = target + i * 4;
-            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            let word = u32::from_le_bytes(*chunk);
             match arm64::decode(word, at) {
                 Ins::Load {
                     rn: 31,
@@ -1326,9 +1326,9 @@ impl Arm64Reader<'_, '_> {
         }
         let bytes = (self.outlined)(target)?;
         let mut reserved = 0i64;
-        for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+        for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
             let pc = target + i * 4;
-            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            let word = u32::from_le_bytes(*chunk);
             match arm64::decode(word, pc) {
                 Ins::Add {
                     rd: 31,
@@ -1605,11 +1605,13 @@ fn read_arm64<'a>(
     }
     let function = start..start + code.len();
     let instructions: Vec<(usize, u32, Ins)> = code
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .map(|(i, bytes)| {
             let at = start + i * 4;
-            let word = u32::from_le_bytes(bytes.try_into().unwrap());
+            let word = u32::from_le_bytes(*bytes);
             (at, word, arm64::decode(word, at))
         })
         .collect();

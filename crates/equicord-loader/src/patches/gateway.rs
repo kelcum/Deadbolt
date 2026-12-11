@@ -708,11 +708,13 @@ fn locate_alloc_in_encode_wire(image: &Image, (start, end): (usize, usize)) -> R
     let bytes = image.read(start, end - start).ok_or("gateway: encode_wire unreadable")?;
     if image.arm64 {
         let insns: Vec<(usize, Ins)> = bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
             .map(|(i, chunk)| {
                 let at = start + i * 4;
-                (at, arm64::decode(u32::from_le_bytes(chunk.try_into().unwrap()), at))
+                (at, arm64::decode(u32::from_le_bytes(*chunk), at))
             })
             .collect();
         let mut found = Vec::new();

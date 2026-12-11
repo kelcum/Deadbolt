@@ -5,12 +5,12 @@
 #[cfg(any(windows, target_os = "macos"))]
 use std::sync::OnceLock;
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(target_arch = "x86_64")]
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 #[cfg(any(windows, target_os = "macos"))]
 use serde_json::{json, Value};
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(target_arch = "x86_64")]
 use crate::components::gpui::{abi, call_target};
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::image::{choose, Image, Survivors};
@@ -89,12 +89,12 @@ fn store_at(image: &Image, site: usize) -> Result<Store, String> {
     if image.arm64 {
         return store_at_arm64(image, site);
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(target_arch = "x86_64"))]
     {
         let _ = site;
         Err("x86_64 store locator unavailable on this target".to_owned())
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(target_arch = "x86_64")]
     {
         let (args, _) = abi(image);
         let (start, end) = image.function_bounds(site).ok_or("avatar url builder missing")?;
@@ -186,11 +186,13 @@ fn store_at_arm64(image: &Image, site: usize) -> Result<Store, String> {
         .read(start, end - start)
         .ok_or("avatar url builder outside image")?;
     let insns: Vec<(usize, u32, Ins)> = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .map(|(i, chunk)| {
             let at = start + i * 4;
-            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            let word = u32::from_le_bytes(*chunk);
             (at, word, arm64::decode(word, at))
         })
         .collect();
@@ -264,9 +266,11 @@ fn store_at_arm64(image: &Image, site: usize) -> Result<Store, String> {
             }
             let stub: Vec<Ins> = image
                 .read(from, to - from)?
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .enumerate()
-                .map(|(i, c)| arm64::decode(u32::from_le_bytes(c.try_into().unwrap()), from + i * 4))
+                .map(|(i, c)| arm64::decode(u32::from_le_bytes(*c), from + i * 4))
                 .collect();
             let sets_guard = stub.iter().any(|&ins| {
                 matches!(

@@ -250,11 +250,13 @@ fn decode_func_arm64(image: &Image, func: usize) -> Option<Decoded> {
     }
     let bytes = image.read(from, to - from)?;
     let words = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .map(|(i, chunk)| {
             let at = from + i * 4;
-            (at, arm64::decode(u32::from_le_bytes(chunk.try_into().unwrap()), at))
+            (at, arm64::decode(u32::from_le_bytes(*chunk), at))
         })
         .collect();
     Some(((from, to), words))

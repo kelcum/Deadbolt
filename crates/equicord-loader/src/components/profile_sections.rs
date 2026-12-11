@@ -100,9 +100,11 @@ pub fn locate_profile_bodies(image: &Image) -> Result<ProfileBodies, String> {
         .collect();
     let mut offsets: Vec<usize> = if image.arm64 {
         let words: Vec<Ins> = code
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
-            .map(|(i, bytes)| arm64::decode(u32::from_le_bytes(bytes.try_into().unwrap()), start + i * 4))
+            .map(|(i, bytes)| arm64::decode(u32::from_le_bytes(*bytes), start + i * 4))
             .collect();
         words
             .windows(2)

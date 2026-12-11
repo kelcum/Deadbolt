@@ -12,7 +12,7 @@ use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::image::{choose, Image, Survivors};
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(target_arch = "x86_64")]
 pub use locate::abi;
 pub use locate::{
     anchor, asset_loader, branch_target, call_target, install, mana_asset_loader, readiness, sidebar, SharedString,
@@ -645,9 +645,9 @@ fn prepare_hover_arm64(image: &Image, text_block: usize) -> Result<(usize, usize
         .filter_map(|function| {
             let bytes = image.read(function, 0x100)?;
             let mut raw = Vec::new();
-            for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+            for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
                 let pc = function + i * 4;
-                let word = u32::from_le_bytes(chunk.try_into().unwrap());
+                let word = u32::from_le_bytes(*chunk);
                 let ins = arm64::decode(word, pc);
                 if matches!(ins, Ins::Ret) {
                     break;

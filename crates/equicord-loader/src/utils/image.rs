@@ -868,14 +868,16 @@ impl Image {
         };
         if self.arm64 {
             return bytes
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .enumerate()
-                .filter_map(|(i, word)| {
-                    match arm64::decode(u32::from_le_bytes(word.try_into().unwrap()), start + i * 4) {
+                .filter_map(
+                    |(i, word)| match arm64::decode(u32::from_le_bytes(*word), start + i * 4) {
                         Ins::Bl(target) | Ins::B(target) => Some((start + i * 4, target)),
                         _ => None,
-                    }
-                })
+                    },
+                )
                 .collect();
         }
         Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)

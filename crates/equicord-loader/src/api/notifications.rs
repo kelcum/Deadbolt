@@ -344,8 +344,8 @@ fn locate_arm64(image: &Image) -> Result<[usize; 3], String> {
         .find_map(|(call_at, target)| {
             let back = call_at.saturating_sub(24).max(site);
             let bytes = image.read(back, call_at - back)?;
-            let sets_warning = bytes.chunks_exact(4).enumerate().any(|(i, chunk)| {
-                let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            let sets_warning = bytes.as_chunks::<4>().0.iter().enumerate().any(|(i, chunk)| {
+                let word = u32::from_le_bytes(*chunk);
                 matches!(arm64::decode(word, back + i * 4), Ins::Mov { rd: 3, imm: 2 })
             });
             sets_warning.then_some(target)
@@ -374,9 +374,9 @@ fn locate_arm64(image: &Image) -> Result<[usize; 3], String> {
             let len = (range.end - target).min(40);
             let Some(bytes) = image.read(target, len) else { break };
             let mut jumped = None;
-            for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+            for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
                 let pc = target + i * 4;
-                let word = u32::from_le_bytes(chunk.try_into().unwrap());
+                let word = u32::from_le_bytes(*chunk);
                 match arm64::decode(word, pc) {
                     Ins::B(dest) => {
                         jumped = Some(dest);
@@ -407,11 +407,13 @@ fn locate_arm64(image: &Image) -> Result<[usize; 3], String> {
             continue;
         };
         let words: Vec<(usize, Ins)> = bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
             .map(|(i, chunk)| {
                 let at = from + i * 4;
-                (at, arm64::decode(u32::from_le_bytes(chunk.try_into().unwrap()), at))
+                (at, arm64::decode(u32::from_le_bytes(*chunk), at))
             })
             .collect();
         // App::defer writes discriminant 4 into Effect on the stack, sets x1 = sp (+ imm), and

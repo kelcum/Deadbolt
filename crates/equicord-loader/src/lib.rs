@@ -79,7 +79,7 @@ fn on_attach() {
         .map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open)];
     status.extend(answers.iter().map(|(_, restored)| restored.clone()));
     status.extend(host.as_ref().map(bridge::patch_builtins).unwrap_or_default());
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
     if plugins::devtools::PLUGIN.enabled() {
         status.push(host.as_ref().map_or_else(
             || "devtools: host image not found".to_owned(),

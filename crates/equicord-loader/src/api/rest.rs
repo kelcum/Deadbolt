@@ -958,11 +958,13 @@ mod native {
 
     fn decoded_arm64(image: &Image, start: usize, end: usize) -> Vec<(usize, u32, Ins)> {
         let code = image.read(start, end.saturating_sub(start)).unwrap_or_default();
-        code.chunks_exact(4)
+        code.as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
             .map(|(i, chunk)| {
                 let at = start + i * 4;
-                let word = u32::from_le_bytes(chunk.try_into().unwrap());
+                let word = u32::from_le_bytes(*chunk);
                 (at, word, arm64::decode(word, at))
             })
             .collect()

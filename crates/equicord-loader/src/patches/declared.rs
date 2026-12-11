@@ -103,11 +103,13 @@ fn locate_skip(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, St
         }
         let (at, replace) = if image.arm64 {
             let branch = code
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .enumerate()
                 .filter_map(|(i, bytes)| {
                     let at = start + i * 4;
-                    let word = u32::from_le_bytes(bytes.try_into().unwrap());
+                    let word = u32::from_le_bytes(*bytes);
                     match arm64::decode(word, at) {
                         Ins::BCond { target, .. } | Ins::Cbz { target, .. } | Ins::Tbz { target, .. } => {
                             Some((at, target))
@@ -423,11 +425,13 @@ mod tests {
             .ok_or("the code before the load is unreadable")?;
         if image.arm64 {
             let instructions: Vec<(usize, crate::utils::arm64::Ins)> = code
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .enumerate()
                 .map(|(i, bytes)| {
                     let at = site.addr + i * 4;
-                    (at, crate::utils::arm64::decode(u32::from_le_bytes(bytes.try_into().unwrap()), at))
+                    (at, crate::utils::arm64::decode(u32::from_le_bytes(*bytes), at))
                 })
                 .collect();
             let target = match instructions.first().map(|&(_, ins)| ins) {

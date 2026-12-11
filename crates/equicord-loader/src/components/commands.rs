@@ -430,11 +430,13 @@ fn decode_func_arm64(image: &Image, func: usize) -> Option<((usize, usize), Vec<
     }
     let bytes = image.read(from, to - from)?;
     let words = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .map(|(i, chunk)| {
             let at = from + i * 4;
-            (at, arm64::decode(u32::from_le_bytes(chunk.try_into().unwrap()), at))
+            (at, arm64::decode(u32::from_le_bytes(*chunk), at))
         })
         .collect();
     Some(((from, to), words))
@@ -451,11 +453,13 @@ fn collectors_arm64(image: &Image, table_start: usize, span: usize) -> Vec<usize
             continue;
         };
         let words: Vec<(usize, Ins)> = bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
             .map(|(i, chunk)| {
                 let at = site + i * 4;
-                (at, arm64::decode(u32::from_le_bytes(chunk.try_into().unwrap()), at))
+                (at, arm64::decode(u32::from_le_bytes(*chunk), at))
             })
             .collect();
         let Some(span_idx) = words
@@ -597,9 +601,9 @@ pub fn locate_executor(image: &Image) -> Result<(usize, usize), String> {
     let mut allocs = Vec::new();
     if image.arm64 {
         let mut saw_align_one = 0usize;
-        for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+        for (idx, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
             let pc = start + idx * 4;
-            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            let word = u32::from_le_bytes(*chunk);
             match arm64::decode(word, pc) {
                 Ins::Mov { rd: 3, imm: 1 } => saw_align_one = 3,
                 Ins::Bl(target) if saw_align_one > 0 => {

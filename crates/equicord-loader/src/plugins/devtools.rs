@@ -4,6 +4,7 @@
 // Phoenix's own DevTools UI, pop-out, and shortcuts work when enabled, and hook
 // the settings getter so `toggle()` flips the same bit cleanly.
 
+#![cfg_attr(all(target_os = "macos", target_arch = "x86_64"), allow(dead_code, unused_imports))]
 use std::ffi::c_void;
 #[cfg(windows)]
 use std::ffi::OsStr;

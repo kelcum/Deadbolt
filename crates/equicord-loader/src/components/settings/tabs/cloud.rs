@@ -138,10 +138,9 @@ fn url() -> String {
 fn origin(url: &str) -> Option<&str> {
     let (rest, is_http) = if let Some(rest) = url.strip_prefix("https://") {
         (rest, false)
-    } else if let Some(rest) = url.strip_prefix("http://") {
-        (rest, true)
     } else {
-        return None;
+        let rest = url.strip_prefix("http://")?;
+        (rest, true)
     };
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if host.is_empty() || host.contains(char::is_whitespace) || host.contains('@') {

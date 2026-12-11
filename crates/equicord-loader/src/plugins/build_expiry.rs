@@ -181,9 +181,9 @@ fn locate_arm64(image: &Image) -> Result<(usize, Vec<u8>), String> {
         let mut regs = [0u64; 32];
         let mut seen = Vec::new();
         let mut decoded = Vec::with_capacity(bytes.len() / 4);
-        for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+        for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
             let at = start + i * 4;
-            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            let word = u32::from_le_bytes(*chunk);
             let ins = arm64::decode(word, at);
             match ins {
                 Ins::Mov { rd, imm } if rd < 31 => {

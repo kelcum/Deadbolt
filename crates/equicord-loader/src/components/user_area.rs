@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::sync::{Condvar, OnceLock};
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 use std::time::Instant;
 
@@ -47,16 +47,16 @@ static GAME_ACTIVITY_MENU_OPEN: AtomicBool = AtomicBool::new(false);
 static MUSIC_CARD_HOVERED: AtomicBool = AtomicBool::new(false);
 static MUSIC_ANIMATING: AtomicBool = AtomicBool::new(false);
 static MUSIC_PLAYING: AtomicBool = AtomicBool::new(false);
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_os = "macos")]
 static MUSIC_TICKER_STARTED: AtomicBool = AtomicBool::new(false);
 static LAST_USER_PANELS_APP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_os = "macos")]
 static REDRAW_QUEUED: AtomicBool = AtomicBool::new(false);
 static MUSIC_TICKER_WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
 static MUSIC_ICONS_REGISTERED: OnceLock<()> = OnceLock::new();
 static MUSIC_HOVER_ANIM: Mutex<Option<HoverAnimState>> = Mutex::new(None);
 static SPOTIFY_SHARE_ENABLED: AtomicBool = AtomicBool::new(false);
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_os = "macos")]
 static SPOTIFY_POLLER_STARTED: AtomicBool = AtomicBool::new(false);
 static SPOTIFY_STATE: Mutex<Option<MusicPlayerState>> = Mutex::new(None);
 static EXTERNAL_MUSIC_STATE: Mutex<Option<MusicPlayerState>> = Mutex::new(None);
@@ -1618,7 +1618,7 @@ extern "C-unwind" fn panels_child_detour(out: *mut Div, host: *mut Div, child: u
     let original: extern "C-unwind" fn(*mut Div, *mut Div, usize) -> *mut Div =
         unsafe { core::mem::transmute(PANELS_CHILD_TRAMP.load(Ordering::Acquire)) };
     original(out, host, child);
-    if PANELS_CHILD_LEFT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| left.checked_sub(1)) == Ok(1) {
+    if PANELS_CHILD_LEFT.try_update(Ordering::AcqRel, Ordering::Acquire, |left| left.checked_sub(1)) == Ok(1) {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if !gpui::is_ready() {
                 return;

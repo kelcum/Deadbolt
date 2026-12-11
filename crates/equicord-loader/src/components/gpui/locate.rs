@@ -537,7 +537,7 @@ impl Layout {
 }
 
 pub fn abi(image: &Image) -> ([Register; 4], [Register; 4]) {
-    if image.read(image.base, 4) == Some(&b"\x7fELF"[..]) {
+    if image.read(image.base, 2) != Some(&b"MZ"[..]) {
         (
             [Register::RDI, Register::RSI, Register::RDX, Register::RCX],
             [Register::EDI, Register::ESI, Register::EDX, Register::ECX],
@@ -578,11 +578,13 @@ pub fn branch_target(image: &Image, ins: &Instruction) -> Option<usize> {
 pub(super) fn decode_arm64(image: &Image, start: usize, len: usize) -> Result<Vec<(usize, Ins)>, String> {
     let code = image.read(start, len).ok_or("GPUI code outside image")?;
     Ok(code
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .map(|(i, bytes)| {
             let pc = start + i * 4;
-            let word = u32::from_le_bytes(bytes.try_into().unwrap());
+            let word = u32::from_le_bytes(*bytes);
             (pc, arm64::decode(word, pc))
         })
         .collect())
@@ -1852,8 +1854,8 @@ fn sidebar_arm64(image: &Image, developer_mode: usize, icons: &[&str]) -> Result
     let code = image.code().ok_or("executable code range missing")?;
     let code_bytes = code.read(code.base, code.size).ok_or("code outside image")?;
     let mut nav_candidates = Vec::new();
-    for (i, chunk) in code_bytes.chunks_exact(4).enumerate() {
-        let word = u32::from_le_bytes(chunk.try_into().unwrap());
+    for (i, chunk) in code_bytes.as_chunks::<4>().0.iter().enumerate() {
+        let word = u32::from_le_bytes(*chunk);
         let pc = code.base + i * 4;
         if let Ins::Store {
             rn,
@@ -2165,8 +2167,8 @@ fn sidebar_arm64(image: &Image, developer_mode: usize, icons: &[&str]) -> Result
         })
         .collect();
     if normalizers.is_empty() {
-        for (i, chunk) in code_bytes.chunks_exact(4).enumerate() {
-            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+        for (i, chunk) in code_bytes.as_chunks::<4>().0.iter().enumerate() {
+            let word = u32::from_le_bytes(*chunk);
             let pc = code.base + i * 4;
             if let Ins::And { rd, rn: 0, imm: 0x1c } = arm64::decode(word, pc) {
                 let Ok(tail) = decode_arm64(image, pc + 4, 12) else {
@@ -2196,8 +2198,10 @@ fn sidebar_arm64(image: &Image, developer_mode: usize, icons: &[&str]) -> Result
     // Parent page lookup: `and wN, w0, #0x1c; cmp wN, #4; mov wN, #1; cneg w0, wN, ne; ret`.
     let mut parents = Vec::new();
     let words: Vec<u32> = code_bytes
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b))
         .collect();
     for i in 0..words.len().saturating_sub(4) {
         let pc = code.base + i * 4;

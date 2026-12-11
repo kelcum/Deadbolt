@@ -1457,9 +1457,9 @@ fn unwrap_arm64_tail(image: &Image, mut target: usize) -> usize {
             break;
         };
         let mut next = None;
-        for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+        for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
             let pc = target + i * 4;
-            let word = u32::from_le_bytes(chunk.try_into().unwrap());
+            let word = u32::from_le_bytes(*chunk);
             match arm64::decode(word, pc) {
                 Ins::B(dest) => {
                     next = Some(dest);
@@ -1486,11 +1486,13 @@ fn decode_func_arm64(image: &Image, func: usize) -> Option<((usize, usize), Vec<
     }
     let bytes = image.read(from, to - from)?;
     let words = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .map(|(i, chunk)| {
             let at = from + i * 4;
-            (at, arm64::decode(u32::from_le_bytes(chunk.try_into().unwrap()), at))
+            (at, arm64::decode(u32::from_le_bytes(*chunk), at))
         })
         .collect();
     Some(((from, to), words))
@@ -1754,8 +1756,10 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
                     _ => None,
                 })
                 .flat_map(|code| {
-                    code.chunks_exact(4)
-                        .map(|word| arm64::decode(u32::from_le_bytes(word.try_into().unwrap()), 0))
+                    code.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|word| arm64::decode(u32::from_le_bytes(*word), 0))
                         .take_while(|ins| !matches!(ins, Ins::Ret | Ins::B(_)))
                 })
                 .collect();
@@ -1779,8 +1783,8 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
                         continue;
                     };
                     let Some(size) = image.read(grow_one, 0x10).and_then(|code| {
-                        code.chunks_exact(4).find_map(|word| {
-                            match arm64::decode(u32::from_le_bytes(word.try_into().unwrap()), 0) {
+                        code.as_chunks::<4>().0.iter().find_map(|word| {
+                            match arm64::decode(u32::from_le_bytes(*word), 0) {
                                 Ins::Mov { rd: 4, imm } if imm >= 0x100 => Some(imm),
                                 _ => None,
                             }
@@ -2479,9 +2483,8 @@ fn locate_header_arm64(image: &Image) -> Result<Header, String> {
                     let extend = unwrap_arm64_tail(image, target);
                     let reserve = outside_calls(extend).into_iter().find(|&reserve| {
                         image.read(reserve, 0x30).is_some_and(|code| {
-                            code.chunks_exact(4).any(|word| {
-                                arm64::decode(u32::from_le_bytes(word.try_into().unwrap()), 0)
-                                    == Ins::Mov { rd: 4, imm: size }
+                            code.as_chunks::<4>().0.iter().any(|word| {
+                                arm64::decode(u32::from_le_bytes(*word), 0) == Ins::Mov { rd: 4, imm: size }
                             })
                         })
                     });
