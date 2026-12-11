@@ -181,4 +181,4 @@ users.media_sites.store.0 = 0xa061863
 users.media_sites.store.count = 1
 volume_booster.amp_to_perceptual = 0x828fdff
 volume_booster.amplitude_sites = 2
-volume_booster.perceptual_sites = 3
+volume_booster.perceptual_sites = 5

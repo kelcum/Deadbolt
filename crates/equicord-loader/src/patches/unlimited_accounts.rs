@@ -19,12 +19,6 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
         .into_iter()
         .flat_map(|at| image.lea_refs(at))
         .collect();
-    let [site] = refs[..] else {
-        return Err(format!("accounts-add ref not unique ({})", refs.len()));
-    };
-    let (_, render_end) = image
-        .function_bounds(site)
-        .ok_or_else(|| "MultiAccountsList::render bounds missing".to_owned())?;
 
     // Inspect callees shortly after `"accounts-add"` to find the on_click closure chain
     // that reaches a callee containing `cmp x1, #5` (`SUBS xzr, x1, #5`).
@@ -64,59 +58,64 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
     };
 
     let mut hits = Vec::new();
-    for reg_fn in callees(site, (site + 0x120).min(render_end)) {
-        let Some((rs, re)) = image.function_bounds(reg_fn) else {
+    for site in refs {
+        let Some((_, render_end)) = image.function_bounds(site) else {
             continue;
         };
-        for (_, vt1) in address_loads(image, rs, re) {
-            let Some(cb1) = read_vtable_fn(image, vt1 + 32) else {
+        for reg_fn in callees(site, (site + 0x120).min(render_end)) {
+            let Some((rs, re)) = image.function_bounds(reg_fn) else {
                 continue;
             };
-            let Some((c1s, c1e)) = image.function_bounds(cb1) else {
-                continue;
-            };
-            for (_, vt2) in address_loads(image, c1s, c1e) {
-                let Some(cb2) = read_vtable_fn(image, vt2 + 32) else {
+            for (_, vt1) in address_loads(image, rs, re) {
+                let Some(cb1) = read_vtable_fn(image, vt1 + 32) else {
                     continue;
                 };
-                let on_add = if image.arm64 {
-                    follow_tail_branches(image, cb2)
-                } else {
-                    x86_code(image, cb2, cb2 + 0x20)
-                        .into_iter()
-                        .take_while(|ins| !matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Ret))
-                        .find(|ins| ins.code() == Code::Jmp_rel32_64)
-                        .map_or(cb2, |ins| ins.near_branch_target() as usize)
-                };
-                let Some((os, oe)) = image.function_bounds(on_add) else {
+                let Some((c1s, c1e)) = image.function_bounds(cb1) else {
                     continue;
                 };
-                for callee in callees(os, oe) {
-                    if has_cmp_x1_5(callee) {
-                        hits.push(callee);
+                for (_, vt2) in address_loads(image, c1s, c1e) {
+                    let Some(cb2) = read_vtable_fn(image, vt2 + 32) else {
+                        continue;
+                    };
+                    let on_add = if image.arm64 {
+                        follow_tail_branches(image, cb2)
+                    } else {
+                        x86_code(image, cb2, cb2 + 0x20)
+                            .into_iter()
+                            .take_while(|ins| !matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Ret))
+                            .find(|ins| ins.code() == Code::Jmp_rel32_64)
+                            .map_or(cb2, |ins| ins.near_branch_target() as usize)
+                    };
+                    let Some((os, oe)) = image.function_bounds(on_add) else {
+                        continue;
+                    };
+                    for callee in callees(os, oe) {
+                        if has_cmp_x1_5(callee) {
+                            hits.push(callee);
+                        }
                     }
-                }
-                // Also follow a single non-thunk tail `B` inside `cb2`.
-                let Some((c2s, c2e)) = image.function_bounds(cb2).filter(|_| image.arm64) else {
-                    continue;
-                };
-                let mut pc = c2s;
-                while pc + 4 <= c2e {
-                    if let Some(w) = read_u32(image, pc) {
-                        if let Ins::B(target) = arm64::decode(w, pc) {
-                            if target < c2s || target >= c2e {
-                                let dest = follow_tail_branches(image, target);
-                                if let Some((ds, de)) = image.function_bounds(dest) {
-                                    for (_, callee) in image.calls_in(ds, de) {
-                                        if has_cmp_x1_5(callee) {
-                                            hits.push(callee);
+                    // Also follow a single non-thunk tail `B` inside `cb2`.
+                    let Some((c2s, c2e)) = image.function_bounds(cb2).filter(|_| image.arm64) else {
+                        continue;
+                    };
+                    let mut pc = c2s;
+                    while pc + 4 <= c2e {
+                        if let Some(w) = read_u32(image, pc) {
+                            if let Ins::B(target) = arm64::decode(w, pc) {
+                                if target < c2s || target >= c2e {
+                                    let dest = follow_tail_branches(image, target);
+                                    if let Some((ds, de)) = image.function_bounds(dest) {
+                                        for (_, callee) in image.calls_in(ds, de) {
+                                            if has_cmp_x1_5(callee) {
+                                                hits.push(callee);
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                        pc += 4;
                     }
-                    pc += 4;
                 }
             }
         }

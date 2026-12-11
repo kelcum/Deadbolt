@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::locate::{functions_referencing, unique_caller_of, x86_entry};
+use super::locate::{functions_referencing, x86_entry};
 use crate::api::settings_model;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
@@ -9,18 +9,41 @@ use crate::utils::image::Image;
 static GIF_PASTE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 pub fn locate_gif_paste(image: &Image) -> Result<usize, String> {
-    let fns = functions_referencing(
+    let picked = functions_referencing(
         image,
-        b"<discord_desktop_chat::chat::pane::ChatPaneView as discord_desktop_chat::chat::pane_pickers::PanePickers>::chat_send_gif_link::{{closure}}",
+        b"discord_desktop::chat::actions::pickers::<impl discord_desktop::chat::pane::ChatPaneView>::chat_send_gif_link::{{closure}}",
     );
-    if fns.len() != 1 {
+    let fns = if picked.is_empty() {
+        functions_referencing(
+            image,
+            b"<discord_desktop_chat::chat::pane::ChatPaneView as discord_desktop_chat::chat::pane_pickers::PanePickers>::chat_send_gif_link::{{closure}}",
+        )
+    } else {
+        picked.clone()
+    };
+    let (1, Some(&closure_fn)) = (fns.len(), fns.first()) else {
         return Err(format!("chat_send_gif_link closure not unique ({} matches)", fns.len()));
+    };
+    let unique_caller = |func: usize, label: &str| -> Result<usize, String> {
+        let mut callers: Vec<usize> = image
+            .callers(func)
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .collect();
+        callers.sort_unstable();
+        callers.dedup();
+        match callers[..] {
+            [only] => Ok(only),
+            _ => Err(format!("{label} not unique ({} matches)", callers.len())),
+        }
+    };
+    let spawn_fn = unique_caller(closure_fn, "chat_send_gif_link spawn")?;
+    let send_fn = unique_caller(spawn_fn, "chat_send_gif_link")?;
+    if !picked.is_empty() {
+        return x86_entry(image, send_fn, 7);
     }
-    let closure_fn = *fns.iter().next().unwrap();
-    let spawn_fn = unique_caller_of(image, closure_fn, "chat_send_gif_link spawn")?;
-    let send_fn = unique_caller_of(image, spawn_fn, "chat_send_gif_link")?;
-    let inner_fn = unique_caller_of(image, send_fn, "on_gif_picked inner")?;
-    let thunk = unique_caller_of(image, inner_fn, "PanePickers::on_gif_picked vtable thunk")?;
+    let inner_fn = unique_caller(send_fn, "on_gif_picked inner")?;
+    let thunk = unique_caller(inner_fn, "PanePickers::on_gif_picked vtable thunk")?;
     x86_entry(image, thunk, 7)
 }
 

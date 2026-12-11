@@ -3,9 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::Mnemonic;
 
-use super::locate::{
-    adrp_add_targets, functions_referencing, read_u32, read_vtable_fn, x86_body, x86_calls, x86_entry,
-};
+use super::locate::{functions_referencing, read_u32, read_vtable_fn, x86_calls, x86_code, x86_entry};
 use crate::api::settings_model;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
@@ -26,192 +24,93 @@ pub struct NeverPausePreviewsTargets {
 }
 
 pub fn locate_never_pause_previews(image: &Image) -> Result<NeverPausePreviewsTargets, String> {
-    if !image.arm64 {
-        let unique = |needle: &[u8], label: &str| {
-            let hits: Vec<usize> = functions_referencing(image, needle).into_iter().collect();
-            match hits[..] {
-                [only] => Ok(only),
-                _ => Err(format!("{label} not unique ({} matches)", hits.len())),
-            }
+    let unique = |needle: &[u8], label: &str| {
+        let hits: Vec<usize> = functions_referencing(image, needle).into_iter().collect();
+        match hits[..] {
+            [only] => Ok(only),
+            _ => Err(format!("{label} not unique ({} matches)", hits.len())),
+        }
+    };
+    let calls = |start: usize, end: usize| -> Vec<usize> {
+        if !image.arm64 {
+            return x86_calls(image, start, end);
+        }
+        (start..end)
+            .step_by(4)
+            .filter_map(|pc| match arm64::decode(read_u32(image, pc)?, pc) {
+                Ins::Bl(target) => Some(target),
+                _ => None,
+            })
+            .collect()
+    };
+    let calls_before_ret = |func: usize| -> Vec<usize> {
+        let Some((start, end)) = image.function_bounds(func) else {
+            return Vec::new();
         };
-        let calls_before_ret = |func: usize| -> Vec<usize> {
-            let Some(((start, end), code)) = x86_body(image, func) else {
-                return Vec::new();
-            };
-            let end = code
+        let ret = if image.arm64 {
+            (start..end).step_by(4).find(|&pc| {
+                read_u32(image, pc).is_some_and(|w| match arm64::decode(w, pc) {
+                    Ins::Ret => true,
+                    Ins::B(target) => !(start..end).contains(&target),
+                    _ => false,
+                })
+            })
+        } else {
+            x86_code(image, start, end)
                 .iter()
                 .find(|ins| ins.mnemonic() == Mnemonic::Ret)
-                .map_or(end, |ins| ins.ip() as usize);
-            x86_calls(image, start, end)
+                .map(|ins| ins.ip() as usize)
         };
-        let set_app_visible = *calls_before_ret(unique(b"app: client told app visibility", "app visibility log")?)
-            .last()
-            .ok_or("app visibility log makes no call")?;
-        // `set_video_pip_open` sends `SetPipOpen` to the video actor, `set_window_visible` sends through the same call.
-        let pip_open = *calls_before_ret(unique(b"video: picture in picture reported", "video pip anchor")?)
-            .last()
-            .ok_or("video pip anchor makes no call")?;
-        let sends: Vec<usize> = calls_before_ret(pip_open)
-            .into_iter()
-            .filter_map(|sender| image.function_bounds(sender))
-            .filter(|(start, end)| end - start < 0x60)
-            .flat_map(|(start, end)| x86_calls(image, start, end))
-            .collect();
-        let mut senders: Vec<usize> =
-            calls_before_ret(unique(b"voice: app visibility changed", "voice visibility log")?)
-                .into_iter()
-                .filter(|&sender| {
-                    image
-                        .function_bounds(sender)
-                        .is_some_and(|(start, end)| x86_calls(image, start, end).iter().any(|c| sends.contains(c)))
-                })
-                .collect();
-        senders.sort_unstable();
-        senders.dedup();
-        let [set_window_visible] = senders[..] else {
-            return Err(format!(
-                "VideoWants::set_window_visible not unique ({} matches)",
-                senders.len()
-            ));
-        };
-        let pair = locate_never_pause_previews_x86(image).ok();
-        return Ok(NeverPausePreviewsTargets {
-            set_app_visible: x86_entry(image, set_app_visible, 2)?,
-            set_window_visible: x86_entry(image, set_window_visible, 2)?,
-            calls_visibility_update: pair.map(|(calls, _)| calls),
-            video_policy_set_app_visible: pair.map(|(_, policy)| policy),
-        });
-    }
-    // Target A: `Client::set_app_visible` via `"set_app_visible"` command table entry.
-    let mut app_visible_candidates = Vec::new();
-    for str_addr in image.find(b"set_app_visible") {
-        for entry_addr in image.pointer_refs(str_addr) {
-            let Some(len_bytes) = image.read(entry_addr + 8, 8) else {
-                continue;
-            };
-            let name_len = u64::from_le_bytes(len_bytes.try_into().unwrap());
-            if name_len != 15 {
-                continue;
-            }
-            let Some(handler_fn) = read_vtable_fn(image, entry_addr + 16) else {
-                continue;
-            };
-            let Some((hs, he)) = image.function_bounds(handler_fn) else {
-                continue;
-            };
-            for (_, vt) in adrp_add_targets(image, hs, he) {
-                let Some(poll_fn) = read_vtable_fn(image, vt + 24) else {
-                    continue;
-                };
-                let Some((ps, pe)) = image.function_bounds(poll_fn) else {
-                    continue;
-                };
-                for (_, callee) in image.calls_in(ps, pe) {
-                    let Some((cs, ce)) = image.function_bounds(callee) else {
-                        continue;
-                    };
-                    // `Client::set_app_visible` stores `w19` at `[x21, #0x62]` and has body size 0x180..=0x600.
-                    if ce - cs >= 0x180 && ce - cs <= 0x600 {
-                        let mut pc = cs;
-                        while pc + 4 <= ce {
-                            if let Some(w) = read_u32(image, pc) {
-                                if matches!(
-                                    arm64::decode(w, pc),
-                                    Ins::Store { offset: 0x62, size: 1, .. }
-                                ) {
-                                    app_visible_candidates.push(callee);
-                                    break;
-                                }
-                            }
-                            pc += 4;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    app_visible_candidates.sort_unstable();
-    app_visible_candidates.dedup();
-    let [set_app_visible] = app_visible_candidates[..] else {
-        return Err(format!(
-            "Client::set_app_visible not unique ({} matches)",
-            app_visible_candidates.len()
-        ));
+        calls(start, ret.unwrap_or(end))
     };
-
-    // Target B: `VideoWants::set_window_visible` via `"video: picture in picture reported"`
-    // -> last `bl` (`set_video_pip_open`) -> `SetPipOpen` (`mov w8, #0x34`) -> next fn (`mov w8, #0x33`).
-    const MOV_W8_0X34: u32 = 0x5280_0688; // movz w8, #0x34
-    const MOV_W8_0X33: u32 = 0x5280_0668; // movz w8, #0x33
-
-    let pip_fns: Vec<usize> = functions_referencing(image, b"video: picture in picture reported")
+    let set_app_visible = *calls_before_ret(unique(b"app: client told app visibility", "app visibility log")?)
+        .last()
+        .ok_or("app visibility log makes no call")?;
+    // `set_video_pip_open` sends `SetPipOpen` to the video actor, `set_window_visible` sends through the same call.
+    let pip_open = *calls_before_ret(unique(b"video: picture in picture reported", "video pip anchor")?)
+        .last()
+        .ok_or("video pip anchor makes no call")?;
+    let sends: Vec<usize> = calls_before_ret(pip_open)
         .into_iter()
+        .filter_map(|sender| image.function_bounds(sender))
+        .filter(|(start, end)| end - start < 0x60)
+        .flat_map(|(start, end)| calls(start, end))
         .collect();
-    let [pip_fn] = pip_fns[..] else {
-        return Err(format!("video pip anchor not unique ({} matches)", pip_fns.len()));
+    let (voice, voice_end) = image
+        .function_bounds(unique(b"voice: app visibility changed", "voice visibility log")?)
+        .ok_or("voice visibility log missing bounds")?;
+    let loaded: Vec<usize> = if image.arm64 {
+        Vec::new()
+    } else {
+        x86_code(image, voice, voice_end)
+            .into_iter()
+            .filter(|ins| ins.mnemonic() == Mnemonic::Mov && ins.is_ip_rel_memory_operand())
+            .filter_map(|ins| read_vtable_fn(image, ins.ip_rel_memory_address() as usize))
+            .collect()
     };
-    let Some((ps, pe)) = image.function_bounds(pip_fn) else {
-        return Err("video pip anchor missing bounds".to_owned());
-    };
-    let mut win_vis_candidates = Vec::new();
-    for (_, callee) in image.calls_in(ps, pe) {
-        let Some((cs, ce)) = image.function_bounds(callee) else {
-            continue;
-        };
-        for (_, sub) in image.calls_in(cs, ce) {
-            let Some((ss, se)) = image.function_bounds(sub) else {
-                continue;
-            };
-            let has_34 = (ss..se).step_by(4).any(|pc| read_u32(image, pc) == Some(MOV_W8_0X34));
-            if has_34 {
-                // Next function immediately after `SetPipOpen` contains `mov w8, #0x33`.
-                let mut probe = se;
-                for _ in 0..4 {
-                    let Some((ns, ne)) = image.function_bounds(probe) else {
-                        break;
-                    };
-                    if (ns..ne).step_by(4).any(|pc| read_u32(image, pc) == Some(MOV_W8_0X33)) {
-                        win_vis_candidates.push(ns);
-                        break;
-                    }
-                    probe = ne;
-                }
-            }
-        }
-    }
-    win_vis_candidates.sort_unstable();
-    win_vis_candidates.dedup();
-    let [set_window_visible] = win_vis_candidates[..] else {
+    let mut senders: Vec<usize> = calls(voice, voice_end)
+        .into_iter()
+        .chain(loaded)
+        .filter(|&sender| {
+            image
+                .function_bounds(sender)
+                .is_some_and(|(start, end)| calls(start, end).iter().any(|c| sends.contains(c)))
+        })
+        .collect();
+    senders.sort_unstable();
+    senders.dedup();
+    let [set_window_visible] = senders[..] else {
         return Err(format!(
             "VideoWants::set_window_visible not unique ({} matches)",
-            win_vis_candidates.len()
+            senders.len()
         ));
     };
-
-    let calls_visibility_update = {
-        let hits: Vec<usize> = functions_referencing(image, b"video: app visibility for calls changed")
-            .into_iter()
-            .collect();
-        match hits[..] {
-            [only] => Some(only),
-            _ => None,
-        }
-    };
-    let video_policy_set_app_visible = {
-        let hits: Vec<usize> = functions_referencing(image, b"video policy: hidden-app timer started")
-            .into_iter()
-            .collect();
-        match hits[..] {
-            [only] => Some(only),
-            _ => None,
-        }
-    };
-
+    let pair = locate_never_pause_previews_x86(image).ok();
     Ok(NeverPausePreviewsTargets {
-        set_app_visible,
-        set_window_visible,
-        calls_visibility_update,
-        video_policy_set_app_visible,
+        set_app_visible: x86_entry(image, set_app_visible, 2)?,
+        set_window_visible: x86_entry(image, set_window_visible, 2)?,
+        calls_visibility_update: pair.map(|(calls, _)| calls),
+        video_policy_set_app_visible: pair.map(|(_, policy)| policy),
     })
 }
 

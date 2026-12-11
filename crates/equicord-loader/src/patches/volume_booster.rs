@@ -108,6 +108,12 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
         {
             perceptual_sites.extend(loads_200(start, end).into_iter().map(|(site, _)| site));
         }
+        for (start, end) in [29, 37]
+            .into_iter()
+            .flat_map(|col| image.functions_at_column(b"voice/stream_volume.rs", col))
+        {
+            perceptual_sites.extend(loads_200(start, end).into_iter().map(|(site, _)| site));
+        }
         let mut amplitude_sites = Vec::new();
         for anchor in [
             b"discord_desktop_voice::voice::user_volume::slider_for::{{closure}}::{{closure}}".as_slice(),
@@ -289,6 +295,9 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
                 }
             }
         }
+    }
+    for (start, end) in image.functions_at_column(b"ops/local_audio.rs", 14) {
+        amplitude_sites.extend(find_mov_w8_200f(image, start, end));
     }
 
     perceptual_sites.sort_unstable();

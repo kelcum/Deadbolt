@@ -2,8 +2,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{Mnemonic, OpKind, Register};
 
-use super::locate::{functions_referencing, read_u32, x86_body, x86_entry, x86_has_immediate};
+use super::locate::{functions_referencing, read_u32, x86_body, x86_calls, x86_entry, x86_has_immediate};
 use crate::api::settings_model;
+use crate::components::gpui;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
@@ -19,7 +20,8 @@ pub fn locate_limitless_screenshare(image: &Image) -> Result<usize, String> {
             let Some(((os, oe), _)) = x86_body(image, *owner) else {
                 continue;
             };
-            for (_, callee) in image.calls_in(os, oe) {
+            let calls = image.calls_in(os, oe).into_iter().map(|(_, target)| target);
+            for callee in calls.chain(x86_calls(image, os, oe)) {
                 let Some((_, code)) = x86_body(image, callee) else {
                     continue;
                 };
@@ -36,8 +38,8 @@ pub fn locate_limitless_screenshare(image: &Image) -> Result<usize, String> {
                                     && prev.memory_base() == Register::RSP
                                     && prev.memory_displacement64() == 0x28)
                     });
-                    if sixth && ins.op0_kind() == OpKind::NearBranch64 {
-                        hits.push(ins.near_branch_target() as usize);
+                    if let Some(target) = gpui::call_target(image, ins).filter(|_| sixth) {
+                        hits.push(target);
                     }
                 }
             }

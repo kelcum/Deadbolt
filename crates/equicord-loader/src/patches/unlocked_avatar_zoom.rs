@@ -9,6 +9,7 @@ use iced_x86::{Instruction, Mnemonic};
 
 use super::locate::{adrp_add_targets, follow_tail_branches, read_u32, read_vtable_fn, x86_body, FMOV_S0_1_0};
 use crate::api::settings_model;
+use crate::components::gpui;
 use crate::utils::image::Image;
 
 // Live-patchable `fmov s1, #2.0` (`0x1e201001`) addresses for UnlockedAvatarZoom, `movss` loads of 2.0 on x86-64.
@@ -73,10 +74,14 @@ pub fn locate_unlocked_avatar_zoom(image: &Image) -> Result<UnlockedAvatarZoomTa
         let mut slider_sites = Vec::new();
         let mut roots = Vec::new();
         for &cand in &crop_fns {
-            let Some(((cs, ce), _)) = x86_body(image, cand) else {
+            let Some(((cs, ce), code)) = x86_body(image, cand) else {
                 continue;
             };
-            for (_, callee) in image.calls_in(cs, ce) {
+            let slots = code
+                .iter()
+                .filter(|ins| ins.is_ip_rel_memory_operand())
+                .filter_map(|ins| gpui::call_target(image, ins));
+            for callee in image.calls_in(cs, ce).into_iter().map(|(_, target)| target).chain(slots) {
                 let Some((_, code)) = x86_body(image, callee) else {
                     continue;
                 };
@@ -128,8 +133,12 @@ pub fn locate_unlocked_avatar_zoom(image: &Image) -> Result<UnlockedAvatarZoomTa
                 .iter()
                 .filter(|ins| ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand())
                 .filter_map(|ins| read_vtable_fn(image, ins.ip_rel_memory_address() as usize + 0x20));
+            let slots = code
+                .iter()
+                .filter(|ins| ins.is_ip_rel_memory_operand())
+                .filter_map(|ins| gpui::call_target(image, ins));
             let calls = image.calls_in(fs, fe).into_iter().map(|(_, target)| target);
-            for next in calls.chain(vtables) {
+            for next in calls.chain(vtables).chain(slots) {
                 if !(fs..fe).contains(&next)
                     && image
                         .function_bounds(next)

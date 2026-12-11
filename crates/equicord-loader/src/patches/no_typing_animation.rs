@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use iced_x86::{Mnemonic, OpKind};
 
-use super::locate::{read_u32, x86_body, FMOV_S0_1_0};
+use super::locate::{read_u32, x86_body};
 use crate::api::settings_model;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
@@ -31,40 +31,26 @@ pub struct NoTypingAnimationTargets {
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_no_typing_animation(image: &Image) -> Result<NoTypingAnimationTargets, String> {
-    let mut render_fns: Vec<usize> = image
-        .functions_at_column(b"leyline/src/typing_dots_native.rs", 9)
+    let mut hits = Vec::new();
+    for (rs, re) in [b"src/typing_dots_native.rs".as_slice(), b"components/misc.rs"]
         .into_iter()
-        .map(|(start, _)| start)
-        .collect();
-    render_fns.sort_unstable();
-    render_fns.dedup();
-    let [typing_dots_render] = render_fns[..] else {
-        return Err(format!("TypingDots::render not unique ({} matches)", render_fns.len()));
-    };
-    let Some((rs, re)) = image.function_bounds(typing_dots_render) else {
-        return Err("TypingDots::render missing bounds".to_owned());
-    };
-    // Unique `bl` returning `(bool, f32)` in `(w0, s0)` — immediately followed
-    // (within 4..=12 bytes) by both storing `s0` (`str s0, [...]`) and loading
-    // `fmov s0, #1.0` (`0x1e2e1000`) for the resting opacity.
-    let mut anim_fns = Vec::new();
-    for (site, callee) in image.calls_in(rs, re) {
-        let has_store_s0 = (4usize..=12)
-            .step_by(4)
-            .any(|off| site + off + 4 <= re && read_u32(image, site + off).is_some_and(|w| (w & 0xffc0_001f) == 0xbd00_0000));
-        let has_fmov_1 = (4usize..=12)
-            .step_by(4)
-            .any(|off| site + off + 4 <= re && read_u32(image, site + off) == Some(FMOV_S0_1_0));
-        if has_store_s0 && has_fmov_1 {
-            anim_fns.push(callee);
+        .flat_map(|file| image.functions_at_column(file, 9))
+    {
+        for (site, callee) in image.calls_in(rs, re) {
+            let has_store_s0 = (4usize..=12)
+                .step_by(4)
+                .any(|off| site + off + 4 <= re && read_u32(image, site + off).is_some_and(|w| (w & 0xffc0_001f) == 0xbd00_0000));
+            if has_store_s0 {
+                hits.push((rs, callee));
+            }
         }
     }
-    anim_fns.sort_unstable();
-    anim_fns.dedup();
-    let [run_pulse_animation] = anim_fns[..] else {
+    hits.sort_unstable();
+    hits.dedup();
+    let [(typing_dots_render, run_pulse_animation)] = hits[..] else {
         return Err(format!(
-            "run_pulse_animation not unique ({} matches)",
-            anim_fns.len()
+            "TypingDots::render pulse animation not unique ({} matches)",
+            hits.len()
         ));
     };
     Ok(NoTypingAnimationTargets {
@@ -75,7 +61,7 @@ pub fn locate_no_typing_animation(image: &Image) -> Result<NoTypingAnimationTarg
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub fn locate_typing_pulse_config(image: &Image) -> Result<usize, String> {
-    let renders = image.functions_at_column(b"leyline/src/typing_dots_native.rs", 9);
+    let renders = image.functions_at_column(b"src/typing_dots_native.rs", 9);
     let [(render, _)] = renders[..] else {
         return Err(format!("TypingDots::render not unique ({} matches)", renders.len()));
     };
