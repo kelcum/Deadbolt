@@ -243,11 +243,16 @@ fn app_dir() -> Result<std::path::PathBuf, SetupError> {
 
 #[cfg(windows)]
 fn phoenix_exe(app: &std::path::Path) -> std::path::PathBuf {
-    ["Discord.exe", "DiscordDevelopment.exe"]
-        .iter()
-        .map(|name| app.join(name))
-        .find(|exe| exe.is_file())
-        .unwrap_or_else(|| app.join("Discord.exe"))
+    [
+        "Discord.exe",
+        "DiscordDevelopment.exe",
+        "DiscordPTB.exe",
+        "DiscordCanary.exe",
+    ]
+    .iter()
+    .map(|name| app.join(name))
+    .find(|exe| exe.is_file())
+    .unwrap_or_else(|| app.join("Discord.exe"))
 }
 
 #[cfg(windows)]

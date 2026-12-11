@@ -1,7 +1,6 @@
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde_json::Value;
@@ -183,27 +182,9 @@ fn latest_launch(file: &mut (impl Read + Seek)) -> io::Result<u64> {
 }
 
 fn load() -> io::Result<Trace> {
-    #[cfg(windows)]
-    let path = {
-        let local = std::env::var_os("LOCALAPPDATA")
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is unavailable"))?;
-        PathBuf::from(local).join("DiscordPhoenix/logs/discord-desktop.log")
-    };
-    #[cfg(target_os = "linux")]
-    let path = {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "The Phoenix log directory is unavailable."))?;
-        config.join("discord-phoenix/logs/discord-desktop.log")
-    };
-    #[cfg(target_os = "macos")]
-    let path = {
-        let home = std::env::var_os("HOME")
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "The Phoenix log directory is unavailable."))?;
-        PathBuf::from(home).join("Library/Application Support/libdiscord/logs/discord-desktop.log")
-    };
+    let path = crate::phoenix_home()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "The Phoenix log directory is unavailable."))?
+        .join("logs/discord-desktop.log");
     let trace = read_trace(File::open(path)?, std::process::id())?;
     crate::log(&format!(
         "startup timings: loaded {} events for the current process",

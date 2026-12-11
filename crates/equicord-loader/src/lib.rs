@@ -333,8 +333,19 @@ static CTOR: extern "C" fn() = {
     extern "C" fn ctor() {
         #[cfg(target_os = "linux")]
         if !std::env::current_exe().is_ok_and(|path| {
-            path.file_name()
-                .is_some_and(|name| name == "discord-phoenix" || name == "DiscordDevelopment")
+            path.file_name().is_some_and(|name| {
+                name == "discord-phoenix"
+                    || name == "DiscordDevelopment"
+                    || std::fs::File::open(path.with_file_name("discord-packaging.json"))
+                        .ok()
+                        .and_then(|file| {
+                            serde_json::from_reader::<_, serde_json::Value>(std::io::BufReader::new(file.take(1 << 20)))
+                                .ok()
+                        })
+                        .is_some_and(|packaging| {
+                            packaging["runtime_executable"].as_str().is_some_and(|exe| name == exe)
+                        })
+            })
         }) {
             return;
         }
@@ -350,7 +361,8 @@ static CTOR: extern "C" fn() = {
     extern "C" fn ctor() {
         if !std::env::current_exe().is_ok_and(|path| {
             path.file_name()
-                .is_some_and(|name| name == "Discord" || name == "Discord Development")
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("Discord") && !name.contains("Helper"))
                 && path.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS"))
         }) {
             return;
@@ -384,6 +396,35 @@ pub(crate) fn home() -> PathBuf {
         }
         let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
         home.join(".local/share/equicord")
+    }
+}
+
+pub(crate) fn phoenix_home() -> Option<PathBuf> {
+    if let Some(installed) = std::env::current_exe().ok().and_then(|exe| {
+        exe.ancestors()
+            .find(|dir| {
+                dir.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("phoenix-"))
+            })
+            .map(|dir| dir.with_file_name("phoenix"))
+    }) {
+        return Some(installed);
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA").map(|root| PathBuf::from(root).join("DiscordPhoenix"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+            .map(|config| config.join("discord-phoenix"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support/libdiscord"))
     }
 }
 
