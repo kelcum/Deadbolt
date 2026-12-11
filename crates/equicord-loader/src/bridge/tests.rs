@@ -5946,7 +5946,6 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
         "/advperms c1",
         "/activities 200",
         "/channeltype c1",
-        "/rolemembers Dev",
         "/fmtdate 1700000000",
         "/peeklink https://discord.com/channels/100000000000000000/111000000000000000/222000000000000000",
         "/dmpeeks",

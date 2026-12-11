@@ -6,6 +6,7 @@ pub mod block_krisp;
 pub mod blur_nsfw;
 pub mod bypass_pin_prompt;
 pub mod cleaner_channel_groups;
+pub mod clickable_roles;
 pub mod collapsible_ui;
 pub mod color_sighted;
 #[cfg(windows)]

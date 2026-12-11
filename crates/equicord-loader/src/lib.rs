@@ -188,6 +188,7 @@ fn on_attach() {
         status.push(patches::color_sighted::install(host));
         status.push(patches::no_role_headers::install(host));
         status.push(patches::force_owner_crown::install(host));
+        status.push(patches::clickable_roles::install(host));
         status.push(patches::alt_krisp_switch::install(host));
         status.push(patches::mic_loopback_tester::install(host));
         status.extend(patches::collapsible_ui::install(host));
