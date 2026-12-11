@@ -808,22 +808,164 @@ fn prepare_hover_arm64(
     Ok((default, offset, behaviour, scroll, size))
 }
 
-fn prepare_overlay(image: &Image, style_mut: usize) -> Result<(usize, usize), String> {
-    // Phoenix calls deferred() out of line once and boxes the result right after.
-    let sites: Vec<usize> = image
-        .locations_at_column(b"elements/deferred.rs", 27)
-        .into_iter()
-        .flat_map(|location| image.lea_refs(location))
-        .filter_map(|site| image.function_start(site))
-        .flat_map(|deferred| modal::callers(image, deferred))
-        .collect();
-    let [site] = sites[..] else {
-        return Err(format!("deferred() caller not unique ({} matches)", sites.len()));
+fn references_deferred_vtable(image: &Image, function: usize, methods: &[usize]) -> bool {
+    let Some(code) = image.code() else {
+        return false;
+    };
+    let Some((start, end)) = image.function_bounds(function) else {
+        return false;
+    };
+    let word = |at: usize| {
+        image
+            .read(at, 8)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(usize::from_le_bytes)
+    };
+    let check_vtable = |vtable: usize| -> bool {
+        if word(vtable + 0x10) != Some(8) {
+            return false;
+        }
+        [0x20, 0x28].into_iter().any(|slot| {
+            let Some(mut target) = word(vtable + slot) else {
+                return false;
+            };
+            if !(code.base..code.base + code.size).contains(&target) {
+                return false;
+            }
+            if image.arm64 {
+                if let Ok(first) = decode_arm64(image, target, 4) {
+                    if let [(_, Ins::B(real))] = first[..] {
+                        target = real;
+                    }
+                }
+            } else if let Some(bytes) = image.read(target, 0x10) {
+                let thunk = Decoder::with_ip(64, bytes, target as u64, DecoderOptions::NONE).decode();
+                if thunk.mnemonic() == Mnemonic::Jmp {
+                    target = locate::branch_target(image, &thunk).unwrap_or(target);
+                }
+            }
+            if methods.contains(&target) {
+                return true;
+            }
+            image
+                .function_bounds(target)
+                .and_then(|(s, e)| direct_calls(image, s, e - s, false).ok())
+                .is_some_and(|calls| calls.iter().any(|call| methods.contains(call)))
+        })
     };
     if image.arm64 {
-        let into_any = *direct_calls(image, site + 4, 0x3c, false)?
-            .first()
-            .ok_or("Deferred into_any missing")?;
+        let Ok(insns) = decode_arm64(image, start, end - start) else {
+            return false;
+        };
+        return insns.windows(2).any(|pair| {
+            let [(_, Ins::Adrp { rd, page }), (
+                _,
+                Ins::Add {
+                    rn, imm, flags: false, ..
+                },
+            )] = pair
+            else {
+                return false;
+            };
+            rn == rd && *imm >= 0 && check_vtable(page.wrapping_add(*imm as usize))
+        });
+    }
+    let Some(bytes) = image.read(start, end - start) else {
+        return false;
+    };
+    Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+        .into_iter()
+        .filter(|ins| ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand())
+        .any(|ins| check_vtable(ins.ip_rel_memory_address() as usize))
+}
+
+fn is_deferred_into_any(image: &Image, candidate: usize, methods: &[usize]) -> bool {
+    if references_deferred_vtable(image, candidate, methods) {
+        return true;
+    }
+    let Some((start, end)) = image.function_bounds(candidate) else {
+        return false;
+    };
+    let mut callees = direct_calls(image, start, end - start, true).unwrap_or_default();
+    // Also follow a single tail call if Deferred::into_any jumps straight to AnyElement::new.
+    if callees.is_empty() {
+        if image.arm64 {
+            if let Ok(insns) = decode_arm64(image, start, end - start) {
+                if let Some(&(_, Ins::B(target))) = insns.last() {
+                    if target < start || target >= end {
+                        callees.push(target);
+                    }
+                }
+            }
+        } else if let Some(bytes) = image.read(start, end - start) {
+            if let Some(ins) = Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+                .into_iter()
+                .filter(|ins| ins.mnemonic() == Mnemonic::Jmp)
+                .last()
+            {
+                if let Some(target) = locate::branch_target(image, &ins) {
+                    if target < start || target >= end {
+                        callees.push(target);
+                    }
+                }
+            }
+        }
+    }
+    matches!(callees[..], [callee] if references_deferred_vtable(image, callee, methods))
+}
+
+fn prepare_overlay(image: &Image, style_mut: usize) -> Result<(usize, usize), String> {
+    let mut methods: Vec<usize> = [45, 39]
+        .into_iter()
+        .flat_map(|col| image.locations_at_column(b"elements/deferred.rs", col))
+        .flat_map(|location| image.lea_refs(location))
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    methods.sort_unstable();
+    methods.dedup();
+    if methods.is_empty() {
+        return Err("Deferred element methods missing".to_owned());
+    }
+    // Phoenix calls deferred() once (either out of line or inlined into its caller)
+    // and boxes the returned Deferred into an AnyElement right after.
+    let mut candidates = Vec::new();
+    for location in image.locations_at_column(b"elements/deferred.rs", 27) {
+        for site in image.lea_refs(location) {
+            let after = direct_calls(image, site, 0x80, true)?;
+            match after.as_slice() {
+                // deferred() was inlined: first call converts the child, second boxes Deferred.
+                [_, into_any, ..] => candidates.push(*into_any),
+                // deferred() is out of line: its caller boxes the returned Deferred next.
+                [_] => {
+                    let Some(deferred) = image.function_start(site) else {
+                        continue;
+                    };
+                    for call_site in modal::callers(image, deferred) {
+                        let next = if image.arm64 {
+                            direct_calls(image, call_site + 4, 0x3c, true)?.into_iter().next()
+                        } else {
+                            direct_calls(image, call_site, 0x40, true)?.into_iter().nth(1)
+                        };
+                        if let Some(into_any) = next {
+                            candidates.push(into_any);
+                        }
+                    }
+                }
+                [] => {}
+            }
+        }
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+    let into_any = choose(candidates, Survivors::One, |candidate| {
+        if is_deferred_into_any(image, candidate, &methods) {
+            Ok(candidate)
+        } else {
+            Err(format!("{candidate:#x} does not box Deferred"))
+        }
+    })
+    .named("Deferred into_any")?;
+    if image.arm64 {
         let loads: Vec<usize> = decode_arm64(image, style_mut, 0x40)?
             .into_iter()
             .take_while(|&(_, ins)| !matches!(ins, Ins::Ret))
@@ -842,12 +984,6 @@ fn prepare_overlay(image: &Image, style_mut: usize) -> Result<(usize, usize), St
             _ => Err("Div style accessor changed".to_owned()),
         };
     }
-    let code = image.read(site, 0x40).ok_or("deferred() caller outside image")?;
-    let into_any = Decoder::with_ip(64, code, site as u64, DecoderOptions::NONE)
-        .into_iter()
-        .skip(1)
-        .find_map(|ins| locate::call_target(image, &ins))
-        .ok_or("Deferred into_any missing")?;
     let code = image.read(style_mut, 0x40).ok_or("Div style accessor outside image")?;
     let loads: Vec<usize> = Decoder::with_ip(64, code, style_mut as u64, DecoderOptions::NONE)
         .into_iter()
