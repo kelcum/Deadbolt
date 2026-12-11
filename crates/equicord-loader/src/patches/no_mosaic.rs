@@ -1,24 +1,24 @@
-use std::collections::BTreeSet;
-#[cfg(target_arch = "aarch64")]
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::locate::{functions_referencing, read_u32};
-#[cfg(target_arch = "aarch64")]
+use iced_x86::{Mnemonic, OpKind, Register};
+
+use super::locate::{
+    decode_movz_w, external_callees_of, functions_referencing, read_u32, read_vtable_fn, x86_calls, x86_code, x86_entry,
+};
 use crate::api::settings_model;
+use crate::utils::arguments::{self, Abi};
 use crate::utils::arm64::{self, Ins};
-#[cfg(target_arch = "aarch64")]
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
-#[cfg(target_arch = "aarch64")]
 static NO_MOSAIC_TRAMP: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static NO_MOSAIC_ALLOC: AtomicUsize = AtomicUsize::new(0);
-#[cfg(target_arch = "aarch64")]
 static NO_MOSAIC_DEALLOC: AtomicUsize = AtomicUsize::new(0);
 
+const ALIGN: usize = 8;
+
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub struct NoMosaicTargets {
     pub layout_mosaic: usize,
     pub host_alloc: usize,
@@ -26,7 +26,6 @@ pub struct NoMosaicTargets {
 }
 
 #[repr(C)]
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 struct RawVec<T> {
     cap: usize,
     ptr: *mut T,
@@ -35,7 +34,6 @@ struct RawVec<T> {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 struct MosaicCol {
     idx_cap: usize,
     idx_ptr: *mut usize,
@@ -46,7 +44,6 @@ struct MosaicCol {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 struct MosaicRow {
     cols_cap: usize,
     cols_ptr: *mut MosaicCol,
@@ -56,90 +53,214 @@ struct MosaicRow {
     _pad: [u8; 3],
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostCall {
+    Alloc,
+    Dealloc,
+}
+
+fn x86_host_calls(image: &Image, abi: Abi, start: usize, end: usize) -> Vec<(HostCall, usize)> {
+    let args = match abi {
+        Abi::Win64 => [Register::RCX, Register::RDX, Register::R8],
+        Abi::SysV | Abi::Arm64 => [Register::RDI, Register::RSI, Register::RDX],
+    };
+    let mut known: BTreeMap<Register, u64> = BTreeMap::new();
+    let mut pushed = None;
+    let mut out = Vec::new();
+    for ins in x86_code(image, start, end) {
+        let written =
+            (ins.op_count() > 0 && ins.op0_kind() == OpKind::Register).then(|| ins.op0_register().full_register());
+        match ins.mnemonic() {
+            Mnemonic::Push if ins.op0_kind() != OpKind::Register => {
+                pushed = Some(ins.immediate(0));
+                continue;
+            }
+            Mnemonic::Pop => {
+                if let (Some(reg), Some(value)) = (written, pushed) {
+                    known.insert(reg, value);
+                }
+            }
+            Mnemonic::Mov if ins.op1_kind() == OpKind::Register => {
+                let value = known.get(&ins.op1_register().full_register()).copied();
+                if let Some(reg) = written {
+                    match value {
+                        Some(value) => known.insert(reg, value),
+                        None => known.remove(&reg),
+                    };
+                }
+            }
+            Mnemonic::Mov
+                if matches!(
+                    ins.op1_kind(),
+                    OpKind::Immediate32 | OpKind::Immediate32to64 | OpKind::Immediate64
+                ) =>
+            {
+                if let Some(reg) = written {
+                    known.insert(reg, ins.immediate(1));
+                }
+            }
+            Mnemonic::Call => {
+                let target = match ins.op0_kind() {
+                    OpKind::NearBranch64 => Some(ins.near_branch_target() as usize),
+                    OpKind::Memory if ins.is_ip_rel_memory_operand() => {
+                        read_vtable_fn(image, ins.ip_rel_memory_address() as usize)
+                    }
+                    _ => None,
+                };
+                let value = |reg: Register| known.get(&reg).copied();
+                if let Some(target) = target {
+                    if value(args[0]) == Some(ALIGN as u64) && value(args[1]).is_some() {
+                        out.push((HostCall::Alloc, target));
+                    } else if value(args[2]) == Some(ALIGN as u64) && value(args[1]).is_some() {
+                        out.push((HostCall::Dealloc, target));
+                    }
+                }
+                known.clear();
+            }
+            _ => {
+                if let Some(reg) = written {
+                    known.remove(&reg);
+                }
+            }
+        }
+        pushed = None;
+    }
+    out
+}
+
+fn arm64_host_call(image: &Image, thunk: usize) -> Option<(HostCall, usize)> {
+    let mut known = BTreeMap::new();
+    let mut pc = thunk;
+    for _ in 0..6 {
+        match arm64::decode(read_u32(image, pc)?, pc) {
+            Ins::B(target) => {
+                let value = |reg: u8| known.get(&reg).copied();
+                if value(0) == Some(ALIGN) && value(1).is_some() {
+                    return Some((HostCall::Alloc, target));
+                }
+                if value(2) == Some(ALIGN) && value(1).is_some() {
+                    return Some((HostCall::Dealloc, target));
+                }
+                pc = target;
+                continue;
+            }
+            Ins::Load { rt, rn, .. } if rt == rn => {}
+            word => {
+                if let Some((rd, imm, 0)) = read_u32(image, pc).and_then(decode_movz_w) {
+                    known.insert(rd, usize::from(imm));
+                } else if !matches!(word, Ins::Nop) {
+                    return None;
+                }
+            }
+        }
+        pc += 4;
+    }
+    None
+}
+
 pub fn locate_no_mosaic(image: &Image) -> Result<NoMosaicTargets, String> {
-    let notice_fns: Vec<usize> = functions_referencing(image, b"mosaicclip-message-notice")
-        .into_iter()
-        .collect();
-    if notice_fns.len() < 2 {
-        return Err(format!("mosaicclip-message-notice callers < 2 ({})", notice_fns.len()));
+    let notices = functions_referencing(image, b"clip-message-notice");
+    if notices.is_empty() {
+        return Err("clip-message-notice not found".to_owned());
     }
-
-    // Collect depth-1 and depth-2 callees per notice function, then intersect and filter for `cmp x1, #4`.
-    let mut sets: Vec<BTreeSet<usize>> = Vec::with_capacity(notice_fns.len());
-    for &f in &notice_fns {
-        let mut reachable = BTreeSet::new();
-        if let Some((s, e)) = image.function_bounds(f) {
-            for (_, c1) in image.calls_in(s, e) {
-                reachable.insert(c1);
-                if let Some((s2, e2)) = image.function_bounds(c1) {
-                    for (_, c2) in image.calls_in(s2, e2) {
-                        reachable.insert(c2);
-                    }
-                }
-            }
+    let callees = |func: usize| -> Vec<usize> {
+        if image.arm64 {
+            return external_callees_of(image, func);
         }
-        sets.push(reachable);
-    }
-
-    let mut common = sets[0].clone();
-    for s in &sets[1..] {
-        common.retain(|x| s.contains(x));
-    }
-
-    // `cmp x1, #4` = `subs xzr, x1, #4` = `0xf100_103f`.
-    const CMP_X1_4: u32 = 0xf100_103f;
-    let mut candidates = Vec::new();
-    for f in common {
-        let Some((s, e)) = image.function_bounds(f) else {
-            continue;
+        image
+            .function_bounds(func)
+            .map(|(start, end)| x86_calls(image, start, end))
+            .unwrap_or_default()
+    };
+    let switches_on_four = |func: usize| -> bool {
+        let Some((start, end)) = image.function_bounds(func) else {
+            return false;
         };
-        let mut pc = s;
-        while pc + 4 <= e {
-            if read_u32(image, pc) == Some(CMP_X1_4) {
-                candidates.push(f);
-                break;
-            }
-            pc += 4;
-        }
-    }
-    let [layout_mosaic] = candidates[..] else {
-        return Err(format!("layout_mosaic not unique ({} matches)", candidates.len()));
-    };
-
-    // Locate host_alloc (via tiny 8-byte `mov w0, #0x20; b host_alloc` thunk called by layout_mosaic)
-    // and host_dealloc (`mov w1, #0x40; bl host_dealloc` inside layout_mosaic).
-    let Some((ms, me)) = image.function_bounds(layout_mosaic) else {
-        return Err("layout_mosaic missing bounds".to_owned());
-    };
-    const MOV_W0_0X20: u32 = 0x5280_0400; // movz w0, #0x20
-    const MOV_W1_0X40: u32 = 0x5280_0801; // movz w1, #0x40
-
-    let mut allocs = Vec::new();
-    let mut deallocs = Vec::new();
-    for (call_site, callee) in image.calls_in(ms, me) {
-        if let Some((ts, te)) = image.function_bounds(callee) {
-            if te - ts == 8 && read_u32(image, ts) == Some(MOV_W0_0X20) {
-                if let Some(w1) = read_u32(image, ts + 4) {
-                    if let Ins::B(dest) = arm64::decode(w1, ts + 4) {
-                        allocs.push(dest);
+        if image.arm64 {
+            let words: Vec<Ins> = (start..end)
+                .step_by(4)
+                .filter_map(|pc| Some(arm64::decode(read_u32(image, pc)?, pc)))
+                .collect();
+            return words.windows(10).any(|w| {
+                matches!(
+                    w[0],
+                    Ins::Add {
+                        rd: 31,
+                        imm: -4,
+                        flags: true,
+                        ..
                     }
+                ) && w[1..].iter().any(|ins| matches!(ins, Ins::Br(_)))
+            });
+        }
+        let body = x86_code(image, start, end);
+        body.windows(8).any(|w| {
+            w[0].mnemonic() == Mnemonic::Cmp
+                && w[0].op0_kind() == OpKind::Register
+                && w[0].op1_kind() == OpKind::Immediate8to64
+                && w[0].immediate(1) == 4
+                && w[1].mnemonic() == Mnemonic::Ja
+                && w[2..]
+                    .iter()
+                    .any(|ins| ins.mnemonic() == Mnemonic::Jmp && ins.op0_kind() == OpKind::Register)
+        })
+    };
+    let mut seen = BTreeSet::new();
+    let mut frontier: Vec<usize> = notices.into_iter().collect();
+    let mut layouts = BTreeSet::new();
+    for _ in 0..2 {
+        let mut next = Vec::new();
+        for func in frontier {
+            for callee in callees(func) {
+                if seen.insert(callee) {
+                    if switches_on_four(callee) {
+                        layouts.insert(callee);
+                    }
+                    next.push(callee);
                 }
             }
         }
-        if call_site >= ms + 4 && read_u32(image, call_site - 4) == Some(MOV_W1_0X40) {
-            if let Some((ds, de)) = image.function_bounds(callee) {
-                if de - ds <= 0x10 {
-                    deallocs.push(callee);
-                }
-            }
-        }
+        frontier = next;
     }
-    allocs.sort_unstable();
-    allocs.dedup();
-    deallocs.sort_unstable();
-    deallocs.dedup();
-    let ([host_alloc], [host_dealloc]) = (allocs.as_slice(), deallocs.as_slice()) else {
+    let layouts: Vec<usize> = layouts.into_iter().collect();
+    let [layout_mosaic] = layouts[..] else {
+        return Err(format!("layout_mosaic not unique ({} matches)", layouts.len()));
+    };
+
+    let (start, end) = image
+        .function_bounds(layout_mosaic)
+        .ok_or("layout_mosaic has no bounds")?;
+    let calls: Vec<(HostCall, usize)> = if image.arm64 {
+        external_callees_of(image, layout_mosaic)
+            .into_iter()
+            .filter_map(|thunk| arm64_host_call(image, thunk))
+            .collect()
+    } else {
+        let abi = arguments::abi(image).map_err(|refusal| refusal.describe("layout_mosaic"))?;
+        let mut calls = x86_host_calls(image, abi, start, end);
+        // Windows keeps the cleanup that frees the rows in funclets right after the function.
+        let mut at = end;
+        while let Some((funclet, next)) = image.function_bounds(at).filter(|&(s, _)| s == at).filter(|&(s, _)| {
+            x86_code(image, s, s + 5)
+                .first()
+                .is_some_and(|ins| ins.memory_base() == Register::RSP && ins.op1_register() == Register::RDX)
+        }) {
+            calls.extend(x86_host_calls(image, abi, funclet, next));
+            at = next;
+        }
+        calls
+    };
+    let unique = |kind: HostCall| -> Vec<usize> {
+        calls
+            .iter()
+            .filter(|(k, _)| *k == kind)
+            .map(|&(_, target)| target)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    };
+    let (allocs, deallocs) = (unique(HostCall::Alloc), unique(HostCall::Dealloc));
+    let (&[host_alloc], &[host_dealloc]) = (allocs.as_slice(), deallocs.as_slice()) else {
         return Err(format!(
             "NoMosaic host allocators not unique (alloc={}, dealloc={})",
             allocs.len(),
@@ -148,10 +269,94 @@ pub fn locate_no_mosaic(image: &Image) -> Result<NoMosaicTargets, String> {
     };
 
     Ok(NoMosaicTargets {
-        layout_mosaic,
-        host_alloc: *host_alloc,
-        host_dealloc: *host_dealloc,
+        layout_mosaic: x86_entry(image, layout_mosaic, 4)?,
+        host_alloc,
+        host_dealloc,
     })
+}
+
+fn single_rows(
+    out: *mut RawVec<MosaicRow>,
+    ratios: *const f32,
+    len: usize,
+    max_width: f32,
+    layout: impl Fn(*mut RawVec<MosaicRow>, *const f32, usize, f32),
+) -> bool {
+    let alloc_addr = NO_MOSAIC_ALLOC.load(Ordering::Relaxed);
+    let dealloc_addr = NO_MOSAIC_DEALLOC.load(Ordering::Relaxed);
+    if !settings_model::get_or("plugins.NoMosaic.enabled", false)
+        || ratios.is_null()
+        || out.is_null()
+        || len <= 1
+        || len > 128
+        || alloc_addr == 0
+        || dealloc_addr == 0
+    {
+        return false;
+    }
+
+    // SAFETY: both were read from layout_mosaic's own calls to Phoenix's allocator, (align, size) and (ptr, size, align).
+    let host_alloc: extern "C-unwind" fn(usize, usize) -> *mut u8 = unsafe { std::mem::transmute(alloc_addr) };
+    // SAFETY: as above.
+    let host_dealloc: extern "C-unwind" fn(*mut u8, usize, usize) = unsafe { std::mem::transmute(dealloc_addr) };
+    let row_size = core::mem::size_of::<MosaicRow>();
+    let out_bytes = len * row_size;
+    let out_ptr = host_alloc(ALIGN, out_bytes) as *mut MosaicRow;
+    if out_ptr.is_null() {
+        return false;
+    }
+
+    let mut built = 0usize;
+    for i in 0..len {
+        let mut tmp = RawVec::<MosaicRow> {
+            cap: 0,
+            ptr: core::ptr::null_mut(),
+            len: 0,
+        };
+        // Bound each single-item row's width by its aspect ratio * 350px (matching Discord's
+        // non-mosaic thumbnail sizing) so portrait/square/landscape images keep distinct widths.
+        // SAFETY: `ratios` holds `len` floats.
+        let ratio = unsafe { *ratios.add(i) };
+        let item_max_width = if ratio.is_finite() && ratio > 0.05 {
+            (ratio * 350.0).min(max_width).max(160.0)
+        } else {
+            max_width
+        };
+        // SAFETY: as above, one ratio from index `i`.
+        layout(&mut tmp, unsafe { ratios.add(i) }, 1, item_max_width);
+        if tmp.len == 1 && !tmp.ptr.is_null() {
+            // SAFETY: Phoenix returned one initialized row in a buffer of `tmp.cap` rows, `out_ptr` has room for `len`.
+            unsafe {
+                let row = *tmp.ptr;
+                if row.cols_len >= 1 && !row.cols_ptr.is_null() {
+                    let col = &*row.cols_ptr;
+                    if col.idx_len >= 1 && !col.idx_ptr.is_null() {
+                        *col.idx_ptr = i;
+                    }
+                }
+                *out_ptr.add(built) = row;
+            }
+            built += 1;
+        }
+        if !tmp.ptr.is_null() && tmp.cap > 0 {
+            host_dealloc(tmp.ptr as *mut u8, tmp.cap * row_size, ALIGN);
+        }
+    }
+
+    if built == 0 {
+        host_dealloc(out_ptr as *mut u8, out_bytes, ALIGN);
+        return false;
+    }
+
+    // SAFETY: `out` is the caller's sret slot for a Vec<MosaicRow>.
+    unsafe {
+        *out = RawVec {
+            cap: len,
+            ptr: out_ptr,
+            len: built,
+        };
+    }
+    true
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -187,87 +392,42 @@ extern "C" {
 #[no_mangle]
 extern "C" fn eq_no_mosaic_detour(ratios: *const f32, len: usize, sret: *mut RawVec<MosaicRow>, max_width: f32) {
     let tramp = NO_MOSAIC_TRAMP.load(Ordering::Acquire);
-    let alloc_addr = NO_MOSAIC_ALLOC.load(Ordering::Relaxed);
-    let dealloc_addr = NO_MOSAIC_DEALLOC.load(Ordering::Relaxed);
-    if !settings_model::get_or("plugins.NoMosaic.enabled", false)
-        || ratios.is_null()
-        || sret.is_null()
-        || len <= 1
-        || len > 128
-        || alloc_addr == 0
-        || dealloc_addr == 0
-    {
-        unsafe { eq_call_no_mosaic_tramp(tramp, sret, ratios, len, max_width) };
-        return;
-    }
-
-    let host_alloc: extern "C" fn(usize) -> *mut u8 = unsafe { std::mem::transmute(alloc_addr) };
-    let host_dealloc: extern "C" fn(*mut u8, usize) = unsafe { std::mem::transmute(dealloc_addr) };
-    let out_bytes = len * core::mem::size_of::<MosaicRow>();
-    let out_ptr = host_alloc(out_bytes) as *mut MosaicRow;
-    if out_ptr.is_null() {
-        unsafe { eq_call_no_mosaic_tramp(tramp, sret, ratios, len, max_width) };
-        return;
-    }
-
-    let mut built = 0usize;
-    for i in 0..len {
-        let mut tmp = RawVec::<MosaicRow> {
-            cap: 0,
-            ptr: core::ptr::null_mut(),
-            len: 0,
-        };
-        // Bound each single-item row's width by its aspect ratio * 350px (matching Discord's
-        // non-mosaic thumbnail sizing) so portrait/square/landscape images keep distinct widths.
-        let ratio = unsafe { *ratios.add(i) };
-        let item_max_width = if ratio.is_finite() && ratio > 0.05 {
-            (ratio * 350.0).min(max_width).max(160.0)
-        } else {
-            max_width
-        };
-        unsafe { eq_call_no_mosaic_tramp(tramp, &mut tmp, ratios.add(i), 1, item_max_width) };
-        if tmp.len == 1 && !tmp.ptr.is_null() {
-            unsafe {
-                let row = *tmp.ptr;
-                if row.cols_len >= 1 && !row.cols_ptr.is_null() {
-                    let col = &*row.cols_ptr;
-                    if col.idx_len >= 1 && !col.idx_ptr.is_null() {
-                        *col.idx_ptr = i;
-                    }
-                }
-                *out_ptr.add(built) = row;
-                built += 1;
-                if tmp.cap > 0 {
-                    host_dealloc(tmp.ptr as *mut u8, tmp.cap * core::mem::size_of::<MosaicRow>());
-                }
-            }
-        } else if !tmp.ptr.is_null() && tmp.cap > 0 {
-            host_dealloc(tmp.ptr as *mut u8, tmp.cap * core::mem::size_of::<MosaicRow>());
-        }
-    }
-
-    if built == 0 {
-        host_dealloc(out_ptr as *mut u8, out_bytes);
-        unsafe { eq_call_no_mosaic_tramp(tramp, sret, ratios, len, max_width) };
-        return;
-    }
-
-    unsafe {
-        *sret = RawVec {
-            cap: len,
-            ptr: out_ptr,
-            len: built,
-        };
+    // SAFETY: the trampoline keeps layout_mosaic's signature, the shim moves the sret pointer into x8.
+    let layout = |out, ratios, len, width| unsafe { eq_call_no_mosaic_tramp(tramp, out, ratios, len, width) };
+    if !single_rows(sret, ratios, len, max_width, layout) {
+        layout(sret, ratios, len, max_width);
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn no_mosaic_detour(
+    out: *mut RawVec<MosaicRow>,
+    ratios: *const f32,
+    len: usize,
+    max_width: f32,
+) -> *mut RawVec<MosaicRow> {
+    // SAFETY: the trampoline is set before the hook is written and keeps layout_mosaic's signature.
+    let orig: extern "C-unwind" fn(*mut RawVec<MosaicRow>, *const f32, usize, f32) -> *mut RawVec<MosaicRow> =
+        unsafe { std::mem::transmute(NO_MOSAIC_TRAMP.load(Ordering::Acquire)) };
+    if single_rows(out, ratios, len, max_width, |out, ratios, len, width| {
+        orig(out, ratios, len, width);
+    }) {
+        return out;
+    }
+    orig(out, ratios, len, max_width)
+}
+
 pub fn install(image: &Image) -> String {
+    #[cfg(target_arch = "aarch64")]
+    let detour = eq_no_mosaic_entry as *const () as usize;
+    #[cfg(target_arch = "x86_64")]
+    let detour = no_mosaic_detour as *const () as usize;
     match locate_no_mosaic(image) {
         Ok(targets) => {
             NO_MOSAIC_ALLOC.store(targets.host_alloc, Ordering::Relaxed);
             NO_MOSAIC_DEALLOC.store(targets.host_dealloc, Ordering::Relaxed);
-            match unsafe { Hook::install(targets.layout_mosaic, eq_no_mosaic_entry as *const () as usize, &NO_MOSAIC_TRAMP) } {
+            // SAFETY: `layout_mosaic` was matched by its anchors and the detour keeps its signature.
+            match unsafe { Hook::install(targets.layout_mosaic, detour, &NO_MOSAIC_TRAMP) } {
                 Ok(h) => {
                     std::mem::forget(h);
                     format!(
@@ -282,31 +442,23 @@ pub fn install(image: &Image) -> String {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
-pub fn install(_image: &Image) -> String {
-    "NoMosaic: arm64 only, mosaicclip-message-notice is not in x86 builds".to_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn locates_the_arm64_sites() {
+    fn locates_the_sites() {
         use crate::utils::pins::{Address, Pins};
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            if !image.arm64 {
-                continue;
-            }
             let at = |address: usize| Address(address - image.base);
+            let found = locate_no_mosaic(&image).ok();
             let mut pins = Pins::open(&image, "no_mosaic");
-            pins.pin(
-                "layout_mosaic",
-                locate_no_mosaic(&image).ok().map(|t| at(t.layout_mosaic)),
-            );
+            pins.pin("layout_mosaic", found.map(|t| at(t.layout_mosaic)));
+            pins.pin("host_alloc", found.map(|t| at(t.host_alloc)));
+            pins.pin("host_dealloc", found.map(|t| at(t.host_dealloc)));
         }
     }
 }
