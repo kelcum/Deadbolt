@@ -314,12 +314,20 @@ fn attach() {
     }
 }
 
+const CRASH_REPORTER_IDLE: &str = "this process is Phoenix's crash reporter, the loader stays idle";
+
+fn is_crash_reporter() -> bool {
+    std::env::var_os("DISCORD_DESKTOP_CRASH_REPORTER").is_some()
+}
+
 #[cfg(windows)]
 #[no_mangle]
 pub extern "system" fn DllMain(_module: *mut std::ffi::c_void, reason: u32, _reserved: *mut std::ffi::c_void) -> i32 {
     const DLL_PROCESS_ATTACH: u32 = 1;
     if reason == DLL_PROCESS_ATTACH {
-        if first_loader_in_this_process() {
+        if is_crash_reporter() {
+            std::thread::spawn(|| log(CRASH_REPORTER_IDLE));
+        } else if first_loader_in_this_process() {
             patches::relaunch::wait_for_previous();
             attach();
         } else {
@@ -379,6 +387,10 @@ static CTOR: extern "C" fn() = {
         }) {
             return;
         }
+        if is_crash_reporter() {
+            log(CRASH_REPORTER_IDLE);
+            return;
+        }
         attach();
     }
     ctor
@@ -395,6 +407,10 @@ static CTOR: extern "C" fn() = {
                 .is_some_and(|name| name.starts_with("Discord") && !name.contains("Helper"))
                 && path.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS"))
         }) {
+            return;
+        }
+        if is_crash_reporter() {
+            log(CRASH_REPORTER_IDLE);
             return;
         }
         // Phoenix re-execs itself with its malloc settings unless this is set.

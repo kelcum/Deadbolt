@@ -772,9 +772,9 @@ const ROW_STRIDE: f32 = CARD_HEIGHT + ROW_GAP;
 const OVERSCAN_ROWS: usize = 8;
 const PLUGINS_HEADER_ESTIMATE: f32 = 440.0;
 const VIRTUALIZE_THRESHOLD_ROWS: usize = 24;
+const SWITCH_LEFT_PADDING: f32 = 24.0;
 
 fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled: bool) -> Div {
-    // The Mana switch draws about 9px left of its box.
     // The Mana button only catches the click; the bare icon is drawn over it.
     let icon = g.hover_icon(
         if meta.has_settings {
@@ -796,11 +796,10 @@ fn card_fast(g: &Gpui, plugin: &'static Plugin, meta: &'static CardMeta, enabled
         Some(button) => overlay(g, button, icon),
         None => icon,
     };
-    // The switch keeps empty room on its left, so the icon moves toward it instead.
-    let icon = g.style(icon, |style| style.px::<1>(style.layout.inset + 24, 7.0));
+    let icon = g.style(icon, |style| style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING));
     #[cfg(any(windows, target_os = "macos"))]
     let source_icon = g.style(g.image(meta.source_badge, 20.0), |style| {
-        style.px::<1>(style.layout.inset + 24, 4.0);
+        style.px::<1>(style.layout.inset + 24, SWITCH_LEFT_PADDING);
     });
     #[cfg(not(any(windows, target_os = "macos")))]
     let source_icon = g.div();
