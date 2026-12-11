@@ -12,9 +12,11 @@ use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::image::{choose, Image, Survivors};
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
+#[cfg(any(windows, target_os = "linux"))]
+pub use locate::abi;
 pub use locate::{
-    abi, anchor, asset_loader, branch_target, call_target, install, mana_asset_loader, readiness, sidebar,
-    SharedString, Sidebar,
+    anchor, asset_loader, branch_target, call_target, install, mana_asset_loader, readiness, sidebar, SharedString,
+    Sidebar,
 };
 use locate::{Basics, Builders, RasterArg, Style, BASICS, PREPARED};
 pub use modal::{
