@@ -36,54 +36,86 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use iced_x86::{Code, Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
+
 use crate::api::settings_model;
 use crate::components::gpui::{self, Gpui};
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
+#[cfg(target_arch = "aarch64")]
 static CALL_IDLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static UNLIMITED_ACC_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static PIN_A_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static PIN_B_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static SCREENSHARE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static CODEC_OFFERS_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static NO_RPC_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static AMP_TO_PERC_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static AMP_TO_PERC_INNER: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static KRISP_INIT_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static NO_MOSAIC_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static NO_MOSAIC_ALLOC: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static NO_MOSAIC_DEALLOC: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static APP_VISIBLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static VIDEO_VISIBLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static CALLS_VIS_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static VIDEO_POLICY_VIS_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static UPLOAD_BTN_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static TYPING_DOTS_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static PULSE_ANIM_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static GIF_PASTE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static TOGGLE_FOLDER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SET_FOLDER_EXP_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static COLLAPSE_ALL_FOLDERS_FN: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static MAC_OPEN_URL_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static PLATFORM_OPEN_URL_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static BLUR_NSFW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static GIF_LOAD_FAVS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static GIF_PICKER_NEW_START: AtomicUsize = AtomicUsize::new(0);
 static GIF_PICKER_NEW_END: AtomicUsize = AtomicUsize::new(0);
 static GIF_PICKER_MODE_OFF: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static GIF_PICKER_NEW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static COLOR_SIGHTED_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROLE_HEADER_HEIGHT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROLE_HEADER_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static ALT_KRISP_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static VOICE_PROC_PATCH_FN: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static ALT_KRISP_ACTIVE: AtomicBool = AtomicBool::new(true);
 static SET_MIC_TEST_FN: AtomicUsize = AtomicUsize::new(0);
 static MIC_TEST_ACTIVE: AtomicBool = AtomicBool::new(false);
 static GUILD_BAR_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CHANNEL_LIST_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static HEADER_BAR_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "aarch64")]
 static USER_AREA_PANEL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static RESOLVE_FONT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static NATIVE_AUDIO_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -92,15 +124,20 @@ static FONT_LOADER_ENABLED: AtomicBool = AtomicBool::new(false);
 static FONT_LOADER_CODE: AtomicBool = AtomicBool::new(false);
 static FONT_LOADER_FAMILY: AtomicPtr<&'static str> = AtomicPtr::new(std::ptr::null_mut());
 static FONT_INTERNED: Mutex<Option<HashMap<String, &'static &'static str>>> = Mutex::new(None);
+#[cfg(target_os = "macos")]
 static FONT_REGISTERED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 // Live-patchable `mov w8, #0x43480000` (200.0f32) addresses for VolumeBooster:
 // UI sliders operate in perceptual %, while backend voice setters clamp linear amplitude %.
+#[cfg(target_arch = "aarch64")]
 static VOL_PERCEPTUAL_SITES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+#[cfg(target_arch = "aarch64")]
 static VOL_AMPLITUDE_SITES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 // Live-patchable `fmov s1, #2.0` (`0x1e201001`) addresses for UnlockedAvatarZoom.
+#[cfg(target_arch = "aarch64")]
 static ZOOM_CLAMP_SITES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 // Live-patchable `(addr, orig_word, enabled_word)` for CleanerChannelGroups.
+#[cfg(target_arch = "aarch64")]
 static CLEANER_GROUPS_SITE: Mutex<Option<(usize, u32, u32)>> = Mutex::new(None);
 // Live-patchable `(addr, orig_word, enabled_word)` for PlainFolderIcon.
 static PLAIN_FOLDER_SITE: Mutex<Option<(usize, u32, u32)>> = Mutex::new(None);
@@ -152,6 +189,26 @@ fn adrp_add_targets(image: &Image, start: usize, end: usize) -> Vec<(usize, usiz
     out
 }
 
+fn address_loads(image: &Image, start: usize, end: usize) -> Vec<(usize, usize)> {
+    if image.arm64 {
+        return adrp_add_targets(image, start, end);
+    }
+    x86_code(image, start, end)
+        .into_iter()
+        .filter(|ins| ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand())
+        .map(|ins| (ins.ip() as usize, ins.ip_rel_memory_address() as usize))
+        .collect()
+}
+
+fn x86_code(image: &Image, start: usize, end: usize) -> Vec<Instruction> {
+    let Some(bytes) = end.checked_sub(start).and_then(|len| image.read(start, len)) else {
+        return Vec::new();
+    };
+    Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+        .into_iter()
+        .collect()
+}
+
 /// Follow up to 3 unconditional tail-jump (`B target`) thunks.
 fn follow_tail_branches(image: &Image, mut func: usize) -> usize {
     for _ in 0..3 {
@@ -183,6 +240,7 @@ fn follow_tail_branches(image: &Image, mut func: usize) -> usize {
 }
 
 /// Find `mov w8, #0x43480000` (200.0f32: `0x52a86908`) inside `[start, end)`.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn find_mov_w8_200f(image: &Image, start: usize, end: usize) -> Option<usize> {
     const MOV_W8_200F: u32 = 0x52a8_6908; // movz w8, #0x4348, lsl #16
     let mut pc = start;
@@ -199,6 +257,7 @@ fn find_mov_w8_200f(image: &Image, start: usize, end: usize) -> Option<usize> {
 // 1. DisableCallIdle — `CallIdleManager::arm_idle_timer`
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_disable_call_idle(image: &Image) -> Result<usize, String> {
     let f1 = functions_referencing(image, b"CallIdleManager");
     let f2 = functions_referencing(image, b"2026-10-camp-in-dm");
@@ -242,6 +301,7 @@ pub fn locate_disable_call_idle(image: &Image) -> Result<usize, String> {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn call_idle_detour(app: *const c_void, force_reset: u8) {
     if settings_model::get_or("plugins.DisableCallIdle.enabled", false) {
         return;
@@ -257,6 +317,7 @@ extern "C" fn call_idle_detour(app: *const c_void, force_reset: u8) {
 // 2. UnlimitedAccounts — `can_add_account(&mut NoticeState, count: usize) -> bool`
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
     let refs: Vec<usize> = image
         .find(b"accounts-add")
@@ -350,6 +411,7 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn can_add_account_detour(notice_state: *mut c_void, count: usize) -> u8 {
     if settings_model::get_or("plugins.UnlimitedAccounts.enabled", false) {
         let max = settings_model::value("plugins.UnlimitedAccounts.maxAccounts")
@@ -371,6 +433,7 @@ extern "C" fn can_add_account_detour(notice_state: *mut c_void, count: usize) ->
 // 3. BypassPinPrompt — both `pin_message_shared::toggle` dispatchers (`w2 = 1`)
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_bypass_pin_prompt(image: &Image) -> Result<(usize, usize), String> {
     let closure_fns: Vec<usize> = functions_referencing(
         image,
@@ -414,6 +477,7 @@ pub fn locate_bypass_pin_prompt(image: &Image) -> Result<(usize, usize), String>
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn pin_a_detour(a0: usize, a1: usize, skip_confirm: usize, a3: usize, a4: usize) -> usize {
     let skip = if settings_model::get_or("plugins.BypassPinPrompt.enabled", false) {
         1
@@ -425,6 +489,7 @@ extern "C" fn pin_a_detour(a0: usize, a1: usize, skip_confirm: usize, a3: usize,
     f(a0, a1, skip, a3, a4)
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn pin_b_detour(a0: usize, a1: usize, skip_confirm: usize, a3: usize, a4: usize) -> usize {
     let skip = if settings_model::get_or("plugins.BypassPinPrompt.enabled", false) {
         1
@@ -440,6 +505,7 @@ extern "C" fn pin_b_detour(a0: usize, a1: usize, skip_confirm: usize, a3: usize,
 // 4. LimitlessScreenshare — `can_use_stream_quality(...) -> bool`
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_limitless_screenshare(image: &Image) -> Result<usize, String> {
     let f1 = functions_referencing(image, b"2026-05-frontier-tuning");
     let f2 = functions_referencing(image, b"useStreamSettingsItems");
@@ -478,6 +544,7 @@ pub fn locate_limitless_screenshare(image: &Image) -> Result<usize, String> {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn screenshare_quality_detour(
     a0: usize,
     a1: usize,
@@ -498,6 +565,7 @@ extern "C" fn screenshare_quality_detour(
 // 5. StreamingCodecDisabler — `build_video_codec_offers(caps, len, sret x8)`
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_streaming_codec_disabler(image: &Image) -> Result<usize, String> {
     let mut hop0s = BTreeSet::new();
     for at in image.find(b"AV1H265H264VP8VP9") {
@@ -631,6 +699,7 @@ core::arch::global_asm!(
 // 6. NoRPC — `RpcServerFuture::poll` -> `Poll::Ready(())` (`0`)
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_no_rpc(image: &Image) -> Result<usize, String> {
     let fns: Vec<usize> = functions_referencing(
         image,
@@ -644,6 +713,7 @@ pub fn locate_no_rpc(image: &Image) -> Result<usize, String> {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn no_rpc_poll_detour(fut: *mut c_void, cx: *mut c_void) -> u8 {
     if settings_model::get_or("plugins.NoRPC.enabled", false) {
         // Leave generator state at 0 (Unresumed) so `drop_in_place` frees all fields cleanly.
@@ -659,6 +729,7 @@ extern "C" fn no_rpc_poll_detour(fut: *mut c_void, cx: *mut c_void) -> u8 {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub struct VolumeBoosterTargets {
     pub amp_to_perceptual_f32: usize,
     pub amp_to_perceptual_inner: usize,
@@ -666,6 +737,7 @@ pub struct VolumeBoosterTargets {
     pub amplitude_sites: Vec<usize>,
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, String> {
     let f1 = functions_referencing(image, b"USER_VOLUME");
     let f2 = functions_referencing(image, b"user-volume");
@@ -832,6 +904,7 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
     })
 }
 
+#[cfg(target_arch = "aarch64")]
 fn volume_boost_max_percent() -> f32 {
     if !settings_model::get_or("plugins.VolumeBooster.enabled", false) {
         return 200.0;
@@ -848,6 +921,7 @@ fn volume_boost_max_percent() -> f32 {
 /// Convert a perceptual volume ceiling (`200..=1000%`) into the matching linear amplitude ceiling
 /// encoded as the upper 16 bits of an IEEE-754 `f32` for `movz w8, #hi16, lsl #16` (rounded up so
 /// the backend never under-clamps the slider max; `0x4348` = `200.0f32` when disabled).
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn volume_boost_amplitude_hi16(enabled: bool, max_pct: f32) -> u32 {
     if !enabled {
         return 0x4348;
@@ -856,6 +930,7 @@ fn volume_boost_amplitude_hi16(enabled: bool, max_pct: f32) -> u32 {
     (amp.to_bits().saturating_add(0xffff) >> 16).min(0x7f7f)
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn amp_to_perceptual_detour(amp: f32) -> f32 {
     let inner = AMP_TO_PERC_INNER.load(Ordering::Relaxed);
     if inner != 0 && settings_model::get_or("plugins.VolumeBooster.enabled", false) {
@@ -868,6 +943,7 @@ extern "C" fn amp_to_perceptual_detour(amp: f32) -> f32 {
     f(amp)
 }
 
+#[cfg(target_arch = "aarch64")]
 fn apply_volume_clamps() {
     let enabled = settings_model::get_or("plugins.VolumeBooster.enabled", false);
     let max_f32 = volume_boost_max_percent();
@@ -889,6 +965,7 @@ fn apply_volume_clamps() {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 fn on_volume_setting_change(key: &str) {
     if key == "plugins.VolumeBooster.enabled" || key == "plugins.VolumeBooster.multiplier" {
         apply_volume_clamps();
@@ -899,6 +976,7 @@ fn on_volume_setting_change(key: &str) {
 // 8. BlockKrisp — `krispGlobalInit(working_dir, log_cb, log_level) -> i32`
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_block_krisp(image: &Image) -> Result<usize, String> {
     let fns: Vec<usize> = functions_referencing(image, b"krispGlobalInit: Null input argument")
         .into_iter()
@@ -909,6 +987,7 @@ pub fn locate_block_krisp(image: &Image) -> Result<usize, String> {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn krisp_init_detour(working_dir: *const c_void, log_cb: *const c_void, log_level: i32) -> i32 {
     if settings_model::get_or("plugins.BlockKrisp.enabled", false) {
         return 1;
@@ -923,16 +1002,20 @@ extern "C" fn krisp_init_detour(working_dir: *const c_void, log_cb: *const c_voi
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub struct UnlockedAvatarZoomTargets {
     pub slider_max_site: usize,
     pub set_zoom_max_site: usize,
 }
 
 const FMOV_S0_1_0: u32 = 0x1e2e_1000;
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const FMOV_S1_1_0: u32 = 0x1e2e_1001;
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const FMOV_S1_2_0: u32 = 0x1e20_1001;
 
 // Exact ARM64 FMOV S1, #imm8 encodings for integer zoom multipliers 2..=16.
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 const FMOV_S1_INT_IMM8: [u8; 15] = [
     0x00, // 2.0
     0x08, // 3.0
@@ -951,12 +1034,14 @@ const FMOV_S1_INT_IMM8: [u8; 15] = [
     0x30, // 16.0
 ];
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn encode_fmov_s1_zoom(mult: usize) -> u32 {
     let clamped = mult.clamp(2, 16);
     let imm8 = u32::from(FMOV_S1_INT_IMM8[clamped - 2]);
     0x1e20_1001u32 | (imm8 << 13)
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_unlocked_avatar_zoom(image: &Image) -> Result<UnlockedAvatarZoomTargets, String> {
     let mut crop_fns: Vec<usize> = image
         .functions_at_column(b"discord-desktop-profile/src/nav/settings/image_crop.rs", 25)
@@ -1067,6 +1152,7 @@ pub fn locate_unlocked_avatar_zoom(image: &Image) -> Result<UnlockedAvatarZoomTa
     })
 }
 
+#[cfg(target_arch = "aarch64")]
 fn avatar_zoom_multiplier() -> usize {
     if !settings_model::get_or("plugins.UnlockedAvatarZoom.enabled", false) {
         return 2;
@@ -1078,6 +1164,7 @@ fn avatar_zoom_multiplier() -> usize {
         .clamp(2, 16)
 }
 
+#[cfg(target_arch = "aarch64")]
 fn apply_avatar_zoom() {
     let insn = encode_fmov_s1_zoom(avatar_zoom_multiplier());
     let bytes = insn.to_le_bytes();
@@ -1088,6 +1175,7 @@ fn apply_avatar_zoom() {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 fn on_avatar_zoom_setting_change(key: &str) {
     if key == "plugins.UnlockedAvatarZoom.enabled" || key == "plugins.UnlockedAvatarZoom.zoomMultiplier" {
         apply_avatar_zoom();
@@ -1099,6 +1187,7 @@ fn on_avatar_zoom_setting_change(key: &str) {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub struct NoMosaicTargets {
     pub layout_mosaic: usize,
     pub host_alloc: usize,
@@ -1106,6 +1195,7 @@ pub struct NoMosaicTargets {
 }
 
 #[repr(C)]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 struct RawVec<T> {
     cap: usize,
     ptr: *mut T,
@@ -1114,6 +1204,7 @@ struct RawVec<T> {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 struct MosaicCol {
     idx_cap: usize,
     idx_ptr: *mut usize,
@@ -1124,6 +1215,7 @@ struct MosaicCol {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 struct MosaicRow {
     cols_cap: usize,
     cols_ptr: *mut MosaicCol,
@@ -1133,6 +1225,7 @@ struct MosaicRow {
     _pad: [u8; 3],
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_no_mosaic(image: &Image) -> Result<NoMosaicTargets, String> {
     let notice_fns: Vec<usize> = functions_referencing(image, b"mosaicclip-message-notice")
         .into_iter()
@@ -1342,6 +1435,7 @@ extern "C" fn eq_no_mosaic_detour(ratios: *const f32, len: usize, sret: *mut Raw
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub struct NeverPausePreviewsTargets {
     pub set_app_visible: usize,
     pub set_window_visible: usize,
@@ -1349,6 +1443,7 @@ pub struct NeverPausePreviewsTargets {
     pub video_policy_set_app_visible: Option<usize>,
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_never_pause_previews(image: &Image) -> Result<NeverPausePreviewsTargets, String> {
     // Target A: `Client::set_app_visible` via `"set_app_visible"` command table entry.
     let mut app_visible_candidates = Vec::new();
@@ -1483,6 +1578,7 @@ pub fn locate_never_pause_previews(image: &Image) -> Result<NeverPausePreviewsTa
     })
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn calls_visibility_update_detour(state: *mut c_void, popouts_visible: usize) {
     // When `popouts_visible != 0`, `window_visibility` keeps `calls_visible = true`, preventing
     // both the `"Paused to save resources"` overlay and the downstream media-engine pause.
@@ -1496,6 +1592,7 @@ extern "C" fn calls_visibility_update_detour(state: *mut c_void, popouts_visible
     f(state, effective);
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn video_policy_set_app_visible_detour(
     policy: *mut c_void,
     visible: u8,
@@ -1512,6 +1609,7 @@ extern "C" fn video_policy_set_app_visible_detour(
     f(policy, effective, now_a, now_b)
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn app_visible_detour(client: *const c_void, visible: u8) {
     let effective = if settings_model::get_or("plugins.NeverPausePreviews.enabled", false) {
         1
@@ -1523,6 +1621,7 @@ extern "C" fn app_visible_detour(client: *const c_void, visible: u8) {
     f(client, effective);
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn video_visible_detour(actor: *const c_void, visible: u8) {
     let effective = if settings_model::get_or("plugins.NeverPausePreviews.enabled", false) {
         1
@@ -1538,6 +1637,7 @@ extern "C" fn video_visible_detour(actor: *const c_void, visible: u8) {
 // 12. BetterUploadButton — `ChatPane::on_attach_click(pane, click_count, win, cx)`
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_better_upload_button(image: &Image) -> Result<usize, String> {
     let sites: Vec<usize> = image
         .find(b"CHAT_ATTACH_PLUS_BUTTON_A11Y_LABEL")
@@ -1606,6 +1706,7 @@ pub fn locate_better_upload_button(image: &Image) -> Result<usize, String> {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn upload_button_detour(pane: *mut c_void, click_count: usize, window: *mut c_void, cx: *mut c_void) {
     let effective = if settings_model::get_or("plugins.BetterUploadButton.enabled", false) {
         match click_count {
@@ -1626,11 +1727,13 @@ extern "C" fn upload_button_detour(pane: *mut c_void, click_count: usize, window
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub struct NoTypingAnimationTargets {
     pub typing_dots_render: usize,
     pub run_pulse_animation: usize,
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_no_typing_animation(image: &Image) -> Result<NoTypingAnimationTargets, String> {
     let mut render_fns: Vec<usize> = image
         .functions_at_column(b"leyline/src/typing_dots_native.rs", 9)
@@ -1784,6 +1887,7 @@ fn encode_b(delta_bytes: i64) -> Option<u32> {
     Some(0x1400_0000 | ((imm26 as u32) & 0x03ff_ffff))
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn decode_tbz(w: u32) -> Option<(u8, u8, i64)> {
     // TBZ Rt, #bit, label: op=0110110 (bit 24 == 0, bits 30..25 == 0b011011)
     if (w & 0x7f00_0000) != 0x3600_0000 {
@@ -1827,6 +1931,7 @@ fn decode_cmp_w_imm(w: u32) -> Option<(u8, u32)> {
     Some((rn, imm))
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn decode_movz_w(w: u32) -> Option<(u8, u16, u8)> {
     if (w & 0xff80_0000) != 0x5280_0000 {
         return None;
@@ -1837,6 +1942,7 @@ fn decode_movz_w(w: u32) -> Option<(u8, u16, u8)> {
     Some((rd, imm16, hw))
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn decode_movk_w(w: u32) -> Option<(u8, u16, u8)> {
     if (w & 0xff80_0000) != 0x7280_0000 {
         return None;
@@ -1870,6 +1976,7 @@ fn unique_caller_of(image: &Image, func: usize, label: &str) -> Result<usize, St
 // 14. GifPaste — `<ChatPaneView as PanePickers>::on_gif_picked`
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_gif_paste(image: &Image) -> Result<usize, String> {
     let fns = functions_referencing(
         image,
@@ -1885,6 +1992,7 @@ pub fn locate_gif_paste(image: &Image) -> Result<usize, String> {
     unique_caller_of(image, inner_fn, "PanePickers::on_gif_picked vtable thunk")
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn gif_paste_detour(
     pane: *mut c_void,
     url: *mut c_void,
@@ -1937,7 +2045,7 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
     let mut toggle_callees: BTreeSet<usize> = image
         .calls_in(ts, te)
         .into_iter()
-        .map(|(_, c)| follow_tail_branches(image, c))
+        .map(|(_, c)| if image.arm64 { follow_tail_branches(image, c) } else { c })
         .collect();
     for (_, c) in image.calls_in(ts, te) {
         toggle_callees.insert(c);
@@ -1951,7 +2059,7 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
         let Some((cs, ce)) = image.function_bounds(callee) else {
             continue;
         };
-        for (_, target) in adrp_add_targets(image, cs, ce) {
+        for (_, target) in address_loads(image, cs, ce) {
             if let Some(str_ptr) = read_vtable_fn(image, target) {
                 if image.read(str_ptr, 27) == Some(b"guilds_bar.expanded_folders") {
                     pref_descs.insert(target);
@@ -1973,6 +2081,58 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
         .collect();
     desc_users.sort_unstable();
     desc_users.dedup();
+    if !image.arm64 {
+        // On x86 only `load` leas the descriptor, the writers copy it with plain loads.
+        let [load] = desc_users[..] else {
+            return Err(format!(
+                "guilds_bar.expanded_folders loader not unique ({} matches)",
+                desc_users.len()
+            ));
+        };
+        let load_callees = external_callees_of(image, load);
+        let mut writers = Vec::new();
+        for &save in toggle_callees.iter().filter(|&&c| load_callees.contains(&c)) {
+            let sites = image.call_refs(save);
+            if sites.len() > 16 {
+                continue;
+            }
+            for f in sites.into_iter().filter_map(|site| image.function_start(site)) {
+                let Some((fs, fe)) = image.function_bounds(f) else {
+                    continue;
+                };
+                if f != load
+                    && f != toggle
+                    && x86_code(image, fs, fe)
+                        .iter()
+                        .any(|ins| ins.is_ip_rel_memory_operand() && ins.ip_rel_memory_address() as usize == desc)
+                {
+                    writers.push(f);
+                }
+            }
+        }
+        writers.sort_unstable();
+        writers.dedup();
+        let (set_expanded_hits, collapse_hits): (Vec<usize>, Vec<usize>) = writers
+            .into_iter()
+            .partition(|&f| external_callees_of(image, f).contains(&load));
+        let [collapse_all] = collapse_hits[..] else {
+            return Err(format!(
+                "collapse_all_guild_folders not unique ({} matches)",
+                collapse_hits.len()
+            ));
+        };
+        let [set_expanded] = set_expanded_hits[..] else {
+            return Err(format!(
+                "set_guild_folder_expanded not unique ({} matches)",
+                set_expanded_hits.len()
+            ));
+        };
+        return Ok(BetterFoldersTargets {
+            toggle_guild_folder: toggle,
+            collapse_all_guild_folders: collapse_all,
+            set_guild_folder_expanded: set_expanded,
+        });
+    }
     if desc_users.len() != 3 {
         return Err(format!(
             "guilds_bar.expanded_folders users expected 3, got {}",
@@ -2063,11 +2223,13 @@ extern "C" fn set_guild_folder_expanded_detour(client: *mut c_void, folder_id: u
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub struct MiddleClickTweaksTargets {
     pub mac_open_url: usize,
     pub platform_open_url: usize,
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_middle_click_tweaks(image: &Image) -> Result<MiddleClickTweaksTargets, String> {
     let shims = functions_referencing(image, b"openURL:\0");
     if shims.len() != 1 {
@@ -2100,6 +2262,7 @@ pub fn locate_middle_click_tweaks(image: &Image) -> Result<MiddleClickTweaksTarg
     })
 }
 
+#[cfg(target_arch = "aarch64")]
 fn is_media_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     if lower.contains("cdn.discordapp.com/")
@@ -2119,6 +2282,7 @@ fn is_media_url(url: &str) -> bool {
     .any(|ext| path.ends_with(ext))
 }
 
+#[cfg(target_arch = "aarch64")]
 fn should_block_middle_click_url(url_ptr: *const u8, url_len: usize) -> bool {
     if !settings_model::get_or("plugins.MiddleClickTweaks.enabled", false) {
         return false;
@@ -2155,6 +2319,7 @@ fn should_block_middle_click_url(url_ptr: *const u8, url_len: usize) -> bool {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn mac_open_url_detour(platform: *const c_void, url_ptr: *const u8, url_len: usize) {
     if should_block_middle_click_url(url_ptr, url_len) {
         return;
@@ -2164,6 +2329,7 @@ extern "C" fn mac_open_url_detour(platform: *const c_void, url_ptr: *const u8, u
     f(platform, url_ptr, url_len);
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn platform_open_url_detour(
     this: *const c_void,
     url_ptr: *const u8,
@@ -2182,6 +2348,7 @@ extern "C" fn platform_open_url_detour(
 // 17. BlurNSFW — `libdiscord` `classify_obscure_reason`
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_blur_nsfw(image: &Image) -> Result<usize, String> {
     let spoiler_fns = functions_referencing(image, b"SPOILER_");
     let mut to_obscure_inputs = Vec::new();
@@ -2266,6 +2433,7 @@ pub fn locate_blur_nsfw(image: &Image) -> Result<usize, String> {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 fn should_blur_active_nsfw_channel() -> bool {
     if !settings_model::get_or("plugins.BlurNSFW.enabled", false) {
         return false;
@@ -2318,6 +2486,7 @@ fn should_blur_active_nsfw_channel() -> bool {
     false
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn blur_nsfw_detour(policy: *const c_void, channel_ctx: u8, media_input: *const c_void) -> u8 {
     let orig = BLUR_NSFW_TRAMP.load(Ordering::Acquire);
     let f: extern "C" fn(*const c_void, u8, *const c_void) -> u8 = unsafe { std::mem::transmute(orig) };
@@ -2374,6 +2543,23 @@ pub fn locate_better_gif_picker(image: &Image) -> Result<BetterGifPickerTargets,
         if cs == gif_picker_new_start || ce - cs <= 0x20 {
             continue;
         }
+        if !image.arm64 {
+            mode_offs.extend(
+                x86_code(image, cs, ce)
+                    .iter()
+                    .filter(|ins| {
+                        ins.mnemonic() == Mnemonic::Cmp
+                            && ins.op0_kind() == OpKind::Memory
+                            && ins.memory_size() == MemorySize::UInt8
+                            && ins.op1_kind() == OpKind::Immediate8
+                            && ins.immediate8() == 4
+                            && ins.memory_index() == Register::None
+                    })
+                    .map(|ins| ins.memory_displacement64() as usize)
+                    .filter(|off| (0x100..=0x800).contains(off)),
+            );
+            continue;
+        }
         let mut pc = cs;
         while pc + 8 <= ce {
             if let Some(w0) = read_u32(image, pc) {
@@ -2408,7 +2594,6 @@ pub fn locate_better_gif_picker(image: &Image) -> Result<BetterGifPickerTargets,
     })
 }
 
-#[cfg(target_arch = "aarch64")]
 #[no_mangle]
 extern "C" fn eq_gif_load_favs_detour(
     this: *mut u8,
@@ -2441,6 +2626,32 @@ extern "C" fn eq_gif_load_favs_detour(
     f(this, query, track_viewed, cx);
 }
 
+#[cfg(target_arch = "x86_64")]
+thread_local! {
+    static IN_GIF_PICKER_NEW: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn gif_picker_new_detour(a: usize, b: usize, c: usize, d: usize, e: usize) -> usize {
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(usize, usize, usize, usize, usize) -> usize =
+        unsafe { std::mem::transmute(GIF_PICKER_NEW_TRAMP.load(Ordering::Acquire)) };
+    IN_GIF_PICKER_NEW.set(true);
+    let out = original(a, b, c, d, e);
+    IN_GIF_PICKER_NEW.set(false);
+    out
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn gif_load_favs_detour(this: *mut u8, query: *mut c_void, track_viewed: u8, cx: *mut c_void) {
+    let caller = if IN_GIF_PICKER_NEW.get() {
+        GIF_PICKER_NEW_START.load(Ordering::Relaxed)
+    } else {
+        0
+    };
+    eq_gif_load_favs_detour(this, query, track_viewed, cx, caller);
+}
+
 // ---------------------------------------------------------------------------
 // 19. CleanerChannelGroups — live `TBZ -> B` patch on collapsed-category pass
 // ---------------------------------------------------------------------------
@@ -2452,6 +2663,7 @@ pub struct LivePatchTarget {
     pub enabled_word: u32,
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_cleaner_channel_groups(image: &Image) -> Result<LivePatchTarget, String> {
     let cat_menus = functions_referencing(image, b"COLLAPSE_CATEGORY");
     if cat_menus.len() != 1 {
@@ -2552,8 +2764,37 @@ pub fn locate_plain_folder_icon(image: &Image) -> Result<LivePatchTarget, String
         return Err("rail-folder renderer missing bounds".to_owned());
     };
     let mut hits = Vec::new();
+    if !image.arm64 {
+        // `ucomiss xmm, [1.0]; jae plain` becomes `jmp plain`: `0f 83` to `90 e9` or `73` to `eb`, same rel.
+        for pair in x86_code(image, fs, fe).windows(2) {
+            let [cmp, jae] = pair else {
+                continue;
+            };
+            if cmp.mnemonic() != Mnemonic::Ucomiss
+                || !cmp.is_ip_rel_memory_operand()
+                || read_u32(image, cmp.ip_rel_memory_address() as usize) != Some(1.0f32.to_bits())
+                || jae.mnemonic() != Mnemonic::Jae
+            {
+                continue;
+            }
+            let site = jae.ip() as usize;
+            let Some(orig_word) = read_u32(image, site) else {
+                continue;
+            };
+            let enabled_word = match jae.code() {
+                Code::Jae_rel32_64 => (orig_word & 0xffff_0000) | 0xe990,
+                Code::Jae_rel8_64 => (orig_word & 0xffff_ff00) | 0xeb,
+                _ => continue,
+            };
+            hits.push(LivePatchTarget {
+                site,
+                orig_word,
+                enabled_word,
+            });
+        }
+    }
     let mut pc = fs;
-    while pc + 12 <= fe {
+    while image.arm64 && pc + 12 <= fe {
         if read_u32(image, pc) == Some(FMOV_S0_1_0) {
             for off in [4usize, 8] {
                 if pc + off + 8 <= fe
@@ -2582,7 +2823,6 @@ pub fn locate_plain_folder_icon(image: &Image) -> Result<LivePatchTarget, String
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 fn apply_plain_folder_icon() {
     let site = *PLAIN_FOLDER_SITE.lock().unwrap_or_else(|e| e.into_inner());
     let Some((addr, orig_word, enabled_word)) = site else {
@@ -2593,7 +2833,6 @@ fn apply_plain_folder_icon() {
     let _ = unsafe { crate::utils::sys::write_code(addr, &word.to_le_bytes()) };
 }
 
-#[cfg(target_arch = "aarch64")]
 fn on_plain_folder_setting_change(path: &str) {
     if path == "plugins.PlainFolderIcon.enabled" {
         apply_plain_folder_icon();
@@ -2629,7 +2868,7 @@ pub fn locate_color_sighted(image: &Image) -> Result<usize, String> {
         let Some((cs, ce)) = image.function_bounds(callee) else {
             continue;
         };
-        let has_avatar_status_loc = adrp_add_targets(image, cs, ce).into_iter().any(|(_, loc)| {
+        let has_avatar_status_loc = address_loads(image, cs, ce).into_iter().any(|(_, loc)| {
             let Some(ptr) = read_vtable_fn(image, loc) else {
                 return false;
             };
@@ -2638,7 +2877,12 @@ pub fn locate_color_sighted(image: &Image) -> Result<usize, String> {
             };
             let len = usize::from_le_bytes(len_bytes.try_into().unwrap());
             (FILE_SUFFIX.len()..=256).contains(&len)
-                && image.read(ptr, len).is_some_and(|s| s.ends_with(FILE_SUFFIX))
+                && image.read(ptr, len).is_some_and(|s| {
+                    s.iter()
+                        .map(|&c| if c == b'\\' { b'/' } else { c })
+                        .collect::<Vec<u8>>()
+                        .ends_with(FILE_SUFFIX)
+                })
         });
         if has_avatar_status_loc {
             hits.push(callee);
@@ -2752,7 +2996,6 @@ extern "C" fn role_header_height_detour() -> f32 {
     f()
 }
 
-#[cfg(target_arch = "aarch64")]
 #[no_mangle]
 extern "C" fn eq_role_header_try_skip(row: *const u8, sret: *mut u8) -> u32 {
     if row.is_null() || sret.is_null() || !gpui::is_ready() {
@@ -2772,6 +3015,25 @@ extern "C" fn eq_role_header_try_skip(row: *const u8, sret: *mut u8) -> u32 {
     let g = Gpui;
     g.into_any(g.div(), sret);
     1
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn role_header_row_detour(
+    sret: *mut u8,
+    row: *const u8,
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+    e: usize,
+) -> *mut u8 {
+    if eq_role_header_try_skip(row, sret) != 0 {
+        return sret;
+    }
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(*mut u8, *const u8, usize, usize, usize, usize, usize) -> *mut u8 =
+        unsafe { std::mem::transmute(ROLE_HEADER_ROW_TRAMP.load(Ordering::Acquire)) };
+    original(sret, row, a, b, c, d, e)
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -2812,6 +3074,7 @@ core::arch::global_asm!(
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub struct AltKrispSwitchTargets {
     pub popout_switch_on_change: usize,
     pub set_voice_processing_patch: usize,
@@ -2831,6 +3094,7 @@ fn external_callees_of(image: &Image, func: usize) -> Vec<usize> {
     out
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn external_bl_targets(image: &Image, func: usize) -> Vec<usize> {
     let Some((s, e)) = image.function_bounds(func) else {
         return Vec::new();
@@ -2867,6 +3131,7 @@ fn last_external_b(image: &Image, func: usize) -> Option<usize> {
 
 /// Follow up to 3 closure-vtable tail-branch wrappers (stopping once a function
 /// makes `BL` calls or has no external tail `B`).
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn follow_wrapper_tail_b(image: &Image, mut func: usize) -> usize {
     for _ in 0..4 {
         if !external_bl_targets(image, func).is_empty() {
@@ -2893,6 +3158,7 @@ fn lea_sites_in(image: &Image, needle: &[u8], start: usize, end: usize) -> Vec<u
     sites
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, String> {
     let render_fns = functions_referencing(image, b"noise-cancellation-popout-switch");
     if render_fns.len() != 1 {
@@ -2921,7 +3187,7 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
         let Some((cs, ce)) = image.function_bounds(callee) else {
             continue;
         };
-        for (_, vt) in adrp_add_targets(image, cs, ce) {
+        for (_, vt) in address_loads(image, cs, ce) {
             // Closure vtable slot 4 (+0x20) is `FnMut::call_mut`.
             if let Some(call_mut) = read_vtable_fn(image, vt + 32) {
                 if image.function_bounds(call_mut).is_some() {
@@ -2997,6 +3263,7 @@ pub fn toggle_alt_krisp(app: *mut c_void) {
     f(app, 0x0000_0101, 1, &patch);
 }
 
+#[cfg(target_arch = "aarch64")]
 extern "C" fn alt_krisp_switch_detour(checked: u8, app: *mut c_void) {
     if !app.is_null() && settings_model::get_or("plugins.AltKrispSwitch.enabled", false) {
         let patch_fn = VOICE_PROC_PATCH_FN.load(Ordering::Acquire);
@@ -3045,9 +3312,20 @@ pub fn locate_mic_loopback_tester(image: &Image) -> Result<usize, String> {
         let Some((cs, ce)) = image.function_bounds(callee) else {
             continue;
         };
-        for (_, vt) in adrp_add_targets(image, cs, ce) {
+        for (_, vt) in address_loads(image, cs, ce) {
             if let Some(call_mut) = read_vtable_fn(image, vt + 32) {
-                if let Some(target) = last_external_b(image, call_mut) {
+                let tail = if image.arm64 {
+                    last_external_b(image, call_mut)
+                } else {
+                    image.function_bounds(call_mut).and_then(|(s, e)| {
+                        x86_code(image, s, e)
+                            .iter()
+                            .filter(|ins| ins.code() == Code::Jmp_rel32_64)
+                            .map(|ins| ins.near_branch_target() as usize)
+                            .rfind(|&t| t < s || t >= e)
+                    })
+                };
+                if let Some(target) = tail {
                     if image.function_bounds(target).is_some_and(|(ts, te)| te - ts >= 0x100) {
                         hits.push(target);
                     }
@@ -3063,7 +3341,6 @@ pub fn locate_mic_loopback_tester(image: &Image) -> Result<usize, String> {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 pub fn toggle_mic_loopback(app: *mut c_void) {
     if app.is_null() {
         return;
@@ -3093,7 +3370,17 @@ pub struct CollapsibleUiTargets {
 pub fn locate_collapsible_ui(image: &Image) -> Result<CollapsibleUiTargets, String> {
     let rail_scroll = functions_referencing(image, b"rail-scroll");
     let rail_nav = functions_referencing(image, b"rail-nav");
-    let guild_hits: Vec<usize> = rail_scroll.intersection(&rail_nav).copied().collect();
+    let mut guild_hits: Vec<usize> = rail_scroll.intersection(&rail_nav).copied().collect();
+    if guild_hits.is_empty() {
+        guild_hits = rail_nav
+            .iter()
+            .flat_map(|&f| image.call_refs(f))
+            .filter_map(|site| image.function_start(site))
+            .filter(|f| rail_scroll.contains(f))
+            .collect();
+        guild_hits.sort_unstable();
+        guild_hits.dedup();
+    }
     let [guild_bar] = guild_hits[..] else {
         return Err(format!("GuildRail::render not unique ({} matches)", guild_hits.len()));
     };
@@ -3111,7 +3398,16 @@ pub fn locate_collapsible_ui(image: &Image) -> Result<CollapsibleUiTargets, Stri
         return Err(format!("ChannelHeader render not unique ({} matches)", hdr_hits.len()));
     };
 
-    let user_hits = functions_referencing(image, b"user-panels");
+    let mut user_hits = functions_referencing(image, b"user-panels");
+    if user_hits.len() > 1 {
+        user_hits = image
+            .find(b"user-panels")
+            .into_iter()
+            .filter(|&at| image.read(at + 11, 1) != Some(b"-"))
+            .flat_map(|at| image.lea_refs(at))
+            .filter_map(|site| image.function_start(site))
+            .collect();
+    }
     if user_hits.len() != 1 {
         return Err(format!("UserPanels render not unique ({} matches)", user_hits.len()));
     }
@@ -3125,7 +3421,6 @@ pub fn locate_collapsible_ui(image: &Image) -> Result<CollapsibleUiTargets, Stri
     })
 }
 
-#[cfg(target_arch = "aarch64")]
 #[no_mangle]
 extern "C" fn eq_try_collapse_any(out: *mut u8) -> u32 {
     if out.is_null() || !gpui::is_ready() {
@@ -3142,7 +3437,6 @@ extern "C" fn eq_try_collapse_any(out: *mut u8) -> u32 {
     1
 }
 
-#[cfg(target_arch = "aarch64")]
 #[no_mangle]
 extern "C" fn eq_try_collapse_div(out: *mut u8, panel_kind: u32) -> u32 {
     if out.is_null() || !gpui::is_ready() {
@@ -3165,6 +3459,48 @@ extern "C" fn eq_try_collapse_div(out: *mut u8, panel_kind: u32) -> u32 {
         core::ptr::copy_nonoverlapping((&*div as *const gpui::Div).cast::<u8>(), out, 0x88);
     }
     1
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn collapse_guild_bar_detour(out: *mut u8, a: usize, b: usize, c: usize) -> *mut u8 {
+    if eq_try_collapse_div(out, 0) != 0 {
+        return out;
+    }
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(*mut u8, usize, usize, usize) -> *mut u8 =
+        unsafe { std::mem::transmute(GUILD_BAR_TRAMP.load(Ordering::Acquire)) };
+    original(out, a, b, c)
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn collapse_channel_list_detour(out: *mut u8, a: usize, b: usize, c: usize) -> *mut u8 {
+    if eq_try_collapse_any(out) != 0 {
+        return out;
+    }
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(*mut u8, usize, usize, usize) -> *mut u8 =
+        unsafe { std::mem::transmute(CHANNEL_LIST_TRAMP.load(Ordering::Acquire)) };
+    original(out, a, b, c)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+extern "C-unwind" fn collapse_header_bar_detour(
+    out: *mut u8,
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+    e: usize,
+    f: usize,
+) -> *mut u8 {
+    if eq_try_collapse_div(out, 1) != 0 {
+        return out;
+    }
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(*mut u8, usize, usize, usize, usize, usize, usize) -> *mut u8 =
+        unsafe { std::mem::transmute(HEADER_BAR_TRAMP.load(Ordering::Acquire)) };
+    original(out, a, b, c, d, e, f)
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -3369,7 +3705,6 @@ mod coretext_fonts {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 fn intern_font_family(family: &str) -> &'static &'static str {
     let mut guard = FONT_INTERNED.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
@@ -3382,7 +3717,7 @@ fn intern_font_family(family: &str) -> &'static &'static str {
     leaked_ref
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_os = "macos")]
 fn ensure_google_font_registered(family: String) {
     {
         let mut guard = FONT_REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
@@ -3475,7 +3810,6 @@ fn ensure_google_font_registered(family: String) {
     });
 }
 
-#[cfg(target_arch = "aarch64")]
 fn sync_font_loader_state() {
     let enabled = settings_model::get_or("plugins.FontLoader.enabled", false);
     let code = settings_model::get_or("plugins.FontLoader.applyOnCodeBlocks", false);
@@ -3487,6 +3821,7 @@ fn sync_font_loader_state() {
         let interned = intern_font_family(&family);
         FONT_LOADER_FAMILY.store((interned as *const &'static str).cast_mut(), Ordering::Release);
         FONT_LOADER_ENABLED.store(true, Ordering::Release);
+        #[cfg(target_os = "macos")]
         ensure_google_font_registered(family);
     } else {
         FONT_LOADER_ENABLED.store(false, Ordering::Release);
@@ -3494,7 +3829,6 @@ fn sync_font_loader_state() {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 fn on_font_loader_setting_change(path: &str) {
     if path.starts_with("plugins.FontLoader.") {
         sync_font_loader_state();
@@ -3664,10 +3998,10 @@ pub fn locate_native_audio(image: &Image) -> Result<NativeAudioTargets, String> 
         let Some((fs, fe)) = image.function_bounds(f) else {
             continue;
         };
-        let formats_bundled_mp3 = adrp_add_targets(image, fs, fe).into_iter().any(|(_, target)| {
-            image.read(target, 32).is_some_and(|raw| {
-                raw.windows(7).any(|w| w == b"sounds/") && raw.windows(4).any(|w| w == b".mp3")
-            })
+        let formats_bundled_mp3 = address_loads(image, fs, fe).into_iter().any(|(_, target)| {
+            image
+                .read(target, 32)
+                .is_some_and(|raw| raw.windows(7).any(|w| w == b"sounds/") && raw.windows(4).any(|w| w == b".mp3"))
         });
         if formats_bundled_mp3 {
             load_hits.push(f);
@@ -3737,7 +4071,22 @@ extern "C-unwind" {
     );
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(target_arch = "x86_64")]
+unsafe fn eq_call_load_bundled_tramp(name_ptr: *const u8, name_len: usize, sret: *mut c_void, tramp: usize) {
+    let f: extern "C-unwind" fn(*mut c_void, *const u8, usize) -> *mut c_void = std::mem::transmute(tramp);
+    f(sret, name_ptr, name_len);
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C-unwind" fn load_bundled_sound_detour(
+    sret: *mut c_void,
+    name_ptr: *const u8,
+    name_len: usize,
+) -> *mut c_void {
+    eq_load_bundled_sound_detour(name_ptr, name_len, sret);
+    sret
+}
+
 #[no_mangle]
 unsafe extern "C-unwind" fn eq_load_bundled_sound_detour(
     name_ptr: *const u8,
@@ -3773,13 +4122,13 @@ unsafe extern "C-unwind" fn play_bundled_core_detour(
     name_ptr: *const u8,
     name_len: usize,
     bytes: *mut u8,
+    volume: f32,
     route: u8,
     id_present: u64,
     id_val: u64,
     fallback_bytes: *mut u8,
-    volume: f32,
 ) {
-    let orig: unsafe extern "C-unwind" fn(*const u8, usize, *mut u8, u8, u64, u64, *mut u8, f32) =
+    let orig: unsafe extern "C-unwind" fn(*const u8, usize, *mut u8, f32, u8, u64, u64, *mut u8) =
         std::mem::transmute(NATIVE_AUDIO_TRAMP.load(Ordering::Acquire));
     let name = if !name_ptr.is_null() && name_len > 0 && name_len <= 128 {
         std::str::from_utf8(std::slice::from_raw_parts(name_ptr, name_len)).ok()
@@ -3798,21 +4147,21 @@ unsafe extern "C-unwind" fn play_bundled_core_detour(
         q.remove(pos).map(|(_, _, _, mapped)| mapped)
     });
     if route == 2 {
-        orig(name_ptr, name_len, bytes, route, id_present, id_val, fallback_bytes, volume);
+        orig(name_ptr, name_len, bytes, volume, route, id_present, id_val, fallback_bytes);
         return;
     }
     let resolved = crate::api::audio::resolve_bundled(name.unwrap_or(""), f64::from(volume));
     if let Some(ref custom_url) = resolved.custom_url {
         // Pass route = 2 so Phoenix runs its own `drop_in_place` on `bytes` and `fallback_bytes`
         // without playing the built-in sound; play the custom URL asynchronously via `api::audio`.
-        orig(name_ptr, name_len, bytes, 2, id_present, id_val, fallback_bytes, 0.0);
+        orig(name_ptr, name_len, bytes, 0.0, 2, id_present, id_val, fallback_bytes);
         if resolved.volume > 0.0 {
             crate::api::audio::play_oneshot(custom_url, resolved.volume);
         }
         return;
     }
     if resolved.volume <= 0.0 {
-        orig(name_ptr, name_len, bytes, 2, id_present, id_val, fallback_bytes, 0.0);
+        orig(name_ptr, name_len, bytes, 0.0, 2, id_present, id_val, fallback_bytes);
         return;
     }
     // Only substitute the cache-key `name` when `load_bundled_sound` actually loaded the matching
@@ -3825,11 +4174,11 @@ unsafe extern "C-unwind" fn play_bundled_core_detour(
         out_ptr,
         out_len,
         bytes,
+        (resolved.volume as f32).clamp(0.0, 2.0),
         route,
         id_present,
         id_val,
         fallback_bytes,
-        (resolved.volume as f32).clamp(0.0, 2.0),
     );
 }
 
@@ -4468,9 +4817,328 @@ pub fn install(image: &Image) -> Vec<String> {
     lines
 }
 
+#[cfg(target_arch = "x86_64")]
+pub fn install(image: &Image) -> Vec<String> {
+    use crate::utils::arguments::{abi, forwards, Abi};
+
+    let mut lines = Vec::new();
+
+    match locate_better_folders(image) {
+        Ok(t) => match forwards(image, t.toggle_guild_folder, 3)
+            .and(forwards(image, t.set_guild_folder_expanded, 3))
+            .and(forwards(image, t.collapse_all_guild_folders, 1))
+        {
+            Ok(()) => {
+                COLLAPSE_ALL_FOLDERS_FN.store(t.collapse_all_guild_folders, Ordering::Release);
+                // SAFETY: found from the folder click logger, the detours forward all three arguments.
+                match unsafe {
+                    Hook::install_all(&[
+                        (
+                            t.toggle_guild_folder,
+                            toggle_guild_folder_detour as *const () as usize,
+                            &TOGGLE_FOLDER_TRAMP,
+                        ),
+                        (
+                            t.set_guild_folder_expanded,
+                            set_guild_folder_expanded_detour as *const () as usize,
+                            &SET_FOLDER_EXP_TRAMP,
+                        ),
+                    ])
+                } {
+                    Ok(()) => lines.push(format!(
+                        "BetterFolders: hooked toggle at {:#x}, set_expanded at {:#x} (collapse_all={:#x})",
+                        t.toggle_guild_folder - image.base,
+                        t.set_guild_folder_expanded - image.base,
+                        t.collapse_all_guild_folders - image.base,
+                    )),
+                    Err((idx, e)) => lines.push(format!("BetterFolders: hook {idx} failed: {e}")),
+                }
+            }
+            Err(refusal) => lines.push(refusal.describe("BetterFolders: hook target")),
+        },
+        Err(e) => lines.push(format!("BetterFolders: {e}")),
+    }
+
+    lines.push("MiddleClickTweaks: macOS only, it needs the AppKit middle-click time".to_owned());
+    lines.push("BlurNSFW: arm64 only, x86 builds inline the SPOILER_ check it is found by".to_owned());
+
+    match locate_better_gif_picker(image) {
+        Ok(t) => match forwards(image, t.gif_picker_new_start, 5).and(forwards(image, t.load_favorites, 4)) {
+            Ok(()) => {
+                GIF_PICKER_NEW_START.store(t.gif_picker_new_start, Ordering::Release);
+                GIF_PICKER_NEW_END.store(t.gif_picker_new_end, Ordering::Release);
+                GIF_PICKER_MODE_OFF.store(t.mode_off, Ordering::Release);
+                // SAFETY: both were found from their spawned closures, the detours forward every argument.
+                match unsafe {
+                    Hook::install_all(&[
+                        (
+                            t.gif_picker_new_start,
+                            gif_picker_new_detour as *const () as usize,
+                            &GIF_PICKER_NEW_TRAMP,
+                        ),
+                        (
+                            t.load_favorites,
+                            gif_load_favs_detour as *const () as usize,
+                            &GIF_LOAD_FAVS_TRAMP,
+                        ),
+                    ])
+                } {
+                    Ok(()) => lines.push(format!(
+                        "BetterGifPicker: hooked load_favorites at {:#x} and new at {:#x} (mode=+{:#x})",
+                        t.load_favorites - image.base,
+                        t.gif_picker_new_start - image.base,
+                        t.mode_off,
+                    )),
+                    Err((idx, e)) => lines.push(format!("BetterGifPicker: hook {idx} failed: {e}")),
+                }
+            }
+            Err(refusal) => lines.push(refusal.describe("BetterGifPicker: hook target")),
+        },
+        Err(e) => lines.push(format!("BetterGifPicker: {e}")),
+    }
+
+    lines.push("CleanerChannelGroups: arm64 only, the x86 unread guard is not located yet".to_owned());
+
+    match locate_plain_folder_icon(image) {
+        Ok(target) => {
+            *PLAIN_FOLDER_SITE.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((target.site, target.orig_word, target.enabled_word));
+            apply_plain_folder_icon();
+            settings_model::on_change(on_plain_folder_setting_change);
+            lines.push(format!(
+                "PlainFolderIcon: patched rail-folder branch at {:#x}",
+                target.site - image.base
+            ));
+        }
+        Err(e) => lines.push(format!("PlainFolderIcon: {e}")),
+    }
+
+    match locate_color_sighted(image) {
+        Ok(target) => match forwards(image, target, 5) {
+            Ok(()) => {
+                // SAFETY: found from the status-morph avatar and its Location, the detour forwards all five arguments.
+                match unsafe { Hook::install(target, color_sighted_detour as *const () as usize, &COLOR_SIGHTED_TRAMP) }
+                {
+                    Ok(h) => {
+                        std::mem::forget(h);
+                        lines.push(format!(
+                            "ColorSighted: hooked status_morph_geometry at {:#x}",
+                            target - image.base
+                        ));
+                    }
+                    Err(e) => lines.push(format!("ColorSighted: hook failed: {e}")),
+                }
+            }
+            Err(refusal) => lines.push(refusal.describe("ColorSighted: hook target")),
+        },
+        Err(e) => lines.push(format!("ColorSighted: {e}")),
+    }
+
+    match locate_no_role_headers(image) {
+        Ok(t) => match forwards(image, t.height_fn, 0).and(forwards(image, t.row_render_fn, 7)) {
+            Ok(()) => {
+                // SAFETY: the row renderer writes to its first argument, the detours forward every argument.
+                match unsafe {
+                    Hook::install_all(&[
+                        (
+                            t.height_fn,
+                            role_header_height_detour as *const () as usize,
+                            &ROLE_HEADER_HEIGHT_TRAMP,
+                        ),
+                        (
+                            t.row_render_fn,
+                            role_header_row_detour as *const () as usize,
+                            &ROLE_HEADER_ROW_TRAMP,
+                        ),
+                    ])
+                } {
+                    Ok(()) => lines.push(format!(
+                        "NoRoleHeaders: hooked header_height at {:#x} and row_render at {:#x}",
+                        t.height_fn - image.base,
+                        t.row_render_fn - image.base,
+                    )),
+                    Err((idx, e)) => lines.push(format!("NoRoleHeaders: hook {idx} failed: {e}")),
+                }
+            }
+            Err(refusal) => lines.push(refusal.describe("NoRoleHeaders: hook target")),
+        },
+        Err(e) => lines.push(format!("NoRoleHeaders: {e}")),
+    }
+
+    lines.push("AltKrispSwitch: arm64 only, the x86 voice processing setter is not located yet".to_owned());
+
+    match locate_mic_loopback_tester(image).and_then(|target| {
+        forwards(image, target, 2)
+            .map(|()| target)
+            .map_err(|refusal| refusal.describe("set_mic_test"))
+    }) {
+        Ok(target) => {
+            SET_MIC_TEST_FN.store(target, Ordering::Release);
+            lines.push(format!(
+                "MicLoopbackTester: bound noise_popout::set_mic_test at {:#x}",
+                target - image.base
+            ));
+        }
+        Err(e) => lines.push(format!("MicLoopbackTester: {e}")),
+    }
+
+    match locate_collapsible_ui(image) {
+        Ok(t) => {
+            let panels: [(&str, usize, usize, usize, &AtomicUsize); 3] = [
+                (
+                    "guild",
+                    t.guild_bar,
+                    4,
+                    collapse_guild_bar_detour as *const () as usize,
+                    &GUILD_BAR_TRAMP,
+                ),
+                (
+                    "channel",
+                    t.channel_list,
+                    4,
+                    collapse_channel_list_detour as *const () as usize,
+                    &CHANNEL_LIST_TRAMP,
+                ),
+                (
+                    "header",
+                    t.header_bar,
+                    7,
+                    collapse_header_bar_detour as *const () as usize,
+                    &HEADER_BAR_TRAMP,
+                ),
+            ];
+            for (name, target, count, detour, slot) in panels {
+                if let Err(refusal) = forwards(image, target, count) {
+                    lines.push(refusal.describe(&format!("CollapsibleUI: {name}")));
+                    continue;
+                }
+                // SAFETY: each panel renders into its first argument, the detour forwards every argument.
+                match unsafe { Hook::install(target, detour, slot) } {
+                    Ok(h) => {
+                        std::mem::forget(h);
+                        lines.push(format!("CollapsibleUI: hooked {name} at {:#x}", target - image.base));
+                    }
+                    Err(e) => lines.push(format!("CollapsibleUI: {name} hook failed: {e}")),
+                }
+            }
+            lines.push(format!(
+                "CollapsibleUI: user area at {:#x} is arm64 only, x86 builds return a leyline element there",
+                t.user_area - image.base
+            ));
+        }
+        Err(e) => lines.push(format!("CollapsibleUI: {e}")),
+    }
+
+    match locate_font_loader(image) {
+        Ok(target) => match forwards(image, target, 2) {
+            Ok(()) => {
+                sync_font_loader_state();
+                settings_model::on_change(on_font_loader_setting_change);
+                // SAFETY: resolve_font takes (&TextSystem, &Font), the detour forwards both.
+                match unsafe { Hook::install(target, resolve_font_detour as *const () as usize, &RESOLVE_FONT_TRAMP) } {
+                    Ok(h) => {
+                        std::mem::forget(h);
+                        lines.push(format!(
+                            "FontLoader: hooked TextSystem::resolve_font at {:#x}",
+                            target - image.base
+                        ));
+                    }
+                    Err(e) => lines.push(format!("FontLoader: hook failed: {e}")),
+                }
+            }
+            Err(refusal) => lines.push(refusal.describe("FontLoader: hook target")),
+        },
+        Err(e) => lines.push(format!("FontLoader: {e}")),
+    }
+
+    // The volume takes a slot of its own only on Windows.
+    let play_slots = if abi(image) == Ok(Abi::Win64) { 8 } else { 7 };
+    match locate_native_audio(image) {
+        Ok(t) => match forwards(image, t.load_bundled_sound, 3).and(forwards(image, t.play_bundled_core, play_slots)) {
+            // SAFETY: load_bundled_sound writes to its first argument, the detours forward every argument.
+            Ok(()) => match unsafe {
+                Hook::install_all(&[
+                    (
+                        t.load_bundled_sound,
+                        load_bundled_sound_detour as *const () as usize,
+                        &LOAD_BUNDLED_SOUND_TRAMP,
+                    ),
+                    (
+                        t.play_bundled_core,
+                        play_bundled_core_detour as *const () as usize,
+                        &NATIVE_AUDIO_TRAMP,
+                    ),
+                ])
+            } {
+                Ok(()) => lines.push(format!(
+                    "NativeAudio: hooked load_bundled_sound at {:#x} and play_bundled_core at {:#x}",
+                    t.load_bundled_sound - image.base,
+                    t.play_bundled_core - image.base,
+                )),
+                Err((idx, e)) => lines.push(format!("NativeAudio: hook {idx} failed: {e}")),
+            },
+            Err(refusal) => lines.push(refusal.describe("NativeAudio: hook target")),
+        },
+        Err(e) => lines.push(format!("NativeAudio: {e}")),
+    }
+
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locates_the_x86_native_plugin_sites() {
+        use crate::utils::pins::{Address, Offset, Pins};
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let at = |address: usize| Address(address - image.base);
+            let mut pins = Pins::open(&image, "native_plugins");
+            let folders = locate_better_folders(&image).ok();
+            pins.pin("better_folders.toggle", folders.map(|t| at(t.toggle_guild_folder)));
+            pins.pin(
+                "better_folders.set_expanded",
+                folders.map(|t| at(t.set_guild_folder_expanded)),
+            );
+            pins.pin(
+                "better_folders.collapse_all",
+                folders.map(|t| at(t.collapse_all_guild_folders)),
+            );
+            let gif = locate_better_gif_picker(&image).ok();
+            pins.pin("better_gif_picker.load_favorites", gif.map(|t| at(t.load_favorites)));
+            pins.pin("better_gif_picker.new", gif.map(|t| at(t.gif_picker_new_start)));
+            pins.pin("better_gif_picker.mode_offset", gif.map(|t| Offset(t.mode_off)));
+            let plain = locate_plain_folder_icon(&image).ok();
+            pins.pin("plain_folder_icon.branch", plain.map(|t| at(t.site)));
+            pins.pin(
+                "color_sighted.status_morph_geometry",
+                locate_color_sighted(&image).ok().map(at),
+            );
+            let roles = locate_no_role_headers(&image).ok();
+            pins.pin("no_role_headers.header_height", roles.map(|t| at(t.height_fn)));
+            pins.pin("no_role_headers.row_render", roles.map(|t| at(t.row_render_fn)));
+            pins.pin(
+                "mic_loopback_tester.set_mic_test",
+                locate_mic_loopback_tester(&image).ok().map(at),
+            );
+            let collapse = locate_collapsible_ui(&image).ok();
+            pins.pin("collapsible_ui.guild_bar", collapse.map(|t| at(t.guild_bar)));
+            pins.pin("collapsible_ui.channel_list", collapse.map(|t| at(t.channel_list)));
+            pins.pin("collapsible_ui.header_bar", collapse.map(|t| at(t.header_bar)));
+            pins.pin("collapsible_ui.user_area", collapse.map(|t| at(t.user_area)));
+            pins.pin("font_loader.resolve_font", locate_font_loader(&image).ok().map(at));
+            let audio = locate_native_audio(&image).ok();
+            pins.pin(
+                "native_audio.load_bundled_sound",
+                audio.map(|t| at(t.load_bundled_sound)),
+            );
+            pins.pin("native_audio.play_bundled_core", audio.map(|t| at(t.play_bundled_core)));
+        }
+    }
 
     #[test]
     fn locates_all_arm64_native_plugin_hooks() {
@@ -4556,9 +5224,9 @@ mod tests {
         assert_eq!(volume_boost_amplitude_hi16(false, 1000.0), 0x4348);
         assert_eq!(volume_boost_amplitude_hi16(true, 200.0), 0x4348);
         let amp_400 = f32::from_bits(volume_boost_amplitude_hi16(true, 400.0) << 16);
-        assert!(amp_400 >= 794.0 && amp_400 <= 800.0, "400% -> {amp_400}");
+        assert!((794.0..=800.0).contains(&amp_400), "400% -> {amp_400}");
         let amp_1000 = f32::from_bits(volume_boost_amplitude_hi16(true, 1000.0) << 16);
-        assert!(amp_1000 >= 50_118.0 && amp_1000 <= 50_500.0, "1000% -> {amp_1000}");
+        assert!((50_118.0..=50_500.0).contains(&amp_1000), "1000% -> {amp_1000}");
     }
 
     #[test]
