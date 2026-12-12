@@ -1136,11 +1136,15 @@ impl Image {
             let i = starts
                 .partition_point(|&function| self.base + function as usize <= addr)
                 .checked_sub(1)?;
-            let end = self.base
+            let mut end = self.base
                 + starts
                     .get(i + 1)
                     .map(|&next| next as usize)
                     .or(self.code.map(|(_, end)| end))?;
+            // The linker pads some functions with zero words.
+            while end > addr && self.read(end - 4, 4) == Some(&[0; 4]) {
+                end -= 4;
+            }
             return (addr < end).then_some((self.base + starts[i] as usize, end));
         }
         let at = self.base + start;

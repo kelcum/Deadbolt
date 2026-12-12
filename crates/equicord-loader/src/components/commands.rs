@@ -19,7 +19,7 @@ use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
 const BUILT_IN_STRIDE: usize = 0x58;
-const COMMAND_SIZE: usize = 0x238;
+const COMMAND_SIZES: [usize; 2] = [0x238, 0xa0];
 const FIRST_EQUICORD_ID: u8 = 32;
 const MAX_EQUICORD_COMMANDS: usize = 220;
 
@@ -498,7 +498,7 @@ fn collectors_arm64(image: &Image, table_start: usize, span: usize) -> Vec<usize
                     .any(|&(_, ci)| matches!(ci, Ins::Add { imm, .. } if imm as usize == BUILT_IN_STRIDE));
                 let has_cmd_size = cwords
                     .iter()
-                    .any(|&(_, ci)| matches!(ci, Ins::Mov { imm, .. } if imm as usize == COMMAND_SIZE));
+                    .any(|&(_, ci)| matches!(ci, Ins::Mov { imm, .. } if COMMAND_SIZES.contains(&(imm as usize))));
                 if has_stride && has_cmd_size {
                     collectors.push(target);
                 }
@@ -528,7 +528,7 @@ fn collectors_x86(image: &Image, table_start: usize, table_end: usize) -> Vec<us
                 let imm = ins.try_immediate(1).ok();
                 stride |= imm == Some(BUILT_IN_STRIDE as u64)
                     || ins.mnemonic() == Mnemonic::Lea && ins.memory_displacement64() == BUILT_IN_STRIDE as u64;
-                command_size |= ins.mnemonic() == Mnemonic::Mov && imm == Some(COMMAND_SIZE as u64);
+                command_size |= ins.mnemonic() == Mnemonic::Mov && imm.is_some_and(|imm| COMMAND_SIZES.contains(&(imm as usize)));
             }
             (stride && command_size).then_some(target)
         })

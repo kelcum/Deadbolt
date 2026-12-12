@@ -2779,7 +2779,7 @@ pub fn builders(image: &Image, basics: &Basics, switch: usize, button: usize, sv
     let mut calls = direct_calls(image, *on_change, 0x80, true)?;
     if !calls.first().is_some_and(|&shim| empty(shim)) {
         let wrapper = *calls.first().ok_or("GPUI callback allocator missing")?;
-        calls = direct_calls(image, wrapper, 0x40, true)?;
+        calls = direct_calls(image, wrapper, 0x60, true)?;
     }
     let [shim, allocate, ..] = calls[..] else {
         return Err("GPUI callback allocator missing".to_owned());
