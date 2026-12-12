@@ -11,17 +11,23 @@ use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
-static TRAMPOLINES: [AtomicUsize; 3] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
-static USER_ID: AtomicUsize = AtomicUsize::new(0);
-static IS_OWNER: AtomicUsize = AtomicUsize::new(0);
+static TRAMPOLINES: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+static USER_ID: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+static IS_OWNER: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 static PROPS_FIRST: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone)]
 pub struct Targets {
-    pub rows: Vec<usize>,
+    pub rows: Vec<Row>,
+    pub props_first: bool,
+}
+
+// The rows of a role's popout take other props than the rows of a member list.
+#[derive(Debug, Clone)]
+pub struct Row {
+    pub at: usize,
     pub user_id: usize,
     pub is_owner: usize,
-    pub props_first: bool,
 }
 
 fn x86_offsets(image: &Image, props: Register, start: usize, site: usize) -> Option<(usize, usize)> {
@@ -153,7 +159,7 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     }
     let abi = arguments::abi(image).map_err(|r| r.describe("owner crown"))?;
     let mut rows = Vec::new();
-    let mut offsets = None;
+    let mut order = None;
     for site in sites {
         let row = image
             .function_start(site)
@@ -168,27 +174,29 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
                 .or_else(|| x86_offsets(image, Register::RDI, row, site).map(|found| (found, true))),
         }
         .ok_or_else(|| format!("member row {:#x}: is_owner flag not found", row - image.base))?;
-        if offsets.is_some_and(|known| known != found) {
+        let ((user_id, is_owner), props_first) = found;
+        if order.is_some_and(|known| known != props_first) {
             return Err(format!(
-                "member row {:#x} disagrees on the props layout",
+                "member row {:#x} takes its props in another argument",
                 row - image.base
             ));
         }
-        offsets = Some(found);
-        rows.push(row);
+        order = Some(props_first);
+        rows.push(Row {
+            at: row,
+            user_id,
+            is_owner,
+        });
     }
-    let ((user_id, is_owner), props_first) = offsets.ok_or("owner crown has no callers")?;
     Ok(Targets {
         rows,
-        user_id,
-        is_owner,
-        props_first,
+        props_first: order.ok_or("owner crown has no callers")?,
     })
 }
 
 fn entry(image: &Image) -> Result<Targets, String> {
     let targets = locate(image)?;
-    for &row in &targets.rows {
+    for &Row { at: row, .. } in &targets.rows {
         let forwarded = if image.arm64 { 8 } else { 6 };
         arguments::forwards(image, row, forwarded)
             .or_else(|_| arguments::forwards(image, row, 5))
@@ -198,17 +206,17 @@ fn entry(image: &Image) -> Result<Targets, String> {
     Ok(targets)
 }
 
-unsafe fn force(props: *mut u8) -> *mut u8 {
+unsafe fn force(props: *mut u8, slot: usize) -> *mut u8 {
     if props.is_null() || !settings_model::get_or("plugins.ForceOwnerCrown.enabled", false) {
         return std::ptr::null_mut();
     }
     // SAFETY: the guild option at +0 and +8, the user id and the flag offsets were read out of the row builders.
     unsafe {
-        let flag = props.add(IS_OWNER.load(Ordering::Relaxed));
+        let flag = props.add(IS_OWNER[slot].load(Ordering::Relaxed));
         let guild = props.cast::<u64>().read_unaligned();
         let guild_id = props.add(8).cast::<u64>().read_unaligned();
         let user_id = props
-            .add(USER_ID.load(Ordering::Relaxed))
+            .add(USER_ID[slot].load(Ordering::Relaxed))
             .cast::<u64>()
             .read_unaligned();
         if guild == 0 || *flag != 0 || !state::is_guild_owner(guild_id, user_id) {
@@ -224,10 +232,10 @@ extern "C-unwind" fn detour<const SLOT: usize>(a: usize, b: usize, c: usize, d: 
     let props = if PROPS_FIRST.load(Ordering::Relaxed) { a } else { b } as *mut u8;
     // SAFETY: `props` is the row builder's props argument.
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
-        super::better_activities::decorate(props)
+        super::better_activities::decorate(props, SLOT)
     }));
     // SAFETY: as above.
-    let forced = catch_unwind(AssertUnwindSafe(|| unsafe { force(props) })).unwrap_or(std::ptr::null_mut());
+    let forced = catch_unwind(AssertUnwindSafe(|| unsafe { force(props, SLOT) })).unwrap_or(std::ptr::null_mut());
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(usize, usize, usize, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(TRAMPOLINES[SLOT].load(Ordering::Acquire)) };
@@ -241,13 +249,13 @@ extern "C-unwind" fn detour<const SLOT: usize>(a: usize, b: usize, c: usize, d: 
 
 #[cfg(target_arch = "aarch64")]
 #[no_mangle]
-extern "C" fn eq_force_owner_crown_pre(props: *mut u8) -> *mut u8 {
+extern "C" fn eq_force_owner_crown_pre(props: *mut u8, slot: usize) -> *mut u8 {
     // SAFETY: `props` is the row builder's x0.
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
-        super::better_activities::decorate(props)
+        super::better_activities::decorate(props, slot)
     }));
     // SAFETY: as above.
-    catch_unwind(AssertUnwindSafe(|| unsafe { force(props) })).unwrap_or(std::ptr::null_mut())
+    catch_unwind(AssertUnwindSafe(|| unsafe { force(props, slot) })).unwrap_or(std::ptr::null_mut())
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -264,6 +272,7 @@ extern "C" {
     fn eq_force_owner_crown_entry_0();
     fn eq_force_owner_crown_entry_1();
     fn eq_force_owner_crown_entry_2();
+    fn eq_force_owner_crown_entry_3();
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -271,6 +280,7 @@ core::arch::global_asm!(
     ".globl _eq_force_owner_crown_entry_0",
     ".globl _eq_force_owner_crown_entry_1",
     ".globl _eq_force_owner_crown_entry_2",
+    ".globl _eq_force_owner_crown_entry_3",
     ".p2align 2",
     "_eq_force_owner_crown_entry_0:",
     "    mov x17, #0",
@@ -280,6 +290,9 @@ core::arch::global_asm!(
     "    b 1f",
     "_eq_force_owner_crown_entry_2:",
     "    mov x17, #2",
+    "    b 1f",
+    "_eq_force_owner_crown_entry_3:",
+    "    mov x17, #3",
     "1:",
     "    stp x29, x30, [sp, #-112]!",
     "    mov x29, sp",
@@ -288,6 +301,7 @@ core::arch::global_asm!(
     "    stp x4, x5, [sp, #48]",
     "    stp x6, x7, [sp, #64]",
     "    stp x8, x17, [sp, #80]",
+    "    mov x1, x17",
     "    bl _eq_force_owner_crown_pre",
     "    str x0, [sp, #96]",
     "    ldp x8, x17, [sp, #80]",
@@ -313,27 +327,31 @@ pub fn install(image: &Image) -> String {
         Ok(targets) => targets,
         Err(e) => return format!("ForceOwnerCrown: {e}"),
     };
-    USER_ID.store(targets.user_id, Ordering::Relaxed);
-    IS_OWNER.store(targets.is_owner, Ordering::Relaxed);
+    for (row, (user_id, is_owner)) in targets.rows.iter().zip(USER_ID.iter().zip(&IS_OWNER)) {
+        user_id.store(row.user_id, Ordering::Relaxed);
+        is_owner.store(row.is_owner, Ordering::Relaxed);
+    }
     PROPS_FIRST.store(targets.props_first, Ordering::Relaxed);
     #[cfg(target_arch = "x86_64")]
     let detours = [
         detour::<0> as *const () as usize,
         detour::<1> as *const () as usize,
         detour::<2> as *const () as usize,
+        detour::<3> as *const () as usize,
     ];
     #[cfg(target_arch = "aarch64")]
     let detours = [
         eq_force_owner_crown_entry_0 as *const () as usize,
         eq_force_owner_crown_entry_1 as *const () as usize,
         eq_force_owner_crown_entry_2 as *const () as usize,
+        eq_force_owner_crown_entry_3 as *const () as usize,
     ];
     let hooks: Vec<(usize, usize, &AtomicUsize)> = targets
         .rows
         .iter()
         .zip(detours)
         .zip(&TRAMPOLINES)
-        .map(|((&row, detour), slot)| (row, detour, slot))
+        .map(|((row, detour), slot)| (row.at, detour, slot))
         .collect();
     // SAFETY: each row builder was found through its call to the owner crown and checked with `arguments::forwards`.
     match unsafe { Hook::install_all(&hooks) } {
@@ -343,7 +361,7 @@ pub fn install(image: &Image) -> String {
             targets
                 .rows
                 .iter()
-                .map(|row| format!("{:#x}", row - image.base))
+                .map(|row| format!("{:#x}", row.at - image.base))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -365,9 +383,16 @@ mod tests {
             };
             let mut pins = Pins::open(&image, "force_owner_crown");
             let targets = entry(&image).expect(variable);
-            pins.list("rows", targets.rows.iter().map(|&row| Address(row - image.base)));
-            pins.pin("user_id_offset", Offset(targets.user_id));
-            pins.pin("is_owner_offset", Offset(targets.is_owner));
+            pins.list("rows", targets.rows.iter().map(|row| Address(row.at - image.base)));
+            let first = &targets.rows[0];
+            pins.pin("user_id_offset", Offset(first.user_id));
+            pins.pin("is_owner_offset", Offset(first.is_owner));
+            let mut popout = targets.rows.iter().filter(|row| row.user_id != first.user_id);
+            if let Some(row) = popout.next() {
+                assert!(popout.all(|other| (other.user_id, other.is_owner) == (row.user_id, row.is_owner)));
+                pins.pin("popout.user_id_offset", Offset(row.user_id));
+                pins.pin("popout.is_owner_offset", Offset(row.is_owner));
+            }
         }
     }
 }

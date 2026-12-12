@@ -20,7 +20,7 @@ const TWITCH: (&str, u32) = ("icons/TwitchNeutral.svg", 0x5a3e_85ff);
 const DEFAULT: (&str, u32) = ("icons/UnknownGame.svg", 0x949b_a4ff);
 const XBOX: &str = "https://discord.com/assets/9a15d086141be29d9fcd.png";
 
-static NATIVE: OnceLock<Targets> = OnceLock::new();
+static NATIVE: OnceLock<Vec<Targets>> = OnceLock::new();
 static APPLICATIONS: Mutex<Option<HashMap<u64, Option<String>>>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -203,7 +203,9 @@ fn status_line(image: &Image, row: usize) -> Result<Targets, String> {
 fn artwork(image: &Image, targets: &mut Targets, unknown_game: u16) -> Result<(), String> {
     let pushes = callees(image, targets.push);
     let pushes = pushes.first_chunk::<2>().ok_or("child push has no callees")?;
-    if !callees(image, targets.push_element).starts_with(pushes) {
+    // Newer builds may turn the argument into a child in a call of its own first.
+    let pushes_child = |callees: &[usize]| callees.windows(2).take(2).any(|pair| pair == pushes);
+    if !pushes_child(&callees(image, targets.push_element)) {
         return Err("the element push does not match the child push".to_owned());
     }
     let word = 0x0100_0000 | u32::from(unknown_game);
@@ -225,6 +227,10 @@ fn artwork(image: &Image, targets: &mut Targets, unknown_game: u16) -> Result<()
                             shift: 48,
                         },
                     ) if rd == kept && imm == u64::from(unknown_game) << 32 && high == 0x100 => Some(pair[1].0),
+                    // Newer builds pass the icon id and its kind to a constructor.
+                    (Ins::Mov { rd: 0, imm }, Ins::Mov { rd: 1, imm: 6 }) if imm == u64::from(unknown_game) => {
+                        Some(pair[1].0)
+                    }
                     _ => None,
                 })
         } else {
@@ -234,24 +240,32 @@ fn artwork(image: &Image, targets: &mut Targets, unknown_game: u16) -> Result<()
                 .then(|| ins.ip() as usize)
             })
         };
-        let Some(push_icon) = icon_at
-            .and_then(|at| sites.iter().find(|(site, _)| *site > at))
-            .map(|&(_, f)| f)
-        else {
+        let Some(push_icon) = icon_at.and_then(|at| {
+            let mut after = sites.iter().filter(|(site, _)| *site > at).take(4).map(|&(_, f)| f);
+            after.find(|&f| pushes_child(&callees(image, f)))
+        }) else {
             continue;
         };
-        if !callees(image, push_icon).starts_with(pushes) {
-            continue;
-        }
         for (i, &(_, push_image)) in sites.iter().enumerate() {
             let [boxed, rest @ ..] = &callees(image, push_image)[..] else {
                 continue;
             };
-            if pushes.contains(boxed) || !rest.starts_with(pushes) {
+            if pushes.contains(boxed) || !pushes_child(rest) {
                 continue;
             }
             let copies = callees(image, *boxed);
-            let mut before = sites[..i].iter().rev().map(|&(_, f)| f).filter(|f| !copies.contains(f));
+            // Both take a value in w1, a setter that takes only the picture can follow them.
+            let mut before = sites[..i]
+                .windows(2)
+                .rev()
+                .filter(|pair| {
+                    !image.arm64
+                        || arm64_code(image, pair[0].0, pair[1].0)
+                            .iter()
+                            .any(|(_, ins)| matches!(ins, Ins::Mov { rd: 1, .. }))
+                })
+                .map(|pair| pair[1].1)
+                .filter(|f| !copies.contains(f));
             let (Some(radius), Some(new)) = (before.next(), before.next()) else {
                 continue;
             };
@@ -295,13 +309,21 @@ fn artwork(image: &Image, targets: &mut Targets, unknown_game: u16) -> Result<()
     Ok(())
 }
 
-pub fn locate(image: &Image) -> Result<Targets, String> {
-    let rows = force_owner_crown::locate(image)?;
-    let mut lines = rows.rows.iter().map(|&row| status_line(image, row));
-    let mut targets = lines.next().ok_or("no member rows")??;
-    for line in lines {
-        let line = line?;
+// One per member row builder, in the order `force_owner_crown` hooks them.
+pub fn locate(image: &Image) -> Result<Vec<Targets>, String> {
+    let rows = force_owner_crown::locate(image)?.rows;
+    let mut lines = Vec::new();
+    for row in &rows {
+        lines.push(Targets {
+            user_id: row.user_id,
+            ..status_line(image, row.at)?
+        });
+    }
+    let mut targets = *lines.first().ok_or("no member rows")?;
+    for &line in &lines {
         let same = Targets {
+            status: targets.status,
+            user_id: targets.user_id,
             element: targets.element,
             scale_key: targets.scale_key,
             ..line
@@ -310,14 +332,20 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
             return Err("the member rows disagree on the status line".to_owned());
         }
     }
-    targets.user_id = rows.user_id;
     let unknown_game = gpui::locate::icon_names(image, "icons/Settings.svg")?
         .into_iter()
         .find(|(name, _)| name == DEFAULT.0)
         .ok_or("no icon for an unknown game")?
         .1;
     artwork(image, &mut targets, unknown_game)?;
-    Ok(targets)
+    Ok(lines
+        .into_iter()
+        .map(|line| Targets {
+            status: line.status,
+            user_id: line.user_id,
+            ..targets
+        })
+        .collect())
 }
 
 fn application_icon(id: u64) -> Option<String> {
@@ -461,8 +489,8 @@ unsafe fn draw(native: &Targets, status: *mut Child, icons: &[Icon], hide_text: 
     }
 }
 
-pub(super) unsafe fn decorate(props: *mut u8) {
-    let Some(native) = NATIVE.get().filter(|_| !props.is_null()) else {
+pub(super) unsafe fn decorate(props: *mut u8, row: usize) {
+    let Some(native) = NATIVE.get().and_then(|rows| rows.get(row)).filter(|_| !props.is_null()) else {
         return;
     };
     let on = |name: &str, default| settings_model::get_or(&format!("plugins.BetterActivities.{name}"), default);
@@ -502,8 +530,9 @@ pub(super) unsafe fn decorate(props: *mut u8) {
 pub fn install(image: &Image) -> String {
     match locate(image) {
         Ok(targets) => {
+            let status = targets[0].status;
             let _ = NATIVE.set(targets);
-            format!("BetterActivities: icons on, member status at {:#x}", targets.status)
+            format!("BetterActivities: icons on, member status at {status:#x}")
         }
         Err(err) => format!("BetterActivities: {err}"),
     }
@@ -520,8 +549,12 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let targets = locate(&image).expect(variable);
+            let rows = locate(&image).expect(variable);
+            let targets = rows[0];
             let mut pins = Pins::open(&image, "better_activities");
+            if let Some(popout) = rows.iter().find(|row| row.status != targets.status) {
+                pins.pin("popout.status_offset", Offset(popout.status));
+            }
             pins.pin("status_offset", Offset(targets.status));
             pins.pin("image_size", Size(targets.image_size));
             for (name, address) in [
