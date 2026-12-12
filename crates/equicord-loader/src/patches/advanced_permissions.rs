@@ -8,6 +8,7 @@ use iced_x86::{Mnemonic, OpKind, Register};
 use super::locate::{calls, functions_referencing, read_u32, x86_code};
 use crate::api::settings_model;
 use crate::components::gpui::{self, Gpui};
+#[cfg(any(test, target_arch = "x86_64"))]
 use crate::utils::arguments::forwards;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
