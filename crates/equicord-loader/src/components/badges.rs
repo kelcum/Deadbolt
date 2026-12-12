@@ -19,7 +19,9 @@ const ROW_ARGUMENTS: usize = 7;
 #[cfg(target_arch = "x86_64")]
 const ITEMS_ARGUMENTS: usize = 6;
 const ITEM_SIZE: usize = 0x140;
-const TEXT_TOOLTIP: u64 = 6;
+const TOOLTIP_IMAGE: usize = 0x08;
+const TOOLTIP_TITLE: usize = 0x48;
+const TOOLTIP_INFO: usize = 0x78;
 const ITEM_NAME: usize = 0xd8;
 const ITEM_LINK: usize = 0xf0;
 const ITEM_LABEL: usize = 0x108;
@@ -503,17 +505,21 @@ extern "C" fn eq_badge_items_pre(items: *mut RawVec, images: *mut RawVec) {
                 let name = text(badge.text("description").unwrap_or_default());
                 let item = items.data.add(slot * ITEM_SIZE);
                 item.write_bytes(0, ITEM_SIZE);
-                item.cast::<u64>().write(TEXT_TOOLTIP);
-                item.add(8).cast::<[SharedString; 3]>().write([
-                    name,
-                    text(
-                        badge
-                            .text("detail")
-                            .or_else(|| badge.text("infoLabel"))
-                            .unwrap_or_default(),
-                    ),
-                    text(badge.text("largeIconSrc").unwrap_or(url)),
-                ]);
+                // Phoenix's badge tooltip starts the item. Its first word, zero, says the image is a URL.
+                item.add(TOOLTIP_IMAGE)
+                    .cast::<SharedString>()
+                    .write(text(badge.text("largeIconSrc").unwrap_or(url)));
+                item.add(0x44).write(2);
+                item.add(TOOLTIP_TITLE).cast::<SharedString>().write(name);
+                item.add(0x60).write(0xff);
+                match badge.text("infoLabel") {
+                    Some(info) => item.add(TOOLTIP_INFO).cast::<SharedString>().write(text(info)),
+                    None => item.add(TOOLTIP_INFO).write(0xff),
+                }
+                item.add(0x90).cast::<SharedString>().write(name);
+                item.add(0xa8).write(0xff);
+                item.add(0xc8).cast::<f32>().write(1.5);
+                item.add(0xd2).write(0xff);
                 item.add(ITEM_NAME).cast::<SharedString>().write(name);
                 item.add(ITEM_LINK).write(0xff);
                 item.add(ITEM_LABEL).cast::<SharedString>().write(name);
