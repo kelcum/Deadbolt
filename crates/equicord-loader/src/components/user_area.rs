@@ -24,6 +24,10 @@ use crate::components::gpui::{self, Div, Gpui};
 use crate::utils::image::Image;
 
 static USER_AREA_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static CONTROL_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static CHILD_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static MUTE: AtomicUsize = AtomicUsize::new(0);
+static INLINE: OnceLock<Inline> = OnceLock::new();
 #[cfg(target_arch = "x86_64")]
 static RENDER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
@@ -300,7 +304,7 @@ fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
 /// Locate the account panel Mute+Deafen controls builder:
 /// 1. Find the unique single-control builder referencing `"user-panel-mute"` and `"user-panel-deafen"`.
 /// 2. Find its unique caller (the `(AnyElement, AnyElement)` pair builder with zero stack args).
-pub fn locate_user_area_controls(image: &Image) -> Result<usize, String> {
+pub fn locate_user_area_controls(image: &Image) -> Result<(usize, usize), String> {
     let mute = functions_referencing(image, b"user-panel-mute");
     let deafen = functions_referencing(image, b"user-panel-deafen");
     let shared: Vec<usize> = mute.intersection(&deafen).copied().collect();
@@ -314,14 +318,14 @@ pub fn locate_user_area_controls(image: &Image) -> Result<usize, String> {
     };
 
     let mut callers: Vec<usize> = image
-        .call_refs(control_fn)
+        .callers(control_fn)
         .into_iter()
         .filter_map(|site| image.function_start(site))
         .collect();
     callers.sort_unstable();
     callers.dedup();
     match callers[..] {
-        [pair_builder] => Ok(pair_builder),
+        [pair_builder] => Ok((control_fn, pair_builder)),
         _ => Err(format!(
             "user_area pair builder caller not unique ({} matches for {control_fn:#x})",
             callers.len()
@@ -339,7 +343,7 @@ enum Site {
 fn locate(image: &Image) -> Result<Site, String> {
     let hosts = image.find(HOST);
     if hosts.is_empty() {
-        return locate_user_area_controls(image).map(Site::Controls);
+        return locate_user_area_controls(image).map(|(_, pair)| Site::Controls(pair));
     }
     let sites: Vec<usize> = hosts.into_iter().flat_map(|at| image.lea_refs(at)).collect();
     let [site] = sites[..] else {
@@ -401,6 +405,75 @@ fn locate_panels(image: &Image) -> Result<(usize, usize, usize), String> {
             ))
         })
         .ok_or_else(|| "no call in the UserPanels render has callers only there".to_owned())
+}
+
+fn calls(image: &Image, start: usize, end: usize) -> Vec<usize> {
+    if image.arm64 {
+        return image
+            .calls_in(start, end)
+            .into_iter()
+            .map(|(_, target)| target)
+            .collect();
+    }
+    let Some(code) = image.read(start, end - start) else {
+        return Vec::new();
+    };
+    iced_x86::Decoder::with_ip(64, code, start as u64, iced_x86::DecoderOptions::NONE)
+        .into_iter()
+        .filter_map(|ins| gpui::call_target(image, &ins))
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Inline {
+    control: usize,
+    child: usize,
+    make_mut: usize,
+    push: usize,
+}
+
+fn locate_inline(image: &Image) -> Result<Inline, String> {
+    let (control, row) = locate_user_area_controls(image)?;
+    let (start, end) = image
+        .function_bounds(row)
+        .ok_or_else(|| format!("no function around the account row at {row:#x}"))?;
+    let children: BTreeSet<usize> = calls(image, start, end)
+        .windows(2)
+        .filter(|pair| pair[0] == control)
+        .map(|pair| pair[1])
+        .collect();
+    let [child] = children.iter().copied().collect::<Vec<_>>()[..] else {
+        return Err(format!(
+            "the calls after the account controls differ ({} targets)",
+            children.len()
+        ));
+    };
+    let (start, end) = image
+        .function_bounds(child)
+        .filter(|&(start, _)| start == child)
+        .ok_or_else(|| format!("account row child {child:#x} is not a function start"))?;
+    let [make_mut, push, ..] = calls(image, start, end)[..] else {
+        return Err(format!("account row child {child:#x} makes fewer than two calls"));
+    };
+    let make_mut = match image.calls_in(make_mut, make_mut + 5)[..] {
+        [(at, target)] if at == make_mut => target,
+        _ => make_mut,
+    };
+    if !image
+        .functions_at_column(b"leyline/src/box_pool.rs", 47)
+        .iter()
+        .any(|&(start, _)| start == make_mut)
+    {
+        return Err(format!(
+            "account row child {child:#x} does not start with box_pool make_mut"
+        ));
+    }
+    Ok(Inline {
+        control,
+        child,
+        make_mut,
+        push,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1506,57 +1579,54 @@ fn user_area_row(g: &Gpui) -> Option<Div> {
     });
 
     for entry in entries.iter().take(MAX_USER_AREA_BUTTONS) {
-        if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
-            let owner = intern(&entry.owner);
-            let id = intern(&entry.id);
-            let rendered = crate::components::settings::tabs::plugins::render_extension_node(
-                g,
-                "user_area",
-                owner,
-                id,
-                &entry.meta["node"],
-            );
-            row = g.child(row, rendered);
-            continue;
-        }
-        let arg = intern(&format!("user_area\x1f{}\x1f{}", entry.owner, entry.id));
-        let icon = g.valid_icon(&entry.meta).map(intern);
-        let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
-        let slashed = entry.meta["slash"].as_bool().unwrap_or(false);
-        let has_context_menu = entry.meta["contextMenu"].as_bool().unwrap_or(false);
-        if let (Some(icon_path), false) = (icon, show_label) {
-            let tooltip = intern(&short_label(entry, 32));
-            let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
-            let mut btn = g.slot_icon_button_slashed(
-                arg,
-                tooltip,
-                icon_path,
-                slashed,
-                32.0,
-                20.0,
-                6.0,
-                color,
-                hover,
-                bg,
-                on_user_area_click,
-            );
-            if has_context_menu {
-                btn = g.attach_right_click(btn, arg, on_user_area_right_click);
-            }
-            row = g.child(row, btn);
-        } else {
-            let label = intern(&short_label(entry, 16));
-            let variant = Gpui::slot_button_variant(&entry.meta);
-            if has_context_menu {
-                let btn = g.button_for_icon(g.div(), arg, label, variant, 0, icon, on_user_area_click);
-                let btn = g.attach_right_click(btn, arg, on_user_area_right_click);
-                row = g.child(row, btn);
-            } else {
-                row = g.button_for_icon(row, arg, label, variant, 0, icon, on_user_area_click);
-            }
-        }
+        row = g.child(row, user_area_button(g, entry));
     }
     Some(row)
+}
+
+fn user_area_button(g: &Gpui, entry: &crate::api::extensions::ExtensionEntry) -> Div {
+    if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
+        let owner = intern(&entry.owner);
+        let id = intern(&entry.id);
+        return crate::components::settings::tabs::plugins::render_extension_node(
+            g,
+            "user_area",
+            owner,
+            id,
+            &entry.meta["node"],
+        );
+    }
+    let arg = intern(&format!("user_area\x1f{}\x1f{}", entry.owner, entry.id));
+    let icon = g.valid_icon(&entry.meta).map(intern);
+    let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
+    let slashed = entry.meta["slash"].as_bool().unwrap_or(false);
+    let has_context_menu = entry.meta["contextMenu"].as_bool().unwrap_or(false);
+    let btn = if let (Some(icon_path), false) = (icon, show_label) {
+        let tooltip = intern(&short_label(entry, 32));
+        let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
+        g.slot_icon_button_slashed(
+            arg,
+            tooltip,
+            icon_path,
+            slashed,
+            32.0,
+            20.0,
+            6.0,
+            color,
+            hover,
+            bg,
+            on_user_area_click,
+        )
+    } else {
+        let label = intern(&short_label(entry, 16));
+        let variant = Gpui::slot_button_variant(&entry.meta);
+        g.button_for_icon(g.div(), arg, label, variant, 0, icon, on_user_area_click)
+    };
+    if has_context_menu {
+        g.attach_right_click(btn, arg, on_user_area_right_click)
+    } else {
+        btn
+    }
 }
 
 extern "C" fn eq_user_area_post(out: *mut [[u64; 4]; 2]) {
@@ -1575,6 +1645,194 @@ extern "C" fn eq_user_area_post(out: *mut [[u64; 4]; 2]) {
     let row = g.push_any(row, first);
     // SAFETY: `first` was moved into `row`; `into_any` replaces `(*out)[0]` while preserving `(*out)[1]`.
     g.into_any(row, unsafe { (*out)[0].as_mut_ptr().cast() });
+}
+
+#[repr(C)]
+struct Hosted {
+    drop: *const (),
+    size: usize,
+    align: usize,
+    entity: *const (),
+    empty: *const (),
+    send: *const (),
+    update: *const (),
+    render: *const (),
+    cached: *const (),
+    styled: *const (),
+}
+
+// SAFETY: the table holds only function addresses and is never written.
+unsafe impl Sync for Hosted {}
+
+static HOSTED: Hosted = Hosted {
+    drop: hosted_ignore as *const (),
+    size: 8,
+    align: 8,
+    entity: eq_hosted_entity as *const (),
+    empty: eq_hosted_empty as *const (),
+    send: hosted_ignore as *const (),
+    update: hosted_ignore as *const (),
+    #[cfg(target_arch = "x86_64")]
+    render: hosted_render as *const (),
+    #[cfg(target_arch = "aarch64")]
+    render: eq_hosted_render as *const (),
+    cached: eq_hosted_cached as *const (),
+    styled: hosted_styled as *const (),
+};
+
+extern "C" fn hosted_ignore() {}
+
+extern "C" fn hosted_styled() -> bool {
+    false
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn eq_hosted_empty(out: *mut u64) -> *mut u64 {
+    // SAFETY: `out` is the slot the caller hands in for the returned value.
+    unsafe { out.write(u64::MAX) };
+    out
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn eq_hosted_cached(out: *mut u32) -> *mut u32 {
+    // SAFETY: `out` is the slot the caller hands in for the returned Option.
+    unsafe { out.write(0) };
+    out
+}
+
+extern "C" fn hosted_render(out: *mut u64, index: *const usize, _: *mut u8, _: usize) -> *mut u64 {
+    // SAFETY: `out` is the renderer's Option<AnyElement> slot and `index` the data of an Rc `add_plugin_buttons` made.
+    let index = unsafe {
+        out.write(0);
+        index.read()
+    };
+    let _ = std::panic::catch_unwind(|| {
+        if !gpui::is_ready() {
+            return;
+        }
+        let g = Gpui;
+        if let Some(entry) = crate::api::extensions::visible_for_slot("user_area").get(index) {
+            g.into_any(user_area_button(&g, entry), out.cast());
+        }
+    });
+    out
+}
+
+extern "C" {
+    fn eq_hosted_entity();
+    #[cfg(target_arch = "aarch64")]
+    fn eq_hosted_empty();
+    #[cfg(target_arch = "aarch64")]
+    fn eq_hosted_cached();
+    #[cfg(target_arch = "aarch64")]
+    fn eq_hosted_render();
+}
+
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(
+    ".globl eq_hosted_entity",
+    "eq_hosted_entity:",
+    "    mov eax, -1",
+    "    xor edx, edx",
+    "    ret",
+);
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(
+    ".globl _eq_hosted_entity",
+    ".p2align 2",
+    "_eq_hosted_entity:",
+    "    mov w0, #-1",
+    "    mov w1, #0",
+    "    ret",
+    ".globl _eq_hosted_empty",
+    ".p2align 2",
+    "_eq_hosted_empty:",
+    "    mov x9, #-1",
+    "    str x9, [x8]",
+    "    ret",
+    ".globl _eq_hosted_cached",
+    ".p2align 2",
+    "_eq_hosted_cached:",
+    "    str wzr, [x8]",
+    "    ret",
+    ".globl _eq_hosted_render",
+    ".p2align 2",
+    "_eq_hosted_render:",
+    "    mov x3, x2",
+    "    mov x2, x1",
+    "    mov x1, x0",
+    "    mov x0, x8",
+    "    b {render}",
+    render = sym hosted_render,
+);
+
+fn add_plugin_buttons(parent: &mut usize) {
+    let Some(inline) = INLINE.get().filter(|_| gpui::is_ready()) else {
+        return;
+    };
+    let count = crate::api::extensions::visible_for_slot("user_area")
+        .len()
+        .min(MAX_USER_AREA_BUTTONS);
+    // SAFETY: make_mut and push are the ones the account row's child call makes, the Rc is laid out like
+    // Phoenix's Rc<dyn _> with our table, and Phoenix frees it with its own allocator.
+    unsafe {
+        let make_mut: extern "C" fn(*mut usize) -> *mut u8 = core::mem::transmute(inline.make_mut);
+        let push: extern "C" fn(*mut u8, *const [usize; 4]) = core::mem::transmute(inline.push);
+        for index in 0..count {
+            let rc = gpui::allocate(8, 24).cast::<[usize; 3]>();
+            if rc.is_null() {
+                return;
+            }
+            rc.write([1, 1, index]);
+            push(
+                make_mut(parent),
+                &[4, rc as usize, &HOSTED as *const Hosted as usize, 0],
+            );
+        }
+    }
+}
+
+extern "C-unwind" fn control_detour(index: usize, a: usize, b: usize, c: usize) -> usize {
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(usize, usize, usize, usize) -> usize =
+        unsafe { core::mem::transmute(CONTROL_TRAMP.load(Ordering::Acquire)) };
+    let control = original(index, a, b, c);
+    if index as u8 == 0 {
+        MUTE.store(control, Ordering::Release);
+    }
+    control
+}
+
+extern "C-unwind" fn child_detour(mut parent: usize, child: usize) -> usize {
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(usize, usize) -> usize =
+        unsafe { core::mem::transmute(CHILD_TRAMP.load(Ordering::Acquire)) };
+    if child != 0
+        && MUTE
+            .compare_exchange(child, 0, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| add_plugin_buttons(&mut parent)));
+    }
+    original(parent, child)
+}
+
+fn install_inline(image: &Image) -> Result<Inline, String> {
+    use crate::utils::arguments::forwards;
+    let inline = locate_inline(image)?;
+    forwards(image, inline.control, 4).map_err(|refusal| refusal.describe("the account control"))?;
+    forwards(image, inline.child, 2).map_err(|refusal| refusal.describe("the account row child"))?;
+    let hooks = [
+        (inline.control, control_detour as *const () as usize, &CONTROL_TRAMP),
+        (inline.child, child_detour as *const () as usize, &CHILD_TRAMP),
+    ];
+    // SAFETY: `control` builds one account control by index and returns its element, `child` adds an element
+    // to another and returns it, and each detour forwards the arguments its target reads.
+    unsafe { crate::utils::hook::Hook::install_all(&hooks) }
+        .map_err(|(at, err)| format!("account row hook at {:#x} failed: {err}", at - image.base))?;
+    let _ = INLINE.set(inline);
+    Ok(inline)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1616,7 +1874,7 @@ extern "C-unwind" fn host_detour(out: *mut Div, host: *mut Div, child: usize) ->
             unsafe { out.write_unaligned(g.child(hidden, out.read_unaligned())) };
             return;
         }
-        if let Some(row) = user_area_row(&g) {
+        if let Some(row) = user_area_row(&g).filter(|_| INLINE.get().is_none()) {
             // SAFETY: the original wrote the host Div to `out`, and it moves through `g.child` back into it.
             unsafe { out.write_unaligned(g.child(out.read_unaligned(), row)) };
         }
@@ -1725,11 +1983,21 @@ pub fn install(image: &Image) -> String {
         Ok(site) => site,
         Err(err) => return format!("user_area: {err}"),
     };
+    let inline = match site {
+        Site::Controls(_) => String::new(),
+        Site::LastChild(..) => match install_inline(image) {
+            Ok(inline) => format!(
+                ", plugin buttons in the account row at {:#x}",
+                inline.child - image.base
+            ),
+            Err(err) => format!(", {err}"),
+        },
+    };
     #[cfg(target_arch = "aarch64")]
     let (target, detour) = match site {
         Site::Controls(target) => (target, eq_user_area_entry as *const () as usize),
         Site::LastChild(target, _) => {
-            return format!("user_area: no arm64 entry for the host's last child at {target:#x}")
+            return format!("user_area: no arm64 entry for the host's last child at {target:#x}{inline}")
         }
     };
     #[cfg(target_arch = "x86_64")]
@@ -1792,7 +2060,7 @@ pub fn install(image: &Image) -> String {
         },
         Err(err) => format!(", {err}"),
     };
-    format!("user_area: hooked {what} at {:#x}{render}", target - image.base)
+    format!("user_area: hooked {what} at {:#x}{render}{inline}", target - image.base)
 }
 
 #[cfg(test)]
@@ -1824,6 +2092,11 @@ mod tests {
                     if !image.arm64 {
                         pins.pin("render_window", render_window(&image, render).ok().map(Index));
                     }
+                    let inline = locate_inline(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+                    pins.address("account_control", inline.control);
+                    pins.address("account_child", inline.child);
+                    pins.address("account_make_mut", inline.make_mut);
+                    pins.address("account_push", inline.push);
                 }
             }
         }
@@ -1849,6 +2122,17 @@ mod tests {
                 }
                 Site::LastChild(target, render) => {
                     assert!(render_window(&image, render).is_ok(), "{variable}");
+                    let inline = locate_inline(&image).unwrap();
+                    assert_eq!(
+                        crate::utils::arguments::forwards(&image, inline.control, 4),
+                        Ok(()),
+                        "{variable}"
+                    );
+                    assert_eq!(
+                        crate::utils::arguments::forwards(&image, inline.child, 2),
+                        Ok(()),
+                        "{variable}"
+                    );
                     (target, 3)
                 }
             };
