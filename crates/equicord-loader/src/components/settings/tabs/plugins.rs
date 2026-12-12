@@ -871,7 +871,7 @@ fn grid_row(g: &Gpui, left: Div, right: Div) -> Div {
 /// 2-column plugin card grid mounted directly in Phoenix's native outer Settings scroll pane
 /// (zero nested scroll trap, 1:1 full-page scrolling). When large and Phoenix's outer
 /// `ScrollHandle` is live, virtualizes off-screen rows with exact top/bottom spacers.
-pub(super) fn plugin_cards_grid(g: &Gpui, plugins: &[&'static Plugin], header_offset: f32) -> Div {
+pub(crate) fn plugin_cards_grid(g: &Gpui, plugins: &[&'static Plugin], header_offset: f32) -> Div {
     let metas = card_meta_batch(plugins);
     let enabled_flags = settings_model::with_read(|store| {
         plugins

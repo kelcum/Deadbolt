@@ -14,6 +14,10 @@
     const audioProcessors = new Map();
     const audioPlayers = new Map();
     const audioRequests = new Map();
+    const profileBadges = new Map();
+    const badgeAnswers = new Map();
+    let nextBadgeKey = 1;
+    let badgesListening = false;
     let nextModalId = 1;
     let plugin = null;
 
@@ -53,6 +57,56 @@
             map.delete(event);
             host.unsubscribe(kind, event);
         };
+    };
+
+    const badgeFields = ["id", "description", "iconSrc", "link", "position", "key", "name", "detail", "infoLabel", "largeIconSrc", "obtainedAt", "rarity"];
+    const plainBadge = badge => Object.fromEntries(badgeFields.filter(field => badge?.[field] != null).map(field => [field, badge[field]]));
+    const answerBadges = payload => {
+        const args = { userId: String(payload?.userId ?? ""), guildId: String(payload?.guildId ?? "") };
+        if (badgeAnswers.size > 512) badgeAnswers.clear();
+        const answered = [];
+        for (const [key, badge] of profileBadges) {
+            if (typeof badge.shouldShow !== "function" && typeof badge.getBadges !== "function") continue;
+            const shown = guard("badges", () => {
+                if (badge.shouldShow && !badge.shouldShow(args)) return [];
+                return badge.getBadges ? badge.getBadges(args) : [badge];
+            });
+            const list = Array.isArray(shown) ? shown : [];
+            badgeAnswers.set(`${args.userId}:${args.guildId}:${key}`, list);
+            answered.push({ key, badges: list.map(plainBadge) });
+        }
+        if (answered.length) host.badgeOp("answer", JSON.stringify({ ...args, badges: answered }));
+    };
+    const clickBadge = payload => {
+        if (payload?.owner !== manifest.name) return;
+        const badge = profileBadges.get(payload.key);
+        if (!badge) return;
+        const args = { userId: String(payload.userId), guildId: String(payload.guildId ?? "") };
+        const shown = badge.getBadges ? badgeAnswers.get(`${args.userId}:${args.guildId}:${payload.key}`)?.[payload.index] : badge;
+        const handler = payload.context ? shown?.onContextMenu : shown?.onClick;
+        if (typeof handler === "function") guard("badges", () => handler({ ...args, ...shown }, args));
+    };
+    const addProfileBadge = badge => {
+        if (!badge || typeof badge !== "object") throw new TypeError("addProfileBadge expects a badge");
+        if ([...profileBadges.values()].includes(badge)) return;
+        const key = nextBadgeKey++;
+        const dynamic = typeof badge.shouldShow === "function" || typeof badge.getBadges === "function";
+        const res = JSON.parse(host.badgeOp("add", JSON.stringify({ key, dynamic, badge: plainBadge(badge) })));
+        if (res.error !== undefined) throw new Error(res.error);
+        profileBadges.set(key, badge);
+        if (!badgesListening) {
+            badgesListening = true;
+            listen("after")("equicord:badges", answerBadges);
+            listen("after")("equicord:badge-click", clickBadge);
+        }
+    };
+    const removeProfileBadge = badge => {
+        for (const [key, known] of profileBadges) {
+            if (known !== badge) continue;
+            profileBadges.delete(key);
+            return Boolean(JSON.parse(host.badgeOp("remove", JSON.stringify({ key }))).ok);
+        }
+        return false;
     };
 
     const request = method => options => new Promise((resolve, reject) => {
@@ -1139,19 +1193,11 @@
         }),
         badges: Object.freeze({
             BadgePosition: Object.freeze({ START: 0, END: 1 }),
-            add(badge) {
-                const res = JSON.parse(host.badgeOp("add", JSON.stringify(badge ?? {})));
-                if (res.error !== undefined) throw new Error(res.error);
-                return () => {
-                    host.badgeOp("remove", JSON.stringify({ id: String(badge.id) }));
-                };
-            },
-            remove(id) {
-                const res = JSON.parse(host.badgeOp("remove", JSON.stringify({ id: String(id) })));
-                return Boolean(res.ok);
-            },
-            get(userId) {
-                return JSON.parse(host.badgeOp("get", JSON.stringify({ userId: String(userId) })));
+            BadgeRarity: Object.freeze({ COMMON: 1, RARE: 2, EPIC: 3, MYTHIC: 5 }),
+            addProfileBadge,
+            removeProfileBadge,
+            get(userId, guildId = "") {
+                return JSON.parse(host.badgeOp("get", JSON.stringify({ userId: String(userId), guildId: String(guildId) })));
             },
             list() {
                 return JSON.parse(host.badgeOp("list", "{}"));
@@ -2020,6 +2066,7 @@
                 for (const cmd of plugin.commands) guard(`command ${cmd?.name}`, () => registerCommand(cmd));
             }
             if (typeof plugin.audioProcessor === "function") equicord.audio.addAudioProcessor(manifest.name, plugin.audioProcessor.bind(plugin));
+            for (const badge of plugin.userProfileBadges ?? []) guard("userProfileBadges", () => addProfileBadge(badge));
             const result = plugin.start?.();
             if (result instanceof Promise) result.catch(error => log.error("start:", error));
         },
@@ -2040,6 +2087,9 @@
             for (const key of [...audioProcessors.keys()]) equicord.audio.removeAudioProcessor(key);
             audioPlayers.clear();
             audioRequests.clear();
+            profileBadges.clear();
+            badgeAnswers.clear();
+            badgesListening = false;
         },
         before(event, json) {
             let value = JSON.parse(json);

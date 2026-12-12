@@ -213,6 +213,8 @@ declare namespace Equicord {
         onBeforeRestRequest?(request: Equicord.OutgoingRestRequest): void | Equicord.Cancel;
         /** Declarative slash commands registered automatically while the plugin is running. */
         commands?: readonly Equicord.SlashCommand[];
+        /** Profile badges added while the plugin is running. */
+        userProfileBadges?: readonly Equicord.ProfileBadge[];
     }
 
     /** Values of equicord.commands.ApplicationCommandOptionType: SUB_COMMAND 1, STRING 3, INTEGER 4, BOOLEAN 5,
@@ -526,13 +528,31 @@ declare namespace Equicord {
         readonly color?: string;
     }
 
+    interface BadgeUserArgs {
+        userId: string;
+        guildId: string;
+    }
+
     interface ProfileBadge {
         id: string;
+        /** The tooltip. */
         description?: string;
         iconSrc?: string;
         link?: string;
         position?: 0 | 1;
-        userIds?: string[];
+        key?: string;
+        name?: string;
+        detail?: string;
+        infoLabel?: string;
+        largeIconSrc?: string;
+        /** ISO date. */
+        obtainedAt?: string;
+        rarity?: 1 | 2 | 3 | 5;
+        onClick?(badge: ProfileBadge & BadgeUserArgs, args: BadgeUserArgs): void;
+        onContextMenu?(badge: ProfileBadge & BadgeUserArgs, args: BadgeUserArgs): void;
+        shouldShow?(args: BadgeUserArgs): boolean;
+        /** Returns the badges to show instead of this one. */
+        getBadges?(args: BadgeUserArgs): ProfileBadge[];
         readonly owner?: string;
         readonly source?: string;
     }
@@ -661,9 +681,11 @@ declare const equicord: {
     /** Profile badge registry (donor, contributor, and plugin badges). */
     readonly badges: {
         readonly BadgePosition: { readonly START: 0; readonly END: 1; };
-        add(badge: Equicord.ProfileBadge): () => void;
-        remove(id: string): boolean;
-        get(userId: string): Equicord.ProfileBadge[];
+        readonly BadgeRarity: { readonly COMMON: 1; readonly RARE: 2; readonly EPIC: 3; readonly MYTHIC: 5; };
+        addProfileBadge(badge: Equicord.ProfileBadge): void;
+        removeProfileBadge(badge: Equicord.ProfileBadge): boolean;
+        /** The badges a profile shows, in their order. Badges with shouldShow or getBadges are there once their plugin answered. */
+        get(userId: string, guildId?: string): Equicord.ProfileBadge[];
         list(): Equicord.ProfileBadge[];
     };
     /** Cloud sync status and manual triggers. */

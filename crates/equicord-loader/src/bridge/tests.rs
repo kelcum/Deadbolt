@@ -4424,12 +4424,11 @@ fn datastore_notifications_badges_and_cloud_apis_work_end_to_end() {
                 equicord.notifications.show({ title: "Alert", body: "Persisted body", icon: "https://example.com/i.png" });
                 equicord.notifications.show({ title: "Ephemeral", body: "Do not persist", noPersist: true });
 
-                equicord.badges.add({
+                equicord.badges.addProfileBadge({
                     id: "vip-badge",
                     description: "VIP",
                     iconSrc: "https://example.com/vip.png",
                     position: equicord.badges.BadgePosition.END,
-                    userIds: ["100"],
                 });
 
                 const g = await equicord.dataStore.get("greeting");
@@ -4467,7 +4466,7 @@ fn datastore_notifications_badges_and_cloud_apis_work_end_to_end() {
     assert_eq!(snap["logLen"], json!(1));
     assert_eq!(snap["logTitle"], json!("Alert"));
     let badge_ids = snap["badgeIds"].as_array().unwrap();
-    assert_eq!(badge_ids[0], "equicord-donor:Equicord Donor");
+    assert_eq!(badge_ids[0], "equicord_donor_badge_0");
     assert!(badge_ids.iter().any(|v| v == "vip-badge"));
     assert_eq!(snap["cloudDir"], json!("both"));
     assert_eq!(rig.storage("TestBackendMilestone2")["afterDeleteLen"], json!(0));
@@ -5324,17 +5323,25 @@ fn batch6_badges_timezones_voice_and_profile_plugins() {
         "Timezones.resetDatabaseTimezone",
     );
 
-    // Verify GlobalBadges + FriendshipRanks registered profile badges for user 200
-    let badges = crate::api::badges::get_for_user("200");
+    // GlobalBadges and FriendshipRanks answer for user 200 once asked.
+    crate::api::badges::get_for_user("200", "");
+    rig.after(
+        "equicord:badges",
+        &json!({ "userId": "200", "guildId": "" }).to_string(),
+    );
+    let badges = crate::api::badges::get_for_user("200", "");
     let ids: Vec<&str> = badges
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|b| b["id"].as_str())
         .collect();
-    assert!(ids.contains(&"global-badge-200-0"), "missing global badge in {ids:?}");
     assert!(
-        ids.contains(&"friendship-rank-200"),
+        ids.contains(&"global_badges_badge_0"),
+        "missing global badge in {ids:?}"
+    );
+    assert!(
+        ids.contains(&"friendship_ranks_badge_6"),
         "missing friendship rank badge in {ids:?}"
     );
 
@@ -7232,6 +7239,73 @@ equicord.definePlugin({
 }
 
 #[test]
+fn a_profile_badge_shows_when_its_plugin_answers_and_gets_its_clicks() {
+    let mut rig = Rig::new();
+    rig.load(
+        "BadgeAnswerTest",
+        r#"equicord.definePlugin({
+            userProfileBadges: [{
+                id: "answered",
+                iconSrc: "https://example.com/a.png",
+                shouldShow: ({ userId }) => userId === "848339671629299742",
+                onClick: (badge, args) => equicord.storage.set("clicked", `${badge.id}:${args.userId}`),
+                onContextMenu: (badge, args) => equicord.storage.set("context", `${badge.id}:${args.guildId}`),
+            }],
+        })"#,
+    );
+    let shown = |user: &str, guild: &str| -> Vec<String> {
+        crate::api::badges::for_profile(user, guild)
+            .into_iter()
+            .filter(|badge| badge.value["owner"] == "BadgeAnswerTest")
+            .map(|badge| badge.text("id").unwrap().to_owned())
+            .collect()
+    };
+    assert!(shown("848339671629299742", "55").is_empty());
+    assert!(shown("1", "55").is_empty());
+    for user in ["848339671629299742", "1"] {
+        rig.after(
+            "equicord:badges",
+            &json!({ "userId": user, "guildId": "55" }).to_string(),
+        );
+    }
+    assert_eq!(shown("848339671629299742", "55"), ["answered"]);
+    assert!(shown("1", "55").is_empty());
+
+    let click = json!({
+        "owner": "BadgeAnswerTest",
+        "key": 1,
+        "index": 0,
+        "userId": "848339671629299742",
+        "guildId": "55",
+        "context": false
+    });
+    rig.after(
+        "equicord:badge-click",
+        &json!({ "owner": "nobody", "key": 1, "index": 0 }).to_string(),
+    );
+    assert_eq!(rig.storage("BadgeAnswerTest")["clicked"], Value::Null);
+    rig.after("equicord:badge-click", &click.to_string());
+    assert_eq!(
+        rig.storage("BadgeAnswerTest")["clicked"],
+        json!("answered:848339671629299742")
+    );
+    let context = json!({
+        "owner": "BadgeAnswerTest",
+        "key": 1,
+        "index": 0,
+        "userId": "848339671629299742",
+        "guildId": "55",
+        "context": true
+    });
+    rig.after("equicord:badge-click", &context.to_string());
+    assert_eq!(rig.storage("BadgeAnswerTest")["context"], json!("answered:55"));
+
+    rig.disable("BadgeAnswerTest");
+    assert!(shown("848339671629299742", "55").is_empty());
+    plugins::unregister("BadgeAnswerTest");
+}
+
+#[test]
 fn plugin_modals_alert_confirm_and_native_badges() {
     let mut rig = Rig::new();
     let body = r##"
@@ -7253,20 +7327,30 @@ equicord.definePlugin({
             },
         });
         this._modalId = res.id;
-        equicord.badges.add({
+        const dynamic = {
+            id: "dynamic-badge",
+            description: "Dynamic Badge",
+            iconSrc: "https://equicord.org/assets/favicon.png",
+            position: 0,
+            shouldShow: ({ userId }) => userId === "999000111222333444",
+        };
+        this._dynamic = dynamic;
+        equicord.badges.addProfileBadge({
             id: "start-badge",
             description: "Start Badge",
             iconSrc: "https://equicord.org/assets/favicon.png",
             position: 0,
-            userIds: ["999000111222333444"],
         });
-        equicord.badges.add({
+        equicord.badges.addProfileBadge(dynamic);
+        equicord.badges.addProfileBadge({
             id: "end-badge",
             description: "End Badge",
             iconSrc: "https://equicord.org/assets/favicon.png",
             position: 1,
-            userIds: ["999000111222333444"],
         });
+    },
+    stop() {
+        equicord.badges.removeProfileBadge(this._dynamic);
     },
 });
 "##;
@@ -7294,17 +7378,37 @@ equicord.definePlugin({
         Some(json!(""))
     );
 
-    // Native badge resolver preserves START before END and filters by user_id.
-    let list = crate::api::badges::native_entries_for_user("999000111222333444");
-    assert_eq!(list.len(), 2);
-    assert_eq!(list[0].description, "Start Badge");
-    assert_eq!(list[0].position, 0);
-    assert_eq!(list[1].description, "End Badge");
-    assert_eq!(list[1].position, 1);
-    assert!(crate::api::badges::native_entries_for_user("111000111222333444").is_empty());
+    rig.after(
+        "equicord:badges",
+        &json!({ "userId": "999000111222333444", "guildId": "" }).to_string(),
+    );
+    let own = |user: &str| -> Vec<(String, u64)> {
+        crate::api::badges::for_profile(user, "")
+            .into_iter()
+            .filter(|badge| badge.value["owner"] == "ModalBadgeTest")
+            .map(|badge| {
+                (
+                    badge.text("description").unwrap().to_owned(),
+                    badge.value["position"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        own("999000111222333444"),
+        [
+            ("Dynamic Badge".to_owned(), 0),
+            ("Start Badge".to_owned(), 0),
+            ("End Badge".to_owned(), 1),
+        ]
+    );
+    assert_eq!(
+        own("111000111222333444"),
+        [("Start Badge".to_owned(), 0), ("End Badge".to_owned(), 1),]
+    );
 
     rig.disable("ModalBadgeTest");
-    assert!(crate::api::badges::native_entries_for_user("999000111222333444").is_empty());
+    assert!(own("999000111222333444").is_empty());
     settings_model::put("plugins.ModalBadgeTest.confirmed", json!(""));
     plugins::unregister("ModalBadgeTest");
 }

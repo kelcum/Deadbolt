@@ -11,6 +11,7 @@ pub const CONTRIBUTOR: u8 = 1;
 pub const EQUICORD_DONOR: u8 = 2;
 pub const VENCORD_DONOR: u8 = 4;
 static FLAGS: AtomicU8 = AtomicU8::new(0);
+const DONORS_REFRESH: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 #[cfg_attr(windows, link(name = "winsqlite3"))]
 #[cfg_attr(
@@ -153,21 +154,12 @@ pub fn start() {
     if flags != 0 {
         FLAGS.store(flags, Ordering::Relaxed);
     }
-    // Always download public donor badge registries even when `accounts.json` has 0 or
-    // multiple saved accounts so Equicord/Vencord donor badges show on all profiles.
     std::thread::spawn(move || {
         let memory = Db::open(c":memory:", 2 | 4);
         let id = local_id.map(|v| v.to_string());
-        for (url, flag, is_equicord) in [
-            ("https://badge.equicord.org/badges.json", EQUICORD_DONOR, true),
-            ("https://badges.vencord.dev/badges.json", VENCORD_DONOR, false),
-        ] {
-            if let Some(data) = download(url) {
-                if is_equicord {
-                    crate::api::badges::ingest_equicord_donors(&data);
-                } else {
-                    crate::api::badges::ingest_vencord_donors(&data);
-                }
+        let mut fresh = false;
+        loop {
+            for (flag, data) in fetch_donors(fresh) {
                 if let (Some(ref memory), Some(ref id_str)) = (&memory, &id) {
                     if flags & flag == 0
                         && memory.int(
@@ -179,7 +171,46 @@ pub fn start() {
                     }
                 }
             }
+            fresh = true;
+            std::thread::sleep(DONORS_REFRESH);
         }
+    });
+}
+
+fn fetch_donors(fresh: bool) -> Vec<(u8, Vec<u8>)> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    [
+        ("https://badge.equicord.org/badges.json", EQUICORD_DONOR),
+        ("https://badges.vencord.dev/badges.json", VENCORD_DONOR),
+    ]
+    .into_iter()
+    .filter_map(|(url, flag)| {
+        let data = download(&if fresh {
+            format!("{url}?{stamp}")
+        } else {
+            url.to_owned()
+        })?;
+        let ingested = if flag == EQUICORD_DONOR {
+            crate::api::badges::ingest_equicord_donors(&data)
+        } else {
+            crate::api::badges::ingest_vencord_donors(&data)
+        };
+        ingested.then_some((flag, data))
+    })
+    .collect()
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn refetch() {
+    std::thread::spawn(|| {
+        let (text, variant) = if fetch_donors(true).len() == 2 {
+            ("Successfully refetched badges!", "success")
+        } else {
+            ("Failed to refetch badges.", "danger")
+        };
+        let _ = crate::plugins::natives::call("showToast", &serde_json::json!([text, variant]));
     });
 }
 

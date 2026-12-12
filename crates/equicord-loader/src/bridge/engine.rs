@@ -601,9 +601,16 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     Err(error) => json!({ "error": error }),
                 },
                 "remove" => json!({
-                    "ok": payload["id"].as_str().is_some_and(|id| crate::api::badges::unregister(&owner, id))
+                    "ok": payload["key"].as_u64().is_some_and(|key| crate::api::badges::unregister(&owner, key))
                 }),
-                "get" => crate::api::badges::get_for_user(payload["userId"].as_str().unwrap_or_default()),
+                "answer" => {
+                    crate::api::badges::answer(&owner, &payload);
+                    Value::Null
+                }
+                "get" => crate::api::badges::get_for_user(
+                    payload["userId"].as_str().unwrap_or_default(),
+                    payload["guildId"].as_str().unwrap_or_default(),
+                ),
                 "list" => crate::api::badges::list_plugin_badges(),
                 _ => Value::Null,
             }

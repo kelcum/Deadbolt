@@ -78,6 +78,24 @@ function computeRank(sinceIso?: string): { rank: RankInfo; days: number; } {
 const cleanups: (() => void)[] = [];
 let started = false;
 
+function showRank(friendId: string): void {
+    const currentRel = stores.relationship(friendId);
+    const u = stores.user(friendId);
+    const name = u?.global_name || u?.username || friendId;
+    if (!currentRel || currentRel.type !== 1) {
+        native.showToast?.(`FriendshipRanks: ${name} is not in your friends list`, "info");
+        return;
+    }
+    const latest = computeRank(currentRel.since);
+    const sinceLine = currentRel.since
+        ? `\nFriends since: ${new Date(currentRel.since).toLocaleDateString()}`
+        : "";
+    ui.modals.alert(
+        latest.rank.title,
+        `${name}\n${latest.rank.description}\nDuration: ${latest.days} day(s)${sinceLine}`,
+    );
+}
+
 function syncFriendBadges(): void {
     while (cleanups.length) cleanups.pop()?.();
     if (!started) return;
@@ -85,15 +103,6 @@ function syncFriendBadges(): void {
         if (!rel?.id) continue;
         const friendId = String(rel.id);
         const { rank, days } = computeRank(rel.since);
-        cleanups.push(
-            badges.add({
-                id: `friendship-rank-${friendId}`,
-                description: `${rank.title} — ${rank.description} (${days}d)`,
-                iconSrc: rank.iconSrc,
-                userIds: [friendId],
-                position: badges.BadgePosition.END,
-            }),
-        );
         if (settings.store.showFriendsInChat) {
             cleanups.push(
                 ui.messageDecorations.add(
@@ -105,21 +114,7 @@ function syncFriendBadges(): void {
                         iconOnly: true,
                         authorId: friendId,
                         onClick() {
-                            const currentRel = stores.relationship(friendId);
-                            const u = stores.user(friendId);
-                            const name = u?.global_name || u?.username || friendId;
-                            if (!currentRel || currentRel.type !== 1) {
-                                native.showToast?.(`FriendshipRanks: ${name} is not in your friends list`, "info");
-                                return;
-                            }
-                            const latest = computeRank(currentRel.since);
-                            const sinceLine = currentRel.since
-                                ? `\nFriends since: ${new Date(currentRel.since).toLocaleDateString()}`
-                                : "";
-                            ui.modals.alert(
-                                latest.rank.title,
-                                `${name}\n${latest.rank.description}\nDuration: ${latest.days} day(s)${sinceLine}`,
-                            );
+                            showRank(friendId);
                         },
                     },
                     friendId,
@@ -138,6 +133,18 @@ definePlugin({
         { name: "luca.beyer", id: "405090676771127317" },
     ],
     settings,
+
+    userProfileBadges: RANKS.map((rank, index) => ({
+        id: `friendship_ranks_badge_${index}`,
+        description: rank.title,
+        iconSrc: rank.iconSrc,
+        position: badges.BadgePosition.END,
+        onClick: ({ userId }) => showRank(userId),
+        shouldShow({ userId }) {
+            const rel = stores.relationship(userId);
+            return rel?.type === 1 && computeRank(rel.since).rank === rank;
+        },
+    })),
 
     start() {
         started = true;

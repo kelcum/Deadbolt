@@ -1,51 +1,80 @@
-// Profile badge registry matching Equicord's @api/Badges.
-// Combines remote Equicord/Vencord donor badges (ingested by api/recognition.rs),
-// built-in Equicord Contributor badges, and plugin-registered badges.
-
 use std::collections::HashMap;
 use std::sync::RwLock;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 const EQUICORD_CONTRIBUTORS: &[u64] = include!("contributors_equicord.rs");
 const VENCORD_CONTRIBUTORS: &[u64] = include!("contributors_vencord.rs");
-const EQUICORD_CONTRIBUTOR_ICON: &str = "https://equicord.org/assets/favicon.png";
-const EQUICORD_CONTRIBUTOR_LINK: &str = "https://github.com/Equicord/Equicord/graphs/contributors";
-const VENCORD_CONTRIBUTOR_ICON: &str = "https://vencord.dev/assets/favicon.png";
-const VENCORD_CONTRIBUTOR_LINK: &str = "https://github.com/Vendicated/Vencord/graphs/contributors";
+const GLOBAL_BADGES: &str = "GlobalBadges";
+const START: u64 = 0;
+const END: u64 = 1;
+const MYTHIC: u64 = 5;
+const ASK_AGAIN: Duration = Duration::from_secs(1);
+const MOST_PROFILES: usize = 256;
+const MOST_BADGES: usize = 100;
+const FIELDS: &[&str] = &[
+    "id",
+    "description",
+    "iconSrc",
+    "link",
+    "key",
+    "name",
+    "detail",
+    "infoLabel",
+    "largeIconSrc",
+    "obtainedAt",
+    "rarity",
+];
 
-#[derive(Clone, Debug)]
-pub struct RemoteBadge {
-    pub tooltip: String,
-    pub badge: String,
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    EquicordDonor,
+    VencordDonor,
+    Contributor,
+    Plugin { owner: String, key: u64, index: usize },
 }
 
-#[derive(Clone, Debug)]
-pub struct PluginBadge {
-    pub id: String,
-    pub owner: String,
-    pub description: String,
-    pub icon_src: String,
-    pub link: Option<String>,
-    // 0 = START, 1 = END (matching original BadgePosition)
-    pub position: u8,
-    // None => applies to every user; Some(ids) => applies only to matching user IDs
-    pub user_ids: Option<Vec<String>>,
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProfileBadge {
+    pub source: Source,
+    pub value: Value,
+}
+
+impl ProfileBadge {
+    pub fn text(&self, field: &str) -> Option<&str> {
+        self.value[field].as_str().filter(|text| !text.is_empty())
+    }
+}
+
+struct Registration {
+    owner: String,
+    key: u64,
+    start: bool,
+    // A badge with shouldShow or getBadges is answered by its plugin, per profile.
+    dynamic: bool,
+    badge: Value,
+}
+
+struct Answers {
+    asked: Instant,
+    stale: bool,
+    badges: HashMap<(String, u64), Vec<Value>>,
 }
 
 #[derive(Default)]
 struct Registry {
-    equicord_donors: HashMap<String, Vec<RemoteBadge>>,
-    vencord_donors: HashMap<String, Vec<RemoteBadge>>,
-    plugin_badges: Vec<PluginBadge>,
+    equicord_donors: HashMap<String, Vec<ProfileBadge>>,
+    vencord_donors: HashMap<String, Vec<ProfileBadge>>,
+    registrations: Vec<Registration>,
+    answers: HashMap<(String, String), Answers>,
 }
 
 static REGISTRY: RwLock<Option<Registry>> = RwLock::new(None);
 
 fn with_write<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
     let mut guard = REGISTRY.write().unwrap_or_else(|e| e.into_inner());
-    let reg = guard.get_or_insert_with(Registry::default);
-    f(reg)
+    f(guard.get_or_insert_with(Registry::default))
 }
 
 fn with_read<R>(f: impl FnOnce(&Registry) -> R) -> R {
@@ -56,319 +85,402 @@ fn with_read<R>(f: impl FnOnce(&Registry) -> R) -> R {
     }
 }
 
-fn parse_donor_json(bytes: &[u8]) -> HashMap<String, Vec<RemoteBadge>> {
+fn parse_donors(bytes: &[u8], source: &Source) -> Option<HashMap<String, Vec<ProfileBadge>>> {
     let Ok(Value::Object(root)) = serde_json::from_slice::<Value>(bytes) else {
-        return HashMap::new();
+        return None;
     };
-    let mut out = HashMap::with_capacity(root.len());
-    for (user_id, entry) in root {
-        let mut badges = Vec::new();
-        for item in entry.as_array().into_iter().flatten() {
-            let tooltip = item["tooltip"].as_str().unwrap_or_default().to_owned();
-            let badge = item["badge"].as_str().unwrap_or_default().to_owned();
-            if !badge.is_empty() {
-                badges.push(RemoteBadge { tooltip, badge });
-            }
+    let (prefix, donor) = match source {
+        Source::EquicordDonor => ("equicord", "Equicord Donor"),
+        _ => ("vencord", "Vencord Donor"),
+    };
+    let donors: HashMap<_, _> = root
+        .into_iter()
+        .filter_map(|(user, entries)| {
+            let badges: Vec<_> = entries
+                .as_array()?
+                .iter()
+                .filter_map(|entry| Some((entry["badge"].as_str()?, entry)))
+                .enumerate()
+                .map(|(index, (icon, entry))| {
+                    let tooltip = entry["tooltip"].as_str().unwrap_or(donor);
+                    let mut value = json!({
+                        "id": format!("{prefix}_donor_badge_{index}"),
+                        "iconSrc": icon,
+                        "description": tooltip,
+                        "name": tooltip,
+                        "infoLabel": if tooltip == "Equicord Translator" { "Equicord" } else { donor },
+                        "rarity": MYTHIC,
+                        "position": START,
+                        "source": format!("{prefix}_donor"),
+                    });
+                    if !entry["2"].is_null() {
+                        if let Some((path, extension)) = icon.rsplit_once('.') {
+                            value["largeIconSrc"] = json!(format!("{path}@2x.{extension}"));
+                        }
+                    }
+                    ProfileBadge {
+                        source: source.clone(),
+                        value,
+                    }
+                })
+                .collect();
+            (!badges.is_empty()).then_some((user, badges))
+        })
+        .collect();
+    (!donors.is_empty()).then_some(donors)
+}
+
+pub fn ingest_equicord_donors(bytes: &[u8]) -> bool {
+    let donors = parse_donors(bytes, &Source::EquicordDonor);
+    let parsed = donors.is_some();
+    if let Some(donors) = donors {
+        with_write(|reg| reg.equicord_donors = donors);
+        crate::components::badges::refresh();
+    }
+    parsed
+}
+
+pub fn ingest_vencord_donors(bytes: &[u8]) -> bool {
+    let donors = parse_donors(bytes, &Source::VencordDonor);
+    let parsed = donors.is_some();
+    if let Some(donors) = donors {
+        with_write(|reg| reg.vencord_donors = donors);
+        crate::components::badges::refresh();
+    }
+    parsed
+}
+
+fn plugin_badge(owner: &str, badge: &Value, start: bool) -> Value {
+    let mut value = json!({});
+    for &field in FIELDS {
+        if !badge[field].is_null() {
+            value[field] = badge[field].clone();
         }
-        if !badges.is_empty() {
-            out.insert(user_id, badges);
-        }
     }
-    out
+    value["owner"] = json!(owner);
+    value["source"] = json!("plugin");
+    value["position"] = json!(if start { START } else { END });
+    value
 }
 
-pub fn ingest_equicord_donors(bytes: &[u8]) {
-    let parsed = parse_donor_json(bytes);
-    if !parsed.is_empty() {
-        with_write(|reg| reg.equicord_donors = parsed);
+pub fn register(owner: &str, payload: &Value) -> Result<(), String> {
+    let key = payload["key"].as_u64().ok_or("a badge needs a key")?;
+    let badge = &payload["badge"];
+    if badge["id"].as_str().is_none_or(|id| id.trim().is_empty()) {
+        return Err("badge.id is required".to_owned());
     }
-}
-
-pub fn ingest_vencord_donors(bytes: &[u8]) {
-    let parsed = parse_donor_json(bytes);
-    if !parsed.is_empty() {
-        with_write(|reg| reg.vencord_donors = parsed);
-    }
-}
-
-pub fn register(owner: &str, def: &Value) -> Result<(), String> {
-    let id = def["id"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or("badge.id is required")?
-        .to_owned();
-    let description = def["description"].as_str().unwrap_or_default().to_owned();
-    let icon_src = def["iconSrc"].as_str().unwrap_or_default().to_owned();
-    let link = def["link"].as_str().map(str::to_owned);
-    let position = def["position"].as_u64().map_or(1, |v| u8::from(v != 0));
-    let user_ids = def["userIds"].as_array().map(|arr| {
-        arr.iter()
-            .filter_map(|v| v.as_str().map(str::to_owned))
-            .collect::<Vec<_>>()
-    });
+    let start = badge["position"].as_u64() == Some(START);
     with_write(|reg| {
-        reg.plugin_badges.retain(|b| !(b.owner == owner && b.id == id));
-        reg.plugin_badges.push(PluginBadge {
-            id,
+        reg.registrations.push(Registration {
             owner: owner.to_owned(),
-            description,
-            icon_src,
-            link,
-            position,
-            user_ids,
+            key,
+            start,
+            dynamic: payload["dynamic"] == true,
+            badge: plugin_badge(owner, badge, start),
         });
+        for answers in reg.answers.values_mut() {
+            answers.stale = true;
+        }
     });
+    crate::components::badges::refresh();
     Ok(())
 }
 
-pub fn unregister(owner: &str, id: &str) -> bool {
-    with_write(|reg| {
-        let before = reg.plugin_badges.len();
-        reg.plugin_badges.retain(|b| !(b.owner == owner && b.id == id));
-        reg.plugin_badges.len() != before
-    })
+pub fn unregister(owner: &str, key: u64) -> bool {
+    let removed = with_write(|reg| {
+        let before = reg.registrations.len();
+        reg.registrations
+            .retain(|entry| entry.owner != owner || entry.key != key);
+        for answers in reg.answers.values_mut() {
+            answers.badges.remove(&(owner.to_owned(), key));
+        }
+        reg.registrations.len() != before
+    });
+    if removed {
+        crate::components::badges::refresh();
+    }
+    removed
 }
 
 pub fn clear_owner(owner: &str) {
-    with_write(|reg| reg.plugin_badges.retain(|b| b.owner != owner));
+    let removed = with_write(|reg| {
+        let before = reg.registrations.len();
+        reg.registrations.retain(|entry| entry.owner != owner);
+        for answers in reg.answers.values_mut() {
+            answers.badges.retain(|(other, _), _| other != owner);
+        }
+        reg.registrations.len() != before
+    });
+    if removed {
+        crate::components::badges::refresh();
+    }
 }
 
-#[derive(Clone, Debug)]
-pub struct NativeBadge {
-    pub description: String,
-    pub icon_src: String,
-    pub position: u8,
+pub fn answer(owner: &str, payload: &Value) {
+    let (Some(user), Some(guild), Some(answered)) = (
+        payload["userId"].as_str(),
+        payload["guildId"].as_str(),
+        payload["badges"].as_array(),
+    ) else {
+        return;
+    };
+    let changed = with_write(|reg| {
+        let key = (user.to_owned(), guild.to_owned());
+        if !reg.answers.contains_key(&key) && reg.answers.len() >= MOST_PROFILES {
+            reg.answers.clear();
+        }
+        let answers = reg.answers.entry(key).or_insert_with(|| Answers {
+            asked: Instant::now(),
+            stale: false,
+            badges: HashMap::new(),
+        });
+        let mut changed = false;
+        for entry in answered {
+            let Some(key) = entry["key"].as_u64() else {
+                continue;
+            };
+            let Some(registration) = reg
+                .registrations
+                .iter()
+                .find(|registration| registration.owner == owner && registration.key == key)
+            else {
+                continue;
+            };
+            let badges: Vec<_> = entry["badges"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(MOST_BADGES)
+                .map(|badge| plugin_badge(owner, badge, registration.start))
+                .collect();
+            let known = answers.badges.entry((owner.to_owned(), key)).or_default();
+            if *known != badges {
+                *known = badges;
+                changed = true;
+            }
+        }
+        changed
+    });
+    if changed {
+        crate::components::badges::refresh();
+    }
 }
 
-pub fn native_entries_for_user(user_id: &str) -> Vec<NativeBadge> {
+fn ask(user: &str, guild: &str) {
+    let asks = with_read(|reg| {
+        reg.registrations.iter().any(|entry| entry.dynamic)
+            && reg
+                .answers
+                .get(&(user.to_owned(), guild.to_owned()))
+                .is_none_or(|answers| answers.stale || answers.asked.elapsed() >= ASK_AGAIN)
+    });
+    if !asks {
+        return;
+    }
+    with_write(|reg| {
+        if reg.answers.len() >= MOST_PROFILES {
+            reg.answers.clear();
+        }
+        let entry = reg
+            .answers
+            .entry((user.to_owned(), guild.to_owned()))
+            .or_insert_with(|| Answers {
+                asked: Instant::now(),
+                stale: false,
+                badges: HashMap::new(),
+            });
+        entry.asked = Instant::now();
+        entry.stale = false;
+    });
+    crate::bridge::dispatch_event("equicord:badges", json!({ "userId": user, "guildId": guild }));
+}
+
+fn contributor(id: &str, description: &str, info_label: &str, emoji: u64) -> ProfileBadge {
+    ProfileBadge {
+        source: Source::Contributor,
+        value: json!({
+            "id": id,
+            "description": description,
+            "infoLabel": info_label,
+            "rarity": MYTHIC,
+            "iconSrc": format!("https://cdn.discordapp.com/emojis/{emoji}.webp?size=128"),
+            "largeIconSrc": format!("https://cdn.discordapp.com/emojis/{emoji}.webp?size=512"),
+            "position": START,
+            "source": "contributor",
+        }),
+    }
+}
+
+#[cfg(feature = "dev")]
+fn has_user_plugin(user: u64) -> bool {
+    crate::plugins::all()
+        .iter()
+        .any(|plugin| plugin.userplugin && plugin.authors.iter().any(|author| author.id == user))
+}
+
+// The order of Equicord's _getBadges: donors, GlobalBadges, START badges with the last registered first, END badges.
+pub fn for_profile(user: &str, guild: &str) -> Vec<ProfileBadge> {
+    ask(user, guild);
     with_read(|reg| {
-        let mut out: Vec<NativeBadge> = Vec::new();
-        if let Some(list) = reg.equicord_donors.get(user_id) {
-            for b in list {
-                out.push(NativeBadge {
-                    description: if b.tooltip.is_empty() {
-                        "Equicord Donor".to_owned()
-                    } else {
-                        b.tooltip.clone()
+        let answers = reg.answers.get(&(user.to_owned(), guild.to_owned()));
+        let shown = |entry: &Registration| -> Vec<ProfileBadge> {
+            let badges = if entry.dynamic {
+                answers
+                    .and_then(|answers| answers.badges.get(&(entry.owner.clone(), entry.key)))
+                    .map_or(&[][..], Vec::as_slice)
+            } else {
+                std::slice::from_ref(&entry.badge)
+            };
+            badges
+                .iter()
+                .enumerate()
+                .map(|(index, badge)| ProfileBadge {
+                    source: Source::Plugin {
+                        owner: entry.owner.clone(),
+                        key: entry.key,
+                        index,
                     },
-                    icon_src: b.badge.clone(),
-                    position: 0,
-                });
+                    value: badge.clone(),
+                })
+                .collect()
+        };
+        let (global, others): (Vec<_>, Vec<_>) =
+            reg.registrations.iter().partition(|entry| entry.owner == GLOBAL_BADGES);
+        let mut badges: Vec<ProfileBadge> = [&reg.equicord_donors, &reg.vencord_donors]
+            .into_iter()
+            .filter_map(|donors| donors.get(user))
+            .flatten()
+            .cloned()
+            .collect();
+        badges.extend(global.into_iter().flat_map(shown));
+        badges.extend(
+            others
+                .iter()
+                .rev()
+                .filter(|entry| entry.start)
+                .flat_map(|entry| shown(entry)),
+        );
+        if let Ok(id) = user.parse::<u64>() {
+            #[cfg(feature = "dev")]
+            if has_user_plugin(id) {
+                badges.push(contributor(
+                    "user_plugin_contributor_badge",
+                    "User Plugin Contributor",
+                    "Equicord",
+                    1419345679729295420,
+                ));
             }
-        }
-        if let Some(list) = reg.vencord_donors.get(user_id) {
-            for b in list {
-                out.push(NativeBadge {
-                    description: if b.tooltip.is_empty() {
-                        "Vencord Donor".to_owned()
-                    } else {
-                        b.tooltip.clone()
-                    },
-                    icon_src: b.badge.clone(),
-                    position: 0,
-                });
-            }
-        }
-        if let Ok(id) = user_id.parse::<u64>() {
             if EQUICORD_CONTRIBUTORS.binary_search(&id).is_ok() {
-                out.push(NativeBadge {
-                    description: "Equicord Contributor".to_owned(),
-                    icon_src: EQUICORD_CONTRIBUTOR_ICON.to_owned(),
-                    position: 0,
-                });
+                badges.push(contributor(
+                    "equicord_contributor_badge",
+                    "Equicord Contributor",
+                    "Equicord",
+                    1563740725726683167,
+                ));
             }
             if VENCORD_CONTRIBUTORS.binary_search(&id).is_ok() {
-                out.push(NativeBadge {
-                    description: "Vencord Contributor".to_owned(),
-                    icon_src: VENCORD_CONTRIBUTOR_ICON.to_owned(),
-                    position: 0,
-                });
+                badges.push(contributor(
+                    "vencord_contributor_badge",
+                    "Vencord Contributor",
+                    "Vencord",
+                    1562267648857997356,
+                ));
             }
         }
-        for pos in [0u8, 1u8] {
-            for b in &reg.plugin_badges {
-                if b.position != pos || b.icon_src.is_empty() {
-                    continue;
-                }
-                if let Some(ids) = &b.user_ids {
-                    if !ids.iter().any(|id| id == user_id) {
-                        continue;
-                    }
-                }
-                out.push(NativeBadge {
-                    description: if b.description.is_empty() {
-                        b.owner.clone()
-                    } else {
-                        b.description.clone()
-                    },
-                    icon_src: b.icon_src.clone(),
-                    position: b.position,
-                });
-            }
-        }
-        out
+        badges.extend(
+            others
+                .iter()
+                .filter(|entry| !entry.start)
+                .flat_map(|entry| shown(entry)),
+        );
+        badges.truncate(MOST_BADGES);
+        badges
     })
 }
 
-pub fn get_for_user(user_id: &str) -> Value {
-    with_read(|reg| {
-        let mut out: Vec<Value> = Vec::new();
-        // Priority order matches original Equicord's src/api/Badges.ts:
-        // Equicord donor -> Vencord donor -> Contributor -> START plugin badges -> END plugin badges.
-        if let Some(list) = reg.equicord_donors.get(user_id) {
-            for b in list {
-                out.push(json!({
-                    "id": format!("equicord-donor:{}", b.tooltip),
-                    "description": b.tooltip,
-                    "iconSrc": b.badge,
-                    "source": "equicord_donor",
-                    "position": 0,
-                }));
-            }
-        }
-        if let Some(list) = reg.vencord_donors.get(user_id) {
-            for b in list {
-                out.push(json!({
-                    "id": format!("vencord-donor:{}", b.tooltip),
-                    "description": b.tooltip,
-                    "iconSrc": b.badge,
-                    "source": "vencord_donor",
-                    "position": 0,
-                }));
-            }
-        }
-        if let Ok(id) = user_id.parse::<u64>() {
-            if EQUICORD_CONTRIBUTORS.binary_search(&id).is_ok() {
-                out.push(json!({
-                    "id": "equicord-contributor",
-                    "description": "Equicord Contributor",
-                    "iconSrc": EQUICORD_CONTRIBUTOR_ICON,
-                    "link": EQUICORD_CONTRIBUTOR_LINK,
-                    "source": "contributor",
-                    "position": 0,
-                }));
-            }
-            if VENCORD_CONTRIBUTORS.binary_search(&id).is_ok() {
-                out.push(json!({
-                    "id": "vencord-contributor",
-                    "description": "Vencord Contributor",
-                    "iconSrc": VENCORD_CONTRIBUTOR_ICON,
-                    "link": VENCORD_CONTRIBUTOR_LINK,
-                    "source": "vencord_contributor",
-                    "position": 0,
-                }));
-            }
-        }
-        let matching = reg
-            .plugin_badges
-            .iter()
-            .filter(|b| b.user_ids.as_ref().is_none_or(|ids| ids.iter().any(|id| id == user_id)));
-        for b in matching.clone().filter(|b| b.position == 0) {
-            out.push(json!({
-                "id": b.id,
-                "owner": b.owner,
-                "description": b.description,
-                "iconSrc": b.icon_src,
-                "link": b.link,
-                "source": "plugin",
-                "position": 0,
-            }));
-        }
-        for b in matching.filter(|b| b.position != 0) {
-            out.push(json!({
-                "id": b.id,
-                "owner": b.owner,
-                "description": b.description,
-                "iconSrc": b.icon_src,
-                "link": b.link,
-                "source": "plugin",
-                "position": 1,
-            }));
-        }
-        Value::Array(out)
-    })
+pub fn get_for_user(user: &str, guild: &str) -> Value {
+    for_profile(user, guild).into_iter().map(|badge| badge.value).collect()
 }
 
 pub fn list_plugin_badges() -> Value {
-    with_read(|reg| {
-        Value::Array(
-            reg.plugin_badges
-                .iter()
-                .map(|b| {
-                    json!({
-                        "id": b.id,
-                        "owner": b.owner,
-                        "description": b.description,
-                        "iconSrc": b.icon_src,
-                        "link": b.link,
-                        "position": b.position,
-                        "userIds": b.user_ids,
-                    })
-                })
-                .collect(),
-        )
-    })
+    with_read(|reg| reg.registrations.iter().map(|entry| entry.badge.clone()).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn ids(user: &str) -> Vec<String> {
+        for_profile(user, "")
+            .iter()
+            .map(|badge| badge.text("id").unwrap().to_owned())
+            .collect()
+    }
+
+    fn add(owner: &str, key: u64, id: &str, position: u64, dynamic: bool) {
+        let badge = json!({ "id": id, "iconSrc": "https://example.com/a.png", "position": position });
+        register(owner, &json!({ "key": key, "badge": badge, "dynamic": dynamic })).unwrap();
+    }
+
     #[test]
-    fn donor_and_plugin_badges_resolve_in_order_and_clean_up() {
-        let sample = br#"{"12345":[{"tooltip":"Equicord Donor","badge":"https://example.com/eq.png"}]}"#;
-        ingest_equicord_donors(sample);
-        register(
-            "TestPlugin",
-            &json!({
-                "id": "custom-start",
-                "description": "Custom Start",
-                "iconSrc": "https://example.com/s.png",
-                "position": 0,
-                "userIds": ["12345"]
-            }),
-        )
-        .unwrap();
-        register(
-            "TestPlugin",
-            &json!({
-                "id": "custom-end",
-                "description": "Custom End",
-                "iconSrc": "https://example.com/e.png",
-                "position": 1
-            }),
-        )
-        .unwrap();
+    fn badges_come_in_the_order_equicord_shows_them() {
+        let _guard = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        ingest_equicord_donors(br#"{"848339671629299742":[{"tooltip":"Duck","badge":"https://example.com/eq.png"}]}"#);
+        ingest_vencord_donors(
+            br#"{"848339671629299742":[{"tooltip":"World","badge":"https://example.com/vc.gif","2":1}]}"#,
+        );
+        add("OrderPlugin", 1, "end", END, false);
+        add("OrderPlugin", 2, "start-1", START, false);
+        add("OrderPlugin", 3, "start-2", START, false);
+        add(GLOBAL_BADGES, 1, "global", END, false);
+        assert_eq!(
+            ids("848339671629299742"),
+            [
+                "equicord_donor_badge_0",
+                "vencord_donor_badge_0",
+                "global",
+                "start-2",
+                "start-1",
+                "equicord_contributor_badge",
+                "vencord_contributor_badge",
+                "end",
+            ]
+        );
+        let donor = &for_profile("848339671629299742", "")[1];
+        assert_eq!(donor.text("largeIconSrc"), Some("https://example.com/vc@2x.gif"));
+        assert_eq!(donor.text("infoLabel"), Some("Vencord Donor"));
+        assert!(unregister("OrderPlugin", 1));
+        assert!(!unregister("OrderPlugin", 1));
+        clear_owner("OrderPlugin");
+        clear_owner(GLOBAL_BADGES);
+        assert_eq!(ids("1"), [""; 0]);
+    }
 
-        let badges = get_for_user("12345");
-        let ids: Vec<&str> = badges
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|v| v["id"].as_str())
-            .collect();
-        assert_eq!(ids[0], "equicord-donor:Equicord Donor");
-        assert!(ids.contains(&"custom-start"));
-        assert!(ids.contains(&"custom-end"));
-        assert!(ids.iter().position(|&x| x == "custom-start") < ids.iter().position(|&x| x == "custom-end"));
-
-        // Different user only sees global (no userIds filter) badge.
-        let other = get_for_user("99999");
-        let other_ids: Vec<&str> = other
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|v| v["id"].as_str())
-            .collect();
-        assert!(!other_ids.contains(&"custom-start"));
-        assert!(other_ids.contains(&"custom-end"));
-
-        clear_owner("TestPlugin");
-        assert!(list_plugin_badges()
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|v| v["owner"] != "TestPlugin"));
+    #[test]
+    fn a_dynamic_badge_shows_once_its_plugin_answers() {
+        let _guard = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        add("AnswerPlugin", 7, "asked", END, true);
+        assert_eq!(ids("1"), [""; 0]);
+        let badges = json!([{ "key": 7, "badges": [{ "id": "a" }, { "id": "b" }] }]);
+        answer("Other", &json!({ "userId": "1", "guildId": "", "badges": badges }));
+        assert_eq!(ids("1"), [""; 0]);
+        answer(
+            "AnswerPlugin",
+            &json!({ "userId": "1", "guildId": "", "badges": badges }),
+        );
+        assert_eq!(ids("1"), ["a", "b"]);
+        assert_eq!(ids("2"), [""; 0]);
+        add("SecondAnswer", 8, "extra", END, true);
+        assert!(with_read(|reg| reg
+            .answers
+            .get(&("1".to_owned(), String::new()))
+            .is_some_and(|cached| cached.stale)));
+        clear_owner("AnswerPlugin");
+        clear_owner("SecondAnswer");
+        assert_eq!(ids("1"), [""; 0]);
     }
 }

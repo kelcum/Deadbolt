@@ -2,10 +2,8 @@
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
 alt_krisp_switch.popout_switch_on_change = 0x5330682
 alt_krisp_switch.set_voice_processing_patch = 0x509b083
-badges.collect = 0x12597a6
-badges.item_new = 0x12af4d9
-badges.item_size = 0x148
-badges.reserve = 0x113a115
+badges.row = 0x15a43f0
+badges.user_offset = 0x100
 banner.frame_notices = none
 banner.render_live_global_banner = 0x5d19da0
 better_folders.collapse_all = 0xb8a9810

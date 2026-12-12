@@ -5,6 +5,7 @@ macro_rules! define_plugin {
     };
 }
 
+pub mod badge_api;
 pub mod build_expiry;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod devtools;
@@ -147,4 +148,5 @@ pub fn register_native() {
     #[cfg(windows)]
     equicord_toolbox::register();
     register(&build_expiry::PLUGIN);
+    register(&badge_api::PLUGIN);
 }

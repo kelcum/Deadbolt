@@ -2684,7 +2684,11 @@ impl Gpui {
         self.raster(asset, size, radius, false, None)
     }
 
-    pub(crate) fn animated_cover_image(&self, asset: &'static str, size: f32, radius: f32, id: u64) -> Div {
+    pub fn raster_image(&self, asset: &'static str, size: f32, radius: f32) -> Div {
+        self.raster(asset, size, radius, false, None)
+    }
+
+    pub fn animated_cover_image(&self, asset: &'static str, size: f32, radius: f32, id: u64) -> Div {
         self.raster(asset, size, radius, true, Some(id))
     }
 
@@ -2865,6 +2869,21 @@ impl Gpui {
         bg: Option<[f32; 4]>,
         click: fn(&'static str),
     ) -> Div {
+        let glyph = self.hover_icon(icon, icon_size, color, hover);
+        self.slot_glyph_button(arg, tooltip, glyph, box_size, radius, bg, click)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn slot_glyph_button(
+        &self,
+        arg: &'static str,
+        tooltip: &'static str,
+        glyph: Div,
+        box_size: f32,
+        radius: f32,
+        bg: Option<[f32; 4]>,
+        click: fn(&'static str),
+    ) -> Div {
         let btn_size = if box_size >= 36.0 {
             2
         } else if box_size >= 28.0 {
@@ -2895,7 +2914,6 @@ impl Gpui {
             style.put(style.layout.opacity, 1u32);
             style.put(style.layout.opacity + 4, 0.0f32);
         });
-        let glyph = self.hover_icon(icon, icon_size, color, hover);
         let area = self.style(self.flex(self.div()), |style| {
             style.px::<2>(style.layout.size, box_size);
             style.flex_shrink(0.0);

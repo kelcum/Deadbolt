@@ -167,28 +167,25 @@ unsafe extern "C-unwind" fn on_right_click_event(
     if !crate::patches::macos_appkit::is_recent_right_click() {
         return;
     }
+    // SAFETY: MouseDownEvent keeps its MouseButton at +0x10, and Right is 3 after the two Navigate values.
     #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (listener, event, hitbox, app);
+    if unsafe { event.cast::<u8>().add(0x10).read() } != 3 {
+        return;
     }
-    #[cfg(target_os = "macos")]
-    {
-        // SAFETY: MouseDownEvent starts with its position `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
-        let ([x, y], [left, top, width, height]) =
-            unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
-        if !(left..=left + width).contains(&x) || !(top..=top + height).contains(&y) {
-            return;
-        }
-        // SAFETY: `listener` holds `[handler_fn, arg_ptr, arg_len]`.
-        let (handler, arg) = unsafe {
-            let [handler, ptr, len] = *listener;
-            (
-                transmute::<usize, fn(&'static str, *mut c_void)>(handler),
-                std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr as *const u8, len)),
-            )
-        };
-        handler(arg, app);
+    // SAFETY: MouseDownEvent starts with its position `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
+    let ([x, y], [left, top, width, height]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    if !(left..=left + width).contains(&x) || !(top..=top + height).contains(&y) {
+        return;
     }
+    // SAFETY: `listener` holds `[handler_fn, arg_ptr, arg_len]`.
+    let (handler, arg) = unsafe {
+        let [handler, ptr, len] = *listener;
+        (
+            transmute::<usize, fn(&'static str, *mut c_void)>(handler),
+            std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr as *const u8, len)),
+        )
+    };
+    handler(arg, app);
 }
 
 unsafe extern "C-unwind" fn on_left_click_event(

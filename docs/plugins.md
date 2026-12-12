@@ -65,6 +65,7 @@ definePlugin({
 | Show a message or an edit only in this client | `equicord.gateway.dispatch` | |
 | Add badges, a name suffix or a block with buttons to a message, or show other text or another author name for it | `renderMessage` in the manifest, `equicord.messages.rerender` | |
 | Add sections and badges to user profiles | `renderProfile` in the manifest, `equicord.profiles.rerender` | |
+| Add badges to the badge row of user profiles | `userProfileBadges` in the manifest, or `equicord.badges.addProfileBadge` | `plugins/friendshipRanks` |
 | Add text after names in the member list and the DM list | `renderMember` in the manifest, `equicord.profiles.rerender` | |
 | Add text after channel names, rename or hide channels in the channel list | `renderChannel` in the manifest, `equicord.channelList.rerender` | |
 | Call Discord's API as the client does | `equicord.RestAPI` | `plugins/relationshipNotifier` |
@@ -162,6 +163,12 @@ Phoenix has no React, so `COMPONENT` does not exist. Most components in Equicord
 `equicord.modal.open({ title, size, body, buttons, onClose })` shows Phoenix's modal with the plugin's parts and returns `{ close(), update(options) }`. Parts are `string`, `textarea`, `color`, `keybind`, `list` and `keyvalue` fields with `value` and `onChange`, `button` and `info` as in settings, and `log`, lines of text in a box that scrolls back to the last line whenever the lines change. Buttons go under the body and close the modal after their `onClick` unless it returns `false`. `update` merges new options in and draws the modal again, which is how a log grows. `size` is `small`, `medium` or `large` (the default), Discord's 400, 480 and 680 wide modals.
 
 Only one plugin modal shows at a time. Opening one closes the one before, and its `onClose` runs. Modals are Windows only for now.
+
+## Profile badges
+
+The API is Equicord's: `userProfileBadges: [badge]` in the manifest, or `equicord.badges.addProfileBadge(badge)` and `removeProfileBadge(badge)` with the same object. A badge has an `id`, `iconSrc` and `description` (the tooltip), and may have a `link` to open on click, `onClick(badge, { userId, guildId })`, `onContextMenu` for a right click, and `position` (`BadgePosition.START` or `END`).
+
+`shouldShow({ userId, guildId })` and `getBadges({ userId, guildId })` are asked on the JS thread when a profile shows, at most once a second for each profile, and their answer shows from the next frame on. Answer at once, a promise is ignored. The row shows donor badges first, then GlobalBadges, the `START` badges with the last added first, the contributor badges and the `END` badges, all before Phoenix's own. `component` and `props` have no meaning here. `name`, `detail`, `infoLabel`, `largeIconSrc`, `obtainedAt` and `rarity` are kept but not shown yet.
 
 ## Context menus
 

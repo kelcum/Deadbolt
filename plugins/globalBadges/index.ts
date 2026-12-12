@@ -66,11 +66,6 @@ let intervalId: number | undefined;
 let removeMenu: (() => void) | null = null;
 const rawUsers = new Map<string, RemoteBadge[]>();
 const badgeCache = new Map<string, RemoteBadge[]>();
-const registeredCleanups: (() => void)[] = [];
-
-function clearRegisteredBadges() {
-    while (registeredCleanups.length) registeredCleanups.pop()?.();
-}
 
 function isModEnabled(mod: string | undefined, fromRemote: boolean): boolean {
     if (!mod) return !fromRemote;
@@ -91,7 +86,6 @@ function formatBadgeDescription(badge: RemoteBadge): string {
 }
 
 function rebuildRegisteredBadges(fromRemote: boolean) {
-    clearRegisteredBadges();
     badgeCache.clear();
     for (const [userId, entries] of rawUsers.entries()) {
         const filtered = entries
@@ -100,19 +94,7 @@ function rebuildRegisteredBadges(fromRemote: boolean) {
                 ...b,
                 source: b.source ?? (b.mod ? SERVICE_MAP[b.mod.toLowerCase()] : undefined),
             }));
-        if (!filtered.length) continue;
-        badgeCache.set(userId, filtered);
-        filtered.forEach((b, idx) => {
-            registeredCleanups.push(
-                badges.add({
-                    id: `global-badge-${userId}-${idx}`,
-                    description: formatBadgeDescription(b),
-                    iconSrc: b.badge,
-                    userIds: [userId],
-                    position: badges.BadgePosition.START,
-                }),
-            );
-        });
+        if (filtered.length) badgeCache.set(userId, filtered);
     }
 }
 
@@ -272,6 +254,18 @@ definePlugin({
     ],
     settings,
 
+    userProfileBadges: [{
+        id: "global_badges",
+        position: badges.BadgePosition.START,
+        getBadges: ({ userId }) => (badgeCache.get(userId) ?? []).map((b, idx) => ({
+            id: `global_badges_badge_${idx}`,
+            iconSrc: b.badge,
+            description: formatBadgeDescription(b),
+            infoLabel: b.source,
+            position: badges.BadgePosition.START,
+        })),
+    }],
+
     async start() {
         active = true;
         loadedFromRemote = false;
@@ -323,7 +317,6 @@ definePlugin({
         intervalId = undefined;
         removeMenu?.();
         removeMenu = null;
-        clearRegisteredBadges();
         badgeCache.clear();
         rawUsers.clear();
     },
