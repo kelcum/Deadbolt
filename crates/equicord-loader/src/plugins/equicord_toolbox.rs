@@ -2,12 +2,12 @@
 
 use std::sync::Mutex;
 
-use crate::api::header_bar::{HeaderBarButton, HeaderBarButtonData};
-use crate::api::notifications;
 use crate::api::settings_model::{self, Choices, Literal, Setting};
 use crate::api::styles;
 use crate::components::gpui::{intern, Div, Gpui, MenuMark};
 use crate::components::settings::tabs::{plugins as plugin_settings, themes as theme_settings};
+use crate::plugin_api::header_bar::registry::{HeaderBarButton, HeaderBarButtonData};
+use crate::plugin_api::notifications;
 use crate::plugins::{self, Dev, Plugin};
 fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     value.lock().unwrap_or_else(|error| error.into_inner())

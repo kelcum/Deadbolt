@@ -4,7 +4,7 @@
 //! Hooks Phoenix's `MessageRow::render` (located by its `chat/message_row.rs`
 //! column 32 panic location).
 //! When visible `message_decoration` and/or `message_accessory` entries exist
-//! in `api::extensions`, wraps the rendered 32-byte `AnyElement` in a full-width
+//! in `crate::plugin_api::extensions`, wraps the rendered 32-byte `AnyElement` in a full-width
 //! `flex_col` with a compact decoration badge bar above and an accessory strip
 //! below the message row, both dispatching `equicord:extension-click` on click.
 
@@ -58,8 +58,8 @@ fn on_row_hover_change(msg_id: u64, entered: bool, app: *mut c_void) {
                 }
             }
         }
-        let guild_id = crate::api::extensions::live_context().guild_id;
-        crate::api::extensions::record_hovered_message(msg_id, ch_id, guild_id);
+        let guild_id = crate::plugin_api::extensions::live_context().guild_id;
+        crate::plugin_api::extensions::record_hovered_message(msg_id, ch_id, guild_id);
     }
     Gpui::notify_current_view(app);
 }
@@ -675,7 +675,7 @@ fn dispatch_message_slot_event(event: &str, arg: &'static str) {
     };
     let row_slot = parts.next().and_then(|s| s.parse::<usize>().ok());
     let target = parts.next().unwrap_or("");
-    let ctx = crate::api::extensions::live_context();
+    let ctx = crate::plugin_api::extensions::live_context();
     let (row_msg_id, row_ch_id, row_author_id) = match row_slot {
         Some(idx) if idx < ROW_ID_SLOTS => (
             ROW_MSG_IDS[idx].load(Ordering::Relaxed),
@@ -860,7 +860,7 @@ fn hidden_wrapper(g: &Gpui, orig: [u64; 4]) -> gpui::Div {
     g.push_any(wrap, orig)
 }
 
-fn has_explicit_row_scope(entry: &crate::api::extensions::ExtensionEntry) -> bool {
+fn has_explicit_row_scope(entry: &crate::plugin_api::extensions::ExtensionEntry) -> bool {
     if !entry.target.trim().is_empty() {
         return true;
     }
@@ -869,7 +869,7 @@ fn has_explicit_row_scope(entry: &crate::api::extensions::ExtensionEntry) -> boo
             return true;
         }
     }
-    crate::api::extensions::trailing_snowflake(&entry.id).is_some()
+    crate::plugin_api::extensions::trailing_snowflake(&entry.id).is_some()
 }
 
 /// Determine whether a `message_decoration`, `message_accessory`, `nickname_icon`, or
@@ -879,7 +879,7 @@ fn has_explicit_row_scope(entry: &crate::api::extensions::ExtensionEntry) -> boo
 /// scoping (`target`, `meta.messageId`, `meta.channelId`, `meta.authorId`/`userId`, or a
 /// trailing snowflake ID) so unscoped global entries never spam every message row in chat.
 fn entry_matches_row(
-    entry: &crate::api::extensions::ExtensionEntry,
+    entry: &crate::plugin_api::extensions::ExtensionEntry,
     row_msg_id: &str,
     row_ch_id: &str,
     row_author_id: &str,
@@ -896,7 +896,7 @@ fn entry_matches_row(
             return false;
         }
     }
-    crate::api::extensions::entry_matches_context(entry, row_msg_id, row_ch_id, "", row_author_id)
+    crate::plugin_api::extensions::entry_matches_context(entry, row_msg_id, row_ch_id, "", row_author_id)
 }
 
 fn truncate_text(raw: &str, max_chars: usize) -> String {
@@ -910,7 +910,7 @@ fn truncate_text(raw: &str, max_chars: usize) -> String {
     }
 }
 
-fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize) -> String {
+fn short_label(entry: &crate::plugin_api::extensions::ExtensionEntry, max_chars: usize) -> String {
     let raw = entry.meta["label"]
         .as_str()
         .or_else(|| entry.meta["text"].as_str())
@@ -941,10 +941,10 @@ fn extract_row_ids(row_self: *const u8) -> (u64, u64) {
             let id_off = MSG_ID_OFFSET.load(Ordering::Relaxed);
             let cand_msg = unsafe { *(msg_ptr.add(id_off).cast::<u64>()) };
             let cand_ch = unsafe { *(msg_ptr.add(id_off + 8).cast::<u64>()) };
-            if crate::api::extensions::is_snowflake(cand_msg) {
+            if crate::plugin_api::extensions::is_snowflake(cand_msg) {
                 row_msg_id = cand_msg;
             }
-            if crate::api::extensions::is_snowflake(cand_ch) {
+            if crate::plugin_api::extensions::is_snowflake(cand_ch) {
                 row_ch_id = cand_ch;
             }
         }
@@ -975,10 +975,10 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
     if orig[0] == 0 {
         return;
     }
-    let all_decorations = crate::api::extensions::visible_for_slot("message_decoration");
-    let all_nickname_icons = crate::api::extensions::visible_for_slot("nickname_icon");
-    let all_accessories = crate::api::extensions::visible_for_slot("message_accessory");
-    let all_popovers = crate::api::extensions::visible_for_slot("message_popover");
+    let all_decorations = crate::plugin_api::extensions::visible_for_slot("message_decoration");
+    let all_nickname_icons = crate::plugin_api::extensions::visible_for_slot("nickname_icon");
+    let all_accessories = crate::plugin_api::extensions::visible_for_slot("message_accessory");
+    let all_popovers = crate::plugin_api::extensions::visible_for_slot("message_popover");
 
     // Extract this row's own message & channel snowflakes from `MessageRow` (`self + 0x7d0`).
     let (row_msg_id, row_ch_id) = extract_row_ids(row_self);
@@ -1616,7 +1616,7 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::extensions::ExtensionEntry;
+    use crate::plugin_api::extensions::ExtensionEntry;
     use crate::utils::pins::{Address, Offset, Pins, Size};
 
     fn entry(slot: &str, target: &str, id: &str, meta: serde_json::Value) -> ExtensionEntry {

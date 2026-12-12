@@ -14,12 +14,12 @@ use std::sync::Mutex;
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use serde_json::json;
 
-use crate::api::extensions;
 use crate::api::SharedString;
 use crate::bridge;
 use crate::components::gpui;
 #[cfg(target_arch = "aarch64")]
 use crate::log;
+use crate::plugin_api::extensions;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;

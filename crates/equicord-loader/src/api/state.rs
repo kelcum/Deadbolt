@@ -208,7 +208,7 @@ pub fn reset() {
     if let Ok(mut guard) = MESSAGE_OVERRIDES.write() {
         *guard = None;
     }
-    crate::api::user_settings::reset();
+    crate::plugin_api::user_settings::reset();
 }
 
 fn record_user(state: &mut ClientState, user: &Value) {
@@ -504,7 +504,7 @@ pub fn ingest(event: &str, data_json: &str) {
     let Ok(data) = serde_json::from_str::<Value>(data_json) else {
         return;
     };
-    crate::api::user_settings::ingest(event, &data);
+    crate::plugin_api::user_settings::ingest(event, &data);
     with_state_mut(|state| match event {
         "READY" => {
             state.users.clear();
@@ -945,7 +945,7 @@ pub fn hydrate_guild_async(guild_id: u64) {
     }
     #[cfg(not(test))]
     {
-        if !crate::api::extensions::is_snowflake(guild_id) || !guild_needs_hydration(guild_id) {
+        if !crate::plugin_api::extensions::is_snowflake(guild_id) || !guild_needs_hydration(guild_id) {
             return;
         }
         {
@@ -1034,7 +1034,7 @@ pub fn hydrate_channel_async(channel_id: u64) {
     }
     #[cfg(not(test))]
     {
-        if !crate::api::extensions::is_snowflake(channel_id) {
+        if !crate::plugin_api::extensions::is_snowflake(channel_id) {
             return;
         }
         let key = channel_id.to_string();
@@ -1084,8 +1084,8 @@ pub fn hydrate_channel_async(channel_id: u64) {
                                 .and_then(|s| s.parse::<u64>().ok());
                             with_state_mut(|s| record_channel(s, &ch_val, None));
                             if let Some(gid) = gid {
-                                if crate::api::extensions::live_context().channel_id == channel_id {
-                                    crate::api::extensions::record_active_guild(gid);
+                                if crate::plugin_api::extensions::live_context().channel_id == channel_id {
+                                    crate::plugin_api::extensions::record_active_guild(gid);
                                 }
                                 hydrate_guild_async(gid);
                             }
@@ -1326,7 +1326,7 @@ pub fn patch_message(channel_id: &str, message_id: &str, patch: &Value) -> bool 
     }
     #[cfg(all(target_arch = "aarch64", not(test)))]
     if override_changed {
-        let _ = crate::api::notifications::on_app(crate::components::gpui::Gpui::notify_current_view);
+        let _ = crate::plugin_api::notifications::on_app(crate::components::gpui::Gpui::notify_current_view);
     }
     #[cfg(not(all(target_arch = "aarch64", not(test))))]
     let _ = override_changed;

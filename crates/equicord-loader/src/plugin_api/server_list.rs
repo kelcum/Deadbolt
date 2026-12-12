@@ -2,7 +2,7 @@
 //!
 //! Locates Phoenix's guild rail "Add a Server" item renderer as the one function
 //! loading `"rail-add-menu"` (zero hex byte patterns). When visible `server_list`
-//! extensions exist in `api::extensions`, wraps the returned 32-byte `AnyElement`
+//! extensions exist in `crate::plugin_api::extensions`, wraps the returned 32-byte `AnyElement`
 //! in a vertical `flex_col` and stacks compact native Mana buttons directly in
 //! the left server rail.
 
@@ -66,7 +66,7 @@ fn on_server_list_click(arg: &'static str) {
     let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
         return;
     };
-    let ctx = crate::api::extensions::live_context();
+    let ctx = crate::plugin_api::extensions::live_context();
     let mut payload = json!({
         "slot": slot,
         "owner": owner,
@@ -81,7 +81,7 @@ fn on_server_list_click(arg: &'static str) {
     crate::bridge::dispatch_event("equicord:extension-click", payload);
 }
 
-fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize) -> String {
+fn short_label(entry: &crate::plugin_api::extensions::ExtensionEntry, max_chars: usize) -> String {
     let raw = entry.meta["label"]
         .as_str()
         .or_else(|| entry.meta["text"].as_str())
@@ -112,7 +112,7 @@ extern "C" fn eq_server_list_post(out: *mut [u64; 4], kind: u32) {
     if orig[0] == 0 {
         return;
     }
-    let entries = crate::api::extensions::visible_for_slot("server_list");
+    let entries = crate::plugin_api::extensions::visible_for_slot("server_list");
     if entries.is_empty() {
         return;
     }

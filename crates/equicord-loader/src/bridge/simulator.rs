@@ -110,7 +110,7 @@ impl PhoenixMirror {
             })
         }));
 
-        crate::api::notifications::clear_log();
+        crate::plugin_api::notifications::clear_log();
         MIRROR_TOASTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
         MIRROR_SPEAK.lock().unwrap_or_else(|e| e.into_inner()).clear();
         MIRROR_OPENED.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -559,7 +559,7 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
     );
 
     // BetterSessions polled GET /auth/sessions on READY and notified the new session!
-    let notifs = crate::api::notifications::log_entries();
+    let notifs = crate::plugin_api::notifications::log_entries();
     assert!(
         notifs
             .as_array()

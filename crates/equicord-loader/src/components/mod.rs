@@ -1,20 +1,6 @@
 pub mod artwork;
-pub mod badges;
-pub mod banner;
-pub mod chat_bar;
-pub mod commands;
-pub mod context_menu;
 pub mod expression_picker;
 pub mod gpui;
-pub mod header_bar;
-pub mod member_list;
-pub mod message_popover;
-pub mod message_row;
 pub mod plugin_modal;
-pub mod profile_sections;
-pub mod server_list;
 pub mod settings;
 pub mod theme_engine;
-#[cfg(all(windows, target_arch = "x86_64"))]
-pub mod title_bar_buttons;
-pub mod user_area;

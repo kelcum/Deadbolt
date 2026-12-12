@@ -103,7 +103,7 @@ fn should_blur_active_nsfw_channel() -> bool {
     if blur_amount <= 0.0 {
         return false;
     }
-    let ctx = crate::api::extensions::live_context();
+    let ctx = crate::plugin_api::extensions::live_context();
     let ch_id = if ctx.channel_id != 0 {
         ctx.channel_id.to_string()
     } else {

@@ -1,4 +1,4 @@
-use crate::plugins::{Dev, Plugin};
+use crate::plugins::{define_plugin, Dev, Plugin};
 
 pub static PLUGIN: Plugin = define_plugin! {
     name: "BadgeAPI",
@@ -11,5 +11,5 @@ pub static PLUGIN: Plugin = define_plugin! {
     ],
     required: true,
     #[cfg(windows)]
-    toolbox_actions: &[crate::plugins::ToolboxAction { label: "Refetch Badges", run: crate::api::recognition::refetch }],
+    toolbox_actions: &[crate::plugins::ToolboxAction { label: "Refetch Badges", run: crate::plugin_api::badges::recognition::refetch }],
 };

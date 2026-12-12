@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::api::settings_model::{self, Choices, Literal, Setting};
 use crate::api::SharedString;
 #[cfg(any(windows, target_os = "macos"))]
-use crate::api::{recognition, rest, users};
+use crate::api::{rest, users};
 use crate::bridge;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::components::artwork;
@@ -18,6 +18,8 @@ use crate::components::gpui::{open_custom_view_modal, Ask, Choice, Div, Gpui, MO
 #[cfg(any(windows, target_os = "macos"))]
 use crate::components::gpui::{redraw_view, ViewRefusal};
 use crate::patches::relaunch;
+#[cfg(any(windows, target_os = "macos"))]
+use crate::plugin_api::badges::recognition;
 use crate::plugins::{self, Plugin};
 
 const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
@@ -362,7 +364,10 @@ fn reset_all(arg: &'static str) {
             change(setting.key, |setting| Some(setting.default.value()));
         }
     }
-    crate::api::notifications::show_with_kind(intern(format!("Settings for {} have been reset.", plugin.name)), 1);
+    crate::plugin_api::notifications::show_with_kind(
+        intern(format!("Settings for {} have been reset.", plugin.name)),
+        1,
+    );
 }
 
 fn reset(arg: &'static str) {
@@ -1173,7 +1178,7 @@ fn component_switch(token: &'static str, checked: bool) {
 }
 
 fn dispatch_ext_action(slot: &str, owner: &str, id: &str, action: &str, value: Option<&str>) {
-    let ctx = crate::api::extensions::live_context();
+    let ctx = crate::plugin_api::extensions::live_context();
     let mut payload = serde_json::json!({
         "slot": slot,
         "owner": owner,
@@ -1922,15 +1927,15 @@ fn toggle_ui_element(token: &'static str, visible: bool) {
     let Some((slot, owner)) = token.split_once('\x1f') else {
         return;
     };
-    for e in crate::api::extensions::all_entries() {
+    for e in crate::plugin_api::extensions::all_entries() {
         if e.slot == slot && e.owner == owner {
-            crate::api::extensions::set_hidden(slot, owner, &e.id, !visible);
+            crate::plugin_api::extensions::set_hidden(slot, owner, &e.id, !visible);
         }
     }
 }
 
 fn ui_elements_modal(g: &Gpui, _title: &'static str) -> Div {
-    let entries = crate::api::extensions::all_entries();
+    let entries = crate::plugin_api::extensions::all_entries();
     let sections = [
         (
             "Chatbar Buttons",

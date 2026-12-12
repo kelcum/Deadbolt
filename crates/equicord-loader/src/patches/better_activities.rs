@@ -370,7 +370,7 @@ fn application_icon(id: u64) -> Option<String> {
                 known.insert(id, icon);
             }
             #[cfg(any(windows, target_os = "macos"))]
-            let _ = crate::api::notifications::on_app(Gpui::notify_current_view);
+            let _ = crate::plugin_api::notifications::on_app(Gpui::notify_current_view);
         });
     });
     None

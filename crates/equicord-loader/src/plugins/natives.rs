@@ -270,11 +270,13 @@ pub(crate) fn get_debug_info(_args: &Value) -> Result<Value, String> {
     let git_hash = option_env!("EQUICORD_GIT_HASH").unwrap_or("unknown");
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
-    let extension_counts = crate::api::extensions::counts();
-    let badge_count = crate::api::badges::list_plugin_badges().as_array().map_or(0, Vec::len);
-    let notice_count = crate::api::notices::list().as_array().map_or(0, Vec::len);
+    let extension_counts = crate::plugin_api::extensions::counts();
+    let badge_count = crate::plugin_api::badges::list_plugin_badges()
+        .as_array()
+        .map_or(0, Vec::len);
+    let notice_count = crate::plugin_api::notices::list().as_array().map_or(0, Vec::len);
     let style_count = crate::api::styles::list_styles().as_array().map_or(0, Vec::len);
-    let command_count = crate::api::commands::list().as_array().map_or(0, Vec::len);
+    let command_count = crate::plugin_api::commands::list().as_array().map_or(0, Vec::len);
     let summary = format!(
         "**Equicord {version}** (`{git_hash}`) on `{os}/{arch}` ({exe})\n\
          Plugins: {}/{} enabled ({} userplugin(s))\n\
@@ -568,22 +570,22 @@ fn toggle_devtools(_args: &Value) -> Result<Value, String> {
 }
 
 fn get_spotify_state(_args: &Value) -> Result<Value, String> {
-    Ok(crate::components::user_area::spotify_state_json())
+    Ok(crate::plugin_api::user_area::spotify_state_json())
 }
 
 fn set_music_lyrics(args: &Value) -> Result<Value, String> {
-    crate::components::user_area::set_music_lyrics(&args[0]);
+    crate::plugin_api::user_area::set_music_lyrics(&args[0]);
     Ok(Value::Bool(true))
 }
 
 fn set_external_music_state(args: &Value) -> Result<Value, String> {
-    crate::components::user_area::set_external_music_state(&args[0]);
+    crate::plugin_api::user_area::set_external_music_state(&args[0]);
     Ok(Value::Bool(true))
 }
 
 fn set_game_activity_spotify_share(args: &Value) -> Result<Value, String> {
     let enabled = args[0].as_bool().unwrap_or(false);
-    crate::components::user_area::set_game_activity_spotify_share(enabled);
+    crate::plugin_api::user_area::set_game_activity_spotify_share(enabled);
     Ok(Value::Bool(true))
 }
 

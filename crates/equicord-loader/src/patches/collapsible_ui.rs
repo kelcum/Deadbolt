@@ -213,10 +213,10 @@ extern "C" fn eq_user_area_post_collapse(out: *mut u8, app: *mut core::ffi::c_vo
     Gpui::enter_render_guard();
     if !app.is_null() {
         gpui::render_with_app(app, || {
-            crate::components::user_area::attach_user_panels_overlays(orig_any, app);
+            crate::plugin_api::user_area::attach_user_panels_overlays(orig_any, app);
         });
     } else {
-        crate::components::user_area::attach_user_panels_overlays(orig_any, app);
+        crate::plugin_api::user_area::attach_user_panels_overlays(orig_any, app);
     }
     Gpui::leave_render_guard();
 }

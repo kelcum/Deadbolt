@@ -3,9 +3,14 @@
 //! Hooks Phoenix's channel header toolbar renderer (located uniquely via the
 //! intersection of the `"tb-pins"` and `"tb-toolbar"` string
 //! anchors — zero hex byte patterns). When visible `header_bar` extensions are
-//! registered in `api::extensions`, wraps the returned 32-byte `AnyElement` in
+//! registered in `crate::plugin_api::extensions`, wraps the returned 32-byte `AnyElement` in
 //! a horizontal `flex` row and prepends compact native Mana buttons whose
 //! clicks dispatch `equicord:extension-click`.
+
+#[cfg(windows)]
+pub mod registry;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod title_bar;
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::AtomicUsize;
@@ -75,7 +80,7 @@ fn on_header_button_click(arg: &'static str) {
     let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
         return;
     };
-    let ctx = crate::api::extensions::live_context();
+    let ctx = crate::plugin_api::extensions::live_context();
     let mut payload = json!({
         "slot": slot,
         "owner": owner,
@@ -93,7 +98,7 @@ fn on_header_button_click(arg: &'static str) {
     crate::bridge::dispatch_event("equicord:extension-click", payload);
 }
 
-fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize) -> String {
+fn short_label(entry: &crate::plugin_api::extensions::ExtensionEntry, max_chars: usize) -> String {
     let raw = entry.meta["label"]
         .as_str()
         .or_else(|| entry.meta["text"].as_str())
@@ -115,7 +120,7 @@ fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize)
 extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
     // Capture the live active channel snowflake (`Option<ChannelId>::Some(ch_id)` -> tag == 1).
     if ch_tag == 1 {
-        crate::api::extensions::record_active_channel(ch_id);
+        crate::plugin_api::extensions::record_active_channel(ch_id);
     }
     if out.is_null() || !gpui::is_ready() {
         return;
@@ -125,9 +130,9 @@ extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
     if orig[0] == 0 {
         return;
     }
-    let entries = crate::api::extensions::visible_for_slot("header_bar");
+    let entries = crate::plugin_api::extensions::visible_for_slot("header_bar");
     #[cfg(windows)]
-    let registered = crate::api::header_bar::channel_toolbar_buttons();
+    let registered = crate::plugin_api::header_bar::registry::channel_toolbar_buttons();
     #[cfg(not(windows))]
     let registered: Vec<()> = Vec::new();
     if entries.is_empty() && registered.is_empty() {

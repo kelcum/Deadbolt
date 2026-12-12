@@ -2,6 +2,7 @@ mod api;
 mod bridge;
 mod components;
 mod patches;
+mod plugin_api;
 mod plugins;
 #[cfg(windows)]
 mod proxy;
@@ -105,27 +106,27 @@ fn on_attach() {
     #[cfg(any(windows, target_os = "macos"))]
     status.push(host.as_ref().map_or_else(
         || "notifications: host image not found".to_owned(),
-        api::notifications::install,
+        crate::plugin_api::notifications::install,
     ));
     status.push(host.as_ref().map_or_else(
         || "context_menu: host image not found".to_owned(),
-        components::context_menu::install,
+        crate::plugin_api::context_menu::install,
     ));
     status.push(host.as_ref().map_or_else(
         || "commands: host image not found".to_owned(),
-        components::commands::install,
+        crate::plugin_api::commands::picker::install,
     ));
     status.push(host.as_ref().map_or_else(
         || "badges: host image not found".to_owned(),
-        components::badges::install,
+        crate::plugin_api::badges::row::install,
     ));
     status.push(host.as_ref().map_or_else(
         || "banner: host image not found".to_owned(),
-        components::banner::install,
+        crate::plugin_api::notices::banner::install,
     ));
     status.push(host.as_ref().map_or_else(
         || "chat_bar: host image not found".to_owned(),
-        components::chat_bar::install,
+        crate::plugin_api::chat_buttons::install,
     ));
     status.push(host.as_ref().map_or_else(
         || "expression_picker: host image not found".to_owned(),
@@ -133,36 +134,36 @@ fn on_attach() {
     ));
     status.push(host.as_ref().map_or_else(
         || "header_bar: host image not found".to_owned(),
-        components::header_bar::install,
+        crate::plugin_api::header_bar::install,
     ));
     #[cfg(all(windows, target_arch = "x86_64"))]
     if let Some(image) = host.as_ref() {
-        status.push(components::title_bar_buttons::install(image));
+        status.push(crate::plugin_api::header_bar::title_bar::install(image));
         status.push(patches::middle_click_tweaks::install_toolbox_input(image));
     }
     status.push(host.as_ref().map_or_else(
         || "user_area: host image not found".to_owned(),
-        components::user_area::install,
+        crate::plugin_api::user_area::install,
     ));
     status.push(host.as_ref().map_or_else(
         || "message_popover: host image not found".to_owned(),
-        components::message_popover::install,
+        crate::plugin_api::message_popover::install,
     ));
     status.push(host.as_ref().map_or_else(
         || "profile_sections: host image not found".to_owned(),
-        components::profile_sections::install,
+        crate::plugin_api::profile_sections::install,
     ));
     status.push(host.as_ref().map_or_else(
         || "server_list: host image not found".to_owned(),
-        components::server_list::install,
+        crate::plugin_api::server_list::install,
     ));
     status.push(host.as_ref().map_or_else(
         || "member_list: host image not found".to_owned(),
-        components::member_list::install,
+        crate::plugin_api::member_list_decorators::install,
     ));
     status.push(host.as_ref().map_or_else(
         || "message_row: host image not found".to_owned(),
-        components::message_row::install,
+        crate::plugin_api::message_decorations::install,
     ));
     status.push(host.as_ref().map_or_else(
         || "theme_engine: host image not found".to_owned(),
@@ -256,7 +257,7 @@ fn on_attach() {
             run_startup_step("settings", || match &settings {
                 Some(Ok(installed)) => {
                     log(&installed.status);
-                    api::recognition::start();
+                    crate::plugin_api::badges::recognition::start();
                     api::styles::sync_online_themes_async();
                     api::styles::start_watcher();
                     components::settings::tabs::updater::start();

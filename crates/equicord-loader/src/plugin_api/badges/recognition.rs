@@ -193,9 +193,9 @@ fn fetch_donors(fresh: bool) -> Vec<(u8, Vec<u8>)> {
             url.to_owned()
         })?;
         let ingested = if flag == EQUICORD_DONOR {
-            crate::api::badges::ingest_equicord_donors(&data)
+            crate::plugin_api::badges::ingest_equicord_donors(&data)
         } else {
-            crate::api::badges::ingest_vencord_donors(&data)
+            crate::plugin_api::badges::ingest_vencord_donors(&data)
         };
         ingested.then_some((flag, data))
     })

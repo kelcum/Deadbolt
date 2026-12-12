@@ -11,8 +11,8 @@ use std::sync::OnceLock;
 
 use serde_json::json;
 
-use crate::api::extensions::ExtensionEntry;
 use crate::components::gpui::{self, Div, Gpui};
+use crate::plugin_api::extensions::ExtensionEntry;
 use crate::utils::arguments;
 use crate::utils::image::Image;
 
@@ -91,7 +91,7 @@ fn on_chat_button_click(arg: &'static str) {
     let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
         return;
     };
-    let ctx = crate::api::extensions::live_context();
+    let ctx = crate::plugin_api::extensions::live_context();
     let mut payload = json!({
         "slot": slot,
         "owner": owner,
@@ -183,7 +183,7 @@ extern "C" fn eq_chat_bar_post(out: *mut [u64; 4]) {
     if orig[0] == 0 {
         return;
     }
-    let entries = crate::api::extensions::visible_for_slot("chat_button");
+    let entries = crate::plugin_api::extensions::visible_for_slot("chat_button");
     if entries.is_empty() {
         return;
     }
@@ -392,7 +392,7 @@ unsafe extern "C-unwind" fn append(out: *mut Div, parent: *mut Div, child: *mut 
     // SAFETY: these operands and the result belong to the original native append.
     let result = unsafe { original(out, parent, child) };
     if gpui::is_ready() && result == out {
-        let entries = crate::api::extensions::visible_for_slot("chat_button");
+        let entries = crate::plugin_api::extensions::visible_for_slot("chat_button");
         if !entries.is_empty() {
             // SAFETY: the append initialized out. Move its Div through the native builders and write it back.
             let row = unsafe { out.read() };

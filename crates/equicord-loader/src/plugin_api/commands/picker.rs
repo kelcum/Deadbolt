@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, Register};
 
-use crate::api::commands;
 use crate::components::gpui::call_target;
 use crate::log;
+use crate::plugin_api::commands;
 use crate::utils::arguments;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;

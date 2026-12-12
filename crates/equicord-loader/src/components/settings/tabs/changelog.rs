@@ -7,8 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use super::plugins::intern;
-use crate::api::{notifications, rest};
+use crate::api::rest;
 use crate::components::gpui::{Ask, Div, Gpui, SharedString};
+use crate::plugin_api::notifications;
 use crate::{home, log, plugins};
 
 const REPO: &str = "Equicord/Equicord-2";

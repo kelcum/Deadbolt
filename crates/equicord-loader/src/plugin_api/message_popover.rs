@@ -5,7 +5,7 @@
 //! context menus — it MUST NOT inject visible buttons here because Phoenix renders this
 //! zero-size anchor on the far left under every single message row (hovered or not).
 //! Visible `equicord.ui.messagePopover` buttons are rendered exclusively on the single
-//! hovered message row inside `components::message_row`.
+//! hovered message row inside `crate::plugin_api::message_decorations`.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicUsize;
@@ -126,9 +126,9 @@ extern "C" fn eq_message_popover_post(_out: *mut u8, ch_id: u64, msg_id: u64) {
     // hovered in `message_row`, preserve its exact hovered `message_id` instead of
     // overwriting it with whichever row rendered last. Pass `guild_id = 0` so
     // `record_hovered_message` resolves guild cleanly via `state::channel_guild_id(ch_id)`.
-    let hovered = crate::components::message_row::hovered_message_id();
+    let hovered = crate::plugin_api::message_decorations::hovered_message_id();
     let message_id = if hovered != 0 { hovered } else { msg_id };
-    crate::api::extensions::record_hovered_message(message_id, ch_id, 0);
+    crate::plugin_api::extensions::record_hovered_message(message_id, ch_id, 0);
 }
 
 extern "C" fn eq_hover_bar_pre(props: *mut u8) {

@@ -103,7 +103,7 @@ pub fn apply_section_location() {
         let _ = gpui::redraw_view();
         return;
     }
-    let _ = crate::api::notifications::run_on_app(|_| {
+    let _ = crate::plugin_api::notifications::run_on_app(|_| {
         if let Some(lock) = SECTION_TABLE.get() {
             let table = lock.lock().unwrap_or_else(|err| err.into_inner());
             write_section_table(&table, &crate::plugins::settings::location());

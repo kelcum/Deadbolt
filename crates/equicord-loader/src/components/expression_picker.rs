@@ -13,8 +13,8 @@ use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, Register};
 use serde_json::{json, Value};
 
 use crate::{
-    api::extensions::{self, ExtensionEntry},
     components::gpui::{self, intern, Div, Gpui},
+    plugin_api::extensions::{self, ExtensionEntry},
     utils::{
         arguments,
         hook::{replace_direct_call, Hook},
@@ -641,7 +641,7 @@ fn lottie(g: &Gpui, item: &Value, name: &str, size: f32) -> Option<Div> {
 
 pub(crate) fn redraw() {
     if ACTIVE.load(Relaxed) {
-        let _ = crate::api::notifications::on_app(redraw_on_app);
+        let _ = crate::plugin_api::notifications::on_app(redraw_on_app);
     }
 }
 

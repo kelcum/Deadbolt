@@ -1,3 +1,5 @@
+pub mod banner;
+
 // Global top-of-app notice banner queue matching Equicord's @api/Notices.
 
 use std::collections::VecDeque;
@@ -61,7 +63,10 @@ pub fn show(owner: &str, def: &Value) -> Result<String, String> {
     if let Some(evicted) = evicted {
         emit_dismiss(&evicted);
     }
-    crate::api::notifications::show_with_kind(crate::api::notifications::intern_toast(live_text), toast_kind);
+    crate::plugin_api::notifications::show_with_kind(
+        crate::plugin_api::notifications::intern_toast(live_text),
+        toast_kind,
+    );
     Ok(id)
 }
 

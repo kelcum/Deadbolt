@@ -694,7 +694,7 @@ fn bundled_plugins_load_and_start() {
         settings_model::set(&key, false);
         rig.engine.handle(Task::Setting(key));
         rig.pump();
-        let leaked_ui: Vec<_> = crate::api::extensions::all_entries()
+        let leaked_ui: Vec<_> = crate::plugin_api::extensions::all_entries()
             .into_iter()
             .filter(|e| e.owner == name)
             .collect();
@@ -974,7 +974,7 @@ fn message_notifier_toasts_chosen_users() {
             .push(args[0].as_str().ok_or("expected a string")?.to_owned());
         Ok(Value::Null)
     });
-    crate::api::notifications::clear_log();
+    crate::plugin_api::notifications::clear_log();
     settings_model::put("plugins.MessageNotifier.users", json!("1, 2"));
     rig.builtin("MessageNotifier");
     let message = |kind: u8, author: Value| json!({ "type": kind, "author": author }).to_string();
@@ -988,7 +988,7 @@ fn message_notifier_toasts_chosen_users() {
     );
     rig.after("MESSAGE_CREATE", &message(19, json!({ "id": "1", "username": "one" })));
     rig.after("MESSAGE_CREATE", &message(0, json!({ "id": "3", "username": "three" })));
-    let notifs = crate::api::notifications::log_entries();
+    let notifs = crate::plugin_api::notifications::log_entries();
     let titles: Vec<&str> = notifs
         .as_array()
         .unwrap()
@@ -997,7 +997,7 @@ fn message_notifier_toasts_chosen_users() {
         .filter_map(|n| n["title"].as_str())
         .collect();
     assert_eq!(titles, ["One sent a message", "two sent a message"]);
-    crate::api::notifications::clear_log();
+    crate::plugin_api::notifications::clear_log();
     plugins::unregister("MessageNotifier");
 }
 
@@ -1377,7 +1377,7 @@ fn clear_urls_cleans_with_cached_rules_then_fetched_ones() {
 #[test]
 fn relationship_notifier_toasts_removals_offline_and_live() {
     let mut rig = Rig::new();
-    crate::api::notifications::clear_log();
+    crate::plugin_api::notifications::clear_log();
     std::fs::create_dir_all(rig.home.join("plugins-data")).unwrap();
     std::fs::write(
         rig.home.join("plugins-data/RelationshipNotifier.json"),
@@ -1413,8 +1413,8 @@ fn relationship_notifier_toasts_removals_offline_and_live() {
         });
     }
     let drain_bodies = || -> Vec<String> {
-        let entries = crate::api::notifications::log_entries();
-        crate::api::notifications::clear_log();
+        let entries = crate::plugin_api::notifications::log_entries();
+        crate::plugin_api::notifications::clear_log();
         entries
             .as_array()
             .unwrap()
@@ -1871,7 +1871,7 @@ fn ping_notifications_bypass_status_and_toast_notifications_route_toasts() {
     plugins::unregister("PingNotifications");
 
     // BypassStatus (DND bypass for whitelisted user DM)
-    crate::api::notifications::clear_log();
+    crate::plugin_api::notifications::clear_log();
     TOASTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     settings_model::put("plugins.BypassStatus.users", json!("200"));
     settings_model::put("plugins.BypassStatus.statusToUse", json!("dnd"));
@@ -1908,12 +1908,12 @@ fn ping_notifications_bypass_status_and_toast_notifications_route_toasts() {
         })
         .to_string(),
     );
-    let bypass_notifs = crate::api::notifications::log_entries();
+    let bypass_notifs = crate::plugin_api::notifications::log_entries();
     let bypass_arr = bypass_notifs.as_array().unwrap();
     assert_eq!(bypass_arr.len(), 1, "{bypass_notifs}");
     assert_eq!(bypass_arr[0]["title"], "Alice");
     assert_eq!(bypass_arr[0]["body"], "urgent");
-    crate::api::notifications::clear_log();
+    crate::plugin_api::notifications::clear_log();
     settings_model::put("plugins.BypassStatus.users", json!(""));
     plugins::unregister("BypassStatus");
 
@@ -2718,7 +2718,7 @@ fn scheduled_messages_better_sessions_and_status_while_active_drive_rest_and_tim
     plugins::unregister("ScheduledMessages");
 
     // BetterSessions: mock GET /auth/sessions and verify new-session notification + datastore persistence
-    crate::api::notifications::clear_log();
+    crate::plugin_api::notifications::clear_log();
     TOASTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     crate::api::rest::set_test_mock(Some(|req: &Value| {
         let text = if req["path"] == "/auth/sessions" {
@@ -2742,7 +2742,7 @@ fn scheduled_messages_better_sessions_and_status_while_active_drive_rest_and_tim
     settings_model::set("plugins.BetterSessions.backgroundCheck", true);
     rig.builtin("BetterSessions");
     rig.pump();
-    let bs_notifs = crate::api::notifications::log_entries();
+    let bs_notifs = crate::plugin_api::notifications::log_entries();
     assert!(
         bs_notifs.as_array().unwrap().iter().any(|n| {
             let b = n["body"].as_str().unwrap_or("");
@@ -2750,7 +2750,7 @@ fn scheduled_messages_better_sessions_and_status_while_active_drive_rest_and_tim
         }),
         "{bs_notifs}"
     );
-    crate::api::notifications::clear_log();
+    crate::plugin_api::notifications::clear_log();
     settings_model::set("plugins.BetterSessions.backgroundCheck", false);
     rig.disable("BetterSessions");
 
@@ -4058,7 +4058,7 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
     );
 
     rig.after("MESSAGE_CREATE", &out);
-    let decos = crate::api::extensions::list(Some("message_decoration"), Some("m_batch4"));
+    let decos = crate::plugin_api::extensions::list(Some("message_decoration"), Some("m_batch4"));
     let deco = decos
         .as_array()
         .unwrap()
@@ -4070,7 +4070,7 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
         tooltip.contains("Desktop (online)") && tooltip.contains("Mobile (online)"),
         "{tooltip}"
     );
-    let profiles = crate::api::extensions::list(Some("profile_section"), Some("200"));
+    let profiles = crate::plugin_api::extensions::list(Some("profile_section"), Some("200"));
     assert!(
         profiles
             .as_array()
@@ -4079,7 +4079,7 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
             .any(|e| e["id"] == "platform-indicators-profile-200"),
         "expected PlatformIndicators profile_section: {profiles}"
     );
-    let nick_icons = crate::api::extensions::list(Some("nickname_icon"), None);
+    let nick_icons = crate::plugin_api::extensions::list(Some("nickname_icon"), None);
     assert!(
         !nick_icons
             .as_array()
@@ -4296,7 +4296,7 @@ fn shared_stores_commands_registry_and_send_bot_message_work_end_to_end() {
     settings_model::set("plugins.TestBackendStoresAndCmds.enabled", false);
     rig.engine
         .handle(Task::Setting("plugins.TestBackendStoresAndCmds.enabled".to_owned()));
-    assert_eq!(crate::api::commands::list(), json!([]));
+    assert_eq!(crate::plugin_api::commands::list(), json!([]));
     crate::api::state::reset();
 }
 
@@ -4385,7 +4385,7 @@ fn vencord_commands_parse_options_run_sub_commands_and_report_errors() {
             *TOASTS.lock().unwrap()
         );
     }
-    let usage: Vec<Value> = crate::api::commands::list()
+    let usage: Vec<Value> = crate::plugin_api::commands::list()
         .as_array()
         .unwrap()
         .iter()
@@ -4400,14 +4400,14 @@ fn vencord_commands_parse_options_run_sub_commands_and_report_errors() {
         ]
     );
     rig.disable("TestVencordCommands");
-    assert_eq!(crate::api::commands::list(), json!([]));
+    assert_eq!(crate::plugin_api::commands::list(), json!([]));
 }
 
 #[test]
 fn datastore_notifications_badges_and_cloud_apis_work_end_to_end() {
     let mut rig = Rig::new();
 
-    crate::api::badges::ingest_equicord_donors(
+    crate::plugin_api::badges::ingest_equicord_donors(
         br#"{"100":[{"tooltip":"Equicord Donor","badge":"https://example.com/donor.png"}]}"#,
     );
 
@@ -4475,7 +4475,7 @@ fn datastore_notifications_badges_and_cloud_apis_work_end_to_end() {
     settings_model::set("plugins.TestBackendMilestone2.enabled", false);
     rig.engine
         .handle(Task::Setting("plugins.TestBackendMilestone2.enabled".to_owned()));
-    let remaining = crate::api::badges::list_plugin_badges();
+    let remaining = crate::plugin_api::badges::list_plugin_badges();
     assert!(remaining
         .as_array()
         .unwrap()
@@ -4643,12 +4643,12 @@ fn gateway_send_ui_extensions_notices_styles_and_message_updater_work_end_to_end
     settings_model::set("plugins.TestBackendMilestone4.enabled", false);
     rig.engine
         .handle(Task::Setting("plugins.TestBackendMilestone4.enabled".to_owned()));
-    assert!(crate::api::extensions::list(None, None)
+    assert!(crate::plugin_api::extensions::list(None, None)
         .as_array()
         .unwrap()
         .iter()
         .all(|e| e["owner"] != "TestBackendMilestone4"));
-    assert!(crate::api::notices::list()
+    assert!(crate::plugin_api::notices::list()
         .as_array()
         .unwrap()
         .iter()
@@ -4748,16 +4748,16 @@ fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
         serde_json::from_str::<Value>(&held_idle).unwrap()["d"]["status"],
         "idle"
     );
-    assert!(crate::api::notices::current().is_some());
+    assert!(crate::plugin_api::notices::current().is_some());
     let confirm = json!({ "channelId": "c1", "content": "/backonline", "nonce": "2" }).to_string();
     assert!(matches!(rig.before("equicord:send", &confirm), Some(Verdict::Drop)));
-    assert!(crate::api::notices::current().is_none());
+    assert!(crate::plugin_api::notices::current().is_none());
     let _ = crate::api::gateway::drain_queued_sends();
     rig.disable("CustomIdle");
 
     // 4. GameActivityToggle: registers user_area extension and strips game activity when toggled off
     rig.builtin("GameActivityToggle");
-    let slots = crate::api::extensions::list(Some("user_area"), None);
+    let slots = crate::plugin_api::extensions::list(Some("user_area"), None);
     assert!(slots
         .as_array()
         .unwrap()
@@ -4916,7 +4916,7 @@ fn batch5_reactions_commands_and_cosmetic_db_plugins() {
     rig.pump();
 
     // Commands registered
-    let cmds = crate::api::commands::list();
+    let cmds = crate::plugin_api::commands::list();
     let names: Vec<&str> = cmds
         .as_array()
         .unwrap()
@@ -4952,7 +4952,7 @@ fn batch5_reactions_commands_and_cosmetic_db_plugins() {
     }
 
     // Profile sections registered for USRBG & UserPFP
-    let sections = crate::api::extensions::list(Some("profile_section"), None);
+    let sections = crate::plugin_api::extensions::list(Some("profile_section"), None);
     let sec_ids: Vec<&str> = sections
         .as_array()
         .unwrap()
@@ -5013,7 +5013,7 @@ fn batch5_context_menu_and_inspection_utility_plugins() {
     }
 
     // Verify all expected UI extension points registered
-    let menus = crate::api::extensions::list(Some("context_menu"), None);
+    let menus = crate::plugin_api::extensions::list(Some("context_menu"), None);
     let menu_ids: Vec<&str> = menus
         .as_array()
         .unwrap()
@@ -5034,7 +5034,7 @@ fn batch5_context_menu_and_inspection_utility_plugins() {
             "missing context menu {expected} in {menu_ids:?}"
         );
     }
-    let popovers = crate::api::extensions::list(Some("message_popover"), None);
+    let popovers = crate::plugin_api::extensions::list(Some("message_popover"), None);
     assert!(popovers
         .as_array()
         .unwrap()
@@ -5335,12 +5335,12 @@ fn batch6_badges_timezones_voice_and_profile_plugins() {
     );
 
     // GlobalBadges and FriendshipRanks answer for user 200 once asked.
-    crate::api::badges::get_for_user("200", "");
+    crate::plugin_api::badges::get_for_user("200", "");
     rig.after(
         "equicord:badges",
         &json!({ "userId": "200", "guildId": "" }).to_string(),
     );
-    let badges = crate::api::badges::get_for_user("200", "");
+    let badges = crate::plugin_api::badges::get_for_user("200", "");
     let ids: Vec<&str> = badges
         .as_array()
         .unwrap()
@@ -5561,7 +5561,7 @@ fn batch7_rest_and_navigation_plugins_husk_quickreply_dms_and_newplugins() {
 
     // NewPluginsManager should detect newly registered plugins vs ["OldPlugin"] and emit a Notice
     assert!(
-        crate::api::notices::current().is_some(),
+        crate::plugin_api::notices::current().is_some(),
         "NewPluginsManager should show a notice"
     );
 
@@ -6413,7 +6413,7 @@ fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
         Some("Phoenix {equicordVersion}"),
     );
     assert!(
-        crate::api::extensions::list(Some("header_bar"), None)
+        crate::plugin_api::extensions::list(Some("header_bar"), None)
             .as_array()
             .unwrap()
             .iter()
@@ -6423,7 +6423,7 @@ fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
 
     // HomeTyping registers server_list extension and handles DM TYPING_START cleanly
     assert!(
-        crate::api::extensions::list(Some("server_list"), None)
+        crate::plugin_api::extensions::list(Some("server_list"), None)
             .as_array()
             .unwrap()
             .iter()
@@ -6498,7 +6498,7 @@ fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
 
     // SekaiStickers registers chat_button slot
     assert!(
-        crate::api::extensions::list(Some("chat_button"), None)
+        crate::plugin_api::extensions::list(Some("chat_button"), None)
             .as_array()
             .unwrap()
             .iter()
@@ -6616,13 +6616,13 @@ fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins(
 
     // ClipUpload context menu + MicLoopbackTester user area
     assert!(
-        crate::api::extensions::list(Some("context_menu"), Some("channel-attach"))
+        crate::plugin_api::extensions::list(Some("context_menu"), Some("channel-attach"))
             .as_array()
             .unwrap()
             .iter()
             .any(|e| e["owner"] == "ClipUpload")
     );
-    assert!(crate::api::extensions::list(Some("user_area"), None)
+    assert!(crate::plugin_api::extensions::list(Some("user_area"), None)
         .as_array()
         .unwrap()
         .iter()
@@ -6637,21 +6637,21 @@ fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins(
         "MESSAGE_CREATE",
         r#"{"id":"m0","channel_id":"other","author":{"id":"200","bot":false},"content":"ignored"}"#,
     );
-    crate::api::audio::take_ops();
+    crate::plugin_api::audio_player::take_ops();
     rig.after(
         "MESSAGE_CREATE",
         r#"{"id":"m1","channel_id":"c1","author":{"id":"200","bot":false},"content":"hello"}"#,
     );
     assert_eq!(rig.send("typing test"), "typing test");
-    let ops = crate::api::audio::take_ops();
+    let ops = crate::plugin_api::audio_player::take_ops();
     assert!(
         ops.iter().any(|(owner, _, op)| owner == "Animalese"
-            && matches!(op, crate::api::audio::Op::Load(sound) if sound.audio.contains("animalese"))),
+            && matches!(op, crate::plugin_api::audio_player::Op::Load(sound) if sound.audio.contains("animalese"))),
         "{ops:?}"
     );
     assert!(
         ops.iter()
-            .any(|(owner, _, op)| owner == "KeyboardSounds" && *op == crate::api::audio::Op::Restart),
+            .any(|(owner, _, op)| owner == "KeyboardSounds" && *op == crate::plugin_api::audio_player::Op::Restart),
         "{ops:?}"
     );
 
@@ -6759,7 +6759,7 @@ fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
         ("context_menu", "VoiceMessages"),
     ] {
         assert!(
-            crate::api::extensions::list(Some(slot), None)
+            crate::plugin_api::extensions::list(Some(slot), None)
                 .as_array()
                 .unwrap()
                 .iter()
@@ -6770,7 +6770,7 @@ fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
     settings_model::set("plugins.BetterBackreading.addChatbarButton", false);
 
     // MessageLoggerEnhanced logs edited + deleted messages
-    crate::api::notifications::clear_log();
+    crate::plugin_api::notifications::clear_log();
     rig.after(
         "MESSAGE_CREATE",
         r#"{"id":"m1","channel_id":"dm1","author":{"id":"200","username":"alice","bot":false},"content":"before"}"#,
@@ -6804,7 +6804,7 @@ fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
         "{calls:?}"
     );
 
-    crate::api::notifications::clear_log();
+    crate::plugin_api::notifications::clear_log();
     crate::api::state::reset();
 }
 
@@ -7019,26 +7019,26 @@ fn backend_user_settings_local_socket_and_debug_info() {
     crate::api::state::reset();
 }
 
-fn played() -> Vec<crate::api::audio::Sound> {
-    crate::api::audio::take_ops()
+fn played() -> Vec<crate::plugin_api::audio_player::Sound> {
+    crate::plugin_api::audio_player::take_ops()
         .into_iter()
         .filter_map(|(_, _, op)| match op {
-            crate::api::audio::Op::Load(sound) => Some(sound),
+            crate::plugin_api::audio_player::Op::Load(sound) => Some(sound),
             _ => None,
         })
         .collect()
 }
 
-fn sound(audio: &str, volume: f64, speed: f64) -> crate::api::audio::Sound {
-    crate::api::audio::Sound {
+fn sound(audio: &str, volume: f64, speed: f64) -> crate::plugin_api::audio_player::Sound {
+    crate::plugin_api::audio_player::Sound {
         audio: audio.to_owned(),
         volume,
         speed,
     }
 }
 
-fn ask_off_thread(rig: &mut Rig, name: &'static str, volume: f64) -> Option<crate::api::audio::Sound> {
-    let asked = std::thread::spawn(move || crate::api::audio::process_bundled(name, volume));
+fn ask_off_thread(rig: &mut Rig, name: &'static str, volume: f64) -> Option<crate::plugin_api::audio_player::Sound> {
+    let asked = std::thread::spawn(move || crate::plugin_api::audio_player::process_bundled(name, volume));
     while !asked.is_finished() {
         rig.pump();
     }
@@ -7047,7 +7047,7 @@ fn ask_off_thread(rig: &mut Rig, name: &'static str, volume: f64) -> Option<crat
 
 #[test]
 fn audio_processors_of_every_plugin_see_a_sound_and_its_events_reach_the_player() {
-    use crate::api::audio::Op;
+    use crate::plugin_api::audio_player::Op;
     let mut rig = Rig::new();
     played();
     assert_eq!(ask_off_thread(&mut rig, "message1", 0.4), None);
@@ -7087,7 +7087,7 @@ fn audio_processors_of_every_plugin_see_a_sound_and_its_events_reach_the_player(
         });
         "#,
     );
-    let ops = crate::api::audio::take_ops();
+    let ops = crate::plugin_api::audio_player::take_ops();
     let ops: Vec<_> = ops
         .iter()
         .map(|(owner, id, op)| (owner.as_str(), *id, op.clone()))
@@ -7119,7 +7119,10 @@ fn audio_processors_of_every_plugin_see_a_sound_and_its_events_reach_the_player(
         data: data.to_owned(),
     };
     rig.engine.handle(event(1, "loaded", "null"));
-    assert_eq!(crate::api::audio::take_ops()[0].2, Op::State { request: 1 });
+    assert_eq!(
+        crate::plugin_api::audio_player::take_ops()[0].2,
+        Op::State { request: 1 }
+    );
     rig.engine.handle(event(
         1,
         "state",
@@ -7133,7 +7136,7 @@ fn audio_processors_of_every_plugin_see_a_sound_and_its_events_reach_the_player(
         (&json!(0.25), &json!(true), &json!("the audio is empty"))
     );
     assert_eq!(
-        crate::api::audio::take_ops(),
+        crate::plugin_api::audio_player::take_ops(),
         [("AudioPlayTester".to_owned(), 1, Op::Delete)]
     );
 
@@ -7143,7 +7146,7 @@ fn audio_processors_of_every_plugin_see_a_sound_and_its_events_reach_the_player(
     );
     rig.disable("AudioPlayTester");
     rig.disable("HalfVolume");
-    assert!(crate::api::audio::take_ops().contains(&("AudioPlayTester".to_owned(), 0, Op::Clear)));
+    assert!(crate::plugin_api::audio_player::take_ops().contains(&("AudioPlayTester".to_owned(), 0, Op::Clear)));
     assert_eq!(ask_off_thread(&mut rig, "message1", 0.4), None);
 }
 
@@ -7242,7 +7245,7 @@ equicord.definePlugin({
 
     // Stopping the plugin unregisters the context menu entry and handler.
     rig.disable("CtxMenuClickTest");
-    assert!(crate::api::extensions::all_entries()
+    assert!(crate::plugin_api::extensions::all_entries()
         .into_iter()
         .all(|e| e.owner != "CtxMenuClickTest"));
     settings_model::put("plugins.CtxMenuClickTest.lastClick", json!(""));
@@ -7265,7 +7268,7 @@ fn a_profile_badge_shows_when_its_plugin_answers_and_gets_its_clicks() {
         })"#,
     );
     let shown = |user: &str, guild: &str| -> Vec<String> {
-        crate::api::badges::for_profile(user, guild)
+        crate::plugin_api::badges::for_profile(user, guild)
             .into_iter()
             .filter(|badge| badge.value["owner"] == "BadgeAnswerTest")
             .map(|badge| badge.text("id").unwrap().to_owned())
@@ -7394,7 +7397,7 @@ equicord.definePlugin({
         &json!({ "userId": "999000111222333444", "guildId": "" }).to_string(),
     );
     let own = |user: &str| -> Vec<(String, u64)> {
-        crate::api::badges::for_profile(user, "")
+        crate::plugin_api::badges::for_profile(user, "")
             .into_iter()
             .filter(|badge| badge.value["owner"] == "ModalBadgeTest")
             .map(|badge| {
@@ -7461,7 +7464,7 @@ equicord.definePlugin({
     settings_model::put("plugins.BannerChatBarTest.noticeAck", json!(""));
     rig.load("BannerChatBarTest", body);
 
-    let visible = crate::api::extensions::visible_for_slot("chat_button");
+    let visible = crate::plugin_api::extensions::visible_for_slot("chat_button");
     assert!(visible
         .iter()
         .any(|e| e.owner == "BannerChatBarTest" && e.id == "quick-ping"));
@@ -7477,7 +7480,7 @@ equicord.definePlugin({
     );
 
     // Verify queued notice and simulate clicking its native action button.
-    let notice = crate::api::notices::current_notice().expect("queued notice");
+    let notice = crate::plugin_api::notices::current_notice().expect("queued notice");
     assert_eq!(notice.owner, "BannerChatBarTest");
     assert_eq!(notice.button_text, "Acknowledge");
     rig.after(
@@ -7488,10 +7491,10 @@ equicord.definePlugin({
         settings_model::value("plugins.BannerChatBarTest.noticeAck"),
         Some(json!("BannerChatBarTest:WARNING"))
     );
-    assert!(crate::api::notices::dismiss(&notice.id));
+    assert!(crate::plugin_api::notices::dismiss(&notice.id));
 
     rig.disable("BannerChatBarTest");
-    assert!(crate::api::extensions::visible_for_slot("chat_button")
+    assert!(crate::plugin_api::extensions::visible_for_slot("chat_button")
         .iter()
         .all(|e| e.owner != "BannerChatBarTest"));
     settings_model::put("plugins.BannerChatBarTest.clicked", json!(""));
@@ -7530,13 +7533,13 @@ equicord.definePlugin({
     settings_model::put("plugins.MultiSlotUiTest.events", json!(""));
     rig.load("MultiSlotUiTest", body);
 
-    assert!(crate::api::extensions::visible_for_slot("header_bar")
+    assert!(crate::plugin_api::extensions::visible_for_slot("header_bar")
         .iter()
         .any(|e| e.owner == "MultiSlotUiTest" && e.id == "hdr-btn"));
-    assert!(crate::api::extensions::visible_for_slot("user_area")
+    assert!(crate::plugin_api::extensions::visible_for_slot("user_area")
         .iter()
         .any(|e| e.owner == "MultiSlotUiTest" && e.id == "ua-btn"));
-    assert!(crate::api::extensions::visible_for_slot("message_popover")
+    assert!(crate::plugin_api::extensions::visible_for_slot("message_popover")
         .iter()
         .any(|e| e.owner == "MultiSlotUiTest" && e.id == "pop-btn"));
 
@@ -7557,7 +7560,7 @@ equicord.definePlugin({
 
     rig.disable("MultiSlotUiTest");
     for slot in ["header_bar", "user_area", "message_popover"] {
-        assert!(crate::api::extensions::visible_for_slot(slot)
+        assert!(crate::plugin_api::extensions::visible_for_slot(slot)
             .iter()
             .all(|e| e.owner != "MultiSlotUiTest"));
     }
@@ -7606,7 +7609,7 @@ equicord.definePlugin({
         ("message_accessory", "msg-acc"),
     ];
     for (slot, id) in pairs {
-        assert!(crate::api::extensions::visible_for_slot(slot)
+        assert!(crate::plugin_api::extensions::visible_for_slot(slot)
             .iter()
             .any(|e| e.owner == "FinalFiveSlotsTest" && e.id == id));
         rig.after(
@@ -7623,7 +7626,7 @@ equicord.definePlugin({
 
     rig.disable("FinalFiveSlotsTest");
     for (slot, _) in pairs {
-        assert!(crate::api::extensions::visible_for_slot(slot)
+        assert!(crate::plugin_api::extensions::visible_for_slot(slot)
             .iter()
             .all(|e| e.owner != "FinalFiveSlotsTest"));
     }

@@ -7,10 +7,13 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::plugins::intern;
-use crate::api::{notices, notifications, recognition, settings_model};
+use crate::api::settings_model;
 use crate::components::artwork;
 use crate::components::gpui::{open_custom_view_modal, redraw_view, Choice, Div, Gpui, SharedString, MODAL_SIZE_MD};
 use crate::patches::relaunch;
+use crate::plugin_api::badges::recognition;
+use crate::plugin_api::notices;
+use crate::plugin_api::notifications;
 use crate::{home, log};
 
 const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];

@@ -647,7 +647,7 @@ pub fn open_plugin_info(title: String, message: String) -> bool {
     }
     let title: &'static str = Box::leak(title.into_boxed_str());
     let message: &'static str = Box::leak(message.into_boxed_str());
-    crate::api::notifications::run_on_app(move |app| {
+    crate::plugin_api::notifications::run_on_app(move |app| {
         let mut strings = [title, message];
         update_workspace(app, strings.as_mut_ptr().cast(), &OPEN_CALLBACK);
     })
@@ -675,7 +675,7 @@ pub fn open_plugin_confirm(id: u64, owner: String, title: String, message: Strin
         message: Box::leak(message.into_boxed_str()),
         confirm: Box::leak(confirm.into_boxed_str()),
     };
-    crate::api::notifications::run_on_app(move |app| {
+    crate::plugin_api::notifications::run_on_app(move |app| {
         update_workspace(
             app,
             (&req as *const PluginConfirm).cast_mut().cast(),
@@ -1138,10 +1138,10 @@ impl ViewRefusal {
 }
 
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
-fn queued(refused: crate::api::notifications::AppRefusal) -> ViewRefusal {
+fn queued(refused: crate::plugin_api::notifications::AppRefusal) -> ViewRefusal {
     match refused {
-        crate::api::notifications::AppRefusal::NotHooked => ViewRefusal::NotHooked,
-        crate::api::notifications::AppRefusal::Full => ViewRefusal::Busy,
+        crate::plugin_api::notifications::AppRefusal::NotHooked => ViewRefusal::NotHooked,
+        crate::plugin_api::notifications::AppRefusal::Full => ViewRefusal::Busy,
     }
 }
 
@@ -1166,7 +1166,7 @@ pub fn redraw_view() -> Result<(), ViewRefusal> {
     if !MODAL_OPEN.load(Ordering::Relaxed) || MODAL_VIEW.load(Ordering::Relaxed) == 0 {
         return Err(ViewRefusal::NotOpen);
     }
-    crate::api::notifications::on_app(|app| {
+    crate::plugin_api::notifications::on_app(|app| {
         let (Some(&(_, _, _, notify)), view) = (super::DISMISS.get(), MODAL_VIEW.load(Ordering::Relaxed)) else {
             return;
         };
@@ -1198,7 +1198,7 @@ pub fn open_custom_view_modal(name: &'static str, size: u8, content: Content) ->
     }
     CURRENT_MODAL_SIZE.store(size.min(MODAL_SIZE_XL), Ordering::Relaxed);
     *SHOWN.lock().unwrap_or_else(|err| err.into_inner()) = Some((name, content));
-    crate::api::notifications::run_on_app(move |app| {
+    crate::plugin_api::notifications::run_on_app(move |app| {
         update_workspace(app, std::ptr::null_mut(), &OPEN_VIEW_CALLBACK);
     })
 }
@@ -1217,7 +1217,7 @@ pub fn close_view_modal() -> bool {
     if VIEWS.get().is_none() || WORKSPACE.load(Ordering::Relaxed) == 0 {
         return false;
     }
-    crate::api::notifications::run_on_app(move |app| {
+    crate::plugin_api::notifications::run_on_app(move |app| {
         update_workspace(app, std::ptr::null_mut(), &CLOSE_VIEW_CALLBACK);
     })
 }

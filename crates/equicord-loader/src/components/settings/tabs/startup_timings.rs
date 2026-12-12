@@ -6,8 +6,8 @@ use std::sync::Mutex;
 use serde_json::Value;
 
 use super::plugins::intern;
-use crate::api::notifications;
 use crate::components::gpui::{Div, Gpui, SharedString};
+use crate::plugin_api::notifications;
 use crate::plugins;
 
 const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];

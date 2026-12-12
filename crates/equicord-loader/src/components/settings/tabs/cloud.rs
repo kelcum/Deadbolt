@@ -8,9 +8,10 @@ use serde_json::{json, Value};
 use super::plugins::intern;
 use crate::api::rest::{self, Response};
 use crate::api::settings_model::{self, Literal, TOGGLES};
-use crate::api::{datastore, gateway, notifications, styles};
+use crate::api::{datastore, gateway, styles};
 use crate::components::artwork;
 use crate::components::gpui::{Ask, Choice, Div, Gpui, SharedString};
+use crate::plugin_api::notifications;
 use crate::{home, log, plugins};
 
 const AUTHENTICATED: &str = "cloud.authenticated";

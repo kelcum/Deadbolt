@@ -1,4 +1,4 @@
-//! Live native top-of-workspace notice banner hook for `api::notices`.
+//! Live native top-of-workspace notice banner hook for `crate::plugin_api::notices`.
 //!
 //! Hooks Phoenix's `render_live_global_banner` provider (located via the unique
 //! `"live-global-banner-"` string anchor — zero hex byte patterns). When
@@ -112,11 +112,11 @@ fn entry(image: &Image) -> Result<Site, String> {
 }
 
 fn on_notice_action(id: &'static str) {
-    crate::api::notices::trigger_action(id);
+    crate::plugin_api::notices::trigger_action(id);
 }
 
 fn on_notice_dismiss(id: &'static str) {
-    crate::api::notices::dismiss(id);
+    crate::plugin_api::notices::dismiss(id);
 }
 
 fn banner_bg(kind: &str) -> [f32; 4] {
@@ -138,7 +138,7 @@ extern "C" fn eq_global_banner_post(out: *mut [u64; 4], _app: *mut c_void) {
     if existing != 0 {
         return;
     }
-    let Some(notice) = crate::api::notices::current_notice() else {
+    let Some(notice) = crate::plugin_api::notices::current_notice() else {
         return;
     };
     // SAFETY: `out` is an `Option<AnyElement>` slot currently holding `None`; writing a valid
@@ -146,7 +146,7 @@ extern "C" fn eq_global_banner_post(out: *mut [u64; 4], _app: *mut c_void) {
     Gpui.into_any(notice_bar(&notice), out.cast());
 }
 
-fn notice_bar(notice: &crate::api::notices::Notice) -> Div {
+fn notice_bar(notice: &crate::plugin_api::notices::Notice) -> Div {
     let g = Gpui;
     let bg = banner_bg(&notice.kind);
     let trimmed_msg = notice.message.trim();
@@ -201,7 +201,7 @@ fn frame_notices_post(out: *mut FrameNotices) {
     if notices.len != 0 {
         return;
     }
-    let Some(notice) = crate::api::notices::current_notice() else {
+    let Some(notice) = crate::plugin_api::notices::current_notice() else {
         return;
     };
     if notices.cap == 0 {

@@ -155,7 +155,7 @@ extern "C-unwind" fn popout_detour(
                 popout.add(POPOUT_USER).read(),
             )
         };
-        if crate::api::extensions::is_snowflake(user) && open_profile(workspace, user, guild, window, context) {
+        if crate::plugin_api::extensions::is_snowflake(user) && open_profile(workspace, user, guild, window, context) {
             return;
         }
     }

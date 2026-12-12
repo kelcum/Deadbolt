@@ -12,8 +12,9 @@ use serde_json::{json, Value};
 use super::{Source, Task};
 use crate::api::gateway::{self, Verdict};
 use crate::api::settings_model::{Choice, Choices, Literal, Setting};
-use crate::api::{audio, rest, settings_model};
+use crate::api::{rest, settings_model};
 use crate::patches::declared;
+use crate::plugin_api::audio_player;
 use crate::plugins::{self, Plugin};
 use crate::utils::image::Image;
 use crate::{home, log};
@@ -41,7 +42,7 @@ struct Shared {
     #[allow(clippy::type_complexity)]
     subscriptions: RefCell<HashMap<(String, String), (u64, Vec<String>)>>,
     settings: RefCell<HashMap<String, Value>>,
-    audio: RefCell<VecDeque<(String, u32, audio::Op)>>,
+    audio: RefCell<VecDeque<(String, u32, audio_player::Op)>>,
 }
 
 struct LiveContext {
@@ -519,7 +520,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         "storeQuery",
         Function::new(ctx.clone(), |op: String, arg1: String, arg2: String| {
             if op == "activeChannelId" {
-                let channel_id = crate::api::extensions::live_context().channel_id;
+                let channel_id = crate::plugin_api::extensions::live_context().channel_id;
                 return if channel_id != 0 {
                     Value::String(channel_id.to_string())
                 } else {
@@ -535,14 +536,14 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         "registerCommand",
         Function::new(ctx.clone(), move |cmd: String, definition: String| {
             let definition: Value = serde_json::from_str(&definition).unwrap_or_default();
-            crate::api::commands::register(&owner, &cmd, &definition)
+            crate::plugin_api::commands::register(&owner, &cmd, &definition)
         })?,
     )?;
     let owner = name.to_owned();
     host.set(
         "unregisterCommand",
         Function::new(ctx.clone(), move |cmd: String| {
-            crate::api::commands::unregister(&owner, &cmd);
+            crate::plugin_api::commands::unregister(&owner, &cmd);
         })?,
     )?;
     host.set(
@@ -553,7 +554,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     )?;
     host.set(
         "listCommands",
-        Function::new(ctx.clone(), || crate::api::commands::list().to_string())?,
+        Function::new(ctx.clone(), || crate::plugin_api::commands::list().to_string())?,
     )?;
     host.set(
         "dataStoreOp",
@@ -572,18 +573,18 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
             match op.as_str() {
                 "show" => {
-                    crate::api::notifications::show_rich(&payload);
+                    crate::plugin_api::notifications::show_rich(&payload);
                     Value::Null.to_string()
                 }
-                "log" => crate::api::notifications::log_entries().to_string(),
+                "log" => crate::plugin_api::notifications::log_entries().to_string(),
                 "delete" => Value::Bool(
                     payload["id"]
                         .as_str()
-                        .is_some_and(crate::api::notifications::delete_entry),
+                        .is_some_and(crate::plugin_api::notifications::delete_entry),
                 )
                 .to_string(),
                 "clear" => {
-                    crate::api::notifications::clear_log();
+                    crate::plugin_api::notifications::clear_log();
                     Value::Null.to_string()
                 }
                 _ => Value::Null.to_string(),
@@ -596,22 +597,22 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         Function::new(ctx.clone(), move |op: String, payload: String| {
             let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
             match op.as_str() {
-                "add" => match crate::api::badges::register(&owner, &payload) {
+                "add" => match crate::plugin_api::badges::register(&owner, &payload) {
                     Ok(()) => json!({ "ok": true }),
                     Err(error) => json!({ "error": error }),
                 },
                 "remove" => json!({
-                    "ok": payload["key"].as_u64().is_some_and(|key| crate::api::badges::unregister(&owner, key))
+                    "ok": payload["key"].as_u64().is_some_and(|key| crate::plugin_api::badges::unregister(&owner, key))
                 }),
                 "answer" => {
-                    crate::api::badges::answer(&owner, &payload);
+                    crate::plugin_api::badges::answer(&owner, &payload);
                     Value::Null
                 }
-                "get" => crate::api::badges::get_for_user(
+                "get" => crate::plugin_api::badges::get_for_user(
                     payload["userId"].as_str().unwrap_or_default(),
                     payload["guildId"].as_str().unwrap_or_default(),
                 ),
-                "list" => crate::api::badges::list_plugin_badges(),
+                "list" => crate::plugin_api::badges::list_plugin_badges(),
                 _ => Value::Null,
             }
             .to_string()
@@ -677,7 +678,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     let target = payload["target"].as_str().unwrap_or_default();
                     let id = payload["id"].as_str().unwrap_or_default();
                     let meta = payload["meta"].clone();
-                    match crate::api::extensions::register(&owner, slot, target, id, meta) {
+                    match crate::plugin_api::extensions::register(&owner, slot, target, id, meta) {
                         Ok(()) => json!({ "ok": true }),
                         Err(error) => json!({ "error": error }),
                     }
@@ -686,26 +687,26 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     let slot = payload["slot"].as_str().unwrap_or_default();
                     let target = payload["target"].as_str().unwrap_or_default();
                     let id = payload["id"].as_str().unwrap_or_default();
-                    json!({ "ok": crate::api::extensions::unregister(&owner, slot, target, id) })
+                    json!({ "ok": crate::plugin_api::extensions::unregister(&owner, slot, target, id) })
                 }
                 "update" => {
                     let slot = payload["slot"].as_str().unwrap_or_default();
                     let target = payload["target"].as_str().unwrap_or_default();
                     let id = payload["id"].as_str().unwrap_or_default();
                     let patch = payload["patch"].clone();
-                    json!({ "ok": crate::api::extensions::update(&owner, slot, target, id, patch) })
+                    json!({ "ok": crate::plugin_api::extensions::update(&owner, slot, target, id, patch) })
                 }
-                "list" => crate::api::extensions::list(
+                "list" => crate::plugin_api::extensions::list(
                     payload["slot"].as_str().filter(|s| !s.is_empty()),
                     payload["target"].as_str().filter(|s| !s.is_empty()),
                 ),
-                "counts" => crate::api::extensions::counts(),
+                "counts" => crate::plugin_api::extensions::counts(),
                 "setHidden" => {
                     let slot = payload["slot"].as_str().unwrap_or_default();
                     let target_owner = payload["owner"].as_str().unwrap_or(&owner);
                     let id = payload["id"].as_str().unwrap_or_default();
                     let hidden = payload["hidden"].as_bool().unwrap_or(false);
-                    crate::api::extensions::set_hidden(slot, target_owner, id, hidden);
+                    crate::plugin_api::extensions::set_hidden(slot, target_owner, id, hidden);
                     json!({ "ok": true })
                 }
                 _ => Value::Null,
@@ -719,16 +720,16 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         Function::new(ctx.clone(), move |op: String, payload: String| {
             let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
             match op.as_str() {
-                "show" => match crate::api::notices::show(&owner, &payload) {
+                "show" => match crate::plugin_api::notices::show(&owner, &payload) {
                     Ok(id) => json!({ "id": id }),
                     Err(error) => json!({ "error": error }),
                 },
-                "pop" => crate::api::notices::pop().unwrap_or(Value::Null),
+                "pop" => crate::plugin_api::notices::pop().unwrap_or(Value::Null),
                 "dismiss" => json!({
-                    "ok": payload["id"].as_str().is_some_and(crate::api::notices::dismiss)
+                    "ok": payload["id"].as_str().is_some_and(crate::plugin_api::notices::dismiss)
                 }),
-                "current" => crate::api::notices::current().unwrap_or(Value::Null),
-                "list" => crate::api::notices::list(),
+                "current" => crate::plugin_api::notices::current().unwrap_or(Value::Null),
+                "list" => crate::plugin_api::notices::list(),
                 _ => Value::Null,
             }
             .to_string()
@@ -791,12 +792,12 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
             match op.as_str() {
                 "get" => {
-                    json!({ "value": crate::api::user_settings::get(payload["key"].as_str().unwrap_or_default()) })
+                    json!({ "value": crate::plugin_api::user_settings::get(payload["key"].as_str().unwrap_or_default()) })
                 }
-                "getAll" => json!({ "value": crate::api::user_settings::get_all() }),
-                "getProto" => json!({ "value": crate::api::user_settings::get_proto() }),
+                "getAll" => json!({ "value": crate::plugin_api::user_settings::get_all() }),
+                "getProto" => json!({ "value": crate::plugin_api::user_settings::get_proto() }),
                 "applyPatch" => {
-                    crate::api::user_settings::apply_local_patch(&payload["patch"]);
+                    crate::plugin_api::user_settings::apply_local_patch(&payload["patch"]);
                     json!({ "ok": true })
                 }
                 _ => Value::Null,
@@ -810,16 +811,16 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         Function::new(ctx.clone(), move |op: String, id: u32, value: String| {
             let value = serde_json::from_str(&value).unwrap_or_default();
             let mut queue = state.audio.borrow_mut();
-            if let Some(op) = audio::Op::read(&op, &value).filter(|_| queue.len() < MOST_AUDIO_OPS) {
+            if let Some(op) = audio_player::Op::read(&op, &value).filter(|_| queue.len() < MOST_AUDIO_OPS) {
                 queue.push_back((owner.clone(), id, op));
             }
         })?,
     )?;
     host.set(
         "audioType",
-        Function::new(ctx.clone(), |audio: String| audio::kind(&audio))?,
+        Function::new(ctx.clone(), |audio: String| audio_player::kind(&audio))?,
     )?;
-    host.set("audioNames", Function::new(ctx.clone(), audio::bundled_names)?)?;
+    host.set("audioNames", Function::new(ctx.clone(), audio_player::bundled_names)?)?;
     let owner = name.to_owned();
     host.set(
         "localSocketOp",
@@ -895,7 +896,10 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                         } else {
                             format!("{title}: {body}")
                         };
-                        crate::api::notifications::show_with_kind(crate::api::notifications::intern_toast(toast), 0);
+                        crate::plugin_api::notifications::show_with_kind(
+                            crate::plugin_api::notifications::intern_toast(toast),
+                            0,
+                        );
                     }
                     json!({ "ok": true, "native": opened })
                 }
@@ -922,7 +926,10 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                         } else {
                             format!("{title}: {body}")
                         };
-                        crate::api::notifications::show_with_kind(crate::api::notifications::intern_toast(toast), 0);
+                        crate::plugin_api::notifications::show_with_kind(
+                            crate::plugin_api::notifications::intern_toast(toast),
+                            0,
+                        );
                     }
                     json!({ "ok": true, "native": opened, "id": id })
                 }
@@ -989,12 +996,12 @@ impl Drop for Engine {
         self.shared.settings.borrow_mut().clear();
         for loaded in &self.loaded {
             let name = loaded.plugin.name;
-            crate::api::commands::clear_owner(name);
-            crate::api::badges::clear_owner(name);
-            crate::api::extensions::clear_owner(name);
-            crate::api::notices::clear_owner(name);
+            crate::plugin_api::commands::clear_owner(name);
+            crate::plugin_api::badges::clear_owner(name);
+            crate::plugin_api::extensions::clear_owner(name);
+            crate::plugin_api::notices::clear_owner(name);
             crate::api::styles::clear_owner(name);
-            crate::api::audio::clear_owner(name);
+            crate::plugin_api::audio_player::clear_owner(name);
             crate::api::local_net::clear_owner(name);
             crate::components::plugin_modal::clear_owner(name);
         }
@@ -1324,12 +1331,12 @@ impl Engine {
         self.shared.timers.borrow_mut().retain(|_, owner| owner != name);
         self.shared.audio.borrow_mut().retain(|(owner, ..)| owner != name);
         self.shared.settings.borrow_mut().remove(name);
-        crate::api::commands::clear_owner(name);
-        crate::api::badges::clear_owner(name);
-        crate::api::extensions::clear_owner(name);
-        crate::api::notices::clear_owner(name);
+        crate::plugin_api::commands::clear_owner(name);
+        crate::plugin_api::badges::clear_owner(name);
+        crate::plugin_api::extensions::clear_owner(name);
+        crate::plugin_api::notices::clear_owner(name);
         crate::api::styles::clear_owner(name);
-        crate::api::audio::clear_owner(name);
+        crate::plugin_api::audio_player::clear_owner(name);
         crate::api::local_net::clear_owner(name);
         crate::components::plugin_modal::clear_owner(name);
     }
@@ -1634,12 +1641,12 @@ impl Engine {
             {
                 continue;
             }
-            let mut processed = |sound: audio::Sound| {
-                if self.listeners("before", audio::PROCESS).is_empty() {
+            let mut processed = |sound: audio_player::Sound| {
+                if self.listeners("before", audio_player::PROCESS).is_empty() {
                     return sound;
                 }
-                let deadline = Instant::now() + super::before_limit(audio::PROCESS);
-                let verdict = self.before(audio::PROCESS, sound.describe().to_string(), deadline);
+                let deadline = Instant::now() + super::before_limit(audio_player::PROCESS);
+                let verdict = self.before(audio_player::PROCESS, sound.describe().to_string(), deadline);
                 let after = sound.clone().after(Some(verdict));
                 if after != sound {
                     super::audio_event(&owner, id, "processed", after.describe());
@@ -1647,11 +1654,11 @@ impl Engine {
                 after
             };
             let op = match op {
-                audio::Op::Load(sound) => audio::Op::Load(processed(sound)),
-                audio::Op::Set(sound) => audio::Op::Set(processed(sound)),
+                audio_player::Op::Load(sound) => audio_player::Op::Load(processed(sound)),
+                audio_player::Op::Set(sound) => audio_player::Op::Set(processed(sound)),
                 op => op,
             };
-            audio::run(&owner, id, op);
+            audio_player::run(&owner, id, op);
         }
         if !self.shared.audio.borrow().is_empty() {
             super::send_priority(Task::Alive);

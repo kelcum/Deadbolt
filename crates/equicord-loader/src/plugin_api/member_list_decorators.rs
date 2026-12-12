@@ -2,7 +2,7 @@
 //!
 //! Hooks Phoenix's `MemberList::render` (located uniquely via the
 //! `"member-list-heading"` string anchor — zero hex byte patterns). When
-//! visible `member_list` extensions exist in `api::extensions`, wraps the
+//! visible `member_list` extensions exist in `crate::plugin_api::extensions`, wraps the
 //! returned 32-byte `AnyElement` in a vertical `flex_col` with a compact
 //! decorator strip at the top of the member list sidebar whose clicks dispatch
 //! `equicord:extension-click`.
@@ -67,7 +67,7 @@ fn on_member_list_click(arg: &'static str) {
     let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
         return;
     };
-    let ctx = crate::api::extensions::live_context();
+    let ctx = crate::plugin_api::extensions::live_context();
     let mut payload = json!({
         "slot": slot,
         "owner": owner,
@@ -85,7 +85,7 @@ fn on_member_list_click(arg: &'static str) {
     crate::bridge::dispatch_event("equicord:extension-click", payload);
 }
 
-fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize) -> String {
+fn short_label(entry: &crate::plugin_api::extensions::ExtensionEntry, max_chars: usize) -> String {
     let raw = entry.meta["label"]
         .as_str()
         .or_else(|| entry.meta["text"].as_str())
@@ -108,17 +108,21 @@ fn on_member_list_left_click(arg: &'static str, _app: *mut c_void) {
     on_member_list_click(arg);
 }
 
-fn is_member_list_header_entry(entry: &crate::api::extensions::ExtensionEntry, guild_str: &str, ch_str: &str) -> bool {
+fn is_member_list_header_entry(
+    entry: &crate::plugin_api::extensions::ExtensionEntry,
+    guild_str: &str,
+    ch_str: &str,
+) -> bool {
     let is_header = entry.owner == "MemberCount"
         || entry.meta["header"].as_bool() == Some(true)
         || entry.meta["position"].as_str() == Some("header");
     if !is_header {
         return false;
     }
-    crate::api::extensions::entry_matches_context(entry, "", ch_str, guild_str, "")
+    crate::plugin_api::extensions::entry_matches_context(entry, "", ch_str, guild_str, "")
 }
 
-fn member_count_display_text(entry: &crate::api::extensions::ExtensionEntry) -> Option<String> {
+fn member_count_display_text(entry: &crate::plugin_api::extensions::ExtensionEntry) -> Option<String> {
     if let Some(tip) = entry.meta["tooltip"]
         .as_str()
         .map(str::trim)
@@ -141,7 +145,7 @@ extern "C" fn eq_member_list_post(out: *mut [u64; 4]) {
     if orig[0] == 0 {
         return;
     }
-    let ctx = crate::api::extensions::live_context();
+    let ctx = crate::plugin_api::extensions::live_context();
     let guild_str = if ctx.guild_id != 0 {
         ctx.guild_id.to_string()
     } else {
@@ -155,7 +159,7 @@ extern "C" fn eq_member_list_post(out: *mut [u64; 4]) {
 
     // Only keep true list-header items (such as `MemberCount`); do NOT merge global
     // `nickname_icon`s or per-member row decorators into the top of the member list.
-    let entries: Vec<_> = crate::api::extensions::visible_for_slot("member_list")
+    let entries: Vec<_> = crate::plugin_api::extensions::visible_for_slot("member_list")
         .into_iter()
         .filter(|e| is_member_list_header_entry(e, &guild_str, &ch_str))
         .filter(|e| e.owner != "MemberCount" || member_count_display_text(e).is_some())

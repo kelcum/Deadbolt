@@ -4,8 +4,8 @@ macro_rules! define_plugin {
         $crate::plugins::Plugin { $( $(#[$attr])* $field: $value,)* ..$crate::plugins::Plugin::DEFAULT }
     };
 }
+pub(crate) use define_plugin;
 
-pub mod badge_api;
 pub mod build_expiry;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod devtools;
@@ -17,9 +17,9 @@ pub mod settings;
 
 use std::sync::RwLock;
 
-#[cfg(windows)]
-use crate::api::header_bar::{self, HeaderBarButtonData};
 use crate::api::settings_model::{Literal, Setting};
+#[cfg(windows)]
+use crate::plugin_api::header_bar::registry::{self, HeaderBarButtonData};
 
 #[cfg(windows)]
 pub struct ToolboxAction {
@@ -94,15 +94,15 @@ pub fn unregister(name: &str) {
         plugins.retain(|plugin| plugin.name != name);
     }
     #[cfg(windows)]
-    header_bar::release(name);
+    registry::release(name);
 }
 
 #[cfg(windows)]
 fn sync_header_bar(plugin: &'static Plugin) {
     if !plugin.enabled() {
-        header_bar::release(plugin.name);
+        registry::release(plugin.name);
     } else if let Some(button) = plugin.header_bar_button {
-        header_bar::add(plugin.name, button);
+        registry::add(plugin.name, button);
     }
 }
 
@@ -148,5 +148,5 @@ pub fn register_native() {
     #[cfg(windows)]
     equicord_toolbox::register();
     register(&build_expiry::PLUGIN);
-    register(&badge_api::PLUGIN);
+    register(&crate::plugin_api::badges::plugin::PLUGIN);
 }

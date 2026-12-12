@@ -10,7 +10,8 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 use super::equicord::open as open_target;
 use super::plugins::intern;
-use crate::api::{notifications, settings_model, styles};
+use crate::api::{settings_model, styles};
+use crate::plugin_api::notifications;
 
 const TEXT: &str = "text/plain; charset=utf-8";
 const SCRIPT: &str = "text/javascript; charset=utf-8";

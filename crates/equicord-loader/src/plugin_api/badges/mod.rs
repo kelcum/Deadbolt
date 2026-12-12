@@ -1,3 +1,7 @@
+pub mod plugin;
+pub mod recognition;
+pub mod row;
+
 use std::collections::HashMap;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
@@ -135,7 +139,7 @@ pub fn ingest_equicord_donors(bytes: &[u8]) -> bool {
     let parsed = donors.is_some();
     if let Some(donors) = donors {
         with_write(|reg| reg.equicord_donors = donors);
-        crate::components::badges::refresh();
+        crate::plugin_api::badges::row::refresh();
     }
     parsed
 }
@@ -145,7 +149,7 @@ pub fn ingest_vencord_donors(bytes: &[u8]) -> bool {
     let parsed = donors.is_some();
     if let Some(donors) = donors {
         with_write(|reg| reg.vencord_donors = donors);
-        crate::components::badges::refresh();
+        crate::plugin_api::badges::row::refresh();
     }
     parsed
 }
@@ -182,7 +186,7 @@ pub fn register(owner: &str, payload: &Value) -> Result<(), String> {
             answers.stale = true;
         }
     });
-    crate::components::badges::refresh();
+    crate::plugin_api::badges::row::refresh();
     Ok(())
 }
 
@@ -197,7 +201,7 @@ pub fn unregister(owner: &str, key: u64) -> bool {
         reg.registrations.len() != before
     });
     if removed {
-        crate::components::badges::refresh();
+        crate::plugin_api::badges::row::refresh();
     }
     removed
 }
@@ -212,7 +216,7 @@ pub fn clear_owner(owner: &str) {
         reg.registrations.len() != before
     });
     if removed {
-        crate::components::badges::refresh();
+        crate::plugin_api::badges::row::refresh();
     }
 }
 
@@ -262,7 +266,7 @@ pub fn answer(owner: &str, payload: &Value) {
         changed
     });
     if changed {
-        crate::components::badges::refresh();
+        crate::plugin_api::badges::row::refresh();
     }
 }
 

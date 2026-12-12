@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use iced_x86::Mnemonic;
 
 use super::locate::{external_callees_of, functions_referencing, read_u32, x86_body, x86_has_immediate};
-use crate::api::audio;
+use crate::plugin_api::audio_player;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
@@ -217,7 +217,7 @@ unsafe extern "C-unwind" fn play_bundled_core_detour(
     };
     let processed = name
         .filter(|_| !skip)
-        .and_then(|name| std::panic::catch_unwind(|| audio::process_bundled(name, f64::from(volume))).ok()?);
+        .and_then(|name| std::panic::catch_unwind(|| audio_player::process_bundled(name, f64::from(volume))).ok()?);
     let Some(sound) = processed else {
         return play(name_ptr, name_len, volume, play_or_route);
     };
@@ -231,20 +231,20 @@ unsafe extern "C-unwind" fn play_bundled_core_detour(
     }
     let cow = bytes.cast::<usize>();
     if sound.speed == 1.0 && !cow.is_null() && matches!(cow.read_unaligned(), BORROWED | NO_BYTES) {
-        if let Some(bundled) = audio::bundled(&sound.audio) {
+        if let Some(bundled) = audio_player::bundled(&sound.audio) {
             cow.cast::<[usize; 3]>()
                 .write_unaligned([BORROWED, bundled.as_ptr() as usize, bundled.len()]);
             return play(sound.audio.as_ptr(), sound.audio.len(), volume, play_or_route);
         }
     }
     play(name_ptr, name_len, 0.0, silent);
-    audio::play_for_phoenix(sound);
+    audio_player::play_for_phoenix(sound);
 }
 
 pub fn install(image: &Image) -> Vec<String> {
     let mut status = vec![install_hook(image)];
     match locate_bundled(image) {
-        Ok(sounds) => audio::set_bundled(
+        Ok(sounds) => audio_player::set_bundled(
             sounds
                 .into_iter()
                 // SAFETY: the bytes are constants inside Phoenix's image, which stays loaded.

@@ -2,7 +2,7 @@
 //!
 //! Locates Phoenix's user profile popout body (`"profile_upsell.profile_popout"`) and the
 //! about section (`"bot-profile-links-text"`), zero hex byte patterns. When visible
-//! `profile_section` entries are registered in `api::extensions`, appends a compact
+//! `profile_section` entries are registered in `crate::plugin_api::extensions`, appends a compact
 //! native Equicord section card containing clickable entries that dispatch
 //! `equicord:extension-click`.
 
@@ -156,7 +156,7 @@ fn on_profile_section_click(arg: &'static str) {
     let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
         return;
     };
-    let ctx = crate::api::extensions::live_context();
+    let ctx = crate::plugin_api::extensions::live_context();
     let mut payload = json!({
         "slot": slot,
         "owner": owner,
@@ -174,7 +174,7 @@ fn on_profile_section_click(arg: &'static str) {
     crate::bridge::dispatch_event("equicord:extension-click", payload);
 }
 
-fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize) -> String {
+fn short_label(entry: &crate::plugin_api::extensions::ExtensionEntry, max_chars: usize) -> String {
     let raw = entry.meta["title"]
         .as_str()
         .or_else(|| entry.meta["label"].as_str())
@@ -193,7 +193,7 @@ fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize)
     }
 }
 
-fn build_profile_sections_div(g: &Gpui, entries: &[crate::api::extensions::ExtensionEntry]) -> Option<Div> {
+fn build_profile_sections_div(g: &Gpui, entries: &[crate::plugin_api::extensions::ExtensionEntry]) -> Option<Div> {
     if entries.is_empty() {
         return None;
     }
@@ -272,7 +272,7 @@ fn build_profile_sections_div(g: &Gpui, entries: &[crate::api::extensions::Exten
 }
 
 fn entry_matches_profile_user(
-    entry: &crate::api::extensions::ExtensionEntry,
+    entry: &crate::plugin_api::extensions::ExtensionEntry,
     user_str: &str,
     guild_str: &str,
     ch_str: &str,
@@ -285,15 +285,15 @@ fn entry_matches_profile_user(
             return false;
         }
     }
-    crate::api::extensions::entry_matches_context(entry, "", ch_str, guild_str, user_str)
+    crate::plugin_api::extensions::entry_matches_context(entry, "", ch_str, guild_str, user_str)
 }
 
-fn visible_profile_sections() -> Vec<crate::api::extensions::ExtensionEntry> {
-    let all = crate::api::extensions::visible_for_slot("profile_section");
+fn visible_profile_sections() -> Vec<crate::plugin_api::extensions::ExtensionEntry> {
+    let all = crate::plugin_api::extensions::visible_for_slot("profile_section");
     if all.is_empty() {
         return all;
     }
-    let ctx = crate::api::extensions::live_context();
+    let ctx = crate::plugin_api::extensions::live_context();
     let user_str = if ctx.user_id != 0 {
         ctx.user_id.to_string()
     } else {
@@ -318,8 +318,8 @@ fn visible_profile_sections() -> Vec<crate::api::extensions::ExtensionEntry> {
 
 #[cfg(target_arch = "x86_64")]
 extern "C" fn eq_profile_div_post(out: *mut u8, user_id: u64) {
-    if crate::api::extensions::is_snowflake(user_id) {
-        crate::api::extensions::record_profile_user(user_id);
+    if crate::plugin_api::extensions::is_snowflake(user_id) {
+        crate::plugin_api::extensions::record_profile_user(user_id);
     }
     if out.is_null() || !gpui::is_ready() {
         return;
@@ -347,8 +347,8 @@ extern "C" fn eq_profile_div_post(out: *mut u8, user_id: u64) {
 }
 
 extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64) {
-    if crate::api::extensions::is_snowflake(user_id) {
-        crate::api::extensions::record_profile_user(user_id);
+    if crate::plugin_api::extensions::is_snowflake(user_id) {
+        crate::plugin_api::extensions::record_profile_user(user_id);
     }
     if out.is_null() || !gpui::is_ready() {
         return;

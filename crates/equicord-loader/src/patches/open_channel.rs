@@ -7,7 +7,8 @@ use iced_x86::Mnemonic;
 use serde_json::Value;
 
 use super::locate::{functions_referencing, read_u32, x86_calls, x86_code, x86_entry};
-use crate::api::{extensions, notifications};
+use crate::plugin_api::extensions;
+use crate::plugin_api::notifications;
 use crate::plugins::natives;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;

@@ -5,7 +5,7 @@
 //! call graph from `"user-panel-mute"` ∩ `"user-panel-deafen"` (zero hex byte
 //! patterns). That function returns `(AnyElement, AnyElement)` (the Mute and
 //! Deafen buttons) in `x8`. When visible `user_area` extensions exist in
-//! `api::extensions`, wraps the first `AnyElement` in a horizontal `flex` row
+//! `crate::plugin_api::extensions`, wraps the first `AnyElement` in a horizontal `flex` row
 //! with compact native Mana buttons placed directly beside Mute/Deafen/Settings.
 
 use core::ffi::c_void;
@@ -744,7 +744,7 @@ fn resolve_artwork_asset(url: &str) -> Option<&'static str> {
             return Some(cached);
         }
     }
-    let bytes = crate::api::recognition::download(url)?;
+    let bytes = crate::plugin_api::badges::recognition::download(url)?;
     if bytes.is_empty() {
         return None;
     }
@@ -1530,7 +1530,7 @@ fn on_user_area_click(arg: &'static str) {
             crate::patches::mic_loopback_tester::toggle_mic_loopback(app);
         }
     }
-    let ctx = crate::api::extensions::live_context();
+    let ctx = crate::plugin_api::extensions::live_context();
     let mut payload = json!({
         "slot": slot,
         "owner": owner,
@@ -1548,7 +1548,7 @@ fn on_user_area_click(arg: &'static str) {
     crate::bridge::dispatch_event("equicord:extension-click", payload);
 }
 
-fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize) -> String {
+fn short_label(entry: &crate::plugin_api::extensions::ExtensionEntry, max_chars: usize) -> String {
     let raw = entry.meta["label"]
         .as_str()
         .or_else(|| entry.meta["text"].as_str())
@@ -1568,7 +1568,7 @@ fn short_label(entry: &crate::api::extensions::ExtensionEntry, max_chars: usize)
 }
 
 fn user_area_row(g: &Gpui) -> Option<Div> {
-    let entries = crate::api::extensions::visible_for_slot("user_area");
+    let entries = crate::plugin_api::extensions::visible_for_slot("user_area");
     if entries.is_empty() {
         return None;
     }
@@ -1584,7 +1584,7 @@ fn user_area_row(g: &Gpui) -> Option<Div> {
     Some(row)
 }
 
-fn user_area_button(g: &Gpui, entry: &crate::api::extensions::ExtensionEntry) -> Div {
+fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEntry) -> Div {
     if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
         let owner = intern(&entry.owner);
         let id = intern(&entry.id);
@@ -1720,7 +1720,7 @@ extern "C" fn hosted_render(out: *mut u64, index: *const usize, _: *mut u8, _: u
             return;
         }
         let g = Gpui;
-        if let Some(entry) = crate::api::extensions::visible_for_slot("user_area").get(index) {
+        if let Some(entry) = crate::plugin_api::extensions::visible_for_slot("user_area").get(index) {
             g.into_any(user_area_button(&g, entry), out.cast());
         }
     });
@@ -1780,7 +1780,7 @@ fn add_plugin_buttons(parent: &mut usize) {
     let Some(inline) = INLINE.get().filter(|_| gpui::is_ready()) else {
         return;
     };
-    let count = crate::api::extensions::visible_for_slot("user_area")
+    let count = crate::plugin_api::extensions::visible_for_slot("user_area")
         .len()
         .min(MAX_USER_AREA_BUTTONS);
     // SAFETY: make_mut and push are the ones the account row's child call makes, the Rc is laid out like

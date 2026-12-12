@@ -1,3 +1,5 @@
+pub mod picker;
+
 // Cross-plugin slash command registry (mirrors original Equicord's src/api/Commands).
 // Each plugin executes its own command handler in its isolated QuickJS sandbox while
 // sharing metadata here so `/eqhelp` and `equicord.commands.list()` see all active commands.

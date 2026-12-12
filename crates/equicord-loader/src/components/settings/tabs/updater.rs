@@ -11,10 +11,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use super::plugins::intern;
-use crate::api::{notifications, rest, settings_model};
+use crate::api::{rest, settings_model};
 use crate::components::gpui::{Div, Gpui, SharedString};
 use crate::log;
 use crate::patches::relaunch;
+use crate::plugin_api::notifications;
 
 const REPO: &str = "Equicord/Equicord-2";
 const REPO_URL: &str = "https://github.com/Equicord/Equicord-2";

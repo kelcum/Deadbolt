@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{Mnemonic, OpKind, Register};
 
-use crate::api::header_bar::{self, Placement};
 use crate::components::gpui::{self, Div, Gpui};
+use crate::plugin_api::header_bar::registry::{self, Placement};
 use crate::utils::arguments;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
@@ -146,7 +146,7 @@ extern "C-unwind" fn title(out: *mut Div, row: *mut Div, state: usize, closure: 
     // SAFETY: the trampoline forwards the native Div builder's original arguments.
     let original: Builder = unsafe { std::mem::transmute(TITLE.load(Ordering::Acquire)) };
     original(out, row, state, closure);
-    let buttons = header_bar::buttons(Placement::HeaderBar);
+    let buttons = registry::buttons(Placement::HeaderBar);
     if gpui::is_ready() && !buttons.is_empty() {
         let g = Gpui;
         // SAFETY: the native builder initialized the Div at out.

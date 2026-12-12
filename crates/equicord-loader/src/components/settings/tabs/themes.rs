@@ -2,9 +2,10 @@ use std::ffi::OsStr;
 use std::sync::{Arc, Mutex};
 
 use super::plugins::{halves, intern};
-use crate::api::{notifications, settings_model, styles};
+use crate::api::{settings_model, styles};
 use crate::components::artwork;
 use crate::components::gpui::{Div, Gpui, SharedString};
+use crate::plugin_api::notifications;
 
 const CARD_SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
 const CARD_TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];

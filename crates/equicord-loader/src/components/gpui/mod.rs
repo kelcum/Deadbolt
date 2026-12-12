@@ -2057,7 +2057,7 @@ pub struct Gpui;
 pub(crate) fn redraw_workspace() {
     let app = click_app();
     if app.is_null() {
-        let _ = crate::api::notifications::on_app(Gpui::notify_current_view);
+        let _ = crate::plugin_api::notifications::on_app(Gpui::notify_current_view);
     } else {
         Gpui::notify_current_view(app);
     }
@@ -2177,7 +2177,7 @@ impl Gpui {
         &self,
         parent: Div,
         id: &'static str,
-        button: crate::api::header_bar::HeaderBarButton,
+        button: crate::plugin_api::header_bar::registry::HeaderBarButton,
         title_bar: bool,
     ) -> Div {
         let box_size = if title_bar { 20.0 } else { 24.0 };
@@ -2201,12 +2201,12 @@ impl Gpui {
                 color,
                 hover,
                 None,
-                crate::api::header_bar::click,
+                crate::plugin_api::header_bar::registry::click,
             )
         };
         if !button.disabled && button.on_right_click.is_some() {
             cell = self.attach_right_click(cell, id, |id, app| {
-                with_input_app(app, || crate::api::header_bar::right_click(id));
+                with_input_app(app, || crate::plugin_api::header_bar::registry::right_click(id));
             });
         }
         if title_bar {

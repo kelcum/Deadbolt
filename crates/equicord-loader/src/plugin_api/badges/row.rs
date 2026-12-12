@@ -7,9 +7,9 @@ use std::sync::{Mutex, OnceLock};
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Register};
 use serde_json::json;
 
-use crate::api::badges::{self, ProfileBadge, Source};
 use crate::api::SharedString;
 use crate::components::gpui::{self, Div, Gpui, MODAL_SIZE_LG, MODAL_SIZE_SM};
+use crate::plugin_api::badges::{self, ProfileBadge, Source};
 use crate::plugins::{self, natives};
 use crate::utils::arm64::{self, Ins};
 use crate::utils::image::Image;
@@ -609,11 +609,11 @@ fn profile_of(profile: *const u8) -> Option<(u64, String)> {
     }
     // SAFETY: profile is the props the builder read the user from at this offset.
     let user = unsafe { profile.add(offset).cast::<u64>().read_unaligned() };
-    if !crate::api::extensions::is_snowflake(user) {
+    if !crate::plugin_api::extensions::is_snowflake(user) {
         return None;
     }
-    crate::api::extensions::record_profile_user(user);
-    let guild = match crate::api::extensions::live_context().guild_id {
+    crate::plugin_api::extensions::record_profile_user(user);
+    let guild = match crate::plugin_api::extensions::live_context().guild_id {
         0 => String::new(),
         id => id.to_string(),
     };
@@ -955,7 +955,7 @@ fn contributor_modal(g: &Gpui, name: &'static str) -> Div {
 }
 
 pub fn refresh() {
-    let _ = crate::api::notifications::on_app(Gpui::notify_current_view);
+    let _ = crate::plugin_api::notifications::on_app(Gpui::notify_current_view);
 }
 
 pub fn install(image: &Image) -> String {

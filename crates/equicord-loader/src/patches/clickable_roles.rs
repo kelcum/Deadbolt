@@ -227,10 +227,10 @@ extern "C-unwind" fn pill_detour(a: usize, b: usize, role: *const u64, d: usize,
         unsafe { std::mem::transmute(PILL_TRAMP.load(Ordering::Acquire)) };
     let mut node = original(a, b, role, d, e, f);
     if settings_model::get_or("plugins.ClickableRoles.enabled", false) && node != 0 && !role.is_null() {
-        let guild = crate::api::extensions::live_context().guild_id;
+        let guild = crate::plugin_api::extensions::live_context().guild_id;
         // SAFETY: the pill builder formats "role-{}" from the role it borrows, whose id comes first.
         let role = unsafe { role.read() };
-        if crate::api::extensions::is_snowflake(guild) && crate::api::extensions::is_snowflake(role) {
+        if crate::plugin_api::extensions::is_snowflake(guild) && crate::plugin_api::extensions::is_snowflake(role) {
             make_clickable(&mut node, guild, role);
         }
     }
@@ -266,8 +266,8 @@ extern "C-unwind" fn row_detour(out: *mut usize, scale: f32, captures: *const *c
         else {
             return ret;
         };
-        let guild = crate::api::extensions::live_context().guild_id;
-        if crate::api::extensions::is_snowflake(guild) && *out != 0 {
+        let guild = crate::plugin_api::extensions::live_context().guild_id;
+        if crate::plugin_api::extensions::is_snowflake(guild) && *out != 0 {
             make_clickable(&mut *out, guild, role);
         }
     }
