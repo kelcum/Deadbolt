@@ -1,4 +1,5 @@
 pub mod alt_krisp_switch;
+pub mod always_expand_roles;
 pub mod always_trust;
 pub mod better_folders;
 pub mod better_gif_picker;
