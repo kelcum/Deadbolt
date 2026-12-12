@@ -1891,14 +1891,29 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
         let mut buf: Option<i64> = None;
         let mut saw_new = false;
         let mut one_regs: Vec<u8> = Vec::new();
+        // Registers that hold the stack pointer plus a constant, large frames add it in two steps.
+        let mut frame: std::collections::HashMap<u8, i64> = std::collections::HashMap::from([(31, 0)]);
         for &(pc, ins) in &insns {
+            if let Ins::Add {
+                rd,
+                rn,
+                imm,
+                flags: false,
+            } = ins
+            {
+                match frame.get(&rn).copied() {
+                    Some(base) if rd != 31 => {
+                        frame.insert(rd, base + imm);
+                    }
+                    _ => {
+                        frame.remove(&rd);
+                    }
+                }
+            }
             match ins {
-                Ins::Add {
-                    rd: 8,
-                    rn: 31,
-                    imm,
-                    flags: false,
-                } if !saw_new && imm > 0 => buf = Some(imm),
+                Ins::Add { rd: 8, rn, .. } if !saw_new && frame.contains_key(&rn) && frame[&8] > 0 => {
+                    buf = Some(frame[&8])
+                }
                 Ins::Bl(target) => {
                     if !saw_new {
                         if let Ok(h) = decode_arm64(image, target, 24) {
@@ -1945,12 +1960,13 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
                 Ins::Mov { rd, imm: 1 } if saw_new => one_regs.push(rd),
                 Ins::Store {
                     rt,
-                    rn: 31,
+                    rn,
                     offset,
                     size: 1,
                     mode: Addressing::Offset,
                     simd: false,
-                } if saw_new && one_regs.contains(&rt) => {
+                } if saw_new && one_regs.contains(&rt) && frame.contains_key(&rn) => {
+                    let offset = frame[&rn] + offset;
                     if let Some(b) = buf {
                         if offset > b && ((offset - b) as usize) < builders.button_size {
                             return Some((offset - b) as usize);
