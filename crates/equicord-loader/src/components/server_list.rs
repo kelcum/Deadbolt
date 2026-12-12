@@ -1,7 +1,7 @@
 //! Live native Server List / Guild Rail (`equicord.ui.serverList`) injection hook.
 //!
 //! Locates Phoenix's guild rail "Add a Server" item renderer as the one function
-//! loading `"rail-download"` (zero hex byte patterns). When visible `server_list`
+//! loading `"rail-add-menu"` (zero hex byte patterns). When visible `server_list`
 //! extensions exist in `api::extensions`, wraps the returned 32-byte `AnyElement`
 //! in a vertical `flex_col` and stacks compact native Mana buttons directly in
 //! the left server rail.
@@ -36,10 +36,11 @@ fn intern(s: &str) -> &'static str {
     leaked
 }
 
-/// Locate Phoenix's guild rail special item renderer via `"rail-download"`.
+/// Locate Phoenix's guild rail special item renderer via `"rail-add-menu"`. Newer builds also inline
+/// `"rail-download"` into the whole rail.
 pub fn locate_server_list_render(image: &Image) -> Result<usize, String> {
     let mut hits: Vec<usize> = image
-        .find(b"rail-download")
+        .find(b"rail-add-menu")
         .into_iter()
         .flat_map(|at| image.lea_refs(at))
         .filter_map(|site| image.function_start(site))
