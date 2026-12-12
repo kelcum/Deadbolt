@@ -203,6 +203,8 @@ fn on_attach() {
         status.extend(patches::collapsible_ui::install(host));
         status.push(patches::font_loader::install(host));
         status.extend(patches::native_audio::install(host));
+        status.push(patches::message_alerts::install(host));
+        status.push(patches::open_channel::install(host));
     } else {
         status.push("native_plugins: host image not found".to_owned());
     }

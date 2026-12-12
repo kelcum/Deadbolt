@@ -57,6 +57,7 @@ definePlugin({
 | You want to | Use | A plugin that does it |
 |---|---|---|
 | React to a gateway event after Discord handled it | `gateway` in the manifest, or `equicord.gateway.on` | `plugins/messageNotifier` |
+| Know when Phoenix notifies about a message, and open its channel | the `equicord:notification` event, `native.openChannel` | `plugins/autoJumpToMessage` |
 | Change or drop a gateway event before Discord sees it | `gatewayBefore`, or `equicord.gateway.before` | `plugins/noTypingIndicators` |
 | Rewrite or stop a message before it is sent or edited | `onBeforeMessageSend`, `onBeforeMessageEdit` | `plugins/writeUpperCase` |
 | Read users, guilds, channels, members, roles, presences, voice states, recent messages and permissions | `equicord.stores` | |

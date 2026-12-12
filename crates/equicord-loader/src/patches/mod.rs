@@ -29,6 +29,7 @@ pub mod limitless_screenshare;
 mod locate;
 #[cfg(target_os = "macos")]
 pub mod macos_appkit;
+pub mod message_alerts;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod messages;
 pub mod mic_loopback_tester;
@@ -39,6 +40,7 @@ pub mod no_mosaic;
 pub mod no_role_headers;
 pub mod no_rpc;
 pub mod no_typing_animation;
+pub mod open_channel;
 pub mod plain_folder_icon;
 pub mod relaunch;
 pub mod repatch;

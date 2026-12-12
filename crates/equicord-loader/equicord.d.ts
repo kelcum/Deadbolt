@@ -193,7 +193,8 @@ declare namespace Equicord {
         settings?: Settings<any>;
         start?(): void | Promise<void>;
         stop?(): void;
-        /** Runs after Discord has handled the event. "*" matches every event. */
+        /** Runs after Discord has handled the event. "*" matches every event.
+         * "equicord:notification" is sent with a MessageNotification when Phoenix notifies about a message. */
         gateway?: Record<string, Listener>;
         /** Runs before Discord sees the event. Keep it fast, it holds the event for at most 100 ms. */
         gatewayBefore?: Record<string, Interceptor>;
@@ -416,9 +417,18 @@ declare namespace Equicord {
         delete(): void;
     }
 
+    interface MessageNotification {
+        readonly channelId: string;
+        readonly messageId: string;
+        /** Whether Phoenix's window had focus. */
+        readonly focused: boolean;
+    }
+
     /** Rust functions registered with plugins::natives. Missing when the patch behind one failed. */
     interface Natives {
         setSilentTyping?(enabled: boolean, checkChannel?: boolean): void;
+        /** Opens a channel in Phoenix's window, at a message when one is given. Leave guildId out for DMs. */
+        openChannel?(channelId: string, guildId?: string | null, messageId?: string | null): boolean;
         showToast?(text: string, kind?: number | "info" | "success" | "warning" | "danger" | "critical"): void;
         speak?(text: string, rate?: number, volume?: number, voice?: string): void;
         openExternal?(url: string): void;

@@ -982,6 +982,8 @@ extern "C-unwind" fn detour_update_entity(
             }
         }
     }
+    // SAFETY: Phoenix passes its &Entity, the type name as a &str and the closure's data.
+    unsafe { crate::patches::open_channel::remember(entity_id, type_name, type_len, data.cast()) };
     let tramp = UPDATE_TRAMP.load(Ordering::Acquire);
     if tramp != 0 {
         struct BusyGuard;

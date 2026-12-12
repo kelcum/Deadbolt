@@ -5555,13 +5555,7 @@ fn batch7_rest_and_navigation_plugins_husk_quickreply_dms_and_newplugins() {
         .to_string(),
     );
 
-    for p in [
-        "Husk",
-        "QuickReply",
-        "RecentDMSwitcher",
-        "AutoJumpToMessage",
-        "NewPluginsManager",
-    ] {
+    for p in ["Husk", "QuickReply", "RecentDMSwitcher", "NewPluginsManager"] {
         rig.builtin(p);
     }
     rig.after("READY", r#"{"user":{"id":"100"}}"#);
@@ -5573,7 +5567,7 @@ fn batch7_rest_and_navigation_plugins_husk_quickreply_dms_and_newplugins() {
         "NewPluginsManager should show a notice"
     );
 
-    // RecentDMSwitcher & AutoJumpToMessage track incoming DM message
+    // RecentDMSwitcher tracks incoming DM message
     assert_valid_ui_node(
         &rig.render_ui("RecentDMSwitcher", "clearRdms").unwrap(),
         "RecentDMSwitcher.clearRdms",
@@ -5583,13 +5577,7 @@ fn batch7_rest_and_navigation_plugins_husk_quickreply_dms_and_newplugins() {
         r#"{"id":"m-dm","channel_id":"dm1","author":{"id":"200"},"content":"hey"}"#,
     );
 
-    for cmd in [
-        "/husk m10",
-        "/qreply hello back",
-        "/recentdms",
-        "/jumpunread",
-        "/newplugins",
-    ] {
+    for cmd in ["/husk m10", "/qreply hello back", "/recentdms", "/newplugins"] {
         let payload = json!({ "channelId": "c1", "content": cmd, "nonce": "1" }).to_string();
         assert!(
             matches!(rig.before("equicord:send", &payload), Some(Verdict::Drop)),
@@ -5612,6 +5600,39 @@ fn batch7_rest_and_navigation_plugins_husk_quickreply_dms_and_newplugins() {
             && r["body"]["message_reference"]["message_id"] == "m10"),
         "{calls:?}"
     );
+    crate::api::state::reset();
+}
+
+#[test]
+fn auto_jump_opens_the_channel_of_a_notification_unless_focused_or_muted() {
+    static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    crate::plugins::natives::register("openChannel", |args| {
+        OPENED.lock().unwrap().push(args.to_string());
+        Ok(json!(true))
+    });
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user": { "id": "100", "username": "me" },
+            "guilds": [{ "id": "g1", "channels": [{ "id": "c1", "name": "a" }, { "id": "c2", "name": "b" }] }]
+        })
+        .to_string(),
+    );
+    rig.builtin("AutoJumpToMessage");
+    rig.after(
+        "USER_GUILD_SETTINGS_UPDATE",
+        r#"{"guild_id":"g1","channel_overrides":[{"channel_id":"c2","muted":true}]}"#,
+    );
+    for (channel, focused) in [("c1", true), ("c2", false), ("c1", false)] {
+        rig.after(
+            "equicord:notification",
+            &json!({ "channelId": channel, "messageId": "m1", "focused": focused }).to_string(),
+        );
+    }
+    rig.pump();
+    assert_eq!(*OPENED.lock().unwrap(), [r#"["c1","g1"]"#]);
     crate::api::state::reset();
 }
 

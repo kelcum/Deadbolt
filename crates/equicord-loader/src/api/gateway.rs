@@ -227,6 +227,14 @@ pub fn local_frames() -> Vec<Vec<u8>> {
         .collect()
 }
 
+pub fn emit(event: &str, data: &str) {
+    for handler in handlers(event) {
+        if let Handler::After(handler) = handler {
+            handler(event, data);
+        }
+    }
+}
+
 // Runs the before handlers of an event Phoenix raises in process. None means nobody listens.
 pub fn local(event: &str, data: String) -> Option<Verdict> {
     if ENTRIES_COUNT.load(Ordering::Acquire) == 0 {
