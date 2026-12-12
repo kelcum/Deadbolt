@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(target_arch = "x86_64")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::locate::{functions_referencing, x86_entry};
+use super::locate::functions_referencing;
+#[cfg(any(test, target_arch = "x86_64"))]
+use super::locate::x86_entry;
 use crate::api::settings_model;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
@@ -142,7 +144,7 @@ fn locate_open_url(image: &Image) -> Result<OpenUrl, String> {
     Ok(OpenUrl::Platform(open_url))
 }
 
-#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#[cfg(target_arch = "x86_64")]
 fn entries(image: &Image) -> Result<(usize, OpenUrl), String> {
     let mut dispatch_event = locate_dispatch_event(image)?;
     // The toolbox checked the entry before it hooked it, now it starts with our own jump.

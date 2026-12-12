@@ -362,7 +362,6 @@ pub struct Layout {
     pub flex_basis: usize,
     pub flex_grow: usize,
     pub flex_shrink: usize,
-    #[cfg(all(windows, target_arch = "x86_64"))]
     pub display: usize,
 }
 
@@ -602,7 +601,6 @@ impl Layout {
             flex_basis: at(b"flex_basis")?,
             flex_grow: at(b"flex_grow")?,
             flex_shrink: at(b"flex_shrink")?,
-            #[cfg(all(windows, target_arch = "x86_64"))]
             display: at(b"display")?,
         })
     }

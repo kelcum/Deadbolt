@@ -266,6 +266,7 @@ fn active_theme() -> Option<String> {
     settings_model::with_read(|values| selected_theme(values.get(ENABLED_THEMES_KEY)).map(str::to_owned))
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn is_theme_enabled(file: &str) -> bool {
     settings_model::with_read(|values| selected_theme(values.get(ENABLED_THEMES_KEY)) == Some(file))
 }
