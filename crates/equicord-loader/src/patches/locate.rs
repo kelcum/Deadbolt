@@ -116,6 +116,23 @@ pub(super) fn x86_calls(image: &Image, start: usize, end: usize) -> Vec<usize> {
         .collect()
 }
 
+pub(super) fn calls(image: &Image, start: usize, end: usize) -> Vec<(usize, usize)> {
+    let mut out = image.calls_in(start, end);
+    if !image.arm64 {
+        out.extend(
+            x86_code(image, start, end)
+                .iter()
+                .filter(|ins| ins.mnemonic() == Mnemonic::Call && ins.is_ip_rel_memory_operand())
+                .filter_map(|ins| {
+                    let target = read_vtable_fn(image, ins.ip_rel_memory_address() as usize)?;
+                    Some((ins.ip() as usize, target))
+                }),
+        );
+        out.sort_unstable();
+    }
+    out
+}
+
 pub(super) fn x86_body(image: &Image, func: usize) -> Option<((usize, usize), Vec<Instruction>)> {
     let (start, end) = image.function_bounds(func)?;
     Some(((start, end), x86_code(image, start, end)))
