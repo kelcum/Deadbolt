@@ -397,10 +397,10 @@ impl PhoenixMirror {
         let files: Vec<Value> = filenames
             .iter()
             .enumerate()
-            .map(|(i, name)| json!({ "id": i.to_string(), "filename": name, "file_size": 1024 }))
+            .map(|(i, name)| json!({ "id": i.to_string(), "filename": name, "uploaded_filename": format!("u/{name}") }))
             .collect();
-        let url = format!("/channels/{channel_id}/attachments");
-        let out = self.run_rest_before("POST", &url, json!({ "files": files }))?;
+        let url = format!("/channels/{channel_id}/messages");
+        let out = self.run_rest_before("POST", &url, json!({ "nonce": "7", "attachments": files }))?;
         self.http_log
             .lock()
             .unwrap()
@@ -727,8 +727,8 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
         .upload_attachments("1001", &["video.mkv", "SPOILER_archive.tar.gz"])
         .expect("attachments should pass");
     // Both plugins run on `equicord:rest-before`: .mkv -> .mp4 and anonymised to "safe" while keeping SPOILER_ and .tar.gz!
-    assert_eq!(upload["files"][0]["filename"], "safe.mp4");
-    assert_eq!(upload["files"][1]["filename"], "SPOILER_safe.tar.gz");
+    assert_eq!(upload["attachments"][0]["filename"], "safe.mp4");
+    assert_eq!(upload["attachments"][1]["filename"], "SPOILER_safe.tar.gz");
 
     // 6. InviteDefaults on POST /channels/1001/invites:
     let inv = mirror.create_invite("1001").expect("invite should pass");

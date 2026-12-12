@@ -2487,64 +2487,44 @@ fn anonymise_file_names_and_fix_file_extensions_rewrite_uploads() {
     assert_eq!(files[4]["filename"], "keep.png");
     plugins::unregister("FixFileExtensions");
 
-    // AnonymiseFileNames (Consistent + .tar.gz + SPOILER_ + /spoiler command)
+    // AnonymiseFileNames renames the message's attachments (Consistent + .tar.gz + SPOILER_ + /spoiler command)
     settings_model::set("plugins.AnonymiseFileNames.anonymiseByDefault", true);
     settings_model::put("plugins.AnonymiseFileNames.method", json!(1)); // Consistent
     settings_model::put("plugins.AnonymiseFileNames.consistent", json!("anon"));
     rig.builtin("AnonymiseFileNames");
-
-    let upload = json!({
-        "method": "POST",
-        "url": "/channels/123/attachments",
-        "body": {
-            "files": [
-                { "filename": "secret_archive.tar.gz" },
-                { "filename": "SPOILER_leak.png" }
-            ]
-        }
-    })
-    .to_string();
-    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &upload) else {
-        panic!("expected AnonymiseFileNames rewrite");
+    let message = |rig: &mut Rig, nonce: &str, names: &[&str]| {
+        let attachments: Vec<Value> = names.iter().map(|name| json!({ "filename": name })).collect();
+        let request = json!({
+            "method": "POST",
+            "url": "/channels/123/messages",
+            "body": { "nonce": nonce, "attachments": attachments }
+        });
+        let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &request.to_string()) else {
+            panic!("expected AnonymiseFileNames rewrite");
+        };
+        let sent = serde_json::from_str::<Value>(&out).unwrap()["body"]["attachments"].clone();
+        sent.as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["filename"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
     };
-    let files = &serde_json::from_str::<Value>(&out).unwrap()["body"]["files"];
-    assert_eq!(files[0]["filename"], "anon.tar.gz");
-    assert_eq!(files[1]["filename"], "SPOILER_anon.png");
+    assert_eq!(
+        message(&mut rig, "1", &["secret_archive.tar.gz", "SPOILER_leak.png"]),
+        ["anon.tar.gz", "SPOILER_anon.png"]
+    );
 
-    // Random length mode
+    // Random length mode, and a retried send keeps its names
     settings_model::put("plugins.AnonymiseFileNames.method", json!(0));
     settings_model::put("plugins.AnonymiseFileNames.randomisedLength", json!(8));
-    let upload2 = json!({
-        "method": "POST",
-        "url": "/channels/123/messages",
-        "body": { "attachments": [{ "filename": "report.pdf" }] }
-    })
-    .to_string();
-    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &upload2) else {
-        panic!("expected random anonymisation");
-    };
-    let name = serde_json::from_str::<Value>(&out).unwrap()["body"]["attachments"][0]["filename"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(name.ends_with(".pdf") && name.len() == 8 + 4, "got {name}");
+    let first = message(&mut rig, "2", &["report.pdf"]);
+    assert!(first[0].ends_with(".pdf") && first[0].len() == 8 + 4, "got {first:?}");
+    assert_eq!(message(&mut rig, "2", &["report.pdf"]), first);
 
-    // /anonspoiler toggles spoilerMessages on subsequent uploads
-    let toggle_cmd = json!({ "channelId": "1", "content": "/anonspoiler true", "nonce": "1" }).to_string();
+    // /spoiler toggles spoilerMessages on subsequent uploads
+    let toggle_cmd = json!({ "channelId": "1", "content": "/spoiler true", "nonce": "1" }).to_string();
     assert!(matches!(rig.before("equicord:send", &toggle_cmd), Some(Verdict::Drop)));
-    let upload3 = json!({
-        "method": "POST",
-        "url": "/channels/123/attachments",
-        "body": { "files": [{ "filename": "plain.png" }] }
-    })
-    .to_string();
-    let Some(Verdict::Replace(out)) = rig.before("equicord:rest-before", &upload3) else {
-        panic!("expected spoiler-prefixed anonymisation");
-    };
-    let spoiler_name = serde_json::from_str::<Value>(&out).unwrap()["body"]["files"][0]["filename"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let spoiler_name = message(&mut rig, "3", &["plain.png"]).remove(0);
     assert!(
         spoiler_name.starts_with("SPOILER_") && spoiler_name.ends_with(".png"),
         "got {spoiler_name}"

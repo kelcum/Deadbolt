@@ -27,6 +27,7 @@ always_expand_roles.visible = 0xed0f880
 always_trust.server_name_check = 0x2c08987
 always_trust.suspicious_download = 0xe279e80
 always_trust.trusted_domain = 0x107af452
+anonymise_file_names.add_button = 0xae131b0
 badges.collect = 0x1873f34
 badges.item_new = 0x157a499
 badges.item_size = 0x148
