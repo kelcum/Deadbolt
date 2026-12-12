@@ -677,16 +677,29 @@ fn wake(image: &Image, frame: usize) -> Result<Wake, String> {
         .collect();
     pushes.sort_unstable();
     pushes.dedup();
-    let mut ticks: Vec<usize> = pushes
+    let callers: Vec<Vec<usize>> = pushes
         .into_iter()
-        .filter_map(|push| match starts(image, image.call_refs(push))[..] {
-            [one, other] if one == frame => Some(other),
-            [one, other] if other == frame => Some(one),
-            _ => None,
-        })
-        .filter(|&other| starts(image, image.callers(other)) == [session_loop])
+        .map(|push| starts(image, image.call_refs(push)))
         .collect();
-    ticks.dedup();
+    let ticks_with = |count: usize| {
+        let mut ticks: Vec<usize> = callers
+            .iter()
+            .filter(|callers| callers.len() == count && callers.contains(&frame))
+            .flatten()
+            .copied()
+            .filter(|&other| other != frame && starts(image, image.callers(other)) == [session_loop])
+            .collect();
+        ticks.sort_unstable();
+        ticks.dedup();
+        ticks
+    };
+    // Newer builds inline the push wrapper, so the push also has the wrapper's other caller. Only the tick of
+    // those compares the time with deadlines.
+    let mut ticks = ticks_with(2);
+    if ticks.is_empty() {
+        ticks = ticks_with(3);
+        ticks.retain(|&tick| tick_deadlines(image, tick).is_ok_and(|compared| !compared.is_empty()));
+    }
     let [tick] = ticks[..] else {
         return Err(format!("gateway: session tick not unique ({} matches)", ticks.len()));
     };
