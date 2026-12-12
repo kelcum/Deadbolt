@@ -416,6 +416,7 @@ settings.writes.operands.4 = 0x157847
 settings.writes.operands.count = 5
 streaming_codec_disabler.build_video_codec_offers = 0xe323b8d
 streaming_codec_disabler.h264_forced_bit = 56
+text_gamma.display_key = none
 theme_engine.base_palette_for_theme = 0xaa94105
 theme_engine.mana_theme_current = 0xa123bf0
 theme_engine.palette_mix = 0x9e63fd0

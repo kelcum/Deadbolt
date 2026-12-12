@@ -367,6 +367,7 @@ settings.writes.operands.7 = 0x150d34
 settings.writes.operands.count = 8
 streaming_codec_disabler.build_video_codec_offers = 0xcf6d24f
 streaming_codec_disabler.h264_forced_bit = 56
+text_gamma.display_key = none
 theme_engine.base_palette_for_theme = 0xc2bb0ed
 theme_engine.mana_theme_current = 0x9565910
 theme_engine.palette_mix = 0x92ac320
