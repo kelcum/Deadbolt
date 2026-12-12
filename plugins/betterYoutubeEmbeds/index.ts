@@ -1,10 +1,9 @@
-const { OptionType, definePlugin, definePluginSettings, native, RestAPI, stores, ui } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
 
 const MAX_ACCESSORIES = 100;
 const YOUTUBE_EMBED_RE = /^https:\/\/www\.youtube\.com\/embed\/([\w-]{11})(?:[?#]|$)/i;
 
 const descriptionAccessories = new Map<string, { description: string; expanded: boolean; remove: () => void; }>();
-let removeMenu: (() => void) | undefined;
 
 function clearDescriptionAccessories(): void {
     for (const entry of descriptionAccessories.values()) {
@@ -148,63 +147,6 @@ function syncYoutubeDescription(msg: Record<string, any>): void {
     descriptionAccessories.set(messageId, entry);
 }
 
-async function resolveMessage(channelId: string, messageId: string): Promise<Record<string, any> | undefined> {
-    const cached = stores.message(channelId, messageId);
-    if (cached) return cached;
-    try {
-        const res = await RestAPI.get<Record<string, any>[]>({
-            url: `/channels/${channelId}/messages`,
-            query: { around: messageId, limit: 1 },
-        });
-        return Array.isArray(res.body) ? res.body.find(m => m?.id === messageId) : undefined;
-    } catch {
-        return undefined;
-    }
-}
-
-async function showVideo(event: Equicord.UiClickEvent) {
-    if (!event.channelId || !event.messageId) return;
-    const message = await resolveMessage(event.channelId, event.messageId);
-    if (!message) {
-        native.showToast?.("Could not load message details.", "warning");
-        return;
-    }
-
-    const embed = Array.isArray(message.embeds)
-        ? message.embeds.find((item: { url?: string; video?: { url?: string; }; }) =>
-            extractVideoInfo(item?.url) || extractVideoInfo(item?.video?.url))
-        : undefined;
-
-    const info =
-        extractVideoInfo(embed?.url)
-        ?? extractVideoInfo(embed?.video?.url)
-        ?? String(message.content ?? "").split(/\s+/).map(extractVideoInfo).find(Boolean);
-
-    if (!info) {
-        native.showToast?.("This message has no YouTube video.", "info");
-        return;
-    }
-
-    const title = embed?.title || "YouTube Video";
-    const lines: string[] = [];
-    if (settings.store.youtubeDescription && (embed?.rawDescription || embed?.description)) {
-        lines.push(String(embed.rawDescription ?? embed.description), "");
-    }
-    lines.push(`Watch: ${info.watchUrl}`);
-    if (settings.store.fixBlockedEmbeds) {
-        lines.push(`Privacy Embed: ${info.nocookieUrl}`);
-    }
-
-    ui.modals.confirm({
-        title,
-        body: lines.join("\n"),
-        confirmText: "Open on YouTube",
-        onConfirm() {
-            native.openExternal?.(info.watchUrl);
-        },
-    });
-}
-
 definePlugin({
     name: "BetterYouTubeEmbeds",
     description: "Block ads & bypass UMG blocks",
@@ -217,20 +159,7 @@ definePlugin({
     ],
     settings,
 
-    start() {
-        removeMenu = ui.contextMenus.add("message", {
-            id: "better-youtube-open",
-            label: "YouTube Video Details",
-            icon: "icons/YoutubeNeutral.svg",
-            onClick(event) {
-                void showVideo(event);
-            },
-        });
-    },
-
     stop() {
-        removeMenu?.();
-        removeMenu = undefined;
         clearDescriptionAccessories();
     },
 

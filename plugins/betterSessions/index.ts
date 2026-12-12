@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, RestAPI, dataStore, storage, stores, notifications, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, RestAPI, dataStore, storage, stores, notifications, native } = equicord;
 
 interface SavedSession {
     name: string;
@@ -316,59 +316,4 @@ definePlugin({
             void checkNewSessions(true);
         },
     },
-
-    commands: [
-        {
-            name: "sessions",
-            description: "List, rename, reset, or dismiss active Discord sessions",
-            usage: "/sessions [rename <index> <name>|reset <index>|dismiss]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "").toLowerCase();
-                if (sub === "dismiss") {
-                    for (const key of Object.keys(savedSessions)) {
-                        savedSessions[key] = { ...savedSessions[key], isNew: false };
-                    }
-                    void persistSaved();
-                    messages.sendBotMessage(ctx.channelId, "Dismissed all NEW session badges.");
-                    return { cancel: true };
-                }
-                if (sub === "rename" || sub === "reset") {
-                    const idx = Number(ctx.args[1]) - 1;
-                    const newName = sub === "rename" ? ctx.args.slice(2).join(" ").trim() : "";
-                    void checkNewSessions(false).then(list => {
-                        const target = Number.isInteger(idx) && idx >= 0 ? list[idx] : undefined;
-                        if (!target) {
-                            messages.sendBotMessage(ctx.channelId, "BetterSessions: session index not found.");
-                            return;
-                        }
-                        savedSessions[target.id_hash] = { name: newName, isNew: false };
-                        void persistSaved();
-                        messages.sendBotMessage(
-                            ctx.channelId,
-                            newName
-                                ? `Renamed session #${idx + 1} to "${newName}*".`
-                                : `Reset session #${idx + 1} to default name (${getDefaultName(target.client_info)}).`,
-                        );
-                    });
-                    return { cancel: true };
-                }
-
-                void checkNewSessions(false).then(list => {
-                    if (!list.length) {
-                        messages.sendBotMessage(ctx.channelId, "BetterSessions: no active sessions found.");
-                        return;
-                    }
-                    const lines = list.map((s, idx) => {
-                        const saved = savedSessions[s.id_hash];
-                        const label = saved?.name ? `${saved.name}*` : getDefaultName(s.client_info);
-                        const tag = saved?.isNew ? " [NEW]" : "";
-                        const loc = s.client_info?.location || "Unknown";
-                        return `${idx + 1}. ${label}${tag} — ${loc} · ${formatTimestamp(s.approx_last_used_time)}`;
-                    });
-                    messages.sendBotMessage(ctx.channelId, `Active sessions (${list.length}):\n${lines.join("\n")}`);
-                });
-                return { cancel: true };
-            },
-        },
-    ],
 });

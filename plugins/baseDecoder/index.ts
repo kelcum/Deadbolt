@@ -1,9 +1,8 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, native } = equicord;
 
 const POPOVER_ID = "decode-base64";
-const MENU_ID = "vc-decode-base64-alt";
 
 function getTooltip(): string {
     return settings.store.clickMethod === "Right"
@@ -11,19 +10,10 @@ function getTooltip(): string {
         : "Decode Base64 (Left Click) / Copy Decoded (Right Click)";
 }
 
-function getContextMenuLabel(): string {
-    return settings.store.clickMethod === "Right"
-        ? "Decode Base64 (Modal)"
-        : "Copy Decoded Base64";
-}
-
 function syncUi(): void {
     ui.messagePopover.update(POPOVER_ID, {
         tooltip: getTooltip(),
         clickMethod: settings.store.clickMethod,
-    });
-    ui.contextMenus.update("message", MENU_ID, {
-        label: getContextMenuLabel(),
     });
 }
 
@@ -59,7 +49,6 @@ function decodeBase64Matches(text: string): string[] {
 }
 
 let removePopover: (() => void) | null = null;
-let removeMenu: (() => void) | null = null;
 
 async function runDecodeAction(event: Equicord.UiClickEvent, mode: "modal" | "copy"): Promise<void> {
     const msg = await getContextMessage(event);
@@ -104,12 +93,7 @@ definePlugin({
             onClick(event) {
                 void runDecodeAction(event, settings.store.clickMethod === "Right" ? "copy" : "modal");
             },
-        });
-        removeMenu = ui.contextMenus.add("message", {
-            id: MENU_ID,
-            icon: "icons/AngleBrackets.svg",
-            label: getContextMenuLabel(),
-            onClick(event) {
+            onContextMenu(event) {
                 void runDecodeAction(event, settings.store.clickMethod === "Right" ? "modal" : "copy");
             },
         });
@@ -118,33 +102,5 @@ definePlugin({
     stop() {
         removePopover?.();
         removePopover = null;
-        removeMenu?.();
-        removeMenu = null;
     },
-
-    commands: [
-        {
-            name: "decodeb64",
-            description: "Decode base64 text or a cached message's base64 payload and copy it",
-            usage: "/decodeb64 <base64|messageId>",
-            execute(ctx) {
-                const input = ctx.rawArgs.trim();
-                if (!input) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /decodeb64 <base64|messageId>");
-                    return { cancel: true };
-                }
-                const cached = /^\d{17,20}$/.test(input) ? stores.message(ctx.channelId, input) : undefined;
-                const source = typeof cached?.content === "string" ? cached.content : input;
-                const decoded = decodeBase64Matches(source);
-                if (decoded.length === 0) {
-                    messages.sendBotMessage(ctx.channelId, "No valid Base64 content found.");
-                    return { cancel: true };
-                }
-                const joined = decoded.join("\n");
-                native.copyToClipboard?.(joined);
-                messages.sendBotMessage(ctx.channelId, `Decoded Base64 (copied): ${joined}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

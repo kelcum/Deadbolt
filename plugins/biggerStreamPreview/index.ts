@@ -1,4 +1,4 @@
-const { definePlugin, ui, stores, messages, RestAPI, native } = equicord;
+const { definePlugin, ui, stores, RestAPI, native } = equicord;
 
 interface TrackedStream {
     streamKey: string;
@@ -155,23 +155,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "streampreview",
-            description: "Check whether a user is currently streaming in a tracked voice channel",
-            usage: "/streampreview <userId>",
-            execute(ctx) {
-                const userId = ctx.args[0]?.replace(/\D/g, "") || stores.me()?.id || "";
-                const stream = userId ? findStreamForUser(userId) : undefined;
-                if (!stream) {
-                    messages.sendBotMessage(ctx.channelId, `User ${userId || "?"} is not currently streaming.`);
-                } else {
-                    messages.sendBotMessage(ctx.channelId, `User ${userId} is live streaming in <#${stream.channelId}>.`);
-                    void openStreamPreview(userId);
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

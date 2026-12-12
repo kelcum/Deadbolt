@@ -5054,7 +5054,6 @@ fn batch6_message_mutator_and_decoder_plugins() {
 
     // Exercise remaining commands cleanly
     for cmd in [
-        "/decodeb64 100000000000000001",
         "/convert 100km 25C",
         "/viewraw user",
         "/copymention 200",
@@ -5646,10 +5645,8 @@ fn batch8_tools_palette_themes_search_and_media_plugins() {
         "/faketheme #112233 #445566",
         "/search rust",
         "/blockedlist evil",
-        "/roleinfo Admin",
         "/statusurls 200",
         "/charcount hello world",
-        "/streampreview 200",
         "/uploadstatus",
         "/playvoice",
     ] {

@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, native, RestAPI } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, native, RestAPI } = equicord;
 
 const settings = definePluginSettings({
     roleIconFileFormat: {
@@ -234,42 +234,4 @@ definePlugin({
     stop() {
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "roleinfo",
-            description: "Inspect and copy a role's hex color and icon URL",
-            usage: "/roleinfo <roleNameOrId> [guildId]",
-            execute(ctx) {
-                const args = [...ctx.args];
-                let guildId = String(stores.channel(ctx.channelId)?.guild_id ?? "");
-                if (args.length > 1 && /^\d{17,20}$/.test(args[args.length - 1])) {
-                    guildId = args.pop()!;
-                }
-                const query = args.join(" ").trim().toLowerCase();
-                const guild = guildId ? stores.guild(guildId) : undefined;
-                if (!query || !guild) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /roleinfo <roleNameOrId> [guildId]");
-                    return { cancel: true };
-                }
-                const roles: any[] = Array.isArray(guild.roles) ? guild.roles : [];
-                const role = roles.find(r => String(r?.id) === query || String(r?.name ?? "").toLowerCase() === query)
-                    ?? roles.find(r => String(r?.name ?? "").toLowerCase().includes(query));
-                if (!role) {
-                    messages.sendBotMessage(ctx.channelId, `Role "${query}" not found in server ${guildId}.`);
-                    return { cancel: true };
-                }
-                const hex = formatRoleColor(role);
-                const iconUrl = role.icon
-                    ? `https://cdn.discordapp.com/role-icons/${role.id}/${role.icon}.${settings.store.roleIconFileFormat || "png"}`
-                    : "none";
-                if (hex) native.copyToClipboard?.(hex);
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    `Role ${role.name} (${role.id}) | Color: ${hex ? `${hex} (copied)` : "none"} | Icon: ${iconUrl}`,
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });
