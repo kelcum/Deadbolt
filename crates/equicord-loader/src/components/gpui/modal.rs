@@ -42,7 +42,7 @@ struct Modals {
 #[derive(Debug, PartialEq)]
 enum Confirm {
     Labels { cancel: usize, variant: usize },
-    Records { cancel_drop: usize },
+    Records { cancel_drop: usize, payload_offset: usize },
 }
 
 #[repr(C)]
@@ -338,7 +338,10 @@ unsafe extern "C-unwind" fn on_workspace(
                 body[cancel] = 0xff;
                 body[variant] = 0;
             }
-            Confirm::Records { cancel_drop } => {
+            Confirm::Records {
+                cancel_drop,
+                payload_offset,
+            } => {
                 let records = [
                     IntlRecord::new("EQUICORD_INFO_TITLE", title),
                     IntlRecord::new("EQUICORD_INFO_BODY", message),
@@ -366,7 +369,7 @@ unsafe extern "C-unwind" fn on_workspace(
                     ],
                 );
                 let drop: extern "C" fn(*mut u8) = transmute(cancel_drop);
-                drop(body.as_mut_ptr());
+                drop(body.as_mut_ptr().add(payload_offset));
                 info_records(&mut body);
             }
         }
@@ -2683,21 +2686,11 @@ fn prepare_placeholder(image: &Image, inputs: &Inputs) -> Result<usize, String> 
     }
 }
 
-fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
+fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, String> {
     if image.arm64 {
         return prepare_views_arm64(image, api);
     }
     let (args, args32) = abi(image);
-    // Folder Settings builds its Modal: new, on_close, its form, then child last before the Done button.
-    // Newer builds reference the Done button's id more than once; the first one opens the button.
-    let done = image
-        .find(b"folder-done")
-        .into_iter()
-        .flat_map(|at| image.lea_refs(at))
-        .min()
-        .ok_or("Folder Settings Done button missing")?;
-    let start = image.function_start(done).ok_or("Folder Settings outside a function")?;
-    let calls = direct_calls(image, start, done - start, false)?;
     let copy_size = |function: usize| {
         code(image, function, 0x200)
             .ok()?
@@ -2711,86 +2704,319 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
             .map(|ins| ins.immediate32() as usize)
     };
 
+    // Modal into AnyElement first copies the Modal into the element, then names its type.
+    let mut converts: Vec<(usize, usize)> = hosted_type(image, "modal::Modal")?
+        .into_iter()
+        .flat_map(|string| image.lea_refs(string))
+        .filter_map(|site| {
+            let start = image.function_start(site)?;
+            let body = code(image, start, site - start).ok()?;
+            let copy = body.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
+            body[..copy]
+                .iter()
+                .find(|ins| {
+                    ins.mnemonic() == Mnemonic::Mov
+                        && ins.op0_register() == args32[2]
+                        && ins.op1_kind() == OpKind::Immediate32
+                })
+                .map(|ins| (start, ins.immediate32() as usize))
+        })
+        .collect();
+    converts.dedup();
+    let [(modal_any, modal_size)] = converts[..] else {
+        return Err(format!("Modal into AnyElement not unique ({} matches)", converts.len()));
+    };
+
+    let mut bounds: Vec<(usize, usize)> = callers(image, modal_any)
+        .into_iter()
+        .filter_map(|site| image.function_bounds(site))
+        .collect();
+    bounds.sort_unstable();
+    bounds.dedup();
+    let mut any_callees: Vec<usize> = bounds
+        .into_iter()
+        .filter_map(|(start, end)| direct_calls(image, start, end - start, false).ok())
+        .flatten()
+        .collect();
+    any_callees.sort_unstable();
+    any_callees.dedup();
+
+    let ids: Vec<usize> = image
+        .find(b"mana-modal")
+        .into_iter()
+        .filter(|&at| image.read(at + b"mana-modal".len(), 1) != Some(b"-"))
+        .collect();
+    let news: Vec<usize> = any_callees
+        .iter()
+        .copied()
+        .filter(|&callee| {
+            code(image, callee, 0x300).is_ok_and(|body| {
+                let Some(ret) = body.iter().position(|ins| ins.mnemonic() == Mnemonic::Ret) else {
+                    return false;
+                };
+                let body = &body[..ret];
+                body.iter().all(|ins| ins.mnemonic() != Mnemonic::Call)
+                    && body.iter().any(|ins| {
+                        ins.is_ip_rel_memory_operand() && ids.contains(&(ins.ip_rel_memory_address() as usize))
+                    })
+            })
+        })
+        .collect();
+    let [modal_new] = news[..] else {
+        return Err(format!("Modal::new not unique ({} matches)", news.len()));
+    };
+
+    let mut new_bounds: Vec<(usize, usize)> = callers(image, modal_new)
+        .into_iter()
+        .filter_map(|site| image.function_bounds(site))
+        .collect();
+    new_bounds.sort_unstable();
+    new_bounds.dedup();
+    let mut callees: Vec<usize> = new_bounds
+        .iter()
+        .copied()
+        .filter_map(|(start, end)| direct_calls(image, start, end - start, false).ok())
+        .flatten()
+        .chain(any_callees)
+        .collect();
+    callees.sort_unstable();
+    callees.dedup();
+
     // The on_close setter stores the Rc and its vtable as a pair; the vtable's
     // call jumps to code that reads the close slot from the app API table.
-    let (at, on_close, vtable) = calls
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find_map(|(at, &setter)| {
-            let mut lea = (Register::None, 0);
-            let mut stores = Vec::new();
-            for ins in code(image, setter, 0x200).ok()? {
-                if ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == Register::RIP {
-                    lea = (ins.op0_register(), ins.memory_displacement64() as usize);
-                } else if ins.mnemonic() == Mnemonic::Mov
-                    && ins.op0_kind() == OpKind::Memory
-                    && ins.op1_kind() == OpKind::Register
-                    && ins.memory_base() != Register::RSP
-                    && ins.memory_base() != Register::RBP
-                {
-                    let vtable = if ins.op1_register() == lea.0 { lea.1 } else { 0 };
-                    stores.push((ins.memory_displacement64() as usize, vtable));
-                }
-            }
-            let (field, vtable) = stores.iter().find_map(|&(field, _)| {
-                stores
-                    .iter()
-                    .find(|&&(next, vtable)| Some(next) == field.checked_add(8) && vtable != 0)
-                    .map(|&(_, vtable)| (field, vtable))
-            })?;
-            let call = usize::from_le_bytes(image.read(vtable + 0x20, 8)?.try_into().ok()?);
-            let shim = code(image, call, 3).ok()?;
-            let mov = shim.first()?;
-            (mov.mnemonic() == Mnemonic::Mov && mov.op0_register() == args[1] && mov.op1_register() == args[2])
-                .then_some((at, field, vtable))
-        })
-        .ok_or("Modal on_close field missing")?;
-    let modal_new = &calls[at - 1];
-    let modal_size = copy_size(calls[at]).ok_or("Modal size missing")?;
-    let modal_child = calls[at + 1..]
-        .iter()
-        .rfind(|&&call| copy_size(call) == Some(modal_size))
-        .ok_or("Modal child missing")?;
-    let call = image
-        .read(vtable + 0x20, 8)
-        .map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()))
-        .ok_or("on_close vtable outside image")?;
-    let close_fn = match code(image, call, 9)?.as_slice() {
-        [mov, jump, ..]
-            if mov.mnemonic() == Mnemonic::Mov
-                && mov.op0_register() == args[1]
-                && mov.op1_register() == args[2]
-                && jump.mnemonic() == Mnemonic::Jmp =>
-        {
-            if jump.is_ip_rel_memory_operand() {
-                image
-                    .read(jump.ip_rel_memory_address() as usize, 8)
-                    .map(|slot| usize::from_le_bytes(slot.try_into().unwrap()))
-                    .ok_or("on_close shim outside image")?
-            } else {
-                jump.near_branch_target() as usize
+    let on_close_pair = |setter: usize| {
+        let mut lea = (Register::None, 0);
+        let mut stores = Vec::new();
+        for ins in code(image, setter, 0x200).ok()? {
+            if ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == Register::RIP {
+                lea = (ins.op0_register(), ins.memory_displacement64() as usize);
+            } else if ins.mnemonic() == Mnemonic::Mov
+                && ins.op0_kind() == OpKind::Memory
+                && ins.op1_kind() == OpKind::Register
+                && ins.memory_base() != Register::RSP
+                && ins.memory_base() != Register::RBP
+            {
+                let vtable = if ins.op1_register() == lea.0 { lea.1 } else { 0 };
+                stores.push((ins.memory_displacement64() as usize, vtable));
             }
         }
-        _ => return Err("on_close shim changed".to_owned()),
+        let (field, vtable) = stores.iter().find_map(|&(field, _)| {
+            stores
+                .iter()
+                .find(|&&(next, vtable)| Some(next) == field.checked_add(8) && vtable != 0)
+                .map(|&(_, vtable)| (field, vtable))
+        })?;
+        let call = usize::from_le_bytes(image.read(vtable + 0x20, 8)?.try_into().ok()?);
+        let shim = code(image, call, 3).ok()?;
+        let mov = shim.first()?;
+        (mov.mnemonic() == Mnemonic::Mov && mov.op0_register() == args[1] && mov.op1_register() == args[2])
+            .then_some((field, vtable))
     };
-    let close_code = code(image, close_fn, 0x200)?;
-    let getter = close_code
+    let code_section = image.code().ok_or("code section missing")?;
+    let close_from_vtable = |vtable: usize| -> Option<usize> {
+        let call = usize::from_le_bytes(image.read(vtable + 0x20, 8)?.try_into().ok()?);
+        if !(code_section.base..code_section.base + code_section.size).contains(&call) {
+            return None;
+        }
+        let close_fn = match code(image, call, 9).ok()?.as_slice() {
+            [mov, jump, ..]
+                if mov.mnemonic() == Mnemonic::Mov
+                    && mov.op0_register() == args[1]
+                    && mov.op1_register() == args[2]
+                    && jump.mnemonic() == Mnemonic::Jmp =>
+            {
+                if jump.is_ip_rel_memory_operand() {
+                    image
+                        .read(jump.ip_rel_memory_address() as usize, 8)
+                        .and_then(|slot| slot.try_into().ok())
+                        .map(usize::from_le_bytes)?
+                } else {
+                    jump.near_branch_target() as usize
+                }
+            }
+            _ => return None,
+        };
+        let body = code(image, close_fn, 0x200).ok()?;
+        let getter = body.iter().position(|ins| {
+            direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [api])
+        })?;
+        body[getter..]
+            .iter()
+            .find(|ins| {
+                (ins.mnemonic() == Mnemonic::Call
+                    || ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::RAX)
+                    && ins.memory_base() == Register::RAX
+            })
+            .map(|ins| ins.memory_displacement64() as usize)
+    };
+    let mut fields = Vec::new();
+    let mut closes = Vec::new();
+    for &setter in &callees {
+        if copy_size(setter) != Some(modal_size) {
+            continue;
+        }
+        if let Some((field, vtable)) = on_close_pair(setter) {
+            fields.push(field);
+            if let Some(slot) = close_from_vtable(vtable) {
+                closes.push(slot);
+            }
+        }
+    }
+    if closes.is_empty() {
+        let mut api_callers: Vec<usize> = callers(image, api)
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .collect();
+        api_callers.sort_unstable();
+        api_callers.dedup();
+        let slot_of = |body: &[Instruction], getter: usize| -> Option<usize> {
+            body[getter..]
+                .iter()
+                .find(|ins| {
+                    (ins.mnemonic() == Mnemonic::Call
+                        || (ins.mnemonic() == Mnemonic::Mov
+                            && ins.op0_kind() == OpKind::Register
+                            && ins.op1_kind() == OpKind::Memory))
+                        && ins.memory_base() == Register::RAX
+                        && ins.memory_displacement64() >= 0x100
+                })
+                .map(|ins| ins.memory_displacement64() as usize)
+        };
+        let mut deref_slots = Vec::new();
+        let mut option_slots = Vec::new();
+        for &helper in &api_callers {
+            let Ok(body) = code(image, helper, 0x140) else {
+                continue;
+            };
+            let Some(getter) = body.iter().position(|ins| {
+                direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [api])
+            }) else {
+                continue;
+            };
+            let Some(slot) = slot_of(&body, getter) else {
+                continue;
+            };
+            let before = &body[..getter];
+            let derefs_cx = before.iter().any(|ins| {
+                ins.mnemonic() == Mnemonic::Mov
+                    && ins.op1_kind() == OpKind::Memory
+                    && ins.memory_base() == args[1]
+                    && ins.memory_index() == Register::None
+                    && ins.memory_displacement64() == 0
+            });
+            let calls_before: Vec<usize> = before.iter().filter_map(|ins| call_target(image, ins)).collect();
+            if derefs_cx && calls_before.is_empty() {
+                deref_slots.push(slot);
+            }
+            if calls_before.iter().any(|&inner| api_callers.contains(&inner)) {
+                let after = &body[getter + 1..];
+                let tests_rax = after
+                    .iter()
+                    .take(24)
+                    .any(|ins| ins.mnemonic() == Mnemonic::Test && ins.op0_register() == Register::RAX);
+                let tests_tag = after.iter().take(24).any(|ins| {
+                    (ins.mnemonic() == Mnemonic::Test
+                        && ins.op0_kind() == OpKind::Register
+                        && ins.op0_register() != Register::RAX
+                        && ins.op0_register().size() == 4)
+                        || (ins.mnemonic() == Mnemonic::Cmp
+                            && ins.op0_register() != Register::RAX
+                            && ins.immediate32to64() == 0)
+                });
+                if tests_rax && tests_tag {
+                    option_slots.push(slot);
+                }
+            }
+        }
+        for slot in deref_slots {
+            if option_slots.contains(&slot) {
+                closes.push(slot);
+            }
+        }
+    }
+    fields.sort_unstable();
+    fields.dedup();
+    let [on_close] = fields[..] else {
+        return Err(format!("Modal on_close field not unique ({} matches)", fields.len()));
+    };
+    closes.sort_unstable();
+    closes.dedup();
+    let [close] = closes[..] else {
+        return Err(format!("close slot not unique ({} matches)", closes.len()));
+    };
+
+    let is_modal_child = |callee: usize| -> Option<usize> {
+        if copy_size(callee) != Some(modal_size) {
+            return None;
+        }
+        let body = code(image, callee, 0x100).ok()?;
+        let ret = body
+            .iter()
+            .position(|ins| ins.mnemonic() == Mnemonic::Ret)
+            .unwrap_or(body.len());
+        let body = &body[..ret];
+        let mut call_positions = body
+            .iter()
+            .enumerate()
+            .filter(|(_, ins)| ins.mnemonic() == Mnemonic::Call);
+        let (first_at, first_ins) = call_positions.next()?;
+        let first = call_target(image, first_ins)?;
+        let calls_into_any = first == into_any
+            || code(image, first, 5).is_ok_and(|jump| {
+                jump.first()
+                    .is_some_and(|ins| ins.mnemonic() == Mnemonic::Jmp && branch_target(image, ins) == Some(into_any))
+            });
+        if !calls_into_any {
+            return None;
+        }
+        let (second_at, _) = call_positions.next()?;
+        let between = &body[first_at + 1..second_at];
+        let after_first = &body[first_at + 1..];
+        // Modal::child either calls Vec<AnyElement>::push(&mut self.children, &mut elem) out of line
+        // or inlines the push (growing self.children and scaling the index by 32 via `shl reg, 5`).
+        let passes_stack_elem = between.iter().any(|ins| {
+            ins.mnemonic() == Mnemonic::Lea
+                && ins.op0_register() == args[1]
+                && matches!(ins.memory_base(), Register::RSP | Register::RBP)
+        });
+        let inlined_push = after_first.iter().any(|ins| {
+            ins.mnemonic() == Mnemonic::Shl && ins.op1_kind() == OpKind::Immediate8 && ins.immediate8() == 5
+        });
+        if !passes_stack_elem && !inlined_push {
+            return None;
+        }
+        between
+            .iter()
+            .find(|ins| {
+                ins.mnemonic() == Mnemonic::Lea
+                    && ins.op0_register() == args[0]
+                    && !matches!(ins.memory_base(), Register::RSP | Register::RBP | Register::RIP)
+            })
+            .map(|ins| ins.memory_displacement64() as usize)
+    };
+    let mut children: Vec<(usize, usize)> = callees
         .iter()
-        .position(|ins| direct_calls(image, ins.ip() as usize, ins.len(), false).is_ok_and(|calls| calls == [api]))
-        .ok_or("close getter missing")?;
-    let close = close_code[getter..]
+        .copied()
+        .filter_map(|callee| is_modal_child(callee).map(|off| (callee, off)))
+        .collect();
+    children.sort_unstable();
+    children.dedup();
+    let min_off = children
         .iter()
-        .find(|ins| {
-            (ins.mnemonic() == Mnemonic::Call || ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::RAX)
-                && ins.memory_base() == Register::RAX
-        })
-        .ok_or("close slot missing")?
-        .memory_displacement64() as usize;
+        .map(|&(_, off)| off)
+        .min()
+        .ok_or("Modal child missing")?;
+    let modal_child = children
+        .iter()
+        .copied()
+        .filter(|&(_, off)| off == min_off)
+        .map(|(f, _)| f)
+        .max()
+        .ok_or("Modal child missing")?;
 
     // Every view modal wrapper loads the open slot right before the type name.
     let mut opens: Vec<usize> = image
-        .find(b"discord_desktop_guild_rail::rail::folder_settings::FolderSettings")
+        .find(b"discord_desktop_user_settings::nav::dm_settings_upsell::DmSettingsUpsellDialog")
         .into_iter()
         .flat_map(|string| image.lea_refs(string))
         .filter_map(|site| {
@@ -2821,29 +3047,6 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
     let upgrade = *direct_calls(image, settings, 0x100, false)?
         .first()
         .ok_or("upgrade missing")?;
-    // Modal into AnyElement first copies the Modal into the element, then names its type.
-    let mut converts: Vec<usize> = hosted_type(image, "modal::Modal")?
-        .into_iter()
-        .flat_map(|string| image.lea_refs(string))
-        .filter_map(|site| {
-            let start = image.function_start(site)?;
-            let body = code(image, start, site - start).ok()?;
-            let copy = body.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
-            body[..copy]
-                .iter()
-                .any(|ins| {
-                    ins.mnemonic() == Mnemonic::Mov
-                        && ins.op0_register() == args32[2]
-                        && ins.op1_kind() == OpKind::Immediate32
-                        && ins.immediate32() as usize == modal_size
-                })
-                .then_some(start)
-        })
-        .collect();
-    converts.dedup();
-    let [modal_any] = converts[..] else {
-        return Err(format!("Modal into AnyElement not unique ({} matches)", converts.len()));
-    };
 
     let size_offset = locate_modal_size_offset(image, modal_size);
     let views = Views {
@@ -2851,8 +3054,8 @@ fn prepare_views(image: &Image, api: usize) -> Result<Views, String> {
         close,
         upgrade,
         unlock_shared_slow: None,
-        modal_new: *modal_new,
-        modal_child: *modal_child,
+        modal_new,
+        modal_child,
         modal_any,
         modal_size,
         on_close,
@@ -4192,22 +4395,49 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
         fields.push(field);
     }
     let message_drop = message_drop.ok_or("confirm body drop calls nothing")? as usize;
-    let option = match code(image, cancel_drop, 0x10)?.as_slice() {
-        [test, skip, step, jmp, ..]
-            if test.mnemonic() == Mnemonic::Cmp
-                && test.memory_base() == args[0]
-                && test.memory_displacement64() == 0
-                && test.memory_size() == MemorySize::UInt8
-                && test.immediate8() == 0
-                && skip.mnemonic() == Mnemonic::Je
-                && step.mnemonic() == Mnemonic::Add
-                && step.op0_register() == args[0]
-                && jmp.mnemonic() == Mnemonic::Jmp
-                && jmp.near_branch_target() as usize == message_drop =>
-        {
-            step.immediate32to64() as usize
-        }
-        _ => return Err(format!("{cancel_drop:#x} is not the cancel Option drop")),
+    let (option, payload_offset) = if cancel_drop == message_drop {
+        // Newer builds inline Option::drop into body_drop and tail-jump straight to message_drop.
+        let inline = drop_code
+            .windows(4)
+            .rfind(|w| {
+                w[0].mnemonic() == Mnemonic::Cmp
+                    && w[0].memory_displacement64() == 0
+                    && matches!(w[0].memory_size(), MemorySize::UInt8 | MemorySize::UInt64)
+                    && w[0].immediate32to64() == 0
+                    && w[1].mnemonic() == Mnemonic::Je
+            })
+            .and_then(|_| {
+                drop_code
+                    .iter()
+                    .rev()
+                    .find(|ins| {
+                        ins.mnemonic() == Mnemonic::Add
+                            && ins.op0_register() == args[0]
+                            && ins.op1_kind() == OpKind::Immediate8to64
+                    })
+                    .map(|ins| ins.immediate32to64() as usize)
+            })
+            .ok_or_else(|| format!("{cancel_drop:#x} is not an inlined cancel Option drop"))?;
+        (inline, inline)
+    } else {
+        let option = match code(image, cancel_drop, 0x10)?.as_slice() {
+            [test, skip, step, jmp, ..]
+                if test.mnemonic() == Mnemonic::Cmp
+                    && test.memory_base() == args[0]
+                    && test.memory_displacement64() == 0
+                    && test.memory_size() == MemorySize::UInt8
+                    && test.immediate8() == 0
+                    && skip.mnemonic() == Mnemonic::Je
+                    && step.mnemonic() == Mnemonic::Add
+                    && step.op0_register() == args[0]
+                    && jmp.mnemonic() == Mnemonic::Jmp
+                    && jmp.near_branch_target() as usize == message_drop =>
+            {
+                step.immediate32to64() as usize
+            }
+            _ => return Err(format!("{cancel_drop:#x} is not the cancel Option drop")),
+        };
+        (option, 0)
     };
     let message = fields.first().map_or(0, |first| first - option);
     if option != 8
@@ -4216,7 +4446,10 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
     {
         return Err(format!("confirm body fields {fields:x?} with the cancel at 0x{option:x} do not fit 0x{CONFIRM_RECORDS_BODY:x} bytes"));
     }
-    Ok(Confirm::Records { cancel_drop })
+    Ok(Confirm::Records {
+        cancel_drop,
+        payload_offset,
+    })
 }
 
 fn confirm_records_arm64(image: &Image, modals: &Modals) -> Result<Confirm, String> {
@@ -4445,7 +4678,10 @@ fn confirm_records_arm64(image: &Image, modals: &Modals) -> Result<Confirm, Stri
             "confirm body fields {fields:x?} with the cancel at 0x{option:x} do not fit 0x{CONFIRM_RECORDS_BODY:x} bytes"
         ));
     }
-    Ok(Confirm::Records { cancel_drop })
+    Ok(Confirm::Records {
+        cancel_drop,
+        payload_offset: 0,
+    })
 }
 
 pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), String> {
@@ -4496,7 +4732,11 @@ pub fn prepare_modals(image: &Image, settings_section: usize) -> Result<(), Stri
         },
         Err(err) => crate::log(&format!("settings: {err}, so {NEEDS_ENTITY_READ} are off")),
     }
-    match prepare_views(image, api) {
+    match BASICS
+        .get()
+        .ok_or_else(|| "GPUI builders not located".to_owned())
+        .and_then(|basics| prepare_views(image, api, basics.into_any))
+    {
         Ok(views) => {
             let _ = VIEWS.set(views);
         }
@@ -5133,7 +5373,10 @@ mod tests {
         pins.pin("tooltip.text_offset", Offset(text));
         pins.pin("tooltip.position_offset", Offset(position));
 
-        let v = prepare_views(&image, m.api).unwrap();
+        let into_any = super::super::locate::basics(&image)
+            .unwrap_or_else(|refusal| refused("basics", refusal))
+            .into_any;
+        let v = prepare_views(&image, m.api, into_any).unwrap_or_else(|refusal| refused("views", refusal));
         pins.pin("views.open_offset", Offset(v.open));
         pins.pin("views.close_offset", Offset(v.close));
         pins.address("views.upgrade", v.upgrade);
@@ -5148,7 +5391,7 @@ mod tests {
         pins.pin("views.size_offset", Offset(size_offset));
 
         match confirm_body(&image, &m).unwrap_or_else(|refusal| refused("confirm", refusal)) {
-            Confirm::Records { cancel_drop } => pins.address("confirm_body.cancel_drop", cancel_drop),
+            Confirm::Records { cancel_drop, .. } => pins.address("confirm_body.cancel_drop", cancel_drop),
             Confirm::Labels { cancel, variant } => {
                 pins.pin("confirm_body.cancel_offset", Offset(cancel));
                 pins.pin("confirm_body.variant_offset", Offset(variant));
@@ -5229,7 +5472,10 @@ mod tests {
         fn content(_: &'static str) -> (&'static str, &'static str) {
             ("Plugin", "About.")
         }
-        CONFIRM.get_or_init(|| Confirm::Records { cancel_drop: 0 });
+        CONFIRM.get_or_init(|| Confirm::Records {
+            cancel_drop: 0,
+            payload_offset: 0,
+        });
         modals_without_an_entity_read();
         assert!(Gpui.info_button(|| Div([0; 0x88]), "info", "Plugin", content).is_none());
     }
