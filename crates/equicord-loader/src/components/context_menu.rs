@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
@@ -86,6 +86,8 @@ static GUILD_CLICK_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static LEYLINE: std::sync::OnceLock<Leyline> = std::sync::OnceLock::new();
 #[cfg(target_arch = "x86_64")]
 static EXTEND_RETURNS: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
+#[cfg(target_arch = "x86_64")]
+static EXTEND_TAKES_ITER: AtomicBool = AtomicBool::new(false);
 static LEYLINE_ACTIONS: Mutex<Vec<LeylineAction>> = Mutex::new(Vec::new());
 #[cfg(target_arch = "x86_64")]
 static GUILD_SUBMENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -2209,6 +2211,9 @@ fn locate_extend_x86(image: &Image, message: usize, entry_size: usize) -> Result
             None => found,
         });
     }
+    if shared.as_ref().is_none_or(HashSet::is_empty) {
+        return locate_extend_iter_x86(image, message, entry_size);
+    }
     match shared.unwrap_or_default().into_iter().collect::<Vec<_>>()[..] {
         [extend] => Ok((
             extend,
@@ -2223,6 +2228,43 @@ fn locate_extend_x86(image: &Image, message: usize, entry_size: usize) -> Result
             found.len()
         )),
     }
+}
+
+// Canary inlines extend into the menu's callers, up to the first call after the Vec became an iterator.
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn locate_extend_iter_x86(image: &Image, message: usize, entry_size: usize) -> Result<(usize, Vec<usize>), String> {
+    let calls: Vec<(usize, usize)> = image
+        .call_refs(message)
+        .into_iter()
+        .filter_map(|site| {
+            let mut code = Decoder::with_ip(64, image.read(site, 0xa0)?, site as u64, DecoderOptions::NONE).into_iter();
+            code.find(|ins| {
+                ins.mnemonic() == Mnemonic::Imul && ins.op_count() == 3 && ins.immediate(2) as usize == entry_size
+            })?;
+            code.find_map(|ins| Some((gpui::call_target(image, &ins)?, ins.next_ip() as usize)))
+        })
+        .collect();
+    match calls[..] {
+        [(extend, _), ..] if calls.iter().all(|&(target, _)| target == extend) => {
+            Ok((extend, calls.iter().map(|&(_, at)| at).collect()))
+        }
+        _ => Err(format!(
+            "Vec<MenuEntry>::extend after the message menu not unique ({} matches)",
+            calls.len()
+        )),
+    }
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn extend_takes_iter(image: &Image, extend: usize, entry_size: usize) -> bool {
+    // The wrapper that takes a Vec turns its length into an end pointer, the inner function gets that pointer.
+    !image.read(extend, 0x40).is_some_and(|body| {
+        Decoder::with_ip(64, body, extend as u64, DecoderOptions::NONE)
+            .into_iter()
+            .any(|ins| {
+                ins.mnemonic() == Mnemonic::Imul && ins.op_count() == 3 && ins.immediate(2) as usize == entry_size
+            })
+    })
 }
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
@@ -2360,6 +2402,26 @@ fn locate_leyline_x86(image: &Image, guild: usize, entry_size: usize) -> Result<
         }
         match builders?.into_iter().collect::<Vec<_>>()[..] {
             [rows] => Some(rows),
+            // Canary compares the ids inline, the rows' labels are still strings.
+            [] => {
+                let mentions = |label: &[u8]| -> HashSet<usize> {
+                    image
+                        .find(label)
+                        .into_iter()
+                        .flat_map(|at| image.lea_refs(at))
+                        .filter_map(|site| image.function_start(site))
+                        .collect()
+                };
+                let folders = mentions(b"MOVE_TO_FOLDER_FIRST");
+                match mentions(b"FORM_LABEL_SUPPRESS_EVERYONE")
+                    .into_iter()
+                    .filter(|function| folders.contains(function))
+                    .collect::<Vec<_>>()[..]
+                {
+                    [rows] => Some(rows),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     });
@@ -3500,7 +3562,24 @@ core::arch::global_asm!(
 #[cfg(target_arch = "x86_64")]
 extern "C-unwind" fn eq_menu_extend_x86(dst: Rows, src: Rows, from: usize) {
     if EXTEND_RETURNS.get().is_some_and(|returns| returns.contains(&from)) {
-        eq_transform_menu_extend(dst, src);
+        if EXTEND_TAKES_ITER.load(Ordering::Acquire) {
+            let stride = ENTRY_STRIDE.load(Ordering::Relaxed);
+            // SAFETY: both callers pass a fresh `vec::IntoIter`: buffer, next row, capacity, end.
+            unsafe {
+                let iter = src.cast::<[usize; 4]>();
+                let [buffer, _, cap, end] = *iter;
+                let mut rows = RawVecMenuEntry {
+                    cap,
+                    ptr: buffer as *mut u8,
+                    len: (end - buffer) / stride,
+                };
+                eq_transform_menu_extend(dst, &mut rows);
+                let buffer = rows.ptr as usize;
+                *iter = [buffer, buffer, rows.cap, buffer + rows.len * stride];
+            }
+        } else {
+            eq_transform_menu_extend(dst, src);
+        }
     }
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(Rows, Rows) =
@@ -3537,6 +3616,7 @@ pub fn install(image: &Image) -> String {
         .and_then(|message| locate_extend_x86(image, message, entry_size))
         .map(|(extend, returns)| {
             let _ = EXTEND_RETURNS.set(returns);
+            EXTEND_TAKES_ITER.store(extend_takes_iter(image, extend, entry_size), Ordering::Release);
             extend
         });
     let from_entries = builders[3]

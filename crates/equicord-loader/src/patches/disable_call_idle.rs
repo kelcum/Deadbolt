@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -12,30 +11,17 @@ use crate::utils::image::Image;
 
 static CALL_IDLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
-fn functions_referencing_cells(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
-    image
-        .find(needle)
-        .into_iter()
-        .flat_map(|at| image.pointer_refs(at))
-        .flat_map(|cell| image.lea_refs(cell))
-        .filter_map(|site| image.function_start(site))
-        .collect()
-}
-
 pub fn locate_disable_call_idle(image: &Image) -> Result<usize, String> {
     let f1 = functions_referencing(image, b"CallIdleManager");
-    let f2 = functions_referencing(image, b"2026-10-camp-in-dm");
     let mut tail_targets = Vec::new();
     if !image.arm64 {
-        let cells = functions_referencing_cells(image, b"2026-10-camp-in-dm");
-        for wrapper in f1.iter().filter(|f| f2.contains(f) || cells.contains(f)) {
+        for wrapper in &f1 {
             let Some(((start, end), code)) = x86_body(image, *wrapper) else {
                 continue;
             };
-            for ins in code
-                .iter()
-                .filter(|ins| ins.mnemonic() == Mnemonic::Jmp && ins.op0_kind() == OpKind::NearBranch64)
-            {
+            for ins in code.iter().filter(|ins| {
+                matches!(ins.mnemonic(), Mnemonic::Jmp | Mnemonic::Call) && ins.op0_kind() == OpKind::NearBranch64
+            }) {
                 let target = ins.near_branch_target() as usize;
                 if !(start..end).contains(&target)
                     && x86_body(image, target)
@@ -55,6 +41,7 @@ pub fn locate_disable_call_idle(image: &Image) -> Result<usize, String> {
             )),
         };
     }
+    let f2 = functions_referencing(image, b"2026-10-camp-in-dm");
     for wrapper in f1.intersection(&f2).copied() {
         let Some((start, end)) = image.function_bounds(wrapper) else {
             continue;

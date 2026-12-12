@@ -117,15 +117,17 @@ fn locate_header_menu(image: &Image) -> Result<(usize, usize), String> {
         let gates = code
             .windows(3)
             .filter_map(|part| {
-                let [test, save, branch] = part else { return None };
+                let [first, second, branch] = part else { return None };
+                // Some builds spill a register to the frame between the test and the branch.
+                let spill = second.mnemonic() == Mnemonic::Mov
+                    && second.op0_kind() == OpKind::Memory
+                    && second.memory_base() == Register::RBP;
+                let test = if spill { first } else { second };
                 let branch_at = branch.ip() as usize;
                 if test.mnemonic() != Mnemonic::Test
                     || test.op0_kind() != OpKind::Register
                     || test.op0_register() != test.op1_register()
                     || test.op0_register().size() != 1
-                    || save.mnemonic() != Mnemonic::Mov
-                    || save.op0_kind() != OpKind::Memory
-                    || save.memory_base() != Register::RBP
                     || !matches!(branch.code(), Code::Je_rel8_64 | Code::Je_rel32_64)
                     || !(at.saturating_sub(0x100)..at).contains(&branch_at)
                 {

@@ -144,7 +144,11 @@ fn locate_open_url(image: &Image) -> Result<OpenUrl, String> {
 
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 fn entries(image: &Image) -> Result<(usize, OpenUrl), String> {
-    let dispatch_event = x86_entry(image, locate_dispatch_event(image)?, 3)?;
+    let mut dispatch_event = locate_dispatch_event(image)?;
+    // The toolbox checked the entry before it hooked it, now it starts with our own jump.
+    if DISPATCH_EVENT_TRAMP.load(Ordering::Acquire) == 0 {
+        dispatch_event = x86_entry(image, dispatch_event, 3)?;
+    }
     let open_url = match locate_open_url(image)? {
         OpenUrl::Target(target) => OpenUrl::Target(x86_entry(image, target, 1)?),
         OpenUrl::Platform(target) => OpenUrl::Platform(x86_entry(image, target, 3)?),
