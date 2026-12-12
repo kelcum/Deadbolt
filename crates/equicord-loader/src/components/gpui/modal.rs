@@ -1496,7 +1496,7 @@ fn prepare_scope(image: &Image) -> Result<usize, String> {
     readers.sort_unstable();
     readers.dedup();
     choose(readers, Survivors::One, |reader| {
-        let lookup = *direct_calls(image, reader, 0x10, false)?
+        let lookup = *direct_calls(image, reader, 0x24, false)?
             .first()
             .ok_or("no entity lookup")?;
         let loads = |at: u64, size: MemorySize| {
@@ -1508,13 +1508,20 @@ fn prepare_scope(image: &Image) -> Result<usize, String> {
                     && ins.memory_size() == size
             }
         };
-        let head: Vec<_> = code(image, lookup, 0x20)?
+        let reads_app_and_id = |head: &[Instruction]| {
+            let id = head.iter().any(loads(8, MemorySize::UInt64))
+                || (head.iter().any(loads(8, MemorySize::UInt32)) && head.iter().any(loads(12, MemorySize::UInt32)));
+            head.iter().any(loads(0, MemorySize::UInt64)) && id
+        };
+        let reader_head: Vec<_> = code(image, reader, 0x24)?
             .into_iter()
             .take_while(|ins| !matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp | Mnemonic::Ret))
             .collect();
-        let id = head.iter().any(loads(8, MemorySize::UInt64))
-            || (head.iter().any(loads(8, MemorySize::UInt32)) && head.iter().any(loads(12, MemorySize::UInt32)));
-        if !head.iter().any(loads(0, MemorySize::UInt64)) || !id {
+        let lookup_head: Vec<_> = code(image, lookup, 0x20)?
+            .into_iter()
+            .take_while(|ins| !matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp | Mnemonic::Ret))
+            .collect();
+        if !reads_app_and_id(&reader_head) && !reads_app_and_id(&lookup_head) {
             return Err(format!("{lookup:#x} does not read an app and an entity id"));
         }
         choose(callers(image, reader), Survivors::One, |site| {
@@ -2843,7 +2850,7 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
         body[getter..]
             .iter()
             .find(|ins| {
-                (ins.mnemonic() == Mnemonic::Call
+                (matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp)
                     || ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == Register::RAX)
                     && ins.memory_base() == Register::RAX
             })
@@ -2873,7 +2880,7 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
             body[getter..]
                 .iter()
                 .find(|ins| {
-                    (ins.mnemonic() == Mnemonic::Call
+                    (matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp)
                         || (ins.mnemonic() == Mnemonic::Mov
                             && ins.op0_kind() == OpKind::Register
                             && ins.op1_kind() == OpKind::Memory))
@@ -3762,7 +3769,10 @@ fn modals(image: &Image, settings_section: usize) -> Result<Modals, String> {
 }
 
 fn modals_arm64(image: &Image, settings_section: usize) -> Result<Modals, String> {
-    let section = decode_arm64(image, settings_section, 0x1000)?;
+    let (start, end) = image
+        .function_bounds(settings_section)
+        .ok_or("settings section has no bounds")?;
+    let section = decode_arm64(image, start, end - start)?;
     let calls: Vec<(usize, usize)> = section
         .iter()
         .enumerate()
@@ -3807,35 +3817,102 @@ fn modals_arm64(image: &Image, settings_section: usize) -> Result<Modals, String
                     matches!(
                         ins,
                         Ins::Add {
-                            rd: 0,
-                            rn,
+                            rd,
+                            rn: 0,
                             imm,
                             flags: false,
-                        } if rn < 29 && imm as usize == off
+                        } if rd < 29 && imm as usize == off
                     )
                 })
             })
         })
         .ok_or("settings user view field missing")?;
 
-    // (read, workspace): pair where second function is `add x0, x0, #off; b clone`.
+    // (read, workspace): pair where second function is `add x0, x0, #off; b clone` or inlined `WeakEntity::clone`.
     let (read, workspace) = calls
         .windows(2)
         .find_map(|pair| {
-            let body = decode_arm64(image, pair[1].1, 8).ok()?;
-            let [(
-                _,
-                Ins::Add {
-                    rd: 0,
-                    rn: 0,
-                    imm,
-                    flags: false,
-                },
-            ), (_, Ins::B(_))] = body.as_slice()
-            else {
-                return None;
-            };
-            (*imm > 0).then_some((pair[0].1, *imm as usize))
+            let body = decode_arm64(image, pair[1].1, 0x40).ok()?;
+            match body.as_slice() {
+                [(
+                    _,
+                    Ins::Add {
+                        rd: 0,
+                        rn: 0,
+                        imm,
+                        flags: false,
+                    },
+                ), (_, Ins::B(_)), ..]
+                    if *imm > 0 =>
+                {
+                    Some((pair[0].1, *imm as usize))
+                }
+                [(
+                    _,
+                    Ins::Load {
+                        rn: 0,
+                        offset: o0,
+                        size: 4,
+                        mode: Addressing::Offset,
+                        simd: false,
+                        ..
+                    },
+                ), (
+                    _,
+                    Ins::Load {
+                        rn: 0,
+                        offset: o1,
+                        size: 4,
+                        mode: Addressing::Offset,
+                        simd: false,
+                        ..
+                    },
+                ), (
+                    _,
+                    Ins::Load {
+                        rn: 0,
+                        offset: o2,
+                        size: 8,
+                        mode: Addressing::Offset,
+                        simd: false,
+                        ..
+                    },
+                ), rest @ ..]
+                    if *o0 > 0 && *o1 == *o0 + 4 && *o2 == *o0 + 8 =>
+                {
+                    let ret = rest
+                        .iter()
+                        .position(|&(_, ins)| matches!(ins, Ins::Ret))
+                        .unwrap_or(rest.len());
+                    let head = &rest[..ret];
+                    let checks_unallocated = head.iter().any(|&(_, ins)| {
+                        matches!(
+                            ins,
+                            Ins::Add {
+                                rd: 31,
+                                imm: 1,
+                                flags: true,
+                                ..
+                            }
+                        )
+                    });
+                    let stores_weak = head.iter().any(|&(_, ins)| {
+                        matches!(
+                            ins,
+                            Ins::Store {
+                                rn: 8,
+                                offset: 8,
+                                size: 8,
+                                mode: Addressing::Offset,
+                                simd: false,
+                                ..
+                            }
+                        )
+                    });
+                    (checks_unallocated && stores_weak).then_some((pair[0].1, *o0 as usize))
+                }
+                _ => None,
+            }
         })
         .ok_or("settings workspace handle missing")?;
 

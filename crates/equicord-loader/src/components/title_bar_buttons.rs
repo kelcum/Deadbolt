@@ -54,9 +54,13 @@ fn locate(image: &Image, first: &[u8], second: &[u8], name: &str) -> Result<usiz
 
 fn title_scope(image: &Image) -> Result<usize, String> {
     let mut entry = locate(image, TITLE_HELP, HELP_LABEL, "title bar")?;
-    // The button builder is called by the title buttons helper, then the title bar
-    // renderer and the workspace wrapper. That wrapper also renders the inbox.
-    for _ in 0..3 {
+    let inbox: Vec<usize> = string_refs(image, b"notifications-inbox")
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    // The button builder is called by the title bar renderer (possibly via a buttons helper)
+    // and then by the workspace wrapper, which also renders the inbox.
+    let mut found = None;
+    for _ in 0..4 {
         entry = unique(
             image
                 .call_refs(entry)
@@ -65,10 +69,12 @@ fn title_scope(image: &Image) -> Result<usize, String> {
                 .collect(),
             "title bar parent",
         )?;
+        if inbox.contains(&entry) {
+            found = Some(entry);
+            break;
+        }
     }
-    if !string_refs(image, b"notifications-inbox").any(|site| image.function_start(site) == Some(entry)) {
-        return Err("title bar render does not reference the inbox".into());
-    }
+    let entry = found.ok_or("title bar render does not reference the inbox")?;
 
     let bytes = image.read(entry, 0x80).ok_or("title bar render is not mapped")?;
     let code = iced_x86::Decoder::with_ip(64, bytes, entry as u64, iced_x86::DecoderOptions::NONE);

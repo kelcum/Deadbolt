@@ -6,6 +6,7 @@ use iced_x86::{Code, ConditionCode, Decoder, DecoderOptions, Register};
 use super::BADGES;
 use crate::api::settings_model::{self, ANALYTICS};
 use crate::utils::arguments::{self, Abi, Refusal};
+use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
@@ -117,21 +118,28 @@ extern "C-unwind" fn track_detour(
 }
 
 // On AArch64, the 8 non-sret arguments arrive in x0..x7 and indirect return `out` arrives in x8.
+// Stack arguments sit above `sp`, so tail-branching after updating `x0` keeps all 13 arguments intact.
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
     ".globl _eq_track_entry",
     "_eq_track_entry:",
-    "stp x29, x30, [sp, #-80]!",
+    "stp x29, x30, [sp, #-96]!",
     "mov x29, sp",
     "stp x0, x1, [sp, #16]",
     "stp x2, x3, [sp, #32]",
     "stp x4, x5, [sp, #48]",
     "stp x6, x7, [sp, #64]",
-    "mov x0, x8",
-    "add x1, sp, #16",
-    "bl _eq_track_detour",
-    "ldp x29, x30, [sp], #80",
-    "ret",
+    "str x8, [sp, #80]",
+    "add x0, sp, #16",
+    "bl _eq_track_prepare",
+    "mov x9, x0",
+    "ldr x8, [sp, #80]",
+    "ldp x6, x7, [sp, #64]",
+    "ldp x4, x5, [sp, #48]",
+    "ldp x2, x3, [sp, #32]",
+    "ldp x0, x1, [sp, #16]",
+    "ldp x29, x30, [sp], #96",
+    "br x9",
 );
 
 #[cfg(target_arch = "aarch64")]
@@ -141,20 +149,20 @@ extern "C-unwind" {
 
 #[cfg(target_arch = "aarch64")]
 #[no_mangle]
-extern "C-unwind" fn eq_track_detour(out: *mut u8, args: *const [usize; 8]) -> crate::utils::arm64::Pair {
+extern "C-unwind" fn eq_track_prepare(args: *mut [usize; 8]) -> usize {
     // SAFETY: `eq_track_entry` spilled x0..x7 into `args`.
-    let args = unsafe { *args };
+    let args = unsafe { &mut *args };
     let name = args[2] as *const u8;
     let len = args[3];
     let properties = args[4] as *const u64;
     // SAFETY: the event name is a &str and properties is a live serde_json Value.
-    SKIP_NEXT.set(blocked(
-        unsafe { std::slice::from_raw_parts(name, len) },
-        Some(properties),
-    ));
-    let tramp = TRACK_TRAMP.load(Ordering::Acquire);
-    // SAFETY: set before the entry is patched, preserving x8 (`out`) and x0..x7.
-    unsafe { crate::utils::arm64::call_sret(tramp, out, args) }
+    let skip = blocked(unsafe { std::slice::from_raw_parts(name, len) }, Some(properties));
+    let inlined = GATE_INLINED.load(Ordering::Acquire);
+    SKIP_NEXT.set(skip && !inlined);
+    if skip && inlined {
+        args[0] = NO_ANALYTICS.as_ptr() as usize;
+    }
+    TRACK_TRAMP.load(Ordering::Acquire)
 }
 
 fn locate(image: &Image) -> Result<([usize; 2], bool), String> {
@@ -226,31 +234,84 @@ fn locate(image: &Image) -> Result<([usize; 2], bool), String> {
                 .collect(),
         )?;
         if image.arm64 {
-            return Err("notrack: event gate inlined into the tracker, no arm64 detour for it".to_owned());
-        }
-        let analytics = match arguments::abi(image) {
-            Ok(Abi::Win64) => Register::RDX,
-            _ => Register::RSI,
-        };
-        let (start, end) = image.function_bounds(track).unwrap_or((track, track));
-        let code = image.read(start, end - start).unwrap_or_default();
-        let mut decoder = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE);
-        let read = decoder.iter().find(|ins| {
-            ins.memory_base() == analytics || (0..ins.op_count()).any(|op| ins.op_register(op) == analytics)
-        });
-        let next = decoder.iter().next();
-        let checked = read.zip(next).is_some_and(|(read, next)| {
-            read.code() == Code::Cmp_rm8_imm8
-                && read.memory_base() == analytics
-                && read.memory_index() == Register::None
-                && read.immediate8() == 0
-                && read.memory_displacement64() < size_of_val(&NO_ANALYTICS) as u64
-                && next.condition_code() == ConditionCode::e
-        });
-        if !checked {
-            return Err(format!(
-                "notrack: event tracker at {track:#x} does not test the analytics flag first"
-            ));
+            let (start, end) = image.function_bounds(track).unwrap_or((track, track));
+            let words = image.read(start, end - start).unwrap_or_default();
+            let insns: Vec<Ins> = words
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .map(|(i, chunk)| arm64::decode(u32::from_le_bytes(*chunk), start + i * 4))
+                .collect();
+            let pos = insns.iter().position(|ins| {
+                matches!(
+                    ins,
+                    Ins::Load { rn: 0, .. }
+                        | Ins::LoadPair { rn: 0, .. }
+                        | Ins::Store { rn: 0, .. }
+                        | Ins::Add { rn: 0, .. }
+                        | Ins::AddReg { rn: 0, .. }
+                        | Ins::AddReg { rm: 0, .. }
+                        | Ins::MovReg { rm: 0, .. }
+                        | Ins::Cbz { rt: 0, .. }
+                        | Ins::Tbz { rt: 0, .. }
+                )
+            });
+            let checked = pos.is_some_and(|i| {
+                matches!(
+                    (insns.get(i), insns.get(i + 1)),
+                    (
+                        Some(Ins::Load {
+                            rt,
+                            rn: 0,
+                            offset,
+                            size: 1,
+                            mode: Addressing::Offset,
+                            simd: false,
+                        }),
+                        Some(Ins::Tbz {
+                            rt: brt,
+                            bit: 0,
+                            nonzero: false,
+                            ..
+                        } | Ins::Cbz {
+                            rt: brt,
+                            nonzero: false,
+                            ..
+                        }),
+                    ) if brt == rt && (0..size_of_val(&NO_ANALYTICS) as i64).contains(offset)
+                )
+            });
+            if !checked {
+                return Err(format!(
+                    "notrack: event tracker at {track:#x} does not test the analytics flag first"
+                ));
+            }
+        } else {
+            let analytics = match arguments::abi(image) {
+                Ok(Abi::Win64) => Register::RDX,
+                _ => Register::RSI,
+            };
+            let (start, end) = image.function_bounds(track).unwrap_or((track, track));
+            let code = image.read(start, end - start).unwrap_or_default();
+            let mut decoder = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE);
+            let read = decoder.iter().find(|ins| {
+                ins.memory_base() == analytics || (0..ins.op_count()).any(|op| ins.op_register(op) == analytics)
+            });
+            let next = decoder.iter().next();
+            let checked = read.zip(next).is_some_and(|(read, next)| {
+                read.code() == Code::Cmp_rm8_imm8
+                    && read.memory_base() == analytics
+                    && read.memory_index() == Register::None
+                    && read.immediate8() == 0
+                    && read.memory_displacement64() < size_of_val(&NO_ANALYTICS) as u64
+                    && next.condition_code() == ConditionCode::e
+            });
+            if !checked {
+                return Err(format!(
+                    "notrack: event tracker at {track:#x} does not test the analytics flag first"
+                ));
+            }
         }
         (gate, track)
     } else {
@@ -290,8 +351,7 @@ fn locate(image: &Image) -> Result<([usize; 2], bool), String> {
         )?;
         (gate, track)
     };
-    // On AArch64, `out` is in x8 rather than counted among the 8 GP arg registers x0..x7.
-    let track_args = if image.arm64 { 8 } else { TRACK_ARGUMENTS };
+    let track_args = TRACK_ARGUMENTS;
     for (what, target, forwarded) in [
         ("event gate", gate, GATE_ARGUMENTS),
         ("event tracker", track, track_args),
