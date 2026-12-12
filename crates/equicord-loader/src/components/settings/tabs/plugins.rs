@@ -1972,11 +1972,14 @@ fn ui_elements_modal(g: &Gpui, _title: &'static str) -> Div {
                 label = g.child(label, g.style(g.div(), |style| style.px::<2>(style.layout.size, 20.0)));
             }
             label = g.child(label, g.text(intern(owner.to_owned()), 16.0, 600.0, TEXT));
-            let line = g.child(row(g, 16.0, SPACE_BETWEEN), label);
-            switches = g.child(
-                switches,
-                g.child(line, g.switch_row(token, "", "", visible, toggle_ui_element)),
-            );
+            let line = g.style(row(g, 16.0, SPACE_BETWEEN), |style| {
+                style.width(1.0);
+                style.px::<1>(style.layout.size + 8, 24.0);
+            });
+            // The native switch fills its parent and pads itself to 44px.
+            let toggle = g.style(row(g, 0.0, START), |style| style.flex_shrink(0.0));
+            let toggle = g.child(toggle, g.switch_row(token, "", "", visible, toggle_ui_element));
+            switches = g.child(switches, g.child(g.child(line, label), toggle));
         }
         let heading = g.child(
             g.child(g.stack(8.0), g.text(title, 20.0, 600.0, TEXT)),
