@@ -169,6 +169,8 @@ fn on_attach() {
         components::theme_engine::install,
     ));
     if let Some(host) = &host {
+        #[cfg(windows)]
+        status.push(patches::text_gamma::install(host));
         status.push(patches::disable_call_idle::install(host));
         status.push(patches::unlimited_accounts::install(host));
         status.push(patches::bypass_pin_prompt::install(host));

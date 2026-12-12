@@ -47,6 +47,8 @@ pub mod plain_folder_icon;
 pub mod relaunch;
 pub mod repatch;
 pub mod streaming_codec_disabler;
+#[cfg(windows)]
+pub mod text_gamma;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod typing;
 pub mod unlimited_accounts;
