@@ -266,6 +266,30 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
     }
     set_expanded_hits.sort_unstable();
     set_expanded_hits.dedup();
+    if set_expanded_hits.is_empty() {
+        // Newer builds inline `load` too. It starts with the toggle's first call, and collapse_all, which only
+        // writes, does not make it.
+        let read = image.calls_in(ts, te).first().map(|&(_, c)| c);
+        let (readers, writers): (Vec<usize>, Vec<usize>) = desc_users
+            .iter()
+            .copied()
+            .filter(|&f| f != toggle)
+            .partition(|&f| read.is_some_and(|read| external_callees_of(image, f).contains(&read)));
+        if let [collapse_all] = writers[..] {
+            let written = external_callees_of(image, collapse_all);
+            let both: Vec<usize> = readers
+                .into_iter()
+                .filter(|&f| external_callees_of(image, f).iter().any(|c| written.contains(c)))
+                .collect();
+            if let [set_expanded] = both[..] {
+                return Ok(BetterFoldersTargets {
+                    toggle_guild_folder: toggle,
+                    collapse_all_guild_folders: collapse_all,
+                    set_guild_folder_expanded: set_expanded,
+                });
+            }
+        }
+    }
     let [set_expanded] = set_expanded_hits[..] else {
         return Err(format!(
             "set_guild_folder_expanded not unique ({} matches)",
