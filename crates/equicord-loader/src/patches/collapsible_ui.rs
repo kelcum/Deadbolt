@@ -142,14 +142,15 @@ extern "C-unwind" fn collapse_guild_bar_detour(out: *mut u8, a: usize, b: usize,
 }
 
 #[cfg(target_arch = "x86_64")]
-extern "C-unwind" fn collapse_channel_list_detour(out: *mut u8, a: usize, b: usize, c: usize) -> *mut u8 {
+extern "C-unwind" fn collapse_channel_list_detour(out: *mut u8, a: usize, b: usize, c: usize, d: usize) -> *mut u8 {
     if eq_try_collapse_any(out) != 0 {
         return out;
     }
-    // SAFETY: set before the entry is patched.
-    let original: extern "C-unwind" fn(*mut u8, usize, usize, usize) -> *mut u8 =
+    // SAFETY: set before the entry is patched. Where the list takes four arguments the fifth slot is the caller's
+    // and goes unread.
+    let original: extern "C-unwind" fn(*mut u8, usize, usize, usize, usize) -> *mut u8 =
         unsafe { std::mem::transmute(CHANNEL_LIST_TRAMP.load(Ordering::Acquire)) };
-    original(out, a, b, c)
+    original(out, a, b, c, d)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -402,7 +403,7 @@ pub fn install(image: &Image) -> Vec<String> {
                 (
                     "channel",
                     t.channel_list,
-                    4,
+                    5,
                     collapse_channel_list_detour as *const () as usize,
                     &CHANNEL_LIST_TRAMP,
                 ),
@@ -415,8 +416,8 @@ pub fn install(image: &Image) -> Vec<String> {
                 ),
             ];
             for (name, target, count, detour, slot) in panels {
-                // Older builds read one header argument less.
-                let fewer = if name == "header" { count - 1 } else { count };
+                // Older builds read one header or channel list argument less.
+                let fewer = if name == "guild" { count } else { count - 1 };
                 if let Err(refusal) = forwards(image, target, count).or_else(|_| forwards(image, target, fewer)) {
                     lines.push(refusal.describe(&format!("CollapsibleUI: {name}")));
                     continue;
@@ -461,7 +462,10 @@ mod tests {
             let collapse = locate_collapsible_ui(&image).ok();
             let hooked = |target: usize, count: usize| forwards(&image, target, count).is_ok().then(|| at(target));
             pins.pin("guild_bar", collapse.and_then(|t| hooked(t.guild_bar, 4)));
-            pins.pin("channel_list", collapse.and_then(|t| hooked(t.channel_list, 4)));
+            pins.pin(
+                "channel_list",
+                collapse.and_then(|t| hooked(t.channel_list, 5).or_else(|| hooked(t.channel_list, 4))),
+            );
             pins.pin(
                 "header_bar",
                 collapse.and_then(|t| hooked(t.header_bar, 7).or_else(|| hooked(t.header_bar, 6))),
