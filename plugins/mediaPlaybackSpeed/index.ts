@@ -16,7 +16,7 @@ const STYLE_CSS = `
 }
 `;
 
-let activePlayer: ReturnType<typeof audio.createPlayer> | null = null;
+let activePlayer: Equicord.AudioPlayer | null = null;
 
 function stopActivePlayer() {
     if (!activePlayer) return;
@@ -76,20 +76,19 @@ definePlugin({
     authors: [{ name: "D3SOX", id: "201052085641281538" }],
     settings,
 
+    audioProcessor(data) {
+        if (data.type !== audio.AudioType.URL || data.speed !== 1) return;
+        const target = isVoiceMessageUrl(data.audio)
+            ? settings.store.defaultVoiceMessageSpeed
+            : isVideoUrl(data.audio)
+                ? settings.store.defaultVideoSpeed
+                : settings.store.defaultAudioSpeed;
+        if (typeof target === "number" && target > 0) data.speed = target;
+    },
+
     start() {
         cleanups.push(
             styles.register(STYLE_ID, STYLE_CSS),
-            audio.registerProcessor("media-playback-speed", input => {
-                if (input.speed !== 1) return;
-                const target = isVoiceMessageUrl(input.url)
-                    ? settings.store.defaultVoiceMessageSpeed
-                    : isVideoUrl(input.url)
-                        ? settings.store.defaultVideoSpeed
-                        : settings.store.defaultAudioSpeed;
-                if (typeof target === "number" && target > 0 && target !== 1) {
-                    return { speed: target };
-                }
-            }),
             ui.contextMenus.add("message", {
                 id: "vc-playback-speed",
                 icon: "icons/Speedometer.svg",
@@ -111,8 +110,7 @@ definePlugin({
                         ? settings.store.defaultVoiceMessageSpeed
                         : settings.store.defaultAudioSpeed;
                     stopActivePlayer();
-                    activePlayer = audio.createPlayer(String(audioAtt.url), { speed });
-                    activePlayer.play();
+                    activePlayer = audio.playAudio(String(audioAtt.url), { speed });
                     native.showToast?.(`Playing ${kind === "voice" ? "voice message" : "audio"} at ${speed}x speed.`, "info");
                 },
             }),

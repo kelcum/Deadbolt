@@ -21,7 +21,7 @@ const VISUALIZER_CSS = `.vc-better-audio-player-canvas {
 }`;
 
 let normalizing = false;
-let activePlayer: ReturnType<typeof audio.createPlayer> | null = null;
+let activePlayer: Equicord.AudioPlayer | null = null;
 let activeUrl = "";
 
 function stopActivePlayer(): void {
@@ -166,14 +166,14 @@ definePlugin({
                     native.showToast?.("Audio attachment exceeds the 12 MB visualizer limit.", "warning");
                     return;
                 }
-                if (activePlayer && activeUrl === audioAtt.url && activePlayer.isPlaying()) {
+                if (activePlayer && activeUrl === audioAtt.url) {
                     stopActivePlayer();
                     native.showToast?.(`Stopped ${audioAtt.filename || "audio"}.`, "info");
                     return;
                 }
                 stopActivePlayer();
                 try {
-                    activePlayer = audio.createPlayer(audioAtt.url, { volume: 1 });
+                    activePlayer = audio.createAudioPlayer(audioAtt.url, { onEnded: stopActivePlayer });
                     activeUrl = audioAtt.url;
                     activePlayer.play();
                     const modes = [

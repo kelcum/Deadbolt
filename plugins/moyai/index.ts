@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, native, stores } = equicord;
+const { OptionType, definePlugin, definePluginSettings, audio, stores } = equicord;
 
 const MOYAI = "🗿";
 const MOYAI_URL = "https://github.com/Equicord/Equibored/raw/main/sounds/moyai/moyai.mp3";
@@ -29,7 +29,7 @@ function boom(): void {
     const url = settings.store.quality === "HD" ? MOYAI_URL_HD : MOYAI_URL;
     const parsed = Number(settings.store.volume);
     const vol = Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : 0.5;
-    native.playAudio?.(url, vol);
+    audio.playAudio(url, { volume: vol * 100 });
 }
 
 function countOccurrences(haystack: string, needle: string): number {

@@ -102,6 +102,13 @@ pub fn download_https(url: &str) -> Option<Vec<u8>> {
     if !url.starts_with("https://") {
         return None;
     }
+    download(url)
+}
+
+pub fn download(url: &str) -> Option<Vec<u8>> {
+    if !is_allowed_external_url(url) {
+        return None;
+    }
     #[cfg(target_os = "macos")]
     {
         macos_http::download(url)
@@ -382,9 +389,6 @@ mod macos_http {
     }
 
     pub fn download(url: &str) -> Option<Vec<u8>> {
-        if !url.starts_with("https://") {
-            return None;
-        }
         let resp = perform("GET", url, &[], None).ok()?;
         (200..300).contains(&resp.status).then_some(resp.bytes)
     }

@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use super::{Source, Task};
 use crate::api::gateway::{self, Verdict};
 use crate::api::settings_model::{Choice, Choices, Literal, Setting};
-use crate::api::{rest, settings_model};
+use crate::api::{audio, rest, settings_model};
 use crate::patches::declared;
 use crate::plugins::{self, Plugin};
 use crate::utils::image::Image;
@@ -28,6 +28,7 @@ const STACK_LIMIT: usize = 1 << 20;
 const MAX_STRIKES: u32 = 3;
 const OWN_TIME: Duration = Duration::from_millis(50);
 const MAX_EXCUSED: u32 = 10;
+const MOST_AUDIO_OPS: usize = 4096;
 
 #[derive(Default)]
 struct Shared {
@@ -40,6 +41,7 @@ struct Shared {
     #[allow(clippy::type_complexity)]
     subscriptions: RefCell<HashMap<(String, String), (u64, Vec<String>)>>,
     settings: RefCell<HashMap<String, Value>>,
+    audio: RefCell<VecDeque<(String, u32, audio::Op)>>,
 }
 
 struct LiveContext {
@@ -245,7 +247,7 @@ fn b64_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn b64_decode(s: &str) -> Vec<u8> {
+pub(crate) fn b64_decode(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity((s.len() / 4) * 3);
     let mut buf = 0u32;
     let mut bits = 0u8;
@@ -418,8 +420,6 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                 .and_then(|()| std::fs::rename(&tmp, &path));
             if let Err(err) = written {
                 log(&format!("{owner}: storage could not be saved: {err}"));
-            } else if owner == "CustomSounds" {
-                crate::api::audio::invalidate_custom_sounds_cache();
             }
         })?,
     )?;
@@ -790,90 +790,22 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             .to_string()
         })?,
     )?;
-    let owner = name.to_owned();
+    let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "audioOp",
-        Function::new(ctx.clone(), move |op: String, payload: String| {
-            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            match op.as_str() {
-                "create" => {
-                    let url = payload["url"].as_str().unwrap_or_default();
-                    let vol = payload["volume"].as_f64().unwrap_or(1.0);
-                    let speed = payload["speed"].as_f64().unwrap_or(1.0);
-                    let looping = payload["loop"].as_bool().unwrap_or(false);
-                    match crate::api::audio::create(&owner, url, vol, speed, looping) {
-                        Ok(id) => json!({ "id": id }),
-                        Err(error) => json!({ "error": error }),
-                    }
-                }
-                "update" => {
-                    let id = payload["id"].as_u64().unwrap_or(0);
-                    let ok = crate::api::audio::update(
-                        &owner,
-                        id,
-                        payload["url"].as_str(),
-                        payload["volume"].as_f64(),
-                        payload["speed"].as_f64(),
-                        payload["loop"].as_bool(),
-                    );
-                    json!({ "ok": ok })
-                }
-                "play" => {
-                    let id = payload["id"].as_u64().unwrap_or(0);
-                    match crate::api::audio::play(
-                        &owner,
-                        id,
-                        payload["url"].as_str(),
-                        payload["volume"].as_f64(),
-                        payload["speed"].as_f64(),
-                    ) {
-                        Ok(()) => json!({ "ok": true }),
-                        Err(error) => json!({ "error": error }),
-                    }
-                }
-                "stop" => json!({ "ok": crate::api::audio::stop(&owner, payload["id"].as_u64().unwrap_or(0)) }),
-                "delete" => json!({ "ok": crate::api::audio::delete(&owner, payload["id"].as_u64().unwrap_or(0)) }),
-                "isPlaying" => {
-                    json!({ "value": crate::api::audio::is_playing(&owner, payload["id"].as_u64().unwrap_or(0)) })
-                }
-                "list" => json!({ "value": crate::api::audio::list() }),
-                "setVolumeScale" => {
-                    crate::api::audio::set_volume_scale(&owner, payload["scale"].as_f64().unwrap_or(1.0));
-                    json!({ "ok": true })
-                }
-                "setSoundVolume" => {
-                    crate::api::audio::set_sound_volume(
-                        &owner,
-                        payload["match"].as_str().unwrap_or_default(),
-                        payload["scale"].as_f64().unwrap_or(1.0),
-                    );
-                    json!({ "ok": true })
-                }
-                "setSoundRemap" => {
-                    crate::api::audio::set_sound_remap(
-                        &owner,
-                        payload["match"].as_str().unwrap_or_default(),
-                        payload["target"].as_str().unwrap_or_default(),
-                    );
-                    json!({ "ok": true })
-                }
-                "setUrlRewrite" => match crate::api::audio::set_url_rewrite(
-                    &owner,
-                    payload["match"].as_str().unwrap_or_default(),
-                    payload["url"].as_str().unwrap_or_default(),
-                ) {
-                    Ok(()) => json!({ "ok": true }),
-                    Err(error) => json!({ "error": error }),
-                },
-                "clearRules" => {
-                    crate::api::audio::clear_rules(&owner);
-                    json!({ "ok": true })
-                }
-                _ => Value::Null,
+        Function::new(ctx.clone(), move |op: String, id: u32, value: String| {
+            let value = serde_json::from_str(&value).unwrap_or_default();
+            let mut queue = state.audio.borrow_mut();
+            if let Some(op) = audio::Op::read(&op, &value).filter(|_| queue.len() < MOST_AUDIO_OPS) {
+                queue.push_back((owner.clone(), id, op));
             }
-            .to_string()
         })?,
     )?;
+    host.set(
+        "audioType",
+        Function::new(ctx.clone(), |audio: String| audio::kind(&audio))?,
+    )?;
+    host.set("audioNames", Function::new(ctx.clone(), audio::bundled_names)?)?;
     let owner = name.to_owned();
     host.set(
         "localSocketOp",
@@ -1109,6 +1041,7 @@ impl Engine {
             plugins::unregister(&name);
             log(&format!("{name}: failed to load: {err}"));
         }
+        self.run_audio();
     }
 
     pub fn load_with_cache(
@@ -1375,6 +1308,7 @@ impl Engine {
             unsubscribe(&self.shared, name, &kind, &event);
         }
         self.shared.timers.borrow_mut().retain(|_, owner| owner != name);
+        self.shared.audio.borrow_mut().retain(|(owner, ..)| owner != name);
         self.shared.settings.borrow_mut().remove(name);
         crate::api::commands::clear_owner(name);
         crate::api::badges::clear_owner(name);
@@ -1654,7 +1588,59 @@ impl Engine {
                     });
                 }
             }
+            Task::AudioEvent { plugin, id, kind, data } => {
+                if let Some(index) = self
+                    .loaded
+                    .iter()
+                    .position(|loaded| loaded.plugin.name == plugin && loaded.running)
+                {
+                    self.call(index, TASK_LIMIT, |_, bridge| {
+                        bridge
+                            .get::<_, Function>("audioEvent")?
+                            .call::<_, ()>((id, kind, data.as_str()))
+                    });
+                }
+            }
             Task::Wake => {}
+        }
+        self.run_audio();
+    }
+
+    // Processors of any plugin see a sound here, after the plugin that asked for it is done running.
+    fn run_audio(&mut self) {
+        let waiting = self.shared.audio.borrow().len();
+        for _ in 0..waiting {
+            let Some((owner, id, op)) = self.shared.audio.borrow_mut().pop_front() else {
+                break;
+            };
+            if !self
+                .loaded
+                .iter()
+                .any(|loaded| loaded.running && loaded.plugin.name == owner)
+            {
+                continue;
+            }
+            let mut processed = |sound: audio::Sound| {
+                if self.listeners("before", audio::PROCESS).is_empty() {
+                    return sound;
+                }
+                let deadline = Instant::now() + super::before_limit(audio::PROCESS);
+                let verdict = self.before(audio::PROCESS, sound.describe().to_string(), deadline);
+                let after = sound.clone().after(Some(verdict));
+                if after != sound {
+                    super::audio_event(&owner, id, "processed", after.describe());
+                }
+                after
+            };
+            let op = match op {
+                audio::Op::Load(sound) => audio::Op::Load(processed(sound)),
+                audio::Op::Set(sound) => audio::Op::Set(processed(sound)),
+                op => op,
+            };
+            audio::run(&owner, id, op);
+        }
+        if !self.shared.audio.borrow().is_empty() {
+            super::send_priority(Task::Alive);
         }
     }
 
@@ -1673,6 +1659,7 @@ impl Engine {
                     bridge.get::<_, Function>("timer")?.call::<_, ()>((id,))
                 });
             }
+            self.run_audio();
         }
     }
 
@@ -1722,6 +1709,7 @@ impl Engine {
                         bridge.get::<_, Function>("timer")?.call::<_, ()>((id,))
                     });
                 }
+                self.run_audio();
             }
 
             if self.drain_high(high) {

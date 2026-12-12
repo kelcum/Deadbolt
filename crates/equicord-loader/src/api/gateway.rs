@@ -111,7 +111,6 @@ pub fn remove(id: u64) {
     }
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
 pub fn has_before(event: &str) -> bool {
     if ENTRIES_COUNT.load(Ordering::Acquire) == 0 {
         return false;
@@ -175,7 +174,6 @@ impl Dispatch {
 }
 
 // Runs the before handlers of an event Phoenix raises in process. None means nobody listens.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn local(event: &str, data: String) -> Option<Verdict> {
     if ENTRIES_COUNT.load(Ordering::Acquire) == 0 {
         return None;

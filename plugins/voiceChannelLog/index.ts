@@ -39,7 +39,7 @@ let selfId: string | null = null;
 let callStartTime: number | null = null;
 let unregHeaderBar: (() => void) | null = null;
 let unregContextMenu: (() => void) | null = null;
-let previewPlayer: ReturnType<typeof audio.createPlayer> | null = null;
+let previewPlayer: Equicord.AudioPlayer | null = null;
 
 function disposePreviewPlayer(): void {
     if (!previewPlayer) return;
@@ -627,13 +627,7 @@ definePlugin({
                     } else {
                         const url = `https://cdn.discordapp.com/soundboard-sounds/${soundId}`;
                         disposePreviewPlayer();
-                        try {
-                            previewPlayer = audio.createPlayer(url, { volume: vol });
-                            previewPlayer.play();
-                        } catch {
-                            disposePreviewPlayer();
-                            native.playAudio?.(url, vol);
-                        }
+                        previewPlayer = audio.playAudio(url, { volume: vol * 100 });
                         messages.sendBotMessage(ctx.channelId, `Previewing soundboard sound ${soundId}.`);
                     }
                     return { cancel: true };

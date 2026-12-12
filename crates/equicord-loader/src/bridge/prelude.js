@@ -12,6 +12,8 @@
     const modalConfirmHandlers = new Map();
     const noticeCallbacks = new Map();
     const audioProcessors = new Map();
+    const audioPlayers = new Map();
+    const audioRequests = new Map();
     let nextModalId = 1;
     let plugin = null;
 
@@ -1476,87 +1478,147 @@
             },
         }),
         audio: (() => {
-            const resolveAudio = (url, opts = {}) => {
-                let state = { url: String(url), volume: Number(opts?.volume ?? 1), speed: Number(opts?.speed ?? 1) };
-                for (const fn of audioProcessors.values()) {
-                    try {
-                        const next = fn(state);
-                        if (typeof next === "string" && next) state = { ...state, url: next };
-                        else if (next && typeof next === "object") state = { ...state, ...next };
-                    } catch { }
-                }
-                return state;
-            };
-            return Object.freeze({
-                registerProcessor(id, fn) {
-                    const key = String(id);
-                    audioProcessors.set(key, fn);
-                    return () => { audioProcessors.delete(key); };
-                },
-                unregisterProcessor(id) {
-                    return audioProcessors.delete(String(id));
-                },
-                resolve: resolveAudio,
-                createPlayer(url, opts = {}) {
-                    let curUrl = String(url);
-                    let curVol = Number(opts?.volume ?? 1);
-                    let curSpeed = Number(opts?.speed ?? 1);
-                    let curLoop = Boolean(opts?.loop);
-                    const created = JSON.parse(host.audioOp("create", JSON.stringify({
-                        url: curUrl, volume: curVol, speed: curSpeed, loop: curLoop,
-                    })));
-                    if (created.error !== undefined) throw new Error(created.error);
-                    const id = created.id;
-                    return Object.freeze({
-                        id,
-                        play() {
-                            const resolved = resolveAudio(curUrl, { volume: curVol, speed: curSpeed });
-                            const res = JSON.parse(host.audioOp("play", JSON.stringify({
-                                id, url: resolved.url, volume: resolved.volume, speed: resolved.speed,
-                            })));
-                            if (res.error !== undefined) throw new Error(res.error);
+            const AudioType = Object.freeze({ URL: "url", DATA: "data-uri", BLOB: "blob", PATH: "file-path", DISCORD: "discord", OTHER: "other" });
+            const number = (value, fallback, min, max) => Number.isFinite(Number(value ?? fallback)) ? Math.max(min, Math.min(max, Number(value ?? fallback))) : fallback;
+            const send = (op, id, value) => host.audioOp(op, id, JSON.stringify(value ?? null));
+            let nextId = 1;
+            let nextRequest = 1;
+            let processing = null;
+            const createAudioPlayer = (audio, options = {}) => {
+                const original = { audio: String(audio), volume: number(options?.volume, 100, 0, 100), speed: number(options?.speed, 1, 0.0625, 16) };
+                const p = {
+                    id: 0,
+                    original,
+                    current: { ...original, type: host.audioType(original.audio) },
+                    ready: false,
+                    waiting: [],
+                    preload: Boolean(options?.preload),
+                    persistent: Boolean(options?.persistent),
+                    onEnded: options?.onEnded,
+                    onError: options?.onError,
+                };
+                const forget = error => {
+                    audioPlayers.delete(p.id);
+                    p.id = 0;
+                    p.ready = false;
+                    for (const { reject } of p.waiting.splice(0)) reject(error);
+                };
+                const ensure = () => {
+                    if (p.id) return;
+                    p.id = nextId++;
+                    audioPlayers.set(p.id, {
+                        processed: data => { p.current = data; },
+                        loaded: () => {
+                            p.ready = true;
+                            for (const { ask } of p.waiting.splice(0)) ask();
                         },
-                        stop() {
-                            return Boolean(JSON.parse(host.audioOp("stop", JSON.stringify({ id }))).ok);
+                        ended: () => {
+                            if (p.persistent) send("stop", p.id);
+                            else destroy();
+                            if (typeof p.onEnded === "function") guard("onEnded", () => p.onEnded());
                         },
-                        setVolume(v) {
-                            curVol = Number(v);
-                            host.audioOp("update", JSON.stringify({ id, volume: curVol }));
-                        },
-                        setSpeed(s) {
-                            curSpeed = Number(s);
-                            host.audioOp("update", JSON.stringify({ id, speed: curSpeed }));
-                        },
-                        setUrl(u) {
-                            curUrl = String(u);
-                            host.audioOp("update", JSON.stringify({ id, url: curUrl }));
-                        },
-                        isPlaying() {
-                            return Boolean(JSON.parse(host.audioOp("isPlaying", JSON.stringify({ id }))).value);
-                        },
-                        delete() {
-                            return Boolean(JSON.parse(host.audioOp("delete", JSON.stringify({ id }))).ok);
+                        error: message => {
+                            const error = new Error(message);
+                            forget(error);
+                            if (typeof p.onError === "function") guard("onError", () => p.onError(error));
+                            else log.warn(`could not play ${original.audio.slice(0, 100)}: ${message}`);
                         },
                     });
+                    send("load", p.id, original);
+                };
+                const destroy = () => {
+                    if (!p.id) return;
+                    send("delete", p.id);
+                    forget(new Error("the audio was deleted"));
+                };
+                const read = key => {
+                    if (!p.id) return null;
+                    return new Promise((resolve, reject) => {
+                        const ask = () => {
+                            const request = nextRequest++;
+                            audioRequests.set(request, state => resolve(state[key]));
+                            send("state", p.id, request);
+                        };
+                        if (p.ready) ask();
+                        else p.waiting.push({ ask, reject });
+                    });
+                };
+                const changed = () => {
+                    p.current = { ...p.current, volume: original.volume, speed: original.speed };
+                    if (p.id) send("set", p.id, original);
+                };
+                const stop = restart => {
+                    if (restart) {
+                        ensure();
+                        send("restart", p.id);
+                    } else if (!p.persistent) {
+                        destroy();
+                    } else if (p.id) {
+                        send("stop", p.id);
+                    }
+                };
+                const player = Object.freeze({
+                    get audio() { return p.current.audio; },
+                    set audio(value) {
+                        if (String(value) === original.audio) return;
+                        original.audio = String(value);
+                        p.current = { ...original, type: host.audioType(original.audio) };
+                        destroy();
+                        if (p.persistent) ensure();
+                    },
+                    get type() { return p.current.type; },
+                    get duration() { return read("duration"); },
+                    get time() { return read("time"); },
+                    set time(value) { player.seek(value); },
+                    get paused() { return read("paused"); },
+                    set paused(value) { value ? player.pause() : player.play(); },
+                    get muted() { return read("muted"); },
+                    set muted(value) { value ? player.mute() : player.unmute(); },
+                    get volume() { return p.current.volume; },
+                    set volume(value) { original.volume = number(value, 100, 0, 100); changed(); },
+                    get speed() { return p.current.speed; },
+                    set speed(value) { original.speed = number(value, 1, 0.0625, 16); changed(); },
+                    get preload() { return p.preload; },
+                    set preload(value) { p.preload = Boolean(value); if (p.preload) ensure(); },
+                    get persistent() { return p.persistent; },
+                    set persistent(value) { p.persistent = Boolean(value); },
+                    load() { ensure(); },
+                    loop() { ensure(); send("loop", p.id); },
+                    play() { ensure(); send("play", p.id); },
+                    pause() { if (p.id) send("pause", p.id); },
+                    stop,
+                    restart() { stop(true); },
+                    seek(time) { ensure(); send("seek", p.id, number(time, 0, 0, Infinity)); },
+                    mute() { ensure(); send("mute", p.id, true); },
+                    unmute() { ensure(); send("mute", p.id, false); },
+                    delete() { destroy(); },
+                });
+                if (p.preload || p.persistent) ensure();
+                return player;
+            };
+            return Object.freeze({
+                AudioType,
+                createAudioPlayer,
+                playAudio(audio, options = {}) {
+                    const player = createAudioPlayer(audio, options);
+                    player.play();
+                    return player;
                 },
-                list() {
-                    return JSON.parse(host.audioOp("list", "{}")).value ?? [];
+                identifyAudioType: audio => host.audioType(String(audio)),
+                defaultAudioNames: () => host.audioNames(),
+                addAudioProcessor(key, processor) {
+                    if (typeof processor !== "function") throw new TypeError("expected a function");
+                    audioProcessors.set(String(key), processor);
+                    processing ??= listen("before")("equicord:audio", data => {
+                        for (const [name, fn] of audioProcessors) guard(`audio processor ${name}`, () => fn(data));
+                        return data;
+                    });
                 },
-                setVolumeScale(scale) {
-                    host.audioOp("setVolumeScale", JSON.stringify({ scale: Number(scale) }));
-                },
-                setSoundVolume(match, scale) {
-                    host.audioOp("setSoundVolume", JSON.stringify({ match: String(match), scale: Number(scale) }));
-                },
-                setSoundRemap(match, target) {
-                    host.audioOp("setSoundRemap", JSON.stringify({ match: String(match), target: String(target) }));
-                },
-                setUrlRewrite(match, url) {
-                    const res = JSON.parse(host.audioOp("setUrlRewrite", JSON.stringify({ match: String(match), url: String(url) })));
-                    if (res.error !== undefined) throw new Error(res.error);
-                },
-                clearRules() {
-                    host.audioOp("clearRules", "{}");
+                removeAudioProcessor(key) {
+                    audioProcessors.delete(String(key));
+                    if (audioProcessors.size || !processing) return;
+                    processing();
+                    processing = null;
                 },
             });
         })(),
@@ -1766,6 +1828,7 @@
             if (Array.isArray(plugin.commands)) {
                 for (const cmd of plugin.commands) registerCommand(cmd);
             }
+            if (typeof plugin.audioProcessor === "function") equicord.audio.addAudioProcessor(manifest.name, plugin.audioProcessor.bind(plugin));
             const result = plugin.start?.();
             if (result instanceof Promise) result.catch(error => log.error("start:", error));
         },
@@ -1783,7 +1846,9 @@
             extensionHandlers.clear();
             modalConfirmHandlers.clear();
             noticeCallbacks.clear();
-            audioProcessors.clear();
+            for (const key of [...audioProcessors.keys()]) equicord.audio.removeAudioProcessor(key);
+            audioPlayers.clear();
+            audioRequests.clear();
         },
         before(event, json) {
             let value = JSON.parse(json);
@@ -1875,6 +1940,13 @@
             if (typeof def?.onAction === "function") {
                 guard(`uiAction ${key}:${action}`, () => def.onAction(action, value));
             }
+        },
+        audioEvent(id, kind, json) {
+            const data = JSON.parse(json);
+            if (kind !== "state") return audioPlayers.get(id)?.[kind]?.(data);
+            const answer = audioRequests.get(id);
+            audioRequests.delete(id);
+            answer?.(data);
         },
         localWsEvent(id, kind, json) {
             const cb = localWsCallbacks.get(id);

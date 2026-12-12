@@ -198,7 +198,7 @@ fn on_attach() {
         status.push(patches::mic_loopback_tester::install(host));
         status.extend(patches::collapsible_ui::install(host));
         status.push(patches::font_loader::install(host));
-        status.push(patches::native_audio::install(host));
+        status.extend(patches::native_audio::install(host));
     } else {
         status.push("native_plugins: host image not found".to_owned());
     }

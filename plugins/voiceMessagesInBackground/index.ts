@@ -19,7 +19,7 @@ interface ActiveBackgroundVoice {
     updatedAt: number;
     speed: number;
     paused: boolean;
-    player: ReturnType<typeof audio.createPlayer>;
+    player: Equicord.AudioPlayer;
 }
 
 let pluginRunning = false;
@@ -124,7 +124,7 @@ function stopPlayback(): void {
 function startPlayback(meta: VoiceAttachmentMeta, speed = voicePlaybackSpeed): void {
     stopPlayback();
     voicePlaybackSpeed = speed;
-    const player = audio.createPlayer(meta.url, { volume: 1.0, speed, persistent: true });
+    const player = audio.createAudioPlayer(meta.url, { speed, persistent: true });
     player.play();
     active = {
         url: meta.url,
@@ -159,7 +159,7 @@ function togglePlayback(): void {
     } else {
         active.positionSecs = currentPosition(active);
         active.updatedAt = Date.now();
-        active.player.stop();
+        active.player.pause();
         active.paused = true;
         clearEndTimer();
     }
@@ -172,7 +172,7 @@ function setSpeed(nextSpeed: number): void {
     active.positionSecs = currentPosition(active);
     active.updatedAt = Date.now();
     active.speed = nextSpeed;
-    active.player.setSpeed(nextSpeed);
+    active.player.speed = nextSpeed;
     scheduleEndTimer();
     updateHeaderButton();
 }

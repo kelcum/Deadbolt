@@ -203,6 +203,7 @@ declare namespace Equicord {
         gatewaySendBefore?: Record<string, (data: any, frame: OutboundGatewayFrame) => any | false>;
         /** Runs before a message is sent. Change message.content to rewrite it, return { cancel: true } to stop it. */
         onBeforeMessageSend?(channelId: string, message: Equicord.OutgoingMessage): void | Equicord.Cancel;
+        audioProcessor?: Equicord.AudioProcessor;
         /** Runs before a message edit is saved. Change message.content to rewrite it, return { cancel: true } to stop it. */
         onBeforeMessageEdit?(channelId: string, messageId: string, message: Equicord.EditedMessage): void | Equicord.Cancel;
         /** Labelled quick actions shown in Equicord Toolbox. */
@@ -298,11 +299,67 @@ declare namespace Equicord {
         arrayBuffer(): Promise<ArrayBuffer>;
     }
 
+    enum AudioType {
+        URL = "url",
+        DATA = "data-uri",
+        BLOB = "blob",
+        PATH = "file-path",
+        DISCORD = "discord",
+        OTHER = "other",
+    }
+
+    interface PreprocessAudioData {
+        audio: string;
+        readonly type: AudioType;
+        /** 0 to 100. */
+        volume: number;
+        /** 0.0625 to 16. */
+        speed: number;
+    }
+
+    type AudioProcessor = (data: PreprocessAudioData) => void;
+
+    interface AudioPlayerOptions {
+        /** 0 to 100, 100 by default. */
+        volume?: number;
+        /** 0.0625 to 16, 1 by default. */
+        speed?: number;
+        /** Load now. Without persistent this lasts until the first playback ends. */
+        preload?: boolean;
+        /** Keep the audio loaded after it ends, until delete. */
+        persistent?: boolean;
+        onEnded?: () => void;
+        onError?: (error: Error) => void;
+    }
+
+    interface AudioPlayer {
+        audio: string;
+        readonly type: AudioType;
+        /** Null when nothing is loaded. */
+        readonly duration: Promise<number> | null;
+        time: Promise<number> | null;
+        paused: Promise<boolean> | null;
+        muted: Promise<boolean> | null;
+        volume: number;
+        speed: number;
+        preload: boolean;
+        persistent: boolean;
+        load(): void;
+        loop(): void;
+        play(): void;
+        pause(): void;
+        stop(restart?: boolean): void;
+        restart(): void;
+        seek(time: number): void;
+        mute(): void;
+        unmute(): void;
+        delete(): void;
+    }
+
     /** Rust functions registered with plugins::natives. Missing when the patch behind one failed. */
     interface Natives {
         setSilentTyping?(enabled: boolean): void;
         showToast?(text: string, kind?: number | "info" | "success" | "warning" | "danger" | "critical"): void;
-        playAudio?(url: string, volume?: number): void;
         speak?(text: string, rate?: number, volume?: number, voice?: string): void;
         openExternal?(url: string): void;
         spawnMpv?(url: string): boolean;
@@ -715,35 +772,16 @@ declare const equicord: {
         update(patch: Record<string, any>): Promise<Equicord.Response>;
         onChange(handler: (data: Record<string, any>, event: string) => void): () => void;
     };
-    /** Managed audio player handles & URL/volume processor chain (@api/AudioPlayer parity). */
     readonly audio: {
-        registerProcessor(
-            id: string,
-            fn: (input: { url: string; volume: number; speed: number; }) => string | Partial<{ url: string; volume: number; speed: number; }> | void,
-        ): () => void;
-        unregisterProcessor(id: string): boolean;
-        resolve(url: string, opts?: { volume?: number; speed?: number; }): { url: string; volume: number; speed: number; };
-        createPlayer(url: string, opts?: { volume?: number; speed?: number; loop?: boolean; persistent?: boolean; }): {
-            readonly id: number;
-            play(): void;
-            stop(): void;
-            setVolume(volume: number): void;
-            setSpeed(speed: number): void;
-            setUrl(url: string): void;
-            isPlaying(): boolean;
-            delete(): void;
-        };
-        list(): Array<{ id: number; owner: string; url: string; volume: number; speed: number; loop: boolean; playing: boolean; }>;
-        /** Apply a cross-plugin global volume multiplier (0.0..2.0) for all Equicord audio playback. */
-        setVolumeScale(scale: number): void;
-        /** Apply a volume multiplier (0.0..2.0) to bundled Discord sounds matching `match`. */
-        setSoundVolume(match: string, scale: number): void;
-        /** Remap bundled Discord sounds matching `match` to `target`. */
-        setSoundRemap(match: string, target: string): void;
-        /** Register a cross-plugin URL rewrite rule (matching substring -> https:// replacement URL). */
-        setUrlRewrite(match: string, url: string): void;
-        /** Clear all cross-plugin volume scales and URL rewrites registered by this plugin. */
-        clearRules(): void;
+        readonly AudioType: typeof Equicord.AudioType;
+        /** audio is a Discord sound name such as "message1", an https or localhost URL, or a base64 data URI. */
+        createAudioPlayer(audio: string, options?: Equicord.AudioPlayerOptions): Equicord.AudioPlayer;
+        playAudio(audio: string, options?: Equicord.AudioPlayerOptions): Equicord.AudioPlayer;
+        identifyAudioType(audio: string): Equicord.AudioType;
+        /** Runs for the audio of every plugin and for Discord's own sounds. */
+        addAudioProcessor(key: string, processor: Equicord.AudioProcessor): void;
+        removeAudioProcessor(key: string): void;
+        defaultAudioNames(): string[];
     };
     /** Strict localhost-only UDP & RFC 6455 WebSocket client for desktop companion apps (XSOverlay, Orbolay, Tidal). */
     readonly localSocket: {

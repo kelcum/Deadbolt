@@ -17,7 +17,7 @@ const AUDIO_URL_RE = /^https?:\/\/\S+\.(ogg|opus|mp3|wav|m4a|webm)(\?\S*)?$/i;
 const OGG_OPUS_URL_RE = /^https?:\/\/\S+\.(ogg|opus)(\?\S*)?$/i;
 
 let removeMenu: (() => void) | null = null;
-let previewPlayer: ReturnType<typeof audio.createPlayer> | null = null;
+let previewPlayer: Equicord.AudioPlayer | null = null;
 let activePreviewModal: Equicord.CustomModalHandle | null = null;
 
 function stopPreview(): void {
@@ -37,8 +37,7 @@ function previewAudioUrl(url: string): void {
         native.showToast?.("VoiceMessages: only https:// audio URLs can be previewed.", "warning");
         return;
     }
-    previewPlayer = audio.createPlayer(url, { volume: 1.0 });
-    previewPlayer.play();
+    previewPlayer = audio.playAudio(url);
     native.showToast?.("VoiceMessages: playing audio preview.", "info");
 }
 

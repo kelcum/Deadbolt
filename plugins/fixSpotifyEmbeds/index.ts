@@ -1,7 +1,6 @@
-const { OptionType, definePlugin, definePluginSettings, audio } = equicord;
+const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const SPOTIFY_AUDIO_RE = /^https?:\/\/(?:[^/]+\.)?(?:spotify\.com|scdn\.co|spotifycdn\.com)(?:\/|$)/i;
-let removeProcessor: (() => void) | null = null;
 
 const settings = definePluginSettings({
     volume: {
@@ -19,16 +18,7 @@ definePlugin({
     authors: [{ name: "V", id: "343383572805058560" }],
     settings,
 
-    start() {
-        removeProcessor = audio.registerProcessor("fix-spotify-embeds", input => {
-            if (!SPOTIFY_AUDIO_RE.test(input.url)) return;
-            const volume = Math.max(0, Math.min(1, Number(settings.store.volume ?? 10) / 100));
-            return { volume };
-        });
-    },
-
-    stop() {
-        removeProcessor?.();
-        removeProcessor = null;
+    audioProcessor(data) {
+        if (SPOTIFY_AUDIO_RE.test(data.audio)) data.volume = Number(settings.store.volume ?? 10);
     },
 });

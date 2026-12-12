@@ -1,12 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, audio } = equicord;
-
-let running = false;
-
-function applyScale(val?: number) {
-    const raw = typeof val === "number" ? val : Number(settings.store.notificationVolume);
-    const scale = Math.max(0, Math.min(2, (Number.isFinite(raw) ? raw : 100) / 100));
-    audio.setVolumeScale(scale);
-}
+const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
     notificationVolume: {
@@ -14,9 +6,6 @@ const settings = definePluginSettings({
         description: "Notification volume",
         markers: [0, 25, 50, 75, 100],
         default: 100,
-        onChange(v: number) {
-            if (running) applyScale(v);
-        },
     },
 });
 
@@ -27,13 +16,7 @@ definePlugin({
     authors: [{ name: "philipbry", id: "554994003318276106" }],
     settings,
 
-    start() {
-        running = true;
-        applyScale();
-    },
-
-    stop() {
-        running = false;
-        audio.clearRules();
+    audioProcessor(data) {
+        data.volume *= settings.store.notificationVolume / 100;
     },
 });

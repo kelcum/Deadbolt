@@ -40,8 +40,7 @@ function playConfiguredExitSound(channelId: string): Promise<void> {
 function previewExitSound(): void {
     const id = storage.get<string>(SOUND_KEY, "").trim();
     if (!id) return;
-    const resolved = audio.resolve(`https://cdn.discordapp.com/soundboard-sounds/${id}`, { volume: 0.5 });
-    native.playAudio?.(resolved.url, resolved.volume);
+    audio.playAudio(`https://cdn.discordapp.com/soundboard-sounds/${id}`, { volume: 50 });
 }
 
 const settings = definePluginSettings({
@@ -250,8 +249,7 @@ function openExitSoundModal(initialGuildId: string): void {
             if (action === "preview") {
                 const id = draftSoundId.trim();
                 if (!id) return;
-                const resolved = audio.resolve(`https://cdn.discordapp.com/soundboard-sounds/${id}`, { volume: 0.5 });
-                native.playAudio?.(resolved.url, resolved.volume);
+                audio.playAudio(`https://cdn.discordapp.com/soundboard-sounds/${id}`, { volume: 50 });
                 return;
             }
             if (action === "cancel") {

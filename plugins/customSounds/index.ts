@@ -18,9 +18,7 @@ const defaults: Override = { enabled: false, selectedSound: "default", url: "", 
 let overrides: Overrides = {};
 let activeSound = "message1";
 let searchQuery = "";
-let unregister: (() => void) | undefined;
-let previewPlayer: ReturnType<typeof audio.createPlayer> | undefined;
-const heardUrls = new Map<string, string>();
+let previewPlayer: Equicord.AudioPlayer | undefined;
 
 const capitalizeWords = (str: string): string =>
     str.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
@@ -41,7 +39,7 @@ function normalize(raw: unknown): Overrides {
                 ? item.selectedSound.trim()
                 : (url ? "custom" : "default");
             const volume = typeof item.volume === "number" && Number.isFinite(item.volume)
-                ? Math.min(200, Math.max(0, item.volume))
+                ? Math.min(100, Math.max(0, item.volume))
                 : 100;
             results.push([item.id, { enabled: item.enabled === true, selectedSound, url, volume }]);
         }
@@ -62,50 +60,16 @@ function normalize(raw: unknown): Overrides {
                 enabled: enabled === true,
                 selectedSound: resolvedSource,
                 url: validUrl,
-                volume: typeof volume === "number" && Number.isFinite(volume) ? Math.min(200, Math.max(0, volume)) : 100,
+                volume: typeof volume === "number" && Number.isFinite(volume) ? Math.min(100, Math.max(0, volume)) : 100,
             }]);
         }
     }
     return Object.fromEntries(results);
 }
 
-function syncRules(): void {
-    audio.clearRules();
-    const pack = String(settings.store.soundpack || "");
-    if (pack) {
-        for (const sound of soundTypes) {
-            for (const name of [sound.id, ...(sound.seasonal ?? [])]) {
-                const target = resolveSoundpackTarget(pack, sound, name);
-                if (target !== name) {
-                    audio.setSoundRemap(`/${name}.`, target);
-                }
-            }
-        }
-    }
-    for (const [id, override] of Object.entries(overrides)) {
-        if (!override.enabled) continue;
-        const sound = names.get(id);
-        const patterns = sound
-            ? [sound.id, ...(sound.seasonal ?? [])].map(name => `/${name}.`)
-            : [id];
-        if (override.volume !== 100) {
-            const scale = override.volume / 100;
-            for (const match of patterns) audio.setSoundVolume(match, scale);
-        }
-        if (override.selectedSound === "custom") {
-            if (override.url) {
-                for (const match of patterns) audio.setUrlRewrite(match, override.url);
-            }
-        } else if (override.selectedSound !== "default") {
-            for (const match of patterns) audio.setSoundRemap(match, override.selectedSound);
-        }
-    }
-}
-
 function save(next: Overrides): void {
     overrides = next;
     storage.set(OVERRIDES_KEY, overrides as unknown as Equicord.Json);
-    syncRules();
 }
 
 function updateOverride(patch: Partial<Override>): void {
@@ -126,35 +90,6 @@ function resolveSoundpackTarget(pack: string, sound: (typeof soundTypes)[number]
         if (pack === "discodo") return "discodo";
     }
     return currentName;
-}
-
-function rewriteSound({ url, volume }: { url: string; volume: number }) {
-    const match = /\/([^/?#]+)\.[a-z0-9]+(?:[?#]|$)/i.exec(url);
-    const sound = match && names.get(match[1]);
-    if (!match || !sound) return;
-    heardUrls.set(sound.id, url);
-
-    let resolvedUrl = url;
-    const pack = settings.store.soundpack;
-    const target = resolveSoundpackTarget(pack, sound, match[1]);
-    if (target !== match[1]) {
-        resolvedUrl = url.replace(`/${match[1]}.`, `/${target}.`);
-    }
-
-    const override = overrides[sound.id];
-    if (override?.enabled) {
-        const nextVolume = (override.volume / 100) * volume;
-        if (override.selectedSound === "custom") {
-            if (override.url) return { url: override.url, volume: nextVolume };
-            return;
-        }
-        if (override.selectedSound !== "default") {
-            return { url: url.replace(`/${match[1]}.`, `/${override.selectedSound}.`), volume: nextVolume };
-        }
-        return { url: resolvedUrl, volume: nextVolume };
-    }
-
-    if (resolvedUrl !== url) return { url: resolvedUrl };
 }
 
 async function performAction(action: string, value?: string): Promise<void> {
@@ -179,38 +114,16 @@ async function performAction(action: string, value?: string): Promise<void> {
         }
         case "volume": {
             const volume = Number(value);
-            if (!value?.trim() || !Number.isFinite(volume) || volume < 0 || volume > 200) {
-                throw new Error("Enter a volume from 0 to 200.");
+            if (!value?.trim() || !Number.isFinite(volume) || volume < 0 || volume > 100) {
+                throw new Error("Enter a volume from 0 to 100.");
             }
             updateOverride({ volume });
             break;
         }
-        case "preview": {
-            const override = overrides[activeSound];
-            let url: string | undefined;
-            let volume = 1;
-            if (!override?.enabled) {
-                url = heardUrls.get(activeSound);
-            } else if (override.selectedSound === "custom") {
-                url = override.url || undefined;
-                volume = override.volume / 100;
-            } else if (override.selectedSound !== "default") {
-                const baseUrl = heardUrls.get(activeSound);
-                if (baseUrl) {
-                    const match = /\/([^/?#]+)\.[a-z0-9]+(?:[?#]|$)/i.exec(baseUrl);
-                    url = match ? baseUrl.replace(`/${match[1]}.`, `/${override.selectedSound}.`) : baseUrl;
-                }
-                volume = override.volume / 100;
-            } else {
-                url = heardUrls.get(activeSound);
-                volume = override.volume / 100;
-            }
-            if (!url) throw new Error("Set a custom HTTPS URL or let the original sound play first.");
+        case "preview":
             previewPlayer?.delete();
-            previewPlayer = audio.createPlayer(url, { volume });
-            previewPlayer.play();
+            previewPlayer = audio.playAudio(activeSound);
             break;
-        }
         case "stop":
             previewPlayer?.stop();
             break;
@@ -245,7 +158,7 @@ async function performAction(action: string, value?: string): Promise<void> {
             const enabled = entries.filter(([, o]) => o.enabled);
             log.info("[CustomSounds] === DEBUG INFO ===");
             log.info(`[CustomSounds] Soundpack: ${settings.store.soundpack || "Discord Default"}`);
-            log.info(`[CustomSounds] Enabled overrides: ${enabled.length} / ${entries.length} stored (${heardUrls.size} heard URLs)`);
+            log.info(`[CustomSounds] Enabled overrides: ${enabled.length} / ${entries.length} stored`);
             for (const [id, o] of enabled) {
                 log.info(`[CustomSounds] ${id}:`, o);
             }
@@ -263,7 +176,6 @@ const settings = definePluginSettings({
     soundpack: {
         type: OptionType.SELECT,
         description: "Soundpack to use instead of the one set in Discord.",
-        onChange: () => syncRules(),
         options: [
             { label: "Discord Default", value: "", default: true },
             { label: "Classic", value: "classic" },
@@ -305,7 +217,7 @@ const settings = definePluginSettings({
                     { type: "switch", id: "cs-enabled", label: `Enable override for ${sound.name}`, value: override.enabled, action: "enabled" },
                     { type: "select", id: "cs-source", value: override.selectedSound, options: sourceOptions, disabled: !override.enabled, action: "source" },
                     { type: "input", id: "cs-url", value: override.url, placeholder: "HTTPS audio URL", action: "url" },
-                    { type: "input", id: "cs-volume", value: String(override.volume), placeholder: "Volume percent (0–200)", action: "volume" },
+                    { type: "input", id: "cs-volume", value: String(override.volume), placeholder: "Volume percent (0 to 100)", action: "volume" },
                     {
                         type: "row",
                         gap: 8,
@@ -338,23 +250,32 @@ definePlugin({
     ],
     settings,
 
+    audioProcessor(data) {
+        const sound = names.get(data.audio);
+        if (!sound) return;
+        data.audio = resolveSoundpackTarget(String(settings.store.soundpack || ""), sound, data.audio);
+        const override = overrides[sound.id];
+        if (!override?.enabled) return;
+        if (override.selectedSound === "custom") {
+            if (!override.url) return;
+            data.audio = override.url;
+        } else if (override.selectedSound !== "default") {
+            data.audio = override.selectedSound;
+        }
+        data.volume *= override.volume / 100;
+    },
+
     start() {
         try {
             overrides = normalize(storage.get(OVERRIDES_KEY, {}));
         } catch {
             overrides = {};
         }
-        unregister = audio.registerProcessor("sounds", rewriteSound);
-        syncRules();
     },
 
     stop() {
         previewPlayer?.delete();
         previewPlayer = undefined;
-        unregister?.();
-        unregister = undefined;
-        heardUrls.clear();
-        audio.clearRules();
     },
 
     commands: [{
@@ -381,8 +302,8 @@ definePlugin({
                 return { reply: "Usage: /customsound set <sound> <https-url> [volume]" };
             }
             const volume = level === undefined ? 100 : Number(level);
-            if (!Number.isFinite(volume) || volume < 0 || volume > 200) {
-                return { reply: "Enter a volume from 0 to 200." };
+            if (!Number.isFinite(volume) || volume < 0 || volume > 100) {
+                return { reply: "Enter a volume from 0 to 100." };
             }
             save({ ...overrides, [name]: { enabled: true, selectedSound: "custom", url, volume } });
             return { reply: `Custom sound override saved for "${name}".` };

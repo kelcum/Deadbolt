@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, native, audio, messages } = equicord;
+const { OptionType, definePlugin, definePluginSettings, audio, messages } = equicord;
 
 const BASE_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/keyboardSounds";
 const TYPING_URL_RE = /^\/channels\/\d+\/typing(?:\?|$)/;
@@ -31,7 +31,7 @@ const packs: Record<PackName, PackDef> = {
 
 let activeVolume = 100;
 let activePack: PackName = "operagx";
-let activeSounds: Record<SoundCategory, string[]> = {
+let activeSounds: Record<SoundCategory, Equicord.AudioPlayer[]> = {
     others: [],
     backspaces: [],
     enters: [],
@@ -40,6 +40,7 @@ let activeSounds: Record<SoundCategory, string[]> = {
 };
 
 function clearSounds(): void {
+    for (const players of Object.values(activeSounds)) for (const player of players) player.delete();
     activeSounds = { others: [], backspaces: [], enters: [], caps: [], arrows: [] };
 }
 
@@ -51,22 +52,21 @@ function assignSounds(volume: number, packName: PackName): void {
     for (const cat of ["others", "backspaces", "enters", "caps", "arrows"] as const) {
         const files = pack[cat];
         if (files?.length) {
-            activeSounds[cat] = files.map(f => `${BASE_URL}/${activePack}/${f}`);
+            activeSounds[cat] = files.map(f => audio.createAudioPlayer(`${BASE_URL}/${activePack}/${f}`, {
+                volume: activeVolume,
+                preload: true,
+                persistent: true,
+            }));
         }
     }
 }
 
 function playSound(category: SoundCategory = "others"): void {
-    const vol = Math.max(0, Math.min(100, Number(settings.store.volume) || 0)) / 100;
-    if (!vol) return;
     if (!activeSounds.others.length) {
         assignSounds(settings.store.volume, settings.store.soundPack);
     }
-    const urls = activeSounds[category].length ? activeSounds[category] : activeSounds.others;
-    if (!urls.length) return;
-    const url = urls[Math.floor(Math.random() * urls.length)];
-    const resolved = audio.resolve(url, { volume: vol });
-    native.playAudio?.(resolved.url, resolved.volume);
+    const players = activeSounds[category].length ? activeSounds[category] : activeSounds.others;
+    players[Math.floor(Math.random() * players.length)]?.restart();
 }
 
 const settings = definePluginSettings({
