@@ -31,6 +31,25 @@ struct Row {
 
 static REPORT: Mutex<Option<(&'static str, Vec<Row>)>> = Mutex::new(None);
 
+#[cfg(windows)]
+pub(crate) fn enable_capture() {
+    // Phoenix's default filter already includes startup. Keep any explicit startup directive.
+    let filter = ["DISCORD_DESKTOP_LOG", "RUST_LOG"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|value| !value.trim().is_empty()));
+    if let Some(filter) = filter {
+        let has_startup = filter.split(',').any(|directive| {
+            directive
+                .split('=')
+                .next()
+                .is_some_and(|target| target.trim() == "startup")
+        });
+        if !has_startup {
+            std::env::set_var("DISCORD_DESKTOP_LOG", format!("{filter},startup=info"));
+        }
+    }
+}
+
 fn refresh() {
     *REPORT.lock().unwrap_or_else(|err| err.into_inner()) = None;
 }
@@ -182,7 +201,10 @@ fn latest_launch(file: &mut (impl Read + Seek)) -> io::Result<u64> {
 }
 
 fn load() -> io::Result<Trace> {
-    let path = crate::phoenix_home()
+    let path = std::env::var_os("LIBDISCORD_DATA_DIR")
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(crate::phoenix_home)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "The Phoenix log directory is unavailable."))?
         .join("logs/discord-desktop.log");
     let trace = read_trace(File::open(path)?, std::process::id())?;

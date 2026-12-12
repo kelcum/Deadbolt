@@ -353,6 +353,7 @@ pub extern "system" fn DllMain(_module: *mut std::ffi::c_void, reason: u32, _res
         if is_crash_reporter() {
             std::thread::spawn(|| log(CRASH_REPORTER_IDLE));
         } else if first_loader_in_this_process() {
+            components::settings::tabs::startup_timings::enable_capture();
             patches::relaunch::wait_for_previous();
             attach();
         } else {

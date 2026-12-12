@@ -1361,9 +1361,11 @@ pub fn is_guild_owner(guild_id: u64, user_id: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::settings_model::tests::LOCK;
 
     #[test]
     fn member_list_rows_bring_the_activities_of_members_but_not_of_bots() {
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
         reset();
         let member = |id: &str, bot: bool, name: &str| {
             json!({ "member": {
@@ -1389,6 +1391,7 @@ mod tests {
 
     #[test]
     fn a_guild_owner_is_known_from_ready_and_forgotten_on_delete() {
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
         reset();
         ingest(
             "READY",
