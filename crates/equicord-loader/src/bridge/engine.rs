@@ -545,6 +545,12 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         })?,
     )?;
     host.set(
+        "dispatchLocal",
+        Function::new(ctx.clone(), |event: String, data: String| {
+            crate::api::gateway::dispatch_local(&event, &data).err()
+        })?,
+    )?;
+    host.set(
         "listCommands",
         Function::new(ctx.clone(), || crate::api::commands::list().to_string())?,
     )?;
