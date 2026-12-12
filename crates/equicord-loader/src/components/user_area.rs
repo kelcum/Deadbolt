@@ -1604,6 +1604,15 @@ fn user_area_button(g: &Gpui, entry: &crate::api::extensions::ExtensionEntry) ->
     let btn = if let (Some(icon_path), false) = (icon, show_label) {
         let tooltip = intern(&short_label(entry, 32));
         let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
+        let (icon_path, slashed) = match (entry.owner.as_str(), icon_path, slashed) {
+            ("GameActivityToggle", "icons/GameController.svg", true) => {
+                (crate::components::artwork::GAME_CONTROLLER_SLASH, false)
+            }
+            ("GameActivityToggle", "icons/GameController.svg", false) => {
+                (crate::components::artwork::GAME_CONTROLLER, false)
+            }
+            _ => (icon_path, slashed),
+        };
         g.slot_icon_button_slashed(
             arg,
             tooltip,

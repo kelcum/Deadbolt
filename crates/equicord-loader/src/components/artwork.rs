@@ -20,8 +20,10 @@ pub const MODIFIED_BADGE: &str = "equicord/settings/modified-badge.png";
 pub const USERPLUGIN_BADGE: &str = "equicord/settings/userplugin-badge.png";
 pub const CHEVRON_RIGHT: &str = "equicord/settings/chevron-right.svg";
 pub const PAINTBRUSH: &str = "equicord/settings/paintbrush.svg";
+pub const GAME_CONTROLLER: &str = "equicord/user-area/game-controller.svg";
+pub const GAME_CONTROLLER_SLASH: &str = "equicord/user-area/game-controller-slash.svg";
 // Equicord SpecialCard artwork from sticker 1311070116305436712, wrapped for GPUI.
-static ASSETS: [(&str, &[u8]); 14] = [
+static ASSETS: [(&str, &[u8]); 16] = [
     (DONATIONS, include_bytes!("../assets/donation-pattern.svg")),
     (CONTRIBUTIONS, include_bytes!("../assets/contribution-pattern.svg")),
     (DONOR_EMOJI, include_bytes!("../assets/donor-emoji.png")),
@@ -36,6 +38,11 @@ static ASSETS: [(&str, &[u8]); 14] = [
     (USERPLUGIN_BADGE, include_bytes!("../assets/userplugin-badge.png")),
     (CHEVRON_RIGHT, include_bytes!("../assets/chevron-right.svg")),
     (PAINTBRUSH, include_bytes!("../assets/paintbrush-icon.svg")),
+    (GAME_CONTROLLER, include_bytes!("../assets/game-controller.svg")),
+    (
+        GAME_CONTROLLER_SLASH,
+        include_bytes!("../assets/game-controller-slash.svg"),
+    ),
 ];
 // Images fetched at run time, such as plugin author avatars.
 static RUNTIME: RwLock<Vec<(&str, &[u8])>> = RwLock::new(Vec::new());
