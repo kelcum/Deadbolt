@@ -950,8 +950,18 @@ impl Reader<'_> {
         match rbp_write(&mut self.info, ins) {
             RbpWrite::Untouched => {}
             RbpWrite::Replaced => self.frame.base = FramePointer::Absent,
-            RbpWrite::Unfollowed if self.landing(base_before) == FramePointer::Absent => {}
-            RbpWrite::Unfollowed => return Err(Refusal::UnfollowedFramePointerWrite(at).into()),
+            RbpWrite::Unfollowed => {
+                let step = (ins.mnemonic() == Mnemonic::Add
+                    && is_register(ins, 0, Register::RBP)
+                    && ins.op1_kind() == OpKind::Register)
+                    .then(|| self.constants.get(ins.op1_register()))
+                    .flatten();
+                match (self.landing(base_before), step.as_ref().map(Values::get)) {
+                    (FramePointer::Absent, _) => {}
+                    (FramePointer::At(base), Some(&[step])) => self.frame.base = FramePointer::At(base - step),
+                    _ => return Err(Refusal::UnfollowedFramePointerWrite(at).into()),
+                }
+            }
         }
         let constants = self.constants;
         self.constants = constants.after(self.abi, &mut self.info, ins);
@@ -2292,6 +2302,23 @@ mod tests {
             0x55, 0x48, 0x89, 0xE5, 0x48, 0x89, 0xFD, 0x48, 0x8B, 0x45, 0x10, 0x5D, 0xC3,
         ];
         assert_eq!(read(&code, 0x1000, Abi::SysV, no_probe), Ok(6));
+    }
+
+    #[test]
+    fn a_known_register_added_to_the_frame_pointer_moves_it() {
+        let code = [
+            &[0x55, 0x48, 0x89, 0xE5][..],
+            &[0xBE, 0x08, 0x00, 0x00, 0x00],
+            &[0x48, 0x01, 0xF5],
+            &[0x48, 0x8B, 0x45, 0x08, 0x5D, 0xC3],
+        ]
+        .concat();
+        assert_eq!(read(&code, 0x1000, Abi::SysV, no_probe), Ok(7));
+        let unknown = [&code[..4], &code[9..]].concat();
+        assert_eq!(
+            read(&unknown, 0x1000, Abi::SysV, no_probe),
+            Err(Refusal::UnfollowedFramePointerWrite(0x1004))
+        );
     }
 
     #[test]
