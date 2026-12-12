@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 #[cfg(windows)]
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Code, Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 
 use crate::plugins::{Dev, Plugin};
 #[cfg(target_arch = "aarch64")]
@@ -114,23 +114,18 @@ fn locate_header_menu(image: &Image) -> Result<(usize, usize), String> {
         let code = decode(image, start, end - start)
             .map(|code| code.into_iter().collect::<Vec<_>>())
             .ok_or("header render unmapped")?;
-        let is_byte_test = |ins: &Instruction| {
-            ins.mnemonic() == Mnemonic::Test
-                && ins.op0_kind() == OpKind::Register
-                && ins.op1_kind() == OpKind::Register
-                && ins.op0_register() == ins.op1_register()
-                && ins.op0_register().size() == 1
-        };
-        let is_rbp_save = |ins: &Instruction| {
-            ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Memory && ins.memory_base() == Register::RBP
-        };
-        let gates = (1..code.len())
-            .filter_map(|i| {
-                let branch = &code[i];
+        let gates = code
+            .windows(3)
+            .filter_map(|part| {
+                let [test, save, branch] = part else { return None };
                 let branch_at = branch.ip() as usize;
-                let has_test = is_byte_test(&code[i - 1])
-                    || (i >= 2 && is_byte_test(&code[i - 2]) && is_rbp_save(&code[i - 1]));
-                if !has_test
+                if test.mnemonic() != Mnemonic::Test
+                    || test.op0_kind() != OpKind::Register
+                    || test.op0_register() != test.op1_register()
+                    || test.op0_register().size() != 1
+                    || save.mnemonic() != Mnemonic::Mov
+                    || save.op0_kind() != OpKind::Memory
+                    || save.memory_base() != Register::RBP
                     || !matches!(branch.code(), Code::Je_rel8_64 | Code::Je_rel32_64)
                     || !(at.saturating_sub(0x100)..at).contains(&branch_at)
                 {
@@ -141,9 +136,9 @@ fn locate_header_menu(image: &Image) -> Result<(usize, usize), String> {
                     return None;
                 }
                 // A hidden button skips the entire native popout construction.
-                let skips_menu = decode(image, skip, (last_popout - skip).min(0x80))?
+                let skips_menu = decode(image, skip, (last_popout - skip).min(0x60))?
                     .into_iter()
-                    .take(12)
+                    .take(8)
                     .any(|ins| {
                         ins.mnemonic() == Mnemonic::Jmp
                             && ins.op0_kind() == OpKind::NearBranch64

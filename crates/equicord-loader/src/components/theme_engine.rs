@@ -307,40 +307,12 @@ pub fn locate_theme_engine(image: &Image) -> Result<ThemeEngineTargets, String> 
     })
 }
 
-fn getter_inlines_scopes(image: &Image, getter: usize) -> bool {
-    if !image.arm64 {
-        return false;
-    }
-    let Some(bounds) = image.function_bounds(getter) else {
-        return false;
-    };
-    let insns = decode_arm64_insns(image, bounds);
-    let has_stride = insns
-        .iter()
-        .any(|ins| matches!(ins, crate::utils::arm64::Ins::Mov { imm: 0x180, .. }));
-    let has_top_pop = insns.iter().any(|ins| {
-        matches!(
-            ins,
-            crate::utils::arm64::Ins::Add {
-                imm: -0x180,
-                flags: true,
-                ..
-            }
-        )
-    });
-    has_stride && has_top_pop
-}
-
 // The wrapper is the getter caller with the most callers, and its first call is `try_global::<Scopes>`.
-fn locate_wrapper(image: &Image, getter: usize) -> Result<Option<(usize, usize)>, String> {
-    if getter_inlines_scopes(image, getter) {
-        return Ok(None);
-    }
+fn locate_wrapper(image: &Image, getter: usize) -> Result<(usize, usize), String> {
     let (wrapper, callers) = image
         .callers(getter)
         .into_iter()
         .filter_map(|site| image.function_start(site))
-        .filter(|&wrapper| !image.arm64 || image.function_bounds(wrapper).is_some_and(|(s, e)| e - s > 4))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .map(|wrapper| (wrapper, image.callers(wrapper).len()))
@@ -357,7 +329,7 @@ fn locate_wrapper(image: &Image, getter: usize) -> Result<Option<(usize, usize)>
         .map(|&(_, scopes)| scopes)
         .filter(|&scopes| scopes != getter)
         .ok_or_else(|| format!("the ManaTheme wrapper at {wrapper:#x} does not read the theme scopes first"))?;
-    Ok(Some((wrapper, scopes)))
+    Ok((wrapper, scopes))
 }
 
 fn extract_palette_offset(image: &Image, (bs, be): (usize, usize)) -> Option<usize> {
@@ -1143,10 +1115,7 @@ pub fn install(image: &Image) -> String {
                 targets.layout.palette_size,
             );
             msg.push_str(
-                &match locate_wrapper(image, targets.mana_theme_current).and_then(|found| {
-                    let Some((wrapper, scopes)) = found else {
-                        return Ok(None);
-                    };
+                &match locate_wrapper(image, targets.mana_theme_current).and_then(|(wrapper, scopes)| {
                     if !image.arm64 {
                         crate::utils::arguments::forwards(image, wrapper, 1)
                             .map_err(|refusal| refusal.describe("the wrapper"))?;
@@ -1157,10 +1126,9 @@ pub fn install(image: &Image) -> String {
                         Hook::install(wrapper, mana_theme_wrapper_detour as *const () as usize, &WRAPPER_TRAMP)
                     }?;
                     std::mem::forget(hook);
-                    Ok(Some(wrapper))
+                    Ok(wrapper)
                 }) {
-                    Ok(Some(wrapper)) => format!(" - wrapper={:#x}", wrapper - image.base),
-                    Ok(None) => " - scopes inline".to_owned(),
+                    Ok(wrapper) => format!(" - wrapper={:#x}", wrapper - image.base),
                     Err(err) => format!(" - wrapper off: {err}"),
                 },
             );
@@ -1173,7 +1141,7 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::pins::{Address, Offset, Pins, Size};
+    use crate::utils::pins::{Offset, Pins, Size};
 
     const CANARY_LAYOUT: ThemeLayout = ThemeLayout {
         static_theme_size: 0xc28,
@@ -1281,13 +1249,13 @@ mod tests {
         assert!(targets.base_palette_for_theme > image.base);
         assert!(targets.palette_mix > image.base);
         assert_ne!(targets.base_palette_for_theme, targets.palette_mix);
-        let wrapper = locate_wrapper(&image, targets.mana_theme_current).expect("ManaTheme wrapper");
+        let (wrapper, scopes) = locate_wrapper(&image, targets.mana_theme_current).expect("ManaTheme wrapper");
         let mut pins = Pins::open(&image, "theme_engine");
         pins.address("mana_theme_current", targets.mana_theme_current);
         pins.address("base_palette_for_theme", targets.base_palette_for_theme);
         pins.address("palette_mix", targets.palette_mix);
-        pins.pin("wrapper", wrapper.map(|(w, _)| Address(w - image.base)));
-        pins.pin("scopes", wrapper.map(|(_, s)| Address(s - image.base)));
+        pins.address("wrapper", wrapper);
+        pins.address("scopes", scopes);
         pins.pin("static_theme_size", Size(targets.layout.static_theme_size));
         pins.pin("palette_offset", Offset(targets.layout.palette_offset));
         pins.pin("palette_size", Size(targets.layout.palette_size));
@@ -1308,11 +1276,8 @@ mod tests {
             pins.address("palette_mix", targets.palette_mix);
             crate::utils::arguments::forwards(&image, targets.mana_theme_current, 2)
                 .unwrap_or_else(|refusal| panic!("{}", refusal.describe(variable)));
-            let Some((wrapper, scopes)) =
-                locate_wrapper(&image, targets.mana_theme_current).unwrap_or_else(|err| panic!("{variable}: {err}"))
-            else {
-                panic!("{variable}: ManaTheme wrapper missing");
-            };
+            let (wrapper, scopes) =
+                locate_wrapper(&image, targets.mana_theme_current).unwrap_or_else(|err| panic!("{variable}: {err}"));
             pins.address("wrapper", wrapper);
             pins.address("scopes", scopes);
             pins.pin("static_theme_size", Size(targets.layout.static_theme_size));
