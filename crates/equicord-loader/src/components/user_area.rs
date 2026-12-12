@@ -27,6 +27,8 @@ static USER_AREA_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
 static RENDER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
+static RENDER_WINDOW: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
 static PANELS_CHILD_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
 static PANELS_CHILD_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -39,8 +41,8 @@ const HOST: &[u8] = b"user-panels-host";
 const HOST_ARGUMENTS: usize = 3;
 #[cfg(target_arch = "x86_64")]
 const CONTROLS_ARGUMENTS: usize = 8;
-#[cfg(target_arch = "x86_64")]
-const RENDER_ARGUMENTS: usize = 5;
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+const RENDER_ARGUMENTS: usize = 7;
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 static GAME_ACTIVITY_MENU_OPEN: AtomicBool = AtomicBool::new(false);
@@ -353,7 +355,7 @@ fn locate(image: &Image) -> Result<Site, String> {
         .calls_in(site, end)
         .into_iter()
         .rev()
-        .find(|&(call, target)| image.callers(target) == [call])
+        .find(|&(call, target)| image.function_start(target) == Some(target) && image.callers(target) == [call])
         .map(|(_, target)| Site::LastChild(target, render))
         .ok_or_else(|| "no call after the user-panels-host reference has a caller of its own".to_owned())
 }
@@ -1672,15 +1674,27 @@ fn attach_overlays(out: *mut Div) {
 }
 
 #[cfg(target_arch = "x86_64")]
-extern "C-unwind" fn render_detour(out: usize, a: usize, b: usize, window: *mut c_void, cx: usize) -> usize {
+extern "C-unwind" fn render_detour(out: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
     // SAFETY: set before the entry is patched.
-    let original: extern "C-unwind" fn(usize, usize, usize, *mut c_void, usize) -> usize =
+    let original: extern "C-unwind" fn(usize, usize, usize, usize, usize, usize, usize) -> usize =
         unsafe { core::mem::transmute(RENDER_TRAMP.load(Ordering::Acquire)) };
     if gpui::is_ready() {
-        Gpui::capture_user_panels_view(window);
+        let window = [out, a, b, c, d, e, f][RENDER_WINDOW.load(Ordering::Relaxed)];
+        Gpui::capture_user_panels_view(window as *mut c_void);
     }
     PANELS_CHILD_LEFT.store(PANELS_CHILD_CALLS.load(Ordering::Relaxed), Ordering::Release);
-    original(out, a, b, window, cx)
+    original(out, a, b, c, d, e, f)
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn render_window(image: &Image, render: usize) -> Result<usize, crate::utils::arguments::Refusal> {
+    use crate::utils::arguments::{self, Refusal};
+    let registers = arguments::abi(image)?.registers();
+    match arguments::forwards(image, render, RENDER_ARGUMENTS) {
+        Ok(()) => Ok(RENDER_ARGUMENTS - 2),
+        Err(Refusal::Fewer { found, .. }) if found > registers => Ok(found - 2),
+        Err(refusal) => Err(refusal),
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1765,16 +1779,19 @@ pub fn install(image: &Image) -> String {
     };
     #[cfg(target_arch = "x86_64")]
     let render = match render {
-        Ok(render) => match crate::utils::arguments::forwards(image, render, RENDER_ARGUMENTS) {
-            // SAFETY: `render` starts the user panels render, and the detour forwards every argument the check
-            // counted.
-            Ok(()) => match unsafe { Hook::install(render, render_detour as *const () as usize, &RENDER_TRAMP) } {
-                Ok(hook) => {
-                    std::mem::forget(hook);
-                    format!(", its render at {:#x}", render - image.base)
+        Ok(render) => match render_window(image, render) {
+            Ok(window) => {
+                RENDER_WINDOW.store(window, Ordering::Relaxed);
+                // SAFETY: `render` starts the user panels render, and the detour forwards every argument the
+                // check counted.
+                match unsafe { Hook::install(render, render_detour as *const () as usize, &RENDER_TRAMP) } {
+                    Ok(hook) => {
+                        std::mem::forget(hook);
+                        format!(", its render at {:#x}", render - image.base)
+                    }
+                    Err(err) => format!(", render hook failed at {render:#x}: {err}"),
                 }
-                Err(err) => format!(", render hook failed at {render:#x}: {err}"),
-            },
+            }
             Err(refusal) => format!(", {}", refusal.describe("the user panels render")),
         },
         Err(err) => format!(", {err}"),
@@ -1785,7 +1802,7 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::pins::{Address, Count, Pins};
+    use crate::utils::pins::{Address, Count, Index, Pins};
 
     #[test]
     fn locates_user_area_hook() {
@@ -1808,6 +1825,9 @@ mod tests {
                 Site::LastChild(target, render) => {
                     pins.address("last_child", target);
                     pins.address("render", render);
+                    if !image.arm64 {
+                        pins.pin("render_window", render_window(&image, render).ok().map(Index));
+                    }
                 }
             }
         }
@@ -1827,20 +1847,12 @@ mod tests {
                             Ok(()),
                             "{variable}"
                         );
-                        assert_eq!(
-                            crate::utils::arguments::forwards(&image, render, 5),
-                            Ok(()),
-                            "{variable}"
-                        );
+                        assert!(render_window(&image, render).is_ok(), "{variable}");
                     }
                     (target, 8)
                 }
                 Site::LastChild(target, render) => {
-                    assert_eq!(
-                        crate::utils::arguments::forwards(&image, render, 5),
-                        Ok(()),
-                        "{variable}"
-                    );
+                    assert!(render_window(&image, render).is_ok(), "{variable}");
                     (target, 3)
                 }
             };

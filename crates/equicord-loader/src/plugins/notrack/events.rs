@@ -1,16 +1,18 @@
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use iced_x86::{Code, Decoder, DecoderOptions};
+use iced_x86::{Code, ConditionCode, Decoder, DecoderOptions, Register};
 
 use super::BADGES;
 use crate::api::settings_model::{self, ANALYTICS};
-use crate::utils::arguments;
+use crate::utils::arguments::{self, Abi, Refusal};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
 static GATE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static TRACK_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static GATE_INLINED: AtomicBool = AtomicBool::new(false);
+static NO_ANALYTICS: [u64; 0x200] = [0; 0x200];
 
 thread_local! {
     static SKIP_NEXT: Cell<bool> = const { Cell::new(false) };
@@ -18,9 +20,23 @@ thread_local! {
 
 type Gate = extern "C-unwind" fn(usize, *const u8, usize) -> bool;
 #[cfg(not(target_arch = "aarch64"))]
-type Track = extern "C-unwind" fn(usize, usize, usize, *const u8, usize, *const u64, usize, usize, usize) -> usize;
+type Track = extern "C-unwind" fn(
+    usize,
+    usize,
+    usize,
+    *const u8,
+    usize,
+    *const u64,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+) -> usize;
 const GATE_ARGUMENTS: usize = 3;
-const TRACK_ARGUMENTS: usize = 9;
+const TRACK_ARGUMENTS: usize = 13;
 
 // The properties are a serde_json Value with preserve_order. An Object keeps its entries
 // Vec at +0, the other variants store 1 << 63 | variant there. An entry is 0x68 bytes:
@@ -80,16 +96,24 @@ extern "C-unwind" fn track_detour(
     a: usize,
     b: usize,
     c: usize,
+    d: usize,
+    e: usize,
+    f: usize,
+    g: usize,
 ) -> usize {
     // The tracker asks the gate before anything else, so it reads this skip.
     // SAFETY: the event name is a &str.
-    SKIP_NEXT.set(blocked(
-        unsafe { std::slice::from_raw_parts(name, len) },
-        Some(properties),
-    ));
+    let skip = blocked(unsafe { std::slice::from_raw_parts(name, len) }, Some(properties));
+    let inlined = GATE_INLINED.load(Ordering::Acquire);
+    SKIP_NEXT.set(skip && !inlined);
+    let analytics = if skip && inlined {
+        NO_ANALYTICS.as_ptr() as usize
+    } else {
+        analytics
+    };
     // SAFETY: set before the entry is patched.
     let original: Track = unsafe { std::mem::transmute(TRACK_TRAMP.load(Ordering::Acquire)) };
-    original(out, analytics, flag, name, len, properties, a, b, c)
+    original(out, analytics, flag, name, len, properties, a, b, c, d, e, f, g)
 }
 
 // On AArch64, the 8 non-sret arguments arrive in x0..x7 and indirect return `out` arrives in x8.
@@ -133,7 +157,7 @@ extern "C-unwind" fn eq_track_detour(out: *mut u8, args: *const [usize; 8]) -> c
     unsafe { crate::utils::arm64::call_sret(tramp, out, args) }
 }
 
-fn locate(image: &Image) -> Result<[usize; 2], String> {
+fn locate(image: &Image) -> Result<([usize; 2], bool), String> {
     let unique = |name: &str, mut found: Vec<usize>| {
         found.sort_unstable();
         found.dedup();
@@ -147,13 +171,12 @@ fn locate(image: &Image) -> Result<[usize; 2], String> {
         .into_iter()
         .flat_map(|name| image.pointer_refs(name))
         .filter(|&entry| image.read(entry + 8, 8) == Some(&20usize.to_le_bytes()[..]));
-    let gate = unique(
-        "event gate",
-        lists
-            .flat_map(|list| image.lea_refs(list))
-            .filter_map(|site| image.function_start(site))
-            .collect(),
-    )?;
+    let mut functions: Vec<usize> = lists
+        .flat_map(|list| image.lea_refs(list))
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    functions.sort_unstable();
+    functions.dedup();
     // The Linux build calls through GOT slots as well as directly.
     let calls = |function: usize| {
         let Some((start, end)) = image.function_bounds(function) else {
@@ -179,60 +202,114 @@ fn locate(image: &Image) -> Result<[usize; 2], String> {
             })
             .collect::<Vec<_>>()
     };
-    let launch = unique(
-        "launch_game tracking",
-        image
-            .find(b"launch_game")
-            .into_iter()
-            .flat_map(|name| image.lea_refs(name))
-            .filter_map(|site| image.function_start(site))
-            .filter(|&function| calls(function).contains(&gate))
-            .collect(),
-    )?;
-    let callees = calls(launch);
-    let direct: Vec<usize> = callees
-        .iter()
-        .copied()
-        .filter(|&target| target != gate && calls(target).contains(&gate))
-        .collect();
-    // Windows 61a206dc reaches the tracker through a wrapper that takes the same arguments.
-    let track = unique(
-        "event tracker",
-        if direct.is_empty() {
-            callees
-                .into_iter()
-                .filter(|&target| {
-                    target != gate
-                        && calls(target)
-                            .into_iter()
-                            .any(|inner| inner != gate && calls(inner).contains(&gate))
+    let inlined = functions.len() > 1;
+    let (gate, track) = if inlined {
+        let track = unique(
+            "event tracker",
+            functions
+                .iter()
+                .copied()
+                .filter(|&function| {
+                    functions
+                        .iter()
+                        .any(|&other| other != function && calls(other).contains(&function))
                 })
-                .collect()
-        } else {
-            direct
-        },
-    )?;
-    // On AArch64, `out` is in x8 rather than counted among the 8 GP arg registers x0..x7.
-    let track_args = if image.arm64 {
-        TRACK_ARGUMENTS - 1
+                .collect(),
+        )?;
+        let checks = calls(track);
+        let gate = unique(
+            "event gate",
+            functions
+                .iter()
+                .copied()
+                .filter(|&function| matches!(calls(function)[..], [check] if checks.contains(&check)))
+                .collect(),
+        )?;
+        if image.arm64 {
+            return Err("notrack: event gate inlined into the tracker, no arm64 detour for it".to_owned());
+        }
+        let analytics = match arguments::abi(image) {
+            Ok(Abi::Win64) => Register::RDX,
+            _ => Register::RSI,
+        };
+        let (start, end) = image.function_bounds(track).unwrap_or((track, track));
+        let code = image.read(start, end - start).unwrap_or_default();
+        let mut decoder = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE);
+        let read = decoder.iter().find(|ins| {
+            ins.memory_base() == analytics || (0..ins.op_count()).any(|op| ins.op_register(op) == analytics)
+        });
+        let next = decoder.iter().next();
+        let checked = read.zip(next).is_some_and(|(read, next)| {
+            read.code() == Code::Cmp_rm8_imm8
+                && read.memory_base() == analytics
+                && read.memory_index() == Register::None
+                && read.immediate8() == 0
+                && read.memory_displacement64() < size_of_val(&NO_ANALYTICS) as u64
+                && next.condition_code() == ConditionCode::e
+        });
+        if !checked {
+            return Err(format!(
+                "notrack: event tracker at {track:#x} does not test the analytics flag first"
+            ));
+        }
+        (gate, track)
     } else {
-        TRACK_ARGUMENTS
+        let gate = unique("event gate", functions)?;
+        let launch = unique(
+            "launch_game tracking",
+            image
+                .find(b"launch_game")
+                .into_iter()
+                .flat_map(|name| image.lea_refs(name))
+                .filter_map(|site| image.function_start(site))
+                .filter(|&function| calls(function).contains(&gate))
+                .collect(),
+        )?;
+        let callees = calls(launch);
+        let direct: Vec<usize> = callees
+            .iter()
+            .copied()
+            .filter(|&target| target != gate && calls(target).contains(&gate))
+            .collect();
+        // Windows 61a206dc reaches the tracker through a wrapper that takes the same arguments.
+        let track = unique(
+            "event tracker",
+            if direct.is_empty() {
+                callees
+                    .into_iter()
+                    .filter(|&target| {
+                        target != gate
+                            && calls(target)
+                                .into_iter()
+                                .any(|inner| inner != gate && calls(inner).contains(&gate))
+                    })
+                    .collect()
+            } else {
+                direct
+            },
+        )?;
+        (gate, track)
     };
+    // On AArch64, `out` is in x8 rather than counted among the 8 GP arg registers x0..x7.
+    let track_args = if image.arm64 { 8 } else { TRACK_ARGUMENTS };
     for (what, target, forwarded) in [
         ("event gate", gate, GATE_ARGUMENTS),
         ("event tracker", track, track_args),
     ] {
-        arguments::forwards(image, target, forwarded)
-            .map_err(|refusal| refusal.describe(&format!("notrack: {what}")))?;
+        match arguments::forwards(image, target, forwarded) {
+            Ok(()) | Err(Refusal::Fewer { .. }) => {}
+            Err(refusal) => return Err(refusal.describe(&format!("notrack: {what}"))),
+        }
     }
-    Ok([gate, track])
+    Ok(([gate, track], inlined))
 }
 
 pub fn install(image: &Image) -> String {
-    let [gate, track] = match locate(image) {
+    let ([gate, track], inlined) = match locate(image) {
         Ok(found) => found,
         Err(err) => return err,
     };
+    GATE_INLINED.store(inlined, Ordering::Release);
     #[cfg(not(target_arch = "aarch64"))]
     let track_entry = track_detour as *const () as usize;
     #[cfg(target_arch = "aarch64")]
@@ -260,7 +337,7 @@ mod tests {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };
-            let [gate, track] = super::locate(&image).unwrap_or_else(|refusal| panic!("{variable}: {refusal}"));
+            let ([gate, track], _) = super::locate(&image).unwrap_or_else(|refusal| panic!("{variable}: {refusal}"));
             assert_ne!(gate, track, "{variable}");
             let mut pins = Pins::open(&image, "notrack");
             pins.address("gate", gate);

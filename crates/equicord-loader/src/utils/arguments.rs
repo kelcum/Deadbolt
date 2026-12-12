@@ -23,7 +23,7 @@ pub enum Abi {
 }
 
 impl Abi {
-    fn registers(self) -> usize {
+    pub fn registers(self) -> usize {
         match self {
             Abi::Win64 => 4,
             Abi::SysV => 6,

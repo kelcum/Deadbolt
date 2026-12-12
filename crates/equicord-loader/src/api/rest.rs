@@ -801,7 +801,7 @@ mod native {
         pub(crate) execute: usize,
         pub(crate) request: usize,
         pub(crate) insert: usize,
-        pub(crate) to_owned: usize,
+        pub(crate) transport_error: usize,
         pub(crate) response_drop: usize,
         pub(crate) header_iter: usize,
         pub(crate) header_next: usize,
@@ -2697,11 +2697,16 @@ mod native {
             return Err(format!("header insert not unique ({} matches)", inserts.len()));
         };
 
-        // The transport turns this message into its error with a helper that only calls str::to_owned.
+        // The transport turns this message into its error with a helper that takes `(out, &str)`.
         let mut messages: Vec<usize> = image
             .find(b"a host file body needs the host's transport")
             .into_iter()
             .flat_map(|at| image.lea_refs(at))
+            .filter(|&site| {
+                decoded(image, site, site + 7)
+                    .first()
+                    .is_some_and(|lea| lea.op0_register() == Register::RDX)
+            })
             .filter_map(first_call)
             .collect();
         messages.sort_unstable();
@@ -2716,10 +2721,6 @@ mod native {
                 ))
             }
         };
-        let to_owned = match callees(image, message)[..] {
-            [to_owned] => to_owned,
-            ref found => return Err(format!("str::to_owned not found ({} calls)", found.len())),
-        };
 
         let streaming = function(
             image,
@@ -2731,7 +2732,7 @@ mod native {
             Some(at) if at > 0 => calls[at - 1],
             _ => return Err("Client::execute not found".to_owned()),
         };
-        // ASM: the request is moved into execute with `mov ecx, size` and `rep movsb`.
+        // ASM: the request is moved into execute with `mov ecx, size` and `rep movsb`, or `mov r8d, size` and memcpy.
         let (start, end) = image
             .function_bounds(streaming)
             .ok_or("external streaming poll has no unwind info")?;
@@ -2742,7 +2743,9 @@ mod native {
             .ok_or("Client::execute call not found")?;
         let size = code[call.saturating_sub(6)..call]
             .iter()
-            .find(|ins| ins.code() == Code::Mov_r32_imm32 && ins.op0_register() == Register::ECX)
+            .find(|ins| {
+                ins.code() == Code::Mov_r32_imm32 && matches!(ins.op0_register(), Register::ECX | Register::R8D)
+            })
             .map(|ins| ins.immediate32() as usize);
         if size != Some(HTTP_REQUEST * 8) {
             return Err(format!(
@@ -2807,7 +2810,7 @@ mod native {
             execute,
             request,
             insert,
-            to_owned,
+            transport_error: message,
             response_drop,
             header_iter: writer[0],
             header_next: writer[1],
@@ -3098,9 +3101,11 @@ mod native {
                     );
                 }
                 // Phoenix frees the URL, so it has to come from Phoenix's allocator.
-                let to_owned: extern "C-unwind" fn(*mut u64, *const u8, usize) -> *mut u64 =
-                    std::mem::transmute(external.to_owned);
-                to_owned(request.as_mut_ptr().add(0x98 / 8), fetch.url.as_ptr(), fetch.url.len());
+                let transport_error: extern "C-unwind" fn(*mut u64, *const u8, usize) -> *mut u64 =
+                    std::mem::transmute(external.transport_error);
+                let mut error = [0u64; 4];
+                transport_error(error.as_mut_ptr(), fetch.url.as_ptr(), fetch.url.len());
+                put_words(&mut request, 0x98, &error[..3]);
                 put_words(&mut request, 0xd0, &[fetch.method, 0, 0]);
                 if let Some(bytes) = fetch.body.take() {
                     let vtable = BODY_VTABLE.get_or_init(|| {
@@ -3509,7 +3514,7 @@ mod tests {
         pins.address("execute", external.execute);
         pins.address("request", external.request);
         pins.address("insert", external.insert);
-        pins.address("to_owned", external.to_owned);
+        pins.address("transport_error", external.transport_error);
         pins.address("response_drop", external.response_drop);
         pins.address("header_iter", external.header_iter);
         pins.address("header_next", external.header_next);
