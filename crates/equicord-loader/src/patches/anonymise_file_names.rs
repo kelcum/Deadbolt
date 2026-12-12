@@ -14,7 +14,8 @@ use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
-const ROW: usize = 0x2e0;
+const ROW: usize = 0x2c8;
+const OLD_ROW: usize = 0x2e0;
 const BUTTON: usize = 0x58;
 const NAMED_INTEGER: u8 = 5;
 
@@ -23,8 +24,8 @@ static TOGGLED: LazyLock<Mutex<HashMap<u64, bool>>> = LazyLock::new(Mutex::defau
 static CLICKS: LazyLock<Mutex<HashMap<u64, usize>>> = LazyLock::new(Mutex::default);
 static SHOWN: Mutex<Option<(Instant, Vec<u64>)>> = Mutex::new(None);
 
-#[repr(C, align(16))]
-struct Row([u8; ROW]);
+#[repr(C, align(8))]
+struct Row<const SIZE: usize>([u8; SIZE]);
 
 #[repr(C)]
 struct Button {
@@ -116,11 +117,11 @@ fn button(upload: u64) -> Option<Button> {
     })
 }
 
-type AddButton = extern "C-unwind" fn(*mut Row, *mut Button) -> Row;
+type AddButton<const SIZE: usize> = extern "C-unwind" fn(*mut Row<SIZE>, *mut Button) -> Row<SIZE>;
 
-extern "C-unwind" fn detour(row: *mut Row, added: *mut Button) -> Row {
+extern "C-unwind" fn detour<const SIZE: usize>(row: *mut Row<SIZE>, added: *mut Button) -> Row<SIZE> {
     // SAFETY: set before the entry is patched.
-    let original: AddButton = unsafe { std::mem::transmute(TRAMPOLINE.load(Ordering::Acquire)) };
+    let original: AddButton<SIZE> = unsafe { std::mem::transmute(TRAMPOLINE.load(Ordering::Acquire)) };
     // SAFETY: Phoenix moves an initialized button in, and a SharedString tagged 0x18 is a &'static str.
     let upload = unsafe {
         let name = added.cast::<u8>().add(std::mem::offset_of!(Button, id_name));
@@ -151,9 +152,9 @@ extern "C-unwind" fn detour(row: *mut Row, added: *mut Button) -> Row {
     original(&mut row, added)
 }
 
-fn locate(image: &Image) -> Result<usize, String> {
+fn locate(image: &Image) -> Result<(usize, usize), String> {
     let bars = functions_referencing(image, b"tile-action-bar");
-    let mut found: Vec<usize> = Vec::new();
+    let mut found: Vec<(usize, usize)> = Vec::new();
     for tile in functions_referencing(image, b"tile-spoiler")
         .into_iter()
         .filter(|tile| bars.contains(tile))
@@ -184,24 +185,31 @@ fn locate(image: &Image) -> Result<usize, String> {
                     x86_code(image, start, end).iter().any(|ins| x86_has_immediate(ins, value as u64))
                 }
             };
-            (end - start < 0x200 && holds(ROW) && holds(BUTTON)).then_some(target)
+            let row = [ROW, OLD_ROW].into_iter().find(|&size| holds(size))?;
+            (end - start < 0x200 && holds(BUTTON)).then_some((target, row))
         }));
     }
     found.sort_unstable();
     found.dedup();
-    let [add] = found[..] else {
+    let [(add, row)] = found[..] else {
         return Err(format!("add button not unique ({} matches)", found.len()));
     };
-    x86_entry(image, add, 3)
+    Ok((x86_entry(image, add, 3)?, row))
 }
 
 pub fn install(image: &Image) -> String {
-    let target = match locate(image) {
-        Ok(target) => target,
+    let (target, row) = match locate(image) {
+        Ok(found) => found,
         Err(err) => return format!("AnonymiseFileNames: {err}"),
     };
-    // SAFETY: the target adds a button to an action row and returns the row, and the detour forwards both arguments.
-    match unsafe { Hook::install(target, detour as *const () as usize, &TRAMPOLINE) } {
+    let detour = if row == ROW {
+        detour::<ROW> as *const () as usize
+    } else {
+        detour::<OLD_ROW> as *const () as usize
+    };
+    // SAFETY: the target adds a button to an action row and returns the row, and the detour forwards both arguments
+    // and returns a row of the size the target copies.
+    match unsafe { Hook::install(target, detour, &TRAMPOLINE) } {
         Ok(_) => {
             natives::register("anonymisedUploads", |_| {
                 let shown = SHOWN.lock().unwrap_or_else(|err| err.into_inner());
@@ -226,7 +234,7 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let found = super::locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let (found, _) = super::locate(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
             Pins::open(&image, "anonymise_file_names").address("add_button", found);
         }
     }
