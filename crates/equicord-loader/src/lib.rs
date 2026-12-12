@@ -191,6 +191,7 @@ fn on_attach() {
         status.push(patches::force_owner_crown::install(host));
         status.push(patches::clickable_roles::install(host));
         status.push(patches::alt_krisp_switch::install(host));
+        status.push(patches::always_expand_profiles::install(host));
         status.push(patches::always_expand_roles::install(host));
         status.extend(patches::always_trust::install(host));
         status.push(patches::mic_loopback_tester::install(host));

@@ -2,6 +2,9 @@
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
 alt_krisp_switch.popout_switch_on_change = 0x43a8094
 alt_krisp_switch.set_voice_processing_patch = 0x430afc0
+always_expand_profiles.drop_view = 0x5eaafdc
+always_expand_profiles.modal = 0x5fdaa14
+always_expand_profiles.popout = 0x5fdc9b0
 always_expand_roles.toggle = 0x65e98d4
 always_expand_roles.visible = 0x6592994
 always_trust.server_name_check = 0x1ee889c
