@@ -5943,7 +5943,6 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
     );
 
     for cmd in [
-        "/advperms c1",
         "/activities 200",
         "/channeltype c1",
         "/fmtdate 1700000000",

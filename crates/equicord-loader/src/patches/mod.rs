@@ -1,3 +1,4 @@
+pub mod advanced_permissions;
 pub mod alt_krisp_switch;
 pub mod always_expand_profiles;
 pub mod always_expand_roles;
