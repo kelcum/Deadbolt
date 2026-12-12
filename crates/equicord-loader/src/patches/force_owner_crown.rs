@@ -221,6 +221,10 @@ unsafe fn force(props: *mut u8) -> *mut u8 {
 extern "C-unwind" fn detour<const SLOT: usize>(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> usize {
     let props = if PROPS_FIRST.load(Ordering::Relaxed) { a } else { b } as *mut u8;
     // SAFETY: `props` is the row builder's props argument.
+    let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+        super::better_activities::decorate(props)
+    }));
+    // SAFETY: as above.
     let forced = catch_unwind(AssertUnwindSafe(|| unsafe { force(props) })).unwrap_or(std::ptr::null_mut());
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(usize, usize, usize, usize, usize, usize) -> usize =
@@ -237,6 +241,10 @@ extern "C-unwind" fn detour<const SLOT: usize>(a: usize, b: usize, c: usize, d: 
 #[no_mangle]
 extern "C" fn eq_force_owner_crown_pre(props: *mut u8) -> *mut u8 {
     // SAFETY: `props` is the row builder's x0.
+    let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+        super::better_activities::decorate(props)
+    }));
+    // SAFETY: as above.
     catch_unwind(AssertUnwindSafe(|| unsafe { force(props) })).unwrap_or(std::ptr::null_mut())
 }
 

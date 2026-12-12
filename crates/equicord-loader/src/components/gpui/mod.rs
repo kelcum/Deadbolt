@@ -1,4 +1,4 @@
-mod locate;
+pub(crate) mod locate;
 #[cfg(windows)]
 pub(crate) mod menu_navigation;
 mod modal;
@@ -2694,6 +2694,17 @@ impl Gpui {
             Some(set) => set.contains(path),
             None => true,
         }
+    }
+
+    pub fn icon_id(path: &str) -> Option<u16> {
+        ICONS.get()?.iter().find(|(name, _)| name == path).map(|&(_, id)| id)
+    }
+
+    pub fn style_at(ptr: *mut u8) -> Option<Style> {
+        CONTROLS.get().map(|controls| Style {
+            ptr,
+            layout: &controls.builders.layout,
+        })
     }
 
     pub fn valid_icon<'a>(&self, meta: &'a serde_json::Value) -> Option<&'a str> {

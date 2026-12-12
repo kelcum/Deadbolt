@@ -192,6 +192,7 @@ pub fn interested(event: &str) -> bool {
             | "RELATIONSHIP_REMOVE"
             | "VOICE_STATE_UPDATE"
             | "PRESENCE_UPDATE"
+            | "GUILD_MEMBER_LIST_UPDATE"
             | "MESSAGE_CREATE"
             | "MESSAGE_UPDATE"
             | "MESSAGE_DELETE"
@@ -759,6 +760,17 @@ pub fn ingest(event: &str, data_json: &str) {
         }
         "VOICE_STATE_UPDATE" => record_voice_state(state, &data, None),
         "PRESENCE_UPDATE" => record_presence(state, &data),
+        "GUILD_MEMBER_LIST_UPDATE" => {
+            for op in data["ops"].as_array().into_iter().flatten() {
+                for item in op["items"].as_array().into_iter().flatten().chain(op.get("item")) {
+                    let member = &item["member"];
+                    if member["user"]["bot"].as_bool() == Some(true) {
+                        record_user(state, &member["user"]);
+                    }
+                    record_presence(state, &member["presence"]);
+                }
+            }
+        }
         "MESSAGE_CREATE" => record_message(state, &data),
         "MESSAGE_UPDATE" => {
             if let (Some(ch), Some(id)) = (
@@ -1321,6 +1333,27 @@ pub fn patch_message(channel_id: &str, message_id: &str, patch: &Value) -> bool 
     updated
 }
 
+pub fn activities(user_id: u64) -> Vec<Value> {
+    let id = user_id.to_string();
+    let found = with_state(|s| {
+        let bot = s
+            .users
+            .get(&id)
+            .and_then(|user| serde_json::from_str::<Value>(user).ok())
+            .is_some_and(|user| user["bot"].as_bool() == Some(true));
+        s.presences.get(&id).filter(|_| !bot).cloned()
+    })
+    .flatten()
+    .and_then(|presence| serde_json::from_str::<Value>(&presence).ok());
+    match found {
+        Some(mut presence) => match presence["activities"].take() {
+            Value::Array(activities) => activities.into_iter().filter(|a| !a.is_null()).collect(),
+            _ => Vec::new(),
+        },
+        None => Vec::new(),
+    }
+}
+
 pub fn is_guild_owner(guild_id: u64, user_id: u64) -> bool {
     with_state(|s| s.guild_owners.get(&guild_id) == Some(&user_id)).unwrap_or(false)
 }
@@ -1328,6 +1361,31 @@ pub fn is_guild_owner(guild_id: u64, user_id: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn member_list_rows_bring_the_activities_of_members_but_not_of_bots() {
+        reset();
+        let member = |id: &str, bot: bool, name: &str| {
+            json!({ "member": {
+                "user": { "id": id, "username": "nobody", "bot": bot },
+                "presence": { "user": { "id": id }, "status": "online", "activities": [{ "name": name, "type": 0 }] }
+            } })
+        };
+        let ops = json!({ "guild_id": "100", "ops": [
+            { "op": "SYNC", "range": [0, 99], "items": [
+                { "group": { "id": "online", "count": 2 } },
+                member("848339671629299742", false, "Old"),
+                member("1", true, "Bot game")
+            ] },
+            { "op": "UPDATE", "index": 1, "item": member("848339671629299742", false, "New") }
+        ] });
+        ingest("GUILD_MEMBER_LIST_UPDATE", &ops.to_string());
+        assert_eq!(activities(848339671629299742)[0]["name"], "New");
+        assert!(activities(1).is_empty());
+        let gone = json!({ "user": { "id": "848339671629299742" }, "status": "online", "activities": [] });
+        ingest("PRESENCE_UPDATE", &gone.to_string());
+        assert!(activities(848339671629299742).is_empty());
+    }
 
     #[test]
     fn a_guild_owner_is_known_from_ready_and_forgotten_on_delete() {

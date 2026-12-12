@@ -1,5 +1,6 @@
 pub mod alt_krisp_switch;
 pub mod always_trust;
+pub mod better_activities;
 pub mod better_folders;
 pub mod better_gif_picker;
 pub mod better_upload_button;
