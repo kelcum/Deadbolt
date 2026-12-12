@@ -268,11 +268,22 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
             .into_iter()
             .filter(|&at| {
                 let callers = image.callers(at).len();
-                (20_000..=150_000).contains(&callers)
+                // The panic helper make_mut also calls is as common but never returns.
+                let returns = image.function_bounds(at).is_some_and(|(s, e)| {
+                    if image.arm64 {
+                        (s..e)
+                            .step_by(4)
+                            .any(|pc| read_u32(image, pc).is_some_and(|word| arm64::decode(word, pc) == Ins::Ret))
+                    } else {
+                        x86_code(image, s, e).iter().any(|ins| ins.mnemonic() == Mnemonic::Ret)
+                    }
+                });
+                (5_000..=150_000).contains(&callers)
                     && image
                         .function_bounds(at)
                         .is_some_and(|(s, e)| (0x30..0x80).contains(&(e - s)))
                     && !callees(image, at).is_empty()
+                    && returns
             })
             .collect(),
         "Rc drop_slow",
@@ -280,7 +291,9 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
 
     let svl_calls = callees(image, simple_view_layout);
     let ah_calls = callees(image, advanced_header);
-    if svl_calls.len() < 11 || ah_calls.len() < 14 {
+    // Newer builds build the icon props in two calls before the icon push.
+    let split = if ah_calls.get(12) == Some(&svl_calls[0]) { 0 } else { 2 };
+    if svl_calls.len() < 11 || ah_calls.len() < 14 + split {
         return Err("AdvancedPermissions: unexpected call list length".to_owned());
     }
     let empty_div = svl_calls[0];
@@ -290,13 +303,14 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     let append_child = svl_calls[6];
     let items_center = ah_calls[3];
     let text = ah_calls[6];
-    let icon = ah_calls[10];
-    let set_id = ah_calls[13];
+    let icon = ah_calls[10 + split];
+    let set_id = ah_calls[13 + split];
     if ah_calls[1] != empty_div
         || ah_calls[2] != flex
         || ah_calls[5] != gap
         || ah_calls[7] != append_child
-        || ah_calls[12] != empty_div
+        || ah_calls[11 + split] != append_child
+        || ah_calls[12 + split] != empty_div
         || svl_calls[10] != advanced_header
     {
         return Err("AdvancedPermissions: builder helpers mismatched between layout and header".to_owned());
