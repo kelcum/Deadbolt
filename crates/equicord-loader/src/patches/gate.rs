@@ -68,6 +68,9 @@ fn access(image: &Image) -> Result<usize, String> {
                             imm: -2,
                             flags: true,
                         } if rn == register => break true,
+                        // Newer builds test the low bit of the verdict in a helper, 2 still clears it.
+                        Ins::Bl(helper) if register == 0 && at > site + 4 => at = helper.wrapping_sub(4),
+                        Ins::And { rn: 0, imm: 1, .. } if register == 0 && word(at + 4) == Ins::Ret => break true,
                         _ => break false,
                     }
                     at += 4;
