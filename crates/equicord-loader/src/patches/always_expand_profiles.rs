@@ -3,9 +3,12 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-use super::locate::calls;
+use iced_x86::Mnemonic;
+
+use super::locate::{calls, read_u32, x86_code};
 use crate::api::settings_model;
 use crate::utils::arguments::forwards;
+use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
@@ -32,16 +35,43 @@ fn callees(image: &Image, function: usize) -> Vec<usize> {
         .unwrap_or_default()
 }
 
+// The calls up to the first return, so the landing pads after it are left out.
+fn returning_callees(image: &Image, function: usize) -> Vec<usize> {
+    image
+        .function_bounds(function)
+        .map(|(start, end)| {
+            let ret = if image.arm64 {
+                (start..end)
+                    .step_by(4)
+                    .find(|&pc| read_u32(image, pc).is_some_and(|word| arm64::decode(word, pc) == Ins::Ret))
+            } else {
+                x86_code(image, start, end)
+                    .iter()
+                    .find(|ins| ins.mnemonic() == Mnemonic::Ret)
+                    .map(|ins| ins.ip() as usize)
+            };
+            calls(image, start, ret.unwrap_or(end))
+                .into_iter()
+                .map(|(_, at)| at)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn locate(image: &Image) -> Result<Targets, String> {
     let openers: Vec<Vec<usize>> = image
         .functions_at_column(b"nav/profile_modal.rs", 41)
         .into_iter()
-        .map(|(start, _)| callees(image, start))
+        .map(|(start, _)| returning_callees(image, start))
         .collect();
+    // An opener may reach the profile opener through a wrapper of its own.
+    let reaches = |calls: &[usize], open: usize| {
+        calls.contains(&open) || calls.iter().any(|&at| callees(image, at).contains(&open))
+    };
     let own: BTreeSet<[usize; 2]> = openers
         .iter()
         .filter_map(|calls| calls.last_chunk::<2>().copied())
-        .filter(|[open, _]| openers.len() > 1 && openers.iter().all(|calls| calls.contains(open)))
+        .filter(|&[open, _]| openers.len() > 1 && openers.iter().all(|calls| reaches(calls, open)))
         .collect();
     let &[[open, drop_view]] = &*own.into_iter().collect::<Vec<_>>() else {
         return Err("AlwaysExpandProfiles: profile modal opener not unique".to_owned());
@@ -50,7 +80,12 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
         .callers(open)
         .into_iter()
         .filter_map(|site| image.function_start(site))
-        .filter(|&at| callees(image, at) == [open])
+        // Newer builds fill the request in a leaf helper first.
+        .filter(|&at| {
+            callees(image, at)
+                .split_last()
+                .is_some_and(|(&last, before)| last == open && before.iter().all(|&at| callees(image, at).is_empty()))
+        })
         .collect();
     let mut wrappers: Vec<(usize, usize)> = wrappers.into_iter().map(|at| (image.callers(at).len(), at)).collect();
     wrappers.sort_unstable();
