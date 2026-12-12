@@ -1,12 +1,14 @@
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
-use iced_x86::{Code, Decoder, DecoderOptions, Register};
+use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Register};
 use serde_json::json;
 
 use crate::api::badges::{self, ProfileBadge, Source};
+use crate::api::SharedString;
 use crate::components::gpui::{self, Div, Gpui, MODAL_SIZE_LG, MODAL_SIZE_SM};
 use crate::plugins::{self, natives};
 use crate::utils::arm64::{self, Ins};
@@ -14,6 +16,17 @@ use crate::utils::image::Image;
 
 #[cfg(target_arch = "x86_64")]
 const ROW_ARGUMENTS: usize = 7;
+#[cfg(target_arch = "x86_64")]
+const ITEMS_ARGUMENTS: usize = 6;
+const ITEM_SIZE: usize = 0x140;
+const TEXT_TOOLTIP: u64 = 6;
+const ITEM_NAME: usize = 0xd8;
+const ITEM_LINK: usize = 0xf0;
+const ITEM_LABEL: usize = 0x108;
+const ITEM_CLICK: usize = 0x120;
+const ITEM_HOVER: usize = 0x130;
+const IMAGE_SIZE: usize = 0x18;
+const MOST_ITEMS: usize = 1024;
 const TEXT: [f32; 4] = [0.0, 0.0, 0.96, 1.0];
 const LINK: [f32; 4] = [0.556, 0.95, 0.50, 1.0];
 const MENU_BACKGROUND: [f32; 4] = [0.66, 0.08, 0.07, 0.99];
@@ -27,14 +40,30 @@ const TRANSLATOR: &str = "Equicord Translator";
 const CARDS_PER_GRID: usize = 48;
 
 static ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static ITEMS_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static RESERVE: AtomicUsize = AtomicUsize::new(0);
 static USER_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static MENU: Mutex<Option<&'static str>> = Mutex::new(None);
 static MODAL_USER: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    // The profile whose row is being built, taken by the items hook once our badges are in Phoenix's list.
+    static PROFILE: RefCell<Option<(u64, String)>> = const { RefCell::new(None) };
+    static INJECTED: Cell<bool> = const { Cell::new(false) };
+    static HOVERED: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
     pub builder: usize,
     pub user_offset: usize,
+    pub items: Option<Items>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Items {
+    pub build: usize,
+    pub reserve: usize,
 }
 
 fn functions_referencing(image: &Image, needle: &[u8]) -> Vec<usize> {
@@ -51,10 +80,25 @@ fn functions_referencing(image: &Image, needle: &[u8]) -> Vec<usize> {
 
 pub fn locate(image: &Image) -> Result<Row, String> {
     let overflow = functions_referencing(image, b"PROFILE_USER_BADGES_OVERFLOW_COUNT");
-    let found: Vec<usize> = functions_referencing(image, b"Customize your badges")
-        .into_iter()
-        .filter(|function| overflow.contains(function))
-        .collect();
+    let mut builds = functions_referencing(image, b"\x15profile-badge-popout-");
+    builds.retain(|function| overflow.contains(function));
+    let found: Vec<usize> = if let [build] = builds[..] {
+        let previews = functions_referencing(image, b"identity-embed-badges");
+        let mut callers: Vec<usize> = image
+            .call_refs(build)
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .filter(|function| !previews.contains(function))
+            .collect();
+        callers.sort_unstable();
+        callers.dedup();
+        callers
+    } else {
+        functions_referencing(image, b"Customize your badges")
+            .into_iter()
+            .filter(|function| overflow.contains(function))
+            .collect()
+    };
     let [builder] = found[..] else {
         return Err(format!("badge row builder not unique ({} matches)", found.len()));
     };
@@ -93,7 +137,139 @@ pub fn locate(image: &Image) -> Result<Row, String> {
             })
     }
     .ok_or("the badge row builder reads no profile user")?;
-    Ok(Row { builder, user_offset })
+    let items = match builds[..] {
+        [build] => Some(Items {
+            build,
+            reserve: locate_reserve(image, builder)?,
+        }),
+        _ => None,
+    };
+    Ok(Row {
+        builder,
+        user_offset,
+        items,
+    })
+}
+
+fn decode_x86(image: &Image, function: usize) -> Option<Vec<Instruction>> {
+    let (start, end) = image.function_bounds(function)?;
+    let code = image.read(start, end - start)?;
+    Some(
+        Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
+            .into_iter()
+            .collect(),
+    )
+}
+
+// The function that turns Phoenix's badges into items is the callee of the builder's collector that grows a Vec of
+// ITEM_SIZE elements, and it fills the fields we write.
+fn locate_reserve(image: &Image, builder: usize) -> Result<usize, String> {
+    let callees = |function: usize| -> Vec<usize> {
+        let mut found: Vec<usize> = if image.arm64 {
+            image
+                .function_bounds(function)
+                .map(|(start, end)| image.calls_in(start, end))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(_, target)| target)
+                .collect()
+        } else {
+            decode_x86(image, function)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|ins| gpui::call_target(image, ins))
+                .collect()
+        };
+        found.sort_unstable();
+        found.dedup();
+        found
+    };
+    let mut found = Vec::new();
+    for mapper in callees(builder).into_iter().flat_map(callees) {
+        if image.arm64 {
+            let Some((start, code)) = image
+                .function_bounds(mapper)
+                .and_then(|(start, end)| Some((start, image.read(start, end - start)?)))
+            else {
+                continue;
+            };
+            let code: Vec<Ins> = code
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .map(|(i, word)| arm64::decode(u32::from_le_bytes(*word), start + i * 4))
+                .collect();
+            let stores: Vec<(u8, i64, u8)> = code
+                .iter()
+                .flat_map(|ins| match *ins {
+                    Ins::Store { rn, offset, size, .. } => vec![(rn, offset, size)],
+                    Ins::StorePair { rn, offset, size, .. } => {
+                        vec![(rn, offset, size), (rn, offset + i64::from(size), size)]
+                    }
+                    _ => Vec::new(),
+                })
+                .collect();
+            let fills_item = stores.iter().any(|&(rn, at, size)| {
+                size == 8
+                    && [(ITEM_LINK, 1), (ITEM_LABEL, 1), (ITEM_CLICK, 8), (ITEM_HOVER, 8)]
+                        .into_iter()
+                        .all(|(offset, size)| stores.contains(&(rn, at + offset as i64, size)))
+            });
+            if !fills_item {
+                continue;
+            }
+            for (index, call) in code.iter().enumerate() {
+                let passes = |register: u8, value: usize| {
+                    code[index.saturating_sub(8)..index]
+                        .iter()
+                        .any(|ins| matches!(*ins, Ins::Mov { rd, imm } if rd == register && imm == value as u64))
+                };
+                if let Ins::Bl(target) = *call {
+                    if passes(3, 8) && passes(4, ITEM_SIZE) {
+                        found.push(target);
+                    }
+                }
+            }
+            continue;
+        }
+        let Some(code) = decode_x86(image, mapper) else {
+            continue;
+        };
+        let fills_item = code.iter().any(|none| {
+            let at = none.memory_displacement64() as i64;
+            let stores = |offset: usize| {
+                code.iter().any(|ins| {
+                    ins.op_count() == 2
+                        && ins.memory_base() == none.memory_base()
+                        && ins.op0_kind() == iced_x86::OpKind::Memory
+                        && ins.memory_displacement64() as i64 == at + offset as i64
+                })
+            };
+            none.code() == Code::Mov_rm64_imm32
+                && none.immediate32to64() == -3
+                && [ITEM_LINK, ITEM_LABEL, ITEM_CLICK, ITEM_HOVER].into_iter().all(stores)
+        });
+        if !fills_item {
+            continue;
+        }
+        for (index, call) in code.iter().enumerate() {
+            let passes = |value: usize| {
+                code[index.saturating_sub(8)..index]
+                    .iter()
+                    .any(|ins| ins.op_count() == 2 && ins.try_immediate(1).is_ok_and(|imm| imm == value as u64))
+            };
+            if let Some(target) = gpui::call_target(image, call).filter(|_| passes(8) && passes(ITEM_SIZE)) {
+                found.push(target);
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    let [reserve] = found[..] else {
+        return Err(format!("badge item list growth not unique ({} matches)", found.len()));
+    };
+    Ok(reserve)
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -101,13 +277,22 @@ core::arch::global_asm!(
     ".globl _eq_badge_row_entry",
     ".p2align 2",
     "_eq_badge_row_entry:",
-    "    stp x29, x30, [sp, #-48]!",
+    "    stp x29, x30, [sp, #-96]!",
     "    mov x29, sp",
     "    stp x19, x20, [sp, #16]",
     "    str x21, [sp, #32]",
     "    mov x19, x8",
     "    mov x20, x4",
     "    mov x21, x5",
+    "    stp x0, x1, [sp, #48]",
+    "    stp x2, x3, [sp, #64]",
+    "    mov x0, x4",
+    "    bl {pre}",
+    "    ldp x0, x1, [sp, #48]",
+    "    ldp x2, x3, [sp, #64]",
+    "    mov x4, x20",
+    "    mov x5, x21",
+    "    mov x8, x19",
     "    adrp x16, {tramp}@PAGE",
     "    ldr x16, [x16, {tramp}@PAGEOFF]",
     "    blr x16",
@@ -117,15 +302,39 @@ core::arch::global_asm!(
     "    bl {post}",
     "    ldr x21, [sp, #32]",
     "    ldp x19, x20, [sp, #16]",
-    "    ldp x29, x30, [sp], #48",
+    "    ldp x29, x30, [sp], #96",
     "    ret",
+    ".globl _eq_badge_items_entry",
+    ".p2align 2",
+    "_eq_badge_items_entry:",
+    "    stp x29, x30, [sp, #-80]!",
+    "    mov x29, sp",
+    "    stp x0, x1, [sp, #16]",
+    "    stp x2, x3, [sp, #32]",
+    "    stp x4, x5, [sp, #48]",
+    "    str x8, [sp, #64]",
+    "    mov x0, x1",
+    "    mov x1, x2",
+    "    bl {items_pre}",
+    "    ldp x0, x1, [sp, #16]",
+    "    ldp x2, x3, [sp, #32]",
+    "    ldp x4, x5, [sp, #48]",
+    "    ldr x8, [sp, #64]",
+    "    ldp x29, x30, [sp], #80",
+    "    adrp x16, {items_tramp}@PAGE",
+    "    ldr x16, [x16, {items_tramp}@PAGEOFF]",
+    "    br x16",
     tramp = sym ROW_TRAMP,
+    pre = sym eq_badge_row_pre,
     post = sym eq_badge_row_post,
+    items_pre = sym eq_badge_items_pre,
+    items_tramp = sym ITEMS_TRAMP,
 );
 
 #[cfg(target_arch = "aarch64")]
 extern "C" {
     fn eq_badge_row_entry();
+    fn eq_badge_items_entry();
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -143,26 +352,227 @@ extern "C-unwind" fn row_detour(
 ) -> *mut [u64; 4] {
     // SAFETY: set before the entry is patched.
     let original: Builder = unsafe { core::mem::transmute(ROW_TRAMP.load(Ordering::Acquire)) };
+    eq_badge_row_pre(profile);
     let result = original(out, a, b, c, d, profile, app);
     eq_badge_row_post(out, profile, app);
     result
 }
 
+#[cfg(target_arch = "x86_64")]
+type ItemsBuilder = extern "C-unwind" fn(*mut u8, usize, *mut RawVec, *mut RawVec, usize, usize) -> *mut u8;
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn items_detour(
+    out: *mut u8,
+    context: usize,
+    items: *mut RawVec,
+    images: *mut RawVec,
+    props: usize,
+    app: usize,
+) -> *mut u8 {
+    eq_badge_items_pre(items, images);
+    // SAFETY: set before the entry is patched.
+    let original: ItemsBuilder = unsafe { core::mem::transmute(ITEMS_TRAMP.load(Ordering::Acquire)) };
+    original(out, context, items, images, props, app)
+}
+
+#[repr(C)]
+struct RawVec {
+    capacity: usize,
+    data: *mut u8,
+    len: usize,
+}
+
+type Call = fn(*const [usize; 2], usize, usize, usize);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ItemVtable {
+    drop: Option<fn(*mut u8)>,
+    size: usize,
+    align: usize,
+    call_once: Call,
+    call_mut: Call,
+    call: Call,
+}
+
+// SAFETY: the closure data of our items is the interned token stored when the item was built.
+unsafe fn item_token(data: *const [usize; 2]) -> &'static str {
+    let [text, len] = *data;
+    std::str::from_utf8_unchecked(std::slice::from_raw_parts(text as *const u8, len))
+}
+
+fn item_clicked(data: *const [usize; 2], _: usize, _: usize, _: usize) {
+    // SAFETY: only our items carry this vtable.
+    let _ = catch_unwind(|| on_click(unsafe { item_token(data) }));
+}
+
+fn item_hovered(data: *const [usize; 2], _: usize, _: usize, _: usize) {
+    // SAFETY: only our items carry this vtable.
+    HOVERED.set(Some(unsafe { item_token(data) }));
+}
+
+fn native_hovered(data: *const [usize; 2], a: usize, b: usize, c: usize) {
+    HOVERED.set(None);
+    if let Some((_, original)) = NATIVE_HOVER.get() {
+        original(data, a, b, c);
+    }
+}
+
+const fn item_vtable(call: Call) -> ItemVtable {
+    ItemVtable {
+        drop: None,
+        size: 16,
+        align: 8,
+        call_once: call,
+        call_mut: call,
+        call,
+    }
+}
+
+static CLICK: ItemVtable = item_vtable(item_clicked);
+static HOVER: ItemVtable = item_vtable(item_hovered);
+// Phoenix's hover vtable with our call in it, and the call it had.
+static NATIVE_HOVER: OnceLock<(ItemVtable, Call)> = OnceLock::new();
+
+extern "C" fn eq_badge_items_pre(items: *mut RawVec, images: *mut RawVec) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let Some((user, guild)) = PROFILE.take() else {
+            return;
+        };
+        if items.is_null() || images.is_null() {
+            return;
+        }
+        // SAFETY: both are Vecs the row builder passes by reference and gives up.
+        let (items, images) = unsafe { (&mut *items, &mut *images) };
+        if items.len != images.len || items.len > MOST_ITEMS {
+            return;
+        }
+        let shown = badges::for_profile(&user.to_string(), &guild);
+        let shown: Vec<_> = shown
+            .iter()
+            .enumerate()
+            .filter_map(|(index, badge)| Some((index, badge, badge.text("iconSrc")?)))
+            .collect();
+        if shown.is_empty() {
+            return;
+        }
+        let native = items.len;
+        let text = |text: &str| SharedString::new(gpui::intern(text.to_owned()));
+        // SAFETY: Phoenix's own growth for a Vec of these sizes, its allocator frees both Vecs later.
+        unsafe {
+            let reserve: extern "C-unwind" fn(*mut RawVec, usize, usize, usize, usize) =
+                core::mem::transmute(RESERVE.load(Ordering::Relaxed));
+            for (list, size) in [(&mut *items, ITEM_SIZE), (&mut *images, IMAGE_SIZE)] {
+                if list.capacity - list.len < shown.len() {
+                    reserve(list, list.len, shown.len(), 8, size);
+                }
+            }
+        }
+        let start = shown
+            .iter()
+            .rposition(|(_, badge, _)| badge.value["position"] != 1)
+            .map_or(0, |last| last + 1);
+        // SAFETY: both Vecs have room for every badge, the items are plain data that moves, and each slot is
+        // filled before the lengths grow over it.
+        unsafe {
+            for (list, size) in [(&*items, ITEM_SIZE), (&*images, IMAGE_SIZE)] {
+                core::ptr::copy(list.data, list.data.add(start * size), native * size);
+            }
+            for index in start..start + native {
+                let hover = items.data.add(index * ITEM_SIZE + ITEM_HOVER).cast::<[usize; 2]>();
+                let [closure, vtable] = hover.read();
+                if closure == 0 {
+                    continue;
+                }
+                let original = (vtable as *const ItemVtable).read();
+                let (patched, call) = NATIVE_HOVER.get_or_init(|| {
+                    let patched = ItemVtable {
+                        call: native_hovered,
+                        ..original
+                    };
+                    (patched, original.call)
+                });
+                if original.call as usize == *call as usize {
+                    hover.write([closure, patched as *const ItemVtable as usize]);
+                }
+            }
+            for (slot, &(index, badge, url)) in shown.iter().enumerate() {
+                let slot = if slot < start { slot } else { slot + native };
+                let token = gpui::intern(format!("badge\x1f{user}\x1f{guild}\x1f{index}"));
+                let name = text(badge.text("description").unwrap_or_default());
+                let item = items.data.add(slot * ITEM_SIZE);
+                item.write_bytes(0, ITEM_SIZE);
+                item.cast::<u64>().write(TEXT_TOOLTIP);
+                item.add(8).cast::<[SharedString; 3]>().write([
+                    name,
+                    text(
+                        badge
+                            .text("detail")
+                            .or_else(|| badge.text("infoLabel"))
+                            .unwrap_or_default(),
+                    ),
+                    text(badge.text("largeIconSrc").unwrap_or(url)),
+                ]);
+                item.add(ITEM_NAME).cast::<SharedString>().write(name);
+                item.add(ITEM_LINK).write(0xff);
+                item.add(ITEM_LABEL).cast::<SharedString>().write(name);
+                for (field, vtable) in [(ITEM_CLICK, &CLICK), (ITEM_HOVER, &HOVER)] {
+                    let closure = gpui::allocate(8, 32).cast::<[usize; 4]>();
+                    if !closure.is_null() {
+                        closure.write([1, 1, token.as_ptr() as usize, token.len()]);
+                        item.add(field)
+                            .cast::<[usize; 2]>()
+                            .write([closure as usize, vtable as *const ItemVtable as usize]);
+                    }
+                }
+                images
+                    .data
+                    .add(slot * IMAGE_SIZE)
+                    .cast::<SharedString>()
+                    .write(text(url));
+            }
+        }
+        items.len += shown.len();
+        images.len += shown.len();
+        INJECTED.set(true);
+    }));
+}
+
+fn profile_of(profile: *const u8) -> Option<(u64, String)> {
+    let offset = USER_OFFSET.load(Ordering::Relaxed);
+    if (profile as usize) < 0x10000 || offset == 0 || !gpui::is_ready() {
+        return None;
+    }
+    // SAFETY: profile is the props the builder read the user from at this offset.
+    let user = unsafe { profile.add(offset).cast::<u64>().read_unaligned() };
+    if !crate::api::extensions::is_snowflake(user) {
+        return None;
+    }
+    crate::api::extensions::record_profile_user(user);
+    let guild = match crate::api::extensions::live_context().guild_id {
+        0 => String::new(),
+        id => id.to_string(),
+    };
+    Some((user, guild))
+}
+
+extern "C" fn eq_badge_row_pre(profile: *const u8) {
+    let _ = catch_unwind(|| {
+        INJECTED.set(false);
+        PROFILE.set(profile_of(profile).filter(|_| ITEMS_TRAMP.load(Ordering::Relaxed) != 0));
+    });
+}
+
 extern "C" fn eq_badge_row_post(out: *mut [u64; 4], profile: *const u8, app: *mut c_void) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        let offset = USER_OFFSET.load(Ordering::Relaxed);
-        if out.is_null() || (profile as usize) < 0x10000 || app.is_null() || offset == 0 || !gpui::is_ready() {
+        PROFILE.set(None);
+        let injected = INJECTED.replace(false);
+        if out.is_null() || app.is_null() {
             return;
         }
-        // SAFETY: profile is the props the builder read the user from at this offset.
-        let user = unsafe { profile.add(offset).cast::<u64>().read_unaligned() };
-        if !crate::api::extensions::is_snowflake(user) {
+        let Some((user, guild)) = profile_of(profile) else {
             return;
-        }
-        crate::api::extensions::record_profile_user(user);
-        let guild = match crate::api::extensions::live_context().guild_id {
-            0 => String::new(),
-            id => id.to_string(),
         };
         let shown = badges::for_profile(&user.to_string(), &guild);
         if shown.is_empty() {
@@ -175,6 +585,22 @@ extern "C" fn eq_badge_row_post(out: *mut [u64; 4], profile: *const u8, app: *mu
             value
         };
         let g = Gpui;
+        if injected && native[0] != 0 {
+            let row = gpui::render_with_app(app, || {
+                let row = g.attach_right_click(g.push_any(g.div(), native), "", |_, app| {
+                    if let Some(token) = HOVERED.get() {
+                        on_context(token, app);
+                    }
+                });
+                let open = *MENU.lock().unwrap_or_else(|err| err.into_inner());
+                match open.and_then(|token| Some((token, find(token)?))) {
+                    Some((token, (owner, _, badge))) if owner == user => menu(&g, row, token, &badge),
+                    _ => row,
+                }
+            });
+            g.into_any(row, out.cast());
+            return;
+        }
         let row = gpui::render_with_app(app, || {
             let row = g.style(g.flex(g.div()), |style| {
                 style.put(style.layout.flex_wrap, 1u8);
@@ -211,6 +637,10 @@ fn icon(g: &Gpui, user: u64, guild: &str, index: usize, badge: &ProfileBadge) ->
     if *MENU.lock().unwrap_or_else(|err| err.into_inner()) != Some(token) {
         return cell;
     }
+    menu(g, cell, token, badge)
+}
+
+fn menu(g: &Gpui, cell: Div, token: &'static str, badge: &ProfileBadge) -> Div {
     let mut menu = g.style(g.flex_col(g.flex(g.div())), |style| {
         style.put(style.layout.position, 1u8);
         style.px::<1>(style.layout.inset, 26.0);
@@ -474,6 +904,22 @@ pub fn install(image: &Image) -> String {
     if let Err(refusal) = crate::utils::arguments::forwards(image, row.builder, ROW_ARGUMENTS) {
         return refusal.describe("badges: row builder");
     }
+    if let Some(items) = row.items {
+        #[cfg(target_arch = "x86_64")]
+        if let Err(refusal) = crate::utils::arguments::forwards(image, items.build, ITEMS_ARGUMENTS) {
+            return refusal.describe("badges: item row");
+        }
+        #[cfg(target_arch = "aarch64")]
+        let detour = eq_badge_items_entry as *const () as usize;
+        #[cfg(target_arch = "x86_64")]
+        let detour = items_detour as *const () as usize;
+        RESERVE.store(items.reserve, Ordering::Relaxed);
+        // SAFETY: items.build is the one function that draws the popout badges, and the detour forwards every
+        // argument the check counted.
+        if let Err(err) = unsafe { crate::utils::hook::Hook::install(items.build, detour, &ITEMS_TRAMP) } {
+            return format!("badges: hook at {:#x} failed: {err}", items.build - image.base);
+        }
+    }
     #[cfg(target_arch = "aarch64")]
     let detour = eq_badge_row_entry as *const () as usize;
     #[cfg(target_arch = "x86_64")]
@@ -483,9 +929,12 @@ pub fn install(image: &Image) -> String {
     // detour forwards every argument the check counted.
     match unsafe { crate::utils::hook::Hook::install(row.builder, detour, &ROW_TRAMP) } {
         Ok(_) => format!(
-            "badges: hooked the badge row at {:#x}, user at profile {:#x}",
+            "badges: hooked the badge row at {:#x}, user at profile {:#x}{}",
             row.builder - image.base,
-            row.user_offset
+            row.user_offset,
+            row.items
+                .map(|items| format!(", items at {:#x}", items.build - image.base))
+                .unwrap_or_default()
         ),
         Err(err) => format!("badges: hook at {:#x} failed: {err}", row.builder - image.base),
     }
@@ -507,6 +956,17 @@ mod tests {
             let mut pins = Pins::open(&image, "badges");
             pins.address("row", row.builder);
             pins.pin("user_offset", Offset(row.user_offset));
+            if let Some(items) = row.items {
+                pins.address("items", items.build);
+                pins.address("reserve", items.reserve);
+                if !image.arm64 {
+                    assert_eq!(
+                        crate::utils::arguments::forwards(&image, items.build, 6),
+                        Ok(()),
+                        "{variable}"
+                    );
+                }
+            }
             if !image.arm64 {
                 assert_eq!(
                     crate::utils::arguments::forwards(&image, row.builder, 7),
