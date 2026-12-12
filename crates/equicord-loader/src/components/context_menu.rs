@@ -2108,7 +2108,6 @@ fn locate_builders_x86(image: &Image) -> [(&'static str, Result<usize, String>);
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn grow_one_x86(image: &Image, calls: impl Iterator<Item = (usize, usize)>) -> Option<(usize, usize)> {
     calls
-        .take(4)
         .flat_map(|(at, callee)| {
             let push = image.read(callee, 0x60).and_then(|code| {
                 Decoder::with_ip(64, code, callee as u64, DecoderOptions::NONE)
@@ -2141,12 +2140,12 @@ fn grow_one_x86(image: &Image, calls: impl Iterator<Item = (usize, usize)>) -> O
 // `MenuItem::new` is the first call of the submenu row built just before `message-details`.
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn locate_rows_x86(image: &Image, message: usize) -> Result<(usize, usize, usize), String> {
+    // Newer builds build the row in a function of its own.
     let site = gpui::anchor(image, b"message-details")?;
-    if image.function_start(site) != Some(message) {
-        return Err(format!("message-details is outside the message menu, at {site:#x}"));
-    }
-    let calls = outside_calls_x86(image, message);
-    let submenu = calls
+    let row = image
+        .function_start(site)
+        .ok_or_else(|| format!("no function around message-details at {site:#x}"))?;
+    let submenu = outside_calls_x86(image, row)
         .iter()
         .rev()
         .find(|(at, _)| *at < site)
@@ -2156,8 +2155,8 @@ fn locate_rows_x86(image: &Image, message: usize) -> Result<(usize, usize, usize
         .first()
         .ok_or_else(|| format!("the submenu row at {submenu:#x} calls nothing"))?
         .1;
-    let (grow_one, entry_size) = grow_one_x86(image, calls.iter().copied().filter(|(at, _)| *at > site))
-        .ok_or("no Vec<MenuEntry>::grow_one after message-details")?;
+    let (grow_one, entry_size) = grow_one_x86(image, outside_calls_x86(image, message).into_iter())
+        .ok_or("no Vec<MenuEntry>::grow_one in the message menu")?;
     if !(SUBMENU_ITEM_OFFSET + 0x10..=ENTRY_LIMIT).contains(&entry_size) {
         return Err(format!("menu entries of {entry_size:#x} bytes"));
     }
@@ -2334,7 +2333,7 @@ fn locate_leyline_x86(image: &Image, guild: usize, entry_size: usize) -> Result<
         })
         .ok_or("the staff report row is not made red")?;
     let (grow, size) =
-        grow_one_x86(image, after[1..].iter().copied()).ok_or("no row push after the staff report row")?;
+        grow_one_x86(image, after[1..].iter().copied().take(4)).ok_or("no row push after the staff report row")?;
     if size == entry_size {
         return Err("the server menu holds mana rows".to_owned());
     }
@@ -2697,31 +2696,55 @@ fn locate_header_arm64(image: &Image) -> Result<Header, String> {
         };
         let mut found = Vec::new();
         for (i, pair) in words.windows(2).enumerate() {
-            let (
-                Ins::Bl(_),
-                Ins::Store {
-                    rt: 0,
-                    rn,
-                    offset,
-                    size: 2,
-                    ..
-                },
-            ) = (pair[0].1, pair[1].1)
-            else {
-                continue;
-            };
-            let Some(base) = words[..i].iter().rev().find_map(|&(_, ins)| match ins {
-                Ins::Add {
-                    rd: 8,
-                    rn: from,
-                    imm,
-                    flags: false,
-                } if from == rn => Some(imm),
+            let icon = match (pair[0].1, pair[1].1) {
+                (
+                    Ins::Bl(_),
+                    Ins::Store {
+                        rt: 0,
+                        rn,
+                        offset,
+                        size: 2,
+                        ..
+                    },
+                ) => words[..i].iter().rev().find_map(|&(_, ins)| match ins {
+                    Ins::Add {
+                        rd: 8,
+                        rn: from,
+                        imm,
+                        flags: false,
+                    } if from == rn => Some(offset - imm),
+                    _ => None,
+                }),
+                // Newer builds pass the icon to a setter that takes the row in x0 and the icon in w1.
+                (Ins::Bl(_), Ins::MovReg { rd: 1, rm: 0 }) => words[i + 2..]
+                    .iter()
+                    .find_map(|&(_, ins)| match ins {
+                        Ins::Bl(setter) => Some(setter),
+                        _ => None,
+                    })
+                    .and_then(|setter| decode_func_arm64(image, setter))
+                    .and_then(|(_, body)| {
+                        let mut row = 0;
+                        body.iter().take(4).find_map(|&(_, ins)| {
+                            match ins {
+                                Ins::MovReg { rd, rm: 0 } => row = rd,
+                                Ins::Store {
+                                    rt: 1,
+                                    rn,
+                                    offset,
+                                    size: 2,
+                                    ..
+                                } if rn == row => return Some(offset),
+                                _ => {}
+                            }
+                            None
+                        })
+                    }),
                 _ => None,
-            }) else {
+            };
+            let Some(icon) = icon else {
                 continue;
             };
-            let icon = offset - base;
             if icon < 0 || icon as usize + 2 > size {
                 continue;
             }

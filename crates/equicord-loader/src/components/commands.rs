@@ -528,7 +528,8 @@ fn collectors_x86(image: &Image, table_start: usize, table_end: usize) -> Vec<us
                 let imm = ins.try_immediate(1).ok();
                 stride |= imm == Some(BUILT_IN_STRIDE as u64)
                     || ins.mnemonic() == Mnemonic::Lea && ins.memory_displacement64() == BUILT_IN_STRIDE as u64;
-                command_size |= ins.mnemonic() == Mnemonic::Mov && imm.is_some_and(|imm| COMMAND_SIZES.contains(&(imm as usize)));
+                command_size |=
+                    ins.mnemonic() == Mnemonic::Mov && imm.is_some_and(|imm| COMMAND_SIZES.contains(&(imm as usize)));
             }
             (stride && command_size).then_some(target)
         })
