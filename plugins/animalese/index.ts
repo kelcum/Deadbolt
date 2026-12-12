@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, native, stores } = equicord;
+const { OptionType, definePlugin, definePluginSettings, audio, stores } = equicord;
 
 const BASE_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/animalese";
 const URL_PATTERN = /https?:\/\/[^\s]+/;
@@ -151,7 +151,7 @@ definePlugin({
             const isQuestion = content.trim().endsWith("?");
 
             clearPendingPlayback();
-            native.playAudio?.(`${BASE_URL}/${quality}/${sounds[0]}.wav`, volume);
+            audio.playAudio(`${BASE_URL}/${quality}/${sounds[0]}.wav`, { volume: volume * 100 });
 
             let elapsedMs = 0;
             for (let i = 1; i < sounds.length; i++) {
@@ -160,7 +160,7 @@ definePlugin({
                 elapsedMs += step;
                 const timer = setTimeout(() => {
                     pendingTimers.delete(timer);
-                    native.playAudio?.(`${BASE_URL}/${quality}/${sound}.wav`, volume);
+                    audio.playAudio(`${BASE_URL}/${quality}/${sound}.wav`, { volume: volume * 100 });
                 }, elapsedMs);
                 pendingTimers.add(timer);
             }

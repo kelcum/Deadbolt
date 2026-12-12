@@ -3059,20 +3059,12 @@ fn fix_images_quality_dearrow_translate_i_remember_you_and_voice_stats() {
 #[test]
 fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
     let mut rig = Rig::new();
-    static PLAYED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static SPOKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    PLAYED.lock().unwrap().clear();
+    played();
     SPOKEN.lock().unwrap().clear();
     OPENED.lock().unwrap().clear();
-    plugins::natives::register("playAudio", |args| {
-        PLAYED
-            .lock()
-            .unwrap()
-            .push(args[0].as_str().unwrap_or_default().to_owned());
-        Ok(Value::Null)
-    });
     plugins::natives::register("speak", |args| {
         SPOKEN
             .lock()
@@ -3102,8 +3094,9 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
         r#"{"author":{"id":"999","bot":false},"content":"🗿"}"#,
     );
     rig.after("MESSAGE_REACTION_ADD", r#"{"user_id":"200","emoji":{"name":"🗿"}}"#);
-    assert_eq!(PLAYED.lock().unwrap().len(), 2);
-    assert!(PLAYED.lock().unwrap()[0].ends_with("moyai.wav"));
+    let booms = played();
+    assert_eq!(booms.len(), 2);
+    assert!(booms[0].audio.ends_with("moyai.wav"));
     settings_model::put("plugins.Moyai.quality", json!("Normal"));
     plugins::unregister("Moyai");
 
@@ -3141,7 +3134,7 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
     plugins::unregister("VcNarrator");
 
     // ExitSounds: leaving VC triggers POST /channels/*/send-soundboard-sound + playAudio
-    PLAYED.lock().unwrap().clear();
+    played();
     let rest = rig.record_rest();
     rig.builtin("ExitSounds");
     rig.ui_action("ExitSounds", "soundGuildId", "setGuild", Some("g1"));
@@ -3163,7 +3156,9 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
         assert_eq!(calls[0]["body"]["sound_id"], "55555");
     }
     rig.ui_action("ExitSounds", "soundId", "preview", None);
-    assert!(PLAYED.lock().unwrap().iter().any(|u| u.ends_with("/55555")));
+    assert!(played()
+        .iter()
+        .any(|sound| sound.audio.ends_with("/55555") && sound.volume == 50.0));
     plugins::unregister("ExitSounds");
 
     // HopOn: matching message in active channel calls openExternal; other channels & self ignored
@@ -6304,15 +6299,7 @@ fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
 #[test]
 fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
     let mut rig = Rig::new();
-    static PLAYED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    PLAYED.lock().unwrap().clear();
-    plugins::natives::register("playAudio", |args| {
-        PLAYED
-            .lock()
-            .unwrap()
-            .push(args[0].as_str().unwrap_or_default().to_owned());
-        Ok(Value::Null)
-    });
+    played();
 
     crate::api::state::reset();
     let _ = crate::api::gateway::drain_queued_sends();
@@ -6409,7 +6396,7 @@ fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
         "ToggleVideoBind should queue op 4 with self_video=true"
     );
     assert!(
-        PLAYED.lock().unwrap().iter().any(|u| u.contains("croissant.mp3")),
+        played().iter().any(|sound| sound.audio.contains("croissant.mp3")),
         "Equissant should play croissant audio"
     );
 
@@ -6419,15 +6406,7 @@ fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
 #[test]
 fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins() {
     let mut rig = Rig::new();
-    static PLAYED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    PLAYED.lock().unwrap().clear();
-    plugins::natives::register("playAudio", |args| {
-        PLAYED
-            .lock()
-            .unwrap()
-            .push(args[0].as_str().unwrap_or_default().to_owned());
-        Ok(Value::Null)
-    });
+    played();
 
     crate::api::state::reset();
 
@@ -6514,15 +6493,23 @@ fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins(
         "MESSAGE_CREATE",
         r#"{"id":"m0","channel_id":"other","author":{"id":"200","bot":false},"content":"ignored"}"#,
     );
-    assert!(PLAYED.lock().unwrap().is_empty());
+    crate::api::audio::take_ops();
     rig.after(
         "MESSAGE_CREATE",
         r#"{"id":"m1","channel_id":"c1","author":{"id":"200","bot":false},"content":"hello"}"#,
     );
     assert_eq!(rig.send("typing test"), "typing test");
-    let played = PLAYED.lock().unwrap().clone();
-    assert!(played.iter().any(|u| u.contains("animalese")), "{played:?}");
-    assert!(played.iter().any(|u| u.contains("keyboardSounds")), "{played:?}");
+    let ops = crate::api::audio::take_ops();
+    assert!(
+        ops.iter().any(|(owner, _, op)| owner == "Animalese"
+            && matches!(op, crate::api::audio::Op::Load(sound) if sound.audio.contains("animalese"))),
+        "{ops:?}"
+    );
+    assert!(
+        ops.iter()
+            .any(|(owner, _, op)| owner == "KeyboardSounds" && *op == crate::api::audio::Op::Restart),
+        "{ops:?}"
+    );
 
     // ConsoleShortcuts /shortcutlist
     let sc = json!({ "channelId": "c1", "content": "/shortcutlist", "nonce": "1" }).to_string();
@@ -6678,7 +6665,7 @@ fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
 }
 
 #[test]
-fn backend_user_settings_audio_processors_local_socket_and_debug_info() {
+fn backend_user_settings_local_socket_and_debug_info() {
     let mut rig = Rig::new();
     crate::api::state::reset();
     let _ = crate::api::gateway::drain_queued_sends();
@@ -6700,7 +6687,7 @@ fn backend_user_settings_audio_processors_local_socket_and_debug_info() {
     rig.load(
         "BackendApiTester",
         r#"
-        const { definePlugin, userSettings, audio, localSocket, storage } = equicord;
+        const { definePlugin, userSettings, localSocket, storage } = equicord;
         definePlugin({
             name: "BackendApiTester",
             description: "Tests Phase 1 backend APIs",
@@ -6712,13 +6699,6 @@ fn backend_user_settings_audio_processors_local_socket_and_debug_info() {
                 void userSettings.update({ status: "idle" });
                 storage.set("afterPatch", userSettings.get("status"));
 
-                // Audio processor + managed player
-                audio.registerProcessor("rewrite", inp => ({ url: inp.url.replace("old.wav", "new.wav"), volume: inp.volume * 0.5 }));
-                const p = audio.createPlayer("https://example.com/old.wav", { volume: 1.0, speed: 1.25 });
-                p.play();
-                storage.set("playerId", p.id);
-                p.delete();
-
                 // Non-localhost WS must be rejected
                 let rejected = false;
                 try { localSocket.connectWs("ws://8.8.8.8:8080/"); } catch { rejected = true; }
@@ -6727,32 +6707,6 @@ fn backend_user_settings_audio_processors_local_socket_and_debug_info() {
         });
         "#,
     );
-
-    let played = std::sync::Arc::new(Mutex::new(Vec::<Value>::new()));
-    let played_sink = played.clone();
-    crate::api::audio::set_test_mock(Some(move |v: &Value| {
-        played_sink.lock().unwrap().push(v.clone());
-    }));
-
-    // Re-trigger via a second plugin so audio mock captures play() cleanly
-    rig.load(
-        "AudioPlayTester",
-        r#"
-        const { definePlugin, audio } = equicord;
-        definePlugin({
-            name: "AudioPlayTester",
-            description: "Tests audio mock playback",
-            start() {
-                audio.registerProcessor("scale", inp => ({ url: inp.url.replace("old.wav", "new.wav"), volume: inp.volume * 0.5 }));
-                const p = audio.createPlayer("https://example.com/old.wav", { volume: 1.0, speed: 1.5 });
-                p.play();
-                p.delete();
-            }
-        });
-        "#,
-    );
-    rig.pump();
-    crate::api::audio::clear_test_mock();
 
     let st = rig.storage("BackendApiTester");
     assert_eq!(st["theme"], "dark");
@@ -6770,14 +6724,6 @@ fn backend_user_settings_audio_processors_local_socket_and_debug_info() {
             "{calls:?}"
         );
     }
-    {
-        let plays = played.lock().unwrap();
-        assert_eq!(plays.len(), 1, "{plays:?}");
-        assert_eq!(plays[0]["url"], "https://example.com/new.wav");
-        assert_eq!(plays[0]["volume"], 0.5);
-        assert_eq!(plays[0]["speed"], 1.5);
-    }
-
     // 2. Localhost UDP test via localSocket.sendUdp + XSOverlay WebSocket forwarding test
     let udp = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind loopback udp");
     let udp_port = udp.local_addr().unwrap().port();
@@ -6926,28 +6872,166 @@ fn backend_user_settings_audio_processors_local_socket_and_debug_info() {
     assert!(dbg["summary"].as_str().unwrap().contains("Equicord"));
     assert!(dbg["os"].is_string() && dbg["arch"].is_string());
 
-    // 5. Cross-plugin audio rules (NotificationVolume + CustomSounds affect any plugin's audio)
+    crate::api::state::reset();
+}
+
+fn played() -> Vec<crate::api::audio::Sound> {
+    crate::api::audio::take_ops()
+        .into_iter()
+        .filter_map(|(_, _, op)| match op {
+            crate::api::audio::Op::Load(sound) => Some(sound),
+            _ => None,
+        })
+        .collect()
+}
+
+fn sound(audio: &str, volume: f64, speed: f64) -> crate::api::audio::Sound {
+    crate::api::audio::Sound {
+        audio: audio.to_owned(),
+        volume,
+        speed,
+    }
+}
+
+fn ask_off_thread(rig: &mut Rig, name: &'static str, volume: f64) -> Option<crate::api::audio::Sound> {
+    let asked = std::thread::spawn(move || crate::api::audio::process_bundled(name, volume));
+    while !asked.is_finished() {
+        rig.pump();
+    }
+    asked.join().unwrap()
+}
+
+#[test]
+fn audio_processors_of_every_plugin_see_a_sound_and_its_events_reach_the_player() {
+    use crate::api::audio::Op;
+    let mut rig = Rig::new();
+    played();
+    assert_eq!(ask_off_thread(&mut rig, "message1", 0.4), None);
+    rig.load(
+        "HalfVolume",
+        r#"
+        const { definePlugin } = equicord;
+        definePlugin({
+            name: "HalfVolume",
+            description: "Halves every sound",
+            audioProcessor(data) { data.volume /= 2; },
+        });
+        "#,
+    );
+    rig.load(
+        "AudioPlayTester",
+        r#"
+        const { definePlugin, audio, storage } = equicord;
+        definePlugin({
+            name: "AudioPlayTester",
+            description: "Plays audio",
+            start() {
+                audio.addAudioProcessor("swap", data => {
+                    if (data.audio !== "old") return;
+                    data.audio = "https://example.com/new.wav";
+                    data.speed = 1.5;
+                });
+                const player = audio.createAudioPlayer("old", {
+                    volume: 80,
+                    onEnded() { storage.set("ended", true); },
+                });
+                storage.set("idle", player.time === null && player.type === audio.AudioType.OTHER);
+                player.play();
+                player.time.then(time => storage.set("time", time));
+                audio.playAudio("data:audio/wav;base64,AAAA", { onError: error => storage.set("error", error.message) });
+            },
+        });
+        "#,
+    );
+    let ops = crate::api::audio::take_ops();
+    let ops: Vec<_> = ops
+        .iter()
+        .map(|(owner, id, op)| (owner.as_str(), *id, op.clone()))
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            (
+                "AudioPlayTester",
+                1,
+                Op::Load(sound("https://example.com/new.wav", 40.0, 1.5))
+            ),
+            ("AudioPlayTester", 1, Op::Play { looping: false }),
+            (
+                "AudioPlayTester",
+                2,
+                Op::Load(sound("data:audio/wav;base64,AAAA", 50.0, 1.0))
+            ),
+            ("AudioPlayTester", 2, Op::Play { looping: false }),
+        ]
+    );
+    rig.pump();
+    assert_eq!(rig.storage("AudioPlayTester")["idle"], true);
+
+    let event = |id, kind, data: &str| Task::AudioEvent {
+        plugin: "AudioPlayTester".to_owned(),
+        id,
+        kind,
+        data: data.to_owned(),
+    };
+    rig.engine.handle(event(1, "loaded", "null"));
+    assert_eq!(crate::api::audio::take_ops()[0].2, Op::State { request: 1 });
+    rig.engine.handle(event(
+        1,
+        "state",
+        r#"{"time":0.25,"duration":2,"paused":false,"muted":false}"#,
+    ));
+    rig.engine.handle(event(1, "ended", "null"));
+    rig.engine.handle(event(2, "error", r#""the audio is empty""#));
+    let st = rig.storage("AudioPlayTester");
+    assert_eq!(
+        (&st["time"], &st["ended"], &st["error"]),
+        (&json!(0.25), &json!(true), &json!("the audio is empty"))
+    );
+    assert_eq!(
+        crate::api::audio::take_ops(),
+        [("AudioPlayTester".to_owned(), 1, Op::Delete)]
+    );
+
+    assert_eq!(
+        ask_off_thread(&mut rig, "message1", 0.4),
+        Some(sound("message1", 20.0, 1.0))
+    );
+    rig.disable("AudioPlayTester");
+    rig.disable("HalfVolume");
+    assert!(crate::api::audio::take_ops().contains(&("AudioPlayTester".to_owned(), 0, Op::Clear)));
+    assert_eq!(ask_off_thread(&mut rig, "message1", 0.4), None);
+}
+
+#[test]
+fn custom_sounds_and_notification_volume_change_the_sounds_of_discord_and_of_plugins() {
+    let mut rig = Rig::new();
+    played();
     settings_model::put("plugins.NotificationVolume.notificationVolume", json!(50));
     rig.builtin("NotificationVolume");
     rig.builtin("CustomSounds");
-    let set_cmd = json!({
+    let set = json!({
         "channelId": "dm1",
-        "content": "/customsound set moyai https://cdn.example.com/custom-boom.wav",
+        "content": "/customsound set message1 https://cdn.example.com/custom-boom.wav 80",
         "nonce": "9"
     })
     .to_string();
-    assert!(matches!(rig.before("equicord:send", &set_cmd), Some(Verdict::Drop)));
-    let (resolved_url, resolved_vol) = crate::api::audio::resolve_global("https://example.com/moyai.wav", 1.0);
-    assert_eq!(resolved_url, "https://cdn.example.com/custom-boom.wav");
-    assert!((resolved_vol - 0.5).abs() < 1e-6, "got {resolved_vol}");
+    assert!(matches!(rig.before("equicord:send", &set), Some(Verdict::Drop)));
+    assert_eq!(
+        ask_off_thread(&mut rig, "message1", 0.4),
+        Some(sound("https://cdn.example.com/custom-boom.wav", 16.0, 1.0))
+    );
+    rig.load(
+        "Pinger",
+        r#"
+        equicord.definePlugin({ name: "Pinger", description: "Pings", start() { equicord.audio.playAudio("message1"); } });
+        "#,
+    );
+    assert_eq!(played(), [sound("https://cdn.example.com/custom-boom.wav", 40.0, 1.0)]);
     rig.disable("NotificationVolume");
     rig.disable("CustomSounds");
-    let (after_url, after_vol) = crate::api::audio::resolve_global("https://example.com/moyai.wav", 1.0);
-    assert_eq!(after_url, "https://example.com/moyai.wav");
-    assert!((after_vol - 1.0).abs() < 1e-6);
+    assert_eq!(ask_off_thread(&mut rig, "message1", 0.4), None);
     settings_model::put("plugins.NotificationVolume.notificationVolume", json!(100));
-
-    crate::api::state::reset();
 }
 
 #[test]

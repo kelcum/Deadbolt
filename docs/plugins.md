@@ -83,6 +83,8 @@ definePlugin({
 | Check whether shift or ctrl was held at the last key or click | `equicord.keybinds.modifiers` | |
 | Show a notification from the operating system, with a click handler | `equicord.notifications.show` | |
 | Show a toast at the top of the window | `equicord.notifications.toast` | |
+| Play a URL, a data URI or one of Discord's sounds, with pause, seek, speed and volume | `equicord.audio.createAudioPlayer`, `equicord.audio.playAudio` | `plugins/keyboardSounds` |
+| Change or replace any sound before it plays, Discord's own too | `audioProcessor` in the manifest, or `equicord.audio.addAudioProcessor` | `plugins/customSounds` |
 | Call into Rust | `equicord.native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 
@@ -170,6 +172,14 @@ Radio rows show the same check mark as checkboxes. The server menu shows check m
 ## Slash commands
 
 The API is Vencord's: `commands: [{ name, description, options, inputType, predicate, execute(args, ctx) }]`, with `findOption`, `sendBotMessage` and the option types on `equicord.commands`. They do not show in Discord's command picker. A message that starts with `/name` is cancelled before it is sent and the command runs with the options parsed from the text: `/name 3 some text` or `/name count:3 text:"some text"`. Content that `execute` returns is sent as a new message. The cancelled message shows as failed until a local delete removes it, and `sendBotMessage` goes through `equicord.gateway.dispatch` too, so both show within half a second.
+
+## Audio
+
+`equicord.audio` is Equicord's AudioPlayer API. `audio` is a name from `defaultAudioNames()` such as `"message1"`, an https or localhost URL, or a base64 data URI. Files on disk and blob URLs are not played. Volume goes from 0 to 100 and speed from 0.0625 to 16. Each plugin can hold 64 players, and they all stop with the plugin.
+
+A processor gets `{ audio, type, volume, speed }` and changes it in place. The processors of all plugins run in turn for each sound a plugin loads and for each sound Phoenix plays. For Phoenix's sounds they have the same 100 ms as other handlers that run before Phoenix goes on, and Phoenix's volume already includes the user's sound volume. A Discord sound name at speed 1 plays through Phoenix, anything else through the player of the operating system.
+
+The player is Media Foundation on Windows (Ogg needs the Web Media Extensions), AVFoundation on macOS and GStreamer with its good plugins on Linux.
 
 ## Native functions
 

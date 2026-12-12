@@ -14,7 +14,7 @@ interface ApiSong {
 let running = false;
 let draftUrl = "";
 let removeSection: (() => void) | null = null;
-let activePlayer: ReturnType<typeof audio.createPlayer> | null = null;
+let activePlayer: Equicord.AudioPlayer | null = null;
 let playingUrl: string | null = null;
 const remoteCache = new Map<string, { urls: string[]; at: number; lastModified?: string }>();
 
@@ -54,7 +54,7 @@ function apiSongToUrl(song: ApiSong): string | null {
 }
 
 function effectivePreviewVolume(): number {
-    return Math.max(0, Math.min(1, BASE_VOLUME * ((Number(settings.store.previewVolume) || 0) / 100)));
+    return Math.max(0, Math.min(100, BASE_VOLUME * (Number(settings.store.previewVolume) || 0)));
 }
 
 function stopPreview() {
@@ -101,8 +101,7 @@ function togglePreview(url: string) {
                 if (isValidSongUrl(url)) native.openExternal?.(url);
                 return;
             }
-            activePlayer = audio.createPlayer(previewUrl, { volume: effectivePreviewVolume() });
-            activePlayer.play();
+            activePlayer = audio.playAudio(previewUrl, { volume: effectivePreviewVolume() });
         })
         .catch(() => {
             if (playingUrl === url) playingUrl = null;
@@ -230,7 +229,7 @@ const settings = definePluginSettings({
         markers: [0, 25, 50, 100],
         default: 100,
         onChange() {
-            activePlayer?.setVolume(effectivePreviewVolume());
+            if (activePlayer) activePlayer.volume = effectivePreviewVolume();
         },
     },
     manager: {

@@ -24,7 +24,6 @@ impl WireFrame {
 }
 
 static MIRROR_TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static MIRROR_AUDIO: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static MIRROR_SPEAK: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static MIRROR_OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -113,7 +112,6 @@ impl PhoenixMirror {
 
         crate::api::notifications::clear_log();
         MIRROR_TOASTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        MIRROR_AUDIO.lock().unwrap_or_else(|e| e.into_inner()).clear();
         MIRROR_SPEAK.lock().unwrap_or_else(|e| e.into_inner()).clear();
         MIRROR_OPENED.lock().unwrap_or_else(|e| e.into_inner()).clear();
         plugins::natives::register("showToast", |args| {
@@ -122,15 +120,6 @@ impl PhoenixMirror {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push(msg.to_owned());
-            }
-            Ok(Value::Null)
-        });
-        plugins::natives::register("playAudio", |args| {
-            if let Some(url) = args[0].as_str() {
-                MIRROR_AUDIO
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(url.to_owned());
             }
             Ok(Value::Null)
         });

@@ -12,6 +12,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 
+pub(crate) use engine::b64_decode;
+
 use crate::api::gateway::Verdict;
 use crate::api::settings_model;
 use crate::patches::declared;
@@ -80,6 +82,12 @@ pub enum Task {
         plugin: String,
         id: u64,
         kind: String,
+        data: String,
+    },
+    AudioEvent {
+        plugin: String,
+        id: u32,
+        kind: &'static str,
         data: String,
     },
     // Internal wake sentinel pushed to TASKS to wake a sleeping engine when HIGH_TASKS receives work.
@@ -199,6 +207,15 @@ fn task_done() {
     if STALLED.swap(false, Ordering::Relaxed) {
         log("plugins: the JS thread answers again, plugins see gateway data before Discord again");
     }
+}
+
+pub fn audio_event(plugin: &str, id: u32, kind: &'static str, data: Value) {
+    send_priority(Task::AudioEvent {
+        plugin: plugin.to_owned(),
+        id,
+        kind,
+        data: data.to_string(),
+    });
 }
 
 pub fn dispatch_event(event: &str, data: Value) {

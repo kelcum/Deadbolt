@@ -6,7 +6,7 @@ let waitingChannelId: string | null = null;
 let waitingChannelMeta: Record<string, any> | null = null;
 let activeNoticeId: string | null = null;
 let removeMenu: (() => void) | null = null;
-let notifPlayer: ReturnType<typeof audio.createPlayer> | null = null;
+let notifPlayer: Equicord.AudioPlayer | null = null;
 let running = false;
 
 function disposeNotifPlayer(): void {
@@ -74,13 +74,7 @@ function checkWaitingChannel(): void {
     setWaitingChannel(null);
     if (settings.store.notificationSound) {
         disposeNotifPlayer();
-        try {
-            notifPlayer = audio.createPlayer(NOTIFICATION_AUDIO_URL, { volume: 1.0 });
-            notifPlayer.play();
-        } catch {
-            disposeNotifPlayer();
-            native.playAudio?.(NOTIFICATION_AUDIO_URL);
-        }
+        notifPlayer = audio.playAudio(NOTIFICATION_AUDIO_URL);
     }
     if (settings.store.autoJoin) {
         joinVoice(ch);

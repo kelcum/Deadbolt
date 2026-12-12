@@ -1,7 +1,6 @@
 const { OptionType, audio, definePlugin, definePluginSettings, native, notifications, stores, ui } = equicord;
 
 const SILENT_PING_FLAG = 1 << 12;
-const NOTIFICATION_AUDIO_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/waitForSlot/notification.mp3";
 
 function processIds(value: string): string {
     return value
@@ -338,8 +337,7 @@ definePlugin({
             });
 
             if (settings.store.notificationSound) {
-                const resolved = audio.resolve(NOTIFICATION_AUDIO_URL, { volume: 0.7 });
-                native.playAudio?.(resolved.url, resolved.volume);
+                audio.playAudio("message1");
             }
         },
     },

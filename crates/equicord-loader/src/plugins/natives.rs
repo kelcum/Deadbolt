@@ -1,7 +1,6 @@
 // Rust functions TS plugins can call through equicord.native.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 
 use serde_json::Value;
@@ -9,7 +8,6 @@ use serde_json::Value;
 type Native = fn(&Value) -> Result<Value, String>;
 
 static NATIVES: RwLock<BTreeMap<&'static str, Native>> = RwLock::new(BTreeMap::new());
-static AUDIO_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn clean_cmd(program: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
@@ -34,112 +32,6 @@ pub fn names() -> Vec<&'static str> {
 pub fn call(name: &str, args: &Value) -> Result<Value, String> {
     let native = NATIVES.read().ok().and_then(|natives| natives.get(name).copied());
     native.ok_or_else(|| format!("{name} is not available"))?(args)
-}
-
-fn hash_url(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in s.as_bytes() {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
-}
-
-fn audio_ext(url: &str) -> &'static str {
-    let clean = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
-    if clean.ends_with(".wav") {
-        "wav"
-    } else if clean.ends_with(".ogg") {
-        "ogg"
-    } else if clean.ends_with(".m4a") {
-        "m4a"
-    } else {
-        "mp3"
-    }
-}
-
-fn play_audio(args: &Value) -> Result<Value, String> {
-    let raw_url = args[0].as_str().ok_or("playAudio expects a URL string")?.trim();
-    if !raw_url.starts_with("https://") {
-        return Err("playAudio only allows https:// URLs".to_owned());
-    }
-    let raw_volume = args[1].as_f64().unwrap_or(1.0).clamp(0.0, 2.0);
-    let (url, volume) = crate::api::audio::resolve_global(raw_url, raw_volume);
-    if !url.starts_with("https://") || volume <= 0.0 {
-        return Ok(Value::Null);
-    }
-    std::thread::spawn(move || {
-        let dir = crate::home().join("cache").join("audio");
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join(format!("{:016x}.{}", hash_url(&url), audio_ext(&url)));
-        if !path.exists() {
-            let Some(bytes) = crate::api::rest::download_https(&url) else {
-                return;
-            };
-            if bytes.is_empty() {
-                return;
-            }
-            let seq = AUDIO_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let tmp = dir.join(format!(
-                "{:016x}.{}.tmp.{}.{}",
-                hash_url(&url),
-                audio_ext(&url),
-                std::process::id(),
-                seq,
-            ));
-            if std::fs::write(&tmp, bytes).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-                return;
-            }
-            if std::fs::rename(&tmp, &path).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-                if !path.exists() {
-                    return;
-                }
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = clean_cmd("/usr/bin/afplay")
-                .arg("-v")
-                .arg(format!("{volume:.2}"))
-                .arg(&path)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let ff_vol = (volume * 100.0).round().clamp(0.0, 100.0) as u32;
-            let _ = clean_cmd("ffplay")
-                .args(["-nodisp", "-autoexit", "-loglevel", "quiet", "-volume"])
-                .arg(ff_vol.to_string())
-                .arg(&path)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
-        #[cfg(windows)]
-        {
-            let _ = clean_cmd("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-Command",
-                    "Add-Type -AssemblyName presentationCore; $p = New-Object System.Windows.Media.MediaPlayer; $p.Open([Uri]$env:EQ_AUDIO_PATH); $p.Volume = [double]$env:EQ_AUDIO_VOL; $p.Play(); Start-Sleep -Seconds 5",
-                ])
-                .env("EQ_AUDIO_PATH", &path)
-                .env("EQ_AUDIO_VOL", format!("{:.2}", volume.clamp(0.0, 1.0)))
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
-    });
-    Ok(Value::Null)
 }
 
 fn speak(args: &Value) -> Result<Value, String> {
@@ -696,7 +588,6 @@ fn set_game_activity_spotify_share(args: &Value) -> Result<Value, String> {
 }
 
 pub fn register_os() {
-    register("playAudio", play_audio);
     register("speak", speak);
     register("openExternal", open_external);
     register("spawnMpv", spawn_mpv);

@@ -53,7 +53,7 @@ let removeBtn: (() => void) | null = null;
 const cleanups: (() => void)[] = [];
 let fetchTimer: number | null = null;
 let sequentialTimer: number | null = null;
-let alertPlayer: ReturnType<typeof audio.createPlayer> | null = null;
+let alertPlayer: Equicord.AudioPlayer | null = null;
 const knownQuestIds = new Set<string>();
 const notifiedCompletedQuests = new Set<string>();
 const questCache = new Map<string, any>();
@@ -261,7 +261,8 @@ function stopAlertPlayer(): void {
     alertPlayer = null;
 }
 
-function isValidHttpsAudioUrl(raw: string): boolean {
+function isPlayableAudio(raw: string): boolean {
+    if (audio.defaultAudioNames().includes(raw)) return true;
     try {
         return new URL(raw).protocol === "https:";
     } catch {
@@ -272,16 +273,9 @@ function isValidHttpsAudioUrl(raw: string): boolean {
 function playAlertSound(soundName: unknown, volumeRaw: unknown): void {
     if (typeof soundName !== "string") return;
     const url = soundName.trim();
-    if (!url || !isValidHttpsAudioUrl(url)) return;
-    const vol = Math.max(0, Math.min(1, (Number(volumeRaw) || 100) / 100));
+    if (!url || !isPlayableAudio(url)) return;
     stopAlertPlayer();
-    try {
-        alertPlayer = audio.createPlayer(url, { volume: vol });
-        alertPlayer.play();
-    } catch {
-        stopAlertPlayer();
-        native.playAudio?.(url, vol);
-    }
+    alertPlayer = audio.playAudio(url, { volume: Math.max(0, Math.min(100, Number(volumeRaw))) });
 }
 
 function syncQuestButton(unclaimedCount?: number): void {
