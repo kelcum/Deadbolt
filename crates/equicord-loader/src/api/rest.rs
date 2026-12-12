@@ -799,7 +799,7 @@ mod native {
     #[cfg(windows)]
     pub(crate) struct External {
         pub(crate) execute: usize,
-        pub(crate) request: usize,
+        pub(crate) header_map: usize,
         pub(crate) insert: usize,
         pub(crate) transport_error: usize,
         pub(crate) response_drop: usize,
@@ -2668,8 +2668,8 @@ mod native {
         Ok((body, layout))
     }
 
-    // external_streaming.rs calls a foreign host the way external does: a default HttpRequest, then
-    // Client::execute right before box_drop frees its future, then the response drop.
+    // external_streaming.rs calls a foreign host the way external does: a default HttpRequest, inlined
+    // on some builds, then Client::execute right before box_drop frees its future, then the response drop.
     #[cfg(windows)]
     pub(super) fn resolve_external(image: &Image, box_drop: usize) -> Result<External, String> {
         let first_call = |site: usize| {
@@ -2753,16 +2753,6 @@ mod native {
                 HTTP_REQUEST * 8
             ));
         }
-        let mut requests: Vec<usize> = calls
-            .iter()
-            .copied()
-            .filter(|&target| callees(image, target).contains(&header_map))
-            .collect();
-        requests.sort_unstable();
-        requests.dedup();
-        let [request] = requests[..] else {
-            return Err(format!("default HttpRequest not unique ({} matches)", requests.len()));
-        };
         // The response drop frees the HeaderMap and the body Vec, both also dropped directly there.
         let mut drops: Vec<usize> = calls
             .iter()
@@ -2779,7 +2769,7 @@ mod native {
         };
 
         // hyper's h1 encode calls write_headers (HeaderMap::iter, Iter::next, HeaderName::as_str,
-        // Vec::extend) and its title case twin, which starts with the same three. Encode calls as_str too.
+        // Vec::extend) and its title case twin, which starts with the same three. Encode calls extend too.
         let encode = function(image, "hyper encode", image.column_refs(b"h1/role.rs", 13))?;
         let encode_calls = callees(image, encode);
         let lists: Vec<Vec<usize>> = encode_calls
@@ -2797,7 +2787,7 @@ mod native {
             .iter()
             .filter(|calls| {
                 calls.len() == 4
-                    && encode_calls.contains(&calls[2])
+                    && encode_calls.contains(&calls[3])
                     && lists.iter().any(|twin| twin.len() > 4 && twin[..3] == calls[..3])
             })
             .collect();
@@ -2808,7 +2798,7 @@ mod native {
         };
         Ok(External {
             execute,
-            request,
+            header_map,
             insert,
             transport_error: message,
             response_drop,
@@ -3069,11 +3059,12 @@ mod native {
         out
     }
 
+    // Clone gets a pointer to the data word, drop gets the word itself.
     #[cfg(windows)]
-    unsafe extern "C" fn drop_body(data: *mut *mut Body, _: usize, _: usize) {
-        if (**data).refs.fetch_sub(1, Ordering::Release) == 1 {
+    unsafe extern "C" fn drop_body(data: *mut Body, _: usize, _: usize) {
+        if (*data).refs.fetch_sub(1, Ordering::Release) == 1 {
             std::sync::atomic::fence(Ordering::Acquire);
-            drop(Box::from_raw(*data));
+            drop(Box::from_raw(data));
         }
     }
 
@@ -3087,7 +3078,7 @@ mod native {
             Some(future) => future,
             None => {
                 let mut request = [0u64; HTTP_REQUEST];
-                let new: extern "C-unwind" fn(*mut u64) -> *mut u64 = std::mem::transmute(external.request);
+                let new: extern "C-unwind" fn(*mut u64) -> *mut u64 = std::mem::transmute(external.header_map);
                 new(request.as_mut_ptr());
                 let insert: extern "C-unwind" fn(*mut u64, *const u8, usize, *const u8, usize) =
                     std::mem::transmute(external.insert);
@@ -3106,6 +3097,10 @@ mod native {
                 let mut error = [0u64; 4];
                 transport_error(error.as_mut_ptr(), fetch.url.as_ptr(), fetch.url.len());
                 put_words(&mut request, 0x98, &error[..3]);
+                // The rest of Phoenix's default request: no timeouts, and the flag at +0x13a set.
+                put_words(&mut request, 0xb8, &[0xffff_ffff]);
+                put_words(&mut request, 0xc8, &[0xffff_ffff]);
+                put_words(&mut request, 0x138, &[1 << 16]);
                 put_words(&mut request, 0xd0, &[fetch.method, 0, 0]);
                 if let Some(bytes) = fetch.body.take() {
                     let vtable = BODY_VTABLE.get_or_init(|| {
@@ -3512,7 +3507,7 @@ mod tests {
         let external = super::native::resolve_external(&image, native.box_drop).unwrap();
         let mut pins = Pins::open(&image, "rest.external");
         pins.address("execute", external.execute);
-        pins.address("request", external.request);
+        pins.address("header_map", external.header_map);
         pins.address("insert", external.insert);
         pins.address("transport_error", external.transport_error);
         pins.address("response_drop", external.response_drop);
