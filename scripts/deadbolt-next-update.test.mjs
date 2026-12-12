@@ -34,7 +34,7 @@ test("syntax tokens preserve every character and correctly identify Lua strings 
 });
 test("syntax highlighting preserves arbitrary Unicode, tabs, CRLF, markup and minified lines", () => {
     for (const lang of ["plain", "lua", "javascript", "python", "json", "shell", "c", "markup"]) {
-        for (const line of ["", "\t雪😀\r", '<script>alert("x")</script>', '"a\\\"b" 0xFF # comment', "foo ".repeat(10000), "x + 3 ".repeat(500), "\t\t ", "a/b//c", "-- [[a]]"]) {
+        for (const line of ["", "\t雪😀\r", '<script>alert("x")</script>', '"a\\"b" 0xFF # comment', "foo ".repeat(10000), "x + 3 ".repeat(500), "\t\t ", "a/b//c", "-- [[a]]"]) {
             assert.equal(tokens(line, lang).map(t => t.text).join(""), line, `${lang}: token loss`);
         }
     }

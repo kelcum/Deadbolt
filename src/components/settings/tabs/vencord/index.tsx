@@ -12,7 +12,7 @@ import { Button } from "@components/Button";
 import { Divider } from "@components/Divider";
 import { FormSwitch } from "@components/FormSwitch";
 import { Heading } from "@components/Heading";
-import { BackupRestoreIcon, FolderIcon, GithubIcon, LogIcon, PaintbrushIcon, RestartIcon } from "@components/Icons";
+import { AppsIcon, BackupRestoreIcon, FolderIcon, GithubIcon, LogIcon, PaintbrushIcon, RestartIcon } from "@components/Icons";
 import { Margins } from "@components/margins";
 import { Notice } from "@components/Notice";
 import { Paragraph } from "@components/Paragraph";
@@ -272,8 +272,8 @@ function EquicordSettings() {
                     }
                 />
                 {IS_DEV && <QuickAction
-                    Icon={PaintbrushIcon}
-                    text="Open Component Playground"
+                    Icon={AppsIcon}
+                    text="Component Playground"
                     action={() => openPlayground()}
                 />}
             </QuickActionCard>
