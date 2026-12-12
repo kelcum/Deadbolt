@@ -452,22 +452,22 @@ fn locate_inline(image: &Image) -> Result<Inline, String> {
         .function_bounds(child)
         .filter(|&(start, _)| start == child)
         .ok_or_else(|| format!("account row child {child:#x} is not a function start"))?;
-    let [make_mut, push, ..] = calls(image, start, end)[..] else {
-        return Err(format!("account row child {child:#x} makes fewer than two calls"));
-    };
-    let make_mut = match image.calls_in(make_mut, make_mut + 5)[..] {
-        [(at, target)] if at == make_mut => target,
-        _ => make_mut,
-    };
-    if !image
-        .functions_at_column(b"leyline/src/box_pool.rs", 47)
-        .iter()
-        .any(|&(start, _)| start == make_mut)
-    {
+    let pools = image.functions_at_column(b"leyline/src/box_pool.rs", 47);
+    // Newer builds may turn the argument into a child in a call of its own first.
+    let Some((make_mut, push)) = calls(image, start, end).windows(2).take(2).find_map(|pair| {
+        let make_mut = match image.calls_in(pair[0], pair[0] + 5)[..] {
+            [(at, target)] if at == pair[0] => target,
+            _ => pair[0],
+        };
+        pools
+            .iter()
+            .any(|&(start, _)| start == make_mut)
+            .then_some((make_mut, pair[1]))
+    }) else {
         return Err(format!(
             "account row child {child:#x} does not start with box_pool make_mut"
         ));
-    }
+    };
     Ok(Inline {
         control,
         child,
