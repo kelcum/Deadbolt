@@ -28,6 +28,15 @@ const ITEM_LABEL: usize = 0x108;
 const ITEM_CLICK: usize = 0x120;
 const ITEM_HOVER: usize = 0x130;
 const IMAGE_SIZE: usize = 0x18;
+const IMAGE_ARGUMENTS: usize = 7;
+const NODE_CHILD: usize = 0xc0;
+const NODE_CHILDREN: usize = 0xe0;
+const IMAGE_NODE: u32 = 7;
+// In the image box, after its two reference counts.
+const IMAGE_ID: usize = 0x60;
+const IMAGE_URL: usize = 0x78;
+const IMAGE_HAS_ID: usize = 0xa8;
+const IMAGE_ANIMATED: usize = 0xad;
 const MOST_ITEMS: usize = 1024;
 const TEXT: [f32; 4] = [0.0, 0.0, 0.96, 1.0];
 const LINK: [f32; 4] = [0.556, 0.95, 0.50, 1.0];
@@ -43,6 +52,7 @@ const CARDS_PER_GRID: usize = 48;
 
 static ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ITEMS_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static IMAGE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static RESERVE: AtomicUsize = AtomicUsize::new(0);
 static USER_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static MENU: Mutex<Option<&'static str>> = Mutex::new(None);
@@ -66,6 +76,7 @@ pub struct Row {
 pub struct Items {
     pub build: usize,
     pub reserve: usize,
+    pub image: Option<usize>,
 }
 
 fn functions_referencing(image: &Image, needle: &[u8]) -> Vec<usize> {
@@ -143,6 +154,11 @@ pub fn locate(image: &Image) -> Result<Row, String> {
         [build] => Some(Items {
             build,
             reserve: locate_reserve(image, builder)?,
+            image: {
+                let mut found = functions_referencing(image, b"\xc0\x07-badge-\xc0");
+                found.retain(|&function| crate::utils::arguments::forwards(image, function, IMAGE_ARGUMENTS).is_ok());
+                found.first().copied().filter(|_| found.len() == 1)
+            },
         }),
         _ => None,
     };
@@ -376,6 +392,47 @@ extern "C-unwind" fn items_detour(
     // SAFETY: set before the entry is patched.
     let original: ItemsBuilder = unsafe { core::mem::transmute(ITEMS_TRAMP.load(Ordering::Acquire)) };
     original(out, context, items, images, props, app)
+}
+
+type ImageBuilder = extern "C-unwind" fn(usize, usize, usize, *const SharedString, usize, usize, usize) -> *mut u8;
+
+// Phoenix's badge cells leave out what an image needs to play: the animated flag and an id for its frames.
+extern "C-unwind" fn image_detour(
+    group: usize,
+    group_len: usize,
+    index: usize,
+    url: *const SharedString,
+    disabled: usize,
+    tinted: usize,
+    tint: usize,
+) -> *mut u8 {
+    // SAFETY: set before the entry is patched.
+    let original: ImageBuilder = unsafe { core::mem::transmute(IMAGE_TRAMP.load(Ordering::Acquire)) };
+    // SAFETY: url is the cell's image, which the original copies into the node it builds.
+    let source = unsafe { url.cast::<[usize; 3]>().read() };
+    let node = original(group, group_len, index, url, disabled, tinted, tint);
+    // SAFETY: the node was just built and has one owner. Its only child is an image box when the kind matches, and
+    // the box holds the URL we passed at the offset we know before we write the fields next to it.
+    unsafe {
+        let child = node.add(NODE_CHILD);
+        if source[0] as u8 == 0x18
+            && node.add(NODE_CHILDREN).cast::<usize>().read() == 1
+            && child.cast::<u32>().read() == IMAGE_NODE
+        {
+            let image = child.add(0x10).cast::<*mut u8>().read();
+            if image as usize > 0x10000
+                && image.add(IMAGE_URL).cast::<[usize; 3]>().read()[1..] == source[1..]
+                && image.add(IMAGE_ID).read() == 0xff
+                && image.add(IMAGE_HAS_ID).read() == 0
+                && image.add(IMAGE_ANIMATED).read() == 0
+            {
+                image.add(IMAGE_ID).cast::<[usize; 3]>().write(source);
+                image.add(IMAGE_HAS_ID).write(1);
+                image.add(IMAGE_ANIMATED).write(1);
+            }
+        }
+    }
+    node
 }
 
 #[repr(C)]
@@ -925,6 +982,14 @@ pub fn install(image: &Image) -> String {
         if let Err(err) = unsafe { crate::utils::hook::Hook::install(items.build, detour, &ITEMS_TRAMP) } {
             return format!("badges: hook at {:#x} failed: {err}", items.build - image.base);
         }
+        if let Some(target) = items.image {
+            // SAFETY: the target takes the seven words the detour passes on and returns the node's box.
+            let hook =
+                unsafe { crate::utils::hook::Hook::install(target, image_detour as *const () as usize, &IMAGE_TRAMP) };
+            if let Err(err) = hook {
+                crate::log(&format!("badges: animated images unavailable: {err}"));
+            }
+        }
     }
     #[cfg(target_arch = "aarch64")]
     let detour = eq_badge_row_entry as *const () as usize;
@@ -950,7 +1015,7 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use super::*;
     use crate::utils::image::testing::load;
-    use crate::utils::pins::{Offset, Pins};
+    use crate::utils::pins::{Address, Offset, Pins};
 
     #[test]
     fn locates_the_badge_row_and_its_profile_user() {
@@ -965,6 +1030,7 @@ mod tests {
             if let Some(items) = row.items {
                 pins.address("items", items.build);
                 pins.address("reserve", items.reserve);
+                pins.pin("image", items.image.map(|at| Address(at - image.base)));
                 if !image.arm64 {
                     assert_eq!(
                         crate::utils::arguments::forwards(&image, items.build, 6),
