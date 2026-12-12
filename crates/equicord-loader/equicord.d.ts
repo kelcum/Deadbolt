@@ -418,7 +418,7 @@ declare namespace Equicord {
 
     /** Rust functions registered with plugins::natives. Missing when the patch behind one failed. */
     interface Natives {
-        setSilentTyping?(enabled: boolean): void;
+        setSilentTyping?(enabled: boolean, checkChannel?: boolean): void;
         showToast?(text: string, kind?: number | "info" | "success" | "warning" | "danger" | "critical"): void;
         speak?(text: string, rate?: number, volume?: number, voice?: string): void;
         openExternal?(url: string): void;
@@ -698,6 +698,10 @@ declare const equicord: {
         readonly messageDecorations: Equicord.UiSlotRegistry;
         readonly messageAccessories: Equicord.UiSlotRegistry;
         readonly messagePopover: Equicord.UiSlotRegistry;
+        /** Buttons in the native composer action row. */
+        readonly chatBox: Equicord.UiSlotRegistry;
+        readonly expressionPicker: Equicord.UiSlotRegistry;
+        /** @deprecated Use chatBox. */
         readonly chatButtons: Equicord.UiSlotRegistry;
         readonly userArea: Equicord.UiSlotRegistry;
         readonly headerBar: Equicord.UiSlotRegistry;

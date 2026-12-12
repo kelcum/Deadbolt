@@ -108,6 +108,66 @@ pub struct Raster {
     pub add: usize,
     pub style_box: usize,
     pub fourth: RasterArg,
+    pub object_fit: Option<usize>,
+}
+
+fn raster_object_fit(image: &Image, construct: usize, extent: usize) -> Option<usize> {
+    use iced_x86::Register::{R8, RBP, RBX, RDI, RDX};
+
+    if !cfg!(all(windows, target_arch = "x86_64")) || image.arm64 {
+        return None;
+    }
+    let (_, end) = image.function_bounds(construct)?;
+    let code: Vec<_> = decode(image, construct, end.checked_sub(construct)?)
+        .ok()?
+        .into_iter()
+        .collect();
+    let mut writes = code.iter().enumerate().filter(|(_, ins)| {
+        ins.code() == Code::Mov_rm16_imm16
+            && ins.memory_base() == RBP
+            && ins.memory_index() == Register::None
+            && ins.immediate16() == 1
+    });
+    // The Img constructor initializes the adjacent Contain and grayscale fields with one store.
+    let (index, fit) = writes.next()?;
+    if writes.next().is_some() {
+        return None;
+    }
+    let [_, _, reference, finalize] = code.get(index + 2..index + 6)? else {
+        return None;
+    };
+    if reference.mnemonic() != Mnemonic::Mov
+        || reference.op0_register() != R8
+        || reference.op1_register() != RDI
+        || finalize.code() != Code::Call_rel32_64
+    {
+        return None;
+    }
+    let base = code[..index].iter().rev().find(|ins| {
+        ins.mnemonic() == Mnemonic::Lea
+            && ins.op0_register() == RDI
+            && ins.memory_base() == RBP
+            && ins.memory_index() == Register::None
+    })?;
+    let offset = fit.memory_displacement64().checked_sub(base.memory_displacement64())?;
+    if offset == 0 || offset.checked_add(8)? > extent as u64 {
+        return None;
+    }
+    // The finalizer copies the same word from the Img input to the Img output.
+    let finalizer = finalize.near_branch_target() as usize;
+    let copy: Vec<_> = decode(image, finalizer, 0xc0).ok()?.into_iter().collect();
+    copy.windows(2)
+        .any(|pair| {
+            let [load, store] = pair else { return false };
+            load.code() == Code::Mov_r64_rm64
+                && load.memory_base() == RDX
+                && load.memory_displacement64() == offset
+                && store.code() == Code::Mov_rm64_r64
+                && store.memory_base() == RBX
+                && store.memory_displacement64() == offset
+                && store.op1_register() == load.op0_register()
+        })
+        .then_some(offset as usize)
 }
 
 impl Raster {
@@ -153,6 +213,7 @@ impl Raster {
                 add,
                 style_box,
                 fourth,
+                object_fit: raster_object_fit(image, construct, extent),
             })
         })
         .named("native raster image builders")
@@ -200,6 +261,7 @@ impl Raster {
                 add,
                 style_box,
                 fourth,
+                object_fit: raster_object_fit(image, construct, extent),
             })
         })
         .named("native raster image builders")
@@ -300,6 +362,8 @@ pub struct Layout {
     pub flex_basis: usize,
     pub flex_grow: usize,
     pub flex_shrink: usize,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub display: usize,
 }
 
 impl Layout {
@@ -538,6 +602,8 @@ impl Layout {
             flex_basis: at(b"flex_basis")?,
             flex_grow: at(b"flex_grow")?,
             flex_shrink: at(b"flex_shrink")?,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            display: at(b"display")?,
         })
     }
 }

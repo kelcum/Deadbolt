@@ -73,7 +73,7 @@ const settings = definePluginSettings({
     },
     defaultHidden: {
         type: OptionType.BOOLEAN,
-        description: "If enabled, the plugin will hide your typing from others in any DMs/channels/guilds not listed in \"Disabled Locations\" below. If disabled, the plugin will show your typing to others for any DMs/channels/guilds not listed in \"Enabled Locations\" below.",
+        description: "Hide your typing by default. Use the location lists to choose where others can or cannot see you typing.",
         default: true,
         onChange: refresh,
     },
@@ -97,13 +97,13 @@ const settings = definePluginSettings({
     },
     enabledLocations: {
         type: OptionType.STRING,
-        description: "Enable functionality for these IDs. Accepts a comma separated list of DM IDs, channel IDs, and guild IDs. Only used if \"Default Hidden\" is disabled.",
+        description: "Hide your typing in these DMs, channels, or servers when Default Hidden is off. Enter comma-separated IDs.",
         default: "",
         onChange: refresh,
     },
     disabledLocations: {
         type: OptionType.STRING,
-        description: "Disable functionality for these IDs. Accepts a comma separated list of DM IDs, channel IDs, and guild IDs. Only used if \"Default Hidden\" is enabled.",
+        description: "Allow others to see you typing in these DMs, channels, or servers when Default Hidden is on. Enter comma-separated IDs.",
         default: "",
         onChange: refresh,
     },
@@ -166,6 +166,13 @@ function typingHidden(channelId?: string): boolean {
     return isExplicitlyDisallowed(channelId) && isImplicitlyAllowed(channelId) === 0;
 }
 
+function blockTyping(channelId: string): boolean {
+    lastChannelId = channelId;
+    const hidden = typingHidden(channelId);
+    if (removeButton) ui.chatBox.update("silent-typing", buttonState());
+    return hidden;
+}
+
 function buttonState() {
     const channel = lastChannelId ? stores.channel(lastChannelId) : undefined;
     const effective = getEffectiveList();
@@ -203,15 +210,15 @@ function refresh() {
         temporaryEnableThresholdServers,
         temporaryEnableThresholdDirectMessages,
     } = settings.store;
-    native.setSilentTyping?.(
-        isGloballyEnabled()
+    const enabled = isGloballyEnabled();
+    const hideAll = enabled
         && defaultHidden
         && !getEffectiveList().length
         && !alwaysEnableInActiveVoiceChat
         && !temporaryEnableThresholdServers
-        && !temporaryEnableThresholdDirectMessages,
-    );
-    if (removeButton) ui.chatButtons.update("silent-typing", buttonState());
+        && !temporaryEnableThresholdDirectMessages;
+    native.setSilentTyping?.(hideAll, enabled && !hideAll);
+    if (removeButton) ui.chatBox.update("silent-typing", buttonState());
     if (removeMenus.length) {
         ui.contextMenus.update("textarea-context", "silent-typing", {
             subtext: isGloballyEnabled() ? "Enabled" : "Disabled",
@@ -260,7 +267,7 @@ function performAction(action: string, channelId?: string, guildId?: string) {
 
 function syncSlots() {
     if (settings.store.chatIcon && !removeButton) {
-        removeButton = ui.chatButtons.add("silent-typing", {
+        removeButton = ui.chatBox.add("silent-typing", {
             ...buttonState(),
             onClick: ({ channelId, guildId }) => performAction(settings.store.chatIconLeftClickAction, channelId, guildId),
         });
@@ -423,13 +430,13 @@ definePlugin({
     onBeforeRestRequest(request) {
         if (request.method !== "POST") return;
         const channelId = /^\/channels\/(\d+)\/typing(?:\?|$)/.exec(request.url)?.[1];
-        if (!channelId) return;
-        lastChannelId = channelId;
-        const hidden = typingHidden(channelId);
-        if (removeButton) ui.chatButtons.update("silent-typing", buttonState());
-        if (hidden) return { cancel: true };
+        if (channelId && blockTyping(channelId)) return { cancel: true };
     },
     gatewayBefore: {
+        "equicord:typing-before"(data) {
+            if (typeof data?.channel_id !== "string" || blockTyping(data.channel_id)) return false;
+            return { allow: true };
+        },
         TYPING_START(data) {
             const { hideChatBoxTypingIndicators, hideMembersListTypingIndicators, hideDmListTypingIndicators } = settings.store;
             if (data?.guild_id) {

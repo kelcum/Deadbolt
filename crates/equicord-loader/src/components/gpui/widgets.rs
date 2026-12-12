@@ -1485,6 +1485,40 @@ impl Gpui {
         super::modal::trigger_user_panels_redraw(app);
     }
 
+    pub(crate) fn rendered_view_id(window: *mut c_void) -> u64 {
+        let Some(&(_, _, [views, depth], _)) = DISMISS.get() else {
+            return 0;
+        };
+        if window.is_null() {
+            return 0;
+        }
+        let window = window.cast::<u8>();
+        // SAFETY: caller provides the live GPUI Window on its render thread.
+        unsafe {
+            let len = window.add(depth).cast::<usize>().read_unaligned();
+            if len == 0 {
+                return 0;
+            }
+            window
+                .add(views)
+                .cast::<*const u64>()
+                .read_unaligned()
+                .add(len - 1)
+                .read_unaligned()
+        }
+    }
+
+    pub(crate) fn notify_view(app: *mut c_void, view: u64) {
+        let Some(&(_, _, _, notify)) = DISMISS.get() else {
+            return;
+        };
+        if !app.is_null() && view != 0 {
+            // SAFETY: notify takes the live app and the two halves of the EntityId.
+            let notify: extern "C" fn(*mut c_void, u32, u32) = unsafe { transmute(notify) };
+            notify(app, view as u32, (view >> 32) as u32);
+        }
+    }
+
     /// Trigger a GPUI redraw on the active rendered view (if available), `UserPanels`, and workspace.
     pub fn notify_current_view(app: *mut c_void) {
         if app.is_null() {

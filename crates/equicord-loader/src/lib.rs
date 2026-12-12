@@ -128,6 +128,10 @@ fn on_attach() {
         components::chat_bar::install,
     ));
     status.push(host.as_ref().map_or_else(
+        || "expression_picker: host image not found".to_owned(),
+        components::expression_picker::install,
+    ));
+    status.push(host.as_ref().map_or_else(
         || "header_bar: host image not found".to_owned(),
         components::header_bar::install,
     ));

@@ -3,6 +3,7 @@ import { getContextMessage } from "../viewRaw/messageContext";
 const { OptionType, definePlugin, definePluginSettings, dataStore, ui, messages, RestAPI, native } = equicord;
 
 const STORE_KEY = "FavoriteAnything_items";
+const PICKER_ID = "favourite-anything";
 const EXPIRY_THRESHOLD_MS = 60 * 60 * 1000;
 const DISCORD_CDN_HOSTS = new Set([
     "cdn.discordapp.com",
@@ -13,7 +14,7 @@ const DISCORD_CDN_HOSTS = new Set([
 
 function isExpiringDiscordUrl(rawUrl: string): boolean {
     const parsed = URL.parse(rawUrl);
-    if (!parsed || !DISCORD_CDN_HOSTS.has(parsed.hostname)) return false;
+    if (!parsed || !DISCORD_CDN_HOSTS.has(parsed.hostname) || !/^\/(?:ephemeral-)?attachments\//.test(parsed.pathname)) return false;
     const ex = parsed.searchParams.get("ex");
     if (!ex) return true;
     const expiryMs = parseInt(ex, 16) * 1000;
@@ -40,6 +41,10 @@ async function refreshDiscordUrls(urls: string[]): Promise<Map<string, string>> 
                             fav.url = entry.refreshed;
                             updated = true;
                         }
+                        if (fav.preview === entry.original) {
+                            fav.preview = entry.refreshed;
+                            updated = true;
+                        }
                     }
                 }
             }
@@ -56,6 +61,9 @@ interface FavoriteEntry {
     filename: string;
     size?: number;
     contentType?: string;
+    kind?: "emoji" | "sticker";
+    preview?: string;
+    stickerId?: string;
 }
 
 let favorites: FavoriteEntry[] = [];
@@ -103,6 +111,7 @@ function fuzzyScore(query: string, target: string): number | null {
 
 function persistFavorites(): void {
     void dataStore.set(STORE_KEY, favorites);
+    publishFavorites();
 }
 
 function extractEntries(rawMsg: Record<string, any> | undefined): FavoriteEntry[] {
@@ -110,32 +119,54 @@ function extractEntries(rawMsg: Record<string, any> | undefined): FavoriteEntry[
     if (!msg) return [];
     const found: FavoriteEntry[] = [];
     const seen = new Set<string>();
-    const add = (url: unknown, filename?: unknown, size?: unknown, contentType?: unknown) => {
-        if (typeof url !== "string" || !url || seen.has(url)) return;
-        seen.add(url);
-        found.push({
+    const add = (url: unknown, filename?: unknown, fields: Partial<FavoriteEntry> = {}) => {
+        if (typeof url !== "string" || !url) return;
+        const entry: FavoriteEntry = {
+            ...fields,
             url,
             filename: typeof filename === "string" && filename ? filename : filenameFromUrl(url),
-            size: typeof size === "number" ? size : undefined,
-            contentType: typeof contentType === "string" ? contentType : undefined,
-        });
+        };
+        const id = entryKey(entry);
+        if (seen.has(id)) return;
+        seen.add(id);
+        found.push(entry);
     };
 
-    if (Array.isArray(msg.attachments)) {
-        for (const a of msg.attachments) {
-            add(a?.url || a?.proxy_url, a?.title || a?.filename, a?.size, a?.content_type);
-        }
+    for (const a of msg.attachments ?? []) {
+        add(a?.url || a?.proxy_url, a?.title || a?.filename, {
+            size: typeof a?.size === "number" ? a.size : undefined,
+            contentType: typeof a?.content_type === "string" ? a.content_type : undefined,
+            preview: typeof a?.placeholder_url === "string" ? a.placeholder_url : undefined,
+        });
     }
-    if (Array.isArray(msg.embeds)) {
-        for (const e of msg.embeds) {
-            add(e?.image?.url || e?.video?.url || e?.thumbnail?.url, e?.title);
+    for (const e of msg.embeds ?? []) {
+        const thumbnail = e?.thumbnail?.proxy_url ?? e?.thumbnail?.url;
+        add(e?.image?.url || e?.video?.url || thumbnail, e?.title, { preview: thumbnail });
+    }
+    for (const sticker of msg.sticker_items ?? msg.stickers ?? []) {
+        if (typeof sticker?.id !== "string" || !/^\d+$/.test(sticker.id)) continue;
+        const extension = sticker.format_type === 4 ? "gif" : sticker.format_type === 3 ? "json" : "png";
+        add(`https://cdn.discordapp.com/stickers/${sticker.id}.${extension}`, sticker.name, {
+            kind: "sticker",
+            stickerId: sticker.id,
+        });
+    }
+    if (typeof msg.content === "string") {
+        for (const match of msg.content.matchAll(/<(a?):([\w]+):(\d+)>/g)) {
+            add(match[0], match[2], {
+                kind: "emoji",
+                preview: `https://cdn.discordapp.com/emojis/${match[3]}.${match[1] ? "gif" : "png"}`,
+            });
         }
+        const text = msg.content.replace(/<a?:\w+:\d+>/g, "");
+        const emoji = /(?:[\p{Regional_Indicator}]{2}|[0-9#*]\uFE0F?\u20E3|\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)/gu;
+        for (const match of text.matchAll(emoji)) add(match[0], match[0], { kind: "emoji" });
     }
     const visitComponents = (nodes: any[]) => {
         for (const c of nodes) {
             if (!c || typeof c !== "object") continue;
             // Components V2 File (type 13) / Media Gallery (type 12)
-            if (c.file?.url) add(c.file.url, c.name || c.file.filename, c.size, c.file.content_type);
+            if (c.file?.url) add(c.file.url, c.name || c.file.filename, { size: c.size, contentType: c.file.content_type });
             if (c.media?.url) add(c.media.url, c.description);
             if (Array.isArray(c.items)) visitComponents(c.items);
             if (Array.isArray(c.components)) visitComponents(c.components);
@@ -150,49 +181,108 @@ async function toggleMessageFavorites(event: Equicord.UiClickEvent): Promise<voi
     const msg = await getContextMessage(event);
     const items = extractEntries(msg);
     if (items.length > 0) {
-        const urls = items.map(i => i.url);
-        const allSaved = urls.every(u => favorites.some(f => f.url === u));
+        const ids = new Set(items.map(entryKey));
+        const allSaved = [...ids].every(id => favorites.some(f => entryKey(f) === id));
         if (allSaved) {
-            favorites = favorites.filter(f => !urls.includes(f.url));
+            favorites = favorites.filter(f => !ids.has(entryKey(f)));
             persistFavorites();
-            native.showToast?.(`FavoriteAnything: removed ${urls.length} attachment(s) (${favorites.length} remaining)`, "info");
+            native.showToast?.(`Removed ${ids.size} favourite(s).`, "info");
         } else {
             let added = 0;
             for (const item of items) {
-                if (!favorites.some(f => f.url === item.url)) {
+                if (!favorites.some(f => entryKey(f) === entryKey(item))) {
                     favorites.push(item);
                     added++;
                 }
             }
             persistFavorites();
-            native.showToast?.(`FavoriteAnything: favorited ${added} attachment(s) (${favorites.length} total)`, "success");
+            native.showToast?.(`Saved ${added} favourite(s).`, "success");
         }
         return;
     }
 
-    openFavoritesList();
+    native.showToast?.("No saveable expressions or media in this message.", "info");
 }
 
-function openFavoritesList(): void {
-    if (!favorites.length) {
-        native.showToast?.("FavoriteAnything: no favorites saved yet (hover a message or use /fav add <url>)", "info");
+function entryKey(entry: FavoriteEntry): string {
+    const url = URL.parse(entry.url);
+    if (!url || !DISCORD_CDN_HOSTS.has(url.hostname)) return entry.url;
+    for (const key of ["ex", "is", "hm"]) url.searchParams.delete(key);
+    return url.href;
+}
+
+function entryKind(entry: FavoriteEntry): "emoji" | "sticker" | "gif" {
+    if (entry.kind) return entry.kind;
+    const url = URL.parse(entry.url);
+    if (url && DISCORD_CDN_HOSTS.has(url.hostname)) {
+        if (url.pathname.startsWith("/emojis/")) return "emoji";
+        if (url.pathname.startsWith("/stickers/")) return "sticker";
+    }
+    return "gif";
+}
+
+function previewSource(entry: FavoriteEntry): string | undefined {
+    const url = URL.parse(entry.preview ?? entry.url);
+    if (!url || url.protocol !== "https:") return;
+    if (/\.(?:avif|gif|jpe?g|png|webp)$/i.test(url.pathname)
+        || (entry.preview === undefined && entry.contentType?.startsWith("image/"))) return url.href;
+}
+
+function publishFavorites(): void {
+    ui.expressionPicker.update(PICKER_ID, {
+        items: favorites.map(entry => ({
+            id: entryKey(entry),
+            kind: entryKind(entry),
+            label: entry.filename,
+            src: previewSource(entry),
+            unicode: entryKind(entry) === "emoji" && !entry.preview && !URL.parse(entry.url) ? entry.url : undefined,
+            lottieId: entryKind(entry) === "sticker"
+                ? URL.parse(entry.url)?.pathname.match(/^\/stickers\/(\d+)\.json$/)?.[1]
+                : undefined,
+            video: /\.(?:mp4|webm)(?:[?#]|$)/i.test(entry.url) ? entry.url : undefined,
+        })),
+    });
+}
+
+async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
+    const action = event.action ?? "";
+    if (action === "open") {
+        const pending = favorites.flatMap(entry => [entry.url, entry.preview].filter((url): url is string => Boolean(url)));
+        await refreshDiscordUrls([...new Set(pending)]);
         return;
     }
-    const lines = favorites.slice(0, 15).map((f, i) => `${i + 1}. ${f.filename} — ${f.url}`).join("\n");
-    ui.modals.confirm({
-        title: `FavoriteAnything (${favorites.length} Saved)`,
-        body: `${lines}${favorites.length > 15 ? `\n...and ${favorites.length - 15} more` : ""}`,
-        confirmText: "Copy All URLs",
-        onConfirm() {
-            native.copyToClipboard?.(favorites.map(f => f.url).join("\n"));
-            native.showToast?.(`Copied ${favorites.length} favorite URL(s) to clipboard.`, "success");
-        },
+    const split = action.indexOf(":");
+    if (split < 0) return;
+    const id = action.slice(split + 1);
+    const target = favorites.find(entry => entryKey(entry) === id);
+    if (!target) return;
+    if (action.startsWith("remove:")) {
+        favorites = favorites.filter(entry => entryKey(entry) !== id);
+        persistFavorites();
+    } else if (action.startsWith("pick:") && event.channelId && event.channelId !== "0") {
+        try {
+            await sendFavorite(event.channelId, target);
+        } catch {
+            native.showToast?.(`Could not send ${target.filename}.`, "critical");
+        }
+    }
+}
+
+async function sendFavorite(channelId: string, target: FavoriteEntry): Promise<void> {
+    const kind = entryKind(target);
+    const url = URL.parse(target.url);
+    const stickerId = target.stickerId ?? (kind === "sticker" ? url?.pathname.match(/^\/stickers\/(\d+)/)?.[1] : undefined);
+    const refreshed = stickerId ? undefined : (await refreshDiscordUrls([target.url])).get(target.url);
+    const res = await RestAPI.post({
+        url: `/channels/${channelId}/messages`,
+        body: stickerId ? { sticker_ids: [stickerId] } : { content: refreshed ?? target.url },
     });
+    if (!res.ok) throw new Error("Send failed");
 }
 
 definePlugin({
     name: "FavoriteAnything",
-    description: "Favorite any image, video, or file attachment",
+    description: "Save expressions and media in the expression picker.",
     tags: ["Chat", "Media", "Utility"],
     authors: [
         { name: "Davri", id: "457579346282938368" },
@@ -218,6 +308,9 @@ definePlugin({
                             filename: typeof obj.filename === "string" && obj.filename ? obj.filename : filenameFromUrl(obj.url),
                             size: typeof obj.size === "number" ? obj.size : undefined,
                             contentType: typeof obj.contentType === "string" ? obj.contentType : undefined,
+                            kind: obj.kind === "emoji" || obj.kind === "sticker" ? obj.kind : undefined,
+                            preview: typeof obj.preview === "string" ? obj.preview : undefined,
+                            stickerId: typeof obj.stickerId === "string" ? obj.stickerId : undefined,
                         };
                     }
                     return null;
@@ -226,25 +319,18 @@ definePlugin({
         }
 
         cleanups.push(
-            ui.messagePopover.add("favorite-anything", {
-                icon: "icons/StarOutline.svg",
-                tooltip: "Toggle Favorite Attachments",
-                label: "Favorite Attachment",
-                onClick: toggleMessageFavorites,
-            }),
             ui.contextMenus.add("message", {
                 icon: "icons/Star.svg",
                 id: "vc-favorite-anything",
                 label: "Favorite Attachment",
                 onClick: toggleMessageFavorites,
             }),
-            ui.chatButtons.add("favorite-anything-picker", {
-                icon: "icons/Folder.svg",
-                label: "Favorite Files",
-                tooltip: "Favorite Files",
-                onClick: openFavoritesList,
+            ui.expressionPicker.add(PICKER_ID, {
+                label: "Favourite Anything",
+                onAction: onPickerAction,
             }),
         );
+        publishFavorites();
     },
 
     stop() {
@@ -294,14 +380,8 @@ definePlugin({
                         messages.sendBotMessage(ctx.channelId, `No favorite matching "${rest}".`);
                         return { cancel: true };
                     }
-                    void refreshDiscordUrls([target.url]).then(refreshed => {
-                        const url = refreshed.get(target!.url) ?? target!.url;
-                        return RestAPI.post({
-                            url: `/channels/${ctx.channelId}/messages`,
-                            body: { content: url },
-                        });
-                    }).catch(() => {
-                        native.showToast?.(`Failed to send ${target!.filename}`, "critical");
+                    void sendFavorite(ctx.channelId, target).catch(() => {
+                        native.showToast?.(`Could not send ${target.filename}.`, "critical");
                     });
                     return { cancel: true };
                 } else if (sub === "search" && rest) {
@@ -319,7 +399,6 @@ definePlugin({
                             : `No favorites matching "${rest}".`,
                     );
                 } else {
-                    if (favorites.length) native.copyToClipboard?.(favorites.map(f => f.url).join("\n"));
                     messages.sendBotMessage(
                         ctx.channelId,
                         favorites.length

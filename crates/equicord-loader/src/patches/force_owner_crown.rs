@@ -84,9 +84,11 @@ fn x86_offsets(image: &Image, props: Register, start: usize, site: usize) -> Opt
 fn arm64_offsets(image: &Image, start: usize, site: usize) -> Option<(usize, usize)> {
     let code: Vec<Ins> = image
         .read(start, site.checked_sub(start)?)?
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
-        .map(|(i, w)| arm64::decode(u32::from_le_bytes([w[0], w[1], w[2], w[3]]), start + i * 4))
+        .map(|(i, w)| arm64::decode(u32::from_le_bytes(*w), start + i * 4))
         .collect();
     let tail = &code[code.len().saturating_sub(10)..];
     let slot = tail.iter().enumerate().rev().find_map(|(i, ins)| {

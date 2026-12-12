@@ -110,6 +110,7 @@ pub const VALID_SLOTS: &[&str] = &[
     "server_list",
     "nickname_icon",
     "profile_section",
+    "expression_picker",
 ];
 
 #[derive(Clone, Debug)]
@@ -139,6 +140,7 @@ fn slot_bit(slot: &str) -> u32 {
         "server_list" => 1 << 8,
         "nickname_icon" => 1 << 9,
         "profile_section" => 1 << 10,
+        "expression_picker" => 1 << 11,
         _ => 0,
     }
 }
@@ -205,6 +207,10 @@ pub fn update(owner: &str, slot: &str, target: &str, id: &str, patch: Value) -> 
     } else {
         entry.meta = patch;
     }
+    drop(reg);
+    if slot == "expression_picker" {
+        crate::components::expression_picker::redraw();
+    }
     true
 }
 
@@ -240,8 +246,12 @@ pub fn all_entries() -> Vec<ExtensionEntry> {
     REGISTRY.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+pub fn has_visible_slot(slot: &str) -> bool {
+    ACTIVE_SLOTS.load(Ordering::Acquire) & slot_bit(slot) != 0
+}
+
 pub fn visible_for_slot(slot: &str) -> Vec<ExtensionEntry> {
-    if ACTIVE_SLOTS.load(Ordering::Acquire) & slot_bit(slot) == 0 {
+    if !has_visible_slot(slot) {
         return Vec::new();
     }
     let reg = REGISTRY.read().unwrap_or_else(|e| e.into_inner());

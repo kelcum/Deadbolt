@@ -1,17 +1,13 @@
-//! Live native Chat Bar (`equicord.ui.chatButtons`) injection hook.
-//!
-//! Hooks Phoenix's `ComposerPane::render` (located uniquely via the intersection
-//! of the `"GIF_BUTTON_LABEL"`, `"gift-button"`, and `"composer-send-fg"` string
-//! anchors — zero hex byte patterns). When one or more visible `chat_button`
-//! entries are registered in `api::extensions`, wraps the composer's returned
-//! `AnyElement` in a full-width `flex_col` and appends a compact native Mana
-//! button strip whose clicks dispatch `equicord:extension-click` back to plugins.
+//! Plugin buttons in the composer. On Windows x64, buttons join the native action row.
 
 use std::collections::{BTreeSet, HashSet};
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 use std::sync::atomic::AtomicUsize;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(not(windows), target_arch = "x86_64"))]
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
+#[cfg(all(windows, target_arch = "x86_64"))]
+use std::sync::OnceLock;
 
 use serde_json::json;
 
@@ -20,10 +16,17 @@ use crate::components::gpui::{self, Div, Gpui};
 use crate::utils::arguments;
 use crate::utils::image::Image;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+type Append = unsafe extern "C-unwind" fn(*mut Div, *mut Div, *mut [usize; 3]) -> *mut Div;
+#[cfg(all(windows, target_arch = "x86_64"))]
+static APPEND: OnceLock<Append> = OnceLock::new();
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 static COMPOSER_TRAMP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
+const ARGUMENTS: usize = 6;
 
 const MAX_CHAT_BUTTONS: usize = 12;
-const ARGUMENTS: usize = 6;
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
@@ -38,6 +41,7 @@ fn intern(s: &str) -> &'static str {
     leaked
 }
 
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
 fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
     image
         .find(needle)
@@ -47,8 +51,8 @@ fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
         .collect()
 }
 
-/// Locate Phoenix's `ComposerPane::render` via composer string anchors.
-pub fn locate_composer_render(image: &Image) -> Result<usize, String> {
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
+fn locate_composer_render(image: &Image) -> Result<usize, String> {
     let gif = functions_referencing(image, b"GIF_BUTTON_LABEL");
     let gift = functions_referencing(image, b"gift-button");
     let send = functions_referencing(image, b"composer-send-fg");
@@ -72,6 +76,7 @@ pub fn locate_composer_render(image: &Image) -> Result<usize, String> {
     }
 }
 
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
 fn entry(image: &Image) -> Result<usize, String> {
     let render = locate_composer_render(image)?;
     if image.arm64 {
@@ -120,6 +125,55 @@ fn display_label(entry: &ExtensionEntry) -> String {
     }
 }
 
+fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
+    for entry in entries.iter().take(MAX_CHAT_BUTTONS) {
+        if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
+            let owner = intern(&entry.owner);
+            let id = intern(&entry.id);
+            let rendered = crate::components::settings::tabs::plugins::render_extension_node(
+                g,
+                "chat_button",
+                owner,
+                id,
+                &entry.meta["node"],
+            );
+            strip = g.child(strip, rendered);
+            continue;
+        }
+        let arg = intern(&format!("chat_button\x1f{}\x1f{}", entry.owner, entry.id));
+        let icon = g.valid_icon(&entry.meta).map(intern);
+        let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
+        if let (Some(icon_path), false) = (icon, show_label) {
+            let tooltip = intern(
+                &entry.meta["tooltip"]
+                    .as_str()
+                    .filter(|text| !text.trim().is_empty())
+                    .map_or_else(|| display_label(entry), |text| text.chars().take(160).collect()),
+            );
+            let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
+            let btn = g.slot_icon_button(
+                arg,
+                tooltip,
+                icon_path,
+                24.0,
+                16.0,
+                4.0,
+                color,
+                hover,
+                bg,
+                on_chat_button_click,
+            );
+            strip = g.child(strip, btn);
+        } else {
+            let label = intern(&display_label(entry));
+            let variant = Gpui::slot_button_variant(&entry.meta);
+            strip = g.button_for_icon(strip, arg, label, variant, 0, icon, on_chat_button_click);
+        }
+    }
+    strip
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 extern "C" fn eq_chat_bar_post(out: *mut [u64; 4]) {
     if out.is_null() || !gpui::is_ready() {
         return;
@@ -158,49 +212,6 @@ extern "C" fn eq_chat_bar_post(out: *mut [u64; 4]) {
     g.into_any(outer, out.cast());
 }
 
-fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
-    for entry in entries.iter().take(MAX_CHAT_BUTTONS) {
-        if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
-            let owner = intern(&entry.owner);
-            let id = intern(&entry.id);
-            let rendered = crate::components::settings::tabs::plugins::render_extension_node(
-                g,
-                "chat_button",
-                owner,
-                id,
-                &entry.meta["node"],
-            );
-            strip = g.child(strip, rendered);
-            continue;
-        }
-        let arg = intern(&format!("chat_button\x1f{}\x1f{}", entry.owner, entry.id));
-        let icon = g.valid_icon(&entry.meta).map(intern);
-        let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
-        if let (Some(icon_path), false) = (icon, show_label) {
-            let tooltip = intern(&display_label(entry));
-            let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
-            let btn = g.slot_icon_button(
-                arg,
-                tooltip,
-                icon_path,
-                24.0,
-                16.0,
-                4.0,
-                color,
-                hover,
-                bg,
-                on_chat_button_click,
-            );
-            strip = g.child(strip, btn);
-        } else {
-            let label = intern(&display_label(entry));
-            let variant = Gpui::slot_button_variant(&entry.meta);
-            strip = g.button_for_icon(strip, arg, label, variant, 0, icon, on_chat_button_click);
-        }
-    }
-    strip
-}
-
 #[cfg(target_arch = "aarch64")]
 extern "C" {
     fn eq_chat_bar_entry();
@@ -227,10 +238,10 @@ core::arch::global_asm!(
     post = sym eq_chat_bar_post,
 );
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(not(windows), target_arch = "x86_64"))]
 type Render = extern "C-unwind" fn(*mut [u64; 4], usize, usize, usize, usize, usize) -> *mut [u64; 4];
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(not(windows), target_arch = "x86_64"))]
 extern "C-unwind" fn detour(out: *mut [u64; 4], a: usize, b: usize, c: usize, d: usize, e: usize) -> *mut [u64; 4] {
     // SAFETY: set before the entry is patched.
     let original: Render = unsafe { std::mem::transmute(COMPOSER_TRAMP.load(Ordering::Acquire)) };
@@ -239,6 +250,7 @@ extern "C-unwind" fn detour(out: *mut [u64; 4], a: usize, b: usize, c: usize, d:
     out
 }
 
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 pub fn install(image: &Image) -> String {
     use crate::utils::hook::Hook;
     let target = match entry(image) {
@@ -247,7 +259,7 @@ pub fn install(image: &Image) -> String {
     };
     #[cfg(target_arch = "aarch64")]
     let detour = eq_chat_bar_entry as *const () as usize;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(not(windows), target_arch = "x86_64"))]
     let detour = detour as *const () as usize;
     // SAFETY: `target` is Phoenix's `ComposerPane::render`. On arm64 `_eq_chat_bar_entry` forwards `x0..x4`
     // and `x8` unchanged. On x86-64 the render writes its `AnyElement` to its sret, and the detour forwards
@@ -260,6 +272,167 @@ pub fn install(image: &Image) -> String {
     format!("chat_bar: hooked ComposerPane::render at {:#x}", target - image.base)
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn action_row(image: &Image) -> Result<(usize, usize, usize), String> {
+    use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+
+    let refs = |marker| {
+        image
+            .find(marker)
+            .into_iter()
+            .flat_map(|at| image.lea_refs(at))
+            .collect::<BTreeSet<_>>()
+    };
+    let field = refs(b"composer-field");
+    let area = refs(b"composer-area");
+    let mut renderers = refs(b"composer-send-fg")
+        .into_iter()
+        .filter_map(|site| image.function_bounds(site).map(|(start, end)| (start, end, site)))
+        .filter_map(|(start, end, send)| {
+            let field = *field.range(send..end).next()?;
+            let area = *area.range(field..end).next()?;
+            Some((start, end, send, field, area))
+        });
+    let (render, end, send, field, area) = renderers
+        .next()
+        .filter(|_| renderers.next().is_none())
+        .ok_or("composer render with send, field and area IDs unavailable")?;
+    let decode = |start, end| {
+        image.read(start, end - start).map(|bytes| {
+            Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+                .into_iter()
+                .collect::<Vec<_>>()
+        })
+    };
+    let code = decode(render, end).ok_or("composer code unavailable")?;
+    let stack = |ins: &Instruction| ins.memory_base() == Register::RBP && ins.memory_index() == Register::None;
+    let mut candidates = code.iter().enumerate().filter_map(|(index, call)| {
+        let site = call.ip() as usize;
+        if !(field..area).contains(&site) || call.code() != Code::Call_rel32_64 {
+            return None;
+        }
+        // Move the stock action list's Vec<AnyElement> header into the append's third argument.
+        let [len, address, save_len, header, save_header] = code.get(index.checked_sub(9)?..index - 4)? else {
+            return None;
+        };
+        if len.code() != Code::Mov_r64_rm64
+            || !stack(len)
+            || address.mnemonic() != Mnemonic::Lea
+            || address.op0_register() != Register::R8
+            || !stack(address)
+            || save_len.code() != Code::Mov_rm64_r64
+            || save_len.memory_base() != Register::R8
+            || save_len.memory_displacement64() != 16
+            || save_len.op1_register() != len.op0_register()
+            || header.code() != Code::Movups_xmm_xmmm128
+            || !stack(header)
+            || header.memory_displacement64().wrapping_add(16) != len.memory_displacement64()
+            || save_header.code() != Code::Movaps_xmmm128_xmm
+            || save_header.memory_base() != Register::R8
+            || save_header.memory_displacement64() != 0
+            || save_header.op1_register() != header.op0_register()
+        {
+            return None;
+        }
+        let vector = header.memory_displacement64();
+        // The renderer populates this same vector with 32-byte erased children after the send control.
+        let seeded = code.iter().enumerate().any(|(i, load)| {
+            let at = load.ip() as usize;
+            (send..field).contains(&at)
+                && load.code() == Code::Mov_r64_rm64
+                && stack(load)
+                && load.memory_displacement64() == vector.wrapping_add(8)
+                && code[i + 1..].iter().take(5).any(|stride| {
+                    stride.mnemonic() == Mnemonic::Shl
+                        && stride.op1_kind() == OpKind::Immediate8
+                        && stride.immediate8() == 5
+                })
+        });
+        if !seeded {
+            return None;
+        }
+        let target = call.near_branch_target() as usize;
+        let (start, end) = image.function_bounds(target)?;
+        if start != target {
+            return None;
+        }
+        let body = decode(start, end)?;
+        // Native append walks the vector in AnyElement strides and moves a full Div to the output.
+        let consumes_vec = body.windows(4).any(|ops| {
+            let [capacity, pointer, len, stride] = ops else {
+                return false;
+            };
+            [capacity, pointer, len].iter().zip([0, 8, 16]).all(|(load, offset)| {
+                load.code() == Code::Mov_r64_rm64
+                    && load.memory_base() == Register::R8
+                    && load.memory_displacement64() == offset
+            }) && stride.mnemonic() == Mnemonic::Shl
+                && stride.op0_register() == len.op0_register()
+                && stride.op1_kind() == OpKind::Immediate8
+                && stride.immediate8() == 5
+        });
+        let returns_div = body.iter().any(|ins| {
+            ins.code() == Code::Mov_r32_imm32
+                && ins.op0_register() == Register::R8D
+                && ins.immediate32() as usize == size_of::<Div>()
+        });
+        (consumes_vec && returns_div).then_some((site, target))
+    });
+    let (site, target) = candidates
+        .next()
+        .filter(|_| candidates.next().is_none())
+        .ok_or("native composer action list append unavailable or ambiguous")?;
+    arguments::forwards(image, target, 3).map_err(|err| err.describe("composer action list append"))?;
+    Ok((render, site, target))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+unsafe extern "C-unwind" fn append(out: *mut Div, parent: *mut Div, child: *mut [usize; 3]) -> *mut Div {
+    let original = APPEND.get().expect("native action row installed before use");
+    // SAFETY: these operands and the result belong to the original native append.
+    let result = unsafe { original(out, parent, child) };
+    if gpui::is_ready() && result == out {
+        let entries = crate::api::extensions::visible_for_slot("chat_button");
+        if !entries.is_empty() {
+            // SAFETY: the append initialized out. Move its Div through the native builders and write it back.
+            let row = unsafe { out.read() };
+            unsafe { out.write(add_buttons(&Gpui, row, &entries)) };
+        }
+    }
+    result
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn install(image: &Image) -> String {
+    let result = (|| {
+        let (_, site, target) = action_row(image)?;
+        crate::utils::hook::replace_direct_call(image, site, target, append as *const () as usize, || {
+            // SAFETY: action_row validated the operand layout and three-argument Win64 ABI.
+            APPEND
+                .set(unsafe { std::mem::transmute::<usize, Append>(target) })
+                .map_err(|_| "action row already installed")
+        })?;
+        Ok::<_, String>(site)
+    })();
+    match result {
+        Ok(site) => format!("chat_bar: native composer action row at {:#x}", site - image.base),
+        Err(error) => format!("chat_bar: {error}"),
+    }
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn locates_native_composer_action_row() {
+    use crate::utils::{image::testing::load, pins::Pins};
+    let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
+        return;
+    };
+    let mut pins = Pins::open(&image, "chat_bar");
+    let (render, site, _) = action_row(&image).expect("native composer action row");
+    pins.address("entry", render);
+    pins.address("action_row", site);
+}
+
 #[cfg(test)]
 mod tests {
     use crate::utils::image::testing::load;
@@ -267,7 +440,7 @@ mod tests {
 
     #[test]
     fn locates_composer_render_hook() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+        for variable in ["EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };

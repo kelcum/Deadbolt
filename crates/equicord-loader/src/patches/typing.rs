@@ -1,7 +1,9 @@
 // Every typing indicator Phoenix sends starts in one function, which returns
 // nothing. Returning early is the same exit its throttle takes. See docs/re/typing.md.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(all(windows, target_arch = "x86_64"))]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 use serde_json::Value;
 
@@ -10,18 +12,42 @@ use crate::utils::arguments;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
-static SILENT: AtomicBool = AtomicBool::new(false);
+const BLOCK_ALL: u8 = 1;
+const CHECK_CHANNEL: u8 = 2;
+static POLICY: AtomicU8 = AtomicU8::new(0);
+#[cfg(all(windows, target_arch = "x86_64"))]
+static SCOPED_BLOCK_LOGGED: AtomicBool = AtomicBool::new(false);
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 
 type Entry = extern "C-unwind" fn(usize, usize, usize, usize, usize, usize);
 
-extern "C-unwind" fn detour(handle: usize, arg1: usize, arg2: usize, arg3: usize, arg4: usize, arg5: usize) {
-    if SILENT.load(Ordering::Relaxed) {
+extern "C-unwind" fn detour(handle: usize, arg1: usize, channel: usize, arg3: usize, arg4: usize, arg5: usize) {
+    let policy = POLICY.load(Ordering::Relaxed);
+    if policy == BLOCK_ALL {
         return;
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if policy == CHECK_CHANNEL {
+        use crate::api::gateway::{self, Verdict};
+
+        // The Win64 typing entry takes the channel snowflake as its third argument.
+        // Check the policy here before Phoenix can send through any transport.
+        let data = serde_json::json!({ "channel_id": channel.to_string() });
+        let allowed = matches!(
+            gateway::local("equicord:typing-before", data.to_string()),
+            Some(Verdict::Replace(decision))
+                if serde_json::from_str::<Value>(&decision).is_ok_and(|value| value["allow"] == true)
+        );
+        if !allowed {
+            if !SCOPED_BLOCK_LOGGED.swap(true, Ordering::Relaxed) {
+                crate::log("typing: blocked an outgoing indicator by channel policy");
+            }
+            return;
+        }
     }
     // SAFETY: set before the entry is patched.
     let original: Entry = unsafe { std::mem::transmute(TRAMPOLINE.load(Ordering::Acquire)) };
-    original(handle, arg1, arg2, arg3, arg4, arg5);
+    original(handle, arg1, channel, arg3, arg4, arg5);
 }
 
 const ARGUMENTS: usize = 6;
@@ -74,7 +100,14 @@ pub fn install(image: &Image) -> String {
         Ok(_) => {
             natives::register("setSilentTyping", |args| {
                 let enabled = args[0].as_bool().ok_or("expected a boolean")?;
-                SILENT.store(enabled, Ordering::Relaxed);
+                let policy = if enabled {
+                    BLOCK_ALL
+                } else if args[1].as_bool() == Some(true) {
+                    CHECK_CHANNEL
+                } else {
+                    0
+                };
+                POLICY.store(policy, Ordering::Relaxed);
                 Ok(Value::Null)
             });
             format!("typing: hooked at {target:#x}")

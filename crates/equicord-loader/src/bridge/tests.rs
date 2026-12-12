@@ -741,13 +741,13 @@ fn typing_is_hidden_per_place() {
 
 #[test]
 fn silent_typing_follows_its_setting_and_the_plugin_switch() {
-    static CALLS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+    static CALLS: Mutex<Vec<(bool, bool)>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();
     plugins::natives::register("setSilentTyping", |args| {
-        CALLS
-            .lock()
-            .unwrap()
-            .push(args[0].as_bool().ok_or("expected a boolean")?);
+        CALLS.lock().unwrap().push((
+            args[0].as_bool().ok_or("expected a boolean")?,
+            args[1].as_bool().unwrap_or(false),
+        ));
         Ok(Value::Null)
     });
     let (_, code) = BUILTIN
@@ -762,10 +762,31 @@ fn silent_typing_follows_its_setting_and_the_plugin_switch() {
     settings_model::set("plugins.SilentTyping.isEnabled", true);
     rig.engine
         .handle(Task::Setting("plugins.SilentTyping.isEnabled".to_owned()));
+    settings_model::put("plugins.SilentTyping.disabledLocations", json!("42"));
+    rig.engine
+        .handle(Task::Setting("plugins.SilentTyping.disabledLocations".to_owned()));
+    assert!(matches!(
+        rig.before("equicord:typing-before", r#"{"channel_id":"41"}"#),
+        Some(Verdict::Drop)
+    ));
+    assert!(matches!(
+        rig.before("equicord:typing-before", r#"{"channel_id":"42"}"#),
+        Some(Verdict::Replace(decision))
+            if serde_json::from_str::<Value>(&decision).unwrap() == json!({ "allow": true })
+    ));
     settings_model::set("plugins.SilentTyping.enabled", false);
     rig.engine
         .handle(Task::Setting("plugins.SilentTyping.enabled".to_owned()));
-    assert_eq!(*CALLS.lock().unwrap(), [true, false, true, false]);
+    assert_eq!(
+        *CALLS.lock().unwrap(),
+        [
+            (true, false),
+            (false, false),
+            (true, false),
+            (false, true),
+            (false, false)
+        ]
+    );
     plugins::unregister("SilentTyping");
 }
 

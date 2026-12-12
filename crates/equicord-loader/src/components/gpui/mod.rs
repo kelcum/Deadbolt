@@ -2673,18 +2673,22 @@ impl Gpui {
     }
 
     pub fn image(&self, asset: &'static str, size: f32) -> Div {
-        self.raster(asset, size, 0.0)
+        self.raster(asset, size, 0.0, false, None)
     }
 
     pub fn rounded_image(&self, asset: &'static str, size: f32) -> Div {
-        self.raster(asset, size, size / 2.0)
+        self.raster(asset, size, size / 2.0, false, None)
     }
 
     pub fn rounded_image_with_radius(&self, asset: &'static str, size: f32, radius: f32) -> Div {
-        self.raster(asset, size, radius)
+        self.raster(asset, size, radius, false, None)
     }
 
-    fn raster(&self, asset: &'static str, size: f32, radius: f32) -> Div {
+    pub(crate) fn animated_cover_image(&self, asset: &'static str, size: f32, radius: f32, id: u64) -> Div {
+        self.raster(asset, size, radius, true, Some(id))
+    }
+
+    fn raster(&self, asset: &'static str, size: f32, radius: f32, cover: bool, _animation_id: Option<u64>) -> Div {
         let mut layer = self.style(self.div(), |style| style.px::<2>(style.layout.size, size));
         let controls = &CONTROLS.get().unwrap().builders;
         let Ok(raster) = &controls.raster else {
@@ -2716,6 +2720,24 @@ impl Gpui {
                 img.0.as_mut_ptr(),
                 [asset.as_ptr() as usize, asset.len(), fourth, 0, 0, 0, 0, 0],
             );
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if let (Some(id), Some(&(_, offset, ..))) = (_animation_id, DISMISS.get()) {
+                // Img and Div start with GPUI's Interactivity. A native Img needs an
+                // ElementId to keep its frame index and schedule further frames.
+                if offset.checked_add(16).is_some_and(|end| end <= raster.style_box) {
+                    let field = img.0.as_mut_ptr().add(offset);
+                    if field.read() == 0xff {
+                        field.add(8).cast::<u64>().write_unaligned(id);
+                        field.write(1); // ElementId::Integer
+                    }
+                }
+            }
+            if let Some(offset) = raster.object_fit.filter(|_| cover) {
+                let fit = img.0.as_mut_ptr().add(offset);
+                if fit.read() == 1 {
+                    fit.write(2); // ObjectFit::Cover
+                }
+            }
             let ptr = img.0.as_ptr().add(raster.style_box).cast::<*mut u8>().read_unaligned();
             let style = Style {
                 ptr,

@@ -4,6 +4,7 @@ pub mod banner;
 pub mod chat_bar;
 pub mod commands;
 pub mod context_menu;
+pub mod expression_picker;
 pub mod gpui;
 pub mod header_bar;
 pub mod member_list;
