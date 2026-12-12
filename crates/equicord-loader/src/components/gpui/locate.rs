@@ -1237,6 +1237,7 @@ pub enum SectionView {
 
 pub struct Sidebar {
     pub render: usize,
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
     pub view: SectionView,
     pub nav: usize,
     pub page_at: usize,
@@ -2010,6 +2011,40 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
         word(0).is_some_and(|flag| flag <= 1) && text(1) && text(3)
     };
 
+    let find_row_tests = |start: usize, end: usize| -> Result<Vec<usize>, String> {
+        let code = decode_arm64(image, start, end - start)?;
+        Ok(code
+            .iter()
+            .enumerate()
+            .filter_map(|(at, &(pc, ins))| {
+                let Ins::Add {
+                    rd: 31,
+                    imm,
+                    flags: true,
+                    ..
+                } = ins
+                else {
+                    return None;
+                };
+                if (-imm) as usize != SECTIONS - 1 {
+                    return None;
+                }
+                let divider = code[at + 1..].windows(2).take(4).any(|pair| {
+                    matches!(
+                        pair,
+                        [(_, Ins::Mov { rd, imm: 7 }), (_, Ins::Store {
+                            rt,
+                            size: 4,
+                            simd: false,
+                            ..
+                        })] if rd == rt
+                    )
+                });
+                divider.then_some(pc)
+            })
+            .collect())
+    };
+
     // Collect every valid 6-entry section table copy referenced by code (macOS CGUs may emit >1 copy).
     let mut tables = Vec::new();
     let mut loops = Vec::new();
@@ -2026,38 +2061,21 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
             }
             tables.push(tbl);
             for site in refs {
-                // Row builder adds loop index to table base (`adrp+add; add xN, xN, xIdx; ldp ...`).
-                let window = decode_arm64(image, site, 20)?;
-                if let [(_, Ins::Adrp { rd, .. }), (
-                    _,
-                    Ins::Add {
-                        rd: base,
-                        rn,
-                        flags: false,
-                        ..
-                    },
-                ), (
-                    _,
-                    Ins::AddReg {
-                        rd: ptr,
-                        rn: a,
-                        rm: b,
-                        sub: false,
-                        flags: false,
-                        ..
-                    },
-                ), (_, Ins::LoadPair { rn: lrn, .. }), ..] = window.as_slice()
-                {
-                    if *rn == *rd && (*a == *base || *b == *base) && *lrn == *ptr {
-                        loops.push((tbl, site));
-                    }
+                let Some((start, end)) = image.function_bounds(site) else {
+                    continue;
+                };
+                if loops.iter().any(|&(t, function, _)| t == tbl && function == start) {
+                    continue;
+                }
+                if !find_row_tests(start, end)?.is_empty() {
+                    loops.push((tbl, start, site));
                 }
             }
         }
     }
     tables.sort_unstable();
     tables.dedup();
-    let [(table, row_loop)] = loops[..] else {
+    let [(table, rows, _row_loop)] = loops[..] else {
         return Err(format!("settings section table not unique ({} matches)", loops.len()));
     };
     let table_end = table + SECTIONS * ENTRY;
@@ -2077,7 +2095,7 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
     }
 
     let (rows, rows_end) = image
-        .function_bounds(row_loop)
+        .function_bounds(rows)
         .ok_or("settings row builder outside a function")?;
     let (mut table_starts, mut native_starts) = (Vec::new(), Vec::new());
     let mut bounds = Vec::new();
@@ -2085,11 +2103,11 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
 
     for tbl in tables {
         for site in image.lea_refs(tbl) {
-            let function = image
-                .function_start(site)
+            let (function, function_end) = image
+                .function_bounds(site)
                 .ok_or("settings table loader outside a function")?;
             let pre_start = site.saturating_sub(0x20).max(function);
-            let window = decode_arm64(image, pre_start, (site + 0x80) - pre_start)?;
+            let window = decode_arm64(image, pre_start, (site + 0x140).min(function_end) - pre_start)?;
             let after_site: Vec<_> = window.iter().copied().filter(|&(pc, _)| pc >= site).collect();
 
             if function == rows {
@@ -2177,6 +2195,39 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
                 }
             }
 
+            if !matched {
+                if let Some(cmp_pc) = after_site.windows(2).find_map(|w| {
+                    let [(
+                        _,
+                        Ins::Add {
+                            rd,
+                            rn,
+                            imm: step,
+                            flags: false,
+                        },
+                    ), (
+                        cmp_pc,
+                        Ins::Add {
+                            rd: 31,
+                            rn: crn,
+                            imm: limit,
+                            flags: true,
+                        },
+                    )] = w
+                    else {
+                        return None;
+                    };
+                    (*rd == *rn && *crn == *rd && *step as usize == ENTRY && (-*limit) as usize == SECTIONS * ENTRY)
+                        .then_some(*cmp_pc)
+                }) {
+                    bounds.push(Bound {
+                        at: cmp_pc,
+                        limit: (SECTIONS * ENTRY) as u32,
+                    });
+                    matched = true;
+                }
+            }
+
             if matched {
                 table_starts.push(site);
             } else {
@@ -2186,37 +2237,7 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
     }
 
     // Row builder last-section test before divider: `cmp xReg, #5` followed by `mov wTmp, #7; str wTmp, [sp, ...]`.
-    let rows_code = decode_arm64(image, rows, rows_end - rows)?;
-    let row_tests: Vec<usize> = rows_code
-        .iter()
-        .enumerate()
-        .filter_map(|(at, &(pc, ins))| {
-            let Ins::Add {
-                rd: 31,
-                imm,
-                flags: true,
-                ..
-            } = ins
-            else {
-                return None;
-            };
-            if (-imm) as usize != SECTIONS - 1 {
-                return None;
-            }
-            let divider = rows_code[at + 1..].windows(2).take(4).any(|pair| {
-                matches!(
-                    pair,
-                    [(_, Ins::Mov { rd, imm: 7 }), (_, Ins::Store {
-                        rt,
-                        size: 4,
-                        simd: false,
-                        ..
-                    })] if rd == rt
-                )
-            });
-            divider.then_some(pc)
-        })
-        .collect();
+    let row_tests = find_row_tests(rows, rows_end)?;
     let [row_test] = row_tests[..] else {
         return Err(format!(
             "settings row builder last section test not unique ({} matches)",
@@ -2227,10 +2248,7 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
     last_section_tests.sort_unstable();
     bounds.sort_unstable();
     bounds.dedup();
-    if !bounds
-        .iter()
-        .any(|bound| bound.at < row_loop && bound.at + 0x20 > row_loop)
-    {
+    if !bounds.iter().any(|bound| (rows..rows_end).contains(&bound.at)) {
         return Err("settings row loop bound missing".to_owned());
     }
 
@@ -2445,7 +2463,7 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
     };
 
     // Row builder icon table: `adrp xB; add xB, xB, #off; ldrh wD, [xB, xIdx, lsl #1]`.
-    let row_scan = decode_arm64(image, row_loop, 0x2000)?;
+    let row_scan = decode_arm64(image, rows, rows_end - rows)?;
     let mut icon_tables = Vec::new();
     for triple in row_scan.windows(3) {
         if let [(_, Ins::Adrp { rd, page }), (

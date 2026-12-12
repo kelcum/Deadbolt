@@ -4,21 +4,11 @@ use iced_x86::{Code, Mnemonic};
 
 use super::locate::{functions_referencing, read_u32, x86_code, LivePatchTarget, FMOV_S0_1_0};
 use crate::api::settings_model;
-use crate::utils::arm64;
+use crate::utils::arm64::{self, Ins};
 use crate::utils::image::Image;
 
 // Live-patchable `(addr, orig_word, enabled_word)` for PlainFolderIcon.
 static PLAIN_FOLDER_SITE: Mutex<Option<(usize, u32, u32)>> = Mutex::new(None);
-
-fn decode_b_ge(w: u32) -> Option<i64> {
-    // B.GE label: 01010100 imm19 0 1010 (cond = 0xa)
-    if (w & 0xff00_001f) != 0x5400_000a {
-        return None;
-    }
-    let raw = ((w >> 5) & 0x7_ffff) as i32;
-    let imm19 = if (raw & 0x4_0000) != 0 { raw | !0x7_ffff } else { raw };
-    Some((imm19 as i64) * 4)
-}
 
 fn is_fcmp_sn_s0(w: u32) -> bool {
     // FCMP Sn, S0: 000 11110 00 1 Rm(00000) 00 1000 Rn 00000
@@ -69,19 +59,18 @@ pub fn locate_plain_folder_icon(image: &Image) -> Result<LivePatchTarget, String
     while image.arm64 && pc + 12 <= fe {
         if read_u32(image, pc) == Some(FMOV_S0_1_0) {
             for off in [4usize, 8] {
-                if pc + off + 8 <= fe
-                    && read_u32(image, pc + off).is_some_and(is_fcmp_sn_s0)
-                    && read_u32(image, pc + off + 4).and_then(decode_b_ge).is_some()
-                {
+                if pc + off + 8 <= fe && read_u32(image, pc + off).is_some_and(is_fcmp_sn_s0) {
                     let b_pc = pc + off + 4;
-                    let w = read_u32(image, b_pc).unwrap();
-                    let delta = decode_b_ge(w).unwrap();
-                    if let Some(enabled_word) = arm64::encode_b(b_pc, b_pc.wrapping_add(delta as usize)) {
-                        hits.push(LivePatchTarget {
-                            site: b_pc,
-                            orig_word: w,
-                            enabled_word,
-                        });
+                    if let Some(w) = read_u32(image, b_pc) {
+                        if let Ins::BCond { cond: 0xa, target } = arm64::decode(w, b_pc) {
+                            if let Some(enabled_word) = arm64::encode_b(b_pc, target) {
+                                hits.push(LivePatchTarget {
+                                    site: b_pc,
+                                    orig_word: w,
+                                    enabled_word,
+                                });
+                            }
+                        }
                     }
                 }
             }

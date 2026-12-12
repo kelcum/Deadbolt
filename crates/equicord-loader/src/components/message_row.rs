@@ -418,6 +418,82 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
                 break;
             }
         }
+        // Newer ARM64 builds inline `Cow<Palette>::clone` (`ldp tag, ptr, [base, #pal_off]; cbz tag`)
+        // followed by `Option<Cow<Palette>>::clone` (`ldr tag2, [base, #(pal_off + 0x10)]; cmn tag2, #1`).
+        if found_pal.is_none() {
+            for (idx, ins) in insns.iter().enumerate() {
+                let (tag_reg, pal_off) = match *ins {
+                    Ins::LoadPair {
+                        rt,
+                        rn,
+                        offset,
+                        size: 8,
+                        simd: false,
+                        ..
+                    } if rn == base_reg && (0x10..=0x120).contains(&offset) => (rt, offset),
+                    Ins::Load {
+                        rt,
+                        rn,
+                        offset,
+                        size: 8,
+                        simd: false,
+                        ..
+                    } if rn == base_reg && (0x10..=0x120).contains(&offset) => (rt, offset),
+                    _ => continue,
+                };
+                let tail = &insns[idx + 1..];
+                let checks_static = tail.iter().take(4).any(|&i| {
+                    matches!(
+                        i,
+                        Ins::Cbz {
+                            rt,
+                            nonzero: false,
+                            ..
+                        } if rt == tag_reg
+                    )
+                });
+                if !checks_static {
+                    continue;
+                }
+                let sec_off = pal_off + 0x10;
+                let checks_none_sec = tail.iter().enumerate().any(|(j, &i)| {
+                    let sec_tag = match i {
+                        Ins::Load {
+                            rt,
+                            rn,
+                            offset,
+                            size: 8,
+                            simd: false,
+                            ..
+                        }
+                        | Ins::LoadPair {
+                            rt,
+                            rn,
+                            offset,
+                            size: 8,
+                            simd: false,
+                            ..
+                        } if rn == base_reg && offset == sec_off => rt,
+                        _ => return false,
+                    };
+                    tail[j + 1..].iter().take(3).any(|&k| {
+                        matches!(
+                            k,
+                            Ins::Add {
+                                rd: 31,
+                                rn,
+                                imm: 1,
+                                flags: true,
+                            } if rn == sec_tag
+                        )
+                    })
+                });
+                if checks_none_sec {
+                    found_pal = Some((pal_off as usize, sec_off as usize));
+                    break;
+                }
+            }
+        }
         let Some((palette_off, secondary_off)) = found_pal else {
             continue;
         };

@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, OpKind};
@@ -26,12 +26,14 @@ const COLLECT_ARGUMENTS: usize = 2;
 pub struct Targets {
     pub collect_badge_items: usize,
     pub reserve_badges: usize,
+    pub reserve_is_raw: bool,
     pub badge_item_new: usize,
     pub item_size: usize,
 }
 
 static COLLECT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static RESERVE_BADGES: AtomicUsize = AtomicUsize::new(0);
+static RESERVE_IS_RAW: AtomicBool = AtomicBool::new(false);
 static BADGE_ITEM_NEW: AtomicUsize = AtomicUsize::new(0);
 static BADGE_ITEM_SIZE: AtomicUsize = AtomicUsize::new(0);
 
@@ -179,11 +181,18 @@ fn append_badges(out: *mut RawVecBadgeItem, user_id: u64) {
             }
         }
         let add_count = start_badges.len() + end_badges.len();
-        // SAFETY: out is a valid Vec<BadgeItem> returned by collect_badge_items; reserve_ptr is Vec<BadgeItem>::reserve.
+        // SAFETY: out is a valid Vec<BadgeItem> returned by collect_badge_items; reserve_ptr is either
+        // Vec<BadgeItem>::reserve(self, additional) or RawVecInner::reserve(self, len, additional, align, elem_size).
         let v = unsafe { &mut *out };
         if v.cap.saturating_sub(v.len) < add_count {
-            let reserve: extern "C" fn(*mut RawVecBadgeItem, usize) = unsafe { core::mem::transmute(reserve_ptr) };
-            reserve(out, add_count);
+            if RESERVE_IS_RAW.load(Ordering::Relaxed) {
+                let raw_reserve: extern "C" fn(*mut RawVecBadgeItem, usize, usize, usize, usize) =
+                    unsafe { core::mem::transmute(reserve_ptr) };
+                raw_reserve(out, v.len, add_count, 8, item_size);
+            } else {
+                let reserve: extern "C" fn(*mut RawVecBadgeItem, usize) = unsafe { core::mem::transmute(reserve_ptr) };
+                reserve(out, add_count);
+            }
         }
         if v.ptr.is_null() || v.cap.saturating_sub(v.len) < add_count {
             return;
@@ -264,16 +273,68 @@ fn decode_func_x86(image: &Image, func: usize) -> Option<((usize, usize), Vec<In
     ))
 }
 
+fn mod_inv_odd(odd: u64) -> u64 {
+    let mut inv = 1u64;
+    for _ in 0..6 {
+        inv = inv.wrapping_mul(2u64.wrapping_sub(odd.wrapping_mul(inv)));
+    }
+    inv
+}
+
+fn mentions_display_size(imms: &[u64], display_size: usize) -> bool {
+    let size = display_size as u64;
+    if imms.contains(&size) {
+        return true;
+    }
+    let odd = size >> size.trailing_zeros();
+    odd > 1 && imms.contains(&mod_inv_odd(odd))
+}
+
+fn unwrap_arm64_branch(image: &Image, mut target: usize) -> usize {
+    let Some(code) = image.code() else {
+        return target;
+    };
+    let range = code.base..code.base + code.size;
+    for _ in 0..4 {
+        if !range.contains(&target) {
+            break;
+        }
+        let Some(bytes) = image.read(target, 4) else {
+            break;
+        };
+        let word = u32::from_le_bytes(bytes.try_into().unwrap());
+        match arm64::decode(word, target) {
+            Ins::B(dest) if dest != target => target = dest,
+            _ => break,
+        }
+    }
+    target
+}
+
 fn immediates(image: &Image, func: usize) -> Option<((usize, usize), Vec<u64>)> {
     if image.arm64 {
         let (bounds, words) = decode_func_arm64(image, func)?;
-        let imms = words
-            .into_iter()
-            .filter_map(|(_, ins)| match ins {
-                Ins::Mov { imm, .. } => Some(imm),
-                _ => None,
-            })
-            .collect();
+        let mut imms = Vec::new();
+        let mut regs: [Option<u64>; 32] = [None; 32];
+        for (_, ins) in words {
+            match ins {
+                Ins::Mov { rd, imm } => {
+                    imms.push(imm);
+                    if (rd as usize) < regs.len() {
+                        regs[rd as usize] = Some(imm);
+                    }
+                }
+                Ins::Movk { rd, imm, shift } if (rd as usize) < regs.len() => {
+                    if let Some(prev) = regs[rd as usize] {
+                        let mask = !(0xffffu64 << shift);
+                        let combined = (prev & mask) | ((imm as u64) << shift);
+                        regs[rd as usize] = Some(combined);
+                        imms.push(combined);
+                    }
+                }
+                _ => {}
+            }
+        }
         return Some((bounds, imms));
     }
     let (bounds, code) = decode_func_x86(image, func)?;
@@ -334,7 +395,7 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
             if let Some(((c_from, c_to), cimms)) = immediates(image, target) {
                 for display_size in DISPLAY_BADGE_SIZES {
                     for item_size in BADGE_ITEM_SIZES {
-                        if cimms.contains(&(display_size as u64)) && cimms.contains(&(item_size as u64)) {
+                        if mentions_display_size(&cimms, display_size) && cimms.contains(&(item_size as u64)) {
                             collectors.push((c_from, c_to, display_size, item_size));
                         }
                     }
@@ -347,7 +408,6 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     let [(collect_badge_items, collect_to, display_size, item_size)] = collectors[..] else {
         return Err(format!("collect_badge_items not unique ({} matches)", collectors.len()));
     };
-    let sizes = [display_size as u64, item_size as u64];
 
     // 3. Find `map_display_badges`: callee of `collect_badge_items`, or of one of its callees, that also mentions
     //    both sizes.
@@ -359,7 +419,10 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     ) {
         for target in callees(parent_from, parent_to) {
             if let Some(((m_from, m_to), mimms)) = immediates(image, target) {
-                if m_from != collect_badge_items && sizes.iter().all(|size| mimms.contains(size)) {
+                if m_from != collect_badge_items
+                    && mentions_display_size(&mimms, display_size)
+                    && mimms.contains(&(item_size as u64))
+                {
                     mappers.push((m_from, m_to, parent_from, parent_to));
                 }
             }
@@ -372,7 +435,8 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     };
 
     // 4. Inside `map_display_badges` and its caller, locate `Vec<BadgeItem>::reserve` (small function with the item
-    //    size + align 8) and `BadgeItem::new_with_tooltip` (stores the tooltip SharedString's last word at +0xe8).
+    //    size + align 8) or inlined `RawVecInner::reserve(self, len, additional, 8, item_size)`, and
+    //    `BadgeItem::new_with_tooltip` (stores the tooltip SharedString at +0xd8/+0xe8).
     let small = if image.arm64 { 14 * 4 } else { 0x40 };
     let mut reserves = Vec::new();
     let mut builders = Vec::new();
@@ -382,34 +446,50 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     {
         if let Some(((from, to), imms)) = immediates(image, target) {
             if to - from <= small && imms.contains(&(item_size as u64)) && imms.contains(&8) {
-                reserves.push(target);
+                reserves.push((target, false));
             }
         }
         if image.arm64 {
             if let Some((_, words)) = decode_func_arm64(image, target) {
-                let stores_tooltip = words.iter().any(|&(_, ins)| {
-                    matches!(
-                        ins,
-                        Ins::Store {
-                            rn: 19,
-                            offset: 0xe8,
-                            size: 8,
-                            ..
-                        }
-                    )
+                let out_reg = words.iter().find_map(|&(_, ins)| match ins {
+                    Ins::Store {
+                        rn,
+                        offset: 0xe8,
+                        size: 8,
+                        simd: false,
+                        ..
+                    } if rn < 29 => {
+                        let has_head = words.iter().any(|&(_, other)| {
+                            matches!(
+                                other,
+                                Ins::Store {
+                                    rn: r2,
+                                    offset: 0xd8,
+                                    size: 16,
+                                    simd: true,
+                                    ..
+                                } if r2 == rn
+                            )
+                        });
+                        has_head.then_some(rn)
+                    }
+                    _ => None,
                 });
-                let loads_shared = words.iter().any(|&(_, ins)| {
-                    matches!(
-                        ins,
-                        Ins::Load {
-                            rn: 20,
-                            offset: 0x10,
-                            size: 8,
-                            ..
-                        }
-                    )
+                let loads_shared = out_reg.is_some_and(|out_r| {
+                    words.iter().any(|&(_, ins)| {
+                        matches!(
+                            ins,
+                            Ins::Load {
+                                rn,
+                                offset: 0x10,
+                                size: 8,
+                                simd: false,
+                                ..
+                            } if rn < 29 && rn != out_r
+                        )
+                    })
                 });
-                if stores_tooltip && loads_shared {
+                if loads_shared {
                     builders.push(target);
                 }
             }
@@ -428,9 +508,25 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
             }
         }
     }
+    if reserves.is_empty() && image.arm64 {
+        if let Some((_, words)) = decode_func_arm64(image, map_from) {
+            for (idx, &(_, ins)) in words.iter().enumerate() {
+                if let Ins::Bl(raw_target) = ins {
+                    let window = &words[idx.saturating_sub(6)..idx];
+                    let sets_align = window.iter().any(|&(_, wi)| matches!(wi, Ins::Mov { rd: 3, imm: 8 }));
+                    let sets_size = window
+                        .iter()
+                        .any(|&(_, wi)| matches!(wi, Ins::Mov { rd: 4, imm } if imm == item_size as u64));
+                    if sets_align && sets_size {
+                        reserves.push((unwrap_arm64_branch(image, raw_target), true));
+                    }
+                }
+            }
+        }
+    }
     reserves.sort_unstable();
     reserves.dedup();
-    let [reserve_badges] = reserves[..] else {
+    let [(reserve_badges, reserve_is_raw)] = reserves[..] else {
         return Err(format!(
             "Vec<BadgeItem>::reserve not unique ({} matches)",
             reserves.len()
@@ -449,6 +545,7 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     Ok(Targets {
         collect_badge_items,
         reserve_badges,
+        reserve_is_raw,
         badge_item_new,
         item_size,
     })
@@ -468,6 +565,7 @@ pub fn install(image: &Image) -> String {
     #[cfg(target_arch = "x86_64")]
     let detour = collect_detour as *const () as usize;
     RESERVE_BADGES.store(targets.reserve_badges, Ordering::Relaxed);
+    RESERVE_IS_RAW.store(targets.reserve_is_raw, Ordering::Relaxed);
     BADGE_ITEM_NEW.store(targets.badge_item_new, Ordering::Relaxed);
     BADGE_ITEM_SIZE.store(targets.item_size, Ordering::Relaxed);
     // SAFETY: targets.collect_badge_items starts with a relocatable stack-frame prologue and

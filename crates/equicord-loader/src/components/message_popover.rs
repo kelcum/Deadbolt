@@ -51,14 +51,29 @@ pub fn locate_hover_bar_render(image: &Image) -> Result<usize, String> {
         .collect();
     callers.sort_unstable();
     callers.dedup();
-    if !image.arm64 {
-        // The x86 render tail-jumps into a second bar builder that calls the shell too.
-        let mut jumped_to = Vec::new();
-        for &from in &callers {
-            let Some(code) = image
-                .function_bounds(from)
-                .and_then(|(_, to)| image.read(from, to - from))
-            else {
+    let mut jumped_to = Vec::new();
+    for &from in &callers {
+        let Some((_, to)) = image.function_bounds(from) else {
+            continue;
+        };
+        if image.arm64 {
+            // The ARM64 render can also tail-jump (`b`) or call (`bl`) into a second bar builder.
+            if let Some(code) = image.read(from, to - from) {
+                for (i, chunk) in code.as_chunks::<4>().0.iter().enumerate() {
+                    let pc = from + i * 4;
+                    match crate::utils::arm64::decode(u32::from_le_bytes(*chunk), pc) {
+                        crate::utils::arm64::Ins::B(target) | crate::utils::arm64::Ins::Bl(target)
+                            if !(from..to).contains(&target) =>
+                        {
+                            jumped_to.push(target);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        } else {
+            // The x86 render tail-jumps into a second bar builder that calls the shell too.
+            let Some(code) = image.read(from, to - from) else {
                 continue;
             };
             jumped_to.extend(
@@ -68,8 +83,8 @@ pub fn locate_hover_bar_render(image: &Image) -> Result<usize, String> {
                     .filter_map(|ins| branch_target(image, &ins)),
             );
         }
-        callers.retain(|at| !jumped_to.contains(at));
     }
+    callers.retain(|at| !jumped_to.contains(at));
     match callers[..] {
         [target] => Ok(target),
         _ => Err(format!(

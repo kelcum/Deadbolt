@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use iced_x86::{Mnemonic, OpKind, Register};
 
 use super::locate::{
-    decode_movz_w, external_callees_of, functions_referencing, read_u32, read_vtable_fn, x86_calls, x86_code, x86_entry,
+    external_callees_of, functions_referencing, read_u32, read_vtable_fn, x86_calls, x86_code, x86_entry,
 };
 use crate::api::settings_model;
 use crate::utils::arguments::{self, Abi};
@@ -145,13 +145,11 @@ fn arm64_host_call(image: &Image, thunk: usize) -> Option<(HostCall, usize)> {
                 continue;
             }
             Ins::Load { rt, rn, .. } if rt == rn => {}
-            word => {
-                if let Some((rd, imm, 0)) = read_u32(image, pc).and_then(decode_movz_w) {
-                    known.insert(rd, usize::from(imm));
-                } else if !matches!(word, Ins::Nop) {
-                    return None;
-                }
+            Ins::Mov { rd, imm } if imm <= u16::MAX as u64 => {
+                known.insert(rd, imm as usize);
             }
+            Ins::Nop => {}
+            _ => return None,
         }
         pc += 4;
     }

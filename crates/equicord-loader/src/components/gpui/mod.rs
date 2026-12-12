@@ -14,10 +14,10 @@ use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::image::{choose, Image, Survivors};
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 #[cfg(target_arch = "x86_64")]
-pub use locate::abi;
+pub use locate::{abi, SectionView};
 pub use locate::{
-    anchor, asset_loader, branch_target, call_target, install, mana_asset_loader, readiness, sidebar, SectionView,
-    SharedString, Sidebar,
+    anchor, asset_loader, branch_target, call_target, install, mana_asset_loader, readiness, sidebar, SharedString,
+    Sidebar,
 };
 use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
 use locate::{Basics, Builders, RasterArg, Style, BASICS, PREPARED};
@@ -403,7 +403,13 @@ fn prepare_clipboard_arm64(image: &Image) -> Result<(usize, usize, [usize; 2], [
             })
             .collect();
         let [after] = stores[..] else { return None };
-        follow(after, 2)?.try_into().ok()
+        if let Some(pair) = follow(after, 2).and_then(|v| v.try_into().ok()) {
+            return Some(pair);
+        }
+        let [drop_glue] = follow(after, 1)?[..] else {
+            return None;
+        };
+        glue_arm64(drop_glue)
     };
     let is_cmn_one = |pc: usize, ins: Ins| -> bool {
         match ins {
@@ -1454,30 +1460,88 @@ fn prepare_button_fields(image: &Image, button_size: usize) -> Result<(usize, us
 fn prepare_button_fields_arm64(image: &Image, button_size: usize) -> Result<(usize, usize), String> {
     // The sessions page's log out button: the translated label, then icon_button(id, IconName, label).
     let site = anchor(image, b"AUTH_SESSIONS_SESSION_LOG_OUT")?;
-    let [_, icon_button, ..] = direct_calls(image, site, 0x50, false)?[..] else {
-        return Err("icon button builder missing".to_owned());
+    let icon = if let [_, icon_button, ..] = direct_calls(image, site, 0x50, false)?[..] {
+        let inner = direct_calls(image, icon_button, 0x40, true)?;
+        [icon_button]
+            .into_iter()
+            .chain(inner)
+            .find_map(|func| {
+                decode_arm64(image, func, 0x90)
+                    .ok()?
+                    .into_iter()
+                    .find_map(|(_, ins)| match ins {
+                        Ins::Store {
+                            rn,
+                            offset,
+                            size: 2,
+                            mode: Addressing::Offset,
+                            simd: false,
+                            ..
+                        } if rn < 29 && offset > 0 && (offset as usize) + 2 <= button_size => Some(offset as usize),
+                        _ => None,
+                    })
+            })
+            .ok_or("icon button icon field missing")?
+    } else {
+        let x = locate::icon_names(image, "icons/Settings.svg")?
+            .into_iter()
+            .find(|(name, _)| name == "icons/XSmall.svg")
+            .ok_or("XSmall icon missing")?
+            .1
+            .to_le_bytes();
+        let insns = decode_arm64(image, site, 0x200)?;
+        insns
+            .iter()
+            .enumerate()
+            .find_map(|(i, &(_, ins))| {
+                let Ins::Mov { rd, imm } = ins else {
+                    return None;
+                };
+                let word = u32::try_from(imm).ok()?;
+                let at = word.to_le_bytes().windows(2).position(|pair| pair == x)?;
+                if !at.is_multiple_of(2) {
+                    return None;
+                }
+                let (store_idx, rn, offset) =
+                    insns[i + 1..]
+                        .iter()
+                        .enumerate()
+                        .take(4)
+                        .find_map(|(j, &(_, s_ins))| match s_ins {
+                            Ins::Store {
+                                rt,
+                                rn,
+                                offset,
+                                size,
+                                mode: Addressing::Offset,
+                                simd: false,
+                            } if rt == rd && (size as usize) >= at + 2 => Some((i + 1 + j, rn, offset)),
+                            _ => None,
+                        })?;
+                if rn == 31 {
+                    insns[..store_idx]
+                        .iter()
+                        .rev()
+                        .filter_map(|&(_, base_ins)| match base_ins {
+                            Ins::Add {
+                                rn: 31,
+                                imm: base,
+                                flags: false,
+                                ..
+                            } if base > 0 && base < offset && ((offset - base) as usize) + at + 2 <= button_size => {
+                                Some((offset - base) as usize + at)
+                            }
+                            _ => None,
+                        })
+                        .min()
+                } else if rn < 29 && offset >= 0 && (offset as usize) + at + 2 <= button_size {
+                    Some(offset as usize + at)
+                } else {
+                    None
+                }
+            })
+            .ok_or("inlined icon button icon field missing")?
     };
-    let inner = direct_calls(image, icon_button, 0x40, true)?;
-    let icon = [icon_button]
-        .into_iter()
-        .chain(inner)
-        .find_map(|func| {
-            decode_arm64(image, func, 0x90)
-                .ok()?
-                .into_iter()
-                .find_map(|(_, ins)| match ins {
-                    Ins::Store {
-                        rn,
-                        offset,
-                        size: 2,
-                        mode: Addressing::Offset,
-                        simd: false,
-                        ..
-                    } if rn < 29 && offset > 0 && (offset as usize) + 2 <= button_size => Some(offset as usize),
-                    _ => None,
-                })
-        })
-        .ok_or("icon button icon field missing")?;
 
     // The payment flow's subscribe button is disabled by the flag that also gives it its tooltip.
     let site = anchor(image, b"DESKTOP_DEVTOOLS_PAYMENT_FLOW_ALREADY_SUBSCRIBED")?;
@@ -1566,7 +1630,7 @@ fn prepare_switch_disabled(image: &Image, switch_new: usize, switch_size: usize)
         let disabled = funcs
             .into_iter()
             .find_map(|func| {
-                let insns = decode_arm64(image, func, 0x90).ok()?;
+                let insns = decode_arm64(image, func, 0x180).ok()?;
                 let mut add_bases: [Option<(u8, usize)>; 32] = [None; 32];
                 for &(_, ins) in &insns {
                     match ins {

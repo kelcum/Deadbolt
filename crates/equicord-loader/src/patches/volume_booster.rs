@@ -12,6 +12,7 @@ use super::locate::{
     x86_code,
 };
 use crate::api::settings_model;
+use crate::utils::arm64::{self, Ins};
 #[cfg(target_arch = "aarch64")]
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
@@ -29,14 +30,16 @@ static VOL_AMPLITUDE_SITES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 #[cfg(target_arch = "x86_64")]
 static VOL_CELL: AtomicUsize = AtomicUsize::new(0);
 
-/// Find `mov w8, #0x43480000` (200.0f32: `0x52a86908`) inside `[start, end)`.
+/// Find `movz wR, #0x4348, lsl #16` (200.0f32) inside `[start, end)`.
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-fn find_mov_w8_200f(image: &Image, start: usize, end: usize) -> Option<usize> {
-    const MOV_W8_200F: u32 = 0x52a8_6908; // movz w8, #0x4348, lsl #16
+fn find_mov_200f(image: &Image, start: usize, end: usize) -> Option<usize> {
+    let target = u64::from(200.0f32.to_bits());
     let mut pc = start;
     while pc + 4 <= end {
-        if read_u32(image, pc) == Some(MOV_W8_200F) {
-            return Some(pc);
+        if let Some(w) = read_u32(image, pc) {
+            if matches!(arm64::decode(w, pc), Ins::Mov { imm, .. } if imm == target) {
+                return Some(pc);
+            }
         }
         pc += 4;
     }
@@ -167,28 +170,28 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
         let Some((s_start, s_end)) = image.function_bounds(slider_for) else {
             continue;
         };
-        // Also check direct `mov w8, #0x43480000` (200.0f32) inside the popover/slider itself.
-        if let Some(mov_pc) = find_mov_w8_200f(image, s_start, s_end) {
+        // Also check direct `movz wR, #0x4348, lsl #16` (200.0f32) inside the popover/slider itself.
+        if let Some(mov_pc) = find_mov_200f(image, s_start, s_end) {
             perceptual_sites.push(mov_pc);
         }
         for (_, callee) in image.calls_in(s_start, s_end) {
             let Some((cs, ce)) = image.function_bounds(callee) else {
                 continue;
             };
-            // Layer 1: UI slider builder containing `mov w8, #0x43480000` (200.0f32).
-            if let Some(mov_pc) = find_mov_w8_200f(image, cs, ce) {
+            // Layer 1: UI slider builder containing `movz wR, #0x4348, lsl #16` (200.0f32).
+            if let Some(mov_pc) = find_mov_200f(image, cs, ce) {
                 perceptual_sites.push(mov_pc);
             }
-            // Layer 2: `amplitude_to_perceptual_f32` (tiny 9-insn wrapper with `mov x8, #0x4069000000000000` + 1 `bl`).
+            // Layer 2: `amplitude_to_perceptual_f32` (tiny wrapper with 200.0f64 immediate + 1 `bl`).
             if ce - cs <= 0x30 {
                 let inner_calls = image.calls_in(cs, ce);
                 if inner_calls.len() == 1 {
+                    let max_f64 = 200.0f64.to_bits();
                     let mut has_200f64 = false;
                     let mut pc = cs;
                     while pc + 4 <= ce {
                         if let Some(w) = read_u32(image, pc) {
-                            if w == 0xd2e8_0d28 {
-                                // movz x8, #0x4069, lsl #48 (200.0f64)
+                            if matches!(arm64::decode(w, pc), Ins::Mov { imm, .. } if imm == max_f64) {
                                 has_200f64 = true;
                             }
                         }
@@ -212,7 +215,7 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
     // references `"stream-volume-slider"`).
     for stream_render in functions_referencing(image, b"stream-volume-slider") {
         if let Some((ss, se)) = image.function_bounds(stream_render) {
-            if let Some(mov_pc) = find_mov_w8_200f(image, ss, se) {
+            if let Some(mov_pc) = find_mov_200f(image, ss, se) {
                 perceptual_sites.push(mov_pc);
             }
         }
@@ -261,7 +264,7 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
         callers.dedup();
         for caller in callers {
             if let Some((cs, ce)) = image.function_bounds(caller) {
-                if let Some(mov_pc) = find_mov_w8_200f(image, cs, ce) {
+                if let Some(mov_pc) = find_mov_200f(image, cs, ce) {
                     perceptual_sites.push(mov_pc);
                 }
             }
@@ -287,7 +290,7 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
                     };
                     for (_, set_vol) in image.calls_in(ps, pe) {
                         if let Some((vs, ve)) = image.function_bounds(set_vol) {
-                            if let Some(mov_pc) = find_mov_w8_200f(image, vs, ve) {
+                            if let Some(mov_pc) = find_mov_200f(image, vs, ve) {
                                 amplitude_sites.push(mov_pc);
                             }
                         }
@@ -297,7 +300,7 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
         }
     }
     for (start, end) in image.functions_at_column(b"ops/local_audio.rs", 14) {
-        amplitude_sites.extend(find_mov_w8_200f(image, start, end));
+        amplitude_sites.extend(find_mov_200f(image, start, end));
     }
 
     perceptual_sites.sort_unstable();
@@ -362,18 +365,20 @@ fn apply_volume_clamps() {
     let max_f32 = volume_boost_max_percent();
 
     let perc_hi16 = max_f32.to_bits() >> 16;
-    let perc_bytes = (0x52a0_0008u32 | (perc_hi16 << 5)).to_le_bytes(); // movz w8, #hi16, lsl #16
     let perc_sites = VOL_PERCEPTUAL_SITES.lock().unwrap_or_else(|e| e.into_inner()).clone();
     for addr in perc_sites {
-        // SAFETY: each site is a verified `movz w8, #hi16, lsl #16` immediate load in host __TEXT.
+        // SAFETY: each site is a verified `movz wR, #hi16, lsl #16` immediate load in host __TEXT.
+        let rd = unsafe { (addr as *const u32).read() } & 0x1f;
+        let perc_bytes = (0x52a0_0000u32 | (perc_hi16 << 5) | rd).to_le_bytes();
         let _ = unsafe { crate::utils::sys::write_code(addr, &perc_bytes) };
     }
 
     let amp_hi16 = volume_boost_amplitude_hi16(enabled, max_f32);
-    let amp_bytes = (0x52a0_0008u32 | (amp_hi16 << 5)).to_le_bytes(); // movz w8, #hi16, lsl #16
     let amp_sites = VOL_AMPLITUDE_SITES.lock().unwrap_or_else(|e| e.into_inner()).clone();
     for addr in amp_sites {
-        // SAFETY: each site is a verified `movz w8, #hi16, lsl #16` immediate load in host __TEXT.
+        // SAFETY: each site is a verified `movz wR, #hi16, lsl #16` immediate load in host __TEXT.
+        let rd = unsafe { (addr as *const u32).read() } & 0x1f;
+        let amp_bytes = (0x52a0_0000u32 | (amp_hi16 << 5) | rd).to_le_bytes();
         let _ = unsafe { crate::utils::sys::write_code(addr, &amp_bytes) };
     }
 }

@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use iced_x86::{Mnemonic, OpKind};
 
 use super::locate::{
-    decode_movz_w, external_callees_of, last_external_b, read_u32, read_vtable_fn, x86_body, x86_calls, x86_entry,
-    x86_has_immediate,
+    external_callees_of, last_external_b, read_u32, read_vtable_fn, x86_body, x86_calls, x86_entry, x86_has_immediate,
 };
 use crate::api::settings_model;
+use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
@@ -50,11 +50,10 @@ pub fn locate_blur_nsfw(image: &Image) -> Result<usize, String> {
             return false;
         };
         if image.arm64 {
-            let movz = |value: u16| {
+            let movz = |value: u64| {
                 (start..end).step_by(4).any(|pc| {
                     read_u32(image, pc)
-                        .and_then(decode_movz_w)
-                        .is_some_and(|(_, imm, hw)| imm == value && hw == 0)
+                        .is_some_and(|w| matches!(arm64::decode(w, pc), Ins::Mov { imm, .. } if imm == value))
                 })
             };
             return movz(3) && movz(4);

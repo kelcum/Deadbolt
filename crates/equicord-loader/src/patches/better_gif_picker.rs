@@ -7,6 +7,7 @@ use iced_x86::{MemorySize, Mnemonic, OpKind, Register};
 
 use super::locate::{functions_referencing, read_u32, unique_caller, x86_code};
 use crate::api::settings_model;
+use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
@@ -16,27 +17,6 @@ static GIF_PICKER_NEW_END: AtomicUsize = AtomicUsize::new(0);
 static GIF_PICKER_MODE_OFF: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
 static GIF_PICKER_NEW_TRAMP: AtomicUsize = AtomicUsize::new(0);
-
-fn decode_ldrb_uimm(w: u32) -> Option<(u8, u8, usize)> {
-    // LDRB Wt, [Xn, #pimm]: 00 111 0 01 01 imm12 Rn Rt
-    if (w & 0xffc0_0000) != 0x3940_0000 {
-        return None;
-    }
-    let rt = (w & 0x1f) as u8;
-    let rn = ((w >> 5) & 0x1f) as u8;
-    let imm = ((w >> 10) & 0xfff) as usize;
-    Some((rt, rn, imm))
-}
-
-fn decode_cmp_w_imm(w: u32) -> Option<(u8, u32)> {
-    // CMP Wn, #imm12 (SUBS WZR, Wn, #imm12, shift=0): 011 10001 00 imm12 Rn 11111
-    if (w & 0xffc0_001f) != 0x7100_001f {
-        return None;
-    }
-    let rn = ((w >> 5) & 0x1f) as u8;
-    let imm = (w >> 10) & 0xfff;
-    Some((rn, imm))
-}
 
 #[derive(Debug, Clone, Copy)]
 pub struct BetterGifPickerTargets {
@@ -106,13 +86,30 @@ pub fn locate_better_gif_picker(image: &Image) -> Result<BetterGifPickerTargets,
         let mut pc = cs;
         while pc + 8 <= ce {
             if let Some(w0) = read_u32(image, pc) {
-                if let Some((rt, _rn, imm)) = decode_ldrb_uimm(w0) {
-                    if (0x100..=0x800).contains(&imm) {
+                if let Ins::Load {
+                    rt,
+                    offset,
+                    size: 1,
+                    mode: Addressing::Offset,
+                    simd: false,
+                    ..
+                } = arm64::decode(w0, pc)
+                {
+                    let imm = offset as usize;
+                    if offset > 0 && (0x100..=0x800).contains(&imm) {
                         let matched = [4usize, 8].into_iter().any(|off| {
                             pc + off + 4 <= ce
-                                && read_u32(image, pc + off)
-                                    .and_then(decode_cmp_w_imm)
-                                    .is_some_and(|(crn, cimm)| crn == rt && cimm == 4)
+                                && read_u32(image, pc + off).is_some_and(|w| {
+                                    matches!(
+                                        arm64::decode(w, pc + off),
+                                        Ins::Add {
+                                            rd: 31,
+                                            rn,
+                                            imm: -4,
+                                            flags: true,
+                                        } if rn == rt
+                                    )
+                                })
                         });
                         if matched {
                             mode_offs.push(imm);

@@ -147,17 +147,6 @@ pub(super) fn x86_entry(image: &Image, target: usize, arguments: usize) -> Resul
 
 pub(super) const FMOV_S0_1_0: u32 = 0x1e2e_1000;
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-pub(super) fn decode_movz_w(w: u32) -> Option<(u8, u16, u8)> {
-    if (w & 0xff80_0000) != 0x5280_0000 {
-        return None;
-    }
-    let rd = (w & 0x1f) as u8;
-    let imm16 = ((w >> 5) & 0xffff) as u16;
-    let hw = ((w >> 21) & 0x3) as u8;
-    Some((rd, imm16, hw))
-}
-
 pub(super) fn unique_caller_of(image: &Image, func: usize, label: &str) -> Result<usize, String> {
     let mut callers: Vec<usize> = image
         .call_refs(func)

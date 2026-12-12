@@ -47,13 +47,19 @@ fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
         .collect()
 }
 
-/// Locate Phoenix's `ComposerPane::render` via three independent composer string anchors.
+/// Locate Phoenix's `ComposerPane::render` via composer string anchors.
 pub fn locate_composer_render(image: &Image) -> Result<usize, String> {
     let gif = functions_referencing(image, b"GIF_BUTTON_LABEL");
     let gift = functions_referencing(image, b"gift-button");
     let send = functions_referencing(image, b"composer-send-fg");
 
-    let hits: Vec<usize> = gif.intersection(&gift).copied().filter(|f| send.contains(f)).collect();
+    let mut hits: Vec<usize> = gif.intersection(&gift).copied().filter(|f| send.contains(f)).collect();
+    if hits.is_empty() {
+        // Newer Canary builds outline the GIF/gift buttons into child helpers; fall back
+        // to the remaining composer-only strings (`composer-send-fg` ∩ `REPLYING_TO_A11Y_LABEL`).
+        let replying = functions_referencing(image, b"REPLYING_TO_A11Y_LABEL");
+        hits = send.intersection(&replying).copied().collect();
+    }
     match hits[..] {
         [target] => Ok(target),
         _ => Err(format!(

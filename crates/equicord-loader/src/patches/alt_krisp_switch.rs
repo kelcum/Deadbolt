@@ -245,36 +245,46 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
             .collect();
         siblings.sort_unstable();
         siblings.dedup();
-        patch_fns = siblings
-            .into_iter()
-            .filter(|&f| {
-                f != set_nc
-                    && external_callees_of(image, f)
-                        .into_iter()
-                        .filter(|c| nc_callees.contains(c))
-                        .count()
-                        >= 10
-                    && image.function_bounds(f).is_some_and(|(s, e)| {
-                        address_loads(image, s, e).into_iter().any(|(_, vt)| {
-                            read_vtable_fn(image, vt + 32)
-                                .and_then(|body| image.function_bounds(body))
-                                .is_some_and(|(bs, be)| {
-                                    (bs..be).step_by(4).any(|pc| {
-                                        read_u32(image, pc).is_some_and(|w| match arm64::decode(w, pc) {
-                                            Ins::Load {
-                                                rn,
-                                                size: 4,
-                                                simd: false,
-                                                ..
-                                            } => rn != 29 && rn != 31,
-                                            _ => false,
+        let filter_candidates = |candidates: Vec<usize>| -> Vec<usize> {
+            candidates
+                .into_iter()
+                .filter(|&f| {
+                    f != set_nc
+                        && external_callees_of(image, f)
+                            .into_iter()
+                            .filter(|c| nc_callees.contains(c))
+                            .count()
+                            >= 10
+                        && image.function_bounds(f).is_some_and(|(s, e)| {
+                            address_loads(image, s, e).into_iter().any(|(_, vt)| {
+                                read_vtable_fn(image, vt + 32)
+                                    .and_then(|body| image.function_bounds(body))
+                                    .is_some_and(|(bs, be)| {
+                                        (bs..be).step_by(4).any(|pc| {
+                                            read_u32(image, pc).is_some_and(|w| match arm64::decode(w, pc) {
+                                                Ins::Load {
+                                                    rn,
+                                                    size: 4,
+                                                    simd: false,
+                                                    ..
+                                                } => rn != 29 && rn != 31,
+                                                _ => false,
+                                            })
                                         })
                                     })
-                                })
+                            })
                         })
-                    })
-            })
-            .collect();
+                })
+                .collect()
+        };
+        // Prefer siblings that also reference `"voice processing"`, matching x86_64.
+        let mut voice_siblings: Vec<usize> = voice_fns.iter().copied().collect();
+        voice_siblings.sort_unstable();
+        voice_siblings.dedup();
+        patch_fns = filter_candidates(voice_siblings);
+        if patch_fns.is_empty() {
+            patch_fns = filter_candidates(siblings);
+        }
     }
     let [set_voice_processing_patch] = patch_fns[..] else {
         return Err(format!(

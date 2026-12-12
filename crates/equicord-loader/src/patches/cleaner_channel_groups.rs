@@ -2,37 +2,13 @@ use std::sync::Mutex;
 
 use iced_x86::{Code, MemorySize, Mnemonic};
 
-use super::locate::{decode_movz_w, functions_referencing, read_u32, x86_code, x86_has_immediate, LivePatchTarget};
+use super::locate::{functions_referencing, read_u32, x86_code, x86_has_immediate, LivePatchTarget};
 use crate::api::settings_model;
-use crate::utils::arm64;
+use crate::utils::arm64::{self, Ins};
 use crate::utils::image::Image;
 
 // Live-patchable `(addr, orig_word, enabled_word)` for CleanerChannelGroups.
 static CLEANER_GROUPS_SITE: Mutex<Option<(usize, u32, u32)>> = Mutex::new(None);
-
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-fn decode_tbz(w: u32) -> Option<(u8, u8, i64)> {
-    // TBZ Rt, #bit, label: op=0110110 (bit 24 == 0, bits 30..25 == 0b011011)
-    if (w & 0x7f00_0000) != 0x3600_0000 {
-        return None;
-    }
-    let rt = (w & 0x1f) as u8;
-    let bit = (((w >> 31) << 5) | ((w >> 19) & 0x1f)) as u8;
-    let raw = ((w >> 5) & 0x3fff) as i32;
-    let imm14 = if (raw & 0x2000) != 0 { raw | !0x3fff } else { raw };
-    Some((rt, bit, (imm14 as i64) * 4))
-}
-
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-fn decode_movk_w(w: u32) -> Option<(u8, u16, u8)> {
-    if (w & 0xff80_0000) != 0x7280_0000 {
-        return None;
-    }
-    let rd = (w & 0x1f) as u8;
-    let imm16 = ((w >> 5) & 0xffff) as u16;
-    let hw = ((w >> 21) & 0x3) as u8;
-    Some((rd, imm16, hw))
-}
 
 pub fn locate_cleaner_channel_groups(image: &Image) -> Result<LivePatchTarget, String> {
     if !image.arm64 {
@@ -106,7 +82,15 @@ pub fn locate_cleaner_channel_groups(image: &Image) -> Result<LivePatchTarget, S
         let mut pc = fs;
         while pc + 8 <= fe {
             if let (Some(w0), Some(w1)) = (read_u32(image, pc), read_u32(image, pc + 4)) {
-                if let (Some((r0, 0xdc21, 0)), Some((r1, 0x0029, 1))) = (decode_movz_w(w0), decode_movk_w(w1)) {
+                if let (
+                    Ins::Mov { rd: r0, imm: 0xdc21 },
+                    Ins::Movk {
+                        rd: r1,
+                        imm: 0x0029,
+                        shift: 16,
+                    },
+                ) = (arm64::decode(w0, pc), arm64::decode(w1, pc + 4))
+                {
                     if r0 == r1 {
                         vis_fns.push((fs, fe, pc + 4));
                         break;
@@ -123,14 +107,18 @@ pub fn locate_cleaner_channel_groups(image: &Image) -> Result<LivePatchTarget, S
         vis_fns.retain(|&(_, fe, movk_pc)| {
             (movk_pc + 4..(movk_pc + 96).min(fe))
                 .step_by(4)
-                .find_map(|pc| {
-                    decode_tbz(read_u32(image, pc)?)
-                        .filter(|&(_, bit, _)| bit == 0)
-                        .map(|(rt, ..)| (pc, rt))
+                .find_map(|pc| match arm64::decode(read_u32(image, pc)?, pc) {
+                    Ins::Tbz {
+                        rt,
+                        bit: 0,
+                        nonzero: false,
+                        ..
+                    } => Some((pc, rt)),
+                    _ => None,
                 })
                 .is_some_and(|(pc, rt)| {
                     read_u32(image, pc - 4).is_some_and(|w| match arm64::decode(w, pc - 4) {
-                        arm64::Ins::Load {
+                        Ins::Load {
                             rt: loaded,
                             size: 1,
                             simd: false,
@@ -156,11 +144,17 @@ pub fn locate_cleaner_channel_groups(image: &Image) -> Result<LivePatchTarget, S
     let scan_end = (movk_pc + 96).min(fe);
     while pc + 4 <= scan_end {
         if let Some(w) = read_u32(image, pc) {
-            if let Some((_rt, 0, delta)) = decode_tbz(w) {
+            if let Ins::Tbz {
+                bit: 0,
+                nonzero: false,
+                target,
+                ..
+            } = arm64::decode(w, pc)
+            {
                 tbz_count += 1;
                 if tbz_count == guard_tbz {
-                    let enabled_word = arm64::encode_b(pc, pc.wrapping_add(delta as usize))
-                        .ok_or_else(|| format!("CleanerChannelGroups: out-of-range TBZ delta {delta}"))?;
+                    let enabled_word = arm64::encode_b(pc, target)
+                        .ok_or_else(|| format!("CleanerChannelGroups: out-of-range TBZ target {target:#x}"))?;
                     return Ok(LivePatchTarget {
                         site: pc,
                         orig_word: w,

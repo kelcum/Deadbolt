@@ -9,8 +9,7 @@ use iced_x86::{Mnemonic, OpKind};
 
 use super::locate::{read_u32, x86_body};
 use crate::api::settings_model;
-#[cfg(target_arch = "aarch64")]
-use crate::utils::arm64;
+use crate::utils::arm64::{self, Addressing, Ins};
 #[cfg(target_arch = "aarch64")]
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
@@ -38,7 +37,19 @@ pub fn locate_no_typing_animation(image: &Image) -> Result<NoTypingAnimationTarg
     {
         for (site, callee) in image.calls_in(rs, re) {
             let has_store_s0 = (4usize..=12).step_by(4).any(|off| {
-                site + off + 4 <= re && read_u32(image, site + off).is_some_and(|w| (w & 0xffc0_001f) == 0xbd00_0000)
+                site + off + 4 <= re
+                    && read_u32(image, site + off).is_some_and(|w| {
+                        matches!(
+                            arm64::decode(w, site + off),
+                            Ins::Store {
+                                rt: 0,
+                                size: 4,
+                                mode: Addressing::Offset,
+                                simd: true,
+                                ..
+                            }
+                        )
+                    })
             });
             if has_store_s0 {
                 hits.push((rs, callee));

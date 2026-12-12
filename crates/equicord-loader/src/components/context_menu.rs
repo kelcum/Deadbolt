@@ -1716,7 +1716,7 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
         .flat_map(|at| image.lea_refs(at))
         .collect();
 
-    let chat_message_menu = unique_intersection(image, b"COPY_MESSAGE_LINK", b"SPEAK_MESSAGE");
+    let label_anchor = unique_intersection(image, b"COPY_MESSAGE_LINK", b"SPEAK_MESSAGE");
     // Find the unique message menu builder function referencing both COPY_MESSAGE_LINK and COPY_ID_MESSAGE.
     let mut candidates = Vec::new();
     for &link_site in &link_refs {
@@ -1729,7 +1729,7 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
     }
     candidates.sort_unstable();
     candidates.dedup_by_key(|c| c.0);
-    candidates.retain(|c| Some(c.0) != chat_message_menu);
+    candidates.retain(|c| Some(c.0) != label_anchor);
     let [(menu_from, menu_to, id_site)] = candidates[..] else {
         return Err(format!(
             "message menu builder not unique ({} candidates)",
@@ -1911,7 +1911,66 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
 
     // 4. Locate chat pane message context menu builder (`COPY_MESSAGE_LINK` ∩ `SPEAK_MESSAGE`)
     //    for passive message_id/channel_id capture, and its downstream `Vec<MenuEntry>::extend`
-    //    (`0x1021cc1a4`) which handles both chat right-click (with quick-reactions bar) and `...`.
+    //    which handles both chat right-click (with quick-reactions bar) and `...`.
+    //    When Phoenix outlines message action labels into a small switch helper, walk up callers
+    //    (up to 3 hops) to the unique ancestor that reads `channel_id`/`message_id` at `+0x80`
+    //    off its message context parameter.
+    let chat_message_menu = label_anchor.map(|start| {
+        let reads_message_ctx = |func: usize| -> bool {
+            let Some((_, words)) = decode_func_arm64(image, func) else {
+                return false;
+            };
+            let mut ctx_regs = vec![0u8];
+            for &(_, ins) in words.iter().take(24) {
+                if let Ins::MovReg { rd, rm: 0 } = ins {
+                    if rd < 29 {
+                        ctx_regs.push(rd);
+                    }
+                }
+            }
+            words.iter().take(80).any(|&(_, ins)| {
+                matches!(
+                    ins,
+                    Ins::LoadPair {
+                        rn,
+                        offset: 0x80,
+                        size: 8,
+                        simd: false,
+                        ..
+                    } | Ins::Load {
+                        rn,
+                        offset: 0x80,
+                        size: 8,
+                        simd: false,
+                        ..
+                    } if ctx_regs.contains(&rn)
+                )
+            })
+        };
+        let mut level = vec![start];
+        let mut seen = HashSet::from([start]);
+        for _ in 0..=3 {
+            let matching: Vec<usize> = level.iter().copied().filter(|&f| reads_message_ctx(f)).collect();
+            if let [only] = matching[..] {
+                return only;
+            }
+            let mut next = Vec::new();
+            for func in level {
+                for site in image.call_refs(func) {
+                    if let Some(caller) = image.function_start(site) {
+                        if seen.insert(caller) {
+                            next.push(caller);
+                        }
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            level = next;
+        }
+        start
+    });
     let menu_extend = chat_message_menu.and_then(|addr| locate_menu_extend_arm64(image, addr, entry_size));
 
     Ok(Targets {
