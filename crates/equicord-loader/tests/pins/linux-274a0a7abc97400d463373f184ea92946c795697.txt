@@ -1,5 +1,22 @@
 # Locator pins for linux build 274a0a7abc97400d463373f184ea92946c795697.
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+advanced_permissions.advanced_header = 0x10923f41
+advanced_permissions.advanced_page = 0xc2d28b2
+advanced_permissions.append_child = 0x10812fb7
+advanced_permissions.click_offset = none
+advanced_permissions.drop_slow = 0x138a9970
+advanced_permissions.empty_div = 0x13a74f90
+advanced_permissions.flex = 0x10961a9b
+advanced_permissions.flex_col = 0x10961e4f
+advanced_permissions.gap = 0x10892d49
+advanced_permissions.icon = 0x108130da
+advanced_permissions.items_center = 0x109617af
+advanced_permissions.make_mut = none
+advanced_permissions.perms_adapter = 0xc0d6b21
+advanced_permissions.set_id = 0x10812efb
+advanced_permissions.simple_view_layout = 0x1092301a
+advanced_permissions.state_mut = 0xbfeb9cb
+advanced_permissions.text = 0x134fee50
 alt_krisp_switch.popout_switch_on_change = 0xe5a2946
 alt_krisp_switch.set_voice_processing_patch = 0xe448c80
 always_expand_profiles.drop_view = 0x1015e2d5

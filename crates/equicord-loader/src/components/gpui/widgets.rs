@@ -1524,4 +1524,18 @@ impl Gpui {
             }
         }
     }
+
+    pub fn notify_entity(app: *mut c_void, entity: u64) {
+        if app.is_null() || entity == 0 {
+            return;
+        }
+        let Some(&(_, _, _, notify)) = DISMISS.get() else {
+            return;
+        };
+        // SAFETY: App::notify takes (app, entity_id_lo, entity_id_hi).
+        unsafe {
+            let notify: extern "C" fn(*mut c_void, u32, u32) = transmute(notify);
+            notify(app, entity as u32, (entity >> 32) as u32);
+        }
+    }
 }

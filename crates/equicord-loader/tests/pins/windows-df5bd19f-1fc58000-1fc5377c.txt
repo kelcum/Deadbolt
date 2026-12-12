@@ -1,5 +1,22 @@
 # Locator pins for windows build df5bd19f-1fc58000-1fc5377c.
 # Written by the loader tests with EQUICORD_UPDATE_PINS=1, review the diff.
+advanced_permissions.advanced_header = 0xf349254
+advanced_permissions.advanced_page = 0x2c9a761
+advanced_permissions.append_child = 0xf27e000
+advanced_permissions.click_offset = 0x90
+advanced_permissions.drop_slow = 0x93b95f0
+advanced_permissions.empty_div = 0x9550600
+advanced_permissions.flex = 0xf38551c
+advanced_permissions.flex_col = 0xf385956
+advanced_permissions.gap = 0xf2c1847
+advanced_permissions.icon = 0xf27e188
+advanced_permissions.items_center = 0xf3851b2
+advanced_permissions.make_mut = 0x95d3f40
+advanced_permissions.perms_adapter = 0x2b18ab3
+advanced_permissions.set_id = 0x1582835
+advanced_permissions.simple_view_layout = 0xf347955
+advanced_permissions.state_mut = 0x2a99abe
+advanced_permissions.text = 0x98af1d0
 alt_krisp_switch.popout_switch_on_change = 0x594f390
 alt_krisp_switch.set_voice_processing_patch = 0x5838640
 always_expand_profiles.drop_view = 0xa12c
