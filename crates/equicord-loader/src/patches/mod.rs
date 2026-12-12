@@ -4,6 +4,7 @@ pub mod always_expand_profiles;
 pub mod always_expand_roles;
 pub mod always_trust;
 pub mod anonymise_file_names;
+pub mod auto_zipper;
 pub mod better_activities;
 pub mod better_folders;
 pub mod better_gif_picker;

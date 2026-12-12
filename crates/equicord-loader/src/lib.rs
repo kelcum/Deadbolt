@@ -206,6 +206,7 @@ fn on_attach() {
         status.push(patches::message_alerts::install(host));
         status.push(patches::open_channel::install(host));
         status.push(patches::anonymise_file_names::install(host));
+        status.push(patches::auto_zipper::install(host));
     } else {
         status.push("native_plugins: host image not found".to_owned());
     }
