@@ -242,7 +242,7 @@ fn theme_menu(g: &Gpui) -> Div {
         "Edit QuickCSS",
         MenuMark::None,
         false,
-        theme_settings::open_quick_css_file,
+        theme_settings::open_quick_css_editor,
     );
     let mut body = g.child(
         body,

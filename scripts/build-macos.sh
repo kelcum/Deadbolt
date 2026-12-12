@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 ssh -o BatchMode=yes "$host" "rm -rf ~/$dir/src ~/$dir/$name ~/$dir/$name.zip && mkdir -p ~/$dir/src"
 tree=$(git stash create)
 git archive --format=tar "${tree:-HEAD}" | ssh -o BatchMode=yes "$host" "tar -x -C ~/$dir/src"
-{ git ls-files -z --others --exclude-standard; printf '%s\0' Cargo.lock dist/plugins; } |
+{ git ls-files -z --others --exclude-standard; printf '%s\0' Cargo.lock dist/plugins dist/quick-css; } |
     tar --null -T - -c | ssh -o BatchMode=yes "$host" "tar -x -C ~/$dir/src"
 
 ssh -o BatchMode=yes "$host" "set -e

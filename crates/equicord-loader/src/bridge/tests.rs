@@ -4615,7 +4615,18 @@ fn gateway_send_ui_extensions_notices_styles_and_message_updater_work_end_to_end
     assert_eq!(out["counts"]["user_area"], json!(1));
     assert_eq!(out["currentNotice"], json!("Backend ready"));
     assert_eq!(out["quickCss"], json!("/* quick */ .a { color: #fff; }"));
-    assert_eq!(out["themes"], json!(["neon.theme.css"]));
+    assert_eq!(
+        out["themes"],
+        json!([
+            "amoled-dark.theme.css",
+            "catppuccin-mocha.theme.css",
+            "dracula.theme.css",
+            "midnight.theme.css",
+            "neon.theme.css",
+            "nord.theme.css",
+            "rose-pine.theme.css"
+        ])
+    );
     assert_eq!(out["stylesCount"], json!(1));
     assert_eq!(out["updated"], json!(true));
     assert_eq!(out["patchedContent"], json!("after patch"));

@@ -7,7 +7,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::plugins::intern;
-use crate::api::{notices, notifications, recognition, settings_model, styles};
+use crate::api::{notices, notifications, recognition, settings_model};
 use crate::components::artwork;
 use crate::components::gpui::{open_custom_view_modal, redraw_view, Choice, Div, Gpui, SharedString, MODAL_SIZE_MD};
 use crate::patches::relaunch;
@@ -125,13 +125,7 @@ fn toggle_quick_css(_: &'static str, enabled: bool) {
 }
 
 fn open_quick_css() {
-    let path = styles::quick_css_file_path();
-    if !path.exists() {
-        let _ = styles::set_quick_css(
-            "/* Equicord QuickCSS. CSS variables like --background-primary and --brand-500 apply live. */\n:root {\n}\n",
-        );
-    }
-    open(path.as_os_str());
+    super::themes::open_quick_css_editor("");
 }
 
 fn open_settings_plugin(_: &'static str) {

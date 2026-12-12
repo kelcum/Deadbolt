@@ -291,8 +291,13 @@ pub fn set(key: &str, value: bool) {
 // Storing the value a key already has does nothing, so a change handler that
 // writes its own setting back comes to rest.
 pub fn put(key: &str, value: Value) {
+    update(key, |_| Some(value));
+}
+
+pub(super) fn update(key: &str, change: impl FnOnce(Option<&Value>) -> Option<Value>) {
     let writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Ok(mut values) = store().write() else { return };
+    let Some(value) = change(values.get(key)) else { return };
     if values.get(key) == Some(&value) {
         return;
     }

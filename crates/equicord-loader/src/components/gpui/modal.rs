@@ -2538,18 +2538,55 @@ fn prepare_tooltip(image: &Image) -> Result<(usize, usize), String> {
     }
 }
 
+fn input_field_anchors(image: &Image) -> Result<(usize, usize, usize), String> {
+    if let Ok(picker) = anchor(image, b"8080") {
+        // The platform picker creates a FieldState, sets its value and drops its weak handle.
+        let start = image.function_start(picker).ok_or("platform picker missing")?;
+        let state_new = *direct_calls(image, start, picker - start, false)?
+            .last()
+            .ok_or("FieldState::new missing")?;
+        let [field_value, drop, ..] = direct_calls(image, picker, 0x40, false)?[..] else {
+            return Err("FieldState value setter missing".to_owned());
+        };
+        return Ok((state_new, field_value, drop));
+    }
+
+    // The app ID field sets its placeholder before dropping the same weak handle.
+    let app_id = anchor(image, b"The build's app id")?;
+    let [placeholder, drop, ..] = direct_calls(image, app_id, 0x40, false)?[..] else {
+        return Err("app ID field setters missing".to_owned());
+    };
+    // The perk ID field calls the constructor and value setter before setting that placeholder.
+    let mut fields: Vec<_> = image
+        .find(b"Perk ID")
+        .into_iter()
+        .flat_map(|literal| image.lea_refs(literal))
+        .filter_map(|site| {
+            if direct_calls(image, site, 0x28, false).ok()?.first() != Some(&placeholder) {
+                return None;
+            }
+            let start = image.function_start(site)?;
+            let calls = direct_calls(image, start, site - start, false).ok()?;
+            let [.., state_new, field_value] = calls[..] else {
+                return None;
+            };
+            Some((state_new, field_value))
+        })
+        .collect();
+    fields.sort_unstable();
+    fields.dedup();
+    match fields.as_slice() {
+        &[(state_new, field_value)] => Ok((state_new, field_value, drop)),
+        _ => Err(format!(
+            "perk ID FieldState calls not unique ({} matches)",
+            fields.len()
+        )),
+    }
+}
+
 fn prepare_inputs(image: &Image, lookup: EntityLookup) -> Result<Inputs, String> {
     let (_, args32) = abi(image);
-    // The platform picker creates its FieldState right before this string, then sets
-    // its value and drops its Context's weak handle.
-    let picker = anchor(image, b"8080")?;
-    let (start, _) = image.function_bounds(picker).ok_or("platform picker missing")?;
-    let state_new = *direct_calls(image, start, picker - start, false)?
-        .last()
-        .ok_or("FieldState::new missing")?;
-    let [field_value, drop, ..] = direct_calls(image, picker, 0x40, false)?[..] else {
-        return Err("FieldState value setter missing".to_owned());
-    };
+    let (state_new, field_value, drop) = input_field_anchors(image)?;
     // Each crate keeps an identical copy of cx.new(|cx| FieldState::new(window, cx)),
     // the only callers that drop that handle right after FieldState::new.
     let mut copies: Vec<(usize, usize)> = callers(image, state_new)

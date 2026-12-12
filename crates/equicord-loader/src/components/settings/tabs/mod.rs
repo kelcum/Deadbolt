@@ -3,6 +3,7 @@ pub mod changelog;
 pub mod cloud;
 pub mod equicord;
 pub mod plugins;
+mod quick_css;
 pub mod startup_timings;
 pub mod themes;
 pub mod updater;

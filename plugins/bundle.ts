@@ -3,6 +3,7 @@ import { existsSync } from "fs";
 import { mkdir, readFile, readdir, rm, writeFile } from "fs/promises";
 import { join } from "path";
 import { runInNewContext } from "vm";
+import { bundleQuickCss } from "./bundleQuickCss.ts";
 
 const root = import.meta.dirname;
 const out = join(root, "../dist/plugins");
@@ -61,5 +62,7 @@ await Promise.all(bundles.map(async ([file, text]) => {
     const path = join(out, file);
     if (await readFile(path, "utf8").catch(() => undefined) !== text) await writeFile(path, text);
 }));
+
+await bundleQuickCss(root);
 
 console.log(`Bundled ${names.length} plugins`);

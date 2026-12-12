@@ -3,6 +3,7 @@ name = "equicord-loader"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 
 [lints]
 workspace = true
@@ -19,5 +20,7 @@ memchr = "2"
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "encoder", "block_encoder", "instr_info"] }
 
 rquickjs = { version = "0.15", default-features = false, features = ["std"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+tiny_http = "0.12"
+getrandom = "0.3"

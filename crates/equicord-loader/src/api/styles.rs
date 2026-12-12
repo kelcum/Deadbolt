@@ -36,66 +36,40 @@ pub struct ThemeMeta {
 }
 
 #[derive(Clone, Debug)]
-pub struct ThemePreset {
-    pub id: &'static str,
-    pub name: &'static str,
-    #[allow(dead_code)]
-    pub description: &'static str,
-    pub swatch: [f32; 4], // HSLA preview swatch
-    pub css: &'static str,
+struct ThemePreset {
+    file: &'static str,
+    css: &'static str,
 }
 
-pub const PRESETS: [ThemePreset; 6] = [
+const PRESETS: [ThemePreset; 6] = [
     ThemePreset {
-        id: "midnight",
-        name: "Midnight",
-        description: "Deep obsidian dark theme with soft blurple accents.",
-        swatch: [0.65, 0.35, 0.22, 1.0],
+        file: "midnight.theme.css",
         css: "/**\n * @name Midnight\n * @author Equicord\n * @version 1.0.0\n * @description Deep obsidian dark theme with soft blurple accents.\n */\n:root {\n  --background-primary: #111218;\n  --background-secondary: #0d0e13;\n  --background-tertiary: #090a0e;\n  --brand-500: #5865f2;\n  --text-normal: #e6e8f0;\n  --text-muted: #9aa0b4;\n}\n",
     },
     ThemePreset {
-        id: "catppuccin-mocha",
-        name: "Catppuccin Mocha",
-        description: "Soothing pastel dark theme with lavender & mauve highlights.",
-        swatch: [0.74, 0.80, 0.75, 1.0],
+        file: "catppuccin-mocha.theme.css",
         css: "/**\n * @name Catppuccin Mocha\n * @author Catppuccin\n * @version 1.0.0\n * @description Soothing pastel dark theme with lavender & mauve highlights.\n */\n:root {\n  --background-primary: #1e1e2e;\n  --background-secondary: #181825;\n  --background-tertiary: #11111b;\n  --brand-500: #cba6f7;\n  --text-normal: #cdd6f4;\n  --text-muted: #a6adc8;\n}\n",
     },
     ThemePreset {
-        id: "dracula",
-        name: "Dracula",
-        description: "Classic dark theme with vivid purple and cyan accents.",
-        swatch: [0.73, 0.90, 0.72, 1.0],
+        file: "dracula.theme.css",
         css: "/**\n * @name Dracula\n * @author Dracula\n * @version 1.0.0\n * @description Classic dark theme with vivid purple and cyan accents.\n */\n:root {\n  --background-primary: #282a36;\n  --background-secondary: #21222c;\n  --background-tertiary: #191a21;\n  --brand-500: #bd93f9;\n  --text-normal: #f8f8f2;\n  --text-muted: #6272a4;\n}\n",
     },
     ThemePreset {
-        id: "nord",
-        name: "Nord",
-        description: "Arctic, north-bluish palette with frost cyan accents.",
-        swatch: [0.54, 0.44, 0.67, 1.0],
+        file: "nord.theme.css",
         css: "/**\n * @name Nord\n * @author Arctic Ice Studio\n * @version 1.0.0\n * @description Arctic, north-bluish palette with frost cyan accents.\n */\n:root {\n  --background-primary: #2e3440;\n  --background-secondary: #272c36;\n  --background-tertiary: #20242d;\n  --brand-500: #88c0d0;\n  --text-normal: #eceff4;\n  --text-muted: #d8dee9;\n}\n",
     },
     ThemePreset {
-        id: "rose-pine",
-        name: "Rose Pine",
-        description: "All natural pine, faux fur and a bit of soho vibes.",
-        swatch: [0.97, 0.56, 0.83, 1.0],
+        file: "rose-pine.theme.css",
         css: "/**\n * @name Rose Pine\n * @author Rose Pine\n * @version 1.0.0\n * @description All natural pine, faux fur and a bit of soho vibes.\n */\n:root {\n  --background-primary: #191724;\n  --background-secondary: #1f1d2e;\n  --background-tertiary: #14121e;\n  --brand-500: #ebbcba;\n  --text-normal: #e0def4;\n  --text-muted: #908caa;\n}\n",
     },
     ThemePreset {
-        id: "amoled-dark",
-        name: "AMOLED Dark",
-        description: "True pitch-black backgrounds crafted for OLED displays.",
-        swatch: [0.0, 0.0, 0.08, 1.0],
+        file: "amoled-dark.theme.css",
         css: "/**\n * @name AMOLED Dark\n * @author Equicord\n * @version 1.0.0\n * @description True pitch-black backgrounds crafted for OLED displays.\n */\n:root {\n  --background-primary: #000000;\n  --background-secondary: #050507;\n  --background-tertiary: #000000;\n  --brand-500: #5865f2;\n  --text-normal: #f2f3f5;\n  --text-muted: #949ba4;\n}\n",
     },
 ];
 
 #[derive(Clone, Debug, Default)]
 pub struct ThemePalette {
-    pub surface: Option<[f32; 4]>,
-    pub accent: Option<[f32; 4]>,
-    pub text: Option<[f32; 4]>,
-    pub muted: Option<[f32; 4]>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub bg_rgb: Option<[f32; 3]>,
     pub bg_primary_rgb: Option<[f32; 3]>,
@@ -107,7 +81,6 @@ pub struct ThemePalette {
     pub accent_rgb: Option<[f32; 3]>,
     pub text_rgb: Option<[f32; 3]>,
     pub muted_rgb: Option<[f32; 3]>,
-    pub vars: BTreeMap<String, String>,
 }
 
 static PLUGIN_STYLES: RwLock<Vec<PluginStyle>> = RwLock::new(Vec::new());
@@ -205,8 +178,40 @@ pub fn set_quick_css(css: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn list_themes() -> Vec<String> {
+pub fn prepare_themes_folder() -> std::io::Result<PathBuf> {
+    static INITIALIZED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
     let dir = themes_dir_path();
+    let mut initialized = INITIALIZED.lock().unwrap_or_else(|e| e.into_inner());
+    if initialized.as_ref() == Some(&dir) && dir.is_dir() {
+        return Ok(dir);
+    }
+    fs::create_dir_all(&dir)?;
+    let marker = dir.join(".equicord-presets-v1");
+    if !marker.try_exists()? {
+        for preset in &PRESETS {
+            let path = dir.join(preset.file);
+            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    use std::io::Write;
+                    if let Err(error) = file.write_all(preset.css.as_bytes()) {
+                        drop(file);
+                        let _ = fs::remove_file(&path);
+                        return Err(error);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        fs::File::create(marker)?;
+        bump_theme_revision();
+    }
+    *initialized = Some(dir.clone());
+    Ok(dir)
+}
+
+pub fn list_themes() -> Vec<String> {
+    let dir = prepare_themes_folder().unwrap_or_else(|_| themes_dir_path());
     let Ok(read) = fs::read_dir(&dir) else {
         return Vec::new();
     };
@@ -243,52 +248,39 @@ pub fn write_theme(name: &str, css: &str) -> Result<(), String> {
 
 pub fn delete_theme(name: &str) -> Result<(), String> {
     let file = sanitize_theme_name(name)?;
+    fs::remove_file(themes_dir_path().join(&file)).map_err(|e| e.to_string())?;
     set_theme_enabled(&file, false);
-    fs::remove_file(themes_dir_path().join(file)).map_err(|e| e.to_string())
+    bump_theme_revision();
+    Ok(())
 }
 
-pub fn enabled_themes() -> Vec<String> {
-    settings_model::value(ENABLED_THEMES_KEY)
-        .and_then(|v| v.as_array().cloned())
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(str::to_owned))
-        .collect()
+fn selected_theme(value: Option<&Value>) -> Option<&str> {
+    value?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|name| !name.is_empty())
+}
+
+fn active_theme() -> Option<String> {
+    settings_model::with_read(|values| selected_theme(values.get(ENABLED_THEMES_KEY)).map(str::to_owned))
 }
 
 pub fn is_theme_enabled(file: &str) -> bool {
-    enabled_themes().iter().any(|t| t == file)
+    settings_model::with_read(|values| selected_theme(values.get(ENABLED_THEMES_KEY)) == Some(file))
 }
 
 pub fn set_theme_enabled(file: &str, enabled: bool) {
-    let mut list = enabled_themes();
-    list.retain(|t| t != file);
-    if enabled {
-        list.push(file.to_owned());
-    }
-    list.sort();
-    list.dedup();
-    settings_model::put(
-        ENABLED_THEMES_KEY,
-        Value::Array(list.into_iter().map(Value::String).collect()),
-    );
-    bump_theme_revision();
-}
-
-pub fn disable_all_themes() {
-    settings_model::put(ENABLED_THEMES_KEY, Value::Array(Vec::new()));
-    bump_theme_revision();
-}
-
-pub fn install_preset(id: &str) -> Result<String, String> {
-    let preset = PRESETS
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| format!("unknown preset: {id}"))?;
-    let file = format!("{}.theme.css", preset.id);
-    write_theme(&file, preset.css)?;
-    set_theme_enabled(&file, true);
-    Ok(file)
+    ensure_settings_listener();
+    settings_model::update(ENABLED_THEMES_KEY, |saved| {
+        if enabled {
+            Some(json!([file]))
+        } else if selected_theme(saved) == Some(file) {
+            Some(json!([]))
+        } else {
+            None
+        }
+    });
 }
 
 /// Parse BetterDiscord / Vencord / Equicord `/** @name ... @author ... */` header metadata.
@@ -304,7 +296,7 @@ pub fn parse_theme_meta(file: &str, css: &str) -> ThemeMeta {
         description: "Local CSS theme.".to_owned(),
         version: String::new(),
         source: String::new(),
-        enabled: is_theme_enabled(file),
+        enabled: false,
     };
     if let Some(start) = css.find("/**") {
         if let Some(end_rel) = css[start + 3..].find("*/") {
@@ -336,13 +328,33 @@ pub fn parse_theme_meta(file: &str, css: &str) -> ThemeMeta {
 }
 
 pub fn list_theme_metas() -> Vec<ThemeMeta> {
-    list_themes()
+    let selected = active_theme();
+    let mut metas: Vec<_> = list_themes()
         .into_iter()
         .map(|file| {
             let css = read_theme(&file).unwrap_or_default();
             parse_theme_meta(&file, &css)
         })
-        .collect()
+        .collect();
+
+    for url in theme_links() {
+        let path = url.split(['?', '#']).next().unwrap_or(&url);
+        let name = path.rsplit('/').find(|part| !part.is_empty()).unwrap_or(path);
+        let css = cached_online_theme(&url);
+        let mut meta = parse_theme_meta(name, css.as_deref().unwrap_or(""));
+        if css.is_none() {
+            meta.description = "Waiting for the theme to download.".to_owned();
+        }
+        if !meta.source.starts_with("https://") {
+            meta.source = url.clone();
+        }
+        meta.file = url;
+        metas.push(meta);
+    }
+    for meta in &mut metas {
+        meta.enabled = selected.as_deref() == Some(&meta.file);
+    }
+    metas
 }
 
 pub fn theme_links() -> Vec<String> {
@@ -381,6 +393,7 @@ pub fn remove_theme_link(url: &str) {
         THEME_LINKS_KEY,
         Value::Array(links.into_iter().map(Value::String).collect()),
     );
+    set_theme_enabled(url, false);
     if let Ok(mut cache) = ONLINE_CACHE.write() {
         cache.remove(url);
     }
@@ -399,14 +412,6 @@ pub fn cached_online_theme(url: &str) -> Option<String> {
         cache.insert(url.to_owned(), css.clone());
     }
     Some(css)
-}
-
-/// Check only the in-memory online theme cache without performing disk I/O (safe for UI render frames).
-pub fn cached_online_theme_mem_len(url: &str) -> Option<usize> {
-    ONLINE_CACHE
-        .read()
-        .ok()
-        .and_then(|cache| cache.get(url).map(String::len))
 }
 
 fn write_atomic(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
@@ -483,17 +488,19 @@ pub fn sync_online_themes_async() {
     });
 }
 
-/// Concatenate all currently active CSS sources (local enabled themes -> online themes -> QuickCSS -> plugin styles).
+/// Apply the selected theme, then QuickCSS and enabled plugin styles.
 pub fn active_css() -> String {
     let mut combined = String::new();
-    for file in enabled_themes() {
-        if let Ok(css) = read_theme(&file) {
-            combined.push_str(&css);
-            combined.push('\n');
-        }
-    }
-    for url in theme_links() {
-        if let Some(css) = cached_online_theme(&url) {
+    if let Some(theme) = active_theme() {
+        let css = if theme.starts_with("https://") {
+            theme_links()
+                .contains(&theme)
+                .then(|| cached_online_theme(&theme))
+                .flatten()
+        } else {
+            read_theme(&theme).ok()
+        };
+        if let Some(css) = css {
             combined.push_str(&css);
             combined.push('\n');
         }
@@ -903,6 +910,7 @@ pub fn parse_css_color(raw: &str) -> Option<([f32; 4], [f32; 3])> {
     None
 }
 
+#[cfg(any(test, target_os = "macos"))]
 pub fn active_palette() -> ThemePalette {
     active_palette_for_mode(host_light_mode())
 }
@@ -1001,7 +1009,6 @@ fn palette_from_vars(vars: BTreeMap<String, String>) -> ThemePalette {
         "--border-faint",
         "--border-strong",
     ]);
-    let bg = bg_secondary.or(bg_primary);
     let accent = pick(&[
         "--brand-500",
         "--brand-experiment",
@@ -1026,12 +1033,6 @@ fn palette_from_vars(vars: BTreeMap<String, String>) -> ThemePalette {
     ]);
     let window_bg = bg_tertiary.or(bg_primary).or(bg_secondary);
     ThemePalette {
-        surface: surface_card
-            .or(bg)
-            .map(|(hsla, _)| [hsla[0], hsla[1], hsla[2], hsla[3].min(0.85)]),
-        accent: accent.map(|(hsla, _)| hsla),
-        text: text.map(|(hsla, _)| hsla),
-        muted: muted.map(|(hsla, _)| hsla),
         bg_rgb: window_bg.map(|(_, rgb)| rgb),
         bg_primary_rgb: bg_primary.map(|(_, rgb)| rgb),
         bg_secondary_rgb: bg_secondary.map(|(_, rgb)| rgb),
@@ -1042,7 +1043,6 @@ fn palette_from_vars(vars: BTreeMap<String, String>) -> ThemePalette {
         accent_rgb: accent.map(|(_, rgb)| rgb),
         text_rgb: text.map(|(_, rgb)| rgb),
         muted_rgb: muted.map(|(_, rgb)| rgb),
-        vars,
     }
 }
 
@@ -1091,6 +1091,9 @@ pub fn start_watcher() {
         return;
     }
     std::thread::spawn(|| {
+        if let Err(error) = prepare_themes_folder() {
+            crate::log(&format!("themes: preparing the themes folder failed: {error}"));
+        }
         let mut last = styles_disk_fingerprint();
         loop {
             std::thread::sleep(std::time::Duration::from_millis(1000));
@@ -1191,31 +1194,69 @@ mod tests {
         set_quick_css("/* test */\n:root { --brand-500: #cba6f7; }").unwrap();
         assert_eq!(get_quick_css(), "/* test */\n:root { --brand-500: #cba6f7; }");
 
-        let preset_file = install_preset("catppuccin-mocha").unwrap();
-        assert_eq!(preset_file, "catppuccin-mocha.theme.css");
-        assert!(is_theme_enabled(&preset_file));
+        let preset_file = "catppuccin-mocha.theme.css";
+        set_theme_enabled(preset_file, true);
+        assert!(is_theme_enabled(preset_file));
+        let midnight = "midnight.theme.css";
+        write_theme(midnight, "/**\n * @name Custom Midnight\n */").unwrap();
         let metas = list_theme_metas();
-        assert_eq!(metas.len(), 1);
-        assert_eq!(metas[0].name, "Catppuccin Mocha");
-        assert_eq!(metas[0].author, "Catppuccin");
-        assert!(metas[0].enabled);
+        assert!(metas
+            .iter()
+            .any(|meta| meta.file == midnight && meta.name == "Custom Midnight"));
+        assert_eq!(metas.len(), PRESETS.len());
+        let meta = metas.iter().find(|meta| meta.file == preset_file).unwrap();
+        assert_eq!(meta.name, "Catppuccin Mocha");
+        assert_eq!(meta.author, "Catppuccin");
+        assert!(meta.enabled);
+        assert_eq!(list_themes().len(), PRESETS.len());
+        assert!(themes_dir_path().join(preset_file).is_file());
 
         let pal = active_palette();
-        assert!(pal.surface.is_some());
-        assert!(pal.accent.is_some());
+        assert!(pal.bg_secondary_rgb.is_some());
+        assert!(pal.accent_rgb.is_some());
         assert!(pal.bg_rgb.is_some());
-        assert_eq!(pal.vars.get("--brand-500").map(String::as_str), Some("#cba6f7"));
+        assert!(active_css().contains("--background-primary: #1e1e2e"));
 
+        let url = "https://example.com/theme.css";
         assert!(add_theme_link("http://insecure.example/a.css").is_err());
-        add_theme_link("https://example.com/theme.css").unwrap();
-        assert_eq!(theme_links(), vec!["https://example.com/theme.css"]);
-        remove_theme_link("https://example.com/theme.css");
-        assert!(theme_links().is_empty());
+        add_theme_link(url).unwrap();
+        ONLINE_CACHE
+            .write()
+            .unwrap()
+            .insert(url.to_owned(), ":root { --online: 1; }".to_owned());
+        assert_eq!(theme_links(), vec![url]);
+        assert!(!active_css().contains("--online"));
 
         assert!(write_theme("../escape", "bad").is_err());
-        delete_theme(&preset_file).unwrap();
-        assert!(list_themes().is_empty());
-        assert!(!is_theme_enabled(&preset_file));
+        write_theme("local", ":root { --local: 1; }").unwrap();
+        let local = "local.theme.css";
+        settings_model::put(ENABLED_THEMES_KEY, json!([local, preset_file]));
+        assert_eq!(list_theme_metas().iter().filter(|meta| meta.enabled).count(), 1);
+        assert!(active_css().contains("--local"));
+        assert!(!active_css().contains("--background-primary"));
+
+        set_theme_enabled(url, true);
+        set_theme_enabled(local, false);
+        assert!(is_theme_enabled(url));
+        assert!(!is_theme_enabled(local));
+        assert!(!is_theme_enabled(preset_file));
+        assert!(active_css().contains("--online"));
+        assert!(!active_css().contains("--local"));
+
+        remove_theme_link(url);
+        assert!(theme_links().is_empty());
+        assert!(!is_theme_enabled(url));
+        assert!(!active_css().contains("--online"));
+        delete_theme(local).unwrap();
+        set_theme_enabled(preset_file, true);
+        delete_theme(preset_file).unwrap();
+        let before_reload = theme_revision();
+        reload_themes();
+        assert!(theme_revision() > before_reload);
+        assert!(!is_theme_enabled(preset_file));
+        assert!(!active_css().contains("--background-primary"));
+        assert_eq!(list_theme_metas().len(), PRESETS.len() - 1);
+        assert!(!themes_dir_path().join(preset_file).exists());
 
         assert!(parse_css_color("#fff").is_some());
         assert!(parse_css_color("rgba(88, 101, 242, 0.9)").is_some());
