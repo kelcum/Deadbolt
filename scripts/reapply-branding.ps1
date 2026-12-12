@@ -7,6 +7,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+$Clients = @($Clients | Where-Object { -not (Test-Path (Join-Path $PSScriptRoot "$_.disabled")) })
+
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $PatcherPath = Join-Path $RepoRoot "dist\desktop\patcher.js"
 $DeadboltIco = Join-Path $RepoRoot "browser\deadbolt.ico"
