@@ -2526,30 +2526,40 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
         return Err(format!("settings page name not unique ({} matches)", page_names.len()));
     };
 
-    // Row builder icon table: `adrp xB; add xB, xB, #off; ldrh wD, [xB, xIdx, lsl #1]`.
-    let row_scan = decode_arm64(image, rows, rows_end - rows)?;
+    // The row builder, or a getter it calls: `adrp xB; add xB, xB, #off; ldrh wD, [xB, xIdx, lsl #1]`.
     let mut icon_tables = Vec::new();
-    for triple in row_scan.windows(3) {
-        if let [(_, Ins::Adrp { rd, page }), (
-            _,
-            Ins::Add {
-                rd: base,
-                rn,
-                imm,
-                flags: false,
-            },
-        ), (
-            _,
-            Ins::LoadIndexed {
-                rn: lrn,
-                size: 2,
-                simd: false,
-                ..
-            },
-        )] = triple
-        {
-            if rn == rd && lrn == base && *imm >= 0 {
-                icon_tables.push(page.wrapping_add(*imm as usize));
+    let getters = image.calls_in(rows, rows_end);
+    for (start, len) in
+        std::iter::once((rows, rows_end - rows)).chain(getters.iter().map(|&(_, getter)| (getter, 0x20)))
+    {
+        let Ok(mut code) = decode_arm64(image, start, len) else {
+            continue;
+        };
+        if start != rows {
+            code.truncate(code.iter().position(|(_, ins)| matches!(ins, Ins::Ret)).unwrap_or(0));
+        }
+        for triple in code.windows(3) {
+            if let [(_, Ins::Adrp { rd, page }), (
+                _,
+                Ins::Add {
+                    rd: base,
+                    rn,
+                    imm,
+                    flags: false,
+                },
+            ), (
+                _,
+                Ins::LoadIndexed {
+                    rn: lrn,
+                    size: 2,
+                    simd: false,
+                    ..
+                },
+            )] = triple
+            {
+                if rn == rd && lrn == base && *imm >= 0 {
+                    icon_tables.push(page.wrapping_add(*imm as usize));
+                }
             }
         }
     }

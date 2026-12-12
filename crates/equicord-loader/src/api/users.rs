@@ -215,7 +215,37 @@ fn store_at_arm64(image: &Image, site: usize) -> Result<Store, String> {
         .collect();
     let addresses: Vec<usize> = calls.iter().map(|&(i, _)| insns[i].0).collect();
     let (first, second) = store_calls(&addresses, site).ok_or("store calls missing")?;
-    let ((read, read_target), (lookup, lookup_target)) = (calls[first], calls[second]);
+    let (read, read_target) = calls[first];
+    // Newer builds reach the store through `ldr xN, [x0]; add x0, xN, #header; ret` each time they read it.
+    let deref = image.read(calls[second].1, 12).and_then(|bytes| {
+        let [load, add, ret] =
+            [0, 4, 8].map(|at| arm64::decode(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()), at));
+        match (load, add, ret) {
+            (
+                Ins::Load {
+                    rt,
+                    rn: 0,
+                    offset: 0,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                },
+                Ins::Add {
+                    rd: 0,
+                    rn,
+                    imm,
+                    flags: false,
+                },
+                Ins::Ret,
+            ) if rn == rt && imm >= 0 => Some((calls[second].1, imm as usize)),
+            _ => None,
+        }
+    });
+    let is_deref = |target: usize| deref.is_some_and(|(function, _)| function == target);
+    let &(lookup, lookup_target) = calls[second..]
+        .iter()
+        .find(|&&(_, target)| !is_deref(target))
+        .ok_or("store lookup missing")?;
     for &(_, _, ins) in &insns[site_idx + 1..read] {
         match ins {
             Ins::Add {
@@ -246,7 +276,7 @@ fn store_at_arm64(image: &Image, site: usize) -> Result<Store, String> {
     // or through an LLVM outlined 2-instruction `add x0, frame, #guard; b release` helper).
     let release = calls
         .iter()
-        .filter(|&&(at, _)| at > lookup)
+        .filter(|&&(at, target)| at > lookup && !is_deref(target))
         .find_map(|&(at, target)| {
             let direct = insns[at.saturating_sub(4)..at].iter().any(|&(_, _, ins)| match ins {
                 Ins::Add {
@@ -308,6 +338,7 @@ fn store_at_arm64(image: &Image, site: usize) -> Result<Store, String> {
         _ => None,
     });
     let mut store_regs: Vec<(u8, usize)> = store.into_iter().map(|r| (r, 0)).collect();
+    store_regs.extend(deref.map(|(_, header)| (0, header)));
     for &(_, _, ins) in &insns[read + 1..lookup] {
         if let Ins::MovReg { rd, rm } = ins {
             if let Some(&(_, base_off)) = store_regs.iter().find(|&&(r, _)| r == rm) {

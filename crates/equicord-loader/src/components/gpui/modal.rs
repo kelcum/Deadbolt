@@ -920,7 +920,10 @@ fn profile_drop_in(image: &Image, profile: &Profile) -> Option<usize> {
             let guarded = match (jumps.next(), jumps.next()) {
                 (None, _) => false,
                 (Some(jump), None) if jump.mnemonic() == Mnemonic::Je => {
-                    let tag = after.iter().find(|ins| ins.mnemonic() != Mnemonic::Nop)?;
+                    // Linux pops the stack arguments first.
+                    let tag = after
+                        .iter()
+                        .find(|ins| !matches!(ins.mnemonic(), Mnemonic::Nop | Mnemonic::Add))?;
                     if tag.mnemonic() != Mnemonic::Cmp
                         || (tag.memory_base(), tag.memory_displacement64()) != sret
                         || tag.try_immediate(1).is_ok_and(|imm| imm != 0)
@@ -1618,7 +1621,7 @@ fn host_key_thunk(image: &Image, site: usize, args: [Register; 4]) -> Result<usi
             branch_target(image, jmp)
         }
         // Canary inlines the helper into the leaf.
-        [_, _, load, field, call, ..]
+        [_, load, field, call, ..] | [_, _, load, field, call, ..]
             if load.mnemonic() == Mnemonic::Mov
                 && load.memory_base() == args[0]
                 && field.mnemonic() == Mnemonic::Add
@@ -1775,10 +1778,16 @@ fn host_key_thunk_arm64(image: &Image, site: usize) -> Result<usize, String> {
                 .any(|(_, ins)| matches!(ins, Ins::MovReg { rd: 1, rm: 0 }))
         }
         _ => {
-            // Inlined pair return: `ldr xS, [x0, #..]; add x0, x0, #..; bl _; mov x1, x0; mov x0, xS`.
-            leaf_code.windows(5).any(|w| {
+            // Inlined pair return: `ldr xS, [x0, #..]; add x0, x0, #..; bl _; mov x1, x0; mov x0, xS`, newer builds
+            // call twice.
+            let calls = leaf_code
+                .iter()
+                .take_while(|(_, ins)| !matches!(ins, Ins::Ret))
+                .filter(|(_, ins)| matches!(ins, Ins::Bl(_)))
+                .count();
+            leaf_code.windows(calls + 4).any(|w| {
                 matches!(
-                    (w[0].1, w[1].1, w[2].1, w[3].1, w[4].1),
+                    (w[0].1, w[1].1, w[2].1, w[calls + 1].1, w[calls + 2].1, w[calls + 3].1),
                     (
                         Ins::Load {
                             rt,
@@ -1793,6 +1802,7 @@ fn host_key_thunk_arm64(image: &Image, site: usize) -> Result<usize, String> {
                             flags: false,
                             ..
                         },
+                        Ins::Bl(_),
                         Ins::Bl(_),
                         Ins::MovReg { rd: 1, rm: 0 },
                         Ins::MovReg { rd: 0, rm },
@@ -2180,30 +2190,37 @@ fn prepare_avatars_arm64(image: &Image) -> Result<Avatars, String> {
 fn prepare_profile(image: &Image, api: usize) -> Result<Profile, String> {
     let sites = image.column_refs(b"nav/profile/render.rs", 47);
     let found = choose(sites, Survivors::One, |site| profile_at(image, api, site)).named("profile card");
-    if found.is_ok() || !image.arm64 {
+    if found.is_ok() {
         return found;
     }
     let mut cards: Vec<usize> = image
         .find(b"View Full Profile")
         .into_iter()
         .flat_map(|text| image.lea_refs(text))
-        .filter_map(|site| direct_calls(image, site.saturating_sub(0x40), 0x40, false).ok())
-        .flatten()
+        .filter_map(|site| {
+            let start = image.function_start(site)?;
+            direct_calls(image, start, site - start, false).ok()
+        })
+        .flat_map(|calls| calls.into_iter().rev().take(4))
         .collect();
     cards.sort_unstable();
     cards.dedup();
-    choose(cards, Survivors::One, |card| profile_from_card_arm64(image, api, card)).named("profile card")
+    choose(cards, Survivors::One, |card| profile_from_card(image, api, card)).named("profile card")
 }
 
 fn profile_at(image: &Image, api: usize, site: usize) -> Result<Profile, String> {
-    if image.arm64 {
-        return profile_at_arm64(image, api, site);
-    }
     let calls = direct_calls(image, site, 0x50, false)?;
     let [_, card, ..] = calls.as_slice() else {
         return Err("profile card calls missing".to_owned());
     };
-    let [context] = direct_calls(image, *card, 0x80, true)?[..] else {
+    profile_from_card(image, api, *card)
+}
+
+fn profile_from_card(image: &Image, api: usize, card: usize) -> Result<Profile, String> {
+    if image.arm64 {
+        return profile_from_card_arm64(image, api, card);
+    }
+    let [context] = direct_calls(image, card, 0x80, true)?[..] else {
         return Err("profile context missing".to_owned());
     };
     let (args, _) = abi(image);
@@ -2326,16 +2343,8 @@ fn profile_slot(image: &Image, api: usize, wrapper: usize, args: [Register; 4]) 
     Ok((wrapper, slot))
 }
 
-fn profile_at_arm64(image: &Image, api: usize, site: usize) -> Result<Profile, String> {
-    let calls = direct_calls(image, site, 0x50, false)?;
-    let [_, card, ..] = calls.as_slice() else {
-        return Err("profile card calls missing".to_owned());
-    };
-    profile_from_card_arm64(image, api, *card)
-}
-
 fn profile_from_card_arm64(image: &Image, api: usize, card: usize) -> Result<Profile, String> {
-    let [context] = direct_calls(image, card, 0x80, true)?[..] else {
+    let [context, ..] = direct_calls(image, card, 0x80, true)?[..] else {
         return Err("profile context missing".to_owned());
     };
     let body = decode_arm64(image, context, 0x300)?;
@@ -3158,7 +3167,7 @@ fn prepare_views(image: &Image, api: usize, into_any: usize) -> Result<Views, St
         let (first_at, first_ins) = call_positions.next()?;
         let first = call_target(image, first_ins)?;
         let calls_into_any = first == into_any
-            || code(image, first, 5).is_ok_and(|jump| {
+            || code(image, first, 6).is_ok_and(|jump| {
                 jump.first()
                     .is_some_and(|ins| ins.mnemonic() == Mnemonic::Jmp && branch_target(image, ins) == Some(into_any))
             });
@@ -4313,7 +4322,7 @@ fn modals_arm64(image: &Image, settings_section: usize) -> Result<Modals, String
                         flags: false,
                     },
                 ), (_, Ins::B(_)), ..]
-                    if *imm > 0 =>
+                    if *imm > 0 && entity_lookup_arm64(image, pair[0].1).is_ok() =>
                 {
                     Some((pair[0].1, *imm as usize))
                 }
@@ -5031,20 +5040,19 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
         // Newer builds inline Option::drop into body_drop and tail-jump straight to message_drop.
         let inline = drop_code
             .windows(4)
-            .rfind(|w| {
+            .rposition(|w| {
                 w[0].mnemonic() == Mnemonic::Cmp
                     && w[0].memory_displacement64() == 0
                     && matches!(w[0].memory_size(), MemorySize::UInt8 | MemorySize::UInt64)
                     && w[0].immediate32to64() == 0
                     && w[1].mnemonic() == Mnemonic::Je
             })
-            .and_then(|_| {
-                drop_code
+            .and_then(|test| {
+                drop_code[test..]
                     .iter()
-                    .rev()
                     .find(|ins| {
                         ins.mnemonic() == Mnemonic::Add
-                            && ins.op0_register() == args[0]
+                            && ins.op0_register() != Register::RSP
                             && ins.op1_kind() == OpKind::Immediate8to64
                     })
                     .map(|ins| ins.immediate32to64() as usize)
