@@ -958,6 +958,34 @@ pub(crate) fn locate_local_delete(image: &Image, _send_bytes: usize) -> Result<u
                     }
                 }
             }
+            // Newer builds write the method to the stack: `movi vN.16b, #4; str qN, [sp, #off]; add x1, sp, #off`.
+            has_delete_method |= insns.iter().enumerate().any(|(i, &(_, _, ins))| {
+                let Ins::Add {
+                    rd: 1,
+                    rn: 31,
+                    imm,
+                    flags: false,
+                } = ins
+                else {
+                    return false;
+                };
+                let before = &insns[i.saturating_sub(4)..i];
+                before.iter().any(|&(_, _, store)| match store {
+                    Ins::Store {
+                        rt,
+                        rn: 31,
+                        offset,
+                        simd: true,
+                        ..
+                    } if offset == imm => before.iter().any(|&(_, _, set)| {
+                        set == Ins::MoviBytes {
+                            rd: rt,
+                            imm: DELETE_METHOD,
+                        }
+                    }),
+                    _ => false,
+                })
+            });
             if has_delete_method {
                 delete_polls.push((from, to));
             }
@@ -998,7 +1026,18 @@ pub(crate) fn locate_local_delete(image: &Image, _send_bytes: usize) -> Result<u
     }
     candidates.sort_unstable();
     candidates.dedup();
-    match candidates[..] {
+    // Newer builds also inline it into a copy that then announces the delete, which calls more.
+    let calls = |at: usize| super::locate::external_callees_of(image, at);
+    let plain: Vec<usize> = candidates
+        .iter()
+        .copied()
+        .filter(|&at| {
+            candidates
+                .iter()
+                .all(|&other| calls(at).iter().all(|callee| calls(other).contains(callee)))
+        })
+        .collect();
+    match plain[..] {
         [target] => Ok(target),
         _ => Err(format!(
             "messages: delete_message_locally not unique ({} matches)",

@@ -92,6 +92,11 @@ pub enum Ins {
         rn: u8,
         imm: u64,
     },
+    // `movi vD.8b` or `vD.16b`, every byte set to `imm`.
+    MoviBytes {
+        rd: u8,
+        imm: u8,
+    },
     Movk {
         rd: u8,
         imm: u16,
@@ -320,6 +325,7 @@ pub fn writes_gpr(word: u32, reg: u8) -> bool {
         | Ins::Ret
         | Ins::Brk
         | Ins::Udf
+        | Ins::MoviBytes { .. }
         | Ins::Nop => false,
         Ins::Other => {
             // Hints, barriers, clrex, msr/sys (except mrs), floating-point/SIMD compares/stores don't write GPRs;
@@ -624,6 +630,10 @@ pub fn decode(word: u32, pc: usize) -> Ins {
             Ins::Blr(reg(5))
         }
         _ if word & 0xFFFF_FC1F == 0xD65F_0000 || word == 0xD65F_0BFF || word == 0xD65F_0FFF => Ins::Ret,
+        _ if word & 0xBFF8_FC00 == 0x0F00_E400 => Ins::MoviBytes {
+            rd: reg(0),
+            imm: ((word >> 11 & 0xE0) | (word >> 5 & 31)) as u8,
+        },
         _ => Ins::Other,
     }
 }
@@ -646,6 +656,8 @@ mod tests {
                 },
             ),
             (0x10000040, Ins::Adr { rd: 0, target: pc + 8 }),
+            (0x4f00e480, Ins::MoviBytes { rd: 0, imm: 4 }),
+            (0x0f07e7e3, Ins::MoviBytes { rd: 3, imm: 0xff }),
             (
                 0x91004108,
                 Ins::Add {
