@@ -1,7 +1,7 @@
 //! Live native User Profile Sections (`equicord.ui.profileSections`) injection hook.
 //!
 //! Locates Phoenix's user profile popout body (`"profile_upsell.profile_popout"`) and the
-//! about section (`"prof-add-connection"`), zero hex byte patterns. When visible
+//! about section (`"bot-profile-links-text"`), zero hex byte patterns. When visible
 //! `profile_section` entries are registered in `api::extensions`, appends a compact
 //! native Equicord section card containing clickable entries that dispatch
 //! `equicord:extension-click`.
@@ -74,7 +74,7 @@ fn function_using(image: &Image, needle: &[u8]) -> Result<usize, String> {
 
 pub fn locate_profile_bodies(image: &Image) -> Result<ProfileBodies, String> {
     let popout_any = function_using(image, b"profile_upsell.profile_popout")?;
-    let about_div = function_using(image, b"prof-add-connection")?;
+    let about_div = function_using(image, b"bot-profile-links-text")?;
     if !functions_referencing(image, b"profile-bio-emoji").contains(&about_div) {
         return Err("the about section has no profile-bio-emoji".to_owned());
     }
