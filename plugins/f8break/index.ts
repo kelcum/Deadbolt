@@ -10,6 +10,7 @@ definePlugin({
         {
             name: "f8break",
             description: "Toggle DevTools (native F8 debugger pause requires a GPUI keydown/inspector hook)",
+            usage: "/f8break",
             execute() {
                 const toggled = native.toggleDevTools?.();
                 native.showToast?.(

@@ -237,6 +237,7 @@ definePlugin({
         {
             name: "screenshare",
             description: "Toggle instant screenshare on or off in your current voice channel",
+            usage: "/screenshare",
             execute(ctx) {
                 const me = stores.me();
                 const vs = me?.id ? stores.voiceState(String(me.id)) : undefined;

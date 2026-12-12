@@ -176,6 +176,7 @@ definePlugin({
         {
             name: "pendingreqs",
             description: "List tracked pending friend requests sorted by most recently received",
+            usage: "/pendingreqs",
             execute(ctx) {
                 const entries = Object.entries(receivedAt).sort((a, b) => b[1] - a[1]);
                 if (!entries.length) {

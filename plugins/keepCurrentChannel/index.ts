@@ -119,6 +119,7 @@ definePlugin({
         {
             name: "lastchannel",
             description: "Show or copy the link to your last remembered channel",
+            usage: "/lastchannel",
             execute(ctx) {
                 if (!lastLocation?.channelId) {
                     messages.sendBotMessage(ctx.channelId, "KeepCurrentChannel: no previous channel recorded yet.");

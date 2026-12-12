@@ -154,6 +154,7 @@ definePlugin({
         {
             name: "supportinfo",
             description: "Print a concise Equicord diagnostic summary for support",
+            usage: "/supportinfo",
             execute(ctx) {
                 const info = native.getDebugInfo?.();
                 if (info) {
@@ -172,6 +173,7 @@ definePlugin({
         {
             name: "debuginfo",
             description: "Copy full Equicord support debug info (version, OS, enabled plugins) to clipboard",
+            usage: "/debuginfo",
             execute(ctx) {
                 const info = native.getDebugInfo?.();
                 if (!info) {

@@ -142,6 +142,7 @@ definePlugin({
         {
             name: "crashrecover",
             description: "Run CrashHandler recovery (clears saved channel state and active notices)",
+            usage: "/crashrecover",
             execute(ctx) {
                 handleCrash("manual recovery");
                 messages.sendBotMessage(

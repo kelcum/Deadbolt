@@ -258,6 +258,7 @@ definePlugin({
         {
             name: "randomvc",
             description: "Join a random available voice channel from your cached servers",
+            usage: "/randomvc",
             execute(ctx) {
                 joinRandomVoice(ctx.channelId);
                 return { cancel: true };

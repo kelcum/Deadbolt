@@ -169,7 +169,9 @@ Radio rows show the same check mark as checkboxes. The server menu shows check m
 
 ## Slash commands
 
-The API is Vencord's: `commands: [{ name, description, options, inputType, predicate, execute(args, ctx) }]`, with `findOption`, `sendBotMessage` and the option types on `equicord.commands`. They do not show in Discord's command picker. A message that starts with `/name` is cancelled before it is sent and the command runs with the options parsed from the text: `/name 3 some text` or `/name count:3 text:"some text"`. Content that `execute` returns is sent as a new message. The cancelled message shows as failed until a local delete removes it, and `sendBotMessage` goes through `equicord.gateway.dispatch` too, so both show within half a second.
+The API is Vencord's: `commands: [{ name, description, options, inputType, predicate, execute(args, ctx) }]`, with `findOption`, `sendBotMessage`, `generateId` and the option types on `equicord.commands`. Commands show in Phoenix's command picker with their options, all as text. A message that starts with `/name` is cancelled before it is sent and the command runs with the options parsed from the text: `/name 3 some text` or `/name count:3 text:"some text"`. Words fill the required options first, and a string option with only optional ones after it takes the rest of the text. Content that `execute` returns is sent in place of the command, unless `inputType` is `BUILT_IN`. An error is shown as a bot message. `sendBotMessage` and the removal of the cancelled message go through `equicord.gateway.dispatch`, so they show within half a second.
+
+A command with a `usage` string reads its own text instead: `execute(ctx)` gets `rawArgs` and `args`, and returns `{ content }`, `{ reply }` or `{ cancel }`. It shows in the picker with one `args` option.
 
 ## Native functions
 

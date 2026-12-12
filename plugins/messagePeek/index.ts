@@ -248,6 +248,7 @@ definePlugin({
         {
             name: "dmpeeks",
             description: "Preview the latest messages seen across DM channels",
+            usage: "/dmpeeks",
             execute(ctx) {
                 const entries = [...latestByChannel.entries()]
                     .filter(([cid]) => {

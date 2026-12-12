@@ -204,6 +204,7 @@ definePlugin({
         {
             name: "timings",
             description: "Show Equicord startup and gateway READY timings",
+            usage: "/timings",
             execute() {
                 const delta = (at: number) => at && startedAt ? `${at - startedAt} ms` : "not observed";
                 const lines = [

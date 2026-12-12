@@ -173,6 +173,7 @@ definePlugin({
         {
             name: "viewers",
             description: "List users currently watching tracked streams",
+            usage: "/viewers",
             execute(ctx) {
                 if (streamViewers.size === 0) {
                     messages.sendBotMessage(ctx.channelId, "WhosWatching: no active tracked streams.");

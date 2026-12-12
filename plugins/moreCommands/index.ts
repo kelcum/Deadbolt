@@ -216,6 +216,7 @@ const coreCommands: Equicord.SlashCommand[] = [
     {
         name: "systeminfo",
         description: "Shows system information",
+        usage: "/systeminfo",
         execute() {
             const dbg = native.getDebugInfo?.();
             if (!dbg) {
@@ -233,6 +234,7 @@ const coreCommands: Equicord.SlashCommand[] = [
     {
         name: "getuptime",
         description: "Returns the system uptime",
+        usage: "/getuptime",
         execute() {
             const mins = Math.floor((Date.now() - startedAt) / 60000);
             return { content: `> **System Uptime**: ${mins} minutes` };
@@ -241,6 +243,7 @@ const coreCommands: Equicord.SlashCommand[] = [
     {
         name: "gettime",
         description: "Returns the current server time",
+        usage: "/gettime",
         execute() {
             return { content: `> **Current Time**: ${new Date().toLocaleString()}` };
         },
@@ -267,6 +270,7 @@ const coreCommands: Equicord.SlashCommand[] = [
     {
         name: "flipcoin",
         description: "Flips a coin and returns heads or tails",
+        usage: "/flipcoin",
         execute() {
             return { content: `The coin landed on: ${Math.random() < 0.5 ? "Heads" : "Tails"}` };
         },
@@ -397,6 +401,7 @@ const coreCommands: Equicord.SlashCommand[] = [
     {
         name: "nekos",
         description: "Send Neko",
+        usage: "/nekos",
         execute(ctx) {
             void fetch("https://nekos.best/api/v2/neko")
                 .then(async res => {
@@ -440,6 +445,7 @@ const coreCommands: Equicord.SlashCommand[] = [
     {
         name: "ping",
         description: "Pings the bot to check if it's responding",
+        usage: "/ping",
         execute() {
             return { reply: "Pong!" };
         },
@@ -505,6 +511,7 @@ const coreCommands: Equicord.SlashCommand[] = [
     {
         name: "gifroulette",
         description: "Tempt fate and send a gif",
+        usage: "/gifroulette",
         execute(ctx) {
             const guildId = String(stores.channel(ctx.channelId)?.guild_id ?? "");
             if (RESTRICTED_GUILD_IDS.has(guildId)) {

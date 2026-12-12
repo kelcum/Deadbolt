@@ -358,6 +358,7 @@ definePlugin({
     commands: [{
         name: "backread",
         description: "Jump to the saved reading position in the current channel",
+        usage: "/backread",
         execute({ channelId }) {
             const targetId = resolveOpeningMessageId(channelId);
             if (!targetId) return { reply: "Right-click a message to save a reading position." };

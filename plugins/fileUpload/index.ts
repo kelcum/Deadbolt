@@ -792,6 +792,7 @@ definePlugin({
         {
             name: "uploadstatus",
             description: "Show current FileUpload host configuration",
+            usage: "/uploadstatus",
             execute(ctx) {
                 messages.sendBotMessage(
                     ctx.channelId,

@@ -70,6 +70,7 @@ definePlugin({
     commands: [{
         name: "top",
         description: "Jump to the first message in this channel",
+        usage: "/top",
         execute(ctx) {
             void jumpToTop(ctx.channelId).catch(showError);
             return { cancel: true };

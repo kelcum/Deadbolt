@@ -44,6 +44,7 @@ definePlugin({
         {
             name: "croissant",
             description: "Play the croissant sound right now",
+            usage: "/croissant",
             execute() {
                 playCroissant();
                 return { cancel: true };
