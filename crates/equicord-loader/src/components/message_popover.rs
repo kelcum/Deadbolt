@@ -21,7 +21,7 @@ use crate::utils::image::Image;
 static POPOVER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static HOVER_BAR_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
-const ARGUMENTS: usize = 6;
+const ARGUMENTS: usize = 7;
 
 fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
     image
@@ -112,7 +112,10 @@ pub fn locate_message_popover_render(image: &Image) -> Result<usize, String> {
 fn entry(image: &Image) -> Result<usize, String> {
     let target = locate_message_popover_render(image)?;
     if !image.arm64 {
-        arguments::forwards(image, target, ARGUMENTS).map_err(|refusal| refusal.describe("renderer"))?;
+        // Older builds read one argument less.
+        arguments::forwards(image, target, ARGUMENTS)
+            .or_else(|_| arguments::forwards(image, target, ARGUMENTS - 1))
+            .map_err(|refusal| refusal.describe("renderer"))?;
     }
     Ok(target)
 }
@@ -282,10 +285,18 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "x86_64")]
-type Render = extern "C-unwind" fn(*mut u8, *const u8, usize, usize, f32, usize) -> *mut u8;
+type Render = extern "C-unwind" fn(*mut u8, *const u8, usize, usize, f32, usize, usize) -> *mut u8;
 
 #[cfg(target_arch = "x86_64")]
-extern "C-unwind" fn detour(out: *mut u8, context: *const u8, a: usize, b: usize, c: f32, d: usize) -> *mut u8 {
+extern "C-unwind" fn detour(
+    out: *mut u8,
+    context: *const u8,
+    a: usize,
+    b: usize,
+    c: f32,
+    d: usize,
+    e: usize,
+) -> *mut u8 {
     let (ch_id, msg_id) = if context.is_null() || (context as usize) < 0x10000 {
         (0, 0)
     } else {
@@ -299,7 +310,7 @@ extern "C-unwind" fn detour(out: *mut u8, context: *const u8, a: usize, b: usize
     };
     // SAFETY: set before the entry is patched.
     let original: Render = unsafe { std::mem::transmute(POPOVER_TRAMP.load(Ordering::Acquire)) };
-    original(out, context, a, b, c, d);
+    original(out, context, a, b, c, d, e);
     eq_message_popover_post(out, ch_id, msg_id);
     out
 }

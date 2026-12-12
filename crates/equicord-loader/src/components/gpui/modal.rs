@@ -894,7 +894,7 @@ fn profile_drop_in(image: &Image, profile: &Profile) -> Option<usize> {
     let slots = image.pointer_refs(profile.wrapper);
     // Other callers pass the view on instead; the drop is the call whose first argument
     // `lea` names the same stack slot the wrapper returned into. Linux calls through the GOT.
-    let mut drops: Vec<usize> = memchr::memchr2_iter(0xE8, 0xFF, bytes)
+    let mut drops: Vec<(bool, usize)> = memchr::memchr2_iter(0xE8, 0xFF, bytes)
         .filter(|&at| at + 6 <= bytes.len())
         .map(|at| code.base + at)
         .filter(|&at| match image.read(at, 2) {
@@ -912,20 +912,37 @@ fn profile_drop_in(image: &Image, profile: &Profile) -> Option<usize> {
             let sret = instructions[..call].iter().rev().find_map(slot)?;
             let after = &instructions[call + 1..];
             let next = after.iter().position(|ins| ins.mnemonic() == Mnemonic::Call)?;
-            if next == 0
-                || slot(&after[next - 1]) != Some(sret)
-                || after[..next].iter().any(Instruction::is_jcc_short_or_near)
-            {
+            if next == 0 || slot(&after[next - 1]) != Some(sret) {
                 return None;
             }
-            direct_calls(image, after[next].ip() as usize, after[next].len(), false)
+            // Canary checks the view's tag before the drop, where older builds check it inside.
+            let mut jumps = after[..next].iter().filter(|ins| ins.is_jcc_short_or_near());
+            let guarded = match (jumps.next(), jumps.next()) {
+                (None, _) => false,
+                (Some(jump), None) if jump.mnemonic() == Mnemonic::Je => {
+                    let tag = after.iter().find(|ins| ins.mnemonic() != Mnemonic::Nop)?;
+                    if tag.mnemonic() != Mnemonic::Cmp
+                        || (tag.memory_base(), tag.memory_displacement64()) != sret
+                        || tag.try_immediate(1).is_ok_and(|imm| imm != 0)
+                    {
+                        return None;
+                    }
+                    true
+                }
+                _ => return None,
+            };
+            let drop = *direct_calls(image, after[next].ip() as usize, after[next].len(), false)
                 .ok()?
-                .first()
-                .copied()
+                .first()?;
+            Some((guarded, drop))
         })
         .collect();
+    drops.sort_unstable();
     drops.dedup();
-    let [drop] = drops[..] else {
+    if drops.first().is_some_and(|&(guarded, _)| !guarded) {
+        drops.retain(|&(guarded, _)| !guarded);
+    }
+    let [(_, drop)] = drops[..] else {
         crate::log("settings: profile view drop not found, opened profiles leak their view");
         return None;
     };
@@ -1598,6 +1615,16 @@ fn host_key_thunk(image: &Image, site: usize, args: [Register; 4]) -> Result<usi
         {
             branch_target(image, jmp)
         }
+        // Canary inlines the helper into the leaf.
+        [_, _, load, field, call, ..]
+            if load.mnemonic() == Mnemonic::Mov
+                && load.memory_base() == args[0]
+                && field.mnemonic() == Mnemonic::Add
+                && field.op0_register() == args[0]
+                && call.mnemonic() == Mnemonic::Call =>
+        {
+            Some(leaf)
+        }
         _ => None,
     }
     .ok_or_else(|| format!("{leaf:#x} is not a Workspace field leaf"))?;
@@ -1824,7 +1851,7 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
         })
         .filter(|&(_, target)| !(start..end).contains(&target))
         .partition(|&(at, _)| at < site);
-    let (Some(&(_, new)), [_, (_, from_string), setters @ ..]) = (before.last(), after.as_slice()) else {
+    let (Some(&(_, new)), [_, setters @ ..]) = (before.last(), after.as_slice()) else {
         return Err("avatar preview calls missing".to_owned());
     };
     // Avatar::new sets the ring (none) and the size index (3, 32px) with one word
@@ -1869,9 +1896,9 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
             .then(|| copy[0].immediate32() as usize)
         })
     };
-    let (flag, source, avatar_len) = setters
-        .windows(2)
-        .find_map(|pair| Some((pair[0].1, pair[1].1, copied_len(pair[1].1)?)))
+    let (from_string, flag, source, avatar_len) = setters
+        .windows(4)
+        .find_map(|calls| Some((calls[0].1, calls[2].1, calls[3].1, copied_len(calls[3].1)?)))
         .ok_or("Avatar size missing from its source setter")?;
     if size >= avatar_len || avatar_len > size_of::<AvatarBuffer>() {
         return Err(format!(
@@ -1917,7 +1944,7 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
     Ok(Avatars {
         session,
         url,
-        image: *from_string,
+        image: from_string,
         image_flag: flag,
         new,
         source,
@@ -2185,7 +2212,7 @@ fn profile_at(image: &Image, api: usize, site: usize) -> Result<Profile, String>
     let clears = |ins: &Instruction| {
         store(ins)
             && match ins.mnemonic() {
-                Mnemonic::Mov => ins.op1_kind() == OpKind::Immediate8,
+                Mnemonic::Mov => matches!(ins.op1_kind(), OpKind::Immediate8 | OpKind::Immediate16),
                 Mnemonic::And => ins.op1_kind() == OpKind::Immediate8to16 && ins.immediate8to16() == 0,
                 _ => false,
             }

@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use iced_x86::{Code, Mnemonic, OpKind};
 
 use super::locate::{
-    address_loads, follow_tail_branches, read_u32, read_vtable_fn, x86_calls, x86_code, x86_entry, x86_has_immediate,
+    address_loads, follow_tail_branches, functions_referencing, read_u32, read_vtable_fn, x86_calls, x86_code,
+    x86_entry, x86_has_immediate,
 };
 use crate::api::settings_model;
 use crate::utils::arm64::{self, Ins};
@@ -65,12 +66,32 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
         }
     };
 
+    let mut roots: Vec<Vec<usize>> = refs
+        .into_iter()
+        .filter_map(|site| {
+            let (_, render_end) = image.function_bounds(site)?;
+            Some(callees(site, (site + 0x120).min(render_end)))
+        })
+        .collect();
+    if !image.arm64 {
+        // Canary boxes the page's view from the accounts modal, with a wrapper around each closure body.
+        roots.push(
+            functions_referencing(image, b"SWITCH_ACCOUNTS_MODAL_SUBHEADER")
+                .into_iter()
+                .collect(),
+        );
+    }
+    let with_callees = |function: usize| -> Vec<usize> {
+        let inner = image
+            .function_bounds(function)
+            .filter(|_| !image.arm64)
+            .map(|(start, end)| callees(start, end));
+        std::iter::once(function).chain(inner.into_iter().flatten()).collect()
+    };
+
     let mut hits = Vec::new();
-    for site in refs {
-        let Some((_, render_end)) = image.function_bounds(site) else {
-            continue;
-        };
-        for reg_fn in callees(site, (site + 0x120).min(render_end)) {
+    for reg_fns in roots {
+        for reg_fn in reg_fns {
             let Some((rs, re)) = image.function_bounds(reg_fn) else {
                 continue;
             };
@@ -78,10 +99,11 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
                 let Some(cb1) = read_vtable_fn(image, vt1 + 32) else {
                     continue;
                 };
-                let Some((c1s, c1e)) = image.function_bounds(cb1) else {
-                    continue;
-                };
-                for (_, vt2) in address_loads(image, c1s, c1e) {
+                let loads = with_callees(cb1)
+                    .into_iter()
+                    .filter_map(|body| image.function_bounds(body))
+                    .flat_map(|(start, end)| address_loads(image, start, end));
+                for (_, vt2) in loads {
                     let Some(cb2) = read_vtable_fn(image, vt2 + 32) else {
                         continue;
                     };
@@ -94,12 +116,14 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
                             .find(|ins| ins.code() == Code::Jmp_rel32_64)
                             .map_or(cb2, |ins| ins.near_branch_target() as usize)
                     };
-                    let Some((os, oe)) = image.function_bounds(on_add) else {
-                        continue;
-                    };
-                    for callee in callees(os, oe) {
-                        if has_cmp_x1_5(callee) {
-                            hits.push(callee);
+                    for (os, oe) in with_callees(on_add)
+                        .into_iter()
+                        .filter_map(|body| image.function_bounds(body))
+                    {
+                        for callee in callees(os, oe) {
+                            if has_cmp_x1_5(callee) {
+                                hits.push(callee);
+                            }
                         }
                     }
                     // Also follow a single non-thunk tail `B` inside `cb2`.

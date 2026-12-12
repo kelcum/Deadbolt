@@ -120,7 +120,7 @@ pub fn locate_unlocked_avatar_zoom(image: &Image) -> Result<UnlockedAvatarZoomTa
             let Some(((fs, fe), code)) = x86_body(image, func) else {
                 continue;
             };
-            if fe - fs <= 0x100 {
+            if fe - fs <= 0x140 {
                 for (i, _) in code.iter().enumerate().filter(|(_, ins)| loads(ins, 1.0)) {
                     set_zoom_sites.extend(
                         code[i + 1..]

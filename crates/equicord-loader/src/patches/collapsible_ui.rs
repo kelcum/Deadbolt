@@ -160,14 +160,15 @@ extern "C-unwind" fn collapse_header_bar_detour(
     c: usize,
     d: usize,
     e: usize,
+    f: usize,
 ) -> *mut u8 {
     if eq_try_collapse_div(out, 1) != 0 {
         return out;
     }
     // SAFETY: set before the entry is patched.
-    let original: extern "C-unwind" fn(*mut u8, usize, usize, usize, usize, usize) -> *mut u8 =
+    let original: extern "C-unwind" fn(*mut u8, usize, usize, usize, usize, usize, usize) -> *mut u8 =
         unsafe { std::mem::transmute(HEADER_BAR_TRAMP.load(Ordering::Acquire)) };
-    original(out, a, b, c, d, e)
+    original(out, a, b, c, d, e, f)
 }
 
 pub fn hidden_user_area(g: &Gpui) -> Option<gpui::Div> {
@@ -408,13 +409,15 @@ pub fn install(image: &Image) -> Vec<String> {
                 (
                     "header",
                     t.header_bar,
-                    6,
+                    7,
                     collapse_header_bar_detour as *const () as usize,
                     &HEADER_BAR_TRAMP,
                 ),
             ];
             for (name, target, count, detour, slot) in panels {
-                if let Err(refusal) = forwards(image, target, count) {
+                // Older builds read one header argument less.
+                let fewer = if name == "header" { count - 1 } else { count };
+                if let Err(refusal) = forwards(image, target, count).or_else(|_| forwards(image, target, fewer)) {
                     lines.push(refusal.describe(&format!("CollapsibleUI: {name}")));
                     continue;
                 }
@@ -459,7 +462,10 @@ mod tests {
             let hooked = |target: usize, count: usize| forwards(&image, target, count).is_ok().then(|| at(target));
             pins.pin("guild_bar", collapse.and_then(|t| hooked(t.guild_bar, 4)));
             pins.pin("channel_list", collapse.and_then(|t| hooked(t.channel_list, 4)));
-            pins.pin("header_bar", collapse.and_then(|t| hooked(t.header_bar, 6)));
+            pins.pin(
+                "header_bar",
+                collapse.and_then(|t| hooked(t.header_bar, 7).or_else(|| hooked(t.header_bar, 6))),
+            );
             pins.pin("user_area", collapse.map(|t| at(t.user_area)));
         }
     }

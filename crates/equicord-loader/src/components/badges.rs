@@ -524,6 +524,20 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
             }
         }
     }
+    if reserves.is_empty() && !image.arm64 {
+        if let Some((_, code)) = decode_func_x86(image, map_from) {
+            for (idx, call) in code.iter().enumerate() {
+                let passes = |value: u64| {
+                    code[idx.saturating_sub(6)..idx]
+                        .iter()
+                        .any(|ins| ins.op_count() == 2 && ins.try_immediate(1).is_ok_and(|imm| imm == value))
+                };
+                if call.code() == Code::Call_rel32_64 && passes(8) && passes(item_size as u64) {
+                    reserves.push((call.near_branch_target() as usize, true));
+                }
+            }
+        }
+    }
     reserves.sort_unstable();
     reserves.dedup();
     let [(reserve_badges, reserve_is_raw)] = reserves[..] else {

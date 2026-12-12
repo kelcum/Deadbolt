@@ -285,10 +285,32 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
                         .flatten()
                 })
                 .collect();
+            let loads: Vec<usize> = insns
+                .iter()
+                .filter(|ins| ins.mnemonic() == Mnemonic::Mov && ins.memory_size() == MemorySize::UInt64 && at_rc(ins))
+                .map(|ins| ins.memory_displacement64() as usize)
+                .collect();
+            // Canary inlines both clones: the second one's tag is loaded and compared with -1, its None.
+            let inlined = || {
+                insns.windows(2).find_map(|pair| {
+                    let offset = (pair[0].memory_displacement64() as usize).checked_sub(0x10)?;
+                    (pair[0].mnemonic() == Mnemonic::Mov
+                        && pair[0].op0_kind() == OpKind::Register
+                        && at_rc(&pair[0])
+                        && pair[1].mnemonic() == Mnemonic::Cmp
+                        && pair[1].op0_register() == pair[0].op0_register()
+                        && pair[1].try_immediate(1).is_ok_and(|imm| imm == u64::MAX)
+                        && loads.contains(&offset)
+                        && loads.contains(&(offset + 8)))
+                    .then_some(offset)
+                })
+            };
             let found = clones
                 .iter()
-                .find(|&&(offset, clone)| (0x10..=0x120).contains(&offset) && clones.contains(&(offset + 0x10, clone)));
-            if let Some(&(palette_off, _)) = found {
+                .find(|&&(offset, clone)| (0x10..=0x120).contains(&offset) && clones.contains(&(offset + 0x10, clone)))
+                .map(|&(offset, _)| offset)
+                .or_else(inlined);
+            if let Some(palette_off) = found {
                 matches.push(MessageRowThemeTarget {
                     addr: callee,
                     palette_off,

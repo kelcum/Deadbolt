@@ -48,6 +48,21 @@ pub fn locate_streaming_codec_disabler(image: &Image) -> Result<CodecOffers, Str
             }
         }
     }
+    if builders.is_empty() && !image.arm64 {
+        // Canary writes the short names into the allocation as immediates.
+        for site in image.find_code(b"opus").unwrap_or_default() {
+            let Some((start, end)) = image.function_bounds(site) else {
+                continue;
+            };
+            let body = image.read(start, end - start).unwrap_or_default();
+            if [b"audi", b"vide", b"H264"]
+                .iter()
+                .all(|text| body.windows(4).any(|word| word == *text))
+            {
+                builders.insert(start);
+            }
+        }
+    }
     let builders: Vec<usize> = builders.into_iter().collect();
     let [build] = builders[..] else {
         return Err(format!("build_codec_offers not unique ({} matches)", builders.len()));
