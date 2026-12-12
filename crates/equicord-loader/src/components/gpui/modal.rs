@@ -106,7 +106,7 @@ static MODALS: OnceLock<Modals> = OnceLock::new();
 static CONFIRM: OnceLock<Confirm> = OnceLock::new();
 static VIEWS: OnceLock<Views> = OnceLock::new();
 // Mana Button tooltip text (Option<SharedString>) and position (Option<u8>) offsets.
-static TOOLTIP: OnceLock<(usize, usize)> = OnceLock::new();
+pub(super) static TOOLTIP: OnceLock<(usize, usize)> = OnceLock::new();
 // Phoenix's account window scope key fn: {app, entity id} -> (u64, u64) in rax:rdx.
 static SCOPE: OnceLock<usize> = OnceLock::new();
 // The profile card's View Full Profile: the app API slot that opens a user's full
@@ -5873,6 +5873,7 @@ impl Gpui {
             false,
             icon,
             disabled,
+            false,
             action,
             &ASK_CALLBACK,
         ))

@@ -2287,6 +2287,7 @@ impl Gpui {
             wide,
             icon,
             disabled,
+            false,
             action,
             &BUTTON_CALLBACK,
         )
@@ -2312,6 +2313,7 @@ impl Gpui {
             size,
             false,
             icon,
+            false,
             false,
             action,
             &BUTTON_FOR_CALLBACK,
@@ -2339,6 +2341,7 @@ impl Gpui {
             false,
             None,
             disabled,
+            false,
             action,
             &BUTTON_FOR_CALLBACK,
         )
@@ -2353,7 +2356,7 @@ impl Gpui {
         action: [usize; 3],
         vtable: &'static CallbackVtable,
     ) -> Div {
-        self.any_button_with(parent, id, label, variant, 1, false, None, false, action, vtable)
+        self.any_button_with(parent, id, label, variant, 1, false, None, false, false, action, vtable)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2367,6 +2370,7 @@ impl Gpui {
         wide: bool,
         icon: Option<&'static str>,
         disabled: bool,
+        tooltip: bool,
         action: [usize; 3],
         vtable: &'static CallbackVtable,
     ) -> Div {
@@ -2409,6 +2413,10 @@ impl Gpui {
             }
             if let (true, Some(&(_, at))) = (disabled, BUTTON_FIELDS.get()) {
                 button.0[at] = 1;
+            }
+            // With a position and no text Mana shows the label.
+            if let (true, Some(&(_, position))) = (tooltip, modal::TOOLTIP.get()) {
+                button.0[position] = 0;
             }
             if !disabled {
                 self.callback(button.0.as_mut_ptr().add(builders.button_click), action, vtable);
@@ -2852,6 +2860,7 @@ impl Gpui {
             true,
             None,
             false,
+            true,
             action,
             &BUTTON_FOR_CALLBACK,
         );
