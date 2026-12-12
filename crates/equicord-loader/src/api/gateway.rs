@@ -173,6 +173,60 @@ impl Dispatch {
     }
 }
 
+pub const LOCAL_EVENTS: [&str; 8] = [
+    "MESSAGE_CREATE",
+    "MESSAGE_UPDATE",
+    "MESSAGE_DELETE",
+    "MESSAGE_DELETE_BULK",
+    "MESSAGE_REACTION_ADD",
+    "MESSAGE_REACTION_REMOVE",
+    "TYPING_START",
+    "PRESENCE_UPDATE",
+];
+const LOCAL_QUEUE: usize = 64;
+
+static LOCAL: Mutex<VecDeque<(&'static str, String)>> = Mutex::new(VecDeque::new());
+static LOCAL_READY: AtomicBool = AtomicBool::new(false);
+static LOCAL_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub fn enable_local() {
+    LOCAL_READY.store(true, Ordering::Relaxed);
+}
+
+pub fn has_local_frames() -> bool {
+    LOCAL_PENDING.load(Ordering::Acquire)
+}
+
+pub fn dispatch_local(event: &str, data: &str) -> Result<(), String> {
+    if !LOCAL_READY.load(Ordering::Relaxed) {
+        return Err("local events are not available, the gateway hook is not installed".to_owned());
+    }
+    let Some(event) = LOCAL_EVENTS.into_iter().find(|known| *known == event) else {
+        return Err(format!("{event} cannot be dispatched locally"));
+    };
+    if !serde_json::from_str::<&RawValue>(data).is_ok_and(|raw| raw.get().starts_with('{')) {
+        return Err("the data must be a JSON object".to_owned());
+    }
+    let mut local = LOCAL.lock().map_err(|_| "local events are not available".to_owned())?;
+    if local.len() >= LOCAL_QUEUE {
+        return Err(format!("{LOCAL_QUEUE} local events are already waiting"));
+    }
+    local.push_back((event, data.to_owned()));
+    LOCAL_PENDING.store(true, Ordering::Release);
+    Ok(())
+}
+
+pub fn local_frames() -> Vec<Vec<u8>> {
+    let Ok(mut local) = LOCAL.lock() else {
+        return Vec::new();
+    };
+    LOCAL_PENDING.store(false, Ordering::Release);
+    local
+        .drain(..)
+        .map(|(event, data)| format!(r#"{{"op":0,"s":null,"t":"{event}","d":{data}}}"#).into_bytes())
+        .collect()
+}
+
 // Runs the before handlers of an event Phoenix raises in process. None means nobody listens.
 pub fn local(event: &str, data: String) -> Option<Verdict> {
     if ENTRIES_COUNT.load(Ordering::Acquire) == 0 {

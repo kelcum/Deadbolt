@@ -41,6 +41,7 @@ definePlugin({
         {
             name: "searchfix",
             description: "Check SearchFix status for offsets beyond Discord's 5000-message cap",
+            usage: "/searchfix",
             execute(ctx) {
                 messages.sendBotMessage(
                     ctx.channelId,

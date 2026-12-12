@@ -214,7 +214,63 @@ declare namespace Equicord {
         commands?: readonly Equicord.SlashCommand[];
     }
 
+    /** Values of equicord.commands.ApplicationCommandOptionType: SUB_COMMAND 1, STRING 3, INTEGER 4, BOOLEAN 5,
+     * USER 6, CHANNEL 7, ROLE 8, MENTIONABLE 9, NUMBER 10, ATTACHMENT 11. */
+    type ApplicationCommandOptionType = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+    /** Values of equicord.commands.ApplicationCommandInputType: BUILT_IN 0, BUILT_IN_TEXT 1. */
+    type ApplicationCommandInputType = 0 | 1 | 2 | 3 | 4;
+
+    interface CommandChoice {
+        name: string;
+        value: string | number;
+        label?: string;
+        displayName?: string;
+    }
+
+    interface CommandOption {
+        name: string;
+        description: string;
+        type: ApplicationCommandOptionType;
+        required?: boolean;
+        choices?: CommandChoice[];
+        /** The options of a SUB_COMMAND. */
+        options?: CommandOption[];
+        /** A SUB_COMMAND can have its own, the command's runs otherwise. */
+        execute?: Command["execute"];
+    }
+
+    /** A number for INTEGER and NUMBER, a boolean for BOOLEAN, the id for USER, CHANNEL, ROLE and MENTIONABLE. */
+    interface CommandArgument {
+        type: ApplicationCommandOptionType;
+        name: string;
+        value: any;
+        focused: undefined;
+        options: CommandArgument[];
+    }
+
     interface CommandContext {
+        /** Only { id } when equicord.stores does not know the channel. */
+        channel: Record<string, any> & { id: string; };
+        guild?: Record<string, any>;
+    }
+
+    type CommandReturnValue = void | { content: string; };
+
+    /** Typed as `/name value value` or `/name option:value option:"two words"`. The last string option takes the rest
+     * of the text. A choice matches its value or name. */
+    interface Command {
+        name: string;
+        description: string;
+        usage?: undefined;
+        options?: CommandOption[];
+        /** BUILT_IN_TEXT, the default, sends the content execute returns in place of the command. BUILT_IN ignores it. */
+        inputType?: ApplicationCommandInputType;
+        /** When this returns false the text is sent as a normal message. */
+        predicate?(ctx: CommandContext): boolean;
+        execute(args: CommandArgument[], ctx: CommandContext): CommandReturnValue | Promise<CommandReturnValue>;
+    }
+
+    interface TextCommandContext {
         readonly channelId: string;
         readonly content: string;
         readonly rawArgs: string;
@@ -222,14 +278,18 @@ declare namespace Equicord {
         readonly message: Equicord.OutgoingMessage;
     }
 
-    type CommandResult = void | { content: string; } | { reply: string; } | { cancel: boolean; };
+    type TextCommandResult = void | { content: string; } | { reply: string; } | { cancel: boolean; };
 
-    interface SlashCommand {
+    /** A command that reads its own text. `usage` is shown in the command picker. */
+    interface TextCommand {
         readonly name: string;
         readonly description?: string;
-        readonly usage?: string;
-        execute(ctx: CommandContext): CommandResult | Promise<CommandResult | void>;
+        readonly usage: string;
+        readonly inputType?: ApplicationCommandInputType;
+        execute(ctx: TextCommandContext): TextCommandResult | Promise<TextCommandResult>;
     }
+
+    type SlashCommand = Command | TextCommand;
 
     interface CommandInfo {
         readonly plugin: string;
@@ -708,10 +768,41 @@ declare const equicord: {
         messages(channelId: string, limit?: number): Record<string, any>[];
         message(channelId: string, messageId: string): Record<string, any> | undefined;
     };
-    /** Cross-plugin slash command registry. */
+    /** Slash commands. They show in Phoenix's command picker, and a command name is taken by the first plugin to register it. */
     readonly commands: {
+        /** Throws when the name is taken. Returns a function that removes it. */
         register(command: Equicord.SlashCommand): () => void;
+        unregister(name: string): boolean;
         list(): Equicord.CommandInfo[];
+        /** Shows a message only this client sees, from the bot "Equicord" unless message.author says otherwise. */
+        sendBotMessage(channelId: string, message: string | Record<string, any>): Record<string, any>;
+        findOption<T = any>(args: Equicord.CommandArgument[], name: string): T | undefined;
+        findOption<T>(args: Equicord.CommandArgument[], name: string, fallbackValue: T): T;
+        /** A snowflake for the current time, never the same twice. */
+        generateId(): string;
+        readonly ApplicationCommandType: { readonly CHAT_INPUT: 1; readonly USER: 2; readonly MESSAGE: 3; readonly PRIMARY_ENTRY_POINT: 4; };
+        readonly ApplicationCommandInputType: {
+            readonly BUILT_IN: 0;
+            readonly BUILT_IN_TEXT: 1;
+            readonly BUILT_IN_INTEGRATION: 2;
+            readonly BOT: 3;
+            readonly PLACEHOLDER: 4;
+        };
+        readonly ApplicationCommandOptionType: {
+            readonly SUB_COMMAND: 1;
+            readonly SUB_COMMAND_GROUP: 2;
+            readonly STRING: 3;
+            readonly INTEGER: 4;
+            readonly BOOLEAN: 5;
+            readonly USER: 6;
+            readonly CHANNEL: 7;
+            readonly ROLE: 8;
+            readonly MENTIONABLE: 9;
+            readonly NUMBER: 10;
+            readonly ATTACHMENT: 11;
+        };
+        readonly OptionalMessageOption: Equicord.CommandOption;
+        readonly RequiredMessageOption: Equicord.CommandOption;
     };
     /** Both return a function that removes the handler. Handlers are removed when the plugin stops. */
     readonly gateway: {
@@ -729,6 +820,9 @@ declare const equicord: {
         ): () => void;
         /** Queues an outgoing Discord Gateway frame `{"op": op, "d": d}` to send on the live session. */
         send(op: number, d?: any): void;
+        /** Feeds an event to Phoenix as if the gateway sent it: MESSAGE_CREATE, MESSAGE_UPDATE, MESSAGE_DELETE,
+         * MESSAGE_DELETE_BULK, MESSAGE_REACTION_ADD, MESSAGE_REACTION_REMOVE, TYPING_START or PRESENCE_UPDATE. */
+        dispatch(event: string, data: Record<string, any>): void;
     };
     /** Rejects when the status is not 2xx. The error has the response fields on it. */
     readonly RestAPI: {
@@ -751,7 +845,8 @@ declare const equicord: {
             handler: (channelId: string, messageId: string, message: Equicord.EditedMessage) => void | Equicord.Cancel,
         ): () => void;
         /** Delivers an ephemeral local bot/system message in the channel (currently routed via toast). */
-        sendBotMessage(channelId: string, message: string | { title?: string; content: string; }): void;
+        /** Shows a message only this client sees. A title is put in bold above the content. */
+        sendBotMessage(channelId: string, message: string | Record<string, any>): Record<string, any>;
         /** Patches a cached message in shared stores and notifies local MESSAGE_UPDATE listeners. */
         updateMessage(channelId: string, messageId: string, patch: Record<string, any>): boolean;
     };

@@ -331,7 +331,7 @@ async function runSendDm(channelId: string, userId: string, content: string): Pr
     }
 }
 
-function handleCustomSubcommand(channelId: string, rawRest: string): Equicord.CommandResult {
+function handleCustomSubcommand(channelId: string, rawRest: string): Equicord.TextCommandResult {
     const parts = rawRest.trim().split(/\s+/).filter(Boolean);
     const sub = (parts[0] ?? "list").toLowerCase();
     const list = loadCustomCommands();

@@ -13,6 +13,44 @@ pub struct CommandEntry {
     pub name: String,
     pub description: String,
     pub usage: String,
+    pub options: Vec<CommandOption>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CommandOption {
+    pub name: String,
+    pub description: String,
+    pub kind: u8,
+    pub required: bool,
+}
+
+pub const SUB_COMMAND: u8 = 1;
+
+fn options(definition: &Value) -> Vec<CommandOption> {
+    definition["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|option| {
+            let choices: Vec<&str> = option["choices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|choice| choice["name"].as_str())
+                .collect();
+            let description = option["description"].as_str().unwrap_or_default();
+            Some(CommandOption {
+                name: option["name"].as_str()?.to_owned(),
+                description: if choices.is_empty() {
+                    description.to_owned()
+                } else {
+                    format!("{description} ({})", choices.join(", "))
+                },
+                kind: option["type"].as_u64().and_then(|kind| kind.try_into().ok())?,
+                required: option["required"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect()
 }
 
 static COMMANDS: RwLock<Vec<CommandEntry>> = RwLock::new(Vec::new());
@@ -42,32 +80,41 @@ pub fn all_entries() -> Vec<CommandEntry> {
     };
     let mut sorted = list.clone();
     sorted.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.owner.cmp(&b.owner)));
-    sorted.dedup_by(|a, b| a.name == b.name);
     sorted
 }
 
-pub fn register(owner: &str, name: &str, description: &str, usage: &str) {
-    let key = name.trim().trim_start_matches('/').to_ascii_lowercase();
-    if key.is_empty() {
-        return;
+pub fn register(owner: &str, name: &str, definition: &Value) -> bool {
+    let Ok(mut list) = COMMANDS.write() else {
+        return false;
+    };
+    if list.iter().any(|entry| entry.name == name) {
+        return false;
     }
-    if let Ok(mut list) = COMMANDS.write() {
-        list.retain(|e| !(e.owner == owner && e.name == key));
-        list.push(CommandEntry {
-            owner: owner.to_owned(),
-            name: key,
-            description: description.to_owned(),
-            usage: usage.to_owned(),
-        });
-        VERSION.fetch_add(1, Ordering::Release);
-    }
+    let options = options(definition);
+    let usage = definition["usage"].as_str().map(str::to_owned).unwrap_or_else(|| {
+        options.iter().fold(format!("/{name}"), |usage, option| {
+            if option.required || option.kind == SUB_COMMAND {
+                format!("{usage} <{}>", option.name)
+            } else {
+                format!("{usage} [{}]", option.name)
+            }
+        })
+    });
+    list.push(CommandEntry {
+        owner: owner.to_owned(),
+        name: name.to_owned(),
+        description: definition["description"].as_str().unwrap_or_default().to_owned(),
+        usage,
+        options,
+    });
+    VERSION.fetch_add(1, Ordering::Release);
+    true
 }
 
 pub fn unregister(owner: &str, name: &str) {
-    let key = name.trim().trim_start_matches('/').to_ascii_lowercase();
     if let Ok(mut list) = COMMANDS.write() {
         let before = list.len();
-        list.retain(|e| !(e.owner == owner && e.name == key));
+        list.retain(|e| !(e.owner == owner && e.name == name));
         if list.len() != before {
             VERSION.fetch_add(1, Ordering::Release);
         }

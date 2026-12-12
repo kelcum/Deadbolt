@@ -154,6 +154,7 @@ definePlugin({
         {
             name: "togglevideo",
             description: "Toggle your webcam video state in the current voice channel",
+            usage: "/togglevideo",
             execute(ctx) {
                 const res = toggleVideo();
                 if (!res.ok) {

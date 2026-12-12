@@ -142,6 +142,7 @@ definePlugin({
         {
             name: "jumpunread",
             description: "Copy the jump link to the latest incoming message received",
+            usage: "/jumpunread",
             execute(ctx) {
                 if (!lastIncoming) {
                     messages.sendBotMessage(ctx.channelId, "No new incoming message tracked yet.");

@@ -161,6 +161,7 @@ definePlugin({
         {
             name: "affinity",
             description: "Show top implicit user affinities tracked from Discord & chat",
+            usage: "/affinity",
             execute(ctx) {
                 const top = getImplicitUsers().slice(0, 15);
                 if (!top.length) {

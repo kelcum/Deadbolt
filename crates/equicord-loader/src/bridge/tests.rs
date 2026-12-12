@@ -4267,6 +4267,7 @@ fn shared_stores_commands_registry_and_send_bot_message_work_end_to_end() {
                 {
                     name: "cmds",
                     description: "List all commands via local bot reply",
+                    usage: "/cmds [args]",
                     execute(ctx) {
                         const names = equicord.commands.list().map(c => c.name).join(",");
                         return { reply: `args=${ctx.args.join("|")} list=${names}` };
@@ -4296,6 +4297,109 @@ fn shared_stores_commands_registry_and_send_bot_message_work_end_to_end() {
         .handle(Task::Setting("plugins.TestBackendStoresAndCmds.enabled".to_owned()));
     assert_eq!(crate::api::commands::list(), json!([]));
     crate::api::state::reset();
+}
+
+#[test]
+fn vencord_commands_parse_options_run_sub_commands_and_report_errors() {
+    let mut rig = Rig::new();
+    static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    TOASTS.lock().unwrap().clear();
+    plugins::natives::register("showToast", |args| {
+        TOASTS
+            .lock()
+            .unwrap()
+            .push(args[0].as_str().unwrap_or_default().to_owned());
+        Ok(Value::Null)
+    });
+    rig.load(
+        "TestVencordCommands",
+        r#"const { ApplicationCommandOptionType: T, ApplicationCommandInputType, findOption, sendBotMessage } = equicord.commands;
+        equicord.definePlugin({
+            commands: [
+                {
+                    name: "repeat",
+                    description: "Repeat text",
+                    options: [
+                        { name: "count", description: "How often", type: T.INTEGER, required: true },
+                        { name: "loud", description: "Shout", type: T.BOOLEAN },
+                        { name: "text", description: "What", type: T.STRING, required: true },
+                    ],
+                    execute(args) {
+                        const text = findOption(args, "text");
+                        const out = Array(findOption(args, "count")).fill(text).join(" ");
+                        return { content: findOption(args, "loud", false) ? out.toUpperCase() : out };
+                    },
+                },
+                {
+                    name: "pick",
+                    description: "Sub commands",
+                    options: [
+                        { name: "user", description: "A user", type: T.SUB_COMMAND, options: [{ name: "who", description: "Who", type: T.USER, required: true }] },
+                        { name: "size", description: "A size", type: T.SUB_COMMAND, options: [{ name: "value", description: "Size", type: T.STRING, required: true, choices: [{ name: "Small", value: "s" }, { name: "Large", value: "l" }] }] },
+                    ],
+                    inputType: ApplicationCommandInputType.BUILT_IN,
+                    execute(args, ctx) {
+                        sendBotMessage(ctx.channel.id, { content: `${args[0].name}=${args[0].value}` });
+                    },
+                },
+                {
+                    name: "broken",
+                    description: "Throws",
+                    execute() {
+                        throw new Error("nope");
+                    },
+                },
+            ],
+        })"#,
+    );
+    assert_eq!(rig.send("/repeat 2 two words"), "two words two words");
+    assert_eq!(rig.send("/repeat text:\"a b\" count:3 loud:yes"), "A B A B A B");
+    assert_eq!(
+        rig.send("/repeat count:2 text:spaced out text"),
+        "spaced out text spaced out text"
+    );
+    let send = |content: &str| json!({ "channelId": "1", "content": content, "nonce": "2" }).to_string();
+    for (content, reply) in [
+        ("/repeat many words", "count must be a whole number"),
+        ("/repeat 2", "text is required"),
+        ("/pick size Large", "value=l"),
+        ("/pick user <@!123>", "who=123"),
+        ("/pick other", "Pick one of user, size"),
+        ("/broken", "An Error occurred while executing command \"broken\""),
+    ] {
+        assert!(
+            matches!(rig.before("equicord:send", &send(content)), Some(Verdict::Drop)),
+            "{content}"
+        );
+        let (sender, tasks) = channel::<Task>();
+        let close = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(sender);
+        });
+        rig.engine.run(&tasks);
+        close.join().unwrap();
+        assert!(
+            TOASTS.lock().unwrap().iter().any(|toast| toast.contains(reply)),
+            "{content}: {:?}",
+            *TOASTS.lock().unwrap()
+        );
+    }
+    let usage: Vec<Value> = crate::api::commands::list()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|command| command["usage"].clone())
+        .collect();
+    assert_eq!(
+        usage,
+        [
+            json!("/broken"),
+            json!("/pick <user> <size>"),
+            json!("/repeat <count> [loud] <text>")
+        ]
+    );
+    rig.disable("TestVencordCommands");
+    assert_eq!(crate::api::commands::list(), json!([]));
 }
 
 #[test]

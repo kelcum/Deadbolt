@@ -322,6 +322,7 @@ definePlugin({
         {
             name: "refreshcmds",
             description: "Report currently registered slash commands",
+            usage: "/refreshcmds",
             execute(ctx) {
                 messages.sendBotMessage(ctx.channelId, `EquiTweaks: ${commands.list().length} local command(s) ready.`);
                 return { cancel: true };
@@ -330,6 +331,7 @@ definePlugin({
         {
             name: "refresh-commands",
             description: "Refresh Slash Commands",
+            usage: "/refresh-commands",
             execute(ctx) {
                 if (!settings.store.refreshSlashCommands) {
                     messages.sendBotMessage(ctx.channelId, "Enable \"refreshSlashCommands\" in EquiTweaks settings to use /refresh-commands.");

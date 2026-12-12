@@ -127,6 +127,7 @@ definePlugin({
         {
             name: "unreads",
             description: "List channels with unread message counts tracked in this session",
+            usage: "/unreads",
             execute(ctx) {
                 const visible: [string, number][] = [];
                 for (const [cid, count] of unreadCounts.entries()) {

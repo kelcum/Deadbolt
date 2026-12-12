@@ -119,6 +119,7 @@ definePlugin({
         {
             name: "newplugins",
             description: "Show plugins newly detected since your previous session",
+            usage: "/newplugins",
             execute(ctx) {
                 messages.sendBotMessage(
                     ctx.channelId,

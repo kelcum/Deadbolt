@@ -167,6 +167,7 @@ definePlugin({
         {
             name: "serverstats",
             description: "Show your server count and online friend count",
+            usage: "/serverstats",
             execute(ctx) {
                 const { guildCount, totalFriends, onlineFriends } = getIndicatorStats();
                 messages.sendBotMessage(ctx.channelId, `Servers: ${guildCount} | Online Friends: ${onlineFriends.length}/${totalFriends}`);

@@ -533,8 +533,9 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     let owner = name.to_owned();
     host.set(
         "registerCommand",
-        Function::new(ctx.clone(), move |cmd: String, desc: String, usage: String| {
-            crate::api::commands::register(&owner, &cmd, &desc, &usage);
+        Function::new(ctx.clone(), move |cmd: String, definition: String| {
+            let definition: Value = serde_json::from_str(&definition).unwrap_or_default();
+            crate::api::commands::register(&owner, &cmd, &definition)
         })?,
     )?;
     let owner = name.to_owned();
@@ -542,6 +543,12 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         "unregisterCommand",
         Function::new(ctx.clone(), move |cmd: String| {
             crate::api::commands::unregister(&owner, &cmd);
+        })?,
+    )?;
+    host.set(
+        "dispatchLocal",
+        Function::new(ctx.clone(), |event: String, data: String| {
+            crate::api::gateway::dispatch_local(&event, &data).err()
         })?,
     )?;
     host.set(

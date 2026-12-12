@@ -108,6 +108,7 @@ definePlugin({
         {
             name: "loadingquote",
             description: "Pick a random loading quote from your configured LoadingQuotes pool",
+            usage: "/loadingquote",
             execute(ctx) {
                 messages.sendBotMessage(ctx.channelId, pickQuote());
                 return { cancel: true };

@@ -126,6 +126,7 @@ definePlugin({
         {
             name: "shortcutlist",
             description: "List available Equicord console shortcuts and bridge runtime namespaces",
+            usage: "/shortcutlist",
             execute(ctx) {
                 const shortcuts = Object.keys(buildShortcuts()).sort().join(", ");
                 const apis = Object.keys(equicord).sort().join(", ");

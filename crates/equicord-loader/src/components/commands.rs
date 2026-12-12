@@ -105,30 +105,54 @@ fn intern_str(s: &str) -> &'static str {
     leaked
 }
 
-fn option_for_usage(usage: &str) -> &'static [BuiltInOption] {
-    static OPTIONS: Mutex<Option<std::collections::HashMap<&'static str, &'static [BuiltInOption]>>> = Mutex::new(None);
-    let desc = intern_str(if usage.trim().is_empty() {
-        "Optional command arguments"
-    } else {
-        usage.trim()
-    });
+// Every option is offered as STRING: other kinds carry ranges and choice sets Phoenix reads from its own tables.
+fn options_of(entry: &commands::CommandEntry) -> &'static [BuiltInOption] {
+    static OPTIONS: Mutex<Option<std::collections::HashMap<String, &'static [BuiltInOption]>>> = Mutex::new(None);
+    let mut shown: Vec<(&str, String, bool)> = match entry.options.first() {
+        Some(first) if first.kind == commands::SUB_COMMAND => {
+            let names: Vec<&str> = entry.options.iter().map(|option| option.name.as_str()).collect();
+            vec![("subcommand", names.join(", "), true)]
+        }
+        Some(_) => entry
+            .options
+            .iter()
+            .map(|option| (option.name.as_str(), option.description.clone(), option.required))
+            .collect(),
+        None if entry.usage.trim() != format!("/{}", entry.name) => {
+            vec![("args", entry.usage.trim().to_owned(), false)]
+        }
+        None => Vec::new(),
+    };
+    shown.retain(|(name, _, _)| is_valid_command_name(name));
+    let key = format!("{shown:?}");
     let mut guard = OPTIONS.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(std::collections::HashMap::new);
-    if let Some(&slice) = map.get(desc) {
+    if let Some(&slice) = map.get(&key) {
         return slice;
     }
-    let opt = BuiltInOption {
-        _reserved: [0; 4],
-        name_ptr: "args".as_ptr(),
-        name_len: 4,
-        desc_key_ptr: "".as_ptr(),
-        desc_key_len: 0,
-        desc_ptr: desc.as_ptr(),
-        desc_len: desc.len(),
-        flags: 0x0000_0003_0000_0000, // STRING (3), optional (required = 0)
-    };
-    let leaked: &'static [BuiltInOption] = Box::leak(vec![opt].into_boxed_slice());
-    map.insert(desc, leaked);
+    let built: Vec<BuiltInOption> = shown
+        .into_iter()
+        .map(|(name, description, required)| {
+            let name = intern_str(name);
+            let desc = intern_str(if description.trim().is_empty() {
+                name
+            } else {
+                description.trim()
+            });
+            BuiltInOption {
+                _reserved: [0; 4],
+                name_ptr: name.as_ptr(),
+                name_len: name.len(),
+                desc_key_ptr: "".as_ptr(),
+                desc_key_len: 0,
+                desc_ptr: desc.as_ptr(),
+                desc_len: desc.len(),
+                flags: 0x0000_0003_0000_0000 | if required { 0x101 } else { 0 },
+            }
+        })
+        .collect();
+    let leaked: &'static [BuiltInOption] = Box::leak(built.into_boxed_slice());
+    map.insert(key, leaked);
     leaked
 }
 
@@ -185,7 +209,7 @@ fn combined_table(orig_start: usize, orig_end: usize) -> Option<Arc<Vec<BuiltInC
             format!("{} ({})", cmd.description.trim(), cmd.owner)
         };
         let desc = intern_str(&desc_text);
-        let opts = option_for_usage(&cmd.usage);
+        let opts = options_of(&cmd);
         let cmd_id = FIRST_EQUICORD_ID + (added % MAX_EQUICORD_COMMANDS) as u8;
         combined.push(BuiltInCommand {
             gate_lo: 0,

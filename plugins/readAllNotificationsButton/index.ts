@@ -220,6 +220,7 @@ definePlugin({
         {
             name: "readall",
             description: "Mark all unread server channels as read",
+            usage: "/readall",
             execute() {
                 void readAll();
                 return { cancel: true };
