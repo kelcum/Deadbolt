@@ -1,7 +1,7 @@
 mod engine;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
@@ -355,46 +355,62 @@ fn parse_static(code: &'static str) -> Result<Source, String> {
     parse_cow(Cow::Borrowed(code), false)
 }
 
-fn builtin_fingerprint() -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &(label, code) in BUILTIN {
-        for &b in label.as_bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-        h ^= code.len() as u64;
-        h = h.wrapping_mul(0x0100_0000_01b3);
-        for &b in code.as_bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-    h
+pub(super) struct MetaEntry {
+    code_hash: u64,
+    settings: Value,
 }
 
 fn meta_cache_path() -> PathBuf {
-    let git = env!("EQUICORD_GIT_HASH");
-    let short_git = &git[..git.len().min(12)];
-    home()
-        .join("cache")
-        .join(format!("plugin-meta-{short_git}-{:016x}.json", builtin_fingerprint()))
+    home().join("cache").join("plugin-meta.json")
 }
 
-fn load_meta_cache(path: &PathBuf) -> BTreeMap<String, Value> {
+fn load_meta_cache(path: &PathBuf) -> BTreeMap<String, MetaEntry> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return BTreeMap::new();
     };
-    serde_json::from_str(&text).unwrap_or_default()
+    let Ok(Value::Object(entries)) = serde_json::from_str(&text) else {
+        return BTreeMap::new();
+    };
+    entries
+        .into_iter()
+        .filter_map(|(name, mut entry)| {
+            let code_hash = entry["hash"].as_u64()?;
+            let settings = entry.get_mut("settings")?.take();
+            Some((name, MetaEntry { code_hash, settings }))
+        })
+        .collect()
 }
 
-fn save_meta_cache(path: &PathBuf, cache: &BTreeMap<String, Value>) {
+fn prune_meta_cache(cache: &mut BTreeMap<String, MetaEntry>, sources: &[Source]) -> bool {
+    let names: BTreeSet<&str> = sources.iter().map(|source| source.name.as_str()).collect();
+    let cached = cache.len();
+    cache.retain(|name, _| names.contains(name.as_str()));
+    cache.len() != cached
+}
+
+fn meta_cache_json(cache: &BTreeMap<String, MetaEntry>) -> serde_json::Result<Vec<u8>> {
+    let mut out = vec![b'{'];
+    for (index, (name, entry)) in cache.iter().enumerate() {
+        if index > 0 {
+            out.push(b',');
+        }
+        serde_json::to_writer(&mut out, name)?;
+        out.extend_from_slice(format!(r#":{{"hash":{},"settings":"#, entry.code_hash).as_bytes());
+        serde_json::to_writer(&mut out, &entry.settings)?;
+        out.push(b'}');
+    }
+    out.push(b'}');
+    Ok(out)
+}
+
+fn save_meta_cache(path: &PathBuf, cache: &BTreeMap<String, MetaEntry>) {
     let Some(dir) = path.parent() else {
         return;
     };
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
-    let Ok(bytes) = serde_json::to_vec(cache) else {
+    let Ok(bytes) = meta_cache_json(cache) else {
         return;
     };
     let staged = path.with_extension(format!("{}.new", std::process::id()));
@@ -563,7 +579,7 @@ pub fn start() {
             let host = has_userplugins.then(Image::host).flatten();
             let cache_path = meta_cache_path();
             let mut meta_cache = load_meta_cache(&cache_path);
-            let mut cache_dirty = false;
+            let mut cache_dirty = prune_meta_cache(&mut meta_cache, &list);
             for source in list {
                 if let (true, Some(host)) = (source.userplugin, &host) {
                     let enabled = source.required

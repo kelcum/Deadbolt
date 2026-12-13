@@ -51,9 +51,9 @@ function indicatorMeta() {
     const hiddenGuilds = hiddenGuildOnlyIds(loadHidden());
     return {
         icon: "icons/EyeSlash.svg",
-        tooltip: "Hidden Servers",
-        position: "below" as const,
-        badge: hiddenGuilds.length,
+        tooltip: hiddenGuilds.length ? `Hidden Servers (${hiddenGuilds.length})` : "Hidden Servers",
+        active: hiddenGuilds.length > 0,
+        color: hiddenGuilds.length > 0 ? "brand" : "default",
     };
 }
 
