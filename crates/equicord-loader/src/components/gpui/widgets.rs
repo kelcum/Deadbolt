@@ -10,25 +10,24 @@ use super::{
     ScrollOffset, SharedString, Style,
 };
 
-#[cfg(windows)]
 use super::menu_navigation::{self, Item};
 
-#[cfg(windows)]
 #[derive(Clone, Copy)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum MenuMark {
     None,
     Submenu,
     Checkbox(bool),
     Radio(bool),
 }
-#[cfg(windows)]
 type MenuAction = fn(&'static str);
+// The Equicord reference menus use #28282d with a #35353b outline.
+pub(crate) const MENU_SURFACE: [f32; 4] = [2.0 / 3.0, 0.05882, 42.5 / 255.0, 1.0];
+const MENU_OUTLINE: [f32; 4] = [2.0 / 3.0, 0.05357, 56.0 / 255.0, 1.0];
 #[cfg(windows)]
 static MENU_MODAL_CALLBACK: CallbackVtable = CallbackVtable::new(open_menu_modal as *const c_void);
-#[cfg(windows)]
 static SUBMENU_HOVER: CallbackVtable = CallbackVtable::new(submenu_hover as *const c_void);
 
-#[cfg(windows)]
 fn menu_border(style: &Style, color: [f32; 4]) {
     style.put(style.layout.border_color, 1u32);
     style.put(style.layout.border_color + 4, color);
@@ -59,7 +58,6 @@ unsafe extern "C-unwind" fn open_menu_modal(
     super::modal::open_view_modal(app, title, content);
 }
 
-#[cfg(windows)]
 unsafe extern "C-unwind" fn submenu_hover(
     action: *const [usize; 3],
     event: *const [f32; 2],
@@ -419,11 +417,9 @@ pub struct Choice {
     pub icon: Option<&'static str>,
 }
 
-#[cfg(windows)]
 use super::MENU_MOVEMENT;
 
 impl Gpui {
-    #[cfg(windows)]
     pub(crate) fn menu_row(
         &self,
         id: &'static str,
@@ -477,7 +473,6 @@ impl Gpui {
         }
     }
 
-    #[cfg(windows)]
     pub(crate) fn disabled_menu_row(&self, label: &'static str, mark: MenuMark) -> Div {
         self.style(self.menu_surface(label, &mark, false), |style| {
             style.put(style.layout.opacity, 1u32);
@@ -485,7 +480,13 @@ impl Gpui {
         })
     }
 
-    #[cfg(windows)]
+    pub(crate) fn menu_panel(&self, width: f32) -> Div {
+        self.style(self.card(0.0, 6.0, MENU_SURFACE, true), |style| {
+            style.px::<1>(style.layout.size, width);
+            menu_border(&style, MENU_OUTLINE);
+        })
+    }
+
     fn menu_hover(&self, row: &mut Div, action: [usize; 3]) {
         if let Some(&movement) = MENU_MOVEMENT.get() {
             // SAFETY: menu rows are fresh Divs with an empty native movement listener list.
@@ -493,7 +494,6 @@ impl Gpui {
         }
     }
 
-    #[cfg(windows)]
     fn menu_surface(&self, label: &'static str, mark: &MenuMark, selected: bool) -> Div {
         // The original menu's selected fill is #35353b at full opacity.
         const SELECTED: [f32; 4] = [2.0 / 3.0, 0.05357, 56.0 / 255.0, 1.0];
@@ -1367,68 +1367,6 @@ impl Gpui {
             self.into_any(child(), elem.as_mut_ptr().cast());
             let push: extern "C" fn(*mut u8, *mut u64) = transmute(basics.push);
             push(div_ptr.add(basics.children), elem.as_mut_ptr());
-            true
-        }
-    }
-
-    /// Push a top-priority `Deferred` overlay child directly into an existing `Drawable<Div>` `AnyElement`.
-    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-    pub fn append_deferred_overlay_to_any_div(
-        &self,
-        target_any: [u64; 4],
-        layer: impl FnOnce() -> Div,
-        dismiss: Option<fn(*mut c_void)>,
-    ) -> bool {
-        let (Some(&(_, _, behaviour, _, _)), Some(&(deferred, interactivity_off)), Some(basics)) =
-            (HOVER.get(), OVERLAY.get(), BASICS.get())
-        else {
-            return self.append_to_any_div(target_any, layer);
-        };
-        // SAFETY: same `Deferred` construction as `deferred_overlay`, pushed directly onto `div_ptr`.
-        unsafe {
-            let Some(div_ptr) = self.any_div_ptr(target_any) else {
-                return false;
-            };
-            let mut layer = layer();
-            let interactivity = layer
-                .0
-                .as_mut_ptr()
-                .add(interactivity_off)
-                .cast::<*mut u8>()
-                .read_unaligned();
-            interactivity.add(behaviour).write(1);
-            if let (Some(dismiss_fn), Some(&(mouse_down, _, _, _))) = (dismiss, DISMISS.get()) {
-                let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
-                    transmute(CONTROLS.get().unwrap().builders.allocate);
-                let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
-                listener.write([dismiss_fn as usize, 0, 0]);
-                let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
-                boxed.write([
-                    listener as usize,
-                    &OVERLAY_DISMISS_CALLBACK as *const CallbackVtable as usize,
-                ]);
-                interactivity
-                    .add(mouse_down)
-                    .cast::<[usize; 3]>()
-                    .write_unaligned([1, boxed as usize, 1]);
-            }
-            let mut child = [0u64; 5];
-            let mut element = [0u64; 4];
-            self.into_any(layer, child.as_mut_ptr().cast());
-            child[4] = usize::MAX as u64;
-            #[cfg(not(target_arch = "aarch64"))]
-            {
-                let into_any: extern "C" fn(*mut u64, *mut u64) = transmute(deferred);
-                into_any(element.as_mut_ptr(), child.as_mut_ptr());
-            }
-            #[cfg(target_arch = "aarch64")]
-            crate::utils::arm64::call_sret(
-                deferred,
-                element.as_mut_ptr().cast(),
-                [child.as_mut_ptr() as usize, 0, 0, 0, 0, 0, 0, 0],
-            );
-            let push: extern "C" fn(*mut u8, *mut u64) = transmute(basics.push);
-            push(div_ptr.add(basics.children), element.as_mut_ptr());
             true
         }
     }

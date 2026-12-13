@@ -222,6 +222,12 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
         } else {
             cell
         };
+        let cell = crate::plugin_api::button_menu::attach(
+            g,
+            cell,
+            &entry,
+            crate::plugin_api::button_menu::Placement::Below(if channel_toolbar { 32.0 } else { 20.0 }),
+        );
         let cell = if channel_toolbar { cell } else { g.block_mouse(cell) };
         row = g.child(row, cell);
     }

@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use crate::api::settings_model::{self, Choices, Literal, Setting};
 use crate::api::styles;
-use crate::components::gpui::{Div, Gpui, MenuMark, intern};
+use crate::components::gpui::{Div, Gpui, MENU_SURFACE, MenuMark, intern};
 use crate::components::settings::tabs::{plugins as plugin_settings, themes as theme_settings};
 use crate::plugin_api::header_bar::registry::{HeaderBarButton, HeaderBarButtonData};
 use crate::plugin_api::notifications;
@@ -17,9 +17,6 @@ const QUICK_CSS: &str = "useQuickCss";
 
 const ICON: &str = "equicord/toolbox.svg";
 const SHOW_PLUGINS: &str = "plugins.EquicordToolbox.showPluginMenu";
-// The Equicord reference menus use #28282d with a #35353b outline.
-const SURFACE: [f32; 4] = [2.0 / 3.0, 0.05882, 42.5 / 255.0, 1.0];
-const OUTLINE: [f32; 4] = [2.0 / 3.0, 0.05357, 56.0 / 255.0, 1.0];
 const ROW_HEIGHT: f32 = 26.0;
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const PLUGIN_ROWS: &str = "equicord-toolbox-plugins";
@@ -179,14 +176,6 @@ fn row(
     g.child(body, g.menu_row(id, label, mark, selected, click))
 }
 
-fn panel(g: &Gpui, width: f32) -> Div {
-    g.style(g.card(0.0, 6.0, SURFACE, true), |style| {
-        style.px::<1>(style.layout.size, width);
-        style.put(style.layout.border_color, 1u32);
-        style.put(style.layout.border_color + 4, OUTLINE);
-    })
-}
-
 fn column(g: &Gpui, panel: Div, offset: f32) -> Div {
     g.child(
         g.style(g.stack(0.0), |style| style.px::<1>(style.layout.padding, offset)),
@@ -224,7 +213,7 @@ fn theme_menu(g: &Gpui) -> Div {
     let enabled = settings_model::get_or(QUICK_CSS, true);
     let body = row(
         g,
-        panel(g, 176.0),
+        g.menu_panel(176.0),
         "quickcss-enabled",
         "Enable QuickCSS",
         MenuMark::Checkbox(enabled),
@@ -293,7 +282,7 @@ fn notification_log(g: &Gpui, _: &'static str) -> Div {
     for entry in entries {
         let title = entry["title"].as_str().unwrap_or("");
         let mut card = g.child(
-            g.card(4.0, 10.0, SURFACE, true),
+            g.card(4.0, 10.0, MENU_SURFACE, true),
             g.text(intern(title.to_owned()), 14.0, 600.0, TEXT),
         );
         if let Some(body) = entry["body"].as_str().filter(|body| !body.is_empty()) {
@@ -359,7 +348,7 @@ fn update_query(_: &'static str, text: &str) {
 }
 
 fn plugin_menu(g: &Gpui, enabled: &[&'static Plugin], selected: Option<&str>) -> PluginMenu {
-    let mut panel = panel(g, 180.0);
+    let mut panel = g.menu_panel(180.0);
     let query = lock(&QUERY).clone();
     let header_height = if let Some((input, compact)) = g.prepared_search_input(SEARCH, &query, update_query) {
         let height = if compact {
@@ -424,7 +413,7 @@ fn heading(g: &Gpui, label: &'static str) -> Div {
 fn plugin_menu_settings(g: &Gpui, plugin: &Plugin, selected: Option<&str>) -> (Div, Option<(Div, f32)>) {
     g.menu_navigation_panel(2, None);
     let heading = heading(g, plugin.name);
-    let mut body = g.child(panel(g, 194.0), heading);
+    let mut body = g.child(g.menu_panel(194.0), heading);
     let mut choices = None;
     let mut offset = ROW_HEIGHT;
     for setting in plugin.settings.iter().filter(|setting| shows_inline_setting(setting)) {
@@ -453,7 +442,7 @@ fn plugin_menu_settings(g: &Gpui, plugin: &Plugin, selected: Option<&str>) -> (D
                 );
             }
             let list = g.menu_scroll(options, setting.key, CHOICES_LIST_HEIGHT);
-            choices = Some((g.child(panel(g, 176.0), list), offset));
+            choices = Some((g.child(g.menu_panel(176.0), list), offset));
             g.menu_navigation_panel(2, None);
         }
         let item = if available {
@@ -499,7 +488,7 @@ fn menu(g: &Gpui) -> Div {
     enabled.retain(|plugin| plugin.enabled());
     enabled.sort_unstable_by_key(|plugin| plugin.name.to_ascii_lowercase());
     let mut main = g.child(
-        panel(g, 172.0),
+        g.menu_panel(172.0),
         g.menu_modal_row(
             "toolbox-notifications",
             "Open Notification Log",
@@ -594,7 +583,7 @@ fn menu(g: &Gpui) -> Div {
         Page::Actions(_) => {
             if let Some((plugin, top)) = action_submenu {
                 g.menu_navigation_panel(1, None);
-                let section = g.child(panel(g, 194.0), heading(g, plugin.name));
+                let section = g.child(g.menu_panel(194.0), heading(g, plugin.name));
                 panels = g.child(panels, column(g, actions(g, section, plugin), top));
             }
         }

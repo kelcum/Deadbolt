@@ -1,5 +1,4 @@
 pub(crate) mod locate;
-#[cfg(windows)]
 pub(crate) mod menu_navigation;
 mod modal;
 mod scroll_offset;
@@ -31,6 +30,7 @@ pub use modal::{
 pub(crate) use scroll_offset::ScrollOffset;
 pub use widgets::Choice;
 #[cfg(windows)]
+pub(crate) use widgets::MENU_SURFACE;
 pub(crate) use widgets::MenuMark;
 
 #[repr(C, align(8))]
@@ -158,7 +158,6 @@ static GROUP: OnceLock<(usize, usize)> = OnceLock::new();
 static OVERLAY: OnceLock<(usize, usize)> = OnceLock::new();
 // Interactivity mouse_down_listeners and element_id offsets, the Window rendered view stack
 // (ptr, len) offsets and App::notify. See docs/re/select.md.
-#[cfg(windows)]
 static MENU_MOVEMENT: OnceLock<usize> = OnceLock::new();
 static DISMISS: OnceLock<(usize, usize, [usize; 2], usize)> = OnceLock::new();
 // App's clipboard read, ClipboardItem::text and the drops of the item and the text.

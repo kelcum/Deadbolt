@@ -1,5 +1,6 @@
 pub mod audio_player;
 pub mod badges;
+pub mod button_menu;
 pub mod chat_buttons;
 pub mod commands;
 pub mod context_menu;

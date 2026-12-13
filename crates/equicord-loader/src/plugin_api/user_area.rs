@@ -1,5 +1,5 @@
 //! Live native User Area / Account Panel (`equicord.ui.userArea`) injection hook,
-//! plus native 1:1 above-panel `MusicControls` player card & `GameActivityToggle` right-click popover.
+//! plus native 1:1 above-panel `MusicControls` player card.
 //!
 //! Locates Phoenix's bottom-left account panel voice controls builder via the
 //! call graph from `"user-panel-mute"` ∩ `"user-panel-deafen"` (zero hex byte
@@ -45,7 +45,6 @@ static PANELS_CHILD_CALLS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
 static PANELS_CHILD_LEFT: AtomicUsize = AtomicUsize::new(0);
 
-const MAX_USER_AREA_BUTTONS: usize = 4;
 const HOST: &[u8] = b"user-panels-host";
 #[cfg(target_arch = "x86_64")]
 const HOST_ARGUMENTS: usize = 3;
@@ -55,7 +54,6 @@ const CONTROLS_ARGUMENTS: usize = 8;
 const RENDER_ARGUMENTS: usize = 7;
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
-static GAME_ACTIVITY_MENU_OPEN: AtomicBool = AtomicBool::new(false);
 static MUSIC_CARD_HOVERED: AtomicBool = AtomicBool::new(false);
 static MUSIC_ANIMATING: AtomicBool = AtomicBool::new(false);
 static MUSIC_PLAYING: AtomicBool = AtomicBool::new(false);
@@ -67,7 +65,6 @@ static REDRAW_QUEUED: AtomicBool = AtomicBool::new(false);
 static MUSIC_TICKER_WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
 static MUSIC_ICONS_REGISTERED: OnceLock<()> = OnceLock::new();
 static MUSIC_HOVER_ANIM: Mutex<Option<HoverAnimState>> = Mutex::new(None);
-static SPOTIFY_SHARE_ENABLED: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "macos")]
 static SPOTIFY_POLLER_STARTED: AtomicBool = AtomicBool::new(false);
 static SPOTIFY_STATE: Mutex<Option<MusicPlayerState>> = Mutex::new(None);
@@ -530,12 +527,8 @@ fn locate_danger(image: &Image, control: usize) -> Result<usize, String> {
 }
 
 // ---------------------------------------------------------------------------
-// Native bridge API for JS plugins (MusicControls + GameActivityToggle)
+// Native bridge API for JS plugins (MusicControls)
 // ---------------------------------------------------------------------------
-
-pub fn set_game_activity_spotify_share(enabled: bool) {
-    SPOTIFY_SHARE_ENABLED.store(enabled, Ordering::Release);
-}
 
 pub fn spotify_state_json() -> Value {
     ensure_spotify_poller();
@@ -1022,7 +1015,7 @@ fn on_music_action_with_app(action: &'static str, app: *mut c_void) {
 }
 
 // ---------------------------------------------------------------------------
-// 1:1 MusicControls player card + GameActivityToggle right-click popover
+// 1:1 MusicControls player card
 // ---------------------------------------------------------------------------
 
 fn render_music_control_btn(
@@ -1426,140 +1419,37 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
     wrapper
 }
 
-fn on_user_area_right_click(arg: &'static str, app: *mut c_void) {
+fn on_user_area_right_click(arg: &'static str, _app: *mut c_void) {
     let mut parts = arg.splitn(3, '\x1f');
     let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
         return;
     };
-    if owner == "GameActivityToggle" {
-        let now_open = !GAME_ACTIVITY_MENU_OPEN.load(Ordering::Acquire);
-        GAME_ACTIVITY_MENU_OPEN.store(now_open, Ordering::Release);
-        crate::bridge::dispatch_event(
-            "equicord:extension-context",
-            json!({ "slot": slot, "owner": owner, "id": id, "open": now_open }),
-        );
-        Gpui::notify_current_view(app);
-    } else {
-        crate::bridge::dispatch_event(
-            "equicord:extension-context",
-            json!({ "slot": slot, "owner": owner, "id": id }),
-        );
-    }
-}
-
-fn dismiss_game_activity_menu(app: *mut c_void) {
-    if GAME_ACTIVITY_MENU_OPEN.swap(false, Ordering::AcqRel) {
-        Gpui::notify_current_view(app);
-    }
-}
-
-fn on_spotify_share_click(_arg: &'static str, app: *mut c_void) {
-    let next = !SPOTIFY_SHARE_ENABLED.load(Ordering::Acquire);
-    SPOTIFY_SHARE_ENABLED.store(next, Ordering::Release);
-    GAME_ACTIVITY_MENU_OPEN.store(false, Ordering::Release);
     crate::bridge::dispatch_event(
-        "equicord:extension-action",
-        json!({
-            "slot": "user_area",
-            "owner": "GameActivityToggle",
-            "id": "game-activity-toggle",
-            "action": "toggle-spotify",
-            "value": if next { "true" } else { "false" },
-        }),
+        "equicord:extension-context",
+        json!({ "slot": slot, "owner": owner, "id": id }),
     );
-    Gpui::notify_current_view(app);
-}
-
-fn render_game_activity_popover(g: &Gpui) -> Div {
-    let checked = SPOTIFY_SHARE_ENABLED.load(Ordering::Acquire);
-
-    // Checkbox matching Discord Stable's `"Share Spotify Activity [ ]"` right-click popover.
-    let checkbox = g.style(g.flex(g.div()), |style| {
-        style.px::<2>(style.layout.size, 20.0);
-        style.flex_shrink(0.0);
-        style.put(style.layout.align_items, 4u8);
-        style.put(style.layout.justify_content, 4u8);
-        style.px::<4>(style.layout.corner_radii, 4.0);
-        if checked {
-            style.background([0.653, 0.86, 0.65, 1.0]);
-        } else {
-            style.border();
-        }
-    });
-    let checkbox = if checked {
-        let tick = g.hover_icon(
-            "icons/CheckmarkSmallBold.svg",
-            14.0,
-            [0.0, 0.0, 1.0, 1.0],
-            [0.0, 0.0, 1.0, 1.0],
-        );
-        g.child(checkbox, tick)
-    } else {
-        checkbox
-    };
-
-    let row_inner = g.style(g.flex(g.div()), |style| {
-        style.width(1.0);
-        style.px::<1>(style.layout.padding, 9.0);
-        style.px::<1>(style.layout.padding + 8, 12.0);
-        style.px::<1>(style.layout.padding + 16, 9.0);
-        style.px::<1>(style.layout.padding + 24, 12.0);
-        style.px::<2>(style.layout.gap, 12.0);
-        style.put(style.layout.align_items, 4u8);
-        style.put(style.layout.justify_content, 6u8); // SpaceBetween
-        style.px::<4>(style.layout.corner_radii, 6.0);
-        style.background([0.65, 0.07, 0.14, 0.98]);
-    });
-    let row_inner = g.hover_background(row_inner, [0.65, 0.09, 0.22, 1.0]);
-    let row_inner = g.attach_left_click(row_inner, "gat:toggle-spotify", on_spotify_share_click);
-    let label = g.text("Share Spotify Activity", 14.0, 500.0, [0.0, 0.0, 0.96, 1.0]);
-    let item = g.child(g.child(row_inner, label), checkbox);
-
-    let card = g.style(g.flex_col(g.flex(g.div())), |style| {
-        style.put(style.layout.position, 1u8);
-        style.px::<1>(style.layout.inset + 16, 62.0); // bottom: directly above account bar
-        style.px::<1>(style.layout.inset + 8, 12.0); // right
-        style.px::<1>(style.layout.size, 236.0);
-        style.px::<4>(style.layout.padding, 6.0);
-        style.px::<4>(style.layout.corner_radii, 10.0);
-        style.background([0.66, 0.08, 0.07, 0.99]);
-        style.border();
-    });
-    g.child(card, item)
 }
 
 /// Appends any active above-panel cards (`MusicControls` Spotify/Tidal player + synced lyrics)
-/// and the floating `GameActivityToggle` right-click `"Share Spotify Activity"` popover directly
-/// onto `UserPanels`'s own live `Div` — leaving Phoenix's native `justjxke` account bar 100%
+/// directly onto `UserPanels`'s own live `Div` — leaving Phoenix's native `justjxke` account bar 100%
 /// untouched in place.
 #[cfg(target_arch = "aarch64")]
 pub fn attach_user_panels_overlays(orig_any: [u64; 4], app: *mut c_void) {
-    let Some((music, popover_open)) = pending_overlays(app) else {
+    let Some((track, show_player, show_lyrics)) = pending_overlays(app) else {
         return;
     };
     let g = Gpui;
-    if let Some((track, show_player, show_lyrics)) = music {
-        let _ = g.append_to_any_div(orig_any, || build_music_player_div(&g, track, show_player, show_lyrics));
-    }
-    if popover_open {
-        let _ = g.append_deferred_overlay_to_any_div(
-            orig_any,
-            || render_game_activity_popover(&g),
-            Some(dismiss_game_activity_menu),
-        );
-    }
+    let _ = g.append_to_any_div(orig_any, || build_music_player_div(&g, track, show_player, show_lyrics));
 }
 
-fn pending_overlays(app: *mut c_void) -> Option<(Option<ActiveTrack>, bool)> {
+fn pending_overlays(app: *mut c_void) -> Option<ActiveTrack> {
     if !app.is_null() {
         LAST_USER_PANELS_APP.store(app as usize, Ordering::Release);
     }
     if !gpui::is_ready() {
         return None;
     }
-    let music = active_music_track();
-    let popover_open = GAME_ACTIVITY_MENU_OPEN.load(Ordering::Acquire);
-    (music.is_some() || popover_open).then_some((music, popover_open))
+    active_music_track()
 }
 
 // ---------------------------------------------------------------------------
@@ -1619,7 +1509,7 @@ fn user_area_row(g: &Gpui) -> Option<Div> {
         style.put(style.layout.align_items, 4u8); // Center
     });
 
-    for entry in entries.iter().take(MAX_USER_AREA_BUTTONS) {
+    for entry in &entries {
         row = g.child(row, user_area_button(g, entry));
     }
     Some(row)
@@ -1652,7 +1542,13 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
     let disabled = entry.meta["disabled"].as_bool().unwrap_or(false);
     let click: fn(&'static str) = if disabled { |_| {} } else { on_user_area_click };
     let btn = if let (Some(icon_path), false) = (icon, show_label) {
-        let tooltip = intern(&short_label(entry, 32));
+        let tooltip = if settings_model::get_or("plugins.Declutter.enabled", false)
+            && settings_model::get_or("plugins.Declutter.removeButtonTooltips", false)
+        {
+            ""
+        } else {
+            intern(&short_label(entry, 32))
+        };
         let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
         let danger = DANGER.load(Ordering::Relaxed);
         let (color, hover) = if entry.meta["redGlow"].as_bool() == Some(true) && danger != 0 {
@@ -1670,7 +1566,7 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
         let variant = Gpui::slot_button_variant(&entry.meta);
         g.button_for_icon(g.div(), arg, label, variant, 0, icon, click)
     };
-    if disabled {
+    let btn = if disabled {
         g.style(btn, |style| {
             style.put(style.layout.opacity, 1u32);
             style.put(style.layout.opacity + 4, 0.5f32);
@@ -1679,7 +1575,8 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
         g.attach_right_click(btn, arg, on_user_area_right_click)
     } else {
         btn
-    }
+    };
+    crate::plugin_api::button_menu::attach(g, btn, entry, crate::plugin_api::button_menu::Placement::Above(32.0))
 }
 
 extern "C" fn eq_user_area_post(out: *mut [[u64; 4]; 2]) {
@@ -1824,9 +1721,7 @@ fn add_plugin_buttons(parent: &mut usize) {
     let Some(inline) = INLINE.get().filter(|_| gpui::is_ready()) else {
         return;
     };
-    let count = crate::plugin_api::extensions::visible_by_priority("user_area")
-        .len()
-        .min(MAX_USER_AREA_BUTTONS);
+    let count = crate::plugin_api::extensions::visible_by_priority("user_area").len();
     // SAFETY: make_mut and push are the ones the account row's child call makes, the Rc is laid out like
     // Phoenix's Rc<dyn _> with our table, and Phoenix frees it with its own allocator.
     unsafe {
@@ -1970,7 +1865,7 @@ extern "C-unwind" fn panels_child_detour(out: *mut Div, host: *mut Div, child: u
 
 #[cfg(target_arch = "x86_64")]
 fn attach_overlays(out: *mut Div) {
-    let Some((music, popover_open)) = pending_overlays(core::ptr::null_mut()) else {
+    let Some((track, show_player, show_lyrics)) = pending_overlays(core::ptr::null_mut()) else {
         return;
     };
     let g = Gpui;
@@ -1978,12 +1873,7 @@ fn attach_overlays(out: *mut Div) {
     // SAFETY: the original wrote the Div to `out`, and it moves out of `out` and back into it.
     let mut host = unsafe { out.read_unaligned() };
     host = g.style(host, |style| style.put(style.layout.overflow, [0u8; 2]));
-    if let Some((track, show_player, show_lyrics)) = music {
-        host = g.child(host, build_music_player_div(&g, track, show_player, show_lyrics));
-    }
-    if popover_open {
-        host = g.deferred_overlay(host, render_game_activity_popover(&g), Some(dismiss_game_activity_menu));
-    }
+    host = g.child(host, build_music_player_div(&g, track, show_player, show_lyrics));
     // SAFETY: as above.
     unsafe { out.write_unaligned(host) };
     Gpui::leave_render_guard();

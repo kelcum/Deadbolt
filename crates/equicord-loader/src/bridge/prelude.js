@@ -9,6 +9,7 @@
     const localWsCallbacks = new Map();
     const contextMenuHandlers = new Map();
     const extensionHandlers = new Map();
+    const buttonMenus = new Map();
     const modalConfirmHandlers = new Map();
     const noticeCallbacks = new Map();
     const audioProcessors = new Map();
@@ -21,6 +22,7 @@
     let nextBadgeKey = 1;
     let badgesListening = false;
     let decoratorsListening = false;
+    let menusListening = false;
     let nextModalId = 1;
     let plugin = null;
 
@@ -1230,6 +1232,34 @@
                 }
                 return ev;
             };
+            const menuItems = items => {
+                const list = typeof items === "function" ? guard("ui-menu", items) : items;
+                return Array.isArray(list) ? list.filter(item => item && item.id != null) : [];
+            };
+            const sendMenu = (slot, target, id, items) => {
+                const menu = menuItems(items).map(item => ({
+                    id: String(item.id),
+                    label: String(item.label ?? item.id),
+                    ...(typeof item.checked === "boolean" ? { checked: item.checked } : {}),
+                    ...(item.disabled ? { disabled: true } : {}),
+                    ...(item.dontCloseOnAction ? { dontCloseOnAction: true } : {}),
+                }));
+                return Boolean(JSON.parse(host.extensionOp("update", JSON.stringify({
+                    slot,
+                    target,
+                    id,
+                    patch: { menu: menu.length ? menu : null },
+                }))).ok);
+            };
+            const clickMenu = payload => {
+                if (!payload || payload.owner !== manifest.name) return;
+                const target = String(payload.target ?? "");
+                const items = buttonMenus.get(`${payload.slot}\0${target}\0${payload.id}`);
+                if (!items) return;
+                const item = menuItems(items).find(item => String(item.id) === payload.item);
+                if (typeof item?.action === "function") guard(`ui-menu:${payload.slot}:${payload.id}`, () => item.action(enrichClick(payload)));
+                if (payload.open && typeof items === "function") sendMenu(payload.slot, target, payload.id, items);
+            };
             const makeSlot = slot => Object.freeze({
                 add(id, meta = {}, target = "") {
                     const itemId = String(id);
@@ -1346,6 +1376,16 @@
                 },
                 list(target = "") {
                     return JSON.parse(host.extensionOp("list", JSON.stringify({ slot, target: String(target ?? "") })));
+                },
+                openMenu(id, items, target = "") {
+                    const itemId = String(id);
+                    const tgt = String(target ?? "");
+                    buttonMenus.set(`${slot}\0${tgt}\0${itemId}`, items);
+                    if (!menusListening) {
+                        menusListening = true;
+                        listen("after")("equicord:extension-menu", clickMenu);
+                    }
+                    return sendMenu(slot, tgt, itemId, items);
                 },
             });
             const bindContextMenu = (key, target, itemId, parentHandler, childHandlers) => {
@@ -2110,6 +2150,8 @@
             localWsCallbacks.clear();
             contextMenuHandlers.clear();
             extensionHandlers.clear();
+            buttonMenus.clear();
+            menusListening = false;
             modalConfirmHandlers.clear();
             noticeCallbacks.clear();
             for (const key of [...audioProcessors.keys()]) equicord.audio.removeAudioProcessor(key);

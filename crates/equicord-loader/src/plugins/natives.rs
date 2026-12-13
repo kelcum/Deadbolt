@@ -581,12 +581,6 @@ fn set_external_music_state(args: &Value) -> Result<Value, String> {
     Ok(Value::Bool(true))
 }
 
-fn set_game_activity_spotify_share(args: &Value) -> Result<Value, String> {
-    let enabled = args[0].as_bool().unwrap_or(false);
-    crate::plugin_api::user_area::set_game_activity_spotify_share(enabled);
-    Ok(Value::Bool(true))
-}
-
 pub fn register_os() {
     register("speak", speak);
     register("openExternal", open_external);
@@ -600,7 +594,6 @@ pub fn register_os() {
     register("getSpotifyState", get_spotify_state);
     register("setMusicLyrics", set_music_lyrics);
     register("setExternalMusicState", set_external_music_state);
-    register("setGameActivitySpotifyShare", set_game_activity_spotify_share);
     #[cfg(any(windows, target_os = "macos"))]
     register("toggleDevTools", toggle_devtools);
 }

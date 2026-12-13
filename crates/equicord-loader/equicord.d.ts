@@ -477,7 +477,6 @@ declare namespace Equicord {
             shuffling?: boolean;
             repeating?: boolean;
         } | null): boolean;
-        setGameActivitySpotifyShare?(enabled: boolean): boolean;
         /** Turns Phoenix's mic test loopback on or off. False where it can't run, as on Linux. */
         setMicLoopback?(enabled: boolean): boolean;
         getDebugInfo?(): {
@@ -619,6 +618,8 @@ declare namespace Equicord {
         target?: string;
         action?: string;
         value?: string;
+        /** The menu item that was clicked. */
+        item?: string;
         messageId?: string;
         channelId?: string;
         guildId?: string;
@@ -681,11 +682,23 @@ declare namespace Equicord {
         [k: string]: any;
     }
 
+    interface UiMenuItem {
+        id: string;
+        label: string;
+        /** Makes it a checkbox item. Clicking one keeps the menu open. */
+        checked?: boolean;
+        disabled?: boolean;
+        dontCloseOnAction?: boolean;
+        action?: (event: UiClickEvent) => void;
+    }
+
     interface UiSlotRegistry {
         add(id: string, meta?: UiSlotMeta, target?: string): () => void;
         update(id: string, patch: Omit<UiSlotMeta, "onClick">, target?: string): boolean;
         remove(id: string, target?: string): boolean;
         list(target?: string): UiExtensionEntry[];
+        /** userArea, headerBar and serverList: opens a menu at the button. A function is asked again after a click that keeps the menu open. */
+        openMenu(id: string, items: UiMenuItem[] | (() => UiMenuItem[]), target?: string): boolean;
     }
 
     interface AppNotice {

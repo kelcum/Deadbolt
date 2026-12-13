@@ -305,12 +305,57 @@ function syncQuestButton(unclaimedCount?: number): void {
         removeBtn = ui.serverList.add("questify-button", {
             ...meta,
             onClick() {
-                void fetchQuestsAndRenderModal();
+                runQuestButtonAction(settings.store.questButtonLeftClickAction);
+            },
+            onContextMenu() {
+                runQuestButtonAction(settings.store.questButtonRightClickAction);
             },
         });
     } else {
         ui.serverList.update("questify-button", meta);
     }
+}
+
+function runQuestButtonAction(action: unknown): void {
+    if (action === "open-quests") void fetchQuestsAndRenderModal();
+    else if (action === "context-menu") ui.serverList.openMenu("questify-button", questButtonMenu);
+}
+
+function questButtonMenu(): Equicord.UiMenuItem[] {
+    const ignored = getIgnoredSet();
+    const ignorable = Array.from(questCache.values()).filter(quest =>
+        !ignored.has(String(quest?.id ?? ""))
+        && !isHiddenByRelevancy(quest)
+        && getQuestStatusGroup(quest, ignored) === "UNCLAIMED",
+    );
+    const recount = () => {
+        if (questCache.size) formatQuestsList(Array.from(questCache.values()));
+    };
+    const items: Equicord.UiMenuItem[] = [
+        {
+            id: "mark-all-ignored",
+            label: "Mark All Ignored",
+            disabled: !ignorable.length,
+            action() {
+                settings.store.ignoredQuestIDs = { questIDs: [...ignored, ...ignorable.map(quest => String(quest.id))] };
+                recount();
+            },
+        },
+        {
+            id: "reset-ignored-list",
+            label: "Reset Ignored List",
+            disabled: !ignored.size,
+            action() {
+                settings.store.ignoredQuestIDs = { questIDs: [] };
+                recount();
+            },
+        },
+    ];
+    if (activeAutoCompletes.size) {
+        items.push({ id: "clear-queue", label: "Clear Quest Queue", action: () => stopAllAutoCompletes(true) });
+    }
+    items.push({ id: "fetch-quests", label: "Fetch Quests", action: () => void pollQuests() });
+    return items;
 }
 
 function restartPollTimer(): void {

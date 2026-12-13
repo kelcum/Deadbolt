@@ -193,6 +193,7 @@ pub fn unregister(owner: &str, slot: &str, target: &str, id: &str) -> bool {
 /// Enables dynamic inline text, labels, badge counters, and `UiNode` updates without
 /// unregistering or losing click handlers.
 pub fn update(owner: &str, slot: &str, target: &str, id: &str, patch: Value) -> bool {
+    let menu = patch.get("menu").is_some();
     let mut reg = REGISTRY.write().unwrap_or_else(|e| e.into_inner());
     let Some(entry) = reg
         .iter_mut()
@@ -210,6 +211,9 @@ pub fn update(owner: &str, slot: &str, target: &str, id: &str, patch: Value) -> 
     drop(reg);
     if slot == "expression_picker" {
         crate::components::expression_picker::redraw();
+    }
+    if menu {
+        crate::components::gpui::redraw_workspace();
     }
     true
 }

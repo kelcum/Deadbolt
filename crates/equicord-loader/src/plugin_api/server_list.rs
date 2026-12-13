@@ -850,6 +850,12 @@ fn wrap(out: *mut [u64; 4], position: &str, app: usize) -> usize {
         if entry.meta["contextMenu"].as_bool().unwrap_or(false) {
             tile = g.attach_right_click(tile, arg, on_server_list_right_click);
         }
+        tile = crate::plugin_api::button_menu::attach(
+            &g,
+            tile,
+            entry,
+            crate::plugin_api::button_menu::Placement::Right(40.0),
+        );
 
         let badge = match &entry.meta["badge"] {
             serde_json::Value::Number(count) => count.as_u64().filter(|&count| count > 0).map(|count| {
