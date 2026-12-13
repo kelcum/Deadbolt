@@ -1,17 +1,10 @@
 const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native } = equicord;
 
-const SLOT_ID = "account-panel-server-profile";
 const MENU_VIEW_ID = "vc-ap-view-alternate-popout";
 const MENU_PRIORITIZE_ID = "vc-ap-prioritize-server-profile";
 
 function syncUi(): void {
     const prioritize = settings.store.prioritizeServerProfile;
-    ui.userArea.update(SLOT_ID, {
-        tooltip: prioritize ? "Server Profile (Prioritized)" : "View Server Profile",
-        active: prioritize,
-        color: prioritize ? "brand" : "default",
-        prioritizeServerProfile: prioritize,
-    });
     ui.contextMenus.update("account", MENU_VIEW_ID, {
         label: prioritize ? "View Account Profile" : "View Server Profile",
         icon: prioritize ? "icons/UserCircle.svg" : "icons/UserSquare.svg",
@@ -107,17 +100,6 @@ definePlugin({
     start() {
         const prioritize = settings.store.prioritizeServerProfile;
         cleanups.push(
-            ui.userArea.add(SLOT_ID, {
-                icon: "icons/UserSquare.svg",
-                tooltip: prioritize ? "Server Profile (Prioritized)" : "View Server Profile",
-                label: "Server Profile",
-                active: prioritize,
-                color: prioritize ? "brand" : "default",
-                prioritizeServerProfile: prioritize,
-                onClick(event) {
-                    void openServerProfile(event);
-                },
-            }),
             ui.contextMenus.add("account", {
                 icon: prioritize ? "icons/UserCircle.svg" : "icons/UserSquare.svg",
                 id: MENU_VIEW_ID,

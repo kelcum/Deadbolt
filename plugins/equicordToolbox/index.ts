@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, messages, notifications, styles, cloud, commands, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, notifications, styles, cloud, commands, native } = equicord;
 
 const settings = definePluginSettings({
     showPluginMenu: {
@@ -96,70 +96,4 @@ definePlugin({
         removeBtn?.();
         removeBtn = null;
     },
-
-    commands: [
-        {
-            name: "toolbox",
-            description: "Inspect active Equicord UI extension slots, notifications, themes, cloud sync, and plugins",
-            usage: "/toolbox [notifications|clearnotifs|themes|cloud|plugins]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "").toLowerCase();
-                if (sub === "notifications" || sub === "notifs") {
-                    const log = notifications.getLog();
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        log.length
-                            ? `Notification Log (${log.length}):\n${log.slice(0, 8).map(n => `• ${n.title ? `${n.title}: ` : ""}${n.body}`).join("\n")}`
-                            : "Notification Log is empty.",
-                    );
-                    return { cancel: true };
-                }
-                if (sub === "clearnotifs") {
-                    notifications.clear();
-                    messages.sendBotMessage(ctx.channelId, "Equicord Toolbox: cleared notification log.");
-                    return { cancel: true };
-                }
-                if (sub === "themes") {
-                    const themes = styles.listThemes();
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        `Themes (${themes.length}): ${themes.join(", ") || "none"} | QuickCSS: ${styles.getQuickCss().trim().length} chars`,
-                    );
-                    return { cancel: true };
-                }
-                if (sub === "cloud") {
-                    const st = cloud.status();
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        `Cloud Sync: ${st.authenticated ? (st.settingsSync ? `enabled (${st.direction})` : "authenticated, sync disabled") : "not authenticated"}${st.busy ? " (syncing...)" : ""}`,
-                    );
-                    return { cancel: true };
-                }
-                if (sub === "plugins") {
-                    if (!settings.store.showPluginMenu) {
-                        messages.sendBotMessage(ctx.channelId, "Plugins menu is hidden in EquicordToolbox settings.");
-                        return { cancel: true };
-                    }
-                    const debug = native.getDebugInfo?.();
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        debug
-                            ? `Enabled Plugins (${debug.enabledCount}/${debug.totalPlugins}): ${debug.enabledPlugins.join(", ")}`
-                            : `Equicord Toolbox: ${commands.list().length} active slash command(s).`,
-                    );
-                    return { cancel: true };
-                }
-
-                const counts = ui.counts();
-                const summary = Object.entries(counts)
-                    .map(([slot, n]) => `${slot}: ${n}`)
-                    .join(" | ");
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    summary ? `Equicord Toolbox UI slots — ${summary}` : "Equicord Toolbox: no UI extensions registered.",
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });

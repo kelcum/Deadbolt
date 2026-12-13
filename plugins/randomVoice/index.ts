@@ -15,7 +15,7 @@ const settings = definePluginSettings({
                         type: "switch",
                         id: "rv-keybind-enabled",
                         label: "Enable RandomVoice keybind",
-                        description: "Use /randomvc or the user area button to join a matching voice channel.",
+                        description: "Use the user area button to join a matching voice channel.",
                         value: Boolean(settings.store.keybindEnabled),
                         action: "toggle-keybind",
                     },
@@ -253,16 +253,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "randomvc",
-            description: "Join a random available voice channel from your cached servers",
-            usage: "/randomvc",
-            execute(ctx) {
-                joinRandomVoice(ctx.channelId);
-                return { cancel: true };
-            },
-        },
-    ],
 });

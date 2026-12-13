@@ -14,11 +14,6 @@ export const MEDIA_EXT_RE = /\.(png|jpe?g|webp|gif|mp4|webm|mov)([?#]|$)/i;
 export const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v)([?#]|$)/i;
 export const GIF_EXT_RE = /\.gif([?#]|$)/i;
 
-export function clamp(val: number, min: number, max: number, fallback: number): number {
-    const num = Number.isFinite(val) && val !== 0 ? val : fallback;
-    return Math.min(max, Math.max(min, num));
-}
-
 export function getInitialSize(
     maxW: number,
     maxH: number,

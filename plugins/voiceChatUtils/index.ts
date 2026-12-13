@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, ui, native, messages } = equicord;
+const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, ui, native } = equicord;
 
 const settings = definePluginSettings({
     waitAfter: {
@@ -35,20 +35,6 @@ function listOtherVoiceChannels(guildId: string, currentChannelId: string): Arra
     return stores.channels(guildId)
         .filter(ch => (ch?.type === 2 || ch?.type === 13) && typeof ch?.id === "string" && ch.id !== currentChannelId)
         .map(ch => ({ id: String(ch.id), name: String(ch.name || ch.id) }));
-}
-
-function resolveMoveDestination(guildId: string, currentChannelId: string, query: string): { id: string; name: string } | null {
-    const trimmed = query.trim();
-    if (!trimmed) return null;
-    if (/^\d{15,22}$/.test(trimmed)) {
-        const ch = stores.channel(trimmed);
-        return { id: trimmed, name: String(ch?.name || trimmed) };
-    }
-    const lower = trimmed.toLowerCase();
-    const candidates = listOtherVoiceChannels(guildId, currentChannelId);
-    return candidates.find(c => c.name.toLowerCase() === lower)
-        ?? candidates.find(c => c.name.toLowerCase().includes(lower))
-        ?? null;
 }
 
 function recordGuildVoiceStates(g: Record<string, any>): void {
@@ -249,11 +235,28 @@ definePlugin({
                         });
                         return;
                     }
-                    const listText = others.map(c => `- #${c.name} (${c.id})`).join("\n");
-                    ui.modals.alert(
-                        "Move all users",
-                        `Run /vcmove <channelId or name> to move all ${ctx.userIds.length} user(s) to another voice channel:\n\n${listText}`,
-                    );
+                    const modal = ui.modals.open({
+                        title: "Move all users",
+                        size: "sm",
+                        body: {
+                            type: "scroll",
+                            maxHeight: 320,
+                            gap: 6,
+                            children: others.map(c => ({
+                                type: "button",
+                                id: `move-${c.id}`,
+                                label: c.name,
+                                variant: "secondary",
+                                action: c.id,
+                            })),
+                        },
+                        onAction(action) {
+                            const dest = others.find(c => c.id === action);
+                            if (!dest) return;
+                            modal.close();
+                            void runBulkPatch(ctx.guildId, ctx.userIds, { channel_id: dest.id }, `moved to #${dest.name}`, true);
+                        },
+                    });
                 },
             },
         ];
@@ -300,112 +303,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "vcmove",
-            description: "Move all users in your current voice channel to another voice channel",
-            usage: "/vcmove <channelId|channelName>",
-            execute(ctx) {
-                const vc = getChannelVoiceContext();
-                if (!vc) {
-                    messages.sendBotMessage(ctx.channelId, "VoiceChatUtilities: join a server voice channel first.");
-                    return { cancel: true };
-                }
-                const dest = resolveMoveDestination(vc.guildId, vc.channelId, ctx.rawArgs);
-                if (!dest) {
-                    const others = listOtherVoiceChannels(vc.guildId, vc.channelId);
-                    const hint = others.length ? ` Available: ${others.map(c => `${c.name} (${c.id})`).join(", ")}` : "";
-                    messages.sendBotMessage(ctx.channelId, `VoiceChatUtilities: usage /vcmove <channelId|channelName>.${hint}`);
-                    return { cancel: true };
-                }
-                void runBulkPatch(vc.guildId, vc.userIds, { channel_id: dest.id }, `moved to #${dest.name}`, true);
-                return { cancel: true };
-            },
-        },
-        {
-            name: "vcmuteall",
-            description: "Server mute all other users in your current voice channel",
-            usage: "/vcmuteall",
-            execute(ctx) {
-                const vc = getChannelVoiceContext();
-                if (!vc) {
-                    messages.sendBotMessage(ctx.channelId, "VoiceChatUtilities: join a server voice channel first.");
-                    return { cancel: true };
-                }
-                void runBulkPatch(vc.guildId, vc.userIds, { mute: true }, "muted", false);
-                return { cancel: true };
-            },
-        },
-        {
-            name: "vcunmuteall",
-            description: "Server unmute all other users in your current voice channel",
-            usage: "/vcunmuteall",
-            execute(ctx) {
-                const vc = getChannelVoiceContext();
-                if (!vc) {
-                    messages.sendBotMessage(ctx.channelId, "VoiceChatUtilities: join a server voice channel first.");
-                    return { cancel: true };
-                }
-                void runBulkPatch(vc.guildId, vc.userIds, { mute: false }, "unmuted", false);
-                return { cancel: true };
-            },
-        },
-        {
-            name: "vcdeafenall",
-            description: "Server deafen all other users in your current voice channel",
-            usage: "/vcdeafenall",
-            execute(ctx) {
-                const vc = getChannelVoiceContext();
-                if (!vc) {
-                    messages.sendBotMessage(ctx.channelId, "VoiceChatUtilities: join a server voice channel first.");
-                    return { cancel: true };
-                }
-                void runBulkPatch(vc.guildId, vc.userIds, { deaf: true }, "deafened", false);
-                return { cancel: true };
-            },
-        },
-        {
-            name: "vcundeafenall",
-            description: "Server undeafen all other users in your current voice channel",
-            usage: "/vcundeafenall",
-            execute(ctx) {
-                const vc = getChannelVoiceContext();
-                if (!vc) {
-                    messages.sendBotMessage(ctx.channelId, "VoiceChatUtilities: join a server voice channel first.");
-                    return { cancel: true };
-                }
-                void runBulkPatch(vc.guildId, vc.userIds, { deaf: false }, "undeafened", false);
-                return { cancel: true };
-            },
-        },
-        {
-            name: "vcdisconnectall",
-            description: "Disconnect all other users in your current voice channel",
-            usage: "/vcdisconnectall",
-            execute(ctx) {
-                const vc = getChannelVoiceContext();
-                if (!vc) {
-                    messages.sendBotMessage(ctx.channelId, "VoiceChatUtilities: join a server voice channel first.");
-                    return { cancel: true };
-                }
-                void runBulkPatch(vc.guildId, vc.userIds, { channel_id: null }, "disconnected", false);
-                return { cancel: true };
-            },
-        },
-        {
-            name: "vcmentionall",
-            description: "Copy mentions for all other users in your current voice channel",
-            usage: "/vcmentionall",
-            execute(ctx) {
-                const vc = getChannelVoiceContext();
-                if (!vc) {
-                    messages.sendBotMessage(ctx.channelId, "VoiceChatUtilities: join a server voice channel first.");
-                    return { cancel: true };
-                }
-                mentionVoiceUsers(vc);
-                return { cancel: true };
-            },
-        },
-    ],
 });

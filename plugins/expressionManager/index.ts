@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, native, RestAPI } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, native, RestAPI } = equicord;
 
 const STICKER_EXT_MAP: Record<number, string> = {
     1: "png",
@@ -165,7 +165,7 @@ function registerMenus(): void {
         const copyStickerLink = async (event: Equicord.UiClickEvent) => {
             const stickers = (await collectExpressions(event)).filter(i => i.kind === "stickers" && i.formatType !== 3);
             if (!stickers.length) {
-                native.showToast?.("ExpressionManager: no sticker found in context (use /stickerurl <name>)", "warning");
+                native.showToast?.("ExpressionManager: no sticker found in context", "warning");
                 return;
             }
             native.copyToClipboard?.(stickers.map(s => s.url).join("\n"));
@@ -368,31 +368,4 @@ definePlugin({
     stop() {
         clearMenus();
     },
-
-    commands: [
-        {
-            name: "stickerurl",
-            description: "Copy CDN URL for a sticker by name or ID across cached servers",
-            usage: "/stickerurl <nameOrId>",
-            execute(ctx) {
-                const q = ctx.rawArgs.trim().toLowerCase();
-                if (!q) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /stickerurl <nameOrId>");
-                    return { cancel: true };
-                }
-                for (const g of stores.guilds()) {
-                    const stickers: any[] = Array.isArray(g?.stickers) ? g.stickers : [];
-                    const found = stickers.find(s => String(s?.id) === q || String(s?.name ?? "").toLowerCase() === q);
-                    if (found?.id) {
-                        const url = formatStickerURL(String(found.id), Number(found.format_type ?? 1), 512);
-                        native.copyToClipboard?.(url);
-                        messages.sendBotMessage(ctx.channelId, `Copied sticker URL (${found.name}): ${url}`);
-                        return { cancel: true };
-                    }
-                }
-                messages.sendBotMessage(ctx.channelId, `Sticker "${q}" not found in cached servers.`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

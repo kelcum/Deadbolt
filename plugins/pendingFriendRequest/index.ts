@@ -132,36 +132,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "cancelfriendrequest",
-            description: "List or cancel outgoing friend requests",
-            usage: "/cancelfriendrequest [userId|@mention|username]",
-            execute(ctx) {
-                const query = ctx.rawArgs.trim().replace(/^<@!?(\d+)>$/, "$1");
-                if (!query) {
-                    const list = [...outgoing.entries()].map(([id, name]) => `${name} (${id})`).join(", ");
-                    native.showToast?.(list ? `Outgoing requests: ${list}` : "No outgoing friend requests.", "info");
-                    return { cancel: true };
-                }
-                let targetId = isOutgoingFriendRequest(query) ? query : null;
-                if (!targetId) {
-                    const lower = query.toLowerCase();
-                    for (const [id, name] of outgoing) {
-                        if (name.toLowerCase() === lower) {
-                            targetId = id;
-                            break;
-                        }
-                    }
-                }
-                if (!targetId) {
-                    native.showToast?.(`No outgoing friend request found for "${query}".`, "warning");
-                    return { cancel: true };
-                }
-                cancelOutgoingFriendRequest(targetId);
-                return { cancel: true };
-            },
-        },
-    ],
 });

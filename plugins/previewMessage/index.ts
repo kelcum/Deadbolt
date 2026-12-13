@@ -5,7 +5,7 @@ let removeBtn: (() => void) | undefined;
 function preview(text?: string, channelId?: string) {
     const content = text?.trim();
     if (!content) {
-        ui.modals.alert("Message Preview", "Copy draft text to your clipboard or run /preview <message> to preview it.");
+        ui.modals.alert("Message Preview", "Copy draft text to your clipboard to preview it.");
         return;
     }
     const me = stores.me();
@@ -38,14 +38,4 @@ definePlugin({
         removeBtn?.();
         removeBtn = undefined;
     },
-
-    commands: [{
-        name: "preview",
-        description: "Preview text locally without sending it",
-        usage: "/preview <message>",
-        execute(ctx) {
-            preview(ctx.rawArgs, ctx.channelId);
-            return { cancel: true };
-        },
-    }],
 });

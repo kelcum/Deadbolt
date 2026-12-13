@@ -126,35 +126,4 @@ definePlugin({
             if (typeof ch?.id === "string") channelToGuild.delete(ch.id);
         },
     },
-
-    commands: [
-        {
-            name: "pauseinvites",
-            description: "Pause server invites indefinitely",
-            usage: "/pauseinvites [guildId]",
-            execute(ctx) {
-                const guildId = ctx.args[0] || channelToGuild.get(ctx.channelId) || stores.channel(ctx.channelId)?.guild_id;
-                if (!guildId) {
-                    native.showToast?.("PauseInvitesForever: run inside a server channel or pass a guild ID.", "warning");
-                    return { cancel: true };
-                }
-                setInvitesPaused(String(guildId), true);
-                return { cancel: true };
-            },
-        },
-        {
-            name: "resumeinvites",
-            description: "Resume paused server invites",
-            usage: "/resumeinvites [guildId]",
-            execute(ctx) {
-                const guildId = ctx.args[0] || channelToGuild.get(ctx.channelId) || stores.channel(ctx.channelId)?.guild_id;
-                if (!guildId) {
-                    native.showToast?.("PauseInvitesForever: run inside a server channel or pass a guild ID.", "warning");
-                    return { cancel: true };
-                }
-                setInvitesPaused(String(guildId), false);
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -1,4 +1,4 @@
-const { definePlugin, ui, stores, messages, RestAPI, native } = equicord;
+const { definePlugin, ui, stores, RestAPI, native } = equicord;
 
 interface ProfileResponse {
     user_profile?: { theme_colors?: number[]; };
@@ -81,18 +81,4 @@ definePlugin({
     stop() {
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "profilecolors",
-            description: "Copy a user's profile theme gradient",
-            usage: "/profilecolors [userId] [guildId]",
-            execute(ctx) {
-                const userId = ctx.args[0]?.replace(/\D/g, "") || stores.me()?.id;
-                const guildId = ctx.args[1]?.replace(/\D/g, "") || undefined;
-                void copyColors(userId, guildId).then(result => messages.sendBotMessage(ctx.channelId, result.text));
-                return { cancel: true };
-            },
-        },
-    ],
 });

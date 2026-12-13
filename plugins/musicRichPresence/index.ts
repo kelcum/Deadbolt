@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, gateway, stores, messages, RestAPI } = equicord;
+const { OptionType, definePlugin, definePluginSettings, gateway, stores, RestAPI } = equicord;
 
 const DISCORD_APP_ID = "1108588077900898414";
 const LASTFM_PLACEHOLDER_IMAGE_HASH = "2a96cbd8b46e442fc41c2b86b821562f";
@@ -609,29 +609,4 @@ definePlugin({
         appAssetMap = null;
         appAssetLoadPromise = null;
     },
-
-    commands: [
-        {
-            name: "nowplaying",
-            description: "Push a custom MusicRichPresence track to your Discord presence (artist | title [| album]) or 'clear'",
-            usage: "/nowplaying <artist> | <title> [| <album>] | clear",
-            execute(ctx) {
-                if (ctx.rawArgs.trim().toLowerCase() === "clear") {
-                    manualOverride = null;
-                    pushPresence(null, true);
-                    messages.sendBotMessage(ctx.channelId, "MusicRichPresence manual override cleared.");
-                    return { cancel: true };
-                }
-                const [artist, title, album = ""] = ctx.rawArgs.split("|").map(s => s.trim());
-                if (!artist || !title) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /nowplaying <artist> | <title> [| <album>]");
-                    return { cancel: true };
-                }
-                manualOverride = { artist, name: title, album };
-                void buildActivity(manualOverride).then(act => pushPresence(act, true));
-                messages.sendBotMessage(ctx.channelId, `MusicRichPresence updated: ${artist} — ${title}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

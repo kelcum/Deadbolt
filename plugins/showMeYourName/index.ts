@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, stores, ui, messages, native, userSettings } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, stores, ui, native, userSettings } = equicord;
 
 const CUSTOM_NICKNAMES_KEY = "SMYNCustomNicknames";
 const DEFAULT_TEMPLATE = "{custom, friend, nick} [{display}] (@{user})";
@@ -477,23 +477,32 @@ definePlugin({
                 const existing = customNicknames[userId];
                 const user = stores.user(userId);
                 const label = user?.global_name || user?.username || userId;
-                if (existing) {
-                    ui.modals.confirm({
-                        title: `SMYN Nickname — ${label}`,
-                        body: `Current custom nickname: "${existing}"\n\nUse /smyn ${userId} <new nickname> to change it, or confirm below to reset it.`,
-                        confirmText: "Reset SMYN Nickname",
-                        onConfirm() {
-                            void saveCustomNickname(userId, "").then(() => {
-                                native.showToast?.(`Reset SMYN nickname for ${label}.`, "success");
-                            });
-                        },
-                    });
-                } else {
-                    ui.modals.alert(
-                        `Add SMYN Nickname — ${label}`,
-                        `Run /smyn ${userId} <nickname> to assign a custom SMYN nickname (max 32 characters).`,
-                    );
-                }
+                let draft = existing ?? "";
+                const buildBody = (): Equicord.UiNode => ({
+                    type: "input",
+                    id: "smyn-nickname",
+                    value: draft,
+                    placeholder: label,
+                    action: "set-nickname",
+                });
+                const modal = ui.modals.open({
+                    title: existing ? "Change SMYN Nickname" : "Add SMYN Nickname",
+                    size: "sm",
+                    body: buildBody(),
+                    footer: [
+                        { id: "smyn-cancel", label: "Cancel", variant: "secondary", action: "cancel" },
+                        { id: "smyn-save", label: "Save", variant: "primary", action: "save" },
+                    ],
+                    onAction(action, value) {
+                        if (action === "set-nickname") {
+                            draft = (value ?? "").slice(0, 32);
+                            modal.update({ body: buildBody() });
+                            return;
+                        }
+                        if (action === "save") void saveCustomNickname(userId, draft);
+                        modal.close();
+                    },
+                });
             },
         });
     },
@@ -542,50 +551,4 @@ definePlugin({
             if (settings.store.reactions && rewriteMemberPrimaryName(ev?.member, Boolean(ev?.guild_id))) return ev;
         },
     },
-
-    commands: [
-        {
-            name: "smyn",
-            description: "Set, inspect, list, or reset a custom ShowMeYourName nickname for a user",
-            usage: "/smyn <list | userId> [nickname | reset]",
-            execute(ctx) {
-                const firstArg = ctx.args[0]?.trim() ?? "";
-                if (firstArg.toLowerCase() === "list") {
-                    const entries = Object.entries(customNicknames);
-                    if (!entries.length) {
-                        messages.sendBotMessage(ctx.channelId, "No custom SMYN nicknames saved.");
-                        return { cancel: true };
-                    }
-                    const lines = entries.slice(0, 30).map(([id, nick]) => {
-                        const u = stores.user(id);
-                        const label = u?.username ? `${u.username} (${id})` : id;
-                        return `• ${label}: ${nick}`;
-                    });
-                    messages.sendBotMessage(ctx.channelId, `Custom SMYN nicknames (${entries.length}):\n${lines.join("\n")}`);
-                    return { cancel: true };
-                }
-                const userId = firstArg.replace(/\D/g, "");
-                if (!userId) {
-                    const count = Object.keys(customNicknames).length;
-                    messages.sendBotMessage(ctx.channelId, `Usage: /smyn <list | userId> [nickname | reset] (${count} custom nickname(s) saved)`);
-                    return { cancel: true };
-                }
-                const rest = ctx.args.slice(1).join(" ").trim();
-                if (!rest) {
-                    const current = customNicknames[userId];
-                    messages.sendBotMessage(ctx.channelId, current ? `SMYN nickname for ${userId}: ${current}` : `No custom SMYN nickname set for ${userId}.`);
-                    return { cancel: true };
-                }
-                if (rest.toLowerCase() === "reset" || rest.toLowerCase() === "clear") {
-                    void saveCustomNickname(userId, "");
-                    messages.sendBotMessage(ctx.channelId, `Reset SMYN nickname for ${userId}.`);
-                    return { cancel: true };
-                }
-                const trimmed = rest.slice(0, 32).trim();
-                void saveCustomNickname(userId, trimmed);
-                messages.sendBotMessage(ctx.channelId, `Set SMYN nickname for ${userId} to "${trimmed}".`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

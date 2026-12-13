@@ -1,4 +1,4 @@
-const { definePlugin, storage, stores, ui, messages, native } = equicord;
+const { definePlugin, storage, stores, ui } = equicord;
 
 const STORAGE_KEY = "totals";
 const SAVE_INTERVAL_MS = 30_000;
@@ -11,7 +11,6 @@ const sessionStarts = new Map<string, number>();
 const totals = new Map<string, number>();
 let saveTimer: number | null = null;
 let unregProfileSection: (() => void) | null = null;
-let unregUserContext: (() => void) | null = null;
 
 function loadTotals(): void {
     totals.clear();
@@ -174,31 +173,11 @@ definePlugin({
                 showUserVoiceTimeModal(event.userId);
             },
         });
-
-        unregUserContext = ui.contextMenus.add("user-context", {
-            id: "vc-voice-stats",
-            label: "View Voice Time",
-            icon: "icons/Microphone.svg",
-            onClick(event) {
-                if (!event.userId) {
-                    showUserVoiceTimeModal();
-                    return;
-                }
-                const secs = getLiveSeconds(event.userId);
-                const name = resolveUserLabel(event.userId);
-                native.showToast?.(
-                    secs > 0 ? `Voice time with ${name}: ${formatDuration(secs)}` : `No recorded voice time with ${name}.`,
-                    "info",
-                );
-            },
-        });
     },
 
     stop() {
         unregProfileSection?.();
         unregProfileSection = null;
-        unregUserContext?.();
-        unregUserContext = null;
         stopTracking();
         totals.clear();
         channelOccupants.clear();
@@ -264,37 +243,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "voicestats",
-            description: "Show recorded voice time with a user or top voice companions",
-            usage: "/voicestats [userId]",
-            execute(ctx) {
-                const uid = ctx.args[0]?.replace(/^<@!?(\d+)>$/, "$1");
-                if (uid) {
-                    const secs = getLiveSeconds(uid);
-                    const name = resolveUserLabel(uid);
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        secs > 0 ? `Voice time with ${name}: ${formatDuration(secs)}` : `No recorded voice time with ${name}.`,
-                    );
-                    return { cancel: true };
-                }
-                const allIds = new Set<string>([...totals.keys(), ...sessionStarts.keys()]);
-                const ranked = Array.from(allIds)
-                    .map(id => ({ id, secs: getLiveSeconds(id) }))
-                    .filter(x => x.secs > 0)
-                    .sort((a, b) => b.secs - a.secs)
-                    .slice(0, 10);
-                if (ranked.length === 0) {
-                    messages.sendBotMessage(ctx.channelId, "VoiceStats: no recorded voice time yet.");
-                    return { cancel: true };
-                }
-                const summary = ranked.map((x, i) => `${i + 1}. ${resolveUserLabel(x.id)}: ${formatDuration(x.secs)}`).join("\n");
-                messages.sendBotMessage(ctx.channelId, `Top Voice Time:\n${summary}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

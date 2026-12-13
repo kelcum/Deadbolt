@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, storage, dataStore, native, ui, stores, localSocket, messages, styles } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, dataStore, native, ui, stores, localSocket, styles } = equicord;
 
 const CACHE_KEY = "lyricsCache";
 const DATASTORE_LYRICS_KEY = "MusicControlsLyricsCache";
@@ -638,21 +638,6 @@ async function getTrackLyrics(track: ActiveTrack, forcedProvider?: ProviderKey |
     return baseLines ?? null;
 }
 
-function formatLyricTimestamp(sec: number): string {
-    const total = Math.max(0, Math.floor(sec));
-    const m = Math.floor(total / 60);
-    const s = total % 60;
-    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-
-function parseSeekSeconds(arg: string): number {
-    if (/^\d+:\d{1,2}$/.test(arg)) {
-        const [m, s] = arg.split(":").map(Number);
-        return m * 60 + s;
-    }
-    return Number(arg);
-}
-
 function currentTrackPositionSec(track: ActiveTrack): number {
     const elapsed = track.isPlaying ? (Date.now() - track.updatedAt) : 0;
     return Math.max(0, (track.positionMs + elapsed) / 1000);
@@ -899,134 +884,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "lyrics",
-            description: "Fetch synced lyrics for the currently playing Spotify or Tidal track",
-            usage: "/lyrics [copy | full | provider <lyrica|translated|romanized>]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "").toLowerCase();
-                if (sub === "provider") {
-                    const next = (ctx.args[1] || "").toLowerCase();
-                    if (next === "lyrica" || next === "none") overrideProvider = "Lyrica";
-                    else if (next === "translated" || next === "translate") overrideProvider = "Translated";
-                    else if (next === "romanized" || next === "romanize") overrideProvider = "Romanized";
-                    else return { reply: "Usage: /lyrics provider <lyrica|translated|romanized>" };
-                    invalidateLoadedLyrics();
-                    return { reply: `Lyrics provider set to ${overrideProvider}.` };
-                }
-                const track = getActiveTrack();
-                if (!track) {
-                    return { reply: settings.store.showMusicNoteOnNoLyrics ? "♪ No active music track detected." : "No active music track detected." };
-                }
-                void getTrackLyrics(track)
-                    .then(lines => {
-                        if (tidalDestroyed) return;
-                        if (!lines?.length) {
-                            messages.sendBotMessage(
-                                ctx.channelId,
-                                settings.store.showMusicNoteOnNoLyrics
-                                    ? `♪ No lyrics found for ${track.name} — ${track.artist}.`
-                                    : `No lyrics found for ${track.name} — ${track.artist}.`,
-                            );
-                            return;
-                        }
-                        const posSec = currentLyricPositionSec(track);
-                        const activeIdx = Math.max(0, lines.findIndex((l, i) => l.time <= posSec && (i === lines.length - 1 || lines[i + 1].time > posSec)));
-                        if (sub === "copy") {
-                            const curr = lines[activeIdx]?.text;
-                            if (!curr) {
-                                messages.sendBotMessage(ctx.channelId, "No lyric text at current timestamp.");
-                                return;
-                            }
-                            native.copyToClipboard?.(curr);
-                            native.showToast?.("Lyric copied!", "success");
-                            messages.sendBotMessage(ctx.channelId, `Copied lyric: ${curr}`);
-                            return;
-                        }
-                        if (sub === "full") {
-                            const formatted = lines.slice(0, 40)
-                                .map((l, i) => `${i === activeIdx ? "▶" : " "} [${formatLyricTimestamp(l.time)}] ${l.text ?? "♪"}`);
-                            messages.sendBotMessage(ctx.channelId, `${track.name} — ${track.artist}\n${formatted.join("\n")}`);
-                            return;
-                        }
-                        const slice = lines.slice(Math.max(0, activeIdx - 2), activeIdx + 6)
-                            .map((l, idx) => {
-                                const realIdx = Math.max(0, activeIdx - 2) + idx;
-                                const text = l.text ?? "♪";
-                                return realIdx === activeIdx ? `▶ ${text}` : `  ${text}`;
-                            });
-                        messages.sendBotMessage(ctx.channelId, `${track.name} — ${track.artist}\n${slice.join("\n")}`);
-                    })
-                    .catch(() => {
-                        if (!tidalDestroyed && !settings.store.showFailedToasts) {
-                            messages.sendBotMessage(ctx.channelId, `Failed to fetch lyrics for ${track.name}.`);
-                        }
-                    });
-                return { cancel: true };
-            },
-        },
-        {
-            name: "tidal",
-            description: "Control Tidal playback over TidaLuna WebSocket",
-            usage: "/tidal <play|pause|toggle|next|prev|seek <sec|mm:ss>|shuffle|repeat|volume <1-100>>",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "").toLowerCase();
-                if (!tidalConnected) {
-                    return { reply: `Tidal WebSocket not connected (${settings.store.websocketURL}). Enable Tidal controls in settings.` };
-                }
-                if (sub === "play") {
-                    sendTidalAction({ action: "resume" });
-                    return { reply: "Tidal: resumed playback." };
-                }
-                if (sub === "pause") {
-                    sendTidalAction({ action: "pause" });
-                    return { reply: "Tidal: paused playback." };
-                }
-                if (sub === "toggle") {
-                    sendTidalAction({ action: "toggle" });
-                    return { reply: "Tidal: toggled playback." };
-                }
-                if (sub === "next") {
-                    sendTidalAction({ action: "next" });
-                    return { reply: "Tidal: skipped to next track." };
-                }
-                if (sub === "prev" || sub === "previous") {
-                    const posMs = tidalTrack ? currentTrackPositionSec(tidalTrack) * 1000 : 0;
-                    if (settings.store.previousButtonRestartsTrack && posMs > 3000) {
-                        sendTidalAction({ action: "seek", time: 0 });
-                        return { reply: "Tidal: restarted current track." };
-                    }
-                    sendTidalAction({ action: "previous" });
-                    return { reply: "Tidal: previous track." };
-                }
-                if (sub === "seek") {
-                    const sec = parseSeekSeconds(ctx.args[1] ?? "");
-                    if (!Number.isFinite(sec) || sec < 0) return { reply: "Usage: /tidal seek <seconds|mm:ss>" };
-                    sendTidalAction({ action: "seek", time: Math.round(sec) });
-                    return { reply: `Tidal: seeked to ${formatLyricTimestamp(sec)}.` };
-                }
-                if (sub === "shuffle") {
-                    tidalShuffle = !tidalShuffle;
-                    sendTidalAction({ action: "setShuffleMode", shuffle: tidalShuffle });
-                    return { reply: `Tidal: shuffle ${tidalShuffle ? "on" : "off"}.` };
-                }
-                if (sub === "repeat") {
-                    tidalRepeat = ((tidalRepeat + 1) % 3) as 0 | 1 | 2;
-                    sendTidalAction({ action: "setRepeatMode", mode: tidalRepeat });
-                    return { reply: `Tidal: repeat mode ${["off", "all", "one"][tidalRepeat]}.` };
-                }
-                if (sub === "volume") {
-                    const rawVol = Number(ctx.args[1]);
-                    if (!Number.isFinite(rawVol)) return { reply: "Usage: /tidal volume <1-100>" };
-                    const vol = Math.max(1, Math.min(100, Math.round(rawVol)));
-                    tidalVolume = vol;
-                    sendTidalAction({ action: "volume", volume: vol });
-                    return { reply: `Tidal: volume set to ${vol}%.` };
-                }
-                return { reply: "Usage: /tidal <play|pause|toggle|next|prev|seek <sec|mm:ss>|shuffle|repeat|volume <1-100>>" };
-            },
-        },
-    ],
 });

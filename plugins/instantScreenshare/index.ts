@@ -1,25 +1,6 @@
-const { OptionType, definePlugin, definePluginSettings, gateway, stores, storage, native, ui, messages } = equicord;
+const { OptionType, definePlugin, definePluginSettings, gateway, stores, storage, native } = equicord;
 
 const SOURCE_KEY = "preferredSource";
-
-let removeUserAreaBtn: (() => void) | null = null;
-let running = false;
-
-function toggleButtonState() {
-    const enabled = settings.store.toolboxManagement && settings.store.instantScreenshare;
-    return {
-        icon: "icons/ScreenStream.svg",
-        active: enabled,
-        color: enabled ? "positive" : "muted",
-        tooltip: enabled ? "Instant Screenshare: Enabled (click to toggle)" : "Instant Screenshare: Disabled (click to toggle)",
-    };
-}
-
-function refreshUserAreaButton() {
-    if (running && removeUserAreaBtn) {
-        ui.userArea.update("instant-screenshare-toggle", toggleButtonState());
-    }
-}
 
 const settings = definePluginSettings({
     streamMedia: {
@@ -85,7 +66,6 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Enables automatic screenshare feature",
         default: true,
-        onChange: refreshUserAreaButton,
     },
     keybindScreenshare: {
         type: OptionType.BOOLEAN,
@@ -103,7 +83,6 @@ const settings = definePluginSettings({
         description: "Enable/Disable Instant Screenshare",
         default: true,
         hidden: true,
-        onChange: refreshUserAreaButton,
     },
 });
 
@@ -123,12 +102,6 @@ function triggerStreamCreate(guildId: string | null, channelId: string): void {
     hasStreamed = true;
 }
 
-function triggerStreamDelete(key: string): void {
-    gateway.send(19, { stream_key: key });
-    isStreaming = false;
-    streamKey = null;
-}
-
 definePlugin({
     name: "InstantScreenshare",
     description: "Instantly screenshare when joining a voice channel with support for desktop sources, windows, and video input devices (cameras, capture cards)",
@@ -140,29 +113,24 @@ definePlugin({
     ],
     settings,
 
+    toolboxActions: {
+        "Instant Screenshare"() {
+            settings.store.toolboxManagement = !settings.store.toolboxManagement;
+            native.showToast?.(
+                `Instant Screenshare ${settings.store.toolboxManagement ? "Enabled" : "Disabled"}`,
+                "success",
+            );
+        },
+    },
+
     start() {
-        running = true;
         lastChannelId = null;
         hasStreamed = false;
         isStreaming = false;
         streamKey = null;
-        removeUserAreaBtn = ui.userArea.add("instant-screenshare-toggle", {
-            ...toggleButtonState(),
-            onClick() {
-                settings.store.toolboxManagement = !settings.store.toolboxManagement;
-                refreshUserAreaButton();
-                native.showToast?.(
-                    `Instant Screenshare ${settings.store.toolboxManagement ? "Enabled" : "Disabled"}`,
-                    "success",
-                );
-            },
-        });
     },
 
     stop() {
-        running = false;
-        removeUserAreaBtn?.();
-        removeUserAreaBtn = null;
         lastChannelId = null;
         hasStreamed = false;
         isStreaming = false;
@@ -232,35 +200,4 @@ definePlugin({
             native.showToast?.("InstantScreenshare: started stream in voice channel");
         },
     },
-
-    commands: [
-        {
-            name: "screenshare",
-            description: "Toggle instant screenshare on or off in your current voice channel",
-            usage: "/screenshare",
-            execute(ctx) {
-                const me = stores.me();
-                const vs = me?.id ? stores.voiceState(String(me.id)) : undefined;
-                const channelId = vs?.channel_id ? String(vs.channel_id) : lastChannelId;
-                if (!channelId) {
-                    messages.sendBotMessage(ctx.channelId, "InstantScreenshare: join a voice channel first.");
-                    return { cancel: true };
-                }
-                const ch = stores.channel(channelId);
-                if (ch?.type === 13) {
-                    messages.sendBotMessage(ctx.channelId, "InstantScreenshare: cannot screenshare in a Stage channel.");
-                    return { cancel: true };
-                }
-                if (isStreaming && streamKey) {
-                    triggerStreamDelete(streamKey);
-                    native.showToast?.("InstantScreenshare: stopped stream", "info");
-                    return { cancel: true };
-                }
-                const guildId: string | null = vs?.guild_id ?? ch?.guild_id ?? null;
-                triggerStreamCreate(guildId, channelId);
-                native.showToast?.("InstantScreenshare: started stream in voice channel", "success");
-                return { cancel: true };
-            },
-        },
-    ],
 });

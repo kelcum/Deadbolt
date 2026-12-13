@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, storage, stores, styles, RestAPI, messages, native, ui } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, stores, styles, RestAPI, native, ui } = equicord;
 
 const STATUS_PRESETS_CSS = `
 .vc-sp-disabled {
@@ -110,7 +110,7 @@ const settings = definePluginSettings({
             const map = loadPresets();
             const entries = Object.entries(map);
             const children: Equicord.UiNode[] = [
-                { type: "heading", title: "Saved Status Presets", description: "Save custom statuses and apply them here or with /status <preset>." },
+                { type: "heading", title: "Saved Status Presets", description: "Save custom statuses and apply them here." },
                 {
                     type: "row",
                     gap: 8,
@@ -240,7 +240,7 @@ definePlugin({
                 const [firstName, firstPreset] = entries[0];
                 ui.modals.confirm({
                     title: "Status Presets",
-                    body: `${lines.join("\n")}\n\nUse /status <name> to apply any preset.`,
+                    body: lines.join("\n"),
                     confirmText: `Apply "${firstName}"`,
                     onConfirm() {
                         applyPreset(firstName, firstPreset);
@@ -261,60 +261,4 @@ definePlugin({
         draftStatus = "online";
         draftClearAfter = "NEVER";
     },
-
-    commands: [
-        {
-            name: "status",
-            description: "Apply a saved status preset, save/delete presets, clear custom status, or list presets",
-            usage: "<preset|list|clear|save <name> <text>|delete <name>>",
-            execute(ctx) {
-                const name = ctx.rawArgs.trim();
-                const presets = loadPresets();
-                if (!name || name.toLowerCase() === "list") {
-                    const keys = Object.keys(presets);
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        keys.length
-                            ? `Saved status presets: ${keys.join(", ")}`
-                            : "No status presets saved yet. Add them in StatusPresets settings.",
-                    );
-                    return { cancel: true };
-                }
-                if (name.toLowerCase() === "clear") {
-                    RestAPI.patch({ url: "/users/@me/settings", body: { custom_status: null } })
-                        .then(() => native.showToast?.("Cleared custom status.", "success"))
-                        .catch(() => native.showToast?.("Failed to clear custom status.", "critical"));
-                    return { cancel: true };
-                }
-                const [sub, key, ...rest] = ctx.args;
-                if (sub?.toLowerCase() === "save" && key) {
-                    const text = rest.join(" ").trim();
-                    presets[key] = {
-                        text,
-                        status: stores.status()?.status || "online",
-                    };
-                    savePresets(presets);
-                    native.showToast?.("Successfully Saved Status", "success");
-                    return { cancel: true };
-                }
-                if (sub?.toLowerCase() === "delete" && key) {
-                    if (presets[key]) {
-                        delete presets[key];
-                        savePresets(presets);
-                        native.showToast?.(`Deleted status preset "${key}".`, "success");
-                    } else {
-                        native.showToast?.(`StatusPresets: unknown preset "${key}".`, "warning");
-                    }
-                    return { cancel: true };
-                }
-                const preset = presets[name];
-                if (!preset) {
-                    native.showToast?.(`StatusPresets: unknown preset "${name}".`, "warning");
-                    return { cancel: true };
-                }
-                applyPreset(name, preset);
-                return { cancel: true };
-            },
-        },
-    ],
 });

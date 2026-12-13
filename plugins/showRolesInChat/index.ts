@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, storage, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, storage, native } = equicord;
 
 const HIDDEN_ROLES_KEY = "hidden-role-ids";
 const MAX_MESSAGE_DECOS = 200;
@@ -372,55 +372,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "chatroles",
-            description: "Show a user's highest role in the current server, or hide/show a role ID",
-            usage: "/chatroles [userId | hide <roleId> | show <roleId> | clear] [guildId]",
-            execute(ctx) {
-                const sub = ctx.args[0]?.toLowerCase() ?? "";
-                if (sub === "hide" || sub === "show") {
-                    const roleId = ctx.args[1]?.replace(/\D/g, "") ?? "";
-                    if (!roleId) {
-                        messages.sendBotMessage(ctx.channelId, `Usage: /chatroles ${sub} <roleId>`);
-                        return { cancel: true };
-                    }
-                    const hidden = getHiddenRoleIds();
-                    if (sub === "hide") setHiddenRoleIds([...hidden, roleId]);
-                    else setHiddenRoleIds(hidden.filter(id => id !== roleId));
-                    messages.sendBotMessage(ctx.channelId, `${sub === "hide" ? "Hid" : "Unhid"} role ${roleId} in chat.`);
-                    return { cancel: true };
-                }
-                if (sub === "clear") {
-                    setHiddenRoleIds([]);
-                    messages.sendBotMessage(ctx.channelId, "Unhid all roles in chat.");
-                    return { cancel: true };
-                }
-
-                const userId = ctx.args[0]?.replace(/\D/g, "") || stores.me()?.id || "";
-                const guildId = ctx.args[1] || stores.channel(ctx.channelId)?.guild_id;
-                const { guild, roles } = getGuildMemberRoles(userId, guildId ? String(guildId) : undefined);
-                if (!userId || !guild) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /chatroles <userId> [guildId]");
-                    return { cancel: true };
-                }
-                const user = stores.user(userId);
-                if (user?.bot && !settings.store.showBots) {
-                    messages.sendBotMessage(ctx.channelId, `Bot roles are hidden (enable showBots in settings).`);
-                    return { cancel: true };
-                }
-                const hidden = new Set(getHiddenRoleIds());
-                const visible = roles.filter(r => !hidden.has(String(r.id)));
-                if (!visible.length) {
-                    messages.sendBotMessage(ctx.channelId, `No visible roles cached for user ${userId} in ${guild.name || guildId}.`);
-                } else {
-                    const hiddenCount = roles.length - visible.length;
-                    const suffix = hiddenCount > 0 ? `, ${hiddenCount} hidden` : "";
-                    messages.sendBotMessage(ctx.channelId, `Highest role for ${userId}: ${visible[0].name} (${roles.length} role(s) total${suffix}).`);
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

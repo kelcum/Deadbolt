@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, RestAPI, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native } = equicord;
 
 const settings = definePluginSettings({
     includePings: {
@@ -97,7 +97,7 @@ definePlugin({
             hideButtonIfNoReply: settings.store.hideButtonIfNoReply,
             async onClick(event) {
                 if (!event.channelId || !event.messageId) {
-                    native.showToast?.("FindReply: hover a message first or use /findreply <id>", "info");
+                    native.showToast?.("FindReply: hover a message first", "info");
                     return;
                 }
                 const target = await getContextMessage(event);
@@ -153,34 +153,4 @@ definePlugin({
         removePopover?.();
         removePopover = null;
     },
-
-    commands: [
-        {
-            name: "findreply",
-            description: "Find the earliest cached reply to a message in this channel",
-            usage: "/findreply <messageId>",
-            execute(ctx) {
-                const targetId = (ctx.args[0] || "").trim();
-                if (!targetId) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /findreply <messageId>");
-                    return { cancel: true };
-                }
-                const replies = findReplies(ctx.channelId, targetId);
-                if (!replies.length) {
-                    messages.sendBotMessage(ctx.channelId, `No cached reply found for message ${targetId}.`);
-                    return { cancel: true };
-                }
-                const guildId = stores.channel(ctx.channelId)?.guild_id || "@me";
-                const url = `https://discord.com/channels/${guildId}/${ctx.channelId}/${replies[0].id}`;
-                native.copyToClipboard?.(url);
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    replies.length === 1
-                        ? `Earliest reply to ${targetId}: ${url}`
-                        : `Earliest of ${replies.length} replies to ${targetId}: ${url}`,
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });

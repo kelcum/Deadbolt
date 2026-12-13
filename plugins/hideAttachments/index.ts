@@ -234,38 +234,4 @@ definePlugin({
         MESSAGE_CREATE: hideIncomingMedia,
         MESSAGE_UPDATE: hideIncomingMedia,
     },
-
-    commands: [
-        {
-            name: "hidemedia",
-            description: "Toggle hiding attachments and embeds on a specific message ID",
-            usage: "/hidemedia <messageId>",
-            execute(ctx) {
-                const messageId = ctx.args[0];
-                if (!messageId) return { reply: "Usage: /hidemedia <messageId>" };
-                const cached = stores.message(ctx.channelId, messageId);
-                if (!cached) {
-                    if (hiddenIds.has(messageId)) {
-                        hiddenIds.delete(messageId);
-                        snapshots.delete(messageId);
-                        detachHiddenAccessory(messageId);
-                        messages.updateMessage(ctx.channelId, messageId, { __equicordHideMedia: false });
-                        void persist();
-                        messages.sendBotMessage(ctx.channelId, "Restored message media.");
-                    } else {
-                        hiddenIds.add(messageId);
-                        attachHiddenAccessory(ctx.channelId, messageId);
-                        messages.updateMessage(ctx.channelId, messageId, { __equicordHideMedia: true });
-                        void persist();
-                        messages.sendBotMessage(ctx.channelId, "Media Hidden.");
-                    }
-                    return { cancel: true };
-                }
-                void toggleMedia(ctx.channelId, messageId)
-                    .then(result => { if (active) messages.sendBotMessage(ctx.channelId, result); })
-                    .catch(() => { if (active) messages.sendBotMessage(ctx.channelId, "Could not save the media preference."); });
-                return { cancel: true };
-            },
-        },
-    ],
 });

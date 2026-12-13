@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, stores, messages, native, ui, styles, RestAPI } = equicord;
+const { OptionType, definePlugin, definePluginSettings, stores, native, ui, styles, RestAPI } = equicord;
 
 const STYLE_CSS = `
 [class*="usersList"] [class*="text"] {
@@ -206,21 +206,4 @@ definePlugin({
         query = "";
         page = 0;
     },
-
-    commands: [
-        {
-            name: "blockedlist",
-            description: "Search your blocked users list by username or ID",
-            usage: "/blockedlist [query]",
-            execute(ctx) {
-                const matches = findBlocked(ctx.rawArgs);
-                const lines = matches.slice(0, 12).map(({ id, name }) => (name === id ? id : `${name} (${id})`));
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    lines.length ? `Blocked users (${matches.length}):\n${lines.join("\n")}` : "No matching blocked users.",
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });

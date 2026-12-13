@@ -1,8 +1,5 @@
 import type { GoogleFontMetadata } from "./types";
 
-export const createGoogleFontUrl = (family: string, options = ""): string =>
-    `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family).replace(/%20/g, "+")}${options}&display=swap`;
-
 export function getFontFamilyCss(fontFamily: string): string {
     const escaped = fontFamily.trim().replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
     return `"${escaped || "Arial"}", sans-serif`;
@@ -17,15 +14,6 @@ let fontsPromise: Promise<GoogleFontMetadata[]> | null = null;
 
 export function getCachedGoogleFonts(): GoogleFontMetadata[] {
     return cachedFonts ?? [];
-}
-
-export function searchCachedGoogleFonts(query: string, limit = 15): GoogleFontMetadata[] {
-    const list = cachedFonts ?? [];
-    const lower = query.trim().toLowerCase();
-    if (!lower) return list.slice(0, limit);
-    return list
-        .filter(f => f.family.toLowerCase().includes(lower) || f.displayName.toLowerCase().includes(lower))
-        .slice(0, limit);
 }
 
 export async function fetchAllGoogleFonts(): Promise<GoogleFontMetadata[]> {

@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, storage, stores, ui, RestAPI, messages, native, audio } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, stores, ui, RestAPI, native } = equicord;
 
 interface VoiceLogEntry {
     ts: number;
@@ -39,14 +39,6 @@ let selfId: string | null = null;
 let callStartTime: number | null = null;
 let unregHeaderBar: (() => void) | null = null;
 let unregContextMenu: (() => void) | null = null;
-let previewPlayer: Equicord.AudioPlayer | null = null;
-
-function disposePreviewPlayer(): void {
-    if (!previewPlayer) return;
-    try { previewPlayer.stop(); } catch {}
-    try { previewPlayer.delete(); } catch {}
-    previewPlayer = null;
-}
 
 function getEntries(): VoiceLogEntry[] {
     const raw = storage.get<unknown>(STORAGE_KEY, []);
@@ -108,13 +100,6 @@ function formatElapsedTime(startMs: number | null, eventMs: number): string | nu
     if (hours > 0) return `${hours}h ${minutes}m into the call`;
     if (minutes > 0) return `${minutes}m into the call`;
     return "start of call";
-}
-
-function formatEntryLine(entry: VoiceLogEntry): string {
-    const time = new Date(entry.ts).toTimeString().slice(0, 8);
-    const elapsed = formatElapsedTime(callStartTime, entry.ts);
-    const suffix = elapsed ? ` (${elapsed})` : "";
-    return `[${time}] ${entry.username} ${entry.detail}${suffix}`;
 }
 
 function openVoiceChannelLogModal(channelId?: string): void {
@@ -390,7 +375,6 @@ definePlugin({
 
     stop() {
         active = false;
-        disposePreviewPlayer();
         unregHeaderBar?.();
         unregHeaderBar = null;
         unregContextMenu?.();
@@ -601,53 +585,4 @@ definePlugin({
             });
         },
     },
-
-    commands: [
-        {
-            name: "vclogs",
-            description: "View, preview soundboard audio from, or clear voice channel logs",
-            usage: "/vclogs [channelId | clear | play <soundId> | download <soundId>]",
-            execute(ctx) {
-                const arg0 = (ctx.args[0] ?? "").toLowerCase();
-                if (arg0 === "clear") {
-                    const target = ctx.args[1];
-                    clearLogs(target);
-                    messages.sendBotMessage(ctx.channelId, target ? `Cleared voice logs for ${target}.` : "Cleared all voice channel logs.");
-                    return { cancel: true };
-                }
-                if (arg0 === "play" && ctx.args[1]) {
-                    const soundId = ctx.args[1].trim();
-                    if (!/^\d+$/.test(soundId)) {
-                        messages.sendBotMessage(ctx.channelId, "Invalid soundboard sound ID (expected a numeric ID).");
-                        return { cancel: true };
-                    }
-                    const vol = Number(settings.store.soundboardVolume) || 0;
-                    if (vol <= 0) {
-                        messages.sendBotMessage(ctx.channelId, "Soundboard preview volume is 0 (disabled).");
-                    } else {
-                        const url = `https://cdn.discordapp.com/soundboard-sounds/${soundId}`;
-                        disposePreviewPlayer();
-                        previewPlayer = audio.playAudio(url, { volume: vol * 100 });
-                        messages.sendBotMessage(ctx.channelId, `Previewing soundboard sound ${soundId}.`);
-                    }
-                    return { cancel: true };
-                }
-                if (arg0 === "download" && ctx.args[1]) {
-                    const soundId = ctx.args[1].trim();
-                    if (!/^\d+$/.test(soundId)) {
-                        messages.sendBotMessage(ctx.channelId, "Invalid soundboard sound ID (expected a numeric ID).");
-                        return { cancel: true };
-                    }
-                    const url = `https://cdn.discordapp.com/soundboard-sounds/${soundId}`;
-                    native.openExternal?.(url);
-                    native.copyToClipboard?.(url);
-                    messages.sendBotMessage(ctx.channelId, `Soundboard URL (${settings.store.soundboardFileType}): ${url}`);
-                    return { cancel: true };
-                }
-                const targetChannelId = ctx.args[0] || undefined;
-                openVoiceChannelLogModal(targetChannelId);
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -1,4 +1,4 @@
-const { definePlugin, dataStore, stores, messages, native, ui } = equicord;
+const { definePlugin, dataStore, stores, native, ui } = equicord;
 
 const STORE_KEY = "DraftNavigator_drafts";
 
@@ -90,7 +90,7 @@ function listDraftEntries(query = ""): DraftEntry[] {
 function openDraftNavigator(): void {
     const entries = listDraftEntries();
     if (!entries.length) {
-        ui.modals.alert("Draft Navigator", "No unsent drafts saved.\nUse /draft save <text> to save a channel draft.");
+        ui.modals.alert("Draft Navigator", "No unsent drafts saved.");
         return;
     }
     const lines = entries.slice(0, 15).map(d => {
@@ -145,55 +145,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "draft",
-            description: "Save, search, copy, or clear unsent channel drafts",
-            usage: "/draft <save <text> | list [query] | copy [channelId] | clear [all|channelId]>",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "list").toLowerCase();
-                const rest = ctx.args.slice(1).join(" ").trim();
-                if (sub === "save" && rest) {
-                    drafts[ctx.channelId] = { content: rest, timestamp: Date.now() };
-                    void dataStore.set(STORE_KEY, drafts);
-                    messages.sendBotMessage(ctx.channelId, `Saved draft for <#${ctx.channelId}> (${rest.length} chars).`);
-                } else if (sub === "copy") {
-                    const targetChannel = rest.replace(/\D/g, "") || ctx.channelId;
-                    const entry = drafts[targetChannel];
-                    if (!entry) {
-                        messages.sendBotMessage(ctx.channelId, `No saved draft for <#${targetChannel}>.`);
-                    } else {
-                        native.copyToClipboard?.(entry.content);
-                        messages.sendBotMessage(ctx.channelId, `Copied draft from <#${targetChannel}> (${entry.content.length} chars).`);
-                    }
-                } else if (sub === "clear") {
-                    if (rest.toLowerCase() === "all") {
-                        drafts = {};
-                        void dataStore.set(STORE_KEY, drafts);
-                        messages.sendBotMessage(ctx.channelId, "Cleared all saved drafts.");
-                    } else {
-                        const targetChannel = rest.replace(/\D/g, "") || ctx.channelId;
-                        delete drafts[targetChannel];
-                        void dataStore.set(STORE_KEY, drafts);
-                        messages.sendBotMessage(ctx.channelId, `Cleared draft for <#${targetChannel}>.`);
-                    }
-                } else {
-                    const q = sub === "list" ? rest : ctx.rawArgs.trim();
-                    const entries = listDraftEntries(q);
-                    if (!entries.length) {
-                        messages.sendBotMessage(ctx.channelId, Object.keys(drafts).length ? "No matching drafts." : "No unsent drafts.");
-                        return { cancel: true };
-                    }
-                    const lines = entries.slice(0, 10).map(d => {
-                        const preview = d.content.length > 60 ? `${d.content.slice(0, 60)}…` : d.content;
-                        return `• ${d.name} (${d.location}): ${preview}`;
-                    });
-                    native.copyToClipboard?.(entries[0].content);
-                    messages.sendBotMessage(ctx.channelId, `Saved drafts (${entries.length}):\n${lines.join("\n")}`);
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -1,15 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, files, ui, stores, notifications, messages, native } = equicord;
-
-interface CachedMsg {
-    id: string;
-    author: { id: string; username: string; discriminator?: string; global_name?: string; };
-    content: string;
-    timestamp: string;
-    attachments: { filename?: string; url?: string; }[];
-    embeds: { title?: string; description?: string; url?: string; }[];
-}
+const { OptionType, definePlugin, definePluginSettings, files, ui, stores, notifications, native } = equicord;
 
 interface ContactEntry {
     id: string;
@@ -18,8 +9,6 @@ interface ContactEntry {
     discriminator: string;
 }
 
-const MAX_PER_CHANNEL = 200;
-const channelHistory = new Map<string, CachedMsg[]>();
 const contacts = new Map<string, ContactEntry>();
 
 let removeMessageMenu: (() => void) | null = null;
@@ -189,7 +178,6 @@ definePlugin({
         removeMessageMenu = null;
         removeContactsBtn?.();
         removeContactsBtn = null;
-        channelHistory.clear();
         contacts.clear();
     },
 
@@ -241,107 +229,5 @@ definePlugin({
         RELATIONSHIP_REMOVE(r: Record<string, any>) {
             if (typeof r?.id === "string") contacts.delete(r.id);
         },
-        MESSAGE_CREATE(msg: Record<string, any>) {
-            if (typeof msg?.channel_id !== "string" || typeof msg?.id !== "string") return;
-            let list = channelHistory.get(msg.channel_id);
-            if (!list) {
-                list = [];
-                channelHistory.set(msg.channel_id, list);
-            }
-            list.push({
-                id: msg.id,
-                author: {
-                    id: String(msg.author?.id ?? ""),
-                    username: String(msg.author?.username ?? "Unknown"),
-                    discriminator: String(msg.author?.discriminator ?? "0"),
-                    global_name: typeof msg.author?.global_name === "string" ? msg.author.global_name : undefined,
-                },
-                content: typeof msg.content === "string" ? msg.content : "",
-                timestamp: typeof msg.timestamp === "string" ? msg.timestamp : new Date().toISOString(),
-                attachments: Array.isArray(msg.attachments) ? msg.attachments : [],
-                embeds: Array.isArray(msg.embeds) ? msg.embeds : [],
-            });
-            if (list.length > MAX_PER_CHANNEL) list.shift();
-        },
-        MESSAGE_UPDATE(msg: Record<string, any>) {
-            if (typeof msg?.channel_id !== "string" || typeof msg?.id !== "string") return;
-            const list = channelHistory.get(msg.channel_id);
-            if (!list) return;
-            const existing = list.find(m => m.id === msg.id);
-            if (!existing) return;
-            if (typeof msg.content === "string") existing.content = msg.content;
-            if (Array.isArray(msg.attachments)) existing.attachments = msg.attachments;
-            if (Array.isArray(msg.embeds)) existing.embeds = msg.embeds;
-        },
-        MESSAGE_DELETE(msg: Record<string, any>) {
-            if (typeof msg?.channel_id !== "string" || typeof msg?.id !== "string") return;
-            const list = channelHistory.get(msg.channel_id);
-            if (!list) return;
-            const idx = list.findIndex(m => m.id === msg.id);
-            if (idx >= 0) list.splice(idx, 1);
-        },
     },
-
-    commands: [
-        {
-            name: "export",
-            description: "Export recent cached messages in this channel to a file",
-            usage: "/export [limit]",
-            execute(ctx) {
-                const limit = Math.max(1, Math.min(MAX_PER_CHANNEL, Number(ctx.args[0]) || 50));
-                const byId = new Map<string, Record<string, any>>();
-                for (const m of stores.messages(ctx.channelId, limit)) {
-                    if (typeof m?.id === "string") byId.set(m.id, m);
-                }
-                for (const m of channelHistory.get(ctx.channelId) ?? []) {
-                    byId.set(m.id, m);
-                }
-                const list = [...byId.values()].slice(-limit);
-                if (!list.length) {
-                    messages.sendBotMessage(ctx.channelId, "ExportMessages: no cached messages in this channel.");
-                    return { cancel: true };
-                }
-                const payload = list.map(formatMessage).join("\n\n");
-                void files
-                    .saveJson(`channel-${ctx.channelId}-messages.txt`, payload)
-                    .then(saved => {
-                        if (saved) {
-                            notifications.show({
-                                title: "Export Messages",
-                                body: `Exported ${list.length} message(s).`,
-                            });
-                        }
-                    })
-                    .catch(() => {
-                        native.showToast?.("Failed to export messages.", "critical");
-                    });
-                return { cancel: true };
-            },
-        },
-        {
-            name: "exportcontacts",
-            description: "Copy your contacts (friends, blocked, pending requests) to clipboard and optionally save JSON",
-            usage: "/exportcontacts [file]",
-            execute(ctx) {
-                if (contacts.size === 0) hydrateContactsFromStores();
-                const payload = buildContactsPayload();
-                const serialized = JSON.stringify(payload, null, 2);
-                if ((ctx.args[0] || "").toLowerCase() === "file") {
-                    void files
-                        .saveJson("discord-contacts.json", serialized)
-                        .then(saved => {
-                            if (saved) native.showToast?.(`Exported ${contacts.size} contact(s).`, "success");
-                        })
-                        .catch(() => {});
-                } else {
-                    native.copyToClipboard?.(JSON.stringify(payload));
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        `ExportMessages: copied ${payload.friendsAdded.length} friend(s), ${payload.blockedUsers.length} blocked, ${payload.incomingFriendRequests.length} incoming, ${payload.outgoingFriendRequests.length} outgoing to clipboard.`,
-                    );
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

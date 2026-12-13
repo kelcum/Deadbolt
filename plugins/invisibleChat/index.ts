@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, native, messages, stores, RestAPI } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, native, messages, RestAPI } = equicord;
 
 const URL_REGEX = /https?:\/\/[-a-zA-Z0-9@:%._+~#=]{2,256}\.[a-z]{2,6}\b[-a-zA-Z0-9@:%_+.~#?&//=]*/;
 
@@ -118,6 +118,58 @@ function attachDecryptedEmbed(msg: Record<string, any>) {
     return msg;
 }
 
+function openEncryptModal(channelId: string): void {
+    let secret = "";
+    let cover = "";
+    let password = settings.store.savedPasswords.split(",")[0]?.trim() || "password";
+    let noCover = false;
+    const buildBody = (): Equicord.UiNode => ({
+        type: "stack",
+        gap: 8,
+        children: [
+            { type: "text", text: "Secret" },
+            { type: "input", id: "ic-secret", value: secret, action: "secret" },
+            ...(noCover ? [] : [
+                { type: "text", text: "Cover (2 or more Words!!)" },
+                { type: "input", id: "ic-cover", value: cover, action: "cover" },
+            ] as Equicord.UiNode[]),
+            { type: "text", text: "Password" },
+            { type: "input", id: "ic-password", value: password, action: "password" },
+            { type: "switch", id: "ic-no-cover", label: "Don't use a Cover", value: noCover, action: "no-cover" },
+        ],
+    });
+    const modal = ui.modals.open({
+        title: "Encrypt Message",
+        size: "sm",
+        body: buildBody(),
+        footer: [
+            { id: "ic-cancel", label: "Cancel", variant: "secondary", action: "cancel" },
+            { id: "ic-send", label: "Send", variant: "primary", action: "send" },
+        ],
+        onAction(action, value) {
+            if (action === "cancel") {
+                modal.close();
+                return;
+            }
+            if (action === "send") {
+                const words = cover.trim().split(/\s+/);
+                if (!secret || (!noCover && words.length < 2)) return;
+                const hidden = encodeStego(secret, password || "password");
+                const content = noCover ? hidden : `${words[0]}${hidden} ${words.slice(1).join(" ")}`;
+                modal.close();
+                void RestAPI.post({ url: `/channels/${channelId}/messages`, body: { content } })
+                    .catch(() => native.showToast?.("InvisibleChat: could not send the message.", "danger"));
+                return;
+            }
+            if (action === "secret") secret = value ?? "";
+            if (action === "cover") cover = value ?? "";
+            if (action === "password") password = value ?? "";
+            if (action === "no-cover") noCover = value === "true";
+            modal.update({ body: buildBody() });
+        },
+    });
+}
+
 definePlugin({
     name: "InvisibleChat",
     description: "Encrypt your Messages in a non-suspicious way!",
@@ -130,11 +182,8 @@ definePlugin({
             ui.chatButtons.add("invisible-chat", {
                 icon: "icons/Lock.svg",
                 tooltip: "Encrypt Message",
-                onClick() {
-                    ui.modals.alert(
-                        "InvisibleChat — Encrypt Message",
-                        "Send an invisible encrypted message in any channel with:\n\n/encrypt <cover text> | <secret message> [| <password>]\n\nFor no cover text:\n/encrypt | <secret message> [| <password>]\n\nExample:\n/encrypt hello world | meet at 5pm\n\nTo decrypt with a non-saved password, run:\n/decrypt <message or messageId> | <password>",
-                    );
+                onClick({ channelId }) {
+                    if (channelId) openEncryptModal(channelId);
                 },
             }),
             ui.messagePopover.add("invisible-chat-decrypt", {
@@ -150,7 +199,7 @@ definePlugin({
                     }
                     const revealed = tryDecrypt(content);
                     if (revealed === null) {
-                        native.showToast?.("InvisibleChat: could not decrypt with saved passwords. Add the password in plugin settings or use /decrypt.", "warning");
+                        native.showToast?.("InvisibleChat: could not decrypt with saved passwords. Add the password in plugin settings.", "warning");
                         return;
                     }
                     if (msg?.channel_id && msg?.id) {
@@ -177,83 +226,6 @@ definePlugin({
 
     stop() {
         for (const off of cleanups.splice(0)) off();
-    },
-
-    commands: [
-        {
-            name: "encrypt",
-            description: "Send an InvisibleChat encrypted message",
-            usage: "/encrypt <cover text> | <secret message> [| <password>]",
-            execute(ctx) {
-                const raw = ctx.rawArgs;
-                const parts = raw.split("|").map(s => s.trim());
-                if (parts.length < 2 || !parts[1]) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /encrypt <cover text> | <secret message> [| <password>]");
-                    return { cancel: true };
-                }
-                const cover = parts[0];
-                const secret = parts[1];
-                const defaultPw = settings.store.savedPasswords.split(",")[0]?.trim() || "password";
-                const pw = parts[2] || defaultPw;
-                const hidden = encodeStego(secret, pw);
-                if (!cover) return { content: hidden };
-                const spaceIdx = cover.indexOf(" ");
-                return {
-                    content: spaceIdx !== -1
-                        ? cover.slice(0, spaceIdx) + hidden + cover.slice(spaceIdx)
-                        : cover + hidden,
-                };
-            },
-        },
-        {
-            name: "decrypt",
-            description: "Decrypt an InvisibleChat message using saved or custom password",
-            usage: "/decrypt <encrypted text or messageId> [| <password>]",
-            execute(ctx) {
-                const raw = ctx.rawArgs;
-                if (!raw) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /decrypt <encrypted text or messageId> [| <password>]");
-                    return { cancel: true };
-                }
-                const sepIdx = raw.lastIndexOf("|");
-                let text = sepIdx !== -1 ? raw.slice(0, sepIdx).trim() : raw;
-                const pw = sepIdx !== -1 ? raw.slice(sepIdx + 1).trim() : undefined;
-                if (/^\d{17,23}$/.test(text)) {
-                    const cached = stores.message(ctx.channelId, text);
-                    if (typeof cached?.content === "string") text = cached.content;
-                }
-                const revealed = tryDecrypt(text, pw || undefined);
-                if (revealed === null) {
-                    messages.sendBotMessage(ctx.channelId, "InvisibleChat: failed to decrypt message (wrong password or no hidden payload).");
-                } else {
-                    messages.sendBotMessage(ctx.channelId, `Decrypted message:\n${revealed}`);
-                }
-                return { cancel: true };
-            },
-        },
-    ],
-
-    onBeforeMessageSend(_channelId, message) {
-        // Usage: /encrypt <cover> | <secret> [| <password>]  (omit <cover> for no-cover mode)
-        const m = message.content?.match(/^\/encrypt\s+([\s\S]+)$/i);
-        if (!m) return;
-        const parts = m[1].split("|").map(s => s.trim());
-        if (parts.length < 2) return;
-        const cover = parts[0];
-        const secret = parts[1];
-        if (!secret) return;
-        const defaultPw = settings.store.savedPasswords.split(",")[0]?.trim() || "password";
-        const pw = parts[2] || defaultPw;
-        const hidden = encodeStego(secret, pw);
-        if (!cover) {
-            message.content = hidden;
-            return;
-        }
-        const spaceIdx = cover.indexOf(" ");
-        message.content =
-            spaceIdx !== -1
-                ? cover.slice(0, spaceIdx) + hidden + cover.slice(spaceIdx)
-                : cover + hidden;
     },
 
     gatewayBefore: {

@@ -1,8 +1,7 @@
 import { characters, type SekaiSticker } from "./characters";
 
-const { OptionType, definePlugin, definePluginSettings, ui, messages, RestAPI, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, RestAPI, native } = equicord;
 
-const SEKAI_STICKERS_URL = "https://st.ayaka.one/";
 const SEKAI_IMG_BASE = "https://st.ayaka.one/img/";
 const DEFAULT_INDEX = Math.min(49, Math.max(0, characters.length - 1));
 
@@ -122,16 +121,6 @@ function renderPickerNode(): Equicord.UiNode {
                     },
                     {
                         type: "button",
-                        id: "sekai-maker",
-                        label: "Open Maker",
-                        tooltip: "Open Sekai Stickers web canvas maker",
-                        icon: "icons/LinkExternalSmall.svg",
-                        variant: "secondary",
-                        size: "small",
-                        action: "maker",
-                    },
-                    {
-                        type: "button",
                         id: "sekai-close",
                         label: "Close",
                         tooltip: "Close Sekai Stickers picker",
@@ -212,13 +201,6 @@ definePlugin({
                     syncPickerUi();
                     return;
                 }
-                if (action === "maker") {
-                    native.openExternal?.(SEKAI_STICKERS_URL);
-                    native.showToast?.("Opened Sekai Stickers maker.", "success");
-                    if (settings.store.AutoCloseModal) pickerOpen = false;
-                    syncPickerUi();
-                    return;
-                }
                 if (action === "send") {
                     const caption = customText.trim();
                     const content = caption && caption !== sticker.defaultText.text
@@ -254,42 +236,4 @@ definePlugin({
         selectedIndex = DEFAULT_INDEX;
         customText = characters[DEFAULT_INDEX]?.defaultText.text ?? "Wonderhoy!";
     },
-
-    commands: [
-        {
-            name: "sekai",
-            description: "Search or send Project Sekai stickers",
-            usage: "/sekai <search <query> | send <id|name> | random>",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "").toLowerCase();
-                if (!sub || sub === "search" || sub === "list") {
-                    const query = sub === "search" || sub === "list" ? ctx.args.slice(1).join(" ") : "";
-                    const found = searchStickers(query);
-                    if (!found.length) {
-                        messages.sendBotMessage(ctx.channelId, `SekaiStickers: no stickers match "${query}".`);
-                        return { cancel: true };
-                    }
-                    const preview = found.slice(0, 12).map(({ sticker }) => `• [${sticker.id}] ${sticker.name} — "${sticker.defaultText.text}"`);
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        `SekaiStickers (${found.length} match${found.length === 1 ? "" : "es"}):\n${preview.join("\n")}\nUse /sekai send <id|name> to post.`,
-                    );
-                    return { cancel: true };
-                }
-
-                if (sub === "random") {
-                    const pick = characters[Math.floor(Math.random() * characters.length)];
-                    return { content: stickerUrl(pick) };
-                }
-
-                const query = sub === "send" ? ctx.args.slice(1).join(" ").trim() : ctx.rawArgs.trim();
-                const found = searchStickers(query);
-                if (!found.length) {
-                    messages.sendBotMessage(ctx.channelId, `SekaiStickers: no sticker found for "${query}".`);
-                    return { cancel: true };
-                }
-                return { content: stickerUrl(found[0].sticker) };
-            },
-        },
-    ],
 });

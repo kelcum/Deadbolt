@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, storage, stores, ui, messages, RestAPI, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, stores, ui, RestAPI, native } = equicord;
 
 interface ScheduledItem {
     id: string;
@@ -147,39 +147,6 @@ function syncPhantomAccessory(): void {
     );
 }
 
-function parseScheduleTime(spec: string): number | null {
-    const trimmed = spec.trim();
-    // Compound or single relative delay: 30s, 10m, 1h30m, 2d
-    const compoundRe = /^(?:(\d+(?:\.\d+)?)d)?(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?$/i;
-    const rel = trimmed.match(compoundRe);
-    if (rel && (rel[1] || rel[2] || rel[3] || rel[4])) {
-        const ms = (Number(rel[1] || 0) * 86_400_000)
-            + (Number(rel[2] || 0) * 3_600_000)
-            + (Number(rel[3] || 0) * 60_000)
-            + (Number(rel[4] || 0) * 1_000);
-        if (Number.isFinite(ms) && ms > 0) return Date.now() + Math.round(ms);
-    }
-
-    // Time of day HH:MM (today, or tomorrow if already passed)
-    const hhmm = trimmed.match(/^(\d{1,2}):(\d{2})$/);
-    if (hhmm) {
-        const h = Number(hhmm[1]);
-        const m = Number(hhmm[2]);
-        if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
-            const target = new Date();
-            target.setHours(h, m, 0, 0);
-            if (target.getTime() <= Date.now()) target.setDate(target.getDate() + 1);
-            return target.getTime();
-        }
-    }
-
-    // ISO timestamp
-    const parsed = Date.parse(trimmed);
-    if (Number.isFinite(parsed) && parsed > Date.now()) return parsed;
-
-    return null;
-}
-
 function scheduleMessage(channelId: string, content: string, sendAt: number): { ok: boolean; error?: string; item?: ScheduledItem; } {
     const maxPerMin = Math.max(1, Number(settings.store.maxMessagesPerMinute) || 3);
     const minuteStart = Math.floor(sendAt / 60_000) * 60_000;
@@ -202,26 +169,6 @@ function scheduleMessage(channelId: string, content: string, sendAt: number): { 
     saveQueue(queue);
     syncPhantomAccessory();
     return { ok: true, item };
-}
-
-function rescheduleMessage(id: string, sendAt: number): { ok: boolean; error?: string; item?: ScheduledItem; } {
-    const queue = loadQueue();
-    const target = queue.find(m => m.id === id);
-    if (!target) return { ok: false, error: `Scheduled message "${id}" not found.` };
-    if (sendAt <= Date.now()) return { ok: false, error: "Please select a future date and time." };
-
-    const maxPerMin = Math.max(1, Number(settings.store.maxMessagesPerMinute) || 3);
-    const minuteStart = Math.floor(sendAt / 60_000) * 60_000;
-    const bucketCount = queue.filter(
-        m => m.id !== id && m.channelId === target.channelId && m.sendAt >= minuteStart && m.sendAt < minuteStart + 60_000,
-    ).length;
-    if (bucketCount >= maxPerMin) {
-        return { ok: false, error: `Maximum of ${maxPerMin} messages per channel per minute reached.` };
-    }
-    target.sendAt = sendAt;
-    saveQueue(queue);
-    syncPhantomAccessory();
-    return { ok: true, item: target };
 }
 
 async function sendItem(item: ScheduledItem): Promise<boolean> {
@@ -308,7 +255,7 @@ function openViewScheduledModal(): void {
     if (!queue.length) {
         ui.modals.alert(
             "Scheduled Messages",
-            "No scheduled messages pending.\n\nSchedule one with /schedule <delay|HH:MM> <message> or toggle the Calendar button in the chat bar.",
+            "No scheduled messages pending.",
         );
         return;
     }
@@ -317,10 +264,7 @@ function openViewScheduledModal(): void {
     );
     ui.modals.confirm({
         title: `Scheduled Messages (${queue.length})`,
-        body: [
-            lines.join("\n\n"),
-            "Commands: /schedule sendnow <id> · /schedule reschedule <id> <time> · /schedule cancel <id> · /schedule clear",
-        ].join("\n\n"),
+        body: lines.join("\n\n"),
         confirmText: "Clear All",
         onConfirm() {
             saveQueue([]);
@@ -335,9 +279,111 @@ function updateChatButton() {
         active: scheduleMode,
         color: scheduleMode ? "brand" : "default",
         tooltip: scheduleMode
-            ? "Schedule Mode ON (next message schedules in 5m; click to turn off)"
+            ? "Schedule Mode ON (click to turn off)"
             : "Schedule Message (toggle schedule mode)",
     });
+}
+
+function parseScheduleTime(spec: string): number | null {
+    const trimmed = spec.trim();
+    // Compound or single relative delay: 30s, 10m, 1h30m, 2d
+    const compoundRe = /^(?:(\d+(?:\.\d+)?)d)?(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?$/i;
+    const rel = trimmed.match(compoundRe);
+    if (rel && (rel[1] || rel[2] || rel[3] || rel[4])) {
+        const ms = (Number(rel[1] || 0) * 86_400_000)
+            + (Number(rel[2] || 0) * 3_600_000)
+            + (Number(rel[3] || 0) * 60_000)
+            + (Number(rel[4] || 0) * 1_000);
+        if (Number.isFinite(ms) && ms > 0) return Date.now() + Math.round(ms);
+    }
+
+    // Time of day HH:MM (today, or tomorrow if already passed)
+    const hhmm = trimmed.match(/^(\d{1,2}):(\d{2})$/);
+    if (hhmm) {
+        const h = Number(hhmm[1]);
+        const m = Number(hhmm[2]);
+        if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+            const target = new Date();
+            target.setHours(h, m, 0, 0);
+            if (target.getTime() <= Date.now()) target.setDate(target.getDate() + 1);
+            return target.getTime();
+        }
+    }
+
+    // ISO timestamp
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed) && parsed > Date.now()) return parsed;
+
+    return null;
+}
+
+function openScheduleModal(channelId: string, content: string): void {
+    let type = "delay";
+    let delay = "5";
+    let time = "";
+    let scheduled = false;
+    const keepText = () => {
+        if (scheduled) return;
+        native.copyToClipboard?.(content);
+        native.showToast?.("Not scheduled, the message was copied to your clipboard.", "info");
+    };
+    const buildBody = (): Equicord.UiNode => ({
+        type: "stack",
+        gap: 8,
+        children: [
+            { type: "text", text: `Scheduling for: ${getChannelLabel(channelId)}` },
+            {
+                type: "select",
+                id: "schedule-type",
+                value: type,
+                options: [
+                    { label: "Delay", value: "delay" },
+                    { label: "Specific Time", value: "time" },
+                ],
+                action: "type",
+            },
+            type === "delay"
+                ? { type: "input", id: "schedule-delay", value: delay, placeholder: "Minutes", action: "delay" }
+                : { type: "input", id: "schedule-time", value: time, placeholder: "HH:MM", action: "time" },
+        ],
+    });
+    const modal = ui.modals.open({
+        title: "Schedule Message",
+        size: "sm",
+        body: buildBody(),
+        footer: [
+            { id: "schedule-cancel", label: "Cancel", variant: "secondary", action: "cancel" },
+            { id: "schedule-save", label: "Schedule", variant: "primary", action: "schedule" },
+        ],
+        onAction(action, value) {
+            if (action === "cancel") {
+                modal.close();
+                return;
+            }
+            if (action === "schedule") {
+                const sendAt = parseScheduleTime(type === "delay" ? `${delay}m` : time);
+                if (!sendAt) {
+                    native.showToast?.("Enter a valid time.", "warning");
+                    return;
+                }
+                const res = scheduleMessage(channelId, content, sendAt);
+                if (!res.ok) {
+                    native.showToast?.(res.error || "Could not schedule message.", "danger");
+                    return;
+                }
+                scheduled = true;
+                modal.close();
+                if (settings.store.showNotifications) native.showToast?.(`Message scheduled for ${safeFormatTime(sendAt)}.`, "success");
+                return;
+            }
+            if (action === "type") type = value ?? "delay";
+            if (action === "delay") delay = value ?? "";
+            if (action === "time") time = value ?? "";
+            modal.update({ body: buildBody() });
+        },
+        onClose: keepText,
+    });
+    if (!modal.native) keepText();
 }
 
 const settings = definePluginSettings({
@@ -391,7 +437,7 @@ definePlugin({
                     updateChatButton();
                     native.showToast?.(
                         scheduleMode
-                            ? "Schedule Mode ON: send a message to schedule it (5m default), or use /schedule <delay|HH:MM> <msg>."
+                            ? "Schedule Mode ON: send a message to schedule it."
                             : "Schedule Mode OFF.",
                         "info",
                     );
@@ -446,123 +492,7 @@ definePlugin({
         scheduleMode = false;
         updateChatButton();
 
-        const sendAt = Date.now() + 5 * 60_000;
-        const res = scheduleMessage(channelId, content, sendAt);
-        if (!res.ok) {
-            native.showToast?.(res.error || "Could not schedule message.", "danger");
-            return { cancel: true };
-        }
-        if (settings.store.showNotifications) {
-            native.showToast?.(
-                `Scheduled message [${res.item!.id}] for ${safeFormatTime(sendAt)} (5m).`,
-                "success",
-            );
-        }
+        openScheduleModal(channelId, content);
         return { cancel: true };
     },
-
-    commands: [
-        {
-            name: "schedule",
-            description: "Schedule a message or manage scheduled messages",
-            usage: "/schedule <delay|HH:MM> <message> | /schedule list | /schedule sendnow <id> | /schedule reschedule <id> <delay|HH:MM> | /schedule cancel <id> | /schedule clear",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "").trim();
-                const subLower = sub.toLowerCase();
-
-                if (!sub || subLower === "list") {
-                    openViewScheduledModal();
-                    const queue = loadQueue();
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        queue.length === 0
-                            ? "No scheduled messages pending."
-                            : queue.map(m => `[${m.id}] ${getChannelLabel(m.channelId)} @ ${safeFormatTime(m.sendAt)}${formatRemaining(m.sendAt)}: ${m.content}`).join("\n"),
-                    );
-                    return { cancel: true };
-                }
-
-                if (subLower === "clear") {
-                    saveQueue([]);
-                    syncPhantomAccessory();
-                    native.showToast?.("Cleared all scheduled messages.", "info");
-                    return { cancel: true };
-                }
-
-                if (subLower === "cancel" || subLower === "remove") {
-                    const id = (ctx.args[1] || "").trim();
-                    const queue = loadQueue();
-                    const next = queue.filter(m => m.id !== id);
-                    if (next.length === queue.length) {
-                        messages.sendBotMessage(ctx.channelId, `Scheduled message "${id}" not found.`);
-                    } else {
-                        saveQueue(next);
-                        syncPhantomAccessory();
-                        native.showToast?.(`Canceled scheduled message ${id}.`, "info");
-                    }
-                    return { cancel: true };
-                }
-
-                if (subLower === "reschedule") {
-                    const id = (ctx.args[1] || "").trim();
-                    const timeSpec = (ctx.args[2] || "").trim();
-                    const newSendAt = timeSpec ? parseScheduleTime(timeSpec) : null;
-                    if (!id || newSendAt === null) {
-                        messages.sendBotMessage(ctx.channelId, "Usage: /schedule reschedule <id> <delay|HH:MM|ISO>");
-                        return { cancel: true };
-                    }
-                    const res = rescheduleMessage(id, newSendAt);
-                    if (!res.ok) {
-                        native.showToast?.(res.error || "Could not reschedule message.", "danger");
-                    } else if (settings.store.showNotifications) {
-                        native.showToast?.(`Rescheduled [${id}] for ${safeFormatDateTime(newSendAt)}.`, "success");
-                    }
-                    return { cancel: true };
-                }
-
-                if (subLower === "sendnow") {
-                    const id = (ctx.args[1] || "").trim();
-                    const queue = loadQueue();
-                    const target = queue.find(m => m.id === id);
-                    if (!target) {
-                        messages.sendBotMessage(ctx.channelId, `Scheduled message "${id}" not found.`);
-                        return { cancel: true };
-                    }
-                    if (inFlightIds.has(id)) {
-                        messages.sendBotMessage(ctx.channelId, `Scheduled message "${id}" is already sending.`);
-                        return { cancel: true };
-                    }
-                    inFlightIds.add(id);
-                    void sendItem(target)
-                        .then(sent => {
-                            if (sent) {
-                                saveQueue(loadQueue().filter(m => m.id !== id));
-                                if (running) syncPhantomAccessory();
-                            }
-                        })
-                        .finally(() => {
-                            inFlightIds.delete(id);
-                        });
-                    return { cancel: true };
-                }
-
-                const text = ctx.rawArgs.trim().slice(sub.length).trim();
-                const sendAt = parseScheduleTime(sub);
-                if (sendAt === null || !text) {
-                    native.showToast?.("Invalid delay/time. Use e.g. /schedule 10m hello or /schedule 14:30 meeting!", "warning");
-                    return { cancel: true };
-                }
-
-                const res = scheduleMessage(ctx.channelId, text, sendAt);
-                if (!res.ok) {
-                    native.showToast?.(res.error || "Could not schedule message.", "danger");
-                    return { cancel: true };
-                }
-                if (settings.store.showNotifications) {
-                    native.showToast?.(`Scheduled message [${res.item!.id}] for ${safeFormatDateTime(sendAt)}.`, "success");
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

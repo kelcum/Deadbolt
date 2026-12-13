@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, RestAPI, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native } = equicord;
 
 const settings = definePluginSettings({
     findInServer: {
@@ -78,25 +78,4 @@ definePlugin({
         removePopover?.();
         removePopover = null;
     },
-
-    commands: [
-        {
-            name: "husk",
-            description: "React to a message (or latest message in this channel) with the configured Husk emoji",
-            usage: "/husk [messageId]",
-            execute(ctx) {
-                const msgId = ctx.args[0] || stores.messages(ctx.channelId, 1)[0]?.id;
-                if (!msgId) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /husk <messageId>");
-                    return { cancel: true };
-                }
-                const emoji = resolveHuskEmoji(ctx.channelId);
-                const encoded = encodeReaction(emoji);
-                void RestAPI.put(`/channels/${ctx.channelId}/messages/${msgId}/reactions/${encoded}/@me`).catch(() => {
-                    if (active) messages.sendBotMessage(ctx.channelId, "Husk: failed to add reaction.");
-                });
-                return { cancel: true };
-            },
-        },
-    ],
 });

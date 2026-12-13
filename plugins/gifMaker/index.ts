@@ -1,7 +1,6 @@
-import { createGoogleFontUrl, fetchAllGoogleFonts, getCachedGoogleFonts, searchCachedGoogleFonts } from "./fonts";
+import { fetchAllGoogleFonts, getCachedGoogleFonts } from "./fonts";
 import { type CaptionMode, DEFAULT_OPTIONS, type MediaInfo } from "./types";
 import {
-    clamp,
     computeSpeechbubbleGeometry,
     estimateCaptionLayout,
     getInitialSize,
@@ -21,7 +20,7 @@ import {
     stripDiscordFormatParam,
 } from "./utils/gifPicker";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, native, RestAPI } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, native, RestAPI } = equicord;
 
 const settings = definePluginSettings({
     lastWidth: {
@@ -88,7 +87,6 @@ const CAPTION_LABELS: Record<CaptionMode, string> = {
 
 let lastTipX = DEFAULT_OPTIONS.bubbleTipX;
 let lastTipY = DEFAULT_OPTIONS.bubbleTipY;
-let lastResolvedMedia: MediaInfo | null = null;
 
 function currentCaptionMode(): CaptionMode {
     const raw = settings.store.lastCaptionMode;
@@ -220,7 +218,7 @@ function formatMakerSummary(info: MediaInfo | null, width: number, height: numbe
     if (mode === "caption") {
         const layout = estimateCaptionLayout(captionText, captionSize, width);
         lines.push(
-            `Text: ${captionText ? `"${captionText}"` : "(empty — set via /gifmaker text <caption...>)"}`,
+            `Text: ${captionText ? `"${captionText}"` : "(empty)"}`,
             `Font: ${fontFamily} @ ${captionSize.toFixed(0)}px (${getCachedGoogleFonts().length} Google Fonts indexed)`,
         );
         if (layout.captionHeight > 0) {
@@ -233,14 +231,12 @@ function formatMakerSummary(info: MediaInfo | null, width: number, height: numbe
         );
     }
 
-    lines.push("Commands: /gifmaker <mode|text|font|size|dims|bubble|fonts|resolve|status>");
     return lines;
 }
 
 async function openGifMakerModal(modeLabel: string, event: Equicord.UiClickEvent, fromGifPicker = false): Promise<void> {
     const info = await extractMediaInfo(event, fromGifPicker);
     if (info) {
-        lastResolvedMedia = info;
         native.copyToClipboard?.(info.resolvedUrl);
     }
     const [width, height] = resolveInitialSize(info?.sourceWidth, info?.sourceHeight);
@@ -305,87 +301,5 @@ definePlugin({
 
     stop() {
         while (cleanups.length) cleanups.pop()?.();
-        lastResolvedMedia = null;
     },
-
-    commands: [
-        {
-            name: "gifmaker",
-            description: "Configure GifMaker captions, fonts, dimensions, speechbubble, or resolve GIF URLs",
-            usage: "/gifmaker <mode|text|font|size|dims|bubble|fonts|resolve|status> [args...]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "status").toLowerCase();
-                if (sub === "mode") {
-                    const raw = (ctx.args[1] || "").toLowerCase();
-                    const mapped: CaptionMode | undefined =
-                        raw === "bubble" ? "speechbubble" : CAPTION_MODES.includes(raw as CaptionMode) ? (raw as CaptionMode) : undefined;
-                    if (!mapped) {
-                        messages.sendBotMessage(ctx.channelId, "Usage: /gifmaker mode <none|caption|speechbubble>");
-                        return { cancel: true };
-                    }
-                    settings.store.lastCaptionMode = mapped;
-                    messages.sendBotMessage(ctx.channelId, `GifMaker caption mode set to ${CAPTION_LABELS[mapped]} (${mapped}).`);
-                } else if (sub === "text") {
-                    const text = ctx.rawArgs.replace(/^text\s*/i, "").trim();
-                    settings.store.lastCaptionText = text;
-                    if (text && currentCaptionMode() === "none") settings.store.lastCaptionMode = "caption";
-                    messages.sendBotMessage(ctx.channelId, text ? `GifMaker caption text set to "${text}".` : "GifMaker caption text cleared.");
-                } else if (sub === "font") {
-                    const family = ctx.rawArgs.replace(/^font\s*/i, "").trim();
-                    if (!family) {
-                        messages.sendBotMessage(ctx.channelId, `Current font: ${settings.store.lastFontFamily || DEFAULT_OPTIONS.fontFamily}`);
-                        return { cancel: true };
-                    }
-                    settings.store.lastFontFamily = family;
-                    messages.sendBotMessage(ctx.channelId, `GifMaker font set to "${family}" (${createGoogleFontUrl(family)}).`);
-                } else if (sub === "size") {
-                    const px = clamp(Number(ctx.args[1]), 10, 100, DEFAULT_OPTIONS.captionSize);
-                    settings.store.lastCaptionSize = px;
-                    messages.sendBotMessage(ctx.channelId, `GifMaker font size set to ${px}px.`);
-                } else if (sub === "dims") {
-                    const w = clamp(Number(ctx.args[1]), 32, 1024, DEFAULT_OPTIONS.width);
-                    const h = clamp(Number(ctx.args[2] ?? ctx.args[1]), 32, 1024, DEFAULT_OPTIONS.height);
-                    settings.store.lastWidth = w;
-                    settings.store.lastHeight = h;
-                    messages.sendBotMessage(ctx.channelId, `GifMaker dimensions set to ${w}×${h}.`);
-                } else if (sub === "bubble") {
-                    const pct = Number(ctx.args[1]);
-                    if (!Number.isFinite(pct) || pct < 0 || pct > 80) {
-                        messages.sendBotMessage(ctx.channelId, "Usage: /gifmaker bubble <tipBasePercent 0-80> [tipX] [tipY]");
-                        return { cancel: true };
-                    }
-                    settings.store.lastBubbleTipBase = pct / 100;
-                    if (ctx.args[2] !== undefined && Number.isFinite(Number(ctx.args[2]))) lastTipX = Number(ctx.args[2]);
-                    if (ctx.args[3] !== undefined && Number.isFinite(Number(ctx.args[3]))) lastTipY = Number(ctx.args[3]);
-                    settings.store.lastCaptionMode = "speechbubble";
-                    messages.sendBotMessage(ctx.channelId, `GifMaker speechbubble tip base set to ${Math.round(pct)}% (tip ${lastTipX},${lastTipY}).`);
-                } else if (sub === "fonts") {
-                    const q = ctx.rawArgs.replace(/^fonts\s*/i, "").trim();
-                    void fetchAllGoogleFonts().then(() => {
-                        const matches = searchCachedGoogleFonts(q, 15);
-                        const names = matches.map(f => f.displayName);
-                        messages.sendBotMessage(
-                            ctx.channelId,
-                            names.length
-                                ? `Google Fonts (${names.length}${q ? ` matching "${q}"` : ""}): ${names.join(", ")}`
-                                : `No Google Fonts found${q ? ` for "${q}"` : ""}.`,
-                        );
-                    });
-                } else if (sub === "resolve" && ctx.args[1]) {
-                    const raw = normalizeUrl(ctx.args[1].trim());
-                    const resolved = resolveMediaUrl(ensureGifUrl(stripDiscordFormatParam(raw)));
-                    lastResolvedMedia = { url: raw, resolvedUrl: resolved, isVideo: isLikelyVideoUrl(resolved) };
-                    native.copyToClipboard?.(resolved);
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        `Resolved GIF URL (copied): ${resolved} (${lastResolvedMedia.isVideo ? "video" : "image"}, ${isAllowedMediaHost(resolved) ? "allowed host" : "external host"})`,
-                    );
-                } else {
-                    const [w, h] = resolveInitialSize(lastResolvedMedia?.sourceWidth, lastResolvedMedia?.sourceHeight);
-                    messages.sendBotMessage(ctx.channelId, formatMakerSummary(lastResolvedMedia, w, h).join("\n"));
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

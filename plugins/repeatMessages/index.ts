@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { definePlugin, ui, stores, messages, RestAPI, native } = equicord;
+const { definePlugin, ui, RestAPI, native } = equicord;
 
 const cleanups: (() => void)[] = [];
 
@@ -105,29 +105,4 @@ definePlugin({
     stop() {
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "repeat",
-            description: "Re-send a cached message in this channel (add 'reply' to reply to it)",
-            usage: "/repeat [messageId] [reply]",
-            execute(ctx) {
-                const msgId = ctx.args[0] && ctx.args[0] !== "reply" ? ctx.args[0] : "";
-                const asReply = ctx.args.includes("reply");
-                const recent = stores.messages(ctx.channelId, 20);
-                const target = msgId
-                    ? stores.message(ctx.channelId, msgId)
-                    : recent[recent.length - 1];
-                const body = target ? buildRepeatPayload(ctx.channelId, target, asReply) : null;
-                if (!body) {
-                    messages.sendBotMessage(ctx.channelId, "RepeatMessages: no cached repeatable message found.");
-                    return { cancel: true };
-                }
-                void RestAPI.post({ url: `/channels/${ctx.channelId}/messages`, body }).catch(() => {
-                    messages.sendBotMessage(ctx.channelId, "RepeatMessages: failed to send repeated message.");
-                });
-                return { cancel: true };
-            },
-        },
-    ],
 });

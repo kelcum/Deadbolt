@@ -130,16 +130,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "backonline",
-            description: "Confirm returning from idle when remainInIdle is enabled",
-            usage: "/backonline",
-            execute() {
-                confirmBackOnline();
-                return { cancel: true };
-            },
-        },
-    ],
 });

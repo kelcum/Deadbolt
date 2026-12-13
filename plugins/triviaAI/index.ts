@@ -252,23 +252,4 @@ definePlugin({
     stop() {
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "trivia",
-            description: "Ask the configured TriviaAI endpoint a question",
-            usage: "/trivia <question>",
-            execute(ctx) {
-                const prompt = ctx.rawArgs.trim();
-                if (!prompt) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /trivia <question>");
-                    return { cancel: true };
-                }
-                void queryAi(ctx.channelId, [{ role: "user", content: prompt }]).catch(() => {
-                    messages.sendBotMessage(ctx.channelId, "TriviaAI: request failed.");
-                });
-                return { cancel: true };
-            },
-        },
-    ],
 });

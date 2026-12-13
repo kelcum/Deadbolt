@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, RestAPI, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native } = equicord;
 
 const VALID_KEYCODES = new Set([
     "Backspace", "Tab", "Enter", "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "Pause", "CapsLock",
@@ -43,7 +43,7 @@ const cleanups: (() => void)[] = [];
 function handleDeleteContext(event: Equicord.UiClickEvent): void {
     const channelId = event.channelId;
     if (!channelId) {
-        native.showToast?.("FastDeleteChannels: no channel in context (use /delchannel <channelId>)", "warning");
+        native.showToast?.("FastDeleteChannels: no channel in context", "warning");
         return;
     }
     const ch = stores.channel(channelId);
@@ -93,27 +93,4 @@ definePlugin({
     stop() {
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "delchannel",
-            description: "Quickly delete a channel by ID via Discord REST API",
-            usage: "/delchannel <channelId>",
-            execute(ctx) {
-                const channelId = (ctx.args[0] || "").trim().replace(/[<#>]/g, "");
-                if (!/^\d+$/.test(channelId) || !stores.channel(channelId)?.guild_id) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /delchannel <channelId>");
-                    return { cancel: true };
-                }
-                void RestAPI.del(`/channels/${channelId}`)
-                    .then(() => {
-                        messages.sendBotMessage(ctx.channelId, `FastDeleteChannels: deleted channel ${channelId}.`);
-                    })
-                    .catch(() => {
-                        messages.sendBotMessage(ctx.channelId, `FastDeleteChannels: failed to delete channel ${channelId}.`);
-                    });
-                return { cancel: true };
-            },
-        },
-    ],
 });

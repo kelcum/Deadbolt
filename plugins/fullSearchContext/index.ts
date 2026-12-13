@@ -20,53 +20,6 @@ definePlugin({
 
     start() {
         cleanups.push(
-            ui.contextMenus.add("message", {
-                icon: "icons/MagnifyingGlass.svg",
-                id: "vc-full-search-context",
-                label: "Full Search Actions",
-                async onClick(event) {
-                    if (!event.channelId || !event.messageId) {
-                        native.showToast?.("FullSearchContext: right-click a message to inspect its full context", "info");
-                        return;
-                    }
-                    const ch = stores.channel(event.channelId);
-                    const guildId = event.guildId || ch?.guild_id || "@me";
-                    const msg = await resolveMessage(event.channelId, event.messageId);
-                    const jumpUrl = `https://discord.com/channels/${guildId}/${event.channelId}/${event.messageId}`;
-                    native.copyToClipboard?.(jumpUrl);
-
-                    const authorId = msg?.author?.id || event.userId || "";
-                    const author = msg?.author?.global_name || msg?.author?.username || authorId || "Unknown";
-                    const channelLabel = ch?.name ? `#${ch.name}` : event.channelId;
-                    const attachCount = Array.isArray(msg?.attachments) ? msg.attachments.length : 0;
-                    const snippet = typeof msg?.content === "string" && msg.content.trim()
-                        ? msg.content.slice(0, 300)
-                        : "(no text content)";
-                    const body = [
-                        `Author: ${author}${authorId ? ` (${authorId})` : ""}`,
-                        `Channel: ${channelLabel} (${event.channelId})`,
-                        `Message ID: ${event.messageId}`,
-                        `Attachments: ${attachCount}`,
-                        `Jump URL (copied): ${jumpUrl}`,
-                        "",
-                        snippet,
-                    ].join("\n");
-
-                    if (typeof msg?.content === "string" && msg.content.length > 0) {
-                        ui.modals.confirm({
-                            title: "Full Search Context",
-                            body,
-                            confirmText: "Copy Message Content",
-                            onConfirm() {
-                                native.copyToClipboard?.(msg.content);
-                                native.showToast?.("FullSearchContext: copied message content", "success");
-                            },
-                        });
-                    } else {
-                        ui.modals.alert("Full Search Context", body);
-                    }
-                },
-            }),
             ui.contextMenus.add("message-actions", {
                 icon: "icons/Id.svg",
                 id: "vc-full-search-copy-author-id",

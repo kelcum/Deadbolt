@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, native } = equicord;
 
 const settings = definePluginSettings({
     copyUnicode: {
@@ -164,23 +164,4 @@ definePlugin({
     stop() {
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "copyemoji",
-            description: "Copy a custom or unicode emoji as formatted Discord markdown",
-            usage: "/copyemoji <name|id|emoji>",
-            execute(ctx) {
-                const raw = ctx.rawArgs.trim();
-                if (!raw) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /copyemoji <name|id|emoji>");
-                    return { cancel: true };
-                }
-                const formatted = extractEmojiMarkdown(raw) ?? formatEmojiMarkdown(raw.replace(/^:|:$/g, ""));
-                native.copyToClipboard?.(formatted);
-                messages.sendBotMessage(ctx.channelId, `Copied emoji markdown: ${formatted}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

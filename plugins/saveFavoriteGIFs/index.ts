@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, storage, userSettings, files, ui, notifications, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, userSettings, files, notifications, messages, native } = equicord;
 
 const STORAGE_KEY = "favoriteGifs";
 const MEDIA_URL_RE = /https?:\/\/[^\s"'<>\\)\x00-\x1f]+/gi;
@@ -127,23 +127,7 @@ async function saveWorkingGifs(): Promise<void> {
     }
 }
 
-let running = false;
-let removeHeaderBtn: (() => void) | null = null;
 let removeSettingsWatch: (() => void) | null = null;
-
-function syncToolboxButton() {
-    removeHeaderBtn?.();
-    removeHeaderBtn = null;
-    if (!running || !settings.store.showToolboxButton) return;
-    removeHeaderBtn = ui.headerBar.add("save-favorite-gifs-toolbox", {
-        icon: "icons/Gif.svg",
-        label: "Save Favorite GIFs",
-        tooltip: "Export favorited GIF URLs",
-        onClick() {
-            void saveAllGifs();
-        },
-    });
-}
 
 const settings = definePluginSettings({
     showToolboxButton: {
@@ -151,7 +135,6 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         default: true,
         restartNeeded: true,
-        onChange: syncToolboxButton,
     },
 });
 
@@ -162,10 +145,16 @@ definePlugin({
     tags: ["Emotes", "Utility"],
     settings,
 
+    toolboxActions: settings.store.showToolboxButton
+        ? {
+            "Save Favorite GIFs"() {
+                void saveAllGifs();
+            },
+        }
+        : undefined,
+
     start() {
-        running = true;
         harvestCurrentUserSettings();
-        syncToolboxButton();
         removeSettingsWatch = userSettings.onChange(data => {
             if (typeof data?.settings === "string") {
                 addGifs(extractGifUrlsFromProto(data.settings));
@@ -174,9 +163,6 @@ definePlugin({
     },
 
     stop() {
-        running = false;
-        removeHeaderBtn?.();
-        removeHeaderBtn = null;
         removeSettingsWatch?.();
         removeSettingsWatch = null;
     },

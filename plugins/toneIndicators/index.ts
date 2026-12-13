@@ -1,6 +1,5 @@
-import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
 
 const MAX_ACCESSORIES = 200;
 const accessoryDisposers = new Map<string, () => void>();
@@ -215,34 +214,4 @@ definePlugin({
             for (const id of data.ids) disposeMessageAccessory(String(id));
         },
     },
-
-    commands: [
-        {
-            name: "tone",
-            description: "Look up the meaning of a tone indicator (e.g. /tone srs or /tone /genq)",
-            usage: "/tone <indicator|list>",
-            execute(ctx) {
-                const raw = ctx.rawArgs.trim();
-                const prefix = settings.store.prefix || "/";
-                if (!raw) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /tone <indicator|list> (e.g. /tone srs, /tone genq, /tone lh)");
-                    return { cancel: true };
-                }
-                if (raw.toLowerCase() === "list") {
-                    const entries = Object.entries(BUILTIN_INDICATORS)
-                        .filter(([k]) => !k.startsWith("_"))
-                        .map(([k, v]) => `${prefix}${k}=${v}`);
-                    messages.sendBotMessage(ctx.channelId, `Tone indicators: ${entries.join(", ")}`);
-                    return { cancel: true };
-                }
-                const code = stripLeadingPrefix(raw, prefix);
-                const meaning = lookupTone(raw);
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    meaning ? `${prefix}${code} = ${meaning}` : `Unknown tone indicator "${raw}".`,
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });

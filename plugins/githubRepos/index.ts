@@ -3,7 +3,7 @@ import { fetchOrgRepos, fetchReposByUserId, fetchReposByUsername, fetchUserInfo,
 import { GitHubConnection, GitHubRepo, RepoGroup, RepoSortMode } from "./types";
 import { buildRepoGroups, PERSONAL_GROUP_KEY, sortGroups } from "./utils";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, native, RestAPI } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, native, RestAPI } = equicord;
 
 interface LoadedProfile {
     username: string;
@@ -157,19 +157,6 @@ definePlugin({
                     void openUserReposModal(userId, event.guildId);
                 },
             }),
-            ui.contextMenus.add("user-context", {
-                id: "vc-github-repos",
-                label: "View GitHub Repositories",
-                icon: "icons/AngleBrackets.svg",
-                onClick(event) {
-                    const userId = event.userId || "";
-                    if (!userId) {
-                        native.showToast?.("No user selected.", "warning");
-                        return;
-                    }
-                    void openUserReposModal(userId, event.guildId);
-                },
-            }),
         );
     },
 
@@ -178,70 +165,4 @@ definePlugin({
         while (cleanups.length) cleanups.pop()?.();
         profileCache.clear();
     },
-
-    commands: [
-        {
-            name: "ghrepos",
-            description: "List top public GitHub repositories for a GitHub username or Discord user",
-            usage: "/ghrepos <username|@user|userId> [alpha|count|org:<name>]",
-            execute(ctx) {
-                const rawTarget = (ctx.args[0] || "").trim();
-                if (!rawTarget) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /ghrepos <githubUsername|@user|userId> [alpha|count|org:<name>]");
-                    return { cancel: true };
-                }
-
-                const modeArg = (ctx.args[1] || "").trim();
-                const sortMode: RepoSortMode = modeArg.toLowerCase() === "alpha" ? "alpha" : "count";
-                const orgFilter = modeArg.toLowerCase().startsWith("org:") ? modeArg.slice(4).trim().toLowerCase() : "";
-                const snowflakeMatch = rawTarget.match(/^<@!?(\d{17,20})>$|^(\d{17,20})$/);
-
-                const run = async () => {
-                    let conn: GitHubConnection | undefined;
-                    if (snowflakeMatch) {
-                        const discordUserId = snowflakeMatch[1] || snowflakeMatch[2];
-                        const guildId = stores.channel(ctx.channelId)?.guild_id;
-                        conn = await resolveGithubConnection(discordUserId, guildId);
-                        if (!active) return;
-                        if (!conn) {
-                            messages.sendBotMessage(ctx.channelId, `User ${discordUserId} has no public GitHub connection.`);
-                            return;
-                        }
-                    } else {
-                        conn = { name: rawTarget };
-                    }
-
-                    const loaded = await loadProfileRepos(conn);
-                    if (!active) return;
-                    const sorted = sortGroups(loaded.groups, sortMode);
-                    if (orgFilter) {
-                        const matched = sorted.find(g => g.label.toLowerCase() === orgFilter);
-                        if (!matched) {
-                            messages.sendBotMessage(ctx.channelId, `No public repositories found for organization '${orgFilter}' under ${loaded.username}.`);
-                            return;
-                        }
-                        messages.sendBotMessage(
-                            ctx.channelId,
-                            `GitHub repos for ${matched.label} (${matched.repos.length}):\n${formatRepoLines(matched.repos.slice(0, 8), true).join("\n")}`,
-                        );
-                        return;
-                    }
-
-                    if (!sorted.length) {
-                        messages.sendBotMessage(ctx.channelId, `No public GitHub repos found for ${loaded.username}.`);
-                        return;
-                    }
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        `GitHub repos for ${loaded.username} (${loaded.totalRepos} total):\n${formatProfileSummary(loaded, sortMode)}`,
-                    );
-                };
-
-                void run().catch(() => {
-                    if (active) messages.sendBotMessage(ctx.channelId, `GitHubRepos: failed to fetch repos for ${rawTarget}.`);
-                });
-                return { cancel: true };
-            },
-        },
-    ],
 });

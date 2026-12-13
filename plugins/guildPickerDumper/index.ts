@@ -1,4 +1,4 @@
-const { definePlugin, ui, stores, messages, native, RestAPI, files } = equicord;
+const { definePlugin, ui, stores, native, RestAPI, files } = equicord;
 
 const STICKER_EXT: Record<number, string> = {
     1: "png",
@@ -96,19 +96,6 @@ async function resolveGuildAssets(guildId: string, kind: "emojis" | "stickers" |
     return out;
 }
 
-function dumpCachedGuildAssets(guildId: string, kind: "emojis" | "stickers" | "all"): DumpedAsset[] {
-    const guild = stores.guild(guildId);
-    if (!guild) return [];
-    const out: DumpedAsset[] = [];
-    if ((kind === "emojis" || kind === "all") && Array.isArray(guild.emojis)) {
-        out.push(...formatEmojiAssets(guild.emojis));
-    }
-    if ((kind === "stickers" || kind === "all") && Array.isArray(guild.stickers)) {
-        out.push(...formatStickerAssets(guild.stickers));
-    }
-    return out;
-}
-
 async function saveAssetsManifest(guildId: string, guildName: string, kind: string, assets: DumpedAsset[]): Promise<boolean> {
     const safeGuild = sanitizeName(guildName, guildId);
     const payload = JSON.stringify({
@@ -140,7 +127,7 @@ definePlugin({
         const dumpFromEvent = (kind: "emojis" | "stickers") => async (event: Equicord.UiClickEvent) => {
             const guildId = event.guildId || (event.channelId ? stores.channel(event.channelId)?.guild_id : undefined) || "";
             if (!guildId) {
-                native.showToast?.("GuildPickerDumper: no server in context (use /dumpguild <guildId>)", "warning");
+                native.showToast?.("GuildPickerDumper: no server in context", "warning");
                 return;
             }
             const assets = await resolveGuildAssets(guildId, kind, true);
@@ -190,41 +177,4 @@ definePlugin({
         active = false;
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "dumpguild",
-            description: "Copy all emoji and/or sticker CDN URLs for a server to your clipboard",
-            usage: "/dumpguild <guildId> [emojis|stickers|all] [save]",
-            execute(ctx) {
-                const guildId = ctx.args[0] || stores.channel(ctx.channelId)?.guild_id || "";
-                const kindRaw = (ctx.args[1] || "all").toLowerCase();
-                const kind = kindRaw === "emojis" || kindRaw === "stickers" ? kindRaw : "all";
-                const shouldSave = ctx.args.some(a => a.toLowerCase() === "save");
-                if (!guildId) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /dumpguild <guildId> [emojis|stickers|all] [save]");
-                    return { cancel: true };
-                }
-                const guildName = stores.guild(guildId)?.name || guildId;
-                const cached = dumpCachedGuildAssets(guildId, kind);
-                if (cached.length > 0 && kind !== "all") {
-                    native.copyToClipboard?.(cached.map(a => a.url).join("\n"));
-                    messages.sendBotMessage(ctx.channelId, `Copied ${cached.length} ${kind} URL(s) from server ${guildId} to clipboard.`);
-                    if (shouldSave) void saveAssetsManifest(guildId, guildName, kind, cached);
-                    return { cancel: true };
-                }
-                void resolveGuildAssets(guildId, kind, true).then(fetched => {
-                    if (!active) return;
-                    if (fetched.length === 0) {
-                        messages.sendBotMessage(ctx.channelId, `No ${kind} found for server ${guildId}.`);
-                        return;
-                    }
-                    native.copyToClipboard?.(fetched.map(a => a.url).join("\n"));
-                    messages.sendBotMessage(ctx.channelId, `Copied ${fetched.length} ${kind} URL(s) from server ${guildId} to clipboard.`);
-                    if (shouldSave) void saveAssetsManifest(guildId, guildName, kind, fetched);
-                });
-                return { cancel: true };
-            },
-        },
-    ],
 });

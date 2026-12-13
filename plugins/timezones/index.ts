@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, messages, native, notifications } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native, notifications } = equicord;
 
 const STORE_KEY = "timezones-local-map";
 const UPSTREAM_STORE_KEY = "vencord-timezones";
@@ -282,7 +282,7 @@ function syncProfileSlot(): void {
                 const sysTz = getSystemTimezone();
                 ui.modals.confirm({
                     title: `Local Time — ${displayName}`,
-                    body: `No timezone stored for ${displayName}.\nUse /tz ${userId} <IANA_zone> or set to ${sysTz}.`,
+                    body: `No timezone stored for ${displayName}.\nSet to ${sysTz}?`,
                     confirmText: `Set ${sysTz}`,
                     onConfirm() {
                         localZones[userId] = sysTz;
@@ -410,7 +410,6 @@ const settings = definePluginSettings({
                             },
                             { type: "button", id: "set-custom-tz", label: "Save Timezone", icon: "icons/Clock.svg", variant: "primary", size: "small", action: "set-custom" },
                             { type: "button", id: "set-system-tz", label: "Use System", variant: "secondary", size: "small", action: "set-system" },
-                            { type: "button", id: "set-utc", label: "Set UTC", variant: "secondary", size: "small", action: "set-utc" },
                             { type: "button", id: "refresh-db", label: "Refresh Database", icon: "icons/Refresh.svg", variant: "secondary", size: "small", action: "refresh-db" },
                             { type: "button", id: "auth-db", label: "Authorize DB", icon: "icons/LinkExternalSmall.svg", variant: "secondary", size: "small", action: "auth-db" },
                         ],
@@ -433,9 +432,6 @@ const settings = definePluginSettings({
                 const sysTz = getSystemTimezone();
                 customZoneInput = sysTz;
                 void saveOwnTimezone(sysTz);
-            } else if (action === "set-utc") {
-                customZoneInput = "UTC";
-                void saveOwnTimezone("UTC");
             } else if (action === "refresh-db") {
                 void loadDatabaseZones(true).then(ok => {
                     native.showToast?.(
@@ -499,7 +495,7 @@ definePlugin({
             if (!settings.store.askedTimezone) {
                 notifications.show({
                     title: "Timezones",
-                    body: "Want to save your timezone to the database? Configure it in Timezones settings or run /tz.",
+                    body: "Want to save your timezone to the database? Configure it in Timezones settings.",
                     noPersist: true,
                 });
                 settings.store.askedTimezone = true;
@@ -539,7 +535,7 @@ definePlugin({
                     const formatted = formatTimeForZone(existing) || existing;
                     ui.modals.confirm({
                         title: `Timezone — ${displayName}`,
-                        body: `Stored timezone: ${existing}\nLocal time: ${formatted}\n\nTip: copy an IANA timezone (e.g. America/New_York) or run /tz ${userId} <zone> to change it.`,
+                        body: `Stored timezone: ${existing}\nLocal time: ${formatted}\n\nTip: copy an IANA timezone (e.g. America/New_York) to change it.`,
                         confirmText: "Clear Timezone",
                         onConfirm() {
                             delete localZones[userId];
@@ -553,7 +549,7 @@ definePlugin({
                 const sysPreview = formatTimeForZone(sysTz) || sysTz;
                 ui.modals.confirm({
                     title: `Set Timezone — ${displayName}`,
-                    body: `No timezone saved for ${displayName}.\nSet to your system timezone (${sysTz} — ${sysPreview}), or use /tz ${userId} <IANA_zone>.`,
+                    body: `No timezone saved for ${displayName}.\nSet to your system timezone (${sysTz} — ${sysPreview})?`,
                     confirmText: `Set ${sysTz}`,
                     onConfirm() {
                         localZones[userId] = sysTz;
@@ -595,61 +591,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "tz",
-            description: "Get or set a user's local timezone (e.g. /tz 12345 America/New_York)",
-            usage: "/tz [userId|refresh] [IANA_timezone|clear]",
-            execute(ctx) {
-                if (ctx.args[0]?.toLowerCase() === "refresh") {
-                    void loadDatabaseZones(true).then(ok => {
-                        messages.sendBotMessage(
-                            ctx.channelId,
-                            ok ? "Timezones database refreshed successfully." : "Failed to refresh timezones database.",
-                        );
-                    });
-                    return { cancel: true };
-                }
-                const userId = ctx.args[0]?.replace(/\D/g, "") || stores.me()?.id || "";
-                const zone = ctx.args[1];
-                if (!userId) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /tz <userId> [IANA_timezone|clear]");
-                    return { cancel: true };
-                }
-                if (zone === "clear") {
-                    delete localZones[userId];
-                    void persistLocalZones();
-                    messages.sendBotMessage(ctx.channelId, `Cleared timezone for ${userId}.`);
-                    return { cancel: true };
-                }
-                if (zone) {
-                    const preview = formatTimeForZone(zone);
-                    if (!preview) {
-                        messages.sendBotMessage(ctx.channelId, `Invalid timezone "${zone}". Example: UTC, America/New_York, Europe/London`);
-                        return { cancel: true };
-                    }
-                    localZones[userId] = zone;
-                    void persistLocalZones();
-                    messages.sendBotMessage(ctx.channelId, `Set timezone for ${userId} to ${zone} — local time: ${preview}`);
-                    return { cancel: true };
-                }
-                const savedLocal = localZones[userId];
-                if (savedLocal && (!settings.store.useDatabase || !settings.store.preferDatabaseOverLocal)) {
-                    const formatted = formatTimeForZone(savedLocal) || savedLocal;
-                    messages.sendBotMessage(ctx.channelId, `Local time for ${userId}: ${formatted}`);
-                    return { cancel: true };
-                }
-                void resolveEffectiveZone(userId).then(resolved => {
-                    if (!resolved) {
-                        messages.sendBotMessage(ctx.channelId, `No timezone stored for ${userId}.`);
-                        return;
-                    }
-                    const formatted = formatTimeForZone(resolved) || resolved;
-                    messages.sendBotMessage(ctx.channelId, `Local time for ${userId}: ${formatted}`);
-                });
-                return { cancel: true };
-            },
-        },
-    ],
 });

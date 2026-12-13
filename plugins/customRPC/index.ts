@@ -406,7 +406,7 @@ const settings = definePluginSettings({
             } else {
                 children.push({
                     type: "text",
-                    text: "No CustomRPC profile configured yet. Click Add Profile or use /rpc set <name> | <details> | <state>.",
+                    text: "No CustomRPC profile configured yet. Click Add Profile.",
                     color: "muted",
                 });
             }
@@ -418,7 +418,6 @@ const settings = definePluginSettings({
                 children: [
                     { type: "button", id: "add-profile", label: "Add Profile", icon: "icons/PlusSmall.svg", variant: "secondary", action: "add-profile" },
                     { type: "button", id: "push", label: "Apply Presence", icon: "icons/GameController.svg", variant: "primary", action: "push" },
-                    { type: "button", id: "clear", label: "Clear Profiles", icon: "icons/Trash.svg", variant: "danger", action: "clear" },
                 ],
             });
 
@@ -542,14 +541,6 @@ const settings = definePluginSettings({
             if (action === "push") {
                 pushPresence();
                 native.showToast?.("CustomRPC: presence applied");
-                return;
-            }
-            if (action === "clear") {
-                stopTimestampLoop();
-                saveProfiles([]);
-                storage.set("selectedProfileId", "");
-                pushPresence(true);
-                native.showToast?.("CustomRPC: profiles cleared");
                 return;
             }
             if (action === "add-profile") {
@@ -678,82 +669,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "rpc",
-            description: "Set, switch, toggle, or clear your CustomRPC profile",
-            usage: "/rpc <set <name> | [details] | [state] | toggle | list | profile <name> | clear | status>",
-            execute(ctx) {
-                const raw = ctx.rawArgs.trim();
-                const lower = raw.toLowerCase();
-                if (!raw || lower === "status") {
-                    const prof = getActiveProfile();
-                    return {
-                        reply: prof?.appName
-                            ? `CustomRPC (${settings.store.enablePresence ? "enabled" : "disabled"}): ${prof.appName}${prof.details ? ` — ${prof.details}` : ""}`
-                            : "CustomRPC: no active profile.",
-                    };
-                }
-                if (lower === "toggle") {
-                    const next = !settings.store.enablePresence;
-                    settings.store.enablePresence = next;
-                    if (next) startTimestampLoop();
-                    else stopTimestampLoop();
-                    pushPresence(!next);
-                    return { reply: `CustomRPC presence ${next ? "enabled" : "disabled"}.` };
-                }
-                if (lower === "list") {
-                    const list = getProfiles();
-                    const activeId = getActiveProfile()?.id;
-                    if (!list.length) return { reply: "CustomRPC: no profiles saved." };
-                    return {
-                        reply: list.map(p => `${p.id === activeId ? "▶" : "•"} ${p.label || p.appName || "Unnamed"} (${p.appName || "unset"})`).join("\n"),
-                    };
-                }
-                if (lower.startsWith("profile ")) {
-                    const query = raw.slice(8).trim().toLowerCase();
-                    const match = getProfiles().find(p =>
-                        p.id.toLowerCase() === query ||
-                        (p.label && p.label.toLowerCase() === query) ||
-                        (p.appName && p.appName.toLowerCase() === query)
-                    );
-                    if (!match) return { reply: `CustomRPC profile not found: "${raw.slice(8).trim()}".` };
-                    storage.set("selectedProfileId", match.id);
-                    startTimestampLoop();
-                    pushPresence();
-                    return { reply: `Switched CustomRPC profile to "${match.label || match.appName}".` };
-                }
-                if (lower === "clear") {
-                    stopTimestampLoop();
-                    saveProfiles([]);
-                    storage.set("selectedProfileId", "");
-                    pushPresence(true);
-                    return { reply: "CustomRPC profile cleared." };
-                }
-                const setRaw = raw.replace(/^set\s+/i, "");
-                const [appName, details, state] = setRaw.split("|").map(s => s.trim());
-                if (!appName) return { reply: "Usage: /rpc set <name> | [details] | [state]" };
-                const existingProfiles = getProfiles();
-                const existingIdx = existingProfiles.findIndex(p => p.id === "default");
-                const profile: RpcProfile = {
-                    id: "default",
-                    label: appName,
-                    appName,
-                    details: details || undefined,
-                    state: state || undefined,
-                    type: ActivityType.PLAYING,
-                    timestampMode: TimestampMode.NONE,
-                };
-                const nextProfiles = existingIdx >= 0
-                    ? existingProfiles.map((p, i) => (i === existingIdx ? profile : p))
-                    : [...existingProfiles, profile];
-                saveProfiles(nextProfiles);
-                storage.set("selectedProfileId", profile.id);
-                startTimestampLoop();
-                pushPresence();
-                return { reply: `CustomRPC updated: ${appName}${details ? ` — ${details}` : ""}` };
-            },
-        },
-    ],
 });

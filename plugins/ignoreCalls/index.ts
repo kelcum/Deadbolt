@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, native, stores, ui, messages } = equicord;
+const { OptionType, definePlugin, definePluginSettings, native, stores, ui } = equicord;
 
 const ACTIVE_CALL_BTN_ID = "vc-ignore-calls-active";
 
@@ -204,49 +204,4 @@ definePlugin({
         CALL_CREATE: intercept,
         CALL_UPDATE: intercept,
     },
-
-    commands: [
-        {
-            name: "ignorecalls",
-            description: "Manage temporarily or permanently ignored call channels/users",
-            usage: "/ignorecalls [temp|perm|list|clear] [channelOrUserId]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "list").trim().toLowerCase();
-                if (sub === "list") {
-                    const perm = [...permanent()];
-                    const temp = [...temporary];
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        `IgnoreCalls — permanent (${perm.length}): ${perm.join(", ") || "none"} | temporary (${temp.length}): ${temp.join(", ") || "none"}`,
-                    );
-                    return { cancel: true };
-                }
-                if (sub === "clear") {
-                    temporary.clear();
-                    messages.sendBotMessage(ctx.channelId, "Cleared all temporarily ignored call channels.");
-                    return { cancel: true };
-                }
-                if (sub === "temp" || sub === "perm") {
-                    const target = (ctx.args[1] || ctx.channelId).trim().replace(/\D/g, "");
-                    if (!target) {
-                        messages.sendBotMessage(ctx.channelId, `Usage: /ignorecalls ${sub} <channelOrUserId>`);
-                        return { cancel: true };
-                    }
-                    const list = sub === "perm" ? permanent() : temporary;
-                    const ignored = !list.delete(target);
-                    if (ignored) list.add(target);
-                    if (sub === "perm") settings.store.permanentlyIgnoredUsers = [...list].join(", ");
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        ignored
-                            ? `${sub === "perm" ? "Permanently" : "Temporarily"} ignoring calls for ${target}.`
-                            : `Stopped ignoring calls for ${target}.`,
-                    );
-                    return { cancel: true };
-                }
-                messages.sendBotMessage(ctx.channelId, "Usage: /ignorecalls [temp|perm|list|clear] [channelOrUserId]");
-                return { cancel: true };
-            },
-        },
-    ],
 });

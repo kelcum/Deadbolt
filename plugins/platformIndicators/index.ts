@@ -44,7 +44,6 @@ const STATUS_PRIORITY: Record<string, number> = {
 const MAX_PROFILE_INDICATORS = 200;
 const MAX_MESSAGE_DECOS = 200;
 
-let removeMemberList: (() => void) | undefined;
 const profileIndicatorCleanups = new Map<string, () => void>();
 const messageDecoCleanups = new Map<string, () => void>();
 let removeStyle: (() => void) | undefined;
@@ -170,45 +169,6 @@ function registerMessageDecoration(
 
 function syncSlots(): void {
     if (!running) return;
-    const meta = {
-        header: true,
-        icon: "icons/UserPlatform.svg",
-        tooltip: `Platform Indicators (${platforms.size} tracked)`,
-        color: "default" as const,
-        showBots: settings.store.showBots,
-        colorMobileIndicator: settings.store.colorMobileIndicator,
-        consoleIcon: settings.store.ConsoleIcon,
-        trackedUsers: platforms.size,
-    };
-
-    if (settings.store.list) {
-        if (!removeMemberList) {
-            removeMemberList = ui.memberList.add("platform-indicators", {
-                ...meta,
-                iconOnly: true,
-                onClick() {
-                    const counts: Record<string, number> = {};
-                    for (const cs of platforms.values()) {
-                        for (const p of Object.keys(cs)) {
-                            counts[p] = (counts[p] ?? 0) + 1;
-                        }
-                    }
-                    const lines = Object.entries(counts)
-                        .sort((a, b) => b[1] - a[1])
-                        .map(([p, n]) => `${PLATFORM_LABELS[p] ?? p}: ${n}`);
-                    ui.modals.alert(
-                        `Platform Indicators (${platforms.size} tracked)`,
-                        lines.length ? lines.join("\n") : "No active user platforms tracked yet.",
-                    );
-                },
-            });
-        } else {
-            ui.memberList.update("platform-indicators", { ...meta, iconOnly: true });
-        }
-    } else if (removeMemberList) {
-        removeMemberList();
-        removeMemberList = undefined;
-    }
 
     if (settings.store.profiles) {
         for (const uid of [...profileIndicatorCleanups.keys()]) {
@@ -362,8 +322,6 @@ definePlugin({
         running = false;
         removeStyle?.();
         removeStyle = undefined;
-        removeMemberList?.();
-        removeMemberList = undefined;
         clearProfileIndicators();
         clearMessageDecos();
         platforms.clear();

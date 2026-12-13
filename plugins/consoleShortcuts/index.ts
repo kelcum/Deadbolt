@@ -1,4 +1,4 @@
-const { definePlugin, messages, stores, native } = equicord;
+const { definePlugin, stores, native } = equicord;
 
 const installedKeys: string[] = [];
 let lastChannelId: string | undefined;
@@ -121,21 +121,4 @@ definePlugin({
             if (typeof ch?.guild_id === "string") lastGuildId = ch.guild_id;
         }
     },
-
-    commands: [
-        {
-            name: "shortcutlist",
-            description: "List available Equicord console shortcuts and bridge runtime namespaces",
-            usage: "/shortcutlist",
-            execute(ctx) {
-                const shortcuts = Object.keys(buildShortcuts()).sort().join(", ");
-                const apis = Object.keys(equicord).sort().join(", ");
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    `Console shortcuts: ${shortcuts}\nEquicord runtime APIs: ${apis}`,
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });

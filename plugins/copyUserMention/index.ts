@@ -1,4 +1,4 @@
-const { definePlugin, ui, stores, messages, native } = equicord;
+const { definePlugin, ui, native } = equicord;
 
 let removeMenu: (() => void) | null = null;
 
@@ -34,23 +34,4 @@ definePlugin({
         removeMenu?.();
         removeMenu = null;
     },
-
-    commands: [
-        {
-            name: "copymention",
-            description: "Copy a user's Discord mention (<@id>) to clipboard",
-            usage: "/copymention [userId]",
-            execute(ctx) {
-                const id = ctx.args[0]?.replace(/\D/g, "") || stores.me()?.id || "";
-                if (!id) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /copymention <userId>");
-                    return { cancel: true };
-                }
-                const mention = `<@${id}>`;
-                native.copyToClipboard?.(mention);
-                messages.sendBotMessage(ctx.channelId, `Copied mention: ${mention}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

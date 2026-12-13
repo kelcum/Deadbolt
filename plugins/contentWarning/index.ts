@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, messages, styles } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, styles } = equicord;
 
 const WORDS_KEY = "ContentWarning_words";
 const LEGACY_WORDS_KEY = "ContentWarning_flaggedWords";
@@ -165,33 +165,4 @@ definePlugin({
             return maskTriggeredMessage(data);
         },
     },
-
-    commands: [
-        {
-            name: "cw",
-            description: "Add, remove, or list ContentWarning trigger words",
-            usage: "/cw <add|remove|list> [word]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "list").toLowerCase();
-                const word = ctx.args.slice(1).join(" ").trim();
-                if (sub === "add" && word) {
-                    if (!flaggedWords.some(w => w.toLowerCase() === word.toLowerCase())) {
-                        flaggedWords.push(word);
-                        persistWords();
-                    }
-                    messages.sendBotMessage(ctx.channelId, `Added trigger word "${word}" (${flaggedWords.length} total).`);
-                } else if (sub === "remove" && word) {
-                    flaggedWords = flaggedWords.filter(w => w.toLowerCase() !== word.toLowerCase());
-                    persistWords();
-                    messages.sendBotMessage(ctx.channelId, `Removed trigger word "${word}".`);
-                } else {
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        flaggedWords.length ? `Trigger words: ${flaggedWords.join(", ")}` : "No trigger words configured.",
-                    );
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

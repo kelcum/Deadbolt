@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native, audio, messages } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native, audio } = equicord;
 
 const settings = definePluginSettings({
     noiseSuppression: {
@@ -131,7 +131,7 @@ definePlugin({
                         audioSettings,
                         "",
                         "Native microphone capture & OggOpus attachment upload require native recorder support.",
-                        "Tip: copy an audio URL (.ogg/.opus/.mp3/.wav) to your clipboard and click Send Voice Message again, or use /voicemsg <url>.",
+                        "Tip: copy an audio URL (.ogg/.opus/.mp3/.wav) to your clipboard and click Send Voice Message again.",
                     ].join("\n"),
                     confirmText: settings.store.noiseSuppression ? "Disable Noise Suppression" : "Enable Noise Suppression",
                     onConfirm() {
@@ -153,43 +153,4 @@ definePlugin({
         removeMenu?.();
         removeMenu = null;
     },
-
-    commands: [
-        {
-            name: "voicemsg",
-            description: "Preview or send an audio URL as a voice message clip",
-            usage: "/voicemsg <url | preview <url> | stop | status>",
-            execute(ctx) {
-                const sub = (ctx.args[0] ?? "").toLowerCase();
-                if (!sub || sub === "status") {
-                    messages.sendBotMessage(ctx.channelId, `VoiceMessages — ${formatAudioSettings()}`);
-                    return { cancel: true };
-                }
-                if (sub === "stop") {
-                    stopPreview();
-                    messages.sendBotMessage(ctx.channelId, "VoiceMessages: stopped preview playback.");
-                    return { cancel: true };
-                }
-                if (sub === "preview") {
-                    const url = (ctx.args[1] ?? "").trim();
-                    if (!AUDIO_URL_RE.test(url)) {
-                        messages.sendBotMessage(ctx.channelId, "VoiceMessages: provide a valid audio URL (.ogg/.opus/.mp3/.wav/.m4a/.webm).");
-                        return { cancel: true };
-                    }
-                    previewAudioUrl(url);
-                    messages.sendBotMessage(ctx.channelId, `Previewing ${url}${iosFormatWarning(url)}`);
-                    return { cancel: true };
-                }
-                const url = ctx.rawArgs.trim();
-                if (!AUDIO_URL_RE.test(url)) {
-                    messages.sendBotMessage(ctx.channelId, "VoiceMessages: usage /voicemsg <audioUrl | preview <url> | stop | status>");
-                    return { cancel: true };
-                }
-                const ch = stores.channel(ctx.channelId);
-                const chLabel = ch?.name ? `#${ch.name}` : ctx.channelId;
-                sendAudioLink(ctx.channelId, url, chLabel);
-                return { cancel: true };
-            },
-        },
-    ],
 });

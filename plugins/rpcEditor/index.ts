@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, stores } = equicord;
 
 const APP_IDS_KEY = "RPCEditor_appIds";
 const LEGACY_UPSTREAM_KEY = "ReplaceActivityType_appids";
@@ -294,40 +294,4 @@ definePlugin({
             if (changed) return d;
         },
     },
-
-    commands: [
-        {
-            name: "rpcedit",
-            description: "Override the display name and type of an outgoing RPC application ID",
-            usage: "/rpcedit <appId> <newName|clear> [type]",
-            execute(ctx) {
-                const appId = (ctx.args[0] || "").trim();
-                const nameOrClear = (ctx.args[1] || "").trim();
-                if (!appId || !nameOrClear) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /rpcedit <appId> <newName|clear> [type]");
-                    return { cancel: true };
-                }
-                if (nameOrClear.toLowerCase() === "clear") {
-                    rules = rules.filter(r => r.appId !== appId);
-                    persistRules();
-                    messages.sendBotMessage(ctx.channelId, `Cleared RPCEditor rule for ${appId}.`);
-                    return { cancel: true };
-                }
-                const maybeType = ctx.args[2] !== undefined ? Number(ctx.args[2]) : 0;
-                const existing = rules.find(r => r.appId === appId) ?? makeEmptyRule();
-                const updated: AppIdSetting = {
-                    ...existing,
-                    appId,
-                    enabled: true,
-                    newName: nameOrClear,
-                    newActivityType: Number.isFinite(maybeType) ? maybeType : existing.newActivityType,
-                };
-                rules = [...rules.filter(r => r.appId !== appId), updated];
-                persistRules();
-                native.showToast?.(`RPCEditor: ${appId} -> "${nameOrClear}"`, "success");
-                messages.sendBotMessage(ctx.channelId, `RPCEditor: ${appId} -> "${nameOrClear}" (type ${updated.newActivityType})`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

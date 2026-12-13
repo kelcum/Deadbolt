@@ -178,20 +178,6 @@ definePlugin({
         pickerFormat = "f";
     },
 
-    commands: [{
-        name: "timestamp",
-        description: "Insert a formatted Discord timestamp",
-        usage: "/timestamp [R|t|T|d|s|S|D|f|F] [ISO date/time or Unix seconds]",
-        execute(ctx) {
-            const first = ctx.args[0];
-            const format = first && formats.includes(first) ? first : "f";
-            const time = format === first ? ctx.rawArgs.trim().slice(first.length).trim() : ctx.rawArgs.trim();
-            const date = toDate(time);
-            if (Number.isNaN(date.getTime())) return { reply: "Enter a valid ISO date/time or Unix timestamp." };
-            return { content: timestampTag(date, format) };
-        },
-    }],
-
     onBeforeMessageSend(_, msg) {
         if (settings.store.replaceMessageContents) {
             msg.content = msg.content.replace(/`\d{1,2}:\d{2} ?(?:AM|PM)?`/gi, parseTime);

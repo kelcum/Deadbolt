@@ -1,4 +1,4 @@
-const { definePlugin, ui, stores, messages, native } = equicord;
+const { definePlugin, ui, native } = equicord;
 
 let removeMenu: (() => void) | null = null;
 
@@ -31,23 +31,4 @@ definePlugin({
         removeMenu?.();
         removeMenu = null;
     },
-
-    commands: [
-        {
-            name: "copyuserurl",
-            description: "Copy a user's Discord profile URL (<https://discord.com/users/ID>)",
-            usage: "/copyuserurl [userId]",
-            execute(ctx) {
-                const id = ctx.args[0]?.replace(/\D/g, "") || stores.me()?.id || "";
-                if (!id) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /copyuserurl <userId>");
-                    return { cancel: true };
-                }
-                const url = `<https://discord.com/users/${id}>`;
-                native.copyToClipboard?.(url);
-                messages.sendBotMessage(ctx.channelId, `Copied user URL: ${url}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

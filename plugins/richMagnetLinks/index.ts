@@ -1,6 +1,5 @@
-import { getContextMessage } from "../viewRaw/messageContext";
 
-const { definePlugin, ui, native } = equicord;
+const { definePlugin } = equicord;
 
 const MAGNET_RE = /magnet:\?[^\s<>]+/gi;
 
@@ -67,8 +66,6 @@ function decorateMessage(msg: Record<string, any>) {
     return { ...msg, embeds: [...existing, ...added] };
 }
 
-const cleanups: (() => void)[] = [];
-
 definePlugin({
     name: "RichMagnetLinks",
     description: "Renders magnet links like message links",
@@ -78,44 +75,6 @@ definePlugin({
         { name: "secp192k1", id: "477497542205243392" },
     ],
     tags: ["Appearance", "Chat"],
-
-    start() {
-        cleanups.push(
-            ui.contextMenus.add("message", {
-                id: "rich-magnet-open",
-                label: "Open Magnet Link",
-                icon: "icons/LinkExternalSmall.svg",
-                async onClick(event) {
-                    const msg = await getContextMessage(event);
-                    const magnets = extractMagnets(msg?.content);
-                    if (!magnets.length) {
-                        native.showToast?.("RichMagnetLinks: No magnet link in this message.", "warning");
-                        return;
-                    }
-                    native.openExternal?.(magnets[0].uri);
-                },
-            }),
-            ui.contextMenus.add("message", {
-                id: "rich-magnet-copy",
-                label: "Copy Magnet Link",
-                icon: "icons/Copy.svg",
-                async onClick(event) {
-                    const msg = await getContextMessage(event);
-                    const magnets = extractMagnets(msg?.content);
-                    if (!magnets.length) {
-                        native.showToast?.("RichMagnetLinks: No magnet link in this message.", "warning");
-                        return;
-                    }
-                    native.copyToClipboard?.(magnets.map(m => m.uri).join("\n"));
-                    native.showToast?.(`Copied ${magnets.length} magnet link${magnets.length === 1 ? "" : "s"}.`, "success");
-                },
-            }),
-        );
-    },
-
-    stop() {
-        while (cleanups.length) cleanups.pop()?.();
-    },
 
     gatewayBefore: {
         MESSAGE_CREATE: decorateMessage,

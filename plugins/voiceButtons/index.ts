@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, gateway, stores, messages, RestAPI, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, gateway, stores, RestAPI, native } = equicord;
 
 const settings = definePluginSettings({
     showChatButton: { type: OptionType.BOOLEAN, default: true, description: "Whether you want to display the chat button", restartNeeded: true },
@@ -157,63 +157,4 @@ definePlugin({
         removeSlot?.();
         removeSlot = null;
     },
-
-    commands: [
-        {
-            name: "vcmute",
-            description: "Toggle self-mute/deafen or server-mute/deafen a user in voice chat",
-            usage: "/vcmute [self|deaf|userId] [userId]",
-            execute(ctx) {
-                const rawFirst = ctx.args[0] || "self";
-                const firstLower = rawFirst.toLowerCase();
-                const secondId = ctx.args[1]?.replace(/\D/g, "") || "";
-                const target = firstLower === "self" || firstLower === "deaf"
-                    ? firstLower
-                    : (rawFirst.replace(/\D/g, "") || rawFirst);
-                const me = stores.me();
-                const myVs = me?.id ? stores.voiceState(me.id) : undefined;
-                if (target === "deaf" && secondId) {
-                    const targetVs = stores.voiceState(secondId);
-                    const gid = targetVs?.guild_id || myVs?.guild_id || stores.channel(ctx.channelId)?.guild_id;
-                    if (gid && settings.store.useServer) {
-                        const nextDeaf = !Boolean(targetVs?.deaf);
-                        void RestAPI.patch({ url: `/guilds/${gid}/members/${secondId}`, body: { deaf: nextDeaf } })
-                            .then(() => native.showToast?.(`Server ${nextDeaf ? "deafened" : "undeafened"} ${secondId}.`, "success"))
-                            .catch(() => native.showToast?.(`Could not update server deafen for ${secondId}.`, "danger"));
-                    } else {
-                        messages.sendBotMessage(ctx.channelId, "VoiceButtons: enable 'useServer' in a server channel to server-deafen another user.");
-                    }
-                    return { cancel: true };
-                }
-                if (target === "self" || target === "deaf") {
-                    if (!myVs?.channel_id) {
-                        messages.sendBotMessage(ctx.channelId, "VoiceButtons: you are not currently in a voice channel.");
-                        return { cancel: true };
-                    }
-                    const nextDeaf = target === "deaf"
-                        ? !myVs.self_deaf
-                        : (myVs.self_mute ? false : Boolean(myVs.self_deaf));
-                    const nextMute = target === "deaf" ? nextDeaf : !myVs.self_mute;
-                    gateway.send(4, {
-                        guild_id: myVs.guild_id ?? null,
-                        channel_id: myVs.channel_id,
-                        self_mute: nextMute,
-                        self_deaf: nextDeaf,
-                    });
-                    return { cancel: true };
-                }
-                const targetVs = stores.voiceState(target);
-                const gid = targetVs?.guild_id || myVs?.guild_id || stores.channel(ctx.channelId)?.guild_id;
-                if (gid && settings.store.useServer) {
-                    const nextMute = !Boolean(targetVs?.mute);
-                    void RestAPI.patch({ url: `/guilds/${gid}/members/${target}`, body: { mute: nextMute } })
-                        .then(() => native.showToast?.(`Server ${nextMute ? "muted" : "unmuted"} ${target}.`, "success"))
-                        .catch(() => native.showToast?.(`Could not update server mute for ${target}.`, "danger"));
-                } else {
-                    messages.sendBotMessage(ctx.channelId, "VoiceButtons: enable 'useServer' in a server channel to server-mute another user.");
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

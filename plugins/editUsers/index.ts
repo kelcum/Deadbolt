@@ -1,4 +1,4 @@
-const { definePlugin, definePluginSettings, OptionType, dataStore, ui, stores, messages, files, native } = equicord;
+const { definePlugin, definePluginSettings, OptionType, dataStore, ui, stores, files, native } = equicord;
 
 const STORE_KEY = "EditUsers_overrides";
 
@@ -381,72 +381,22 @@ const settings = definePluginSettings({
     },
 });
 
-function formatOverrideSummary(ov: UserOverride): string {
-    const parts = [
-        ov.username ? `Name: "${ov.username}"` : null,
-        ov.usernameColor ? `Colour: #${ov.usernameColor.toUpperCase()}` : null,
-        ov.pronouns ? `Pronouns: ${ov.pronouns}` : null,
-        ov.bannerColor ? `Banner: #${ov.bannerColor.toUpperCase()}` : null,
-        ov.tag ? `Tag: ${ov.tag}` : null,
-        ov.flags ? `Flags: ${FLAG_DEFS.filter(f => hasFlag(ov.flags, f.flag)).map(f => f.key).join(", ")}` : null,
-    ].filter(Boolean);
-    return parts.join("\n");
-}
-
 function handleEditUserClick(event: Equicord.UiClickEvent): void {
     const userId = event.userId || "";
-    if (!userId) {
-        const entries = Object.entries(overrides);
-        ui.modals.alert(
-            "Edit Users",
-            entries.length
-                ? entries.slice(0, 15).map(([id, ov]) => `• ${id} → "${ov.username || "(custom)"}"${ov.pronouns ? ` (${ov.pronouns})` : ""}`).join("\n")
-                : "No local user overrides set. Use /edituser <userId> <newName|clear> or EditUsers settings.",
-        );
-        return;
-    }
+    if (!userId) return;
 
     editorUserId = userId;
     const user = stores.user(userId);
-    const realName = user?.global_name || user?.username || userId;
-    const current = overrides[userId];
-    const clip = (native.readClipboard?.() ?? "").trim();
-    const hasClipboardName = clip.length > 0 && clip.length <= 32 && !/[\r\n]/.test(clip);
-
-    if (hasClipboardName && clip !== current?.username) {
-        ui.modals.confirm({
-            title: `Edit User ${realName}`,
-            body: `Locally rename ${realName} (${userId}) to "${clip}"?${current?.username ? `\nCurrent override: "${current.username}"` : ""}`,
-            confirmText: "Save",
-            onConfirm() {
-                updateUserOverride(userId, ov => { ov.username = clip; });
-                native.showToast?.("User edits saved.", "success");
-            },
-        });
-        return;
-    }
-
-    if (current && !isEmptyOverride(current)) {
-        ui.modals.confirm({
-            title: `Edit User ${realName}`,
-            body: `Current local override for ${realName}:\n${formatOverrideSummary(current)}\n\nOpen EditUsers settings to edit all fields, copy a new name (<=32 chars) to clipboard, or confirm to reset all.`,
-            confirmText: "Reset All",
-            onConfirm() {
-                delete overrides[userId];
-                saveOverrides();
-                native.showToast?.(`EditUsers: cleared local override for ${realName}.`, "info");
-            },
-        });
-        return;
-    }
-
-    const cmd = `/edituser ${userId} `;
-    native.copyToClipboard?.(cmd);
-    native.showToast?.("Copied /edituser command template to clipboard.", "info");
-    ui.modals.alert(
-        `Edit User ${realName}`,
-        `No local override is set for ${realName} (${userId}).\nOpen EditUsers settings to edit name, colour, pronouns, tags, and flags, or paste "${cmd}<newName>" in chat.`,
-    );
+    const editor = settings.def.userOverridesEditor;
+    const modal = ui.modals.open({
+        title: `Edit User ${user?.global_name || user?.username || userId}`,
+        size: "md",
+        body: editor.render(),
+        onAction(action, value) {
+            editor.onAction?.(action, value);
+            modal.update({ body: editor.render() });
+        },
+    });
 }
 
 definePlugin({
@@ -554,98 +504,4 @@ definePlugin({
             if (applyToUserObject(data)) return data;
         },
     },
-
-    commands: [
-        {
-            name: "edituser",
-            description: "Set, list, import/export, or clear local display overrides for a user",
-            usage: "/edituser <userId> <newName|clear|color #hex|pronouns text|bannercolor #hex|tag BOT/OFFICIAL/SERVER/NONE|flag name> | /edituser <list|export|import>",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "").toLowerCase();
-                if (sub === "list") {
-                    const entries = Object.entries(overrides);
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        entries.length
-                            ? entries.map(([id, ov]) => `${id} -> "${ov.username || "(custom)"}"${ov.pronouns ? ` (${ov.pronouns})` : ""}${ov.usernameColor ? ` #${ov.usernameColor}` : ""}`).join("\n")
-                            : "EditUsers: no local user overrides set.",
-                    );
-                    return { cancel: true };
-                }
-                if (sub === "export") {
-                    void exportOverridesBackup();
-                    return { cancel: true };
-                }
-                if (sub === "import") {
-                    void importOverridesBackup();
-                    return { cancel: true };
-                }
-
-                const userId = ctx.args[0]?.replace(/\D/g, "") || "";
-                const field = (ctx.args[1] || "").toLowerCase();
-                const rest = ctx.args.slice(1).join(" ").trim();
-                if (!userId || !rest) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /edituser <userId> <newName|clear>");
-                    return { cancel: true };
-                }
-                if (rest.toLowerCase() === "clear") {
-                    delete overrides[userId];
-                    saveOverrides();
-                    messages.sendBotMessage(ctx.channelId, `EditUsers: cleared override for ${userId}.`);
-                    return { cancel: true };
-                }
-                if (ctx.args.length >= 3 && (field === "color" || field === "colour" || field === "bannercolor")) {
-                    const rawVal = ctx.args[2];
-                    const hex = rawVal.toLowerCase() === "clear" ? "" : normalizeHex(rawVal);
-                    if (rawVal.toLowerCase() !== "clear" && !hex) {
-                        return { reply: "Provide a 6-digit hex colour like #ff5500 or 'clear'." };
-                    }
-                    updateUserOverride(userId, ov => {
-                        if (field === "bannercolor") ov.bannerColor = hex || undefined;
-                        else ov.usernameColor = hex || undefined;
-                    });
-                    messages.sendBotMessage(ctx.channelId, `EditUsers: updated ${field} for ${userId}.`);
-                    return { cancel: true };
-                }
-                if (ctx.args.length >= 3 && field === "pronouns") {
-                    const val = ctx.args.slice(2).join(" ").trim();
-                    updateUserOverride(userId, ov => { ov.pronouns = val.toLowerCase() === "clear" ? undefined : val; });
-                    messages.sendBotMessage(ctx.channelId, `EditUsers: updated pronouns for ${userId}.`);
-                    return { cancel: true };
-                }
-                if (ctx.args.length >= 3 && field === "tag") {
-                    const rawTag = ctx.args[2].toUpperCase();
-                    const valid = TAG_OPTIONS.find(t => t.value === rawTag || (rawTag === "CLEAR" && t.value === ""));
-                    if (!valid) {
-                        return { reply: "Valid tags: BOT, OFFICIAL, SERVER, ORIGINAL_POSTER, NONE, clear." };
-                    }
-                    updateUserOverride(userId, ov => { ov.tag = valid.value || undefined; });
-                    messages.sendBotMessage(ctx.channelId, `EditUsers: set tag for ${userId} to ${valid.label}.`);
-                    return { cancel: true };
-                }
-                if (ctx.args.length >= 3 && field === "flag") {
-                    const flagName = ctx.args[2].toLowerCase();
-                    const def = FLAG_DEFS.find(f => f.key.toLowerCase() === flagName);
-                    if (!def) {
-                        return { reply: `Valid flags: ${FLAG_DEFS.map(f => f.key).join(", ")}` };
-                    }
-                    let nowOn = false;
-                    updateUserOverride(userId, ov => {
-                        const prev = ov.flags ?? OverrideFlags.None;
-                        nowOn = !hasFlag(prev, def.flag);
-                        ov.flags = nowOn ? (prev | def.flag) : (prev & ~def.flag);
-                    });
-                    messages.sendBotMessage(ctx.channelId, `EditUsers: ${def.label} = ${nowOn} for ${userId}.`);
-                    return { cancel: true };
-                }
-
-                if (rest.length > 32 || /[\r\n]/.test(rest)) {
-                    return { reply: "Enter a single-line name of up to 32 characters." };
-                }
-                updateUserOverride(userId, ov => { ov.username = rest; });
-                messages.sendBotMessage(ctx.channelId, `EditUsers: locally renamed ${userId} to "${rest}".`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -1,6 +1,6 @@
 import { iconPaths } from "./icons";
 
-const { OptionType, definePlugin, definePluginSettings, messages, native, ui } = equicord;
+const { OptionType, definePlugin, definePluginSettings, native, ui } = equicord;
 
 const COLOR_OPTIONS = [
     { label: "Default", value: "default" },
@@ -205,19 +205,4 @@ definePlugin({
         previewColor = "default";
         previewSize = "20";
     },
-
-    commands: [{
-        name: "icons",
-        description: "Find Phoenix icon asset paths",
-        usage: "/icons [search]",
-        execute(ctx) {
-            query = ctx.rawArgs.trim();
-            page = 0;
-            const matches = search(query);
-            const first = matches.slice(0, 8).join("\n");
-            const prompt = matches.length > 8 ? "\nOpen IconViewer's plugin settings to browse and preview the full results." : "";
-            messages.sendBotMessage(ctx.channelId, first ? `${matches.length} matching icons\n${first}${prompt}` : "No matching Phoenix icons.");
-            return { cancel: true };
-        },
-    }],
 });

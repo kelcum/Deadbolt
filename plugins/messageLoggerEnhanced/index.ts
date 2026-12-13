@@ -1340,33 +1340,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "mlelogs",
-            description: "Show or search deleted and edited messages captured by MessageLoggerEnhanced",
-            usage: "/mlelogs [from:user in:channel server:guild has:image status:deleted|edited|ghost text]",
-            execute(ctx) {
-                const allLogs = getLogs();
-                const filtered = filterLogsByQuery(allLogs, ctx.rawArgs);
-                const ordered = settings.store.sortNewest ? [...filtered].reverse() : filtered;
-                const slice = ordered.slice(0, 10);
-                if (!slice.length) {
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        ctx.rawArgs.trim()
-                            ? `No logged messages matching "${ctx.rawArgs.trim()}".`
-                            : "No deleted or edited messages logged yet.",
-                    );
-                    return { cancel: true };
-                }
-                const lines = slice.map(e => `[${e.ghostPing ? "ghost-ping" : e.kind}] **${e.author}**: ${e.content}`);
-                const header = ctx.rawArgs.trim()
-                    ? `MessageLoggerEnhanced (${filtered.length} matching / ${allLogs.length} total):`
-                    : `MessageLoggerEnhanced (${allLogs.length} total):`;
-                messages.sendBotMessage(ctx.channelId, `${header}\n${lines.join("\n")}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

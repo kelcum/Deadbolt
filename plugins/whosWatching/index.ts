@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, native } = equicord;
 
 const SLOT_ID = "whos-watching";
 const streamViewers = new Map<string, string[]>();
@@ -168,21 +168,4 @@ definePlugin({
             if (changed) updateUserAreaSlot();
         },
     },
-
-    commands: [
-        {
-            name: "viewers",
-            description: "List users currently watching tracked streams",
-            usage: "/viewers",
-            execute(ctx) {
-                if (streamViewers.size === 0) {
-                    messages.sendBotMessage(ctx.channelId, "WhosWatching: no active tracked streams.");
-                    return { cancel: true };
-                }
-                const { lines } = formatStreamViewers();
-                messages.sendBotMessage(ctx.channelId, lines.join("\n"));
-                return { cancel: true };
-            },
-        },
-    ],
 });

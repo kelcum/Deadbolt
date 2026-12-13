@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, RestAPI } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI } = equicord;
 
 const PermissionsSortOrder = {
     HighestRole: 0,
@@ -69,14 +69,6 @@ const PERMISSION_SPECS: Record<number, PermissionSpec> = {
 
 const PERMISSION_BITS = Object.keys(PERMISSION_SPECS).map(k => Number(k));
 
-function decodePermissions(bitsVal: bigint): string[] {
-    const names: string[] = [];
-    for (let index = 0; bitsVal > 0n; index++, bitsVal >>= 1n) {
-        if (bitsVal & 1n) names.push(PERMISSION_SPECS[index]?.key ?? `UNKNOWN_BIT_${index}`);
-    }
-    return names;
-}
-
 const ALL_PERMISSIONS = PERMISSION_BITS.reduce((mask, bit) => mask | (1n << BigInt(bit)), 0n);
 
 interface Role {
@@ -108,10 +100,6 @@ interface PermissionEntry {
 
 function bits(value: unknown): bigint {
     return /^\d+$/.test(String(value)) ? BigInt(String(value)) : 0n;
-}
-
-function describe(value: unknown): string {
-    return decodePermissions(bits(value)).join(", ") || "None";
 }
 
 function roleColorHex(color?: number): string {
@@ -458,56 +446,4 @@ definePlugin({
     stop() {
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "perms",
-            description: "Inspect decoded Discord role permissions for a server or role bitfield",
-            usage: "/perms [guildId] [roleName|roleId|bitfield]",
-            execute(ctx) {
-                const first = ctx.args[0] || "";
-                const second = ctx.args.slice(1).join(" ").trim();
-
-                // Direct bitfield decode if single numeric argument and not a cached guild
-                if (first && !second && !stores.guild(first) && /^\d+$/.test(first)) {
-                    const decoded = decodePermissions(BigInt(first));
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        decoded.length ? `Permissions (${first}): ${decoded.join(", ")}` : `Permissions (${first}): none`,
-                    );
-                    return { cancel: true };
-                }
-
-                const guildId = first || stores.channel(ctx.channelId)?.guild_id || "";
-                const guild = guildId ? stores.guild(guildId) : undefined;
-                if (!guild) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /perms <guildId|bitfield> [roleId]");
-                    return { cancel: true };
-                }
-
-                const roles = sortRoles(Array.isArray(guild.roles) ? guild.roles : []);
-
-                if (second) {
-                    const role = roles.find(r => String(r?.id) === second || String(r?.name).toLowerCase() === second.toLowerCase());
-                    if (!role) {
-                        messages.sendBotMessage(ctx.channelId, `Role "${second}" not found in server ${guildId}.`);
-                        return { cancel: true };
-                    }
-                    const decoded = decodePermissions(bits(role.permissions));
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        `Role ${role.name} (${role.id}): ${decoded.length ? decoded.join(", ") : "none"}`,
-                    );
-                    return { cancel: true };
-                }
-
-                const summary = roles
-                    .slice(0, 10)
-                    .map(r => `${r.name}: ${describe(r.permissions)}`)
-                    .join("\n");
-                messages.sendBotMessage(ctx.channelId, summary || `No roles cached for server ${guildId}.`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

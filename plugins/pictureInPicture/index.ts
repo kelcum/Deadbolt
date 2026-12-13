@@ -22,7 +22,6 @@ const settings = definePluginSettings({
         restartNeeded: false,
         onChange(value) {
             ui.messagePopover.update("picture-in-picture", { loop: value });
-            ui.contextMenus.update("image-context", "vc-picture-in-picture", { loop: value });
         },
     },
 });
@@ -100,13 +99,6 @@ definePlugin({
                 icon: "icons/WindowTop.svg",
                 tooltip: "Toggle Picture in Picture",
                 label: "Picture in Picture",
-                loop: settings.store.loop,
-                onClick: event => void openVideoPiP(event),
-            }),
-            ui.contextMenus.add("image-context", {
-                id: "vc-picture-in-picture",
-                icon: "icons/WindowTop.svg",
-                label: "Toggle Picture in Picture",
                 loop: settings.store.loop,
                 onClick: event => void openVideoPiP(event),
             }),

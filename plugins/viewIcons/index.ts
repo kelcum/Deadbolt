@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, RestAPI, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native } = equicord;
 
 const settings = definePluginSettings({
     format: {
@@ -221,41 +221,4 @@ definePlugin({
     stop() {
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "avatar",
-            description: "Copy the high-resolution CDN avatar URL for a user",
-            usage: "/avatar [userId]",
-            execute(ctx) {
-                const id = ctx.args[0]?.replace(/\D/g, "") || stores.me()?.id || "";
-                const user = id ? stores.user(id) : undefined;
-                if (!user) {
-                    messages.sendBotMessage(ctx.channelId, `ViewIcons: user ${id || "?"} not cached.`);
-                    return { cancel: true };
-                }
-                const url = userAvatar(id, user);
-                native.copyToClipboard?.(url);
-                messages.sendBotMessage(ctx.channelId, `Copied avatar URL: ${url}`);
-                return { cancel: true };
-            },
-        },
-        {
-            name: "servericon",
-            description: "Copy the high-resolution CDN icon URL for a server",
-            usage: "/servericon [guildId]",
-            execute(ctx) {
-                const guildId = ctx.args[0] || stores.channel(ctx.channelId)?.guild_id || "";
-                const guild = guildId ? stores.guild(guildId) : undefined;
-                if (!guild?.icon) {
-                    messages.sendBotMessage(ctx.channelId, `ViewIcons: no icon found for server ${guildId || "?"}.`);
-                    return { cancel: true };
-                }
-                const url = assetUrl(`icons/${guildId}`, guild.icon);
-                native.copyToClipboard?.(url);
-                messages.sendBotMessage(ctx.channelId, `Copied server icon URL: ${url}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

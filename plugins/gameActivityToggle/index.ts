@@ -135,21 +135,6 @@ interface Connection {
     show_activity?: boolean;
 }
 
-async function toggleSpotify(channelId: string, accountId?: string) {
-    const { body } = await RestAPI.get<Connection[]>("/users/@me/connections");
-    const connections = Array.isArray(body) ? body : [];
-    const accounts = connections.filter(connection => connection.type === "spotify" && !connection.revoked && (!accountId || connection.id === accountId));
-    if (!accounts.length) throw new Error("No matching Spotify account is connected.");
-    if (accounts.length > 1) throw new Error(`Choose a Spotify account ID: ${accounts.map(account => account.name ? `${account.id} (${account.name})` : account.id).join(", ")}.`);
-    const account = accounts[0];
-    const show = !account.show_activity;
-    await RestAPI.patch({ url: `/users/@me/connections/spotify/${account.id}`, body: { show_activity: show } });
-    cachedSpotifyAccountId = account.id;
-    cachedSpotifyShare = show;
-    native.setGameActivitySpotifyShare?.(show);
-    equicord.messages.sendBotMessage(channelId, show ? "Sharing Spotify activity." : "Spotify activity hidden.");
-}
-
 definePlugin({
     name: "GameActivityToggle",
     description: "Adds a button next to the mic and deafen button to toggle game activity. Right click it to toggle Spotify activity.",
@@ -194,21 +179,4 @@ definePlugin({
             if (!showGameActivity) return { ...data, activities: filterGames(data.activities) };
         },
     },
-
-    commands: [{
-        name: "gameactivity",
-        description: "Toggle sharing your current game or connected Spotify activity",
-        usage: "/gameactivity [on|off|spotify [account-id]]",
-        execute(ctx) {
-            const arg = ctx.args[0]?.toLowerCase();
-            if (arg === "spotify") {
-                void toggleSpotify(ctx.channelId, ctx.args[1]).catch(error => {
-                    equicord.messages.sendBotMessage(ctx.channelId, String(error));
-                });
-                return { cancel: true };
-            }
-            setGameActivity(arg === "on" || arg === "enable" ? true : arg === "off" || arg === "disable" ? false : !showGameActivity);
-            return { reply: showGameActivity ? "Game Activity: Enabled" : "Game Activity: Disabled" };
-        },
-    }],
 });

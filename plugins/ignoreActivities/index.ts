@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, gateway, stores, storage, native, ui, messages } = equicord;
+const { OptionType, definePlugin, definePluginSettings, gateway, stores, storage, native, ui } = equicord;
 
 const FilterMode = {
     Whitelist: 0,
@@ -238,7 +238,6 @@ const settings = definePluginSettings({
                         gap: 8,
                         children: [
                             { type: "button", id: "import-customrpc", label: "Import CustomRPC ID", icon: "icons/GameController.svg", variant: "primary", action: "import" },
-                            { type: "button", id: "recalc", label: "Reapply Filter", icon: "icons/Refresh.svg", variant: "secondary", action: "recalc", disabled: !active },
                         ],
                     },
                 ],
@@ -257,9 +256,6 @@ const settings = definePluginSettings({
                 } else {
                     native.showToast?.(`Imported activity ID ${id} to filter list.`, "success");
                 }
-            } else if (action === "recalc" && active) {
-                recalculateActivities();
-                native.showToast?.("IgnoreActivities: presence filter reapplied", "success");
             }
         },
     },
@@ -415,35 +411,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "ignoreactivity",
-            description: "Toggle ignoring a specific activity ID or name, or list ignored activities",
-            usage: "/ignoreactivity [id|name|list|clear]",
-            execute(ctx) {
-                const arg = ctx.rawArgs.trim();
-                if (!arg || arg.toLowerCase() === "list") {
-                    const ignored = getIgnoredActivities();
-                    const ids = Array.from(parseIds());
-                    const mode = Number(settings.store.listMode) === FilterMode.Blacklist ? "Blacklist" : "Whitelist";
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        `IgnoreActivities (${mode}): ${ids.length} filter ID(s), ${ignored.length} ignored activity entry(s).`
-                        + (ignored.length ? `\nIgnored: ${ignored.map(a => `${a.name} (${a.id})`).join(", ")}` : ""),
-                    );
-                    return { cancel: true };
-                }
-                if (arg.toLowerCase() === "clear") {
-                    settings.store.ignoredActivities = [];
-                    recalculateActivities();
-                    messages.sendBotMessage(ctx.channelId, "Cleared all ignored activities.");
-                    return { cancel: true };
-                }
-                const nowIgnored = toggleIgnoredActivity({ id: arg, name: arg, type: ActivitiesTypes.Game });
-                messages.sendBotMessage(ctx.channelId, nowIgnored ? `Ignored activity '${arg}'.` : `Re-enabled activity '${arg}'.`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

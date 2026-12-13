@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, notifications, notices, messages, log } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, notifications, notices, log } = equicord;
 
 const settings = definePluginSettings({
     attemptToPreventCrashes: {
@@ -137,22 +137,4 @@ definePlugin({
             handleCrash(data);
         },
     },
-
-    commands: [
-        {
-            name: "crashrecover",
-            description: "Run CrashHandler recovery (clears saved channel state and active notices)",
-            usage: "/crashrecover",
-            execute(ctx) {
-                handleCrash("manual recovery");
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    settings.store.attemptToPreventCrashes
-                        ? "CrashHandler: recovery triggered."
-                        : "CrashHandler: crash prevention is disabled in settings.",
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });

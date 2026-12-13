@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores } = equicord;
 
 const IndicatorType = {
     SERVER: 1 << 0,
@@ -116,10 +116,6 @@ definePlugin({
             label: "Server & Friend Indicators",
             tooltip: "Server & Friend Indicators",
             mode,
-            onClick() {
-                const { guildCount, totalFriends, onlineFriends } = getIndicatorStats();
-                native.showToast?.(`${onlineFriends.length}/${totalFriends} online friends · ${guildCount} servers`, "info");
-            },
         });
         refreshIndicatorLabel();
     },
@@ -162,17 +158,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "serverstats",
-            description: "Show your server count and online friend count",
-            usage: "/serverstats",
-            execute(ctx) {
-                const { guildCount, totalFriends, onlineFriends } = getIndicatorStats();
-                messages.sendBotMessage(ctx.channelId, `Servers: ${guildCount} | Online Friends: ${onlineFriends.length}/${totalFriends}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, native } = equicord;
 
 const settings = definePluginSettings({
     openOnClick: {
@@ -113,23 +113,4 @@ definePlugin({
     stop() {
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "mpv",
-            description: "Open a video URL (or latest video attachment in this channel) via mpv-handler://",
-            usage: "/mpv [url]",
-            execute(ctx) {
-                const raw = ctx.rawArgs.trim().replace(/^<(.+)>$/, "$1");
-                const url = raw
-                    ? discordMediaUrl(raw)
-                    : stores.messages(ctx.channelId, 20).reverse().map(extractMediaFromMessage).find(Boolean);
-                if (!url) return { reply: "Usage: /mpv <DiscordMediaUrl>" };
-                if (launchInMpv(url)) {
-                    messages.sendBotMessage(ctx.channelId, "Sent the link to the registered mpv-handler:// URL handler.");
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -1,4 +1,4 @@
-const { OptionType, RestAPI, definePlugin, definePluginSettings, native, storage, userSettings, ui, messages } = equicord;
+const { OptionType, RestAPI, definePlugin, definePluginSettings, native, storage, userSettings, ui } = equicord;
 
 const providerOptions = [
     { label: "Tenor", value: "tenor" },
@@ -481,57 +481,4 @@ definePlugin({
         selected = "0";
         query = "";
     },
-
-    commands: [
-        {
-            name: "gifsearch",
-            usage: "/gifsearch [search term]",
-            description: "Search selected GIF providers, or browse trending GIFs",
-            execute(ctx) {
-                query = ctx.rawArgs.trim();
-                void runSearch(query, { showModal: true });
-                return { cancel: true };
-            },
-        },
-        {
-            name: "gif-tenor",
-            usage: "/gif-tenor <search term>",
-            description: "Search Tenor for GIFs",
-            execute(ctx) {
-                query = ctx.rawArgs.trim();
-                void runSearch(query, { forcedProviders: ["tenor"], showModal: true });
-                return { cancel: true };
-            },
-        },
-        {
-            name: "gif-giphy",
-            usage: "/gif-giphy <search term>",
-            description: "Search Giphy for GIFs",
-            execute(ctx) {
-                query = ctx.rawArgs.trim();
-                void runSearch(query, { forcedProviders: ["giphy"], showModal: true });
-                return { cancel: true };
-            },
-        },
-        {
-            name: "gifcategories",
-            usage: "/gifcategories",
-            description: "List trending GIF categories from your active provider",
-            execute(ctx) {
-                void fetchCategories().then(cats => {
-                    if (!active) return;
-                    cachedCategories = cats;
-                    if (!cats.length) {
-                        messages.sendBotMessage(ctx.channelId, "No trending GIF categories found.");
-                        return;
-                    }
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        `Trending GIF categories (${primaryProvider()}):\n${cats.slice(0, 15).map(c => `• ${c.name}`).join("\n")}`,
-                    );
-                });
-                return { cancel: true };
-            },
-        },
-    ],
 });

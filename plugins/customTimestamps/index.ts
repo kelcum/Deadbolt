@@ -1,11 +1,9 @@
-const { OptionType, definePlugin, definePluginSettings, storage, messages, native, stores, ui } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, native } = equicord;
 
 const FORMATS_KEY = "formats";
 const LEGACY_FORMAT_KEY = "cozyFormat";
-const DISCORD_EPOCH = 1420070400000n;
 
 let previewCompact = false;
-let removeContextMenu: (() => void) | null = null;
 
 interface TimeFormatMeta {
     key: keyof TimestampFormats;
@@ -187,25 +185,6 @@ function formatMomentRaw(d: Date, pattern: string): string {
     });
 }
 
-function resolveMessageDate(channelId?: string, messageId?: string): Date | null {
-    if (channelId && messageId) {
-        const msg = stores.message(channelId, messageId);
-        if (typeof msg?.timestamp === "string") {
-            const parsed = Date.parse(msg.timestamp);
-            if (Number.isFinite(parsed)) return new Date(parsed);
-        }
-    }
-    if (messageId && /^\d{17,20}$/.test(messageId)) {
-        try {
-            const ms = Number((BigInt(messageId) >> 22n) + DISCORD_EPOCH);
-            if (Number.isFinite(ms) && ms > 0) return new Date(ms);
-        } catch {
-            // Invalid snowflake
-        }
-    }
-    return null;
-}
-
 function formatCalendar(date: Date, fmts: TimestampFormats, now = new Date()): string {
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     const startOfTarget = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
@@ -295,24 +274,11 @@ const settings = definePluginSettings({
                 );
             }
 
-            children.push({
-                type: "row",
-                gap: 8,
-                children: [
-                    { type: "button", id: "ct-reset", label: "Reset Defaults", icon: "icons/Retry.svg", variant: "secondary", action: "reset" },
-                ],
-            });
-
             return { type: "stack", gap: 6, children };
         },
         onAction(action: string, value?: string) {
             if (action === "toggle-mode") {
                 previewCompact = !previewCompact;
-                return;
-            }
-            if (action === "reset") {
-                saveFormats({ ...DEFAULT_FORMATS });
-                native.showToast?.("CustomTimestamps: reset to defaults");
                 return;
             }
             if (action === "set-format" && typeof value === "string") {
@@ -345,44 +311,7 @@ definePlugin({
     ],
     settings,
 
-    start() {
-        removeContextMenu = ui.contextMenus.add("message", {
-            id: "custom-timestamps-inspect",
-            label: "Show Custom Timestamp",
-            icon: "icons/Clock.svg",
-            onClick(event) {
-                const d = resolveMessageDate(event.channelId, event.messageId);
-                if (!d) {
-                    native.showToast?.("Could not resolve message timestamp.", "warning");
-                    return;
-                }
-                const cozy = renderTimestamp(d, "cozy");
-                const tooltip = renderTimestamp(d, "tooltip");
-                native.copyToClipboard?.(tooltip);
-                native.showToast?.(`${cozy} (${tooltip})`, "info");
-            },
-        });
-    },
-
     stop() {
-        removeContextMenu?.();
-        removeContextMenu = null;
         previewCompact = false;
     },
-
-    commands: [
-        {
-            name: "fmtdate",
-            description: "Format the current time (or a unix timestamp in seconds) using your CustomTimestamps pattern",
-            usage: "/fmtdate [unixSeconds] [cozy|compact|tooltip|ariaLabel]",
-            execute(ctx) {
-                const raw = ctx.args[0];
-                const modeArg = (ctx.args[1] || "cozy") as "cozy" | "compact" | "tooltip" | "ariaLabel";
-                const d = raw && /^\d+$/.test(raw) ? new Date(Number(raw) * 1000) : new Date();
-                const mode = modeArg === "compact" || modeArg === "tooltip" || modeArg === "ariaLabel" ? modeArg : "cozy";
-                messages.sendBotMessage(ctx.channelId, renderTimestamp(d, mode));
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, messages, RestAPI, native, notifications, audio } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, RestAPI, native, notifications, audio } = equicord;
 
 const DEFAULT_QUEST_TILE_UNCLAIMED_COLOR = 2842239;
 const DEFAULT_QUEST_TILE_CLAIMED_COLOR = 6105983;
@@ -73,13 +73,6 @@ function addIgnoredId(questId: string): void {
     const set = getIgnoredSet();
     set.add(questId);
     settings.store.ignoredQuestIDs = { questIDs: Array.from(set) };
-}
-
-function removeIgnoredId(questId: string): void {
-    const set = getIgnoredSet();
-    if (set.delete(questId)) {
-        settings.store.ignoredQuestIDs = { questIDs: Array.from(set) };
-    }
 }
 
 function normalizeQuestName(quest: any): string {
@@ -956,7 +949,7 @@ async function openQuestPickerModal(action: "enroll" | "ignore" | "copy"): Promi
 
     const quests = Array.from(questCache.values());
     if (!quests.length) {
-        native.showToast?.("Questify: no active quests loaded. Use /quests to view or manage quests.", "info");
+        native.showToast?.("Questify: no active quests loaded.", "info");
         return;
     }
 
@@ -1133,83 +1126,4 @@ definePlugin({
         questCache.clear();
         initialFetchDone = false;
     },
-
-    commands: [
-        {
-            name: "quests",
-            description: "Fetch, enroll, auto-complete, ignore/unignore, or check Discord Quests",
-            usage: "/quests [enroll <id>|complete <id>|stop [id]|ignore <id>|unignore <id>|status]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "").toLowerCase();
-                const targetId = (ctx.args[1] || "").trim();
-                if (sub === "ignore" && targetId) {
-                    addIgnoredId(targetId);
-                    messages.sendBotMessage(ctx.channelId, `Questify: ignored quest ${targetId}.`);
-                    return { cancel: true };
-                }
-                if (sub === "unignore" && targetId) {
-                    removeIgnoredId(targetId);
-                    messages.sendBotMessage(ctx.channelId, `Questify: unignored quest ${targetId}.`);
-                    return { cancel: true };
-                }
-                if (sub === "enroll" && targetId) {
-                    void enrollInQuest(targetId).then(ok => {
-                        messages.sendBotMessage(ctx.channelId, ok ? `Questify: enrolled in quest ${targetId}.` : `Questify: failed to enroll in quest ${targetId}.`);
-                    });
-                    return { cancel: true };
-                }
-                if (sub === "complete" && targetId) {
-                    const cached = questCache.get(targetId);
-                    const run = async () => {
-                        let quest = cached;
-                        if (!quest) {
-                            const res = await RestAPI.get<any>("/quests/@me").catch(() => null);
-                            const all: any[] = Array.isArray(res?.body?.quests) ? res.body.quests : [];
-                            for (const q of all) if (q?.id) questCache.set(String(q.id), q);
-                            quest = questCache.get(targetId);
-                        }
-                        if (!quest) {
-                            messages.sendBotMessage(ctx.channelId, `Questify: quest ${targetId} not found.`);
-                            return;
-                        }
-                        const status = await startAutoComplete(quest);
-                        messages.sendBotMessage(ctx.channelId, `Questify: ${status}`);
-                    };
-                    void run();
-                    return { cancel: true };
-                }
-                if (sub === "stop") {
-                    if (targetId) {
-                        const stopped = stopAutoComplete(targetId, true);
-                        messages.sendBotMessage(ctx.channelId, stopped ? `Questify: stopped auto-complete for ${targetId}.` : `Questify: quest ${targetId} is not auto-completing.`);
-                    } else {
-                        const count = activeAutoCompletes.size;
-                        stopAllAutoCompletes(true);
-                        messages.sendBotMessage(ctx.channelId, `Questify: stopped ${count} active auto-complete(s).`);
-                    }
-                    return { cancel: true };
-                }
-                if (sub === "status") {
-                    const active = Array.from(activeAutoCompletes.values()).map(e => `• ${e.questName} (${e.questId}): ${Math.round(e.progress)}/${e.target}s`);
-                    const ignored = Array.from(getIgnoredSet());
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        `Active auto-completes (${active.length}):\n${active.length ? active.join("\n") : "None"}\nIgnored quests (${ignored.length}): ${ignored.length ? ignored.join(", ") : "None"}`,
-                    );
-                    return { cancel: true };
-                }
-                void RestAPI.get<any>("/quests/@me")
-                    .then(res => {
-                        const raw: any[] = Array.isArray(res.body?.quests) ? res.body.quests : [];
-                        const { count, lines } = formatQuestsList(raw, false);
-                        messages.sendBotMessage(
-                            ctx.channelId,
-                            lines.length ? `Active Quests (${count}):\n${lines.join("\n")}` : "No active Quests returned.",
-                        );
-                    })
-                    .catch(() => messages.sendBotMessage(ctx.channelId, "Questify: failed to fetch quests."));
-                return { cancel: true };
-            },
-        },
-    ],
 });

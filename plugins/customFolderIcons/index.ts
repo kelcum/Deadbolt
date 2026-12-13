@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, ui, messages, userSettings, native, styles } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, ui, userSettings, native, styles } = equicord;
 
 interface FolderIconEntry {
     url: string;
@@ -109,7 +109,7 @@ definePlugin({
             onClick(event) {
                 const folderKey = resolveFolderKey(event);
                 if (!folderKey) {
-                    native.showToast?.("Select a server in a folder or use /foldericon <folderId> <url> [size].", "info");
+                    native.showToast?.("Select a server in a folder.", "info");
                     return;
                 }
                 const clip = (native.readClipboard?.() ?? "").trim();
@@ -154,7 +154,7 @@ definePlugin({
                     : "";
                 ui.modals.alert(
                     "Set a New Icon.",
-                    `Copy an https:// PNG/image URL to your clipboard and click "Change Icon" again, or use /foldericon <folderId> <url|clear> [size].${list}`,
+                    `Copy an https:// PNG/image URL to your clipboard and click "Change Icon" again.${list}`,
                 );
             },
         });
@@ -173,45 +173,4 @@ definePlugin({
         removeStyle = null;
         folderIconMap = {};
     },
-
-    commands: [
-        {
-            name: "foldericon",
-            description: "Set or clear a custom icon URL (and optional size 25-200%) for a server folder ID",
-            usage: "/foldericon <folderId> <url|clear> [size] | /foldericon list",
-            execute(ctx) {
-                const folderId = (ctx.args[0] || "").trim();
-                const url = (ctx.args[1] || "").trim();
-                const rawSize = ctx.args[2];
-
-                if (!folderId || folderId.toLowerCase() === "list") {
-                    const entries = Object.entries(folderIconMap);
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        entries.length
-                            ? `Custom Folder Icons (${entries.length}, solid=${settings.store.solidIcon}):\n${entries.map(([k, v]) => `• ${k} (${v.size}%): ${v.url}`).join("\n")}`
-                            : "No custom folder icons configured. Usage: /foldericon <folderId> <url|clear> [size]",
-                    );
-                    return { cancel: true };
-                }
-
-                if (!/^[a-zA-Z0-9_-]+$/.test(folderId) || !url) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /foldericon <folderId> <url|clear> [size]");
-                    return { cancel: true };
-                }
-                if (url.toLowerCase() === "clear" || url.toLowerCase() === "unset") {
-                    delete folderIconMap[folderId];
-                    persistIcons();
-                    messages.sendBotMessage(ctx.channelId, `Cleared custom folder icon for ${folderId}.`);
-                } else {
-                    if (!/^https?:\/\/\S+$/i.test(url)) return { reply: "Enter an HTTP or HTTPS image URL." };
-                    const size = rawSize !== undefined ? clampSize(Number(rawSize)) : (folderIconMap[folderId]?.size ?? DEFAULT_SIZE);
-                    folderIconMap[folderId] = { url, size };
-                    persistIcons();
-                    messages.sendBotMessage(ctx.channelId, `Set custom folder icon for ${folderId} (${size}%): ${url}`);
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

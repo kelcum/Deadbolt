@@ -68,25 +68,4 @@ definePlugin({
         running = false;
         styles.unregister(STYLE_ID);
     },
-
-    commands: [
-        {
-            name: "wiggly",
-            description: "Wrap text in wiggly markdown syntax (<~x~>, ^~y~^, )~xy~( or ~text~)",
-            usage: "/wiggly [-x|-y|-xy] <text>",
-            execute(ctx) {
-                const raw = ctx.rawArgs.trim();
-                if (!raw) return { cancel: true };
-                const first = ctx.args[0]?.toLowerCase();
-                if (first === "-x" || first === "-y" || first === "-xy") {
-                    const text = raw.slice(first.length).trim();
-                    if (!text) return { cancel: true };
-                    if (first === "-x") return { content: `<~${text}~>` };
-                    if (first === "-y") return { content: `^~${text}~^` };
-                    return { content: `)~${text}~(` };
-                }
-                return { content: `~${raw}~` };
-            },
-        },
-    ],
 });

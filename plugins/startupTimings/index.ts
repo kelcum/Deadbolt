@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, native, ui } = equicord;
+const { OptionType, definePlugin, definePluginSettings, native } = equicord;
 
 interface TimingLog {
     label: string;
@@ -199,25 +199,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "timings",
-            description: "Show Equicord startup and gateway READY timings",
-            usage: "/timings",
-            execute() {
-                const delta = (at: number) => at && startedAt ? `${at - startedAt} ms` : "not observed";
-                const lines = [
-                    `Gateway IDENTIFY: ${delta(identifiedAt)}`,
-                    `Gateway READY: ${delta(readyAt)}`,
-                    `Gateway READY_SUPPLEMENTAL: ${delta(supplementalAt)}`,
-                ];
-                if (firstGuildAt) lines.push(`First GUILD_CREATE: ${delta(firstGuildAt)}`);
-                if (serverTrace) lines.push("", "Server Trace:", serverTrace);
-                lines.push("", "See Startup Timings in Equicord settings for full details.");
-                ui.modals.alert("Gateway startup timings", lines.join("\n"));
-                return { cancel: true };
-            },
-        },
-    ],
 });

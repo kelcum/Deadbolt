@@ -333,7 +333,7 @@ const settings = definePluginSettings({
                 type: "stack",
                 gap: 8,
                 children: [
-                    { type: "heading", title: "Streaming Services", description: "Choose which platforms SongLink includes. Supports /musiclink <url> and /songlink <url>." },
+                    { type: "heading", title: "Streaming Services", description: "Choose which platforms SongLink includes. Supports /musiclink <url>." },
                     ...cards,
                 ],
             };
@@ -381,15 +381,6 @@ definePlugin({
     commands: [
         {
             name: "musiclink",
-            description: "Convert a music link to other streaming platforms.",
-            usage: "<url>",
-            execute(ctx) {
-                handleResolveCommand(ctx.channelId, ctx.args[0] ?? "");
-                return { cancel: true };
-            },
-        },
-        {
-            name: "songlink",
             description: "Convert a music link to other streaming platforms.",
             usage: "<url>",
             execute(ctx) {

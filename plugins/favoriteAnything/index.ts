@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, dataStore, ui, messages, RestAPI, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, ui, RestAPI, native } = equicord;
 
 const STORE_KEY = "FavoriteAnything_items";
 const PICKER_ID = "favourite-anything";
@@ -88,25 +88,6 @@ function filenameFromUrl(url: string): string {
     } catch {
         return segment;
     }
-}
-
-function normalizeSearch(str: string): string {
-    return str.normalize("NFD").replace(/[\u0300-\u036f]/g, "").normalize("NFKC").toLowerCase().trim();
-}
-
-function fuzzyScore(query: string, target: string): number | null {
-    let qi = 0;
-    let score = 0;
-    for (let i = 0; i < target.length; i++) {
-        if (target[i] === query[qi]) {
-            score++;
-            qi++;
-        } else {
-            score--;
-        }
-        if (qi === query.length) return score;
-    }
-    return null;
 }
 
 function persistFavorites(): void {
@@ -339,75 +320,4 @@ definePlugin({
         while (cleanups.length) cleanups.pop()?.();
         favorites = [];
     },
-
-    commands: [
-        {
-            name: "fav",
-            description: "Add, search, send, list, or remove favorited attachment URLs",
-            usage: "/fav <add|remove|search|send|list> [urlOrQuery]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "list").toLowerCase();
-                const rest = ctx.args.slice(1).join(" ").trim();
-                if (sub === "add" && rest) {
-                    if (!favorites.some(f => f.url === rest)) {
-                        favorites.push({ url: rest, filename: filenameFromUrl(rest) });
-                        persistFavorites();
-                    }
-                    messages.sendBotMessage(ctx.channelId, `Favorited attachment (${favorites.length} total).`);
-                } else if (sub === "remove" && rest) {
-                    const before = favorites.length;
-                    favorites = favorites.filter(f => f.url !== rest && f.filename.toLowerCase() !== rest.toLowerCase());
-                    persistFavorites();
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        favorites.length < before
-                            ? `Removed favorite (${favorites.length} remaining).`
-                            : `No favorite matching "${rest}" found.`,
-                    );
-                } else if (sub === "send" && rest) {
-                    const idx = Number(rest);
-                    let target: FavoriteEntry | undefined;
-                    if (Number.isInteger(idx) && idx >= 1 && idx <= favorites.length) {
-                        target = favorites[idx - 1];
-                    } else {
-                        const q = normalizeSearch(rest);
-                        target = favorites
-                            .map(item => ({ item, score: fuzzyScore(q, normalizeSearch(`${item.filename} ${item.url}`)) }))
-                            .filter((r): r is { item: FavoriteEntry; score: number; } => r.score !== null)
-                            .sort((a, b) => b.score - a.score)[0]?.item;
-                    }
-                    if (!target) {
-                        messages.sendBotMessage(ctx.channelId, `No favorite matching "${rest}".`);
-                        return { cancel: true };
-                    }
-                    void sendFavorite(ctx.channelId, target).catch(() => {
-                        native.showToast?.(`Could not send ${target.filename}.`, "critical");
-                    });
-                    return { cancel: true };
-                } else if (sub === "search" && rest) {
-                    const q = normalizeSearch(rest);
-                    const matches = favorites
-                        .map(item => ({ item, score: fuzzyScore(q, normalizeSearch(`${item.filename} ${item.url}`)) }))
-                        .filter((r): r is { item: FavoriteEntry; score: number; } => r.score !== null)
-                        .sort((a, b) => b.score - a.score)
-                        .map(r => r.item);
-                    if (matches.length) native.copyToClipboard?.(matches[0].url);
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        matches.length
-                            ? `Matches (${matches.length}, top URL copied):\n${matches.slice(0, 10).map(f => `• ${f.filename}: ${f.url}`).join("\n")}`
-                            : `No favorites matching "${rest}".`,
-                    );
-                } else {
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        favorites.length
-                            ? `Favorites (${favorites.length}):\n${favorites.slice(0, 10).map(f => `• ${f.filename}: ${f.url}`).join("\n")}`
-                            : "No favorited attachments yet.",
-                    );
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

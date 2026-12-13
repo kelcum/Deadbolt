@@ -1,4 +1,3 @@
-import { getContextMessage } from "../viewRaw/messageContext";
 
 const { OptionType, definePlugin, definePluginSettings, ui, native, styles } = equicord;
 
@@ -25,20 +24,6 @@ function nextMarker(current: number, markers: readonly number[]): number {
         if (m > current + 1e-6) return m;
     }
     return markers[0];
-}
-
-function normalizeZoomImageUrl(src: string): string {
-    try {
-        const imageUrl = new URL(src);
-        if (imageUrl.protocol !== "http:" && imageUrl.protocol !== "https:") return src;
-        if (imageUrl.pathname.startsWith("/attachments/")) {
-            imageUrl.hostname = "cdn.discordapp.com";
-        }
-        imageUrl.searchParams.set("animated", "true");
-        return imageUrl.toString();
-    } catch {
-        return src;
-    }
 }
 
 function buildLensCss(): string {
@@ -162,26 +147,6 @@ const settings = definePluginSettings({
     },
 });
 
-async function extractFirstImageUrl(event: Equicord.UiClickEvent): Promise<string | null> {
-    if (typeof event.value === "string" && /^https?:\/\//i.test(event.value)) {
-        return normalizeZoomImageUrl(event.value);
-    }
-    const msg = await getContextMessage(event);
-    if (Array.isArray(msg?.attachments)) {
-        for (const a of msg.attachments) {
-            const url = a?.url || a?.proxy_url;
-            if (typeof url === "string" && url) return normalizeZoomImageUrl(url);
-        }
-    }
-    if (Array.isArray(msg?.embeds)) {
-        for (const e of msg.embeds) {
-            const url = e?.image?.url || e?.thumbnail?.url || e?.video?.url || e?.url;
-            if (typeof url === "string" && /^https?:\/\//i.test(url)) return normalizeZoomImageUrl(url);
-        }
-    }
-    return null;
-}
-
 definePlugin({
     name: "ImageZoom",
     description: "Lets you zoom in to images and gifs. Use scroll wheel to zoom in and shift + scroll wheel to increase lens radius / size",
@@ -254,48 +219,6 @@ definePlugin({
                     settings.store.zoomSpeed = next;
                     refreshMenuLabels();
                     native.showToast?.(`ImageZoom: Zoom Speed set to ${next}x`, "info");
-                },
-            }),
-            ui.contextMenus.add("image-context", {
-                icon: "icons/LinkExternalSmall.svg",
-                id: "vc-zoom-open",
-                label: "Open Full-Resolution Image",
-                async onClick(event) {
-                    const url = await extractFirstImageUrl(event);
-                    if (!url) {
-                        native.showToast?.("ImageZoom: no image URL found.", "info");
-                        return;
-                    }
-                    native.openExternal?.(url);
-                },
-            }),
-            ui.contextMenus.add("image-context", {
-                icon: "icons/Settings.svg",
-                id: "vc-image-zoom-settings",
-                label: "ImageZoom Settings",
-                onClick() {
-                    const body = [
-                        `Zoom: ${getCurrentZoom()}x (speed: ${settings.store.zoomSpeed}x)`,
-                        `Lens Size: ${getCurrentSize()}px (${settings.store.square ? "square" : "circle"})`,
-                        `Interpolation: ${settings.store.nearestNeighbour ? "Nearest Neighbour" : "Smooth"}`,
-                        `Invert Scroll: ${settings.store.invertScroll ? "ON" : "OFF"} | Save Values: ${settings.store.saveZoomValues ? "ON" : "OFF"}`,
-                    ].join("\n");
-                    ui.modals.confirm({
-                        title: "ImageZoom Settings",
-                        body,
-                        confirmText: "Reset Zoom Defaults",
-                        onConfirm() {
-                            sessionZoom = null;
-                            sessionSize = null;
-                            settings.store.zoom = 2;
-                            settings.store.size = 100;
-                            settings.store.zoomSpeed = 0.5;
-                            settings.store.square = false;
-                            settings.store.nearestNeighbour = false;
-                            refreshMenuLabels();
-                            native.showToast?.("ImageZoom: reset zoom and lens settings to defaults", "success");
-                        },
-                    });
                 },
             }),
         );

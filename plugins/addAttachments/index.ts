@@ -145,14 +145,6 @@ definePlugin({
                     void handleAddAttachments(event);
                 },
             }),
-            ui.contextMenus.add("message", {
-                icon: "icons/Upload.svg",
-                id: "vc-add-attachments",
-                label: "Add Attachments",
-                onClick(event) {
-                    void handleAddAttachments(event);
-                },
-            }),
         );
     },
 

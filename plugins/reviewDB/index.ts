@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, storage, ui, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, storage, ui, stores, native } = equicord;
 
 const API_BASE = "https://manti.vendicated.dev/api/reviewdb";
 const BLOCKED_KEY = "ReviewDB_blockedUsers";
@@ -209,8 +209,7 @@ async function showBlockedUsersModal() {
         const list = Array.isArray(blocks) ? blocks : [];
         const body = list.length
             ? list.map(u => `• ${u.username || "Unknown"} (${u.discordID || "?"})`).join("\n")
-                + "\n\nUse /unblockreview <userId> to unblock or /blockreview <userId> to block."
-            : "No blocked users.\n\nUse /blockreview <userId> to block a user in ReviewDB.";
+            : "No blocked users.";
         ui.modals.alert("ReviewDB — Blocked Users", body);
     } catch (err) {
         ui.modals.alert("ReviewDB", err instanceof Error ? err.message : "Could not fetch blocked users.");
@@ -468,12 +467,6 @@ function openReviews(targetId: string, displayName: string) {
                             gap: 2,
                             children: rows,
                         },
-                        {
-                            type: "text",
-                            text: `Commands: /postreview ${targetId} <comment> · /votereview <id> <up|down> · /deletereview ${targetId} <id>`,
-                            size: 12,
-                            color: "muted",
-                        },
                     ],
                 },
                 footer: [
@@ -500,22 +493,6 @@ function openServerReviews(event: Equicord.UiClickEvent) {
     const guildId = event.guildId || (event.channelId && stores.channel(event.channelId)?.guild_id);
     if (!guildId) return;
     openReviews(guildId, stores.guild(guildId)?.name || guildId);
-}
-
-function confirmReview(title: string, body: string, action: () => Promise<{ message?: string; }>) {
-    ui.modals.confirm({
-        title,
-        body,
-        confirmText: title,
-        async onConfirm() {
-            try {
-                const result = await action();
-                native.showToast?.(result?.message || "ReviewDB request completed.", "success");
-            } catch (error) {
-                ui.modals.alert("ReviewDB", error instanceof Error ? error.message : "The request failed.");
-            }
-        },
-    });
 }
 
 definePlugin({
@@ -571,171 +548,4 @@ definePlugin({
         reviewTargetCache.clear();
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "postreview",
-            description: "Post a ReviewDB review for a user or server",
-            usage: "/postreview <userId|guildId> <comment>",
-            execute(ctx) {
-                const target = ctx.args[0] ?? "";
-                const targetId = target.replace(/[<@!>]/g, "");
-                const comment = ctx.rawArgs.trim().slice(target.length).trim();
-                if (!/^\d+$/.test(targetId) || !comment) {
-                    return { reply: "Usage: /postreview <userId|guildId> <comment>" };
-                }
-                if (!getToken()) {
-                    native.showToast?.("Please authorize to add a review.", "danger");
-                    authorize();
-                    return { cancel: true };
-                }
-                confirmReview("Post Review", `Post this review to ${targetId}?\n\n${comment}`, () =>
-                    reviewRequest(`/users/${targetId}/reviews`, "PUT", { userid: targetId, comment }),
-                );
-                return { cancel: true };
-            },
-        },
-        {
-            name: "deletereview",
-            description: "Delete a ReviewDB review by target user ID and review ID",
-            usage: "/deletereview <userId> <reviewId> | /deletereview <reviewId>",
-            execute(ctx) {
-                let targetUserId = "";
-                let reviewId = NaN;
-                if (ctx.args.length >= 2) {
-                    targetUserId = (ctx.args[0] || "").replace(/[<@!>]/g, "");
-                    reviewId = Number(ctx.args[1]);
-                    if (!/^\d+$/.test(targetUserId) || !Number.isSafeInteger(reviewId) || reviewId <= 0) {
-                        return { reply: "Usage: /deletereview <userId> <reviewId>" };
-                    }
-                } else {
-                    reviewId = Number(ctx.args[0]);
-                    if (!Number.isSafeInteger(reviewId) || reviewId <= 0) {
-                        return { reply: "Usage: /deletereview <userId> <reviewId>" };
-                    }
-                    targetUserId = reviewTargetCache.get(reviewId) ?? "";
-                    if (!targetUserId) {
-                        return { reply: "Usage: /deletereview <userId> <reviewId> (target user ID not cached — include <userId> or view their reviews first)." };
-                    }
-                }
-                confirmReview("Delete Review", `Delete review #${reviewId} on ${targetUserId}?`, () =>
-                    reviewRequest(`/users/${encodeURIComponent(targetUserId)}/reviews`, "DELETE", { reviewid: reviewId }),
-                );
-                return { cancel: true };
-            },
-        },
-        {
-            name: "votereview",
-            description: "Upvote, downvote, or clear your vote on a ReviewDB review",
-            usage: "/votereview <reviewId> <up|down|clear>",
-            execute(ctx) {
-                const id = Number(ctx.args[0]);
-                const dir = (ctx.args[1] || "").toLowerCase();
-                if (!Number.isSafeInteger(id) || id <= 0 || !["up", "down", "clear"].includes(dir)) {
-                    return { reply: "Usage: /votereview <reviewId> <up|down|clear>" };
-                }
-                if (!getToken()) {
-                    native.showToast?.("Please authorize to vote on reviews.", "danger");
-                    authorize();
-                    return { cancel: true };
-                }
-                const req = dir === "clear"
-                    ? reviewRequest<{ message?: string; }>(`/reviews/${id}/vote`, "DELETE")
-                    : reviewRequest<{ message?: string; }>(`/reviews/${id}/vote`, "POST", { isUpvote: dir === "up" });
-                void req
-                    .then(res => native.showToast?.(res?.message || `Updated vote on review #${id}.`, "success"))
-                    .catch(err => native.showToast?.(err instanceof Error ? err.message : "Vote failed.", "danger"));
-                return { cancel: true };
-            },
-        },
-        {
-            name: "blockreview",
-            description: "Block a user in ReviewDB",
-            usage: "/blockreview <userId>",
-            execute(ctx) {
-                const userId = (ctx.args[0] || "").replace(/\D/g, "");
-                if (!userId) return { reply: "Usage: /blockreview <userId>" };
-                void reviewRequest("/blocks", "PATCH", { action: "block", discordId: userId })
-                    .then(async () => {
-                        const prev = (await dataStore.get<string[]>(BLOCKED_KEY)) ?? [];
-                        if (!prev.includes(userId)) await dataStore.set(BLOCKED_KEY, [...prev, userId]);
-                        native.showToast?.(`Successfully blocked user ${userId}.`, "success");
-                    })
-                    .catch(err => native.showToast?.(err instanceof Error ? err.message : "Block failed.", "danger"));
-                return { cancel: true };
-            },
-        },
-        {
-            name: "unblockreview",
-            description: "Unblock a user in ReviewDB",
-            usage: "/unblockreview <userId>",
-            execute(ctx) {
-                const userId = (ctx.args[0] || "").replace(/\D/g, "");
-                if (!userId) return { reply: "Usage: /unblockreview <userId>" };
-                void reviewRequest("/blocks", "PATCH", { action: "unblock", discordId: userId })
-                    .then(async () => {
-                        const prev = (await dataStore.get<string[]>(BLOCKED_KEY)) ?? [];
-                        await dataStore.set(BLOCKED_KEY, prev.filter(id => id !== userId));
-                        native.showToast?.(`Successfully unblocked user ${userId}.`, "success");
-                    })
-                    .catch(err => native.showToast?.(err instanceof Error ? err.message : "Unblock failed.", "danger"));
-                return { cancel: true };
-            },
-        },
-        {
-            name: "reportreview",
-            description: "Report a ReviewDB review by its displayed number",
-            usage: "/reportreview <reviewId>",
-            execute(ctx) {
-                const id = Number(ctx.args[0]);
-                if (!Number.isSafeInteger(id) || id <= 0) return { reply: "Usage: /reportreview <reviewId>" };
-                confirmReview("Report Review", `Report review #${id}?`, () =>
-                    reviewRequest("/reports", "PUT", { reviewid: id }),
-                );
-                return { cancel: true };
-            },
-        },
-        {
-            name: "reviews",
-            description: "Fetch ReviewDB reviews for a user",
-            usage: "/reviews [userId] [page]",
-            execute(ctx) {
-                const userId = ctx.args[0]?.replace(/\D/g, "") || stores.me()?.id || "";
-                const page = Math.max(1, Number.parseInt(ctx.args[1] || "1", 10) || 1);
-                const pageSize = 5;
-                if (!userId) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /reviews <userId> [page]");
-                    return { cancel: true };
-                }
-                void fetchReviews(userId, { offset: (page - 1) * pageSize, limit: pageSize, fetchVotes: true })
-                    .then(({ reviews, hasOptedOut, hasNextPage }) => {
-                        if (hasOptedOut) {
-                            messages.sendBotMessage(ctx.channelId, `User ${userId} has opted out of ReviewDB.`);
-                            return;
-                        }
-                        if (!reviews.length) {
-                            messages.sendBotMessage(ctx.channelId, `No ReviewDB reviews found for ${userId} (page ${page}).`);
-                            return;
-                        }
-                        const lines = reviews.slice(0, pageSize).map(r => {
-                            const who = r?.sender?.username || "Anonymous";
-                            const sysTag = r?.type === ReviewType.System ? " [System]" : "";
-                            const idTag = r?.id ? ` [#${r.id}]` : "";
-                            const voteMark = r?.userVote === true ? " ▲" : r?.userVote === false ? " ▼" : "";
-                            const scoreTag = typeof r?.score === "number" ? ` [${r.score >= 0 ? "+" : ""}${r.score}${voteMark}]` : "";
-                            return `• ${who}${sysTag}${idTag}${scoreTag}: ${r?.comment || ""}`;
-                        });
-                        if (hasNextPage) lines.push(`(Page ${page} — use /reviews ${userId} ${page + 1} for more)`);
-                        messages.sendBotMessage(ctx.channelId, lines.join("\n"));
-                    })
-                    .catch(err => {
-                        messages.sendBotMessage(
-                            ctx.channelId,
-                            `ReviewDB: ${err instanceof Error ? err.message : `could not fetch reviews for ${userId}.`}`,
-                        );
-                    });
-                return { cancel: true };
-            },
-        },
-    ],
 });

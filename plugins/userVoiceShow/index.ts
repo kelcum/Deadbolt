@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, gateway, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, gateway, native } = equicord;
 
 const settings = definePluginSettings({
     showInUserProfileModal: {
@@ -229,30 +229,4 @@ definePlugin({
             syncUserVoice(vs.user_id, typeof vs.channel_id === "string" ? vs.channel_id : null);
         },
     },
-
-    commands: [
-        {
-            name: "whereis",
-            description: "Show which voice channel a user is currently connected to",
-            usage: "/whereis <userId>",
-            execute(ctx) {
-                const userId = ctx.args[0]?.replace(/\D/g, "") || stores.me()?.id || "";
-                if (!userId) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /whereis <userId>");
-                    return { cancel: true };
-                }
-                const vs = stores.voiceState(userId);
-                if (!vs?.channel_id) {
-                    messages.sendBotMessage(ctx.channelId, `User ${userId} is not in a tracked voice channel.`);
-                    return { cancel: true };
-                }
-                const ch = stores.channel(String(vs.channel_id));
-                const guild = vs.guild_id ? stores.guild(String(vs.guild_id)) : undefined;
-                const chName = ch?.name || vs.channel_id;
-                const gName = guild?.name ? ` in ${guild.name}` : "";
-                messages.sendBotMessage(ctx.channelId, `User ${userId} is in <#${vs.channel_id}> (${chName})${gName}.`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

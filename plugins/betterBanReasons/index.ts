@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore } = equicord;
 
 const REASONS_KEY = "BetterBanReasons_reasons";
 
@@ -40,12 +40,6 @@ function normalizeReason(entry: unknown): BanReason | null {
 function saveReasons(next: BanReason[]): void {
     customReasons = next;
     void dataStore.set(REASONS_KEY, customReasons);
-}
-
-function formatDuration(deleteSeconds?: number): string {
-    if (deleteSeconds === undefined) return "Discord default";
-    const match = DELETE_DURATION_OPTIONS.find(o => o.value === String(deleteSeconds));
-    return match ? match.label : `${deleteSeconds}s`;
 }
 
 const settings = definePluginSettings({
@@ -202,69 +196,4 @@ definePlugin({
             request.body.delete_message_seconds = matched.deleteSeconds;
         }
     },
-
-    commands: [
-        {
-            name: "banreason",
-            description: "Manage or copy custom ban reason presets",
-            usage: "/banreason [add|remove|duration|list|copy] [text|index]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "list").toLowerCase();
-                const rest = ctx.args.slice(1).join(" ").trim();
-                const nonEmpty = customReasons.filter(r => r.text.trim().length > 0);
-                if (sub === "add" && rest) {
-                    saveReasons([...customReasons, { text: rest }]);
-                    messages.sendBotMessage(ctx.channelId, `Added ban reason #${nonEmpty.length + 1}: ${rest}`);
-                } else if (sub === "remove") {
-                    const idx = Number(rest) - 1;
-                    const target = Number.isInteger(idx) && idx >= 0 ? nonEmpty[idx] : undefined;
-                    if (target) {
-                        const rawIdx = customReasons.indexOf(target);
-                        if (rawIdx !== -1) {
-                            customReasons.splice(rawIdx, 1);
-                            saveReasons([...customReasons]);
-                        }
-                        messages.sendBotMessage(ctx.channelId, `Removed ban reason: ${target.text}`);
-                    } else {
-                        messages.sendBotMessage(ctx.channelId, "Ban reason index not found.");
-                    }
-                } else if (sub === "duration") {
-                    const idx = Number(ctx.args[1]) - 1;
-                    const durRaw = (ctx.args[2] || "").toLowerCase();
-                    const target = Number.isInteger(idx) && idx >= 0 ? nonEmpty[idx] : undefined;
-                    const validOpt = DELETE_DURATION_OPTIONS.find(o => o.value === durRaw);
-                    if (!target || !validOpt) {
-                        messages.sendBotMessage(
-                            ctx.channelId,
-                            "Usage: /banreason duration <index> <default|0|3600|21600|43200|86400|259200|604800>",
-                        );
-                    } else {
-                        const nextSeconds = durRaw === "default" ? undefined : Number(durRaw);
-                        saveReasons(customReasons.map(r => (
-                            r === target
-                                ? (nextSeconds === undefined ? { text: r.text } : { ...r, deleteSeconds: nextSeconds })
-                                : r
-                        )));
-                        messages.sendBotMessage(
-                            ctx.channelId,
-                            `Updated auto-delete duration for "${target.text}" to ${validOpt.label}.`,
-                        );
-                    }
-                } else if (sub === "copy") {
-                    const idx = Math.max(0, Number(rest || 1) - 1);
-                    const picked = nonEmpty[idx];
-                    if (picked) {
-                        native.copyToClipboard?.(picked.text);
-                        messages.sendBotMessage(ctx.channelId, `Copied ban reason: ${picked.text}`);
-                    } else {
-                        messages.sendBotMessage(ctx.channelId, "Ban reason index not found.");
-                    }
-                } else {
-                    const lines = nonEmpty.map((r, i) => `${i + 1}. ${r.text} (Auto-delete: ${formatDuration(r.deleteSeconds)})`);
-                    messages.sendBotMessage(ctx.channelId, lines.length ? lines.join("\n") : "No custom ban reasons saved.");
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

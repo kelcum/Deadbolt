@@ -4,7 +4,6 @@ const {
     definePluginSettings,
     dataStore,
     native,
-    messages,
     notifications,
     stores,
     styles,
@@ -780,16 +779,6 @@ const settings = definePluginSettings({
     },
 });
 
-async function findThemeByTarget(target: string): Promise<ThemeEntry | undefined> {
-    const list = cachedThemes.length ? cachedThemes : await fetchAllThemes();
-    cachedThemes = list;
-    const targetLower = target.toLowerCase();
-    return list.find(
-        t => String(t.id ?? "").toLowerCase() === targetLower
-            || String(t.name ?? "").toLowerCase() === targetLower,
-    );
-}
-
 definePlugin({
     name: "ThemeLibrary",
     description: "A library of themes for Vencord.",
@@ -813,148 +802,4 @@ definePlugin({
         tokenInput = "";
         likeDebounce = false;
     },
-
-    commands: [
-        {
-            name: "themelib",
-            description: "Search, inspect, like, or install ThemeLibrary themes",
-            usage: "/themelib [query | list | install <id|name> | remove <name> | info <id|name> | like <id|name> | token <token>]",
-            execute(ctx) {
-                const raw = ctx.rawArgs.trim();
-                const lower = raw.toLowerCase();
-
-                if (lower === "list") {
-                    const local = styles.listThemes();
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        local.length
-                            ? `Installed themes:\n${local.map(t => `- ${t}`).join("\n")}`
-                            : "No local themes installed.",
-                    );
-                    return { cancel: true };
-                }
-
-                if (lower.startsWith("token ")) {
-                    const tok = raw.slice("token ".length).trim();
-                    void saveToken(tok).then(() => {
-                        messages.sendBotMessage(ctx.channelId, "ThemeLibrary token updated.");
-                    });
-                    return { cancel: true };
-                }
-
-                if (lower.startsWith("remove ")) {
-                    const target = raw.slice("remove ".length).trim();
-                    if (!target) {
-                        messages.sendBotMessage(ctx.channelId, "Usage: /themelib remove <name>");
-                        return { cancel: true };
-                    }
-                    const file = target.endsWith(".theme.css") ? target : themeFileName(target);
-                    try {
-                        styles.deleteTheme(file);
-                        messages.sendBotMessage(ctx.channelId, `Removed theme **${file}**.`);
-                    } catch {
-                        messages.sendBotMessage(ctx.channelId, `Theme "${file}" could not be removed.`);
-                    }
-                    return { cancel: true };
-                }
-
-                if (lower.startsWith("install ")) {
-                    const target = raw.slice("install ".length).trim();
-                    if (!target) {
-                        messages.sendBotMessage(ctx.channelId, "Usage: /themelib install <id-or-name>");
-                        return { cancel: true };
-                    }
-                    void (async () => {
-                        try {
-                            const found = await findThemeByTarget(target);
-                            if (!found?.id || !found?.name) {
-                                messages.sendBotMessage(ctx.channelId, `Theme "${target}" not found in ThemeLibrary.`);
-                                return;
-                            }
-                            const ok = await downloadAndInstallTheme(found, false);
-                            if (ok) {
-                                const note = found.requiresThemeAttributes ? " (requires ThemeAttributes)" : "";
-                                messages.sendBotMessage(
-                                    ctx.channelId,
-                                    `Installed theme **${found.name}** (${themeFileName(found.name)})${note}.`,
-                                );
-                            } else {
-                                messages.sendBotMessage(ctx.channelId, `Failed to download "${found.name}".`);
-                            }
-                        } catch {
-                            messages.sendBotMessage(ctx.channelId, "Could not download theme from ThemeLibrary.");
-                        }
-                    })();
-                    return { cancel: true };
-                }
-
-                if (lower.startsWith("info ")) {
-                    const target = raw.slice("info ".length).trim();
-                    void (async () => {
-                        try {
-                            const found = await findThemeByTarget(target);
-                            if (!found) {
-                                messages.sendBotMessage(ctx.channelId, `Theme "${target}" not found.`);
-                                return;
-                            }
-                            const meta = parseThemeMetadata(found);
-                            const like = getLikeState(found);
-                            const lines = [
-                                `**${found.name}** (id: \`${found.id}\`)`,
-                                `Authors: ${formatAuthors(found.author)}`,
-                                `Likes: ${like.count}`,
-                            ];
-                            if (meta.version) lines.push(`Version: ${meta.version}`);
-                            if (found.tags?.length) lines.push(`Tags: ${found.tags.join(", ")}`);
-                            if (found.description) lines.push(`Description: ${found.description}`);
-                            if (meta.source || found.source) lines.push(`Source: ${meta.source || found.source}`);
-                            if (found.requiresThemeAttributes) lines.push("Requires: ThemeAttributes plugin");
-                            messages.sendBotMessage(ctx.channelId, lines.join("\n"));
-                        } catch {
-                            messages.sendBotMessage(ctx.channelId, "Could not reach ThemeLibrary API.");
-                        }
-                    })();
-                    return { cancel: true };
-                }
-
-                if (lower.startsWith("like ")) {
-                    const target = raw.slice("like ".length).trim();
-                    void (async () => {
-                        try {
-                            const found = await findThemeByTarget(target);
-                            if (!found) {
-                                messages.sendBotMessage(ctx.channelId, `Theme "${target}" not found.`);
-                                return;
-                            }
-                            const result = await toggleLike(found);
-                            messages.sendBotMessage(ctx.channelId, result);
-                        } catch {
-                            messages.sendBotMessage(ctx.channelId, "Could not reach ThemeLibrary API.");
-                        }
-                    })();
-                    return { cancel: true };
-                }
-
-                void fetchAllThemes().then(items => {
-                    cachedThemes = items;
-                    const matches = items
-                        .filter(t => !lower
-                            || String(t.name ?? "").toLowerCase().includes(lower)
-                            || String(t.description ?? "").toLowerCase().includes(lower)
-                            || formatAuthors(t.author).toLowerCase().includes(lower)
-                            || (Array.isArray(t.tags) && t.tags.some(tag => String(tag).toLowerCase().includes(lower))))
-                        .slice(0, 8);
-                    if (!matches.length) {
-                        messages.sendBotMessage(ctx.channelId, `No themes matched "${raw}".`);
-                        return;
-                    }
-                    const lines = matches.map(t => `- **${t.name || "Untitled"}** (id: \`${t.id ?? "?"}\`, ${t.likes ?? 0} likes) by ${formatAuthors(t.author)}`);
-                    messages.sendBotMessage(ctx.channelId, `ThemeLibrary results:\n${lines.join("\n")}`);
-                }).catch(() => {
-                    messages.sendBotMessage(ctx.channelId, "Could not reach ThemeLibrary API.");
-                });
-                return { cancel: true };
-            },
-        },
-    ],
 });

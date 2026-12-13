@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { definePlugin, ui, stores, messages, RestAPI, native } = equicord;
+const { definePlugin, ui, stores, RestAPI, native } = equicord;
 
 const cleanups: (() => void)[] = [];
 
@@ -117,77 +117,4 @@ definePlugin({
     stop() {
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "jumpto",
-            description: "Build or fetch a jump link to the first or last message in this channel",
-            usage: "/jumpto [first|last|user <userId> [first|last]]",
-            execute(ctx) {
-                const mode = (ctx.args[0] || "first").toLowerCase();
-                const ch = stores.channel(ctx.channelId);
-                const guildId: string | null = ch?.guild_id ?? null;
-
-                if (mode === "user") {
-                    const userId = ctx.args[1]?.replace(/\D/g, "");
-                    const first = (ctx.args[2] || "first").toLowerCase() !== "last";
-                    if (!userId || !guildId) {
-                        messages.sendBotMessage(ctx.channelId, "Usage: /jumpto user <userId> [first|last] (inside a server channel)");
-                        return { cancel: true };
-                    }
-                    void RestAPI.get<{ messages?: { id: string; author?: { id?: string; }; }[][]; }>({
-                        url: `/guilds/${guildId}/messages/search`,
-                        query: { channel_id: ctx.channelId, author_id: userId, sort_by: "timestamp", sort_order: first ? "asc" : "desc" },
-                    }).then(res => {
-                        const target = res.body?.messages?.flat().find(m => m.author?.id === userId) ?? res.body?.messages?.[0]?.[0];
-                        if (!target?.id) {
-                            messages.sendBotMessage(ctx.channelId, "No messages found from this user in this channel.");
-                            return;
-                        }
-                        const url = buildMessageUrl(guildId, ctx.channelId, String(target.id));
-                        native.copyToClipboard?.(url);
-                        messages.sendBotMessage(ctx.channelId, `User's ${first ? "first" : "last"} message link: ${url}`);
-                    }).catch(() => {
-                        messages.sendBotMessage(ctx.channelId, "Failed to search for messages.");
-                    });
-                    return { cancel: true };
-                }
-
-                if (mode === "first") {
-                    const url = buildMessageUrl(guildId, ctx.channelId, "0");
-                    native.copyToClipboard?.(url);
-                    messages.sendBotMessage(ctx.channelId, `First message link: ${url}`);
-                    return { cancel: true };
-                }
-
-                if (mode === "last") {
-                    const cached = stores.messages(ctx.channelId, 1);
-                    if (cached.length > 0 && cached[0]?.id) {
-                        const url = buildMessageUrl(guildId, ctx.channelId, String(cached[0].id));
-                        native.copyToClipboard?.(url);
-                        messages.sendBotMessage(ctx.channelId, `Latest message link: ${url}`);
-                        return { cancel: true };
-                    }
-                    void RestAPI.get<any[]>({ url: `/channels/${ctx.channelId}/messages`, query: { limit: 1 } })
-                        .then(res => {
-                            const id = res.body?.[0]?.id;
-                            if (!id) {
-                                messages.sendBotMessage(ctx.channelId, "No messages found in this channel.");
-                                return;
-                            }
-                            const url = buildMessageUrl(guildId, ctx.channelId, String(id));
-                            native.copyToClipboard?.(url);
-                            messages.sendBotMessage(ctx.channelId, `Latest message link: ${url}`);
-                        })
-                        .catch(() => {
-                            messages.sendBotMessage(ctx.channelId, "Failed to fetch latest message.");
-                        });
-                    return { cancel: true };
-                }
-
-                messages.sendBotMessage(ctx.channelId, "Usage: /jumpto <first|last>");
-                return { cancel: true };
-            },
-        },
-    ],
 });

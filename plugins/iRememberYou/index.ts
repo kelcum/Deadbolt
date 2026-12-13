@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, storage, stores, native, files, messages } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, stores, native } = equicord;
 
 interface RememberedUser {
     id: string;
@@ -178,15 +178,6 @@ const settings = definePluginSettings({
                             },
                             {
                                 type: "button",
-                                id: "export-users",
-                                label: "Export JSON",
-                                icon: "icons/Download.svg",
-                                variant: "secondary",
-                                size: "small",
-                                action: "export",
-                            },
-                            {
-                                type: "button",
                                 id: "clear-users",
                                 label: "Clear",
                                 icon: "icons/Trash.svg",
@@ -221,13 +212,6 @@ const settings = definePluginSettings({
                 const id = action.slice(10);
                 native.copyToClipboard?.(id);
                 native.showToast?.("Server ID copied to clipboard", "success");
-            } else if (action === "export") {
-                flush();
-                const obj: Record<string, RememberedUser> = {};
-                for (const [id, entry] of usersMap) obj[id] = entry;
-                void files.saveJson("irememberyou-users.json", JSON.stringify(obj, null, 2)).then(saved => {
-                    if (saved) native.showToast?.(`Exported ${usersMap.size} remembered user(s)`, "success");
-                });
             } else if (action === "clear") {
                 usersMap.clear();
                 dirty = true;
@@ -335,22 +319,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "remembered",
-            description: "Search locally remembered users by username, server, or ID",
-            usage: "/remembered [query]",
-            execute(ctx) {
-                const list = filteredUsers(ctx.rawArgs).slice(0, 15);
-                if (!list.length) {
-                    messages.sendBotMessage(ctx.channelId, "IRememberYou: no matching remembered users found.");
-                    return { cancel: true };
-                }
-                const lines = list.map(u => `• ${u.username}${u.isOwner ? " (owner)" : ""} [${u.id}] — ${u.guildName || "DM"}`);
-                messages.sendBotMessage(ctx.channelId, `Remembered users (${list.length}/${usersMap.size}):\n${lines.join("\n")}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

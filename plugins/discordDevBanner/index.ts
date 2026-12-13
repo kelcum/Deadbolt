@@ -39,7 +39,7 @@ function updateBannerSlot(): void {
     const rendered = formatBanner(storage.get<string>(FMT_KEY, DEFAULT_FMT));
     ui.headerBar.update("discord-dev-banner", {
         label: rendered.replace(/\n+/g, " | "),
-        tooltip: `${rendered}\nClick to copy & inspect build info`,
+        tooltip: rendered,
     });
 }
 
@@ -84,24 +84,10 @@ const settings = definePluginSettings({
                         text: "Variables: {discordIcon} {devbannerIcon} {buildChannel} {buildNumber} {buildHash} {equicordIcon} {equicordName} {equicordVersion} {equicordHash} {equicordPlatform} {equibopHash} {equibopPlatform} {clientIcon} {clientName} {clientVersion} {electronIcon} {electronVersion} {chromiumIcon} {chromiumVersion} {os} {arch} {newline}",
                         color: "muted",
                     },
-                    {
-                        type: "row",
-                        gap: 8,
-                        children: [
-                            { type: "button", id: "dev-banner-reset", label: "Reset Default", icon: "icons/Retry.svg", variant: "secondary", action: "reset-format" },
-                        ],
-                    },
                 ],
             };
         },
         onAction(action: string, value?: string) {
-            if (action === "reset-format") {
-                formatError = null;
-                storage.set(FMT_KEY, DEFAULT_FMT);
-                updateBannerSlot();
-                native.showToast?.("DiscordDevBanner: reset format to default", "info");
-                return;
-            }
             if (action === "set-format" && typeof value === "string") {
                 const next = value.trim();
                 if (!next) {
@@ -132,25 +118,8 @@ definePlugin({
         removeSlot = ui.headerBar.add("discord-dev-banner", {
             icon: "icons/Bug.svg",
             label: rendered.replace(/\n+/g, " | "),
-            tooltip: `${rendered}\nClick to copy & inspect build info`,
+            tooltip: rendered,
             color: "muted",
-            onClick() {
-                const info = native.getDebugInfo?.();
-                const currentRendered = formatBanner(storage.get<string>(FMT_KEY, DEFAULT_FMT));
-                const details = info
-                    ? [
-                        currentRendered,
-                        `Version: ${info.equicordVersion} (${info.gitHash})`,
-                        `Platform: ${info.os}/${info.arch}`,
-                        `Plugins: ${info.enabledCount}/${info.totalPlugins} enabled (${info.userplugins.length} userplugins)`,
-                        `Commands: ${info.commandCount} | Styles: ${info.styleCount} | Badges: ${info.badgeCount}`,
-                    ].join("\n")
-                    : currentRendered;
-                const copyText = info?.summary || details;
-                native.copyToClipboard?.(copyText);
-                native.showToast?.("Copied build & debug info to clipboard.", "success");
-                ui.modals.alert("Discord Dev Banner — Build Info", details);
-            },
         });
     },
 

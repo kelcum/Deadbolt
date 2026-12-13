@@ -224,7 +224,7 @@ const settings = definePluginSettings({
             padding: 10,
             bordered: true,
             children: [
-                { type: "heading", title: "Translation Languages", description: "Use /translate <text> or /translate <lang> <text> in chat, or enable Auto-Translate." },
+                { type: "heading", title: "Translation Languages", description: "Languages used for messages and Auto-Translate." },
                 {
                     type: "row",
                     gap: 12,
@@ -440,20 +440,6 @@ definePlugin({
             }
         },
     },
-
-    commands: [{
-        name: "translate",
-        description: "Translate text into the configured outgoing language and send it",
-        usage: "/translate [language] <text>",
-        execute(ctx) {
-            if (!ctx.rawArgs) return { reply: "Usage: /translate [language] <text>" };
-            const explicit = ctx.args.length > 1 ? languageOptions(false).find(option => option.value === ctx.args[0]) : undefined;
-            const text = explicit ? ctx.rawArgs.slice(explicit.value.length).trimStart() : ctx.rawArgs;
-            void translateAndSend(ctx.channelId, text, ctx.message, explicit?.value ?? settings.store.sentOutput, false)
-                .catch(showTranslationError);
-            return { cancel: true };
-        },
-    }],
 
     onBeforeMessageSend(channelId, message) {
         if (!settings.store.autoTranslate || !message.content.trim() || message.content.startsWith("/")) return;

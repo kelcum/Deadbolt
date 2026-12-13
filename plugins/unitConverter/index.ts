@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, native } = equicord;
 
 const POPOVER_ID = "unit-converter";
 const MAX_ACCESSORIES = 100;
@@ -252,33 +252,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "convert",
-            description: "Convert metric/imperial measurements in text",
-            usage: "/convert <value unit>",
-            execute(ctx) {
-                const raw = ctx.rawArgs.trim();
-                if (!raw) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /convert <e.g. 100km or 72F or 5'10\">");
-                    return { cancel: true };
-                }
-                const preferred = settings.store.myUnits === "metric" ? "metric" : "imperial";
-                const fallback = preferred === "metric" ? "imperial" : "metric";
-                let conversions = convertText(raw, preferred);
-                if (conversions.length === 0) {
-                    conversions = convertText(raw, fallback);
-                }
-                if (conversions.length === 0) {
-                    messages.sendBotMessage(ctx.channelId, `No convertible units found in "${raw}".`);
-                    return { cancel: true };
-                }
-                const out = conversions.join(" | ");
-                native.copyToClipboard?.(out);
-                messages.sendBotMessage(ctx.channelId, out);
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -1,4 +1,4 @@
-const { definePlugin, ui, stores, messages, native } = equicord;
+const { definePlugin, ui, stores, native } = equicord;
 
 let removeSlot: (() => void) | null = null;
 
@@ -27,7 +27,7 @@ definePlugin({
                     return `${marker}${g.name || g.id} (${g.id})`;
                 });
                 if (guilds.length > 25) {
-                    lines.push(`… and ${guilds.length - 25} more. Use /findserver <query> to filter.`);
+                    lines.push(`… and ${guilds.length - 25} more.`);
                 }
                 ui.modals.confirm({
                     title: `Joined Servers (${guilds.length})`,
@@ -54,30 +54,4 @@ definePlugin({
         removeSlot?.();
         removeSlot = null;
     },
-
-    commands: [
-        {
-            name: "findserver",
-            description: "Search your joined servers by name or ID",
-            usage: "/findserver <query>",
-            execute(ctx) {
-                const q = ctx.rawArgs.trim().toLowerCase();
-                if (!q) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /findserver <query>");
-                    return { cancel: true };
-                }
-                const matches = stores.guilds().filter(g =>
-                    String(g?.name ?? "").toLowerCase().includes(q) || String(g?.id ?? "").includes(q));
-                if (!matches.length) {
-                    messages.sendBotMessage(ctx.channelId, `No servers matching "${q}".`);
-                    return { cancel: true };
-                }
-                const firstUrl = `https://discord.com/channels/${matches[0].id}`;
-                native.copyToClipboard?.(firstUrl);
-                const lines = matches.slice(0, 10).map(g => `• ${g.name || g.id} (${g.id})`);
-                messages.sendBotMessage(ctx.channelId, `Matching servers (${matches.length}):\n${lines.join("\n")}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

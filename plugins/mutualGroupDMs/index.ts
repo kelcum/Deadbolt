@@ -1,4 +1,4 @@
-const { definePlugin, ui, stores, messages, native } = equicord;
+const { definePlugin, ui, stores, native } = equicord;
 
 const cleanups: (() => void)[] = [];
 
@@ -92,39 +92,10 @@ definePlugin({
                 color: "default",
                 onClick: showMutualGroups,
             }),
-            ui.contextMenus.add("user-context", {
-                id: "vc-mutual-group-dms",
-                icon: "icons/Friends.svg",
-                label: "Mutual Group DMs",
-                onClick: showMutualGroups,
-            }),
         );
     },
 
     stop() {
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "mutualgdms",
-            description: "List cached Group DMs shared with a user",
-            usage: "/mutualgdms <userId>",
-            execute(ctx) {
-                const userId = ctx.args[0]?.replace(/\D/g, "") || "";
-                if (!userId) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /mutualgdms <userId>");
-                    return { cancel: true };
-                }
-                const lines = formatGroupDMLines(findMutualGroupDMs(userId));
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    lines.length
-                        ? `Mutual Group DMs with ${userId} (${lines.length}):\n${lines.join("\n")}`
-                        : `You don't have any group chats in common with ${userId}.`,
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -198,20 +198,4 @@ definePlugin({
         running = false;
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "showembeds",
-            description: "Fetch and show a link preview locally",
-            usage: "/showembeds <messageId>",
-            execute(ctx) {
-                const messageId = ctx.args[0] ?? "";
-                if (!/^\d+$/.test(messageId)) return { reply: "Usage: /showembeds <messageId>" };
-                void updateEmbeds(ctx.channelId, messageId, "show")
-                    .then(result => messages.sendBotMessage(ctx.channelId, result))
-                    .catch(() => messages.sendBotMessage(ctx.channelId, "Failed to get embed"));
-                return { cancel: true };
-            },
-        },
-    ],
 });

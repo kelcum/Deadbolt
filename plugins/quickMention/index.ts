@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { definePlugin, ui, stores, messages, native } = equicord;
+const { definePlugin, ui, native } = equicord;
 
 let removePopover: (() => void) | null = null;
 
@@ -35,28 +35,4 @@ definePlugin({
         removePopover?.();
         removePopover = null;
     },
-
-    commands: [
-        {
-            name: "qmention",
-            description: "Copy the mention for the author of a message (or latest message in this channel)",
-            usage: "/qmention [messageId]",
-            execute(ctx) {
-                const msgId = ctx.args[0];
-                const recent = stores.messages(ctx.channelId, 20);
-                const msg = msgId
-                    ? stores.message(ctx.channelId, msgId)
-                    : recent[recent.length - 1];
-                const authorId = msg?.author?.id;
-                if (!authorId) {
-                    messages.sendBotMessage(ctx.channelId, "QuickMention: no cached message author found.");
-                    return { cancel: true };
-                }
-                const mention = `<@${authorId}> `;
-                native.copyToClipboard?.(mention);
-                messages.sendBotMessage(ctx.channelId, `Copied mention: ${mention.trim()}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

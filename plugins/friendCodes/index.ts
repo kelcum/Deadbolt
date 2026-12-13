@@ -1,4 +1,4 @@
-const { definePlugin, messages, RestAPI, native, ui } = equicord;
+const { definePlugin, RestAPI, native, ui } = equicord;
 
 interface FriendInvite {
     code: string;
@@ -25,16 +25,27 @@ async function openFriendCodesPanel(): Promise<void> {
         const res = await RestAPI.get<FriendInvite[]>("/users/@me/invites");
         const invites = Array.isArray(res.body) ? res.body.filter(i => i?.code) : [];
         const body = invites.length
-            ? `Friend Codes - ${invites.length}\n\n${invites.map(formatInviteLine).join("\n")}\n\nUse /friendcode revoke to revoke all codes.`
+            ? `Friend Codes - ${invites.length}\n\n${invites.map(formatInviteLine).join("\n")}`
             : "You don't have any friend codes yet.";
         if (invites.length) {
             native.copyToClipboard?.(`https://discord.gg/${invites[0].code}`);
         }
-        ui.modals.confirm({
+        const modal = ui.modals.open({
             title: "Your Friend Codes",
-            body: invites.length ? `${body}\n\nCopied first code link to clipboard.` : body,
-            confirmText: "Create Friend Code",
-            onConfirm() {
+            size: "md",
+            body: { type: "text", text: invites.length ? `${body}\n\nCopied first code link to clipboard.` : body },
+            footer: [
+                { id: "fc-revoke", label: "Revoke all Friend Codes", variant: "danger", disabled: !invites.length, action: "revoke" },
+                { id: "fc-create", label: "Create Friend Code", variant: "primary", action: "create" },
+            ],
+            onAction(action) {
+                modal.close();
+                if (action === "revoke") {
+                    void RestAPI.del("/users/@me/invites")
+                        .then(() => native.showToast?.("FriendCodes: revoked all friend codes.", "success"))
+                        .catch(() => native.showToast?.("FriendCodes: failed to revoke friend codes.", "danger"));
+                    return;
+                }
                 void RestAPI.post<FriendInvite>({ url: "/users/@me/invites", body: {} })
                     .then(created => {
                         const inv = created.body;
@@ -74,67 +85,4 @@ definePlugin({
         removeHeaderBtn?.();
         removeHeaderBtn = null;
     },
-
-    commands: [
-        {
-            name: "friendcode",
-            description: "Generate, list, copy, or revoke your Discord FriendCode invite links",
-            usage: "/friendcode [create|list|copy [code]|revoke]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "create").toLowerCase();
-                if (sub === "list") {
-                    void RestAPI.get<FriendInvite[]>("/users/@me/invites")
-                        .then(res => {
-                            const list = Array.isArray(res.body) ? res.body : [];
-                            const lines = list.filter(i => i?.code).map(formatInviteLine);
-                            messages.sendBotMessage(
-                                ctx.channelId,
-                                lines.length ? `Friend Codes - ${lines.length}:\n${lines.join("\n")}` : "You don't have any friend codes yet.",
-                            );
-                        })
-                        .catch(() => messages.sendBotMessage(ctx.channelId, "FriendCodes: failed to list invites."));
-                } else if (sub === "copy") {
-                    const explicit = (ctx.args[1] || "").trim();
-                    if (explicit) {
-                        const url = explicit.startsWith("http") ? explicit : `https://discord.gg/${explicit}`;
-                        native.copyToClipboard?.(url);
-                        messages.sendBotMessage(ctx.channelId, `Copied FriendCode: ${url}`);
-                    } else {
-                        void RestAPI.get<FriendInvite[]>("/users/@me/invites")
-                            .then(res => {
-                                const first = Array.isArray(res.body) ? res.body.find(i => i?.code) : undefined;
-                                if (!first?.code) {
-                                    messages.sendBotMessage(ctx.channelId, "You don't have any friend codes yet.");
-                                    return;
-                                }
-                                const url = `https://discord.gg/${first.code}`;
-                                native.copyToClipboard?.(url);
-                                messages.sendBotMessage(ctx.channelId, `Copied FriendCode: ${url}`);
-                            })
-                            .catch(() => messages.sendBotMessage(ctx.channelId, "FriendCodes: failed to load invites."));
-                    }
-                } else if (sub === "revoke") {
-                    void RestAPI.del("/users/@me/invites")
-                        .then(() => {
-                            messages.sendBotMessage(ctx.channelId, "Revoked all FriendCodes.");
-                        })
-                        .catch(() => messages.sendBotMessage(ctx.channelId, "FriendCodes: failed to revoke invites."));
-                } else {
-                    void RestAPI.post<FriendInvite>({ url: "/users/@me/invites", body: {} })
-                        .then(res => {
-                            const inv = res.body;
-                            if (!inv?.code) {
-                                messages.sendBotMessage(ctx.channelId, "FriendCodes: Discord did not return an invite code.");
-                                return;
-                            }
-                            const url = `https://discord.gg/${inv.code}`;
-                            native.copyToClipboard?.(url);
-                            messages.sendBotMessage(ctx.channelId, `Generated FriendCode (copied): ${formatInviteLine(inv)}`);
-                        })
-                        .catch(() => messages.sendBotMessage(ctx.channelId, "FriendCodes: failed to create FriendCode."));
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

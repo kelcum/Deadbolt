@@ -1,4 +1,4 @@
-const { definePlugin, ui, stores, messages, RestAPI, native } = equicord;
+const { definePlugin, ui, stores, RestAPI, native } = equicord;
 
 const cleanups: (() => void)[] = [];
 let saving = false;
@@ -106,30 +106,4 @@ definePlugin({
         while (cleanups.length) cleanups.pop()?.();
         saving = false;
     },
-
-    commands: [
-        {
-            name: "dupcategory",
-            description: "Duplicate a category with optional permission overwrites and a custom name",
-            usage: "/dupcategory <categoryId> [--without-permissions] [name]",
-            execute(ctx) {
-                const [id, ...args] = ctx.args;
-                const category = getCategory(id?.replace(/[<#>]/g, ""));
-                if (!category) return { reply: "Usage: /dupcategory <categoryId> [--without-permissions] [name]" };
-                const copyPermissions = args[0] !== "--without-permissions";
-                const name = args.slice(copyPermissions ? 0 : 1).join(" ").trim() || String(category.name ?? "").trim();
-                if (!name) return { reply: "Category name cannot be empty." };
-                if (name.length > 100) return { reply: "A category name can contain up to 100 characters." };
-                void duplicateCategory(category.id, copyPermissions, name)
-                    .then(() => messages.sendBotMessage(ctx.channelId, "Category created."))
-                    .catch(err => {
-                        const msg = err instanceof Error && err.message
-                            ? err.message
-                            : "Could not create the category. Check your permissions and try again.";
-                        messages.sendBotMessage(ctx.channelId, msg);
-                    });
-                return { cancel: true };
-            },
-        },
-    ],
 });

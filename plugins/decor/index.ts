@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native } = equicord;
 
 const DEFAULT_BASE_URL = "https://decor.fieryflames.dev";
 const DEFAULT_CDN_URL = "https://ugc.decor.fieryflames.dev";
@@ -30,8 +30,6 @@ let userDecorations: Record<string, string> = {};
 const fetchedAt = new Map<string, number>();
 const fetchQueue = new Set<string>();
 let fetchTimer: number | undefined;
-let removeSection: (() => void) | null = null;
-let removeUserContext: (() => void) | null = null;
 let cdnUrl = DEFAULT_CDN_URL;
 let clientId = DEFAULT_CLIENT_ID;
 let presets: DecorPreset[] = [];
@@ -258,29 +256,6 @@ async function deleteOwnDecoration(hash: string): Promise<void> {
     }
 }
 
-async function inspectDecorForUser(userId: string): Promise<void> {
-    const user = stores.user(userId);
-    const displayName = user?.global_name || user?.username || userId;
-    await fetchDecorUsers([userId]);
-    if (!active) return;
-    const asset = userDecorations[userId];
-    if (!asset) {
-        native.showToast?.(`No Decor avatar decoration found for ${displayName}.`, "info");
-        return;
-    }
-    const cdn = decorateUrl(asset, true);
-    native.copyToClipboard?.(cdn);
-    native.showToast?.(`Copied Decor decoration URL for ${displayName}.`, "success");
-    ui.modals.confirm({
-        title: `Decor — ${displayName}`,
-        body: `Avatar decoration asset: ${asset}\nCDN URL copied to clipboard:\n${cdn}`,
-        confirmText: "Open in Browser",
-        onConfirm() {
-            native.openExternal?.(cdn);
-        },
-    });
-}
-
 function openDecorOAuth(): void {
     const redirectUri = `${baseUrl()}/api/authorize`;
     const url = `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(clientId)}&response_type=code&scope=identify&redirect_uri=${encodeURIComponent(redirectUri)}`;
@@ -325,7 +300,7 @@ const settings = definePluginSettings({
                     type: "text",
                     text: current
                         ? `Current Decor decoration: ${selectedDecoration?.alt ? `${selectedDecoration.alt} (${current})` : current}`
-                        : "No Decor decoration set (or not fetched yet). Use /decor <userId> to look up any user's decoration.",
+                        : "No Decor decoration set (or not fetched yet).",
                     color: current ? "text" : "muted",
                 },
                 ...(hasPendingReview
@@ -547,16 +522,6 @@ definePlugin({
         if (saved && typeof saved === "object") userDecorations = { ...saved };
         if (savedTokens && typeof savedTokens === "object") authTokens = { ...savedTokens };
 
-        removeUserContext = ui.contextMenus.add("user-context", {
-            id: "decor-inspect-user",
-            label: "Inspect Decor Decoration",
-            icon: "icons/ImageSparkle.svg",
-            onClick(event) {
-                const userId = event.userId || "";
-                if (userId) void inspectDecorForUser(userId);
-            },
-        });
-
         await loadConfig();
         if (!active) return;
         const meId = stores.me()?.id;
@@ -580,8 +545,6 @@ definePlugin({
         selectedHash = "";
         cdnUrl = DEFAULT_CDN_URL;
         clientId = DEFAULT_CLIENT_ID;
-        removeUserContext?.();
-        removeUserContext = null;
     },
 
     gateway: {
@@ -607,80 +570,4 @@ definePlugin({
             if (data?.id) queueUserFetch(String(data.id));
         },
     },
-
-    commands: [
-        {
-            name: "decor",
-            description: "Look up or manage Decor custom avatar decorations",
-            usage: "/decor [userId | presets | mine | equip <hash> | remove | delete <hash> | logout]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "").toLowerCase();
-                if (sub === "presets") {
-                    void loadPresets().then(() => {
-                        const summary = presets.slice(0, 12).map(p => `• ${p.name} (${(p.decorations ?? []).length})`).join("\n");
-                        messages.sendBotMessage(ctx.channelId, presets.length ? `Decor presets (${presets.length}):\n${summary}` : "No Decor presets loaded.");
-                    });
-                    return { cancel: true };
-                }
-                if (sub === "mine") {
-                    if (!getToken()) {
-                        messages.sendBotMessage(ctx.channelId, "Set your Decor Bearer token in Decor settings first.");
-                        return { cancel: true };
-                    }
-                    void fetchOwnDecorations().then(() => {
-                        if (!ownDecorations.length) {
-                            messages.sendBotMessage(ctx.channelId, "You have no custom Decor decorations.");
-                            return;
-                        }
-                        const lines = ownDecorations.map(d => `• ${d.alt || d.hash} (${d.hash})${d.reviewed === false ? " [pending review]" : ""}`);
-                        messages.sendBotMessage(ctx.channelId, `Your Decor decorations (${ownDecorations.length}):\n${lines.join("\n")}`);
-                    });
-                    return { cancel: true };
-                }
-                if (sub === "equip" && ctx.args[1]) {
-                    void equipDecoration(ctx.args[1].trim());
-                    return { cancel: true };
-                }
-                if (sub === "remove") {
-                    void equipDecoration(null);
-                    return { cancel: true };
-                }
-                if (sub === "delete" && ctx.args[1]) {
-                    void deleteOwnDecoration(ctx.args[1].trim());
-                    return { cancel: true };
-                }
-                if (sub === "logout") {
-                    const meId = stores.me()?.id || "";
-                    if (meId) {
-                        delete authTokens[meId];
-                        ownDecorations = [];
-                        selectedDecoration = null;
-                        void dataStore.set(AUTH_KEY, authTokens);
-                    }
-                    messages.sendBotMessage(ctx.channelId, "Logged out of Decor.");
-                    return { cancel: true };
-                }
-
-                const userId = ctx.args[0]?.replace(/\D/g, "") || stores.me()?.id || "";
-                if (!userId) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /decor <userId>");
-                    return { cancel: true };
-                }
-                const asset = userDecorations[userId];
-                if (asset) {
-                    const cdn = decorateUrl(asset, true);
-                    messages.sendBotMessage(ctx.channelId, `Decor for ${userId}: ${cdn}`);
-                    return { cancel: true };
-                }
-                void fetchDecorUsers([userId]).then(() => {
-                    const found = userDecorations[userId];
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        found ? `Decor for ${userId}: ${decorateUrl(found, true)}` : `No Decor decoration for ${userId}.`,
-                    );
-                });
-                return { cancel: true };
-            },
-        },
-    ],
 });

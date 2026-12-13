@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native } = equicord;
 
 const STORE_KEY = "FriendTags_tags";
 let tagsMap: Record<string, string[]> = {};
@@ -13,15 +13,6 @@ function normalizeTag(raw: string): string {
     if (!tag || tag.length > 32 || tag.includes("&") || tag.includes(":")) return "";
     if (Object.hasOwn(Object.prototype, tag) || tag === "__proto__" || tag === "constructor" || tag === "prototype") return "";
     return tag;
-}
-
-function parseUsertags(text: string): string[] {
-    const matches = text.match(/&([^&]+)/g);
-    if (!matches) {
-        const single = normalizeTag(text);
-        return single ? [single] : [];
-    }
-    return matches.map(m => normalizeTag(m.slice(1))).filter(Boolean);
 }
 
 function toggleUserInTag(tag: string, userId: string): boolean {
@@ -57,7 +48,7 @@ function syncContextMenus(): void {
                     const available = names.map(t => `&${t}`).join(", ") || "None";
                     ui.modals.alert(
                         `Friend Tags — ${name}`,
-                        `Assigned: ${assigned.join(", ") || "None"}\nAvailable: ${available}\n\nUse the per-tag items in the user menu or /friendtag add <tag> ${userId}.`,
+                        `Assigned: ${assigned.join(", ") || "None"}\nAvailable: ${available}\n\nUse the per-tag items in the user menu.`,
                     );
                     return;
                 }
@@ -296,76 +287,4 @@ definePlugin({
         for (const k of Object.keys(draftRenameByTag)) delete draftRenameByTag[k];
         while (menuCleanups.length) menuCleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "friendtag",
-            description: "Add, remove, rename, delete, or search friends by custom tag",
-            usage: "/friendtag <add|remove|rename|delete|find|list> [tag] [userId|newTag]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "list").toLowerCase();
-                const tag = normalizeTag(ctx.args[1] ?? "");
-                const arg2 = ctx.args[2] ?? "";
-                const userId = arg2.replace(/\D/g, "") || "";
-                if (sub === "add" && tag && userId) {
-                    const isNew = !Object.hasOwn(tagsMap, tag);
-                    const list = tagsMap[tag] ?? [];
-                    if (!list.includes(userId)) list.push(userId);
-                    tagsMap[tag] = list;
-                    void dataStore.set(STORE_KEY, tagsMap);
-                    if (isNew) syncContextMenus();
-                    messages.sendBotMessage(ctx.channelId, `Tagged user ${userId} with &${tag}.`);
-                } else if (sub === "remove" && tag && userId) {
-                    tagsMap[tag] = (tagsMap[tag] ?? []).filter(id => id !== userId);
-                    void dataStore.set(STORE_KEY, tagsMap);
-                    messages.sendBotMessage(ctx.channelId, `Removed &${tag} from user ${userId}.`);
-                } else if (sub === "rename" && tag && arg2) {
-                    const nextTag = normalizeTag(arg2);
-                    if (!Object.hasOwn(tagsMap, tag)) {
-                        messages.sendBotMessage(ctx.channelId, `Tag &${tag} does not exist.`);
-                    } else if (!nextTag || Object.hasOwn(tagsMap, nextTag)) {
-                        messages.sendBotMessage(ctx.channelId, `Invalid or existing target tag "${arg2}".`);
-                    } else {
-                        tagsMap[nextTag] = tagsMap[tag];
-                        delete tagsMap[tag];
-                        void dataStore.set(STORE_KEY, tagsMap);
-                        syncContextMenus();
-                        messages.sendBotMessage(ctx.channelId, `Renamed tag &${tag} to &${nextTag}.`);
-                    }
-                } else if (sub === "delete" && tag) {
-                    if (!Object.hasOwn(tagsMap, tag)) {
-                        messages.sendBotMessage(ctx.channelId, `Tag &${tag} does not exist.`);
-                    } else {
-                        delete tagsMap[tag];
-                        delete draftUsersByTag[tag];
-                        delete draftRenameByTag[tag];
-                        void dataStore.set(STORE_KEY, tagsMap);
-                        syncContextMenus();
-                        messages.sendBotMessage(ctx.channelId, `Deleted tag &${tag}.`);
-                    }
-                } else if (sub === "find") {
-                    const queryText = ctx.args.slice(1).join(" ");
-                    const queryTags = parseUsertags(queryText);
-                    if (!queryTags.length) {
-                        messages.sendBotMessage(ctx.channelId, "Usage: /friendtag find <&tag1 [&tag2 ...]>");
-                        return { cancel: true };
-                    }
-                    const matched = new Set<string>();
-                    for (const t of queryTags) {
-                        for (const id of tagsMap[t] ?? []) matched.add(id);
-                    }
-                    const names = [...matched].map(id => {
-                        const u = stores.user(id);
-                        return u?.global_name || u?.username || id;
-                    });
-                    const tagLabel = queryTags.map(t => `&${t}`).join(" ");
-                    messages.sendBotMessage(ctx.channelId, names.length ? `${tagLabel}: ${names.join(", ")}` : `No friends tagged ${tagLabel}.`);
-                } else {
-                    const lines = Object.entries(tagsMap).map(([t, ids]) => `&${t} (${ids.length})`);
-                    messages.sendBotMessage(ctx.channelId, lines.length ? `Friend tags: ${lines.join(", ")}` : "No friend tags configured.");
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

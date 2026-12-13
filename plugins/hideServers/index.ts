@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, storage, stores, native, ui, userSettings, messages } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, stores, native, ui, userSettings } = equicord;
 
 const STORAGE_KEY = "hiddenGuildIds";
 const INDICATOR_ID = "hide-servers-indicator";
@@ -332,45 +332,4 @@ definePlugin({
             if (typeof g?.id === "string" && loadHidden().includes(g.id)) return false;
         },
     },
-
-    commands: [
-        {
-            name: "hideserver",
-            description: "Hide, unhide, list, or reset hidden servers",
-            usage: "/hideserver <guildId|list|unhide <guildId>|reset>",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "").trim().toLowerCase();
-                if (!sub || sub === "list") {
-                    const hidden = hiddenGuildOnlyIds(loadHidden());
-                    if (!hidden.length) {
-                        messages.sendBotMessage(ctx.channelId, "No servers are currently hidden.");
-                    } else {
-                        const lines = hidden.map(id => {
-                            const name = knownGuildNames.get(id) || stores.guild(id)?.name;
-                            return name ? `• ${name} (${id})` : `• ${id}`;
-                        });
-                        messages.sendBotMessage(ctx.channelId, `Hidden servers (${hidden.length}):\n${lines.join("\n")}`);
-                    }
-                    return { cancel: true };
-                }
-                if (sub === "reset") {
-                    saveHidden([]);
-                    messages.sendBotMessage(ctx.channelId, "Cleared all hidden servers.");
-                    return { cancel: true };
-                }
-                if (sub === "unhide") {
-                    const target = (ctx.args[1] || "").trim();
-                    if (!target) {
-                        messages.sendBotMessage(ctx.channelId, "Usage: /hideserver unhide <guildId>");
-                        return { cancel: true };
-                    }
-                    restoreGuild(target);
-                    messages.sendBotMessage(ctx.channelId, `Unhid server ${target}.`);
-                    return { cancel: true };
-                }
-                toggleGuildHidden(ctx.args[0].trim());
-                return { cancel: true };
-            },
-        },
-    ],
 });

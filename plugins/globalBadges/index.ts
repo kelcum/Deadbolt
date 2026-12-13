@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, badges, dataStore, messages, native, stores, ui } = equicord;
+const { OptionType, definePlugin, definePluginSettings, badges, dataStore, native } = equicord;
 
 const CACHE_KEY = "global-badges-cache";
 const INVITE_LINK = "kwHCJPxp8t";
@@ -63,7 +63,6 @@ let active = false;
 let loadedFromRemote = false;
 let fetchGeneration = 0;
 let intervalId: number | undefined;
-let removeMenu: (() => void) | null = null;
 const rawUsers = new Map<string, RemoteBadge[]>();
 const badgeCache = new Map<string, RemoteBadge[]>();
 
@@ -269,29 +268,6 @@ definePlugin({
     async start() {
         active = true;
         loadedFromRemote = false;
-        removeMenu = ui.contextMenus.add("user-context", {
-            id: "vc-global-badges-view",
-            label: "View Global Badges",
-            icon: "icons/CircleInformation.svg",
-            onClick(event) {
-                const userId = event.userId || "";
-                if (!userId) {
-                    native.showToast?.("No user selected.", "warning");
-                    return;
-                }
-                const list = badgeCache.get(userId) ?? [];
-                if (!list.length) {
-                    native.showToast?.("No GlobalBadges found for this user.", "info");
-                    return;
-                }
-                const user = stores.user(userId);
-                const displayName = user?.global_name || user?.username || userId;
-                ui.modals.alert(
-                    `GlobalBadges · ${displayName}`,
-                    list.map(b => `• ${formatBadgeDescription(b)}`).join("\n"),
-                );
-            },
-        });
 
         const saved = await dataStore.get<Record<string, RemoteBadge[]>>(CACHE_KEY);
         if (!active) return;
@@ -315,54 +291,7 @@ definePlugin({
         fetchGeneration++;
         clearInterval(intervalId);
         intervalId = undefined;
-        removeMenu?.();
-        removeMenu = null;
         badgeCache.clear();
         rawUsers.clear();
     },
-
-    commands: [
-        {
-            name: "globalbadges",
-            description: "Look up cached or remote GlobalBadges for a user (or 'refresh' to refetch)",
-            usage: "/globalbadges [userId|refresh]",
-            execute(ctx) {
-                const arg = ctx.args[0]?.trim() || "";
-                if (arg.toLowerCase() === "refresh") {
-                    void loadBadges(true).then(ok => {
-                        if (!active) return;
-                        messages.sendBotMessage(
-                            ctx.channelId,
-                            ok ? `Refetched GlobalBadges (${badgeCache.size} users cached).` : "Failed to refetch GlobalBadges.",
-                        );
-                    });
-                    return { cancel: true };
-                }
-                const userId = arg.replace(/\D/g, "") || stores.me()?.id || "";
-                if (!userId) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /globalbadges <userId|refresh>");
-                    return { cancel: true };
-                }
-                const cached = badgeCache.get(userId);
-                if (cached) {
-                    const labels = cached.map(formatBadgeDescription);
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        labels.length ? `GlobalBadges for ${userId}: ${labels.join(", ")}` : `No GlobalBadges for ${userId}.`,
-                    );
-                    return { cancel: true };
-                }
-                void loadBadges().then(() => {
-                    if (!active) return;
-                    const list = badgeCache.get(userId) ?? [];
-                    const labels = list.map(formatBadgeDescription);
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        labels.length ? `GlobalBadges for ${userId}: ${labels.join(", ")}` : `No GlobalBadges found for ${userId}.`,
-                    );
-                });
-                return { cancel: true };
-            },
-        },
-    ],
 });

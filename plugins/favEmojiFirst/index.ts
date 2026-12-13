@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native } = equicord;
 
 const ALIAS_KEY = "FavoriteEmojiFirst_aliases";
 const UPSTREAM_ALIAS_KEY = "emoji-aliases";
@@ -85,7 +85,7 @@ function handleSetAliasClick(event: Equicord.UiClickEvent): void {
         if (existingAlias) {
             ui.modals.confirm({
                 title: "Edit Emoji Alias",
-                body: `Current alias for ${extracted.target} is :${existingAlias}:.\nUse /emojialias <newAlias> ${extracted.target} to rename, or confirm to remove.`,
+                body: `Current alias for ${extracted.target} is :${existingAlias}:.`,
                 confirmText: "Remove Alias",
                 onConfirm() {
                     delete aliasMap[existingAlias];
@@ -107,12 +107,12 @@ function handleSetAliasClick(event: Equicord.UiClickEvent): void {
         native.copyToClipboard?.(lines);
         ui.modals.alert(
             `FavoriteEmojiFirst — ${entries.length} Alias(es)`,
-            `${lines}\n\nCopied list to clipboard. Select a custom emoji or use /emojialias <alias> <emoji> to add more.`,
+            `${lines}\n\nCopied list to clipboard.`,
         );
     } else {
         ui.modals.alert(
             "FavoriteEmojiFirst — Emoji Aliases",
-            "No aliases set yet.\nSelect a custom emoji (<:name:id>), or run /emojialias <alias> <emoji>.",
+            "No aliases set yet.\nSelect a custom emoji (<:name:id>) first.",
         );
     }
 }
@@ -326,36 +326,4 @@ definePlugin({
         const next = expandAliases(message.content);
         if (next !== message.content) message.content = next;
     },
-
-    commands: [
-        {
-            name: "emojialias",
-            description: "Define or remove a custom :alias: -> emoji shortcut",
-            usage: "/emojialias <alias> <emoji|delete>",
-            execute(ctx) {
-                const rawAlias = ctx.args[0] || "";
-                const target = ctx.args.slice(1).join(" ").trim();
-                const alias = normalizeAlias(rawAlias);
-                const err = validateAlias(alias);
-                if (err || !target) {
-                    messages.sendBotMessage(ctx.channelId, err && rawAlias ? err : "Usage: /emojialias <alias> <emoji|delete>");
-                    return { cancel: true };
-                }
-                if (target.toLowerCase() === "delete") {
-                    if (!Object.hasOwn(aliasMap, alias)) {
-                        messages.sendBotMessage(ctx.channelId, `Alias :${alias}: does not exist.`);
-                        return { cancel: true };
-                    }
-                    delete aliasMap[alias];
-                    persistAliases();
-                    messages.sendBotMessage(ctx.channelId, `Removed emoji alias :${alias}:.`);
-                    return { cancel: true };
-                }
-                aliasMap[alias] = target;
-                persistAliases();
-                messages.sendBotMessage(ctx.channelId, `Set emoji alias :${alias}: -> ${target}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

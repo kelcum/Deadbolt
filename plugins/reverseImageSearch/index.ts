@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { definePlugin, ui, stores, messages, native } = equicord;
+const { definePlugin, ui, native } = equicord;
 
 const Engines: Record<string, string> = {
     Google: "https://lens.google.com/uploadbyurl?url=",
@@ -11,10 +11,6 @@ const Engines: Record<string, string> = {
     TinEye: "https://www.tineye.com/search?url=",
     ImgOps: "https://imgops.com/start?url=",
 };
-
-const ENGINE_KEYS: Record<string, string> = Object.fromEntries(
-    Object.entries(Engines).map(([name, url]) => [name.toLowerCase(), url]),
-);
 
 const MAX_CHANNELS = 200;
 const lastImageByChannel = new Map<string, string>();
@@ -163,53 +159,4 @@ definePlugin({
             trackMessageImage(msg);
         },
     },
-
-    commands: [
-        {
-            name: "ris",
-            description: "Reverse image search the latest image in this channel or a given URL",
-            usage: "/ris [google|yandex|saucenao|iqdb|bing|tineye|imgops|all] [imageUrl]",
-            execute(ctx) {
-                const args = ctx.args;
-                let engineKey = "google";
-                let imgUrl: string | undefined;
-
-                if (args[0]) {
-                    const firstLower = args[0].toLowerCase();
-                    if (firstLower === "all" || firstLower in ENGINE_KEYS) {
-                        engineKey = firstLower;
-                        if (args[1] && /^https?:\/\/\S+$/i.test(args[1])) imgUrl = args[1];
-                    } else if (/^https?:\/\/\S+$/i.test(args[0])) {
-                        imgUrl = args[0];
-                    }
-                }
-
-                imgUrl ??= lastImageByChannel.get(ctx.channelId);
-                if (!imgUrl) {
-                    const recent = stores.messages(ctx.channelId, 30);
-                    for (let i = recent.length - 1; i >= 0; i--) {
-                        const found = extractImageUrl(recent[i]);
-                        if (found) {
-                            imgUrl = found;
-                            break;
-                        }
-                    }
-                }
-                if (!imgUrl) {
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        "ReverseImageSearch: no recent image found in this channel (or pass an image URL).",
-                    );
-                    return { cancel: true };
-                }
-
-                if (engineKey === "all") {
-                    searchAllEngines(imgUrl);
-                } else {
-                    searchImage(imgUrl, ENGINE_KEYS[engineKey] ?? Engines.Google);
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

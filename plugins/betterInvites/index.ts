@@ -1,4 +1,4 @@
-const { definePlugin, RestAPI, stores, messages, ui, styles, native } = equicord;
+const { definePlugin, RestAPI, stores, messages, styles } = equicord;
 
 const INVITE_RE = /https?:\/\/(?:(?:www\.)?discord\.gg|(?:(?:www|ptb|canary)\.)?discord(?:app)?\.com\/invite)\/([a-zA-Z0-9-]{2,32})/gi;
 const MAX_CACHE = 500;
@@ -202,63 +202,6 @@ definePlugin({
     start() {
         cleanups.push(
             styles.register("better-invites", STYLE_CSS),
-            ui.contextMenus.add("message", {
-                id: "vc-better-invites-inspect",
-                label: "Inspect Invite",
-                icon: "icons/CircleInformation.svg",
-                async onClick(event) {
-                    if (!event.channelId || !event.messageId) {
-                        native.showToast?.("BetterInvites: no message selected.", "warning");
-                        return;
-                    }
-                    const msg = stores.message(event.channelId, event.messageId);
-                    const codes = typeof msg?.content === "string" ? extractCodes(msg.content) : [];
-                    if (!codes.length) {
-                        native.showToast?.("BetterInvites: no Discord invite found in this message.", "info");
-                        return;
-                    }
-                    const info = await fetchInvite(codes[0]);
-                    if (!info) {
-                        native.showToast?.(`BetterInvites: invite "${codes[0]}" is invalid or expired.`, "warning");
-                        return;
-                    }
-                    const meId = stores.me()?.id ? String(stores.me()?.id) : undefined;
-                    const lines = [
-                        `Server: ${info.guildName}${info.guildId ? ` (${info.guildId})` : ""}`,
-                        info.inviterName
-                            ? (meId && info.inviterId === meId
-                                ? `Inviter: You (${info.inviterId})`
-                                : `Inviter: ${info.inviterName}${info.inviterId ? ` (${info.inviterId})` : ""}`)
-                            : "Inviter: Unknown",
-                        info.expiresAt
-                            ? `Expires: ${new Date(info.expiresAt).toLocaleString()}`
-                            : "Expires: Never",
-                        info.memberCount !== undefined
-                            ? `Members: ${info.onlineCount ?? 0} online / ${info.memberCount} total`
-                            : "Members: Unavailable",
-                        `Previewable (Discoverable): ${info.discoverable ? "Yes" : "No"}`,
-                    ];
-                    ui.modals.confirm({
-                        title: `Invite Details · ${info.code}`,
-                        body: lines.join("\n"),
-                        confirmText: info.discoverable && info.guildId ? "Preview Server (Lurk)" : "Copy Invite URL",
-                        onConfirm() {
-                            if (info.discoverable && info.guildId) {
-                                void RestAPI.put({
-                                    url: `/guilds/${info.guildId}/members/@me`,
-                                    query: { lurker: true },
-                                }).then(
-                                    () => native.showToast?.(`Previewing ${info.guildName} as lurker`, "success"),
-                                    () => native.showToast?.("Guild is not lurkable", "warning"),
-                                );
-                            } else {
-                                native.copyToClipboard?.(`https://discord.gg/${info.code}`);
-                                native.showToast?.("Copied invite link", "success");
-                            }
-                        },
-                    });
-                },
-            }),
         );
     },
 

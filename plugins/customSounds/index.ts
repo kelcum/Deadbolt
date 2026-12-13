@@ -277,36 +277,4 @@ definePlugin({
         previewPlayer?.delete();
         previewPlayer = undefined;
     },
-
-    commands: [{
-        name: "customsound",
-        description: "Set, list, or clear a custom sound override",
-        usage: "/customsound <set <sound> <https-url> [volume]|list|clear [sound]>",
-        execute(ctx) {
-            const [action, name, url, level] = ctx.args;
-            if (!action || action === "list") {
-                const activeEntries = Object.entries(overrides).filter(([, o]) => o.enabled);
-                if (!activeEntries.length) return { reply: "No active custom sound overrides." };
-                return {
-                    reply: activeEntries
-                        .map(([id, o]) => `• ${id}: ${o.selectedSound === "custom" ? o.url : o.selectedSound} (${o.volume}%)`)
-                        .join("\n"),
-                };
-            }
-            if (action === "clear") {
-                if (!name) save({});
-                else save(Object.fromEntries(Object.entries(overrides).filter(([id]) => id !== name)));
-                return { reply: name ? `Cleared the ${name} override.` : "Cleared all custom sound overrides." };
-            }
-            if (action !== "set" || !name || !url?.startsWith("https://")) {
-                return { reply: "Usage: /customsound set <sound> <https-url> [volume]" };
-            }
-            const volume = level === undefined ? 100 : Number(level);
-            if (!Number.isFinite(volume) || volume < 0 || volume > 100) {
-                return { reply: "Enter a volume from 0 to 100." };
-            }
-            save({ ...overrides, [name]: { enabled: true, selectedSound: "custom", url, volume } });
-            return { reply: `Custom sound override saved for "${name}".` };
-        },
-    }],
 });

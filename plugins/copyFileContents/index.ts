@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { definePlugin, ui, stores, messages, native } = equicord;
+const { definePlugin, ui, native } = equicord;
 
 const POPOVER_ID = "copy-file-contents";
 const TEXT_MIME_RE = /^(?:text\/|application\/(?:json|xml|javascript|typescript|x-javascript|x-yaml|yaml|toml|x-sh|sql))/i;
@@ -110,39 +110,4 @@ definePlugin({
         removePopover?.();
         removePopover = null;
     },
-
-    commands: [
-        {
-            name: "copyfile",
-            description: "Fetch a text file attachment from a message and copy its contents to clipboard",
-            usage: "/copyfile [messageId]",
-            execute(ctx) {
-                const msgId = ctx.args[0]?.replace(/\D/g, "");
-                const run = async () => {
-                    const msg = msgId
-                        ? await getContextMessage({ channelId: ctx.channelId, messageId: msgId })
-                        : [...stores.messages(ctx.channelId, 30)].reverse().find(m => Boolean(findTextAttachment(m)));
-                    const att = findTextAttachment(msg);
-                    const url = resolveAttachmentUrl(att);
-                    if (!url) {
-                        messages.sendBotMessage(ctx.channelId, "CopyFileContents: no text attachment found.");
-                        return;
-                    }
-                    if (typeof att.size === "number" && att.size > MAX_COPY_BYTES) {
-                        messages.sendBotMessage(ctx.channelId, "CopyFileContents: file too large to copy.");
-                        return;
-                    }
-                    const response = await fetch(url);
-                    if (!response.ok) throw new Error(`Attachment HTTP ${response.status}`);
-                    const text = await response.text();
-                    if (!native.copyToClipboard?.(text)) throw new Error("Clipboard unavailable");
-                    messages.sendBotMessage(ctx.channelId, `Copied ${text.length} chars from ${att.filename || "attachment"}.`);
-                };
-                void run().catch(() => {
-                    messages.sendBotMessage(ctx.channelId, "CopyFileContents: failed to fetch attachment.");
-                });
-                return { cancel: true };
-            },
-        },
-    ],
 });

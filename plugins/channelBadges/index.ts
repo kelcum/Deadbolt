@@ -1,6 +1,5 @@
-const { OptionType, definePlugin, definePluginSettings, messages, native, stores, styles, ui } = equicord;
+const { OptionType, definePlugin, definePluginSettings, styles } = equicord;
 
-const VIEW_CHANNEL_BIT = 1n << 10n;
 const STYLE_ID = "channel-badges";
 const CHANNEL_BADGES_CSS = `
 .channel-badge {
@@ -81,117 +80,6 @@ const settings = definePluginSettings({
 
 const cleanups: (() => void)[] = [];
 
-function isEnabled(type: number): boolean {
-    const s = settings.store;
-    switch (type) {
-        case 0: return s.showTextBadge;
-        case 2: return s.showVoiceBadge;
-        case 4: return s.showCategoryBadge;
-        case 5: return s.showAnnouncementBadge;
-        case 10: return s.showAnnouncementThreadBadge;
-        case 11: return s.showPublicThreadBadge;
-        case 12: return s.showPrivateThreadBadge;
-        case 13: return s.showStageBadge;
-        case 14: return s.showDirectoryBadge;
-        case 15: return s.showForumBadge;
-        case 16: return s.showMediaBadge;
-        case 6100: return s.showNSFWBadge;
-        case 6101: return s.showLockedBadge;
-        case 6102: return s.showRulesBadge;
-        default: return s.showUnknownBadge;
-    }
-}
-
-function returnChannelBadge(type: number): { label: string; color: string; } {
-    const s = settings.store;
-    switch (type) {
-        case 0: return { label: s.textBadgeLabel, color: s.textBadgeColor };
-        case 2: return { label: s.voiceBadgeLabel, color: s.voiceBadgeColor };
-        case 4: return { label: s.categoryBadgeLabel, color: s.categoryBadgeColor };
-        case 5: return { label: s.announcementBadgeLabel, color: s.announcementBadgeColor };
-        case 10: return { label: s.announcementThreadBadgeLabel, color: s.announcementThreadBadgeColor };
-        case 11: return { label: s.publicThreadBadgeLabel, color: s.publicThreadBadgeColor };
-        case 12: return { label: s.privateThreadBadgeLabel, color: s.privateThreadBadgeColor };
-        case 13: return { label: s.stageBadgeLabel, color: s.stageBadgeColor };
-        case 14: return { label: s.directoryBadgeLabel, color: s.directoryBadgeColor };
-        case 15: return { label: s.forumBadgeLabel, color: s.forumBadgeColor };
-        case 16: return { label: s.mediaBadgeLabel, color: s.mediaBadgeColor };
-        case 6100: return { label: s.nsfwBadgeLabel, color: s.nsfwBadgeColor };
-        case 6101: return { label: s.lockedBadgeLabel, color: s.lockedBadgeColor };
-        case 6102: return { label: s.rulesBadgeLabel, color: s.rulesBadgeColor };
-        default: return { label: s.unknownBadgeLabel, color: s.unknownBadgeColor };
-    }
-}
-
-function isChannelLocked(ch: Record<string, any>): boolean {
-    const t = Number(ch.type);
-    if (t === 1 || t === 3) return true;
-    if (ch.thread_metadata?.locked || ch.thread_metadata?.archived) return true;
-    const guildId = typeof ch.guild_id === "string" ? ch.guild_id : undefined;
-    if (guildId && Array.isArray(ch.permission_overwrites)) {
-        const everyone = ch.permission_overwrites.find((o: any) => String(o?.id) === guildId);
-        if (everyone?.deny != null) {
-            try {
-                if ((BigInt(everyone.deny) & VIEW_CHANNEL_BIT) !== 0n) return true;
-            } catch {
-                // ignore non-numeric deny bitfield
-            }
-        }
-    }
-    return false;
-}
-
-function isChannelNsfw(ch: Record<string, any>): boolean {
-    if (ch.nsfw) return true;
-    if (typeof ch.parent_id === "string" && ch.parent_id) {
-        return Boolean(stores.channel(ch.parent_id)?.nsfw);
-    }
-    return false;
-}
-
-function badgesForChannel(ch: Record<string, any>): { label: string; color: string; title: string; }[] {
-    const t = Number(ch.type);
-    if (!isEnabled(t)) return [];
-
-    const guild = typeof ch.guild_id === "string" ? stores.guild(ch.guild_id) : undefined;
-    const conditions = [
-        { id: 6101, condition: isChannelLocked(ch), title: "This channel is locked." },
-        { id: 6100, condition: isChannelNsfw(ch), title: "This channel is marked as NSFW." },
-        { id: 6102, condition: Boolean(guild?.rules_channel_id && guild.rules_channel_id === ch.id), title: "This channel is the server rules channel." },
-    ];
-
-    if (settings.store.oneBadgePerChannel) {
-        const first = conditions.find(({ id, condition }) => condition && isEnabled(id));
-        if (first) {
-            const b = returnChannelBadge(first.id);
-            return [{ ...b, title: first.title }];
-        }
-        const b = returnChannelBadge(t);
-        return [{ ...b, title: b.label }];
-    }
-
-    const out = conditions
-        .filter(({ id, condition }) => condition && isEnabled(id))
-        .map(({ id, title }) => ({ ...returnChannelBadge(id), title }));
-    const typeBadge = returnChannelBadge(t);
-    out.push({ ...typeBadge, title: typeBadge.label });
-    return out;
-}
-
-function inspectChannelBadges(event: Equicord.UiClickEvent): void {
-    const cid = event.channelId;
-    const ch = cid ? stores.channel(cid) : undefined;
-    if (!ch) {
-        native.showToast?.("Channel not cached.", "info");
-        return;
-    }
-    const list = badgesForChannel(ch);
-    const summary = list.length
-        ? list.map(b => `[${b.label}]${b.color ? ` (${b.color})` : ""}`).join(" ")
-        : "No badges enabled for this channel type.";
-    native.showToast?.(`#${ch.name || cid}: ${summary}`, "info");
-}
-
 definePlugin({
     name: "ChannelBadges",
     description: "Adds badges to channels based on their type",
@@ -204,48 +92,10 @@ definePlugin({
 
     start() {
         styles.register(STYLE_ID, CHANNEL_BADGES_CSS);
-        cleanups.push(
-            ui.contextMenus.add("channel-context", {
-                id: "channel-badges-inspect",
-                label: "Channel Badges",
-                icon: "icons/Badge.svg",
-                onClick: inspectChannelBadges,
-            }),
-            ui.contextMenus.add("thread-context", {
-                id: "channel-badges-inspect",
-                label: "Channel Badges",
-                icon: "icons/Badge.svg",
-                onClick: inspectChannelBadges,
-            }),
-        );
     },
 
     stop() {
         while (cleanups.length) cleanups.pop()?.();
         styles.unregister(STYLE_ID);
     },
-
-    commands: [
-        {
-            name: "channeltype",
-            description: "Show computed ChannelBadges for a channel",
-            usage: "/channeltype [channelId]",
-            execute(ctx) {
-                const cid = ctx.args[0] || ctx.channelId;
-                const ch = stores.channel(cid);
-                if (!ch) {
-                    messages.sendBotMessage(ctx.channelId, `Channel ${cid} not cached.`);
-                    return { cancel: true };
-                }
-                const list = badgesForChannel(ch);
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    list.length
-                        ? `#${ch.name || cid} badges: [${list.map(b => b.label).join("] [")}]`
-                        : `#${ch.name || cid} has no enabled badges.`,
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });

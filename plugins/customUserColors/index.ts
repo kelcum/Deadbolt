@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native } = equicord;
 
 const DATASTORE_KEY = "equicord-customcolors";
 const LEGACY_STORE_KEY = "CustomUserColors_colors";
@@ -144,52 +144,4 @@ definePlugin({
         active = false;
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "usercolor",
-            description: "Set, view, list, or clear a custom hex color for a user or group DM",
-            usage: "/usercolor <userId|list> [#hex|clear]",
-            execute(ctx) {
-                const first = (ctx.args[0] || "").trim();
-                if (first.toLowerCase() === "list") {
-                    const entries = Object.entries(colors);
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        entries.length
-                            ? entries.map(([id, hex]) => `• ${id}: #${hex}`).join("\n")
-                            : "No custom user colors set.",
-                    );
-                    return { cancel: true };
-                }
-
-                const userId = first.replace(/\D/g, "");
-                const arg = (ctx.args[1] || "").trim();
-                if (!userId) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /usercolor <userId|list> [#rrggbb|clear]");
-                    return { cancel: true };
-                }
-                if (!arg) {
-                    const cur = getCustomColorString(userId, true);
-                    messages.sendBotMessage(ctx.channelId, cur ? `Custom color for ${userId}: ${cur}` : `No custom color set for ${userId}.`);
-                    return { cancel: true };
-                }
-                if (arg.toLowerCase() === "clear") {
-                    delete colors[userId];
-                    persistColors();
-                    messages.sendBotMessage(ctx.channelId, `Cleared custom color for ${userId}.`);
-                    return { cancel: true };
-                }
-                const hex = normalizeHex(arg);
-                if (!hex) {
-                    messages.sendBotMessage(ctx.channelId, `Invalid hex color "${arg}". Expected #RRGGBB.`);
-                    return { cancel: true };
-                }
-                colors[userId] = hex;
-                persistColors();
-                messages.sendBotMessage(ctx.channelId, `Set custom color for ${userId} to #${hex}.`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

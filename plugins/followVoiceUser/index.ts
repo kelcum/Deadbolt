@@ -52,7 +52,7 @@ definePlugin({
             onClick(event) {
                 const userId = event.userId;
                 if (!userId) {
-                    native.showToast?.("Right-click a friend or use /follow <userId>.", "info");
+                    native.showToast?.("Right-click a friend.", "info");
                     return;
                 }
                 if (stores.me()?.id === userId) {
@@ -126,42 +126,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "follow",
-            description: "Follow a friend across voice channels (usage: /follow <userId|username> or /follow stop)",
-            usage: "/follow <userId|username|stop>",
-            execute(ctx) {
-                const raw = (ctx.args[0] ?? "").trim();
-                const cleaned = raw.replace(/[<@!>]/g, "").trim();
-                if (!cleaned || cleaned.toLowerCase() === "stop" || cleaned.toLowerCase() === "off") {
-                    followed = null;
-                    updateMenuLabel();
-                    return { reply: "FollowVoiceUser: stopped following." };
-                }
-                let targetId = /^\d+$/.test(cleaned) ? cleaned : "";
-                if (!targetId) {
-                    const lower = cleaned.toLowerCase();
-                    const friend = stores.friends().find(rel => {
-                        const uid = String(rel?.id ?? "");
-                        const u = uid ? stores.user(uid) : undefined;
-                        return (
-                            u?.username?.toLowerCase() === lower
-                            || u?.global_name?.toLowerCase() === lower
-                        );
-                    });
-                    if (friend?.id) targetId = String(friend.id);
-                }
-                if (!targetId) return { reply: "Usage: /follow <userId|@user|username|stop>" };
-                if (stores.me()?.id === targetId) return { reply: "FollowVoiceUser: you cannot follow yourself." };
-                if (!isFriend(targetId)) return { reply: "FollowVoiceUser: select a friend." };
-                followed = { userId: targetId, lastChannelId: null };
-                updateMenuLabel();
-                const user = stores.user(targetId);
-                const label = user?.global_name || user?.username || targetId;
-                return { reply: `FollowVoiceUser: now following ${label} (${targetId}).` };
-            },
-        },
-    ],
 });

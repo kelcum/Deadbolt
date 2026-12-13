@@ -1,9 +1,8 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { definePlugin, stores, messages, audio, ui, native } = equicord;
+const { definePlugin, stores, audio, ui, native } = equicord;
 
 const IS_VOICE_MESSAGE = 1 << 13;
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
 interface VoiceAttachmentMeta {
     url: string;
@@ -28,7 +27,6 @@ let lastVoice: VoiceAttachmentMeta | null = null;
 let active: ActiveBackgroundVoice | null = null;
 let endTimer: number | null = null;
 let unregHeaderBar: (() => void) | null = null;
-let unregContextMenu: (() => void) | null = null;
 let unregPopover: (() => void) | null = null;
 
 function formatSecs(seconds: number): string {
@@ -166,17 +164,6 @@ function togglePlayback(): void {
     updateHeaderButton();
 }
 
-function setSpeed(nextSpeed: number): void {
-    voicePlaybackSpeed = nextSpeed;
-    if (!active) return;
-    active.positionSecs = currentPosition(active);
-    active.updatedAt = Date.now();
-    active.speed = nextSpeed;
-    active.player.speed = nextSpeed;
-    scheduleEndTimer();
-    updateHeaderButton();
-}
-
 definePlugin({
     name: "VoiceMessagesInBackground",
     description: "Keeps voice messages playing across chats with a synchronized mini player.",
@@ -207,13 +194,6 @@ definePlugin({
             native.showToast?.("Playing voice message in background", "success");
         };
 
-        unregContextMenu = ui.contextMenus.add("message", {
-            id: "vc-vmib-play",
-            label: "Play Voice Message in Background",
-            icon: "icons/Waveform.svg",
-            onClick: onPlayMessage,
-        });
-
         unregPopover = ui.messagePopover.add("vmib-play", {
             icon: "icons/Waveform.svg",
             tooltip: "Play Voice Message in Background",
@@ -227,8 +207,6 @@ definePlugin({
         stopPlayback();
         unregHeaderBar?.();
         unregHeaderBar = null;
-        unregContextMenu?.();
-        unregContextMenu = null;
         unregPopover?.();
         unregPopover = null;
         lastVoice = null;
@@ -243,56 +221,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "playvoice",
-            description: "Play or control a voice message in the background",
-            usage: "/playvoice [messageId | pause | stop | speed <0.5..2> | status]",
-            execute(ctx) {
-                const sub = (ctx.args[0] ?? "").toLowerCase();
-                if (sub === "stop") {
-                    stopPlayback();
-                    messages.sendBotMessage(ctx.channelId, "Stopped background voice playback.");
-                    return { cancel: true };
-                }
-                if (sub === "status") {
-                    if (!active) {
-                        messages.sendBotMessage(ctx.channelId, `VoiceMessagesInBackground: idle (speed ${voicePlaybackSpeed}x).`);
-                    } else {
-                        const pos = formatSecs(currentPosition(active));
-                        const dur = active.durationSecs > 0 ? ` / ${formatSecs(active.durationSecs)}` : "";
-                        messages.sendBotMessage(ctx.channelId, `VoiceMessagesInBackground: ${active.paused ? "paused" : "playing"} (${pos}${dur} · ${active.speed}x) — ${active.url}`);
-                    }
-                    return { cancel: true };
-                }
-                if (sub === "pause" || sub === "toggle") {
-                    togglePlayback();
-                    messages.sendBotMessage(ctx.channelId, active?.paused ? "Paused background voice playback." : "Resumed background voice playback.");
-                    return { cancel: true };
-                }
-                if (sub === "speed") {
-                    const parsed = Number(ctx.args[1]);
-                    const nextSpeed = Number.isFinite(parsed) && parsed > 0
-                        ? parsed
-                        : SPEEDS[(SPEEDS.indexOf(voicePlaybackSpeed) + 1) % SPEEDS.length];
-                    setSpeed(nextSpeed);
-                    messages.sendBotMessage(ctx.channelId, `Voice playback speed set to ${nextSpeed}x.`);
-                    return { cancel: true };
-                }
-                const msgId = ctx.args[0];
-                const msg = msgId
-                    ? stores.message(ctx.channelId, msgId)
-                    : [...stores.messages(ctx.channelId, 30)].reverse().find(m => Boolean(findVoiceMeta(m)));
-                const meta = findVoiceMeta(msg, ctx.channelId) || lastVoice;
-                if (!meta) {
-                    messages.sendBotMessage(ctx.channelId, "No voice message attachment found to play.");
-                    return { cancel: true };
-                }
-                startPlayback(meta, voicePlaybackSpeed);
-                messages.sendBotMessage(ctx.channelId, `Playing voice message in background: ${meta.url}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

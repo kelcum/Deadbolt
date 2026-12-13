@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, stores, notices, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, stores, notices } = equicord;
 
 const CHECK_INTERVAL_MS = 30_000;
 
@@ -134,34 +134,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "idleautorestart",
-            description: "Toggle or inspect IdleAutoRestart status",
-            usage: "/idleautorestart [toggle|status|reset]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "status").trim().toLowerCase();
-                if (sub === "toggle") {
-                    settings.store.isEnabled = !settings.store.isEnabled;
-                    const label = settings.store.isEnabled ? "Enabled" : "Disabled";
-                    native.showToast?.(`IdleAutoRestart: ${label}`, "info");
-                    messages.sendBotMessage(ctx.channelId, `IdleAutoRestart is now ${label.toLowerCase()}.`);
-                    return { cancel: true };
-                }
-                if (sub === "reset") {
-                    recordActivity();
-                    messages.sendBotMessage(ctx.channelId, "IdleAutoRestart: idle timer reset.");
-                    return { cancel: true };
-                }
-                const idleSec = Math.max(0, Math.floor((Date.now() - lastActivity) / 1000));
-                const inVc = isInVoiceChannel() ? "yes (restart paused)" : "no";
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    `IdleAutoRestart: ${settings.store.isEnabled ? "enabled" : "disabled"} | threshold: ${settings.store.idleMinutes}m | inactive: ${idleSec}s | in VC: ${inVc}`,
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, gateway, stores, ui, notices, native, audio, RestAPI, messages } = equicord;
+const { OptionType, definePlugin, definePluginSettings, gateway, stores, ui, notices, native, audio, RestAPI } = equicord;
 
 const NOTIFICATION_AUDIO_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/waitForSlot/notification.mp3";
 
@@ -234,43 +234,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "waitforslot",
-            description: "Wait for a free slot in a full voice channel (usage: /waitforslot <channelId|cancel>)",
-            usage: "/waitforslot <channelId|cancel>",
-            execute(ctx) {
-                const arg = (ctx.args[0] ?? "").replace(/[<#>]/g, "").trim();
-                if (!arg || arg.toLowerCase() === "cancel" || arg.toLowerCase() === "stop") {
-                    setWaitingChannel(null);
-                    return { reply: "WaitForSlot: left voice queue." };
-                }
-                if (!/^\d{17,20}$/.test(arg)) return { reply: "Usage: /waitforslot <channelId|cancel>" };
-                const cached = stores.channel(arg);
-                if (cached) {
-                    if (!isGuildVoiceChannel(cached)) return { reply: "Select a server voice channel." };
-                    const limit = Number(cached.user_limit);
-                    if (!limit || stores.voiceChannelUsers(arg).length < limit) return { reply: "That voice channel already has space." };
-                    setWaitingChannel(arg, cached);
-                    return { reply: `WaitForSlot: waiting for an open slot in voice channel ${arg}.` };
-                }
-                void resolveChannel(arg).then(channel => {
-                    if (!running) return;
-                    if (!isGuildVoiceChannel(channel) || !channel) {
-                        messages.sendBotMessage(ctx.channelId, "Select a server voice channel.");
-                        return;
-                    }
-                    const limit = Number(channel.user_limit);
-                    if (!limit || stores.voiceChannelUsers(arg).length < limit) {
-                        messages.sendBotMessage(ctx.channelId, "That voice channel already has space.");
-                        return;
-                    }
-                    setWaitingChannel(arg, channel);
-                    messages.sendBotMessage(ctx.channelId, `WaitForSlot: waiting for an open slot in voice channel ${arg}.`);
-                });
-                return { cancel: true };
-            },
-        },
-    ],
 });

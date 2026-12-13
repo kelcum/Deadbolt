@@ -1,4 +1,4 @@
-const { definePlugin, dataStore, stores, messages, native, notices } = equicord;
+const { definePlugin, dataStore, stores, native, notices } = equicord;
 
 const STORE_KEY = "KeepCurrentChannel_previousData";
 const CHANNEL_ACTIVITY_RE = /^\/channels\/(\d+)\/(?:messages(?:\/\d+\/ack)?|typing)(?:\?|$)/;
@@ -114,22 +114,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "lastchannel",
-            description: "Show or copy the link to your last remembered channel",
-            usage: "/lastchannel",
-            execute(ctx) {
-                if (!lastLocation?.channelId) {
-                    messages.sendBotMessage(ctx.channelId, "KeepCurrentChannel: no previous channel recorded yet.");
-                    return { cancel: true };
-                }
-                const url = `https://discord.com/channels/${lastLocation.guildId || "@me"}/${lastLocation.channelId}`;
-                native.copyToClipboard?.(url);
-                messages.sendBotMessage(ctx.channelId, `Last remembered channel: ${url}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

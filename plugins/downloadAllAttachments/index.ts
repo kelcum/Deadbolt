@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, native } = equicord;
 
 const MAX_ZIP_BYTES = 1024 ** 3;
 const MEDIA_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|mp4|mov|webm|mkv|mp3|wav|ogg|flac|m4a|opus)$/i;
@@ -120,39 +120,4 @@ definePlugin({
         removePopover?.();
         removePopover = null;
     },
-
-    commands: [
-        {
-            name: "downloadattachments",
-            description: "Collect attachment URLs from a message (or latest message with attachments in this channel)",
-            usage: "/downloadattachments [messageId]",
-            execute(ctx) {
-                const msgId = ctx.args[0];
-                const msg = msgId
-                    ? stores.message(ctx.channelId, msgId)
-                    : stores.messages(ctx.channelId, 50).slice().reverse().find(m => Array.isArray(m?.attachments) && m.attachments.length > 0);
-                if (!msg) {
-                    messages.sendBotMessage(ctx.channelId, "No message with attachments found.");
-                    return { cancel: true };
-                }
-                const entries = collectAttachments(msg);
-                if (entries.length === 0) {
-                    messages.sendBotMessage(ctx.channelId, "No eligible attachments found (enable downloadAllFileTypes for non-media files).");
-                    return { cancel: true };
-                }
-                const totalBytes = entries.reduce((sum, a) => sum + a.size, 0);
-                if (totalBytes > MAX_ZIP_BYTES) {
-                    messages.sendBotMessage(ctx.channelId, "These attachments are too large to zip. Save them one by one instead.");
-                    return { cancel: true };
-                }
-                const urls = entries.map(e => e.url);
-                native.copyToClipboard?.(urls.join("\n"));
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    `Copied ${entries.length} attachment ${entries.length === 1 ? "URL" : "URLs"} from message ${msg.id}.`,
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });

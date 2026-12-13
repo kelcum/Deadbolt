@@ -1,6 +1,5 @@
-import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, badges, ui, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 type BadgeGroupKey =
     | "EquicordDonor"
@@ -197,71 +196,6 @@ const settings = definePluginSettings({
     },
 });
 
-const PUBLIC_FLAG_LABELS: ReadonlyArray<readonly [number, string]> = [
-    [1 << 0, "Discord Staff"],
-    [1 << 1, "Partnered Server Owner"],
-    [1 << 2, "HypeSquad Events"],
-    [1 << 6, "HypeSquad Bravery"],
-    [1 << 7, "HypeSquad Brilliance"],
-    [1 << 8, "HypeSquad Balance"],
-    [1 << 3, "Discord Bug Hunter"],
-    [1 << 14, "Discord Bug Hunter"],
-    [1 << 17, "Early Verified Bot Developer"],
-    [1 << 9, "Early Supporter"],
-    [1 << 18, "Moderator Programs Alumni"],
-    [1 << 22, "Active Developer"],
-];
-
-function classifyRegisteredBadge(badge: Equicord.ProfileBadge): BadgeGroupKey | null {
-    const raw = `${badge.source ?? ""} ${badge.owner ?? ""} ${badge.id ?? ""} ${badge.description ?? ""}`.toLowerCase();
-    if (raw.includes("equicord") && (raw.includes("donor") || raw.includes("donator"))) return "EquicordDonor";
-    if (raw.includes("equicord") && (raw.includes("contrib") || raw.includes("dev"))) return "EquicordContributor";
-    if (raw.includes("vencord") && (raw.includes("donor") || raw.includes("donator"))) return "VencordDonor";
-    if (raw.includes("vencord") && (raw.includes("contrib") || raw.includes("dev"))) return "VencordContributor";
-    return null;
-}
-
-function collectUserBadges(userId: string, fallbackAuthor?: Record<string, any>): string[] {
-    const registered = badges.get(userId);
-    const user = stores.user(userId) ?? fallbackAuthor;
-    const buckets: Record<BadgeGroupKey, string[]> = {
-        EquicordDonor: [],
-        EquicordContributor: [],
-        VencordDonor: [],
-        VencordContributor: [],
-        DiscordProfile: [],
-        DiscordNitro: [],
-    };
-    const uncategorized: string[] = [];
-
-    for (const b of registered) {
-        const label = b.description || b.id;
-        const bucket = classifyRegisteredBadge(b);
-        if (bucket) buckets[bucket].push(label);
-        else uncategorized.push(label);
-    }
-
-    if (user) {
-        const flags = Number(user.flags ?? fallbackAuthor?.flags ?? 0) | Number(user.public_flags ?? fallbackAuthor?.public_flags ?? 0);
-        for (const [bit, label] of PUBLIC_FLAG_LABELS) {
-            if ((flags & bit) !== 0) buckets.DiscordProfile.push(label);
-        }
-        const premiumType = Number(user.premium_type ?? fallbackAuthor?.premium_type ?? 0);
-        if (premiumType > 0) {
-            const suffix = premiumType === 3 ? " Basic" : premiumType === 1 ? " Classic" : "";
-            buckets.DiscordNitro.push(`Discord Nitro${suffix}`);
-        }
-    }
-
-    const out: string[] = [];
-    for (const group of getSortedBadgeGroups()) {
-        if (!settings.store[group.showKey]) continue;
-        out.push(...buckets[group.key]);
-    }
-    out.push(...uncategorized);
-    return out;
-}
-
 definePlugin({
     name: "ShowBadgesInChat",
     description: "Shows the message author's badges beside their name in chat.",
@@ -271,25 +205,4 @@ definePlugin({
         { name: "krystalskullofficial", id: "929208515883569182" },
     ],
     settings,
-
-    commands: [
-        {
-            name: "chatbadges",
-            description: "List all Equicord/Vencord/Discord badges for a user",
-            usage: "/chatbadges [userId]",
-            execute(ctx) {
-                const userId = ctx.args[0]?.replace(/\D/g, "") || stores.me()?.id || "";
-                if (!userId) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /chatbadges <userId>");
-                    return { cancel: true };
-                }
-                const desc = collectUserBadges(userId);
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    desc.length ? `Badges for ${userId}: ${desc.join(", ")}` : `No badges found for ${userId}.`,
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -41,7 +41,6 @@ let selfId: string | null = null;
 let disposeStyle: (() => void) | null = null;
 const dmRecipients = new Map<string, string>(); // channelId -> other userId
 const userNames = new Map<string, string>();
-let removeMemberListSummary: (() => void) | null = null;
 const messageDecorators = new Map<string, { targetUserId: string; dispose: () => void }>();
 
 function dayKey(ts = Date.now()): string {
@@ -89,46 +88,6 @@ function isStreakActiveToday(rec: StreakRecord, today = dayKey()): boolean {
     return rec.lastDay === today || (rec.activityDay === today && rec.selfSentToday && rec.otherSentToday);
 }
 
-function syncMemberListSummary(map: Record<string, StreakRecord> = loadStreaks()) {
-    const valid = Object.values(map)
-        .filter(r => isStreakValid(r))
-        .sort((a, b) => b.count - a.count);
-
-    if (valid.length === 0) {
-        removeMemberListSummary?.();
-        removeMemberListSummary = null;
-        return;
-    }
-
-    const top = valid[0];
-    const meta = {
-        header: true,
-        icon: "icons/Fire.svg",
-        label: `${valid.length} Streak${valid.length === 1 ? "" : "s"}`,
-        tooltip: valid.slice(0, 5).map(r => `${r.username}: ${r.count}d`).join(" · "),
-        color: isStreakActiveToday(top) ? colorFor(top.count) : "muted",
-    };
-
-    if (removeMemberListSummary) {
-        ui.memberList.update("streaks-summary", meta);
-    } else {
-        removeMemberListSummary = ui.memberList.add("streaks-summary", {
-            ...meta,
-            onClick() {
-                const current = Object.values(loadStreaks())
-                    .filter(r => isStreakValid(r))
-                    .sort((a, b) => b.count - a.count);
-                ui.modals.alert(
-                    `Active DM Streaks (${current.length})`,
-                    current.length
-                        ? current.map(r => `• ${r.username}: ${r.count} day${r.count === 1 ? "" : "s"}${isStreakActiveToday(r) ? " (active today)" : ""}`).join("\n")
-                        : "No active DM streaks.",
-                );
-            },
-        });
-    }
-}
-
 function syncMessageDecorationsFor(userId?: string) {
     const map = loadStreaks();
     for (const [messageId, entry] of messageDecorators.entries()) {
@@ -150,14 +109,10 @@ function syncMessageDecorationsFor(userId?: string) {
 }
 
 function syncAllMemberBadges() {
-    const map = loadStreaks();
-    syncMemberListSummary(map);
     syncMessageDecorationsFor();
 }
 
 function clearAllDecorations() {
-    removeMemberListSummary?.();
-    removeMemberListSummary = null;
     for (const entry of messageDecorators.values()) entry.dispose();
     messageDecorators.clear();
 }
@@ -241,7 +196,6 @@ function recordDmExchange(otherId: string, fromSelf: boolean, now = Date.now()):
 
     map[otherId] = rec;
     saveStreaks(map);
-    syncMemberListSummary(map);
     syncMessageDecorationsFor(otherId);
 }
 
@@ -266,14 +220,6 @@ const settings = definePluginSettings({
                             size: "small",
                             action: "toggle",
                         },
-                        {
-                            type: "button",
-                            id: "streaks-clear",
-                            label: "Clear Local Streaks",
-                            variant: "secondary",
-                            size: "small",
-                            action: "clear",
-                        },
                     ],
                 },
             ];
@@ -290,9 +236,6 @@ const settings = definePluginSettings({
         onAction: action => {
             if (action === "toggle") {
                 storage.set(AUTH_KEY, !storage.get<boolean>(AUTH_KEY, true));
-            } else if (action === "clear") {
-                saveStreaks({});
-                clearAllDecorations();
             }
         },
     },

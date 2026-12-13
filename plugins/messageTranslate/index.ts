@@ -1,6 +1,5 @@
-import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, messages, native, storage, stores } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, native, storage, stores } = equicord;
 
 const settings = definePluginSettings({
     targetLanguage: {
@@ -12,7 +11,6 @@ const settings = definePluginSettings({
             messageCache.clear();
             for (const remove of accessoryCleanups.values()) remove();
             accessoryCleanups.clear();
-            messageChannels.clear();
         },
     },
     excludedLanguages: {
@@ -99,13 +97,10 @@ interface CachedTranslation {
 const CHANNEL_OVERRIDES = "MessageTranslate_channelOverrides";
 const MAX_CACHE = 200;
 
-const manualCache = new Map<string, Promise<CachedTranslation>>();
 const messageCache = new Map<string, CachedTranslation>();
-const messageChannels = new Map<string, string>();
 const inProgress = new Map<string, string>();
 const failed = new Map<string, string>();
 const accessoryCleanups = new Map<string, () => void>();
-const cleanups: (() => void)[] = [];
 let running = false;
 
 function refreshAllAccessories(): void {
@@ -190,31 +185,6 @@ async function fetchTranslation(text: string, targetLang: string): Promise<Trans
     return await response.json<TranslateResponse>();
 }
 
-function translateManual(text: string): Promise<CachedTranslation> {
-    const target = settings.store.targetLanguage.trim().toLowerCase() || "en";
-    const key = JSON.stringify([target, text]);
-    const cached = manualCache.get(key);
-    if (cached) return cached;
-
-    const pending = fetchTranslation(text, target)
-        .then(data => {
-            const output = data.sentences?.map(s => s.trans ?? "").join("") ?? "";
-            if (!output) throw new Error("Empty translation");
-            return { original: text, translated: output, sourceLang: data.src || "unknown language" };
-        })
-        .catch(error => {
-            if (manualCache.get(key) === pending) manualCache.delete(key);
-            throw error;
-        });
-
-    manualCache.set(key, pending);
-    if (manualCache.size > MAX_CACHE) {
-        const oldest = manualCache.keys().next().value;
-        if (oldest !== undefined) manualCache.delete(oldest);
-    }
-    return pending;
-}
-
 function removeMessageAccessory(messageId: string): void {
     const remove = accessoryCleanups.get(messageId);
     if (remove) {
@@ -263,7 +233,6 @@ async function autoTranslateMessage(msg: Record<string, any>): Promise<void> {
 
     const cached = messageCache.get(messageId);
     if (cached && cached.original === text) {
-        if (msg.channel_id) messageChannels.set(messageId, String(msg.channel_id));
         attachTranslationAccessory(messageId, cached);
         return;
     }
@@ -299,12 +268,10 @@ async function autoTranslateMessage(msg: Record<string, any>): Promise<void> {
             sourceLang: data.src || sourceLang,
         };
         messageCache.set(messageId, entry);
-        if (msg.channel_id) messageChannels.set(messageId, String(msg.channel_id));
         if (messageCache.size > MAX_CACHE) {
             const oldest = messageCache.keys().next().value;
             if (oldest !== undefined) {
                 messageCache.delete(oldest);
-                messageChannels.delete(oldest);
             }
         }
         attachTranslationAccessory(messageId, entry);
@@ -341,85 +308,13 @@ definePlugin({
 
     start() {
         running = true;
-        cleanups.push(
-            ui.contextMenus.add("channel-context", {
-                icon: "icons/Language.svg",
-                id: "vc-toggle-auto-translate",
-                label: "Toggle Auto Translate",
-                onClick({ channelId }) {
-                    if (!channelId) return;
-                    const overrides = storage.get<Record<string, boolean>>(CHANNEL_OVERRIDES, {});
-                    const next = !(overrides[channelId] ?? settings.store.autoTranslate);
-                    storage.set(CHANNEL_OVERRIDES, { ...overrides, [channelId]: next });
-                    if (!next) {
-                        for (const [mid, cid] of messageChannels.entries()) {
-                            if (cid === channelId) removeMessageAccessory(mid);
-                        }
-                    }
-                    native.showToast?.(`Auto-translate for this channel: ${next ? "enabled" : "disabled"}.`, "info");
-                },
-            }),
-            ui.contextMenus.add("message", {
-                icon: "icons/Language.svg",
-                id: "vc-message-translate",
-                label: "Translate Message",
-                async onClick(event) {
-                    const msg = await getContextMessage(event);
-                    const text = typeof msg?.content === "string" ? msg.content.trim() : "";
-                    if (!text) {
-                        native.showToast?.("MessageTranslate: no text in selected message", "warning");
-                        return;
-                    }
-                    try {
-                        const result = await translateManual(text);
-                        if (!running) return;
-                        ui.modals.confirm({
-                            title: "Message Translation",
-                            body: translationBody(text, result),
-                            confirmText: "Copy Translation",
-                            onConfirm: () => { native.copyToClipboard?.(result.translated); },
-                        });
-                    } catch {
-                        native.showToast?.("MessageTranslate: translation request failed", "danger");
-                    }
-                },
-            }),
-            ui.messagePopover.add("message-translate", {
-                icon: "icons/Language.svg",
-                tooltip: "Translate Message",
-                active: false,
-                color: "default",
-                async onClick(event) {
-                    const msg = await getContextMessage(event);
-                    const text = typeof msg?.content === "string" ? msg.content.trim() : "";
-                    if (!text) {
-                        native.showToast?.("MessageTranslate: no text in hovered message", "warning");
-                        return;
-                    }
-                    try {
-                        const result = await translateManual(text);
-                        ui.modals.confirm({
-                            title: "Message Translation",
-                            body: translationBody(text, result),
-                            confirmText: "Copy Translation",
-                            onConfirm: () => { native.copyToClipboard?.(result.translated); },
-                        });
-                    } catch {
-                        native.showToast?.("MessageTranslate: translation request failed", "danger");
-                    }
-                },
-            }),
-        );
     },
 
     stop() {
         running = false;
-        while (cleanups.length) cleanups.pop()?.();
         for (const remove of accessoryCleanups.values()) remove();
         accessoryCleanups.clear();
-        manualCache.clear();
         messageCache.clear();
-        messageChannels.clear();
         inProgress.clear();
         failed.clear();
     },
@@ -448,29 +343,9 @@ definePlugin({
             if (!data?.id) return;
             const messageId = String(data.id);
             messageCache.delete(messageId);
-            messageChannels.delete(messageId);
             inProgress.delete(messageId);
             failed.delete(messageId);
             removeMessageAccessory(messageId);
         },
     },
-
-    commands: [
-        {
-            name: "mtranslate",
-            description: "Translate text into your configured target language",
-            usage: "/mtranslate <text>",
-            execute(ctx) {
-                const text = ctx.rawArgs.trim();
-                if (!text) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /mtranslate <text>");
-                    return { cancel: true };
-                }
-                void translateManual(text)
-                    .then(result => messages.sendBotMessage(ctx.channelId, translationBody(text, result)))
-                    .catch(() => messages.sendBotMessage(ctx.channelId, "MessageTranslate: translation request failed."));
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -215,16 +215,4 @@ definePlugin({
             if ((data?.read_state_type ?? 0) === 0) rememberAck(data?.channel_id, data?.message_id);
         },
     },
-
-    commands: [
-        {
-            name: "readall",
-            description: "Mark all unread server channels as read",
-            usage: "/readall",
-            execute() {
-                void readAll();
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, audio, messages } = equicord;
+const { OptionType, definePlugin, definePluginSettings, audio } = equicord;
 
 const BASE_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/keyboardSounds";
 const TYPING_URL_RE = /^\/channels\/\d+\/typing(?:\?|$)/;
@@ -126,22 +126,4 @@ definePlugin({
             playSound("backspaces");
         }
     },
-
-    commands: [
-        {
-            name: "keyboardsound",
-            description: "Preview a sound from the active KeyboardSounds pack",
-            usage: "/keyboardsound [others|backspaces|enters|caps|arrows]",
-            execute(ctx) {
-                const arg = (ctx.args[0] || "others").toLowerCase();
-                const cat: SoundCategory =
-                    arg === "backspaces" || arg === "enters" || arg === "caps" || arg === "arrows"
-                        ? arg
-                        : "others";
-                playSound(cat);
-                messages.sendBotMessage(ctx.channelId, `Played ${activePack} keyboard sound (${cat}, volume ${activeVolume}%).`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -1,4 +1,4 @@
-const { definePlugin, messages, native } = equicord;
+const { definePlugin, native } = equicord;
 
 let guardedCount = 0;
 
@@ -36,19 +36,4 @@ definePlugin({
             guardedCount++;
         }
     },
-
-    commands: [
-        {
-            name: "searchfix",
-            description: "Check SearchFix status for offsets beyond Discord's 5000-message cap",
-            usage: "/searchfix",
-            execute(ctx) {
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    `SearchFix active (${guardedCount} over-limit search request${guardedCount === 1 ? "" : "s"} guarded this session): offsets above Discord's 5000-message limit are guarded to prevent magnifying-glass search errors.`,
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });

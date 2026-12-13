@@ -13,8 +13,7 @@ async function findLastActive(
     replyToChannel?: string,
 ) {
     if (!userId) {
-        if (replyToChannel) messages.sendBotMessage(replyToChannel, "Usage: /lastactive [userId]");
-        else native.showToast?.("Channel information not available.", "critical");
+        native.showToast?.("Channel information not available.", "critical");
         return;
     }
 
@@ -106,17 +105,4 @@ definePlugin({
     stop() {
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "lastactive",
-            description: "Find the most recent message from a user in this channel or server",
-            usage: "/lastactive [userId]",
-            execute(ctx) {
-                const userId = ctx.args[0]?.replace(/\D/g, "") || stores.me()?.id || "";
-                void findLastActive(userId, ctx.channelId, undefined, ctx.channelId);
-                return { cancel: true };
-            },
-        },
-    ],
 });

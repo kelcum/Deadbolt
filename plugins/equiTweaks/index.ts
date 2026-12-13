@@ -320,15 +320,6 @@ definePlugin({
 
     commands: [
         {
-            name: "refreshcmds",
-            description: "Report currently registered slash commands",
-            usage: "/refreshcmds",
-            execute(ctx) {
-                messages.sendBotMessage(ctx.channelId, `EquiTweaks: ${commands.list().length} local command(s) ready.`);
-                return { cancel: true };
-            },
-        },
-        {
             name: "refresh-commands",
             description: "Refresh Slash Commands",
             usage: "/refresh-commands",

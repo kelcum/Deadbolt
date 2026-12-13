@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, badges, stores, ui, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, badges, stores, ui, native } = equicord;
 
 const settings = definePluginSettings({
     showFriendsInChat: {
@@ -170,27 +170,4 @@ definePlugin({
             syncFriendBadges();
         },
     },
-
-    commands: [
-        {
-            name: "friendrank",
-            description: "Check your Friendship Rank with a friend",
-            usage: "/friendrank <userId>",
-            execute(ctx) {
-                const userId = ctx.args[0]?.replace(/\D/g, "") || "";
-                if (!userId) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /friendrank <userId>");
-                    return { cancel: true };
-                }
-                const rel = stores.relationship(userId);
-                if (!rel || rel.type !== 1) {
-                    messages.sendBotMessage(ctx.channelId, `User ${userId} is not in your friends list.`);
-                    return { cancel: true };
-                }
-                const { rank, days } = computeRank(rel.since);
-                messages.sendBotMessage(ctx.channelId, `Friendship Rank with ${userId}: ${rank.title} — ${rank.description} (${days} days).`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

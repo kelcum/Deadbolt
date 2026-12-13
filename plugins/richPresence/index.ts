@@ -1,6 +1,6 @@
 import { md5Hex } from "./md5";
 
-const { OptionType, definePlugin, definePluginSettings, gateway, localSocket, stores, messages, native, log } = equicord;
+const { OptionType, definePlugin, definePluginSettings, gateway, localSocket, stores, native, log } = equicord;
 
 const NameFormat = {
     StatusName: "status-name",
@@ -983,14 +983,6 @@ const settings = definePluginSettings({
                         children: renderTabFields(selectedTab),
                     },
                     {
-                        type: "row",
-                        gap: 6,
-                        children: [
-                            { type: "button", id: "rpc-refresh", label: "Refresh Presence", icon: "icons/Refresh.svg", variant: "secondary", action: "refresh" },
-                            { type: "button", id: "rpc-clear", label: "Clear Presence", icon: "icons/Trash.svg", variant: "danger_secondary", action: "clear" },
-                        ],
-                    },
-                    {
                         type: "text",
                         text: lastActivitySummary || "No active RichPresence broadcast yet.",
                         color: "muted",
@@ -999,15 +991,6 @@ const settings = definePluginSettings({
             };
         },
         onAction(action, value) {
-            if (action === "refresh") {
-                void pollActiveService(true);
-                return;
-            }
-            if (action === "clear") {
-                clearPresence();
-                native.showToast?.("RichPresence cleared", "info");
-                return;
-            }
             if (action.startsWith("tab:")) {
                 const k = action.slice(4) as ServiceKey;
                 if (SERVICE_TABS.some(t => t.key === k)) selectedTab = k;
@@ -1223,28 +1206,4 @@ definePlugin({
         ndPauseTs = undefined;
         if (lastActivitySummary) clearPresence();
     },
-
-    commands: [
-        {
-            name: "richpresence",
-            description: "Inspect, refresh, or clear RichPresence hub status",
-            usage: "/richpresence [refresh|clear]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "").toLowerCase();
-                if (sub === "clear") {
-                    clearPresence();
-                    messages.sendBotMessage(ctx.channelId, "RichPresence: cleared activity.");
-                } else if (sub === "refresh") {
-                    void pollActiveService(true);
-                    messages.sendBotMessage(ctx.channelId, "RichPresence: refreshing enabled services...");
-                } else {
-                    messages.sendBotMessage(
-                        ctx.channelId,
-                        lastActivitySummary || "RichPresence: no active broadcast. Enable a service in Settings or run `/richpresence refresh`.",
-                    );
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native } = equicord;
 
 const STORE_KEY = "Ghosted_unansweredDms";
 
@@ -344,7 +344,7 @@ definePlugin({
     },
 
     onBeforeMessageSend(channelId: string, message: Equicord.OutgoingMessage) {
-        if (!channelId || message.content?.trim().startsWith("/ghosted")) return;
+        if (!channelId) return;
         clearedChannels.delete(channelId);
         if (ghostedDms[channelId]) {
             delete ghostedDms[channelId];
@@ -400,40 +400,4 @@ definePlugin({
             refreshGhostedBadge();
         },
     },
-
-    commands: [
-        {
-            name: "ghosted",
-            description: "List or clear unanswered DMs waiting on a reply from you",
-            usage: "/ghosted [clear [channelId]]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "").toLowerCase();
-                if (sub === "clear" || sub === "unghost") {
-                    const targetId = ctx.args[1]?.replace(/\D/g, "") || "";
-                    if (targetId) {
-                        const cleared = clearChannelFromGhost(targetId);
-                        messages.sendBotMessage(ctx.channelId, cleared ? `Unghosted DM ${targetId}.` : `DM ${targetId} is not ghosted.`);
-                    } else {
-                        const entries = getActiveGhostedEntries();
-                        for (const [cid, info] of entries) {
-                            if (info.lastMessageId) clearedChannels.set(cid, info.lastMessageId);
-                            delete ghostedDms[cid];
-                        }
-                        void dataStore.set(STORE_KEY, ghostedDms);
-                        refreshGhostedBadge();
-                        messages.sendBotMessage(ctx.channelId, `Cleared ${entries.length} ghosted DM(s).`);
-                    }
-                    return { cancel: true };
-                }
-                const entries = getActiveGhostedEntries();
-                if (!entries.length) {
-                    messages.sendBotMessage(ctx.channelId, "No ghosted DMs! You're all caught up.");
-                    return { cancel: true };
-                }
-                const lines = formatGhostedLines(entries);
-                messages.sendBotMessage(ctx.channelId, `Ghosted DMs (${entries.length}):\n${lines.join("\n")}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

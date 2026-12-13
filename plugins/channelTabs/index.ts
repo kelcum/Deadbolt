@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native } = equicord;
 
 const PERSISTED_TABS_KEY = "ChannelTabs_openChannels_v2";
 const LEGACY_TABS_KEY = "ChannelTabs_openTabs";
@@ -24,17 +24,6 @@ const SPECIAL_PAGES: Record<string, { name: string; route: string; }> = {
     "__icymi__": { name: "ICYMI", route: "/icymi" },
     "__activity__": { name: "Activity", route: "/channels/@me/activity" },
 };
-
-const BOOKMARK_FOLDER_COLORS = {
-    Red: "#f23f42",
-    Blue: "#0052b6",
-    Yellow: "#f0b132",
-    Green: "#24934f",
-    Black: "#000",
-    White: "#fff",
-    Orange: "#e67e22",
-    Pink: "#ff73fa",
-} as const;
 
 interface TabEntry {
     id: number;
@@ -236,17 +225,6 @@ function toggleBookmark(cid: string): { entry: BookmarkEntry; added: boolean; } 
     return { entry, added: true };
 }
 
-function addBookmarkFolder(name: string, iconColor: string = BOOKMARK_FOLDER_COLORS.Black): number {
-    const current = getBookmarks().slice();
-    current.push({
-        name: name.trim() || "Folder",
-        iconColor,
-        bookmarks: [],
-    });
-    setAccountBookmarks(current);
-    return current.length - 1;
-}
-
 function selectTabById(id: number): void {
     const tab = openTabs.find(t => t.id === id);
     if (!tab) return;
@@ -396,44 +374,6 @@ function closeTabById(id: number): boolean {
     }
     persistTabs();
     return true;
-}
-
-function closeOtherTabs(id: number): number {
-    const kept = openTabs.find(t => t.id === id);
-    if (!kept) return 0;
-    const removed = openTabs.filter(t => t.id !== id);
-    closedTabs.push(...removed.reverse());
-    openTabs = [kept];
-    selectedTabId = kept.id;
-    openTabHistory = [kept.id];
-    persistTabs();
-    return removed.length;
-}
-
-function closeTabsToTheRight(id: number): number {
-    const idx = openTabs.findIndex(t => t.id === id);
-    if (idx === -1) return 0;
-    const removed = openTabs.slice(idx + 1);
-    closedTabs.push(...removed.reverse());
-    openTabs = openTabs.slice(0, idx + 1);
-    if (selectedTabId === undefined || !openTabs.some(t => t.id === selectedTabId)) {
-        selectedTabId = openTabs[openTabs.length - 1]?.id;
-    }
-    persistTabs();
-    return removed.length;
-}
-
-function closeTabsToTheLeft(id: number): number {
-    const idx = openTabs.findIndex(t => t.id === id);
-    if (idx <= 0) return 0;
-    const removed = openTabs.slice(0, idx);
-    closedTabs.push(...removed.reverse());
-    openTabs = openTabs.slice(idx);
-    if (selectedTabId === undefined || !openTabs.some(t => t.id === selectedTabId)) {
-        selectedTabId = openTabs[0]?.id;
-    }
-    persistTabs();
-    return removed.length;
 }
 
 function reopenClosedTab(): TabEntry | undefined {
@@ -1178,70 +1118,4 @@ definePlugin({
             if (tabBarOpen) updateBar();
         },
     },
-
-    commands: [
-        {
-            name: "tab",
-            description: "Open, switch, close, reopen, compact, bookmark, or list saved channel tabs",
-            usage: "/tab <open|switch|close|closeothers|closeleft|closeright|reopen|compact|bookmark|folder|preset|list> [channelId|name]",
-            execute(ctx) {
-                const sub = (ctx.args[0] || "list").toLowerCase();
-                const arg = ctx.args[1] || ctx.channelId;
-                if (sub === "open") {
-                    const { entry } = openChannelTab(arg, { switchToTab: true });
-                    messages.sendBotMessage(ctx.channelId, `Opened tab for #${entry.name} (${openTabs.length} open).`);
-                } else if (sub === "switch") {
-                    const tab = openTabs.find(entry => entry.channelId === arg || String(entry.id) === arg);
-                    if (!tab) return { reply: `No saved tab for channel ${arg}.` };
-                    visitTab(tab, true, false);
-                } else if (sub === "close") {
-                    const tab = openTabs.find(entry => entry.channelId === arg || String(entry.id) === arg) ?? getSelectedTab();
-                    if (!tab) return { reply: `No open tab found for ${arg}.` };
-                    closeTabById(tab.id);
-                    messages.sendBotMessage(ctx.channelId, `Closed tab #${tab.name} (${openTabs.length} remaining).`);
-                } else if (sub === "closeothers") {
-                    const target = openTabs.find(t => t.channelId === arg) ?? getSelectedTab();
-                    if (!target) return { reply: "No active tab to keep." };
-                    const count = closeOtherTabs(target.id);
-                    messages.sendBotMessage(ctx.channelId, `Closed ${count} other tab(s); kept #${target.name}.`);
-                } else if (sub === "closeleft") {
-                    const target = openTabs.find(t => t.channelId === arg) ?? getSelectedTab();
-                    if (!target) return { reply: "No active tab found." };
-                    const count = closeTabsToTheLeft(target.id);
-                    messages.sendBotMessage(ctx.channelId, `Closed ${count} tab(s) to the left of #${target.name}.`);
-                } else if (sub === "closeright") {
-                    const target = openTabs.find(t => t.channelId === arg) ?? getSelectedTab();
-                    if (!target) return { reply: "No active tab found." };
-                    const count = closeTabsToTheRight(target.id);
-                    messages.sendBotMessage(ctx.channelId, `Closed ${count} tab(s) to the right of #${target.name}.`);
-                } else if (sub === "reopen") {
-                    const reopened = reopenClosedTab();
-                    messages.sendBotMessage(ctx.channelId, reopened ? `Reopened tab #${reopened.name}.` : "No closed tabs to reopen.");
-                } else if (sub === "compact") {
-                    const target = openTabs.find(t => t.channelId === arg) ?? getSelectedTab();
-                    if (!target) return { reply: "No active tab found." };
-                    toggleCompactTab(target.id);
-                    messages.sendBotMessage(ctx.channelId, `Tab #${target.name} compact mode: ${target.compact ? "ON" : "OFF"}.`);
-                } else if (sub === "bookmark") {
-                    const { entry, added } = toggleBookmark(arg);
-                    messages.sendBotMessage(ctx.channelId, `${added ? "Bookmarked" : "Removed bookmark for"} #${entry.name}.`);
-                } else if (sub === "folder") {
-                    const name = ctx.args.slice(1).join(" ").trim() || "Folder";
-                    addBookmarkFolder(name);
-                    messages.sendBotMessage(ctx.channelId, `Created bookmark folder "${name}".`);
-                } else if (sub === "preset") {
-                    savePresetTabs();
-                    messages.sendBotMessage(ctx.channelId, `Saved ${openTabs.length} open tab(s) as startup preset.`);
-                } else {
-                    const lines = openTabs.map((t, i) => {
-                        const marker = t.id === selectedTabId ? " (active)" : "";
-                        const compactTag = t.compact ? " [compact]" : "";
-                        return `${i + 1}. #${t.name}${marker}${compactTag} (https://discord.com/channels/${t.guildId || "@me"}/${t.channelId})`;
-                    });
-                    messages.sendBotMessage(ctx.channelId, lines.length ? `Channel Tabs:\n${lines.join("\n")}` : "No open channel tabs.");
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });

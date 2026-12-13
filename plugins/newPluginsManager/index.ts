@@ -1,4 +1,4 @@
-const { definePlugin, dataStore, commands, notices, messages, native, ui, badges, stores } = equicord;
+const { definePlugin, dataStore, commands, notices, native, ui, badges, stores } = equicord;
 
 const KNOWN_KEY = "NewPluginsManager_knownPlugins";
 const LEGACY_KEY = "NewPluginsManager_KnownPlugins";
@@ -114,21 +114,4 @@ definePlugin({
             void checkForNewPlugins();
         },
     },
-
-    commands: [
-        {
-            name: "newplugins",
-            description: "Show plugins newly detected since your previous session",
-            usage: "/newplugins",
-            execute(ctx) {
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    newlyDiscovered.length
-                        ? `Newly discovered plugins (${newlyDiscovered.length}): ${newlyDiscovered.join(", ")}`
-                        : "No new plugins since last launch.",
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });

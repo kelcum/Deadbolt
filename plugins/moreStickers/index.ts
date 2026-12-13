@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, native, storage, ui, messages, files } = equicord;
+const { OptionType, definePlugin, definePluginSettings, native, storage, ui, files } = equicord;
 
 type PackKind = "sticker" | "emoji";
 
@@ -34,11 +34,6 @@ function packs(): Pack[] {
 function recentStickers(): RecentSticker[] {
     const raw = storage.get<RecentSticker[]>(recentKey, []);
     return Array.isArray(raw) ? raw : [];
-}
-
-function recordRecentSticker(entry: RecentSticker): void {
-    const next = [entry, ...recentStickers().filter(r => r.url !== entry.url)].slice(0, 20);
-    storage.set(recentKey, next);
 }
 
 function removeRecentByPack(packId: string): void {
@@ -329,7 +324,7 @@ const settings = definePluginSettings({
                             },
                             {
                                 type: "text",
-                                text: `${selected.stickers.length} stickers${selected.author ? ` by ${selected.author}` : ""}. Send with /linesticker ${selected.id} <number>.`,
+                                text: `${selected.stickers.length} stickers${selected.author ? ` by ${selected.author}` : ""}.`,
                                 color: "muted",
                             },
                             {
@@ -397,7 +392,7 @@ definePlugin({
                     );
                     return;
                 }
-                const lines = installed.map(p => `• ${p.name} (ID: ${p.id}) — ${p.stickers.length} items\n  Use: /linesticker ${p.id} <1-${p.stickers.length}>`);
+                const lines = installed.map(p => `• ${p.name} (ID: ${p.id}) — ${p.stickers.length} items`);
                 ui.modals.alert(`Installed LINE Packs (${installed.length})`, lines.join("\n"));
             },
         });
@@ -408,59 +403,4 @@ definePlugin({
         removeChatButton?.();
         removeChatButton = null;
     },
-
-    commands: [{
-        name: "linesticker",
-        usage: "/linesticker <pack ID | list | recent | search <query>> [sticker number]",
-        description: "Share a sticker from an installed LINE pack",
-        execute(ctx) {
-            const [pack, index] = ctx.args;
-            const installed = packs();
-            if (!pack || pack.toLowerCase() === "list") {
-                if (!installed.length) {
-                    messages.sendBotMessage(ctx.channelId, "No LINE packs installed. Import one in MoreStickers settings.");
-                } else {
-                    const summary = installed.map(p => `• ${p.name}: /linesticker ${p.id} <1-${p.stickers.length}>`).join("\n");
-                    messages.sendBotMessage(ctx.channelId, `Installed LINE packs:\n${summary}`);
-                }
-                return { cancel: true };
-            }
-            if (pack.toLowerCase() === "recent") {
-                const recent = recentStickers();
-                if (!recent.length) {
-                    messages.sendBotMessage(ctx.channelId, "No recently used stickers yet.");
-                } else {
-                    const lines = recent.slice(0, 10).map(r => `• ${r.packName} #${r.index}: /linesticker ${r.packId} ${r.index}`);
-                    messages.sendBotMessage(ctx.channelId, `Recently used stickers:\n${lines.join("\n")}`);
-                }
-                return { cancel: true };
-            }
-            if (pack.toLowerCase() === "search") {
-                const q = ctx.args.slice(1).join(" ").trim().toLowerCase();
-                const matches = installed.filter(p =>
-                    !q || p.name.toLowerCase().includes(q) || (p.author ?? "").toLowerCase().includes(q) || p.id.toLowerCase().includes(q)
-                );
-                if (!matches.length) {
-                    messages.sendBotMessage(ctx.channelId, `No installed LINE packs matching "${q}".`);
-                } else {
-                    const lines = matches.map(p => `• ${p.name}: /linesticker ${p.id} <1-${p.stickers.length}>`);
-                    messages.sendBotMessage(ctx.channelId, `Matching LINE packs:\n${lines.join("\n")}`);
-                }
-                return { cancel: true };
-            }
-            const item = installed.find(p => p.id === pack);
-            const num = Number(index);
-            const url = item && Number.isInteger(num) && num >= 1 ? item.stickers[num - 1] : undefined;
-            if (!item || !url) {
-                native.showToast?.("Choose an installed LINE pack and a valid sticker number.", "warning");
-                return { cancel: true };
-            }
-            recordRecentSticker({ packId: item.id, packName: item.name, index: num, url });
-            if (settings.store.promptToUpload) {
-                if (native.copyToClipboard?.(url)) native.showToast?.("Sticker link copied.");
-                return { cancel: true };
-            }
-            return { content: url };
-        },
-    }],
 });

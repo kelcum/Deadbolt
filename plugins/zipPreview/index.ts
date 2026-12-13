@@ -1,13 +1,11 @@
-import { getContextMessage } from "../viewRaw/messageContext";
 
-const { definePlugin, ui, stores, messages, native } = equicord;
+const { definePlugin, ui, native } = equicord;
 
 const MAX_ZIP_BYTES = 50 * 1024 * 1024;
 const MAX_TRACKED_ACCESSORIES = 200;
 const DISCORD_ATTACHMENT_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
 
 let running = false;
-let removeMenu: (() => void) | null = null;
 const accessoryCleanups = new Map<string, () => void>();
 
 function formatBytes(bytes: number): string {
@@ -152,18 +150,6 @@ function openZipModal(archives: Record<string, any>[]): void {
     });
 }
 
-async function inspectMessageZips(event: Equicord.UiClickEvent): Promise<void> {
-    const msg = await getContextMessage(event);
-    if (!running) return;
-    const attachments: Record<string, any>[] = Array.isArray(msg?.attachments) ? msg.attachments : [];
-    const archives = attachments.filter(isZipAttachment);
-    if (!archives.length) {
-        native.showToast?.("ZipPreview: no ZIP attachments found on this message.", "info");
-        return;
-    }
-    openZipModal(archives);
-}
-
 definePlugin({
     name: "ZipPreview",
     description: "Previews ZIP contents inside file attachments.",
@@ -172,21 +158,11 @@ definePlugin({
 
     start() {
         running = true;
-        removeMenu = ui.contextMenus.add("message", {
-            id: "vc-zip-preview",
-            label: "Preview ZIP Attachments",
-            icon: "icons/Folder.svg",
-            onClick(event) {
-                void inspectMessageZips(event);
-            },
-        });
     },
 
     stop() {
         running = false;
         clearZipPreviewCache();
-        removeMenu?.();
-        removeMenu = null;
     },
 
     gateway: {
@@ -210,39 +186,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "zippreview",
-            description: "Inspect ZIP attachments on a message in this channel",
-            usage: "/zippreview [messageId]",
-            execute(ctx) {
-                const msgId = ctx.args[0];
-                const msg = msgId
-                    ? stores.message(ctx.channelId, msgId)
-                    : [...stores.messages(ctx.channelId, 30)].reverse().find(m => Array.isArray(m?.attachments) && m.attachments.some(isZipAttachment));
-                const archives = Array.isArray(msg?.attachments) ? msg.attachments.filter(isZipAttachment) : [];
-                if (archives.length === 0) {
-                    if (msgId) {
-                        void getContextMessage({ channelId: ctx.channelId, messageId: msgId }).then(fetched => {
-                            if (!running) return;
-                            const fetchedArchives = Array.isArray(fetched?.attachments) ? fetched.attachments.filter(isZipAttachment) : [];
-                            if (fetchedArchives.length === 0) {
-                                messages.sendBotMessage(ctx.channelId, "ZipPreview: no ZIP attachment found on that message.");
-                                return;
-                            }
-                            const lines = fetchedArchives.map((a: Record<string, any>) => `${a.filename || "archive.zip"} (${formatBytes(Number(a.size ?? -1))})`);
-                            messages.sendBotMessage(ctx.channelId, `ZIP attachments:\n${lines.join("\n")}`);
-                        });
-                        return { cancel: true };
-                    }
-                    messages.sendBotMessage(ctx.channelId, "ZipPreview: no ZIP attachment found in this channel.");
-                    return { cancel: true };
-                }
-                const lines = archives.map((a: Record<string, any>) => `${a.filename || "archive.zip"} (${formatBytes(Number(a.size ?? -1))})`);
-                messages.sendBotMessage(ctx.channelId, `ZIP attachments:\n${lines.join("\n")}`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

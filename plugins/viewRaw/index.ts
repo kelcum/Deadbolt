@@ -1,6 +1,6 @@
 import { getContextMessage } from "./messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, RestAPI, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native } = equicord;
 
 const SENSITIVE_KEYS = new Set([
     "email",
@@ -279,39 +279,4 @@ definePlugin({
         removeMessageContext = null;
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "viewraw",
-            description: "Copy raw JSON for a message, channel, guild, role, or user to clipboard",
-            usage: "/viewraw <message|channel|guild|role|user> [id]",
-            execute(ctx) {
-                const kind = (ctx.args[0] || "channel").toLowerCase();
-                const id = ctx.args[1]?.replace(/\D/g, "") || "";
-                let data: any;
-                if (kind === "message" || kind === "msg") {
-                    data = id ? stores.message(ctx.channelId, id) : stores.messages(ctx.channelId, 1)[0];
-                } else if (kind === "channel") {
-                    data = stores.channel(id || ctx.channelId);
-                } else if (kind === "guild" || kind === "server") {
-                    const gid = id || stores.channel(ctx.channelId)?.guild_id;
-                    data = gid ? stores.guild(gid) : undefined;
-                } else if (kind === "role") {
-                    const gid = stores.channel(ctx.channelId)?.guild_id;
-                    data = findRoleInGuild(gid, id || undefined);
-                } else if (kind === "user") {
-                    data = id ? stores.user(id) : stores.me();
-                }
-                if (!data) {
-                    messages.sendBotMessage(ctx.channelId, `ViewRaw: could not find ${kind} ${id || "(current)"}.`);
-                    return { cancel: true };
-                }
-                const cleaned = kind === "message" || kind === "msg" ? cleanMessage(data) : sanitize(data);
-                const formatted = JSON.stringify(cleaned, null, 4);
-                native.copyToClipboard?.(formatted);
-                messages.sendBotMessage(ctx.channelId, `ViewRaw: copied ${formatted.length} bytes of ${kind} JSON to clipboard.`);
-                return { cancel: true };
-            },
-        },
-    ],
 });

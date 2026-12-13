@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, RestAPI, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native } = equicord;
 
 const Spacing = {
     COMPACT: 0,
@@ -194,32 +194,4 @@ definePlugin({
         removeSection = null;
         githubOrgsCache.clear();
     },
-
-    commands: [
-        {
-            name: "connections",
-            description: "Fetch and display a user's public Discord connected accounts",
-            usage: "/connections [userId]",
-            execute(ctx) {
-                const userId = ctx.args[0]?.replace(/\D/g, "") || stores.me()?.id || "";
-                if (!userId) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /connections <userId>");
-                    return { cancel: true };
-                }
-                void RestAPI.get<any>(`/users/${userId}/profile`)
-                    .then(async res => {
-                        const list: any[] = Array.isArray(res.body?.connected_accounts) ? res.body.connected_accounts : [];
-                        const lines = await formatConnections(list);
-                        messages.sendBotMessage(
-                            ctx.channelId,
-                            lines.length ? `Connections for ${userId}:\n${lines.map(l => `• ${l}`).join("\n")}` : `No public connections for ${userId}.`,
-                        );
-                    })
-                    .catch(() => {
-                        messages.sendBotMessage(ctx.channelId, `ShowConnections: could not fetch profile for ${userId}.`);
-                    });
-                return { cancel: true };
-            },
-        },
-    ],
 });

@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, stores, messages } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, stores } = equicord;
 
 const settings = definePluginSettings({
     toolTip: {
@@ -21,15 +21,6 @@ const settings = definePluginSettings({
     },
 });
 
-const detailsButton: Equicord.UiNode = {
-    type: "button",
-    id: "details",
-    label: "Details",
-    tooltip: "Show server member count details",
-    icon: "icons/CircleInformation.svg",
-    size: "small",
-    action: "details",
-};
 const ICON = "icons/Friends.svg";
 const VOICE_ICON = "icons/VoiceNormal.svg";
 const counts = new Map<string, { online?: number; total?: number }>();
@@ -98,7 +89,7 @@ function buildGuildMemberListMeta(guildId: string): Omit<Equicord.UiSlotMeta, "o
             type: "row",
             gap: 4,
             wrap: true,
-            children: [...children, detailsButton],
+            children,
         },
     };
 }
@@ -112,16 +103,7 @@ function syncGuildSlot(guildId: string): void {
     } else {
         const remove = ui.memberList.add(
             slotId,
-            {
-                ...meta,
-                onClick(event) {
-                    const gid = (event.channelId && stores.channel(event.channelId)?.guild_id) || event.guildId || guildId;
-                    if (!gid) return;
-                    activeGuildId = gid;
-                    syncGuildSlot(gid);
-                    ui.modals.alert(stores.guild(gid)?.name || "Member Count", describe(gid));
-                },
-            },
+            meta,
             guildId,
         );
         guildSlotCleanups.set(guildId, remove);
@@ -131,7 +113,7 @@ function syncGuildSlot(guildId: string): void {
 function removeGuildSlot(guildId: string): void {
     const slotId = `member-count-${guildId}`;
     if (guildSlotCleanups.has(guildId)) {
-        ui.memberList.update(slotId, { label: "Member Count", tooltip: "", node: detailsButton }, guildId);
+        ui.memberList.update(slotId, { label: "Member Count", tooltip: "" }, guildId);
         guildSlotCleanups.get(guildId)?.();
         guildSlotCleanups.delete(guildId);
     }
@@ -181,20 +163,6 @@ definePlugin({
             }
             const current = resolveActiveGuildId();
             if (current) syncGuildSlot(current);
-        }
-        if (settings.store.toolTip) {
-            cleanups.push(
-                ui.contextMenus.add("guild-context", {
-                    id: "vc-member-count-guild",
-                    icon: ICON,
-                    label: "Member Count",
-                    onClick(event) {
-                        const guildId = event.guildId || resolveActiveGuildId();
-                        if (!guildId) return;
-                        ui.modals.alert(stores.guild(guildId)?.name || "Member Count", describe(guildId, false));
-                    },
-                }),
-            );
         }
     },
 
@@ -295,21 +263,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "membercount",
-            description: "Show online, total, and in-voice member counts for a server",
-            usage: "/membercount [guildId]",
-            execute(ctx) {
-                const guildId = ctx.args[0] || stores.channel(ctx.channelId)?.guild_id;
-                const guild = guildId ? stores.guild(guildId) : undefined;
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    guild ? `${guild.name || guildId} · ${describe(guildId)}` : "Usage: /membercount [guildId]",
-                );
-                return { cancel: true };
-            },
-        },
-    ],
 });

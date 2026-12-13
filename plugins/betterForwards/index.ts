@@ -1,6 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, stores, ui, styles, RestAPI, native } = equicord;
-
-const DISCORD_EPOCH = 1420070400000n;
+const { OptionType, definePlugin, definePluginSettings, stores, styles, RestAPI } = equicord;
 
 const STYLE_CSS = `
 .vc-betterforwards-footer {
@@ -69,15 +67,6 @@ function extractAttachments(list: unknown): CachedAttachment[] {
     return out;
 }
 
-function extractSnowflakeDate(snowflake: string): string {
-    try {
-        const ms = Number((BigInt(snowflake) >> 22n) + DISCORD_EPOCH);
-        return Number.isFinite(ms) ? new Date(ms).toLocaleString() : "Unknown";
-    } catch {
-        return "Unknown";
-    }
-}
-
 function cacheMessage(msg: Record<string, any>): void {
     if (typeof msg?.id !== "string") return;
     if (cachedMessages.size >= 1000 && !cachedMessages.has(msg.id)) {
@@ -126,67 +115,6 @@ definePlugin({
     start() {
         cleanups.push(
             styles.register("better-forwards", STYLE_CSS),
-            ui.contextMenus.add("message", {
-                id: "vc-better-forwards-origin",
-                label: "View Forward Origin",
-                icon: "icons/ChatArrowRight.svg",
-                async onClick(event) {
-                    if (!event.channelId || !event.messageId) {
-                        native.showToast?.("BetterForwards: no message selected.", "warning");
-                        return;
-                    }
-                    const msg = stores.message(event.channelId, event.messageId);
-                    const ref = msg?.message_reference ?? cachedMessages.get(event.messageId)?.messageReference;
-                    if (!ref || ref.type !== 1) {
-                        native.showToast?.("BetterForwards: this message is not a forward.", "info");
-                        return;
-                    }
-                    const originGuildId = ref.guild_id ? String(ref.guild_id) : undefined;
-                    const originChannelId = String(ref.channel_id ?? "");
-                    const originMessageId = String(ref.message_id ?? "");
-
-                    let guildName = originGuildId ? stores.guild(originGuildId)?.name : undefined;
-                    if (originGuildId && !guildName) {
-                        try {
-                            const res = await RestAPI.get({ url: `/guilds/${originGuildId}/widget.json` });
-                            if (res.ok && typeof res.body?.name === "string") {
-                                guildName = res.body.name;
-                            } else if (res.ok && typeof res.body?.instant_invite === "string") {
-                                const code = URL.parse(res.body.instant_invite)?.pathname.split("/").filter(Boolean).pop();
-                                if (code) {
-                                    const inv = await RestAPI.get({ url: `/invites/${encodeURIComponent(code)}` });
-                                    if (inv.ok && typeof inv.body?.guild?.name === "string") {
-                                        guildName = inv.body.guild.name;
-                                    }
-                                }
-                            }
-                        } catch { }
-                    }
-
-                    const originChannel = originChannelId ? stores.channel(originChannelId) : undefined;
-                    const channelLabel = originChannel?.name
-                        ? `#${originChannel.name}`
-                        : (originGuildId ? `Unknown channel (${originChannelId})` : `DM (${originChannelId})`);
-                    const timestamp = originMessageId ? extractSnowflakeDate(originMessageId) : "Unknown";
-                    const jumpUrl = `https://discord.com/channels/${originGuildId ?? "@me"}/${originChannelId}/${originMessageId}`;
-
-                    ui.modals.confirm({
-                        title: "Forwarded Message Origin",
-                        body: [
-                            originGuildId ? `Server: ${guildName ?? `Unknown server (${originGuildId})`}` : "Server: Direct Message",
-                            `Channel: ${channelLabel}`,
-                            `Original Time: ${timestamp}`,
-                            `Message ID: ${originMessageId || "Unknown"}`,
-                        ].join("\n"),
-                        confirmText: "Copy Jump Link",
-                        onConfirm() {
-                            if (native.copyToClipboard?.(jumpUrl)) {
-                                native.showToast?.("Copied original message link", "success");
-                            }
-                        },
-                    });
-                },
-            }),
         );
     },
 

@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, messages, files, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, files, native } = equicord;
 
 const SERVICE_OPTIONS = [
     { label: "Zipline", value: "zipline" },
@@ -279,10 +279,6 @@ async function uploadRemoteUrl(sourceUrl: string): Promise<string | null> {
 
 function updateUiLabels(): void {
     const svc = getServiceLabel();
-    ui.chatButtons.update("file-upload", {
-        service: settings.store.serviceType,
-        tooltip: `FileUpload — Upload to ${svc}`,
-    });
     ui.contextMenus.update("message", "file-upload", { label: `Upload to ${svc}` });
     ui.contextMenus.update("image-context", "file-upload", { label: `Upload to ${svc}` });
 }
@@ -756,13 +752,6 @@ definePlugin({
     start() {
         const svc = getServiceLabel();
         cleanups.push(
-            ui.chatButtons.add("file-upload", {
-                icon: "icons/Upload.svg",
-                label: "FileUpload",
-                tooltip: `FileUpload — Upload to ${svc}`,
-                service: settings.store.serviceType,
-                onClick: handleChatButtonClick,
-            }),
             ui.contextMenus.add("message", {
                 icon: "icons/Upload.svg",
                 id: "file-upload",
@@ -787,37 +776,4 @@ definePlugin({
     stop() {
         while (cleanups.length) cleanups.pop()?.();
     },
-
-    commands: [
-        {
-            name: "uploadstatus",
-            description: "Show current FileUpload host configuration",
-            usage: "/uploadstatus",
-            execute(ctx) {
-                messages.sendBotMessage(
-                    ctx.channelId,
-                    `FileUpload service: ${settings.store.serviceType} (${getServiceLabel()}) | URL: ${settings.store.serviceUrl || "(default)"} | autoCopy=${settings.store.autoCopy}`,
-                );
-                return { cancel: true };
-            },
-        },
-        {
-            name: "upload",
-            description: "Re-host an https:// media URL via FileUpload",
-            usage: "/upload <https://url>",
-            execute(ctx) {
-                const url = (ctx.args[0] || "").trim();
-                if (!/^https:\/\/\S+$/i.test(url)) {
-                    messages.sendBotMessage(ctx.channelId, "Usage: /upload <https://url>");
-                    return { cancel: true };
-                }
-                void uploadRemoteUrl(url).then(out => {
-                    if (out) {
-                        messages.sendBotMessage(ctx.channelId, `FileUpload: ${out}`);
-                    }
-                });
-                return { cancel: true };
-            },
-        },
-    ],
 });

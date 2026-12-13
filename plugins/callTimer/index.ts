@@ -129,36 +129,6 @@ function subscribeToAllGuilds(): void {
     }
 }
 
-function showChannelTimers(): void {
-    const myId = getSelfId();
-    const myJoin = myId ? joinTimes.get(myId) : undefined;
-    if (!myJoin) {
-        native.showToast?.("Not currently in a voice channel.", "info");
-        return;
-    }
-
-    const ch = stores.channel(myJoin.channelId);
-    const chName = ch?.name ? `#${ch.name}` : `Voice Channel ${myJoin.channelId}`;
-    const now = Date.now();
-    const lines: string[] = [`Your connection: ${formatDuration(now - myJoin.startedAt, true)}`];
-
-    if (settings.store.allCallTimers) {
-        const peers: string[] = [];
-        for (const [uid, data] of joinTimes) {
-            if (data.channelId !== myJoin.channelId) continue;
-            if (uid === myId && !settings.store.trackSelf) continue;
-            const user = stores.user(uid);
-            const name = user?.global_name || user?.username || uid;
-            peers.push(`• ${name}: ${formatDuration(now - data.startedAt, settings.store.showSeconds)}`);
-        }
-        if (peers.length) {
-            lines.push("", ...peers);
-        }
-    }
-
-    ui.modals.alert(`Call Timer — ${chName}`, lines.join("\n"));
-}
-
 function syncUserArea(): void {
     const myId = getSelfId();
     const myJoin = myId ? joinTimes.get(myId) : undefined;
@@ -180,18 +150,15 @@ function syncUserArea(): void {
         ui.userArea.add(USER_AREA_ID, {
             icon: "icons/Timer.svg",
             label,
-            tooltip: `Call Timer: ${label} — click for channel timers`,
+            tooltip: `Call Timer: ${label}`,
             color: "positive",
             active: true,
-            onClick() {
-                showChannelTimers();
-            },
         });
         userAreaRegistered = true;
     } else {
         ui.userArea.update(USER_AREA_ID, {
             label,
-            tooltip: `Call Timer: ${label} — click for channel timers`,
+            tooltip: `Call Timer: ${label}`,
             color: "positive",
             active: true,
         });
@@ -277,27 +244,6 @@ definePlugin({
         if (settings.store.watchLargeGuilds) {
             subscribeToAllGuilds();
         }
-
-        cleanups.push(
-            ui.contextMenus.add("user-context", {
-                id: "call-timer-inspect",
-                label: "Call Timer",
-                icon: "icons/Timer.svg",
-                onClick(event) {
-                    const uid = event.userId;
-                    if (!uid) return;
-                    const user = stores.user(uid);
-                    const name = user?.global_name || user?.username || uid;
-                    const data = joinTimes.get(uid);
-                    if (!data) {
-                        native.showToast?.(`${name} is not tracked in a voice channel.`, "info");
-                        return;
-                    }
-                    const elapsed = formatDuration(Date.now() - data.startedAt, settings.store.showSeconds);
-                    native.showToast?.(`${name} has been in voice for ${elapsed}.`, "info");
-                },
-            }),
-        );
     },
 
     stop() {

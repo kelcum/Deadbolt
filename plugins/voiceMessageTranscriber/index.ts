@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, storage, stores, ui, messages, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, ui, native } = equicord;
 
 const CACHE_KEY = "whisperCache";
 const IS_VOICE_MESSAGE = 1 << 13;
@@ -23,7 +23,6 @@ const MAX_TRACKED_ACCESSORIES = 200;
 
 let running = false;
 let unregPopover: (() => void) | null = null;
-let unregMenu: (() => void) | null = null;
 const accessoryCleanups = new Map<string, () => void>();
 
 function clearAccessoryCleanups(): void {
@@ -48,12 +47,6 @@ function formatSize(bytes: number): string {
     if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
     if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
     return `${bytes} B`;
-}
-
-function saveTranscript(key: string, text: string): void {
-    const cache = getCache();
-    cache[key] = text;
-    storage.set(CACHE_KEY, cache as unknown as Equicord.Json);
 }
 
 function attachEmbeddedAccessory(messageId: string, text: string): void {
@@ -246,23 +239,12 @@ definePlugin({
                 void handleTranscribeClick(event);
             },
         });
-
-        unregMenu = ui.contextMenus.add("message", {
-            id: "vc-transcribe-voice-message",
-            label: "Transcribe Voice Message",
-            icon: "icons/Transcript.svg",
-            onClick(event) {
-                void handleTranscribeClick(event);
-            },
-        });
     },
 
     stop() {
         running = false;
         unregPopover?.();
         unregPopover = null;
-        unregMenu?.();
-        unregMenu = null;
         clearAccessoryCleanups();
     },
 
@@ -295,49 +277,4 @@ definePlugin({
             }
         },
     },
-
-    commands: [
-        {
-            name: "transcribe",
-            description: "View, cache, or clear voice message transcriptions",
-            usage: "/transcribe [messageId | save <messageId> <text> | clear]",
-            execute(ctx) {
-                const sub = (ctx.args[0] ?? "").toLowerCase();
-                if (sub === "clear") {
-                    storage.set(CACHE_KEY, {});
-                    clearAccessoryCleanups();
-                    messages.sendBotMessage(ctx.channelId, "VoiceMessageTranscriber: cleared cached transcriptions.");
-                    return { cancel: true };
-                }
-                if (sub === "save" && ctx.args[1] && ctx.args.length >= 3) {
-                    const msgId = ctx.args[1];
-                    const text = ctx.args.slice(2).join(" ");
-                    saveTranscript(msgId, text);
-                    const msg = stores.message(ctx.channelId, msgId);
-                    const att = findVoiceAttachment(msg);
-                    if (att?.url) saveTranscript(String(att.url), text);
-                    attachEmbeddedAccessory(msgId, text);
-                    messages.sendBotMessage(ctx.channelId, `VoiceMessageTranscriber: cached transcription for message ${msgId}.`);
-                    return { cancel: true };
-                }
-                const msgId = ctx.args[0];
-                const msg = msgId
-                    ? stores.message(ctx.channelId, msgId)
-                    : [...stores.messages(ctx.channelId, 30)].reverse().find(m => Boolean(findVoiceAttachment(m)));
-                const att = findVoiceAttachment(msg);
-                if (!att?.url) {
-                    messages.sendBotMessage(ctx.channelId, `VoiceMessageTranscriber (${currentModelSummary()}): no voice message found in this channel.`);
-                    return { cancel: true };
-                }
-                const cache = getCache();
-                const cached = cache[String(att.url)] || (msg?.id ? cache[String(msg.id)] : undefined);
-                if (cached) {
-                    messages.sendBotMessage(ctx.channelId, `Transcription:\n${cached}`);
-                } else {
-                    messages.sendBotMessage(ctx.channelId, `VoiceMessageTranscriber (${currentModelSummary()}): no cached transcription yet for ${att.url}.`);
-                }
-                return { cancel: true };
-            },
-        },
-    ],
 });
