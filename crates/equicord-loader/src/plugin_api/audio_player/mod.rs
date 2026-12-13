@@ -4,10 +4,11 @@
 mod os;
 
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -23,6 +24,10 @@ const MOST_PLAYERS: usize = 64;
 const EXTENSIONS: [&str; 6] = ["mp3", "ogg", "wav", "m4a", "flac", "webm"];
 
 static BUNDLED: OnceLock<Vec<(String, &'static [u8])>> = OnceLock::new();
+
+pub type AudioProcessor = fn(&mut Sound);
+
+static PROCESSORS: RwLock<Vec<(String, AudioProcessor)>> = RwLock::new(Vec::new());
 
 pub enum Status {
     Loading,
@@ -118,7 +123,7 @@ pub fn bundled(name: &str) -> Option<&'static [u8]> {
         .find_map(|(other, bytes)| (other == name).then_some(*bytes))
 }
 
-pub fn bundled_names() -> Vec<&'static str> {
+pub fn default_audio_names() -> Vec<&'static str> {
     BUNDLED.get().map_or_else(Vec::new, |sounds| {
         sounds.iter().map(|(name, _)| name.as_str()).collect()
     })
@@ -141,18 +146,60 @@ pub fn kind(audio: &str) -> &'static str {
     }
 }
 
+/// Runs on the audio of every player and of Phoenix's own sounds, after the TS processors.
+#[allow(dead_code)]
+pub fn add_audio_processor(key: &str, processor: AudioProcessor) {
+    let mut processors = PROCESSORS.write().unwrap_or_else(|err| err.into_inner());
+    match processors.iter_mut().find(|(other, _)| other == key) {
+        Some(found) => found.1 = processor,
+        None => processors.push((key.to_owned(), processor)),
+    }
+}
+
+#[allow(dead_code)]
+pub fn remove_audio_processor(key: &str) {
+    let mut processors = PROCESSORS.write().unwrap_or_else(|err| err.into_inner());
+    processors.retain(|(other, _)| other != key);
+}
+
+fn process(sound: &mut Sound) {
+    let processors = PROCESSORS.read().unwrap_or_else(|err| err.into_inner()).clone();
+    for (key, processor) in processors {
+        if catch_unwind(AssertUnwindSafe(|| processor(sound))).is_err() {
+            crate::log(&format!("audio: the processor {key} panicked"));
+        }
+    }
+    sound.volume = sound.volume.clamp(0.0, 100.0);
+    sound.speed = sound.speed.clamp(0.0625, 16.0);
+}
+
+fn processed(owner: &str, mut op: Op) -> Op {
+    // Phoenix's own sounds went through `process_bundled`.
+    if let Op::Load(sound) | Op::Set(sound) = &mut op {
+        if owner != PHOENIX {
+            process(sound);
+        }
+    }
+    op
+}
+
 pub fn process_bundled(name: &str, volume: f64) -> Option<Sound> {
     // The JS thread cannot wait for itself.
-    if !gateway::has_before(PROCESS) || std::thread::current().name() == Some("equicord-js") {
+    let asks = gateway::has_before(PROCESS) && std::thread::current().name() != Some("equicord-js");
+    if !asks && PROCESSORS.read().is_ok_and(|processors| processors.is_empty()) {
         return None;
     }
-    let sound = Sound {
+    let mut sound = Sound {
         audio: name.to_owned(),
         volume: volume * 100.0,
         speed: 1.0,
     };
-    let verdict = gateway::local(PROCESS, sound.describe().to_string());
-    Some(sound.after(verdict))
+    if asks {
+        let verdict = gateway::local(PROCESS, sound.describe().to_string());
+        sound = sound.after(verdict);
+    }
+    process(&mut sound);
+    Some(sound)
 }
 
 fn fetch(audio: &str) -> Result<PathBuf, String> {
@@ -238,11 +285,13 @@ pub fn take_ops() -> Vec<(String, u32, Op)> {
 
 #[cfg(test)]
 pub fn run(owner: &str, id: u32, op: Op) {
+    let op = processed(owner, op);
     TEST_OPS.lock().unwrap().push((owner.to_owned(), id, op));
 }
 
 #[cfg(not(test))]
 pub fn run(owner: &str, id: u32, op: Op) {
+    let op = processed(owner, op);
     let mut worker = WORKER.lock().unwrap_or_else(|err| err.into_inner());
     if worker.is_none() {
         if matches!(op, Op::Clear) {
@@ -526,6 +575,35 @@ mod tests {
         assert_eq!(silence().after(Some(Verdict::Replace(broken.to_owned()))), silence());
         assert_eq!(silence().after(Some(Verdict::Drop)), silence());
         assert_eq!(silence().after(None), silence());
+    }
+
+    #[test]
+    fn a_processor_changes_every_sound_until_removed() {
+        fn quiet(sound: &mut Sound) {
+            if sound.audio == "processor-test" {
+                sound.volume = -5.0;
+            }
+        }
+        let loud = Sound {
+            audio: "processor-test".to_owned(),
+            ..silence()
+        };
+        add_audio_processor("quiet", quiet);
+        add_audio_processor("quiet", quiet);
+        assert_eq!(
+            process_bundled("processor-test", 0.5).map(|sound| sound.volume),
+            Some(0.0)
+        );
+        assert_eq!(
+            processed("Plugin", Op::Set(loud.clone())),
+            Op::Set(Sound {
+                volume: 0.0,
+                ..loud.clone()
+            })
+        );
+        assert_eq!(processed(PHOENIX, Op::Set(loud.clone())), Op::Set(loud.clone()));
+        remove_audio_processor("quiet");
+        assert_eq!(processed("Plugin", Op::Set(loud.clone())), Op::Set(loud));
     }
 
     #[test]

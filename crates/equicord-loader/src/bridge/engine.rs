@@ -820,7 +820,10 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         "audioType",
         Function::new(ctx.clone(), |audio: String| audio_player::kind(&audio))?,
     )?;
-    host.set("audioNames", Function::new(ctx.clone(), audio_player::bundled_names)?)?;
+    host.set(
+        "audioNames",
+        Function::new(ctx.clone(), audio_player::default_audio_names)?,
+    )?;
     let owner = name.to_owned();
     host.set(
         "localSocketOp",
