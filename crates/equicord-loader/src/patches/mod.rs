@@ -25,6 +25,8 @@ pub mod force_owner_crown;
 pub mod gate;
 pub mod gateway;
 pub mod gif_paste;
+#[cfg(any(test, target_os = "linux"))]
+pub mod global_shortcuts;
 #[cfg(windows)]
 pub mod krisp;
 pub mod limitless_screenshare;

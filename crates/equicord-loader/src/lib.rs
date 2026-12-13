@@ -239,6 +239,11 @@ fn on_attach() {
     }
     #[cfg(target_os = "linux")]
     status.push(plugins::notrack::install());
+    #[cfg(target_os = "linux")]
+    status.push(host.as_ref().map_or_else(
+        || "global shortcuts: host image not found".to_owned(),
+        patches::global_shortcuts::install,
+    ));
     if let (Some(host), true) = (&host, plugins::build_expiry::PLUGIN.enabled()) {
         status.push(plugins::build_expiry::disable(host));
     }

@@ -139,6 +139,7 @@ gateway_outbound.push_fg = none
 gateway_wake.deadline = 0x17ab1e80
 gateway_wake.tick = 0x17ab6f30
 gif_paste.on_gif_picked = 0xfaa556a
+global_shortcuts.platform_binds = 0x10397358
 gpui.builders.allocate = 0xff8227a
 gpui.builders.button_new = 0x137a2433
 gpui.builders.div_child = 0x1550ec40
