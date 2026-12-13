@@ -73,7 +73,7 @@ definePlugin({
 | Keep data between starts | `equicord.storage` | `plugins/relationshipNotifier` |
 | Offer settings | `definePluginSettings` | `plugins/noTypingIndicators` |
 | Show a modal with fields, buttons and a log | `equicord.modal.open` | |
-| Add rows, checkboxes and submenus to the message (with the clicked image or link), user, channel, thread, group DM and server right click menus | `contextMenus` in the manifest, or `equicord.contextMenu.add` | |
+| Add rows, checkboxes and submenus to right click menus | `equicord.ui.contextMenus.add` | `plugins/betterForwards` |
 | Add slash commands, with replies only you see | `commands` in the manifest, or `equicord.commands.register` | |
 | Read the chat input's text, replace it or insert at the cursor | `equicord.composer` | |
 | Add icon buttons to the chat input bar | `chatBarButton` in the manifest, or `equicord.chatBar.add` | `plugins/silentMessageToggle` |
@@ -172,11 +172,11 @@ The API is Equicord's: `userProfileBadges: [badge]` in the manifest, or `equicor
 
 ## Context menus
 
-A row is `{ label, onClick(context, checked) }`. `checked` makes it a checkbox, `type: "radio"` with a `group` a radio row that unchecks the rest of its group, `children` a submenu up to three levels deep, `{ type: "separator" }` a line, and `danger` draws it red. The context is what the menu was opened on, see `MenuContexts` in `equicord.d.ts`.
+`equicord.ui.contextMenus.add(navId, row)` returns a function that removes the row, and `update(navId, id, patch)`, `remove(navId, id)` and `list(navId)` work on it later. `navId` names the menu: `message`, `user-context`, `channel-context` (threads too), `channel-category-context`, `gdm-context`, `guild-context`, `image-context` and the others `classify_menu` returns in `plugin_api/context_menu.rs`.
 
-A boolean `checked` is flipped on click and `onClick` gets the new state. A row with a `visible` or `checked` function, or a function in place of the list (`contextMenus: { message: ctx => [...] }`), is asked once on the JS thread each time the menu opens, and its rows show from the next frame on. Answer at once, a promise is ignored.
+A row is `{ id, label, onClick(event) }`, and `event` has the `messageId`, `channelId`, `guildId` and `userId` the menu was opened on, where known. A boolean `checked` makes it a checkbox, with `radio: true` a radio row. A click does not change `checked`, call `update` for that. `danger` draws the row red, `icon` is one of Phoenix's icon paths, `after` and `before` place it next to the row with that label, and `requires` (`"guild"`, `"message"` and so on, see `equicord.d.ts`) hides it where that is missing.
 
-Radio rows show the same check mark as checkboxes. The server menu shows check marks but no submenus.
+`children` makes a submenu, with `{ type: "separator" }` for a line. `onClick` works one submenu deep. Radio rows show the same check mark as checkboxes. The server menu may show a row with `children` as a plain row.
 
 ## Slash commands
 
