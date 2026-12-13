@@ -663,6 +663,17 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         })?,
     )?;
     host.set(
+        "gatewayOpName",
+        Function::new(ctx.clone(), |code: f64| {
+            let op = code as u8;
+            if f64::from(op) == code {
+                crate::api::gateway::op_name(op)
+            } else {
+                crate::api::gateway::UNKNOWN_OP
+            }
+        })?,
+    )?;
+    host.set(
         "sendGateway",
         Function::new(ctx.clone(), |op: u8, d_json: String| {
             let d: Value = serde_json::from_str(&d_json).unwrap_or(Value::Null);

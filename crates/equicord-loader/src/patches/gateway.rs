@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use iced_x86::{Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 
 use super::locate::{read_u32, read_vtable_fn, x86_code};
-use crate::api::gateway::{self, OutboundVerdict};
+use crate::api::gateway::{self, GatewayOp, OutboundVerdict};
 use crate::log;
 use crate::utils::arguments::{self, Abi};
 use crate::utils::arm64::{self, Ins};
@@ -476,11 +476,41 @@ extern "C-unwind" fn push_fg_detour(queue: *mut u8, text: *mut [usize; 3]) {
     unsafe { drain_into_push_fg(queue, original) };
 }
 
+fn bypasses_push_fg(op: GatewayOp) -> bool {
+    match op {
+        GatewayOp::Heartbeat
+        | GatewayOp::Identify
+        | GatewayOp::PresenceUpdate
+        | GatewayOp::Resume
+        | GatewayOp::RemoteCommand
+        | GatewayOp::GuildChannelsResync => true,
+        GatewayOp::VoiceStateUpdate
+        | GatewayOp::VoiceServerPing
+        | GatewayOp::RequestGuildMembers
+        | GatewayOp::CallConnect
+        | GatewayOp::LazyRequest
+        | GatewayOp::StreamCreate
+        | GatewayOp::StreamDelete
+        | GatewayOp::StreamWatch
+        | GatewayOp::StreamPing
+        | GatewayOp::StreamSetPaused
+        | GatewayOp::RequestForumUnreads
+        | GatewayOp::RequestSoundboardSounds
+        | GatewayOp::RequestLastMessages
+        | GatewayOp::SearchRecentMembers
+        | GatewayOp::GuildSubscriptionsBulk
+        | GatewayOp::RequestChannelMemberCount
+        | GatewayOp::UpdateTimeSpentSessionId => false,
+    }
+}
+
 fn should_intercept_at_encode(bytes: &[u8]) -> bool {
-    // Foreground commands already ran through `push_fg_detour`; intercept protocol frames
-    // (HEARTBEAT=1, IDENTIFY=2, PRESENCE_UPDATE=3, RESUME=6) and background queue commands (30, 38) here.
-    // Without that hook every frame is intercepted here.
-    OUT_PUSH_TRAMP.load(Ordering::Acquire) == 0 || matches!(gateway::outbound_op(bytes), Some(1 | 2 | 3 | 6 | 30 | 38))
+    // Foreground commands already ran through `push_fg_detour`, so only protocol frames and background
+    // queue commands are intercepted here. Without that hook every frame is intercepted here.
+    OUT_PUSH_TRAMP.load(Ordering::Acquire) == 0
+        || gateway::outbound_op(bytes)
+            .and_then(GatewayOp::from_code)
+            .is_some_and(bypasses_push_fg)
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1290,9 +1320,18 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::api::gateway::GatewayOp;
     use crate::utils::arguments::Abi;
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Address, Pins};
+
+    #[test]
+    fn only_protocol_and_background_frames_bypass_push_fg() {
+        let bypassing: Vec<u8> = (0..=u8::MAX)
+            .filter(|&code| GatewayOp::from_code(code).is_some_and(super::bypasses_push_fg))
+            .collect();
+        assert_eq!(bypassing, [1, 2, 3, 6, 30, 38]);
+    }
 
     #[test]
     fn locates_the_frame_handler() {
