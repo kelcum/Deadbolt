@@ -1174,6 +1174,36 @@ fn fetch_takes_only_https_and_settles_like_the_web() {
 }
 
 #[test]
+fn fetch_takes_plain_http_only_for_loopback_hosts() {
+    let cases = crate::api::local_net::LOOPBACK_HTTP_CASES;
+    let urls: Vec<&str> = cases.iter().map(|&(url, _)| url).collect();
+    let mut rig = Rig::new();
+    rig.load(
+        "TestFetchLoopback",
+        &format!(
+            r#"equicord.definePlugin({{
+            async start() {{
+                const refused = [];
+                for (const url of {urls}) {{
+                    const request = fetch(url);
+                    request.catch(() => {{}});
+                    try {{ await Promise.race([request, Promise.resolve()]) }} catch (e) {{ if (e instanceof TypeError) refused.push(url) }}
+                }}
+                equicord.storage.set("refused", refused);
+            }},
+        }})"#,
+            urls = json!(urls)
+        ),
+    );
+    let expected: Vec<&str> = cases
+        .iter()
+        .filter(|&&(_, allowed)| !allowed)
+        .map(|&(url, _)| url)
+        .collect();
+    assert_eq!(rig.storage("TestFetchLoopback")["refused"], json!(expected));
+}
+
+#[test]
 fn fetch_without_phoenix_fails_with_a_reason() {
     let mut rig = Rig::new();
     rig.load(

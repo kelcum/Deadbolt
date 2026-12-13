@@ -157,9 +157,12 @@
         return new Uint8Array(out);
     };
 
-    const isAllowedFetchUrl = url =>
-        /^https:\/\/[^/?#\\]/.test(url)
-        || /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(url);
+    const loopbackHttpHost = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?(?:[/?#]|$)/i;
+    const isAllowedFetchUrl = url => {
+        if (/^https:\/\/[^/?#\\]/.test(url)) return true;
+        const loopback = url.startsWith("http://") ? loopbackHttpHost.exec(url) : null;
+        return loopback !== null && (loopback[1] === undefined || Number(loopback[1]) <= 65535);
+    };
 
     const fetch = (input, init = {}) => new Promise((resolve, reject) => {
         const url = String(input);
