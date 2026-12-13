@@ -553,6 +553,17 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         })?,
     )?;
     host.set(
+        "sendBotMessage",
+        Function::new(ctx.clone(), |channel_id: String, message: String| {
+            let message = serde_json::from_str(&message).unwrap_or_default();
+            crate::plugin_api::commands::send_bot_message(&channel_id, &message).to_string()
+        })?,
+    )?;
+    host.set(
+        "generateId",
+        Function::new(ctx.clone(), crate::plugin_api::commands::generate_id)?,
+    )?;
+    host.set(
         "listCommands",
         Function::new(ctx.clone(), || crate::plugin_api::commands::list().to_string())?,
     )?;

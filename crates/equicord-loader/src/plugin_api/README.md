@@ -1,7 +1,3 @@
-### Missing Stuff
-
-Commands - sendBotMessage, findOption
-
 ### Not Parity/Needs Chcked
 
 ContextMenu

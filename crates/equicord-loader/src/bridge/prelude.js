@@ -729,52 +729,14 @@
         message: (channelId, messageId) => queryStore("message", String(channelId), String(messageId)),
     });
 
-    const DISCORD_EPOCH = 1420070400000n;
-    let lastSnowflake = 0n;
-    const generateId = () => {
-        const now = BigInt(Date.now()) - DISCORD_EPOCH << 22n;
-        lastSnowflake = now > lastSnowflake ? now : lastSnowflake + 1n;
-        return String(lastSnowflake);
-    };
+    const generateId = () => host.generateId();
 
     const dispatchLocal = (event, data) => {
         const error = host.dispatchLocal(String(event), JSON.stringify(data));
         if (error !== undefined) throw new Error(error);
     };
 
-    const sendBotMessage = (channelId, options) => {
-        const { title, ...message } = typeof options === "string" ? { content: options } : options ?? {};
-        if (title) message.content = message.content ? `**${title}**\n${message.content}` : title;
-        const guildId = stores.channel(String(channelId))?.guild_id;
-        const full = {
-            id: generateId(),
-            channel_id: String(channelId),
-            ...guildId && { guild_id: guildId },
-            type: 0,
-            content: "",
-            flags: 64,
-            timestamp: new Date().toISOString(),
-            edited_timestamp: null,
-            tts: false,
-            mention_everyone: false,
-            mentions: [],
-            mention_roles: [],
-            attachments: [],
-            embeds: [],
-            components: [],
-            pinned: false,
-            ...message,
-            author: { id: "1", username: "Equicord", discriminator: "0000", global_name: null, avatar: null, bot: true, ...message.author },
-        };
-        try {
-            if (!/^\d+$/.test(full.channel_id)) throw new Error("no channel");
-            dispatchLocal("MESSAGE_CREATE", full);
-        } catch {
-            const text = full.content || [full.embeds[0]?.title, full.embeds[0]?.description].filter(Boolean).join(": ");
-            if (text) native.showToast?.(text);
-        }
-        return full;
-    };
+    const sendBotMessage = (channelId, options) => JSON.parse(host.sendBotMessage(String(channelId), JSON.stringify(options ?? {})));
 
     const ApplicationCommandType = Object.freeze({ CHAT_INPUT: 1, USER: 2, MESSAGE: 3, PRIMARY_ENTRY_POINT: 4 });
     const ApplicationCommandInputType = Object.freeze({ BUILT_IN: 0, BUILT_IN_TEXT: 1, BUILT_IN_INTEGRATION: 2, BOT: 3, PLACEHOLDER: 4 });
