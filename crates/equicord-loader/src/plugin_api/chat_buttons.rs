@@ -154,6 +154,7 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
         let arg = intern(&format!("chat_button\x1f{}\x1f{}", entry.owner, entry.id));
         let icon = g.valid_icon(&entry.meta).map(intern);
         let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
+        let disabled = entry.meta["disabled"].as_bool().unwrap_or(false);
         let btn = if let (Some(icon_path), false) = (icon, show_label) {
             let tooltip = intern(
                 &entry.meta["tooltip"]
@@ -162,6 +163,19 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
                     .map_or_else(|| display_label(entry), |text| text.chars().take(160).collect()),
             );
             let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
+            if disabled {
+                let glyph = g.hover_icon(icon_path, 16.0, color, color);
+                let area = g.style(g.flex(g.div()), |style| {
+                    style.px::<2>(style.layout.size, 24.0);
+                    style.flex_shrink(0.0);
+                    style.put(style.layout.align_items, 4u8);
+                    style.put(style.layout.justify_content, 4u8);
+                    style.put(style.layout.opacity, 1u32);
+                    style.put(style.layout.opacity + 4, 0.5f32);
+                });
+                strip = g.child(strip, g.child(area, glyph));
+                continue;
+            }
             g.slot_icon_button(
                 arg,
                 tooltip,
@@ -177,6 +191,10 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
         } else {
             let label = intern(&display_label(entry));
             let variant = Gpui::slot_button_variant(&entry.meta);
+            if disabled {
+                strip = g.button_for_with(strip, arg, label, variant, 0, true, on_chat_button_click);
+                continue;
+            }
             g.button_for_icon(g.div(), arg, label, variant, 0, icon, on_chat_button_click)
         };
         let btn = if entry.meta["contextMenu"].as_bool().unwrap_or(false) {
