@@ -3,11 +3,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::Mnemonic;
 
-use super::locate::{functions_referencing, read_u32, read_vtable_fn, x86_calls, x86_code, x86_entry};
+use super::locate::{BL_CALLS, functions_referencing, x86_code, x86_entry};
 use crate::api::settings_model;
-use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Arm64Jumps, Arm64Rule, Callees, Image, Reach, Slots};
 
 static APP_VISIBLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static VIDEO_VISIBLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -32,37 +31,21 @@ pub fn locate_never_pause_previews(image: &Image) -> Result<NeverPausePreviewsTa
         }
     };
     let calls = |start: usize, end: usize| -> Vec<usize> {
-        if !image.arm64 {
-            return x86_calls(image, start, end);
-        }
-        (start..end)
-            .step_by(4)
-            .filter_map(|pc| match arm64::decode(read_u32(image, pc)?, pc) {
-                Ins::Bl(target) => Some(target),
-                _ => None,
-            })
+        image
+            .branches(start, end, BL_CALLS)
+            .into_iter()
+            .map(|(_, target)| target)
             .collect()
     };
-    let calls_before_ret = |func: usize| -> Vec<usize> {
-        let Some((start, end)) = image.function_bounds(func) else {
-            return Vec::new();
-        };
-        let ret = if image.arm64 {
-            (start..end).step_by(4).find(|&pc| {
-                read_u32(image, pc).is_some_and(|w| match arm64::decode(w, pc) {
-                    Ins::Ret => true,
-                    Ins::B(target) => !(start..end).contains(&target),
-                    _ => false,
-                })
-            })
-        } else {
-            x86_code(image, start, end)
-                .iter()
-                .find(|ins| ins.mnemonic() == Mnemonic::Ret)
-                .map(|ins| ins.ip() as usize)
-        };
-        calls(start, ret.unwrap_or(end))
+    let before_exit = Callees {
+        arm64: Arm64Rule {
+            jumps: Arm64Jumps::EndWalkOutside,
+            ..BL_CALLS.arm64
+        },
+        reach: Reach::FirstReturn,
+        ..BL_CALLS
     };
+    let calls_before_ret = |func: usize| image.callees(func, before_exit);
     let set_app_visible = *calls_before_ret(unique(b"app: client told app visibility", "app visibility log")?)
         .last()
         .ok_or("app visibility log makes no call")?;
@@ -85,7 +68,7 @@ pub fn locate_never_pause_previews(image: &Image) -> Result<NeverPausePreviewsTa
         x86_code(image, voice, voice_end)
             .into_iter()
             .filter(|ins| ins.mnemonic() == Mnemonic::Mov && ins.is_ip_rel_memory_operand())
-            .filter_map(|ins| read_vtable_fn(image, ins.ip_rel_memory_address() as usize))
+            .filter_map(|ins| image.slot(ins.ip_rel_memory_address() as usize, Slots::InImage))
             .collect()
     };
     let mut senders: Vec<usize> = calls(voice, voice_end)

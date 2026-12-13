@@ -5,11 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use iced_x86::{Mnemonic, OpKind, Register};
 use serde_json::json;
 
-use super::locate::{functions_referencing, read_u32, x86_calls, x86_code, x86_entry};
+use super::locate::{functions_referencing, read_u32, x86_code, x86_entry};
 use crate::api::gateway;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image};
 
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static APP_API: AtomicUsize = AtomicUsize::new(0);
@@ -78,7 +78,11 @@ fn locate(image: &Image) -> Result<Found, String> {
             focused,
         });
     }
-    let app_api = *x86_calls(image, start, end).first().ok_or("app API getter not found")?;
+    let app_api = image
+        .branches(start, end, Callees::CALLS)
+        .first()
+        .map(|&(_, target)| target)
+        .ok_or("app API getter not found")?;
     let focused = x86_code(image, start, end)
         .into_iter()
         .skip_while(|ins| ins.mnemonic() != Mnemonic::Call)

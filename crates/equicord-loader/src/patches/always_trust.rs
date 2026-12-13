@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::locate::{FEW_CALLERS_SITES_MAX, functions_referencing, read_u32, x86_calls, x86_code};
+use super::locate::{FEW_CALLERS_SITES_MAX, OUTSIDE_DIRECT_AND_SLOT_CALLS, functions_referencing, read_u32, x86_code};
 use crate::api::settings_model;
 use crate::utils::arguments::forwards;
 use crate::utils::arm64::{self, Ins};
@@ -28,29 +28,6 @@ pub struct AlwaysTrustTargets {
 #[repr(C)]
 struct DownloadName([u64; 3]);
 
-fn callees(image: &Image, func: usize) -> Vec<usize> {
-    let Some((start, end)) = image.function_bounds(func) else {
-        return Vec::new();
-    };
-    let mut out: Vec<(usize, usize)> = image.calls_in(start, end);
-    if !image.arm64 {
-        out.extend(
-            x86_code(image, start, end)
-                .iter()
-                .filter(|ins| ins.mnemonic() == iced_x86::Mnemonic::Call && ins.is_ip_rel_memory_operand())
-                .filter_map(|ins| {
-                    let at = ins.ip() as usize;
-                    x86_calls(image, at, ins.next_ip() as usize).first().map(|&t| (at, t))
-                }),
-        );
-        out.sort_unstable();
-    }
-    out.into_iter()
-        .map(|(_, target)| target)
-        .filter(|target| !(start..end).contains(target))
-        .collect()
-}
-
 pub fn locate(image: &Image) -> Result<AlwaysTrustTargets, String> {
     let downloads = image.functions_at_column(b"markup/src/suspicious_download.rs", 34);
     let [(suspicious_download, _)] = downloads[..] else {
@@ -58,13 +35,17 @@ pub fn locate(image: &Image) -> Result<AlwaysTrustTargets, String> {
     };
     let clicks: Vec<usize> = functions_referencing(image, b"getOnClick")
         .into_iter()
-        .filter(|&f| callees(image, f).contains(&suspicious_download))
+        .filter(|&f| {
+            image
+                .callees(f, OUTSIDE_DIRECT_AND_SLOT_CALLS)
+                .contains(&suspicious_download)
+        })
         .collect();
     let [click] = clicks[..] else {
         return Err(format!("getOnClick not unique ({} matches)", clicks.len()));
     };
     let mut checks: Vec<(usize, usize)> = Vec::new();
-    for target in callees(image, click) {
+    for target in image.callees(click, OUTSIDE_DIRECT_AND_SLOT_CALLS) {
         if checks.iter().any(|&(check, _)| check == target) {
             continue;
         }
@@ -81,7 +62,7 @@ pub fn locate(image: &Image) -> Result<AlwaysTrustTargets, String> {
         others.dedup();
         let [trust] = others[..] else { continue };
         if image.function_bounds(trust).is_some_and(|(s, e)| e - s < 0x100)
-            && callees(image, trust).first() == Some(&target)
+            && image.callees(trust, OUTSIDE_DIRECT_AND_SLOT_CALLS).first() == Some(&target)
         {
             checks.push((target, trust));
         }
@@ -106,11 +87,14 @@ pub fn locate(image: &Image) -> Result<AlwaysTrustTargets, String> {
         .iter()
         .copied()
         .filter(|&check| {
-            callees(image, check).first().is_some_and(|first| {
-                paired
-                    .iter()
-                    .any(|&other| other != check && callees(image, other).contains(first))
-            })
+            image
+                .callees(check, OUTSIDE_DIRECT_AND_SLOT_CALLS)
+                .first()
+                .is_some_and(|first| {
+                    paired.iter().any(|&other| {
+                        other != check && image.callees(other, OUTSIDE_DIRECT_AND_SLOT_CALLS).contains(first)
+                    })
+                })
         })
         .collect();
     let [trusted_domain] = domains[..] else {

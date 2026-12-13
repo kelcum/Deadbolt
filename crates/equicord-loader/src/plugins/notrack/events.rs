@@ -8,7 +8,7 @@ use crate::api::settings_model::{self, ANALYTICS};
 use crate::utils::arguments::{self, Abi, Refusal};
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image, Slots, X86Rule};
 
 static GATE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static TRACK_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -186,29 +186,19 @@ fn locate(image: &Image) -> Result<([usize; 2], bool), String> {
     functions.sort_unstable();
     functions.dedup();
     // The Linux build calls through GOT slots as well as directly.
-    let calls = |function: usize| {
-        let Some((start, end)) = image.function_bounds(function) else {
-            return Vec::new();
-        };
-        if image.arm64 {
-            return image
-                .calls_in(start, end)
-                .into_iter()
-                .filter_map(|(_, target)| image.function_bounds(target).filter(|&(from, _)| from == target))
-                .map(|(from, _)| from)
-                .collect();
-        }
-        let bytes = image.read(start, end - start).unwrap_or_default();
-        Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+    let rule = Callees {
+        x86: X86Rule {
+            slots: Slots::Unchecked,
+            ..Callees::DIRECT.x86
+        },
+        ..Callees::DIRECT
+    };
+    let calls = |function: usize| -> Vec<usize> {
+        image
+            .callees(function, rule)
             .into_iter()
-            .filter_map(|ins| match ins.code() {
-                Code::Call_rel32_64 | Code::Jmp_rel32_64 => Some(ins.near_branch_target() as usize),
-                Code::Call_rm64 if ins.is_ip_rel_memory_operand() => image
-                    .read(ins.ip_rel_memory_address() as usize, 8)
-                    .map(|slot| usize::from_le_bytes(slot.try_into().unwrap())),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+            .filter(|&target| !image.arm64 || image.function_start(target) == Some(target))
+            .collect()
     };
     let inlined = functions.len() > 1;
     let (gate, track) = if inlined {

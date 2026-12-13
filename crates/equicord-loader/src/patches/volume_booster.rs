@@ -7,15 +7,12 @@ use iced_x86::MemorySize;
 #[cfg(target_arch = "x86_64")]
 use iced_x86::{Decoder, DecoderOptions};
 
-use super::locate::{
-    address_loads, adrp_add_targets, external_callees_of, functions_referencing, read_u32, read_vtable_fn, x86_calls,
-    x86_code,
-};
+use super::locate::{address_loads, adrp_add_targets, external_callees_of, functions_referencing, read_u32, x86_code};
 use crate::api::settings_model;
 use crate::utils::arm64::{self, Ins};
 #[cfg(target_arch = "aarch64")]
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image, Slots};
 
 #[cfg(target_arch = "aarch64")]
 static AMP_TO_PERC_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -83,9 +80,10 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
         let mut amp_fns = Vec::new();
         let mut perceptual_sites = Vec::new();
         for (start, end) in slider_fns.iter().filter_map(|&f| image.function_bounds(f)) {
-            for (cs, ce) in x86_calls(image, start, end)
+            for (cs, ce) in image
+                .branches(start, end, Callees::CALLS)
                 .into_iter()
-                .filter_map(|callee| image.function_bounds(callee))
+                .filter_map(|(_, callee)| image.function_bounds(callee))
             {
                 for (site, size) in loads_200(cs, ce) {
                     if size == MemorySize::Float32 {
@@ -129,12 +127,13 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
                 for (_, vt) in address_loads(image, cs, ce) {
                     for (ps, pe) in [24usize, 32]
                         .into_iter()
-                        .filter_map(|off| read_vtable_fn(image, vt + off))
+                        .filter_map(|off| image.slot(vt + off, Slots::InImage))
                         .filter_map(|poll| image.function_bounds(poll))
                     {
-                        for (vs, ve) in x86_calls(image, ps, pe)
+                        for (vs, ve) in image
+                            .branches(ps, pe, Callees::CALLS)
                             .into_iter()
-                            .filter_map(|set_vol| image.function_bounds(set_vol))
+                            .filter_map(|(_, set_vol)| image.function_bounds(set_vol))
                         {
                             amplitude_sites.extend(loads_200(vs, ve).into_iter().map(|(site, _)| site));
                         }
@@ -281,7 +280,7 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
             };
             for (_, vt) in adrp_add_targets(image, cs, ce) {
                 for off in [24usize, 32] {
-                    let Some(poll_fn) = read_vtable_fn(image, vt + off) else {
+                    let Some(poll_fn) = image.slot(vt + off, Slots::InImage) else {
                         continue;
                     };
                     let Some((ps, pe)) = image.function_bounds(poll_fn) else {

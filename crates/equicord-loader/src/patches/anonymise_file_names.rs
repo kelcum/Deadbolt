@@ -6,13 +6,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::locate::{functions_referencing, read_u32, x86_calls, x86_code, x86_entry, x86_has_immediate};
+use super::locate::{functions_referencing, read_u32, x86_code, x86_entry, x86_has_immediate};
 use crate::api::{SharedString, settings_model};
 use crate::components::gpui::{self, Gpui};
 use crate::plugins::natives;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image};
 
 const ROW: usize = 0x2c8;
 const OLD_ROW: usize = 0x2e0;
@@ -160,15 +160,11 @@ fn locate(image: &Image) -> Result<(usize, usize), String> {
         .filter(|tile| bars.contains(tile))
     {
         let (start, end) = image.function_bounds(tile).ok_or("upload tile has no bounds")?;
-        let calls: Vec<usize> = if image.arm64 {
-            image
-                .calls_in(start, end)
-                .into_iter()
-                .map(|(_, target)| target)
-                .collect()
-        } else {
-            x86_calls(image, start, end)
-        };
+        let calls: Vec<usize> = image
+            .branches(start, end, Callees::CALLS)
+            .into_iter()
+            .map(|(_, target)| target)
+            .collect();
         let mut uses: BTreeMap<usize, usize> = BTreeMap::new();
         for target in calls {
             *uses.entry(target).or_default() += 1;

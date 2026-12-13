@@ -7,13 +7,13 @@ use std::time::{Duration, Instant};
 use iced_x86::{Mnemonic, OpKind, Register};
 use serde_json::{Value, json};
 
-use super::locate::{functions_referencing, read_u32, x86_calls, x86_code};
+use super::locate::{functions_referencing, read_u32, x86_code};
 use crate::api::gateway::GatewayOp;
 use crate::api::settings_model;
 use crate::components::gpui::{self, Div, Gpui, MODAL_SIZE_SM, open_custom_view_modal, redraw_view};
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image};
 
 const MESSAGE_TYPES: [&[u8]; 2] = [
     b"discord_desktop_profile_view::roles::RolesMsg",
@@ -79,17 +79,6 @@ static MESSAGE: AnyVtable = AnyVtable {
     align: 8,
     type_id: message_type,
 };
-
-fn callees(image: &Image, function: usize) -> Vec<usize> {
-    let Some((start, end)) = image.function_bounds(function) else {
-        return Vec::new();
-    };
-    let mut out: Vec<usize> = image.calls_in(start, end).into_iter().map(|(_, c)| c).collect();
-    if !image.arm64 {
-        out.extend(x86_calls(image, start, end));
-    }
-    out
-}
 
 fn unique(found: BTreeSet<usize>, what: &str) -> Result<usize, String> {
     match found.iter().copied().collect::<Vec<_>>()[..] {
@@ -182,7 +171,10 @@ fn locate_adapter(image: &Image, message: &[u8]) -> Result<usize, String> {
             .filter(|&caller| {
                 let mut reached = vec![caller];
                 for _ in 0..3 {
-                    reached = reached.into_iter().flat_map(|at| callees(image, at)).collect();
+                    reached = reached
+                        .into_iter()
+                        .flat_map(|at| image.callees(at, Callees::DIRECT_AND_SLOT_CALLS))
+                        .collect();
                 }
                 callers.iter().any(|other| *other != caller && reached.contains(other))
             })

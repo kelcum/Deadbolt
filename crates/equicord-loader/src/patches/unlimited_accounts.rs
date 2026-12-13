@@ -4,13 +4,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use iced_x86::{Code, Mnemonic, OpKind};
 
 use super::locate::{
-    address_loads, follow_tail_branches, functions_referencing, read_u32, read_vtable_fn, x86_calls, x86_code,
-    x86_entry, x86_has_immediate,
+    address_loads, follow_tail_branches, functions_referencing, read_u32, x86_code, x86_entry, x86_has_immediate,
 };
 use crate::api::settings_model;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image, Slots};
 
 static UNLIMITED_ACC_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
@@ -55,15 +54,11 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
         false
     };
     let callees = |start: usize, end: usize| -> Vec<usize> {
-        if image.arm64 {
-            image
-                .calls_in(start, end)
-                .into_iter()
-                .map(|(_, target)| target)
-                .collect()
-        } else {
-            x86_calls(image, start, end)
-        }
+        image
+            .branches(start, end, Callees::CALLS)
+            .into_iter()
+            .map(|(_, target)| target)
+            .collect()
     };
 
     let mut roots: Vec<Vec<usize>> = refs
@@ -96,7 +91,7 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
                 continue;
             };
             for (_, vt1) in address_loads(image, rs, re) {
-                let Some(cb1) = read_vtable_fn(image, vt1 + 32) else {
+                let Some(cb1) = image.slot(vt1 + 32, Slots::InImage) else {
                     continue;
                 };
                 let loads = with_callees(cb1)
@@ -104,7 +99,7 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
                     .filter_map(|body| image.function_bounds(body))
                     .flat_map(|(start, end)| address_loads(image, start, end));
                 for (_, vt2) in loads {
-                    let Some(cb2) = read_vtable_fn(image, vt2 + 32) else {
+                    let Some(cb2) = image.slot(vt2 + 32, Slots::InImage) else {
                         continue;
                     };
                     let on_add = if image.arm64 {

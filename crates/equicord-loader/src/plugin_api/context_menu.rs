@@ -22,7 +22,7 @@ use crate::log;
 use crate::plugin_api::extensions;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::{Bounded, Image};
+use crate::utils::image::{Bounded, Callees, Follow, Image, Own};
 
 const ENTRY_LIMIT: usize = 0x400;
 const ITEM_OFFSET: usize = 0x20;
@@ -2215,19 +2215,10 @@ fn at_column_x86(image: &Image, file: &[u8], col: u32) -> Result<usize, String> 
 }
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
-fn outside_calls_x86(image: &Image, function: usize) -> Vec<(usize, usize)> {
-    let Some((start, end)) = image.function_bounds(function) else {
-        return Vec::new();
-    };
-    let Some(code) = image.read(start, end - start) else {
-        return Vec::new();
-    };
-    Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
-        .into_iter()
-        .filter_map(|ins| Some((ins.ip() as usize, gpui::call_target(image, &ins)?)))
-        .filter(|(_, target)| !(start..end).contains(target))
-        .collect()
-}
+const OUTSIDE_CODE_CALLS: Callees = Callees {
+    own: Own::Dropped(Follow::Nothing),
+    ..Callees::CODE_CALLS
+};
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn locate_builders_x86(image: &Image) -> [(&'static str, Result<usize, String>); 5] {
@@ -2293,17 +2284,19 @@ fn locate_rows_x86(image: &Image, message: usize) -> Result<(usize, usize, usize
     let row = image
         .function_start(site)
         .ok_or_else(|| format!("no function around message-details at {site:#x}"))?;
-    let submenu = outside_calls_x86(image, row)
+    let submenu = image
+        .branches_of(row, OUTSIDE_CODE_CALLS)
         .iter()
         .rev()
         .find(|(at, _)| *at < site)
         .ok_or("no submenu row before message-details")?
         .1;
-    let menu_item_new = outside_calls_x86(image, submenu)
+    let menu_item_new = image
+        .branches_of(submenu, OUTSIDE_CODE_CALLS)
         .first()
         .ok_or_else(|| format!("the submenu row at {submenu:#x} calls nothing"))?
         .1;
-    let (grow_one, entry_size) = grow_one_x86(image, outside_calls_x86(image, message).into_iter())
+    let (grow_one, entry_size) = grow_one_x86(image, image.branches_of(message, OUTSIDE_CODE_CALLS).into_iter())
         .ok_or("no Vec<MenuEntry>::grow_one in the message menu")?;
     if !(SUBMENU_ITEM_OFFSET + 0x10..=ENTRY_LIMIT).contains(&entry_size) {
         return Err(format!("menu entries of {entry_size:#x} bytes"));
@@ -2418,7 +2411,8 @@ fn extend_takes_iter(image: &Image, extend: usize, entry_size: usize) -> bool {
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn locate_from_entries_x86(image: &Image, gdm: usize, entry_size: usize) -> Result<usize, String> {
-    let mut found: Vec<usize> = outside_calls_x86(image, gdm)
+    let mut found: Vec<usize> = image
+        .branches_of(gdm, OUTSIDE_CODE_CALLS)
         .into_iter()
         .filter_map(|(_, call)| {
             let first = Decoder::with_ip(64, image.read(call, 16)?, call as u64, DecoderOptions::NONE).decode();
@@ -2469,7 +2463,7 @@ fn byte_store(ins: &Instruction, value: Option<u8>) -> Option<usize> {
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn locate_leyline_x86(image: &Image, guild: usize, entry_size: usize) -> Result<Leyline, String> {
     let site = gpui::anchor(image, b"[STAFF] Test Guild Report")?;
-    let calls = outside_calls_x86(image, guild);
+    let calls = image.branches_of(guild, OUTSIDE_CODE_CALLS);
     let after: Vec<(usize, usize)> = calls.iter().copied().filter(|(at, _)| *at > site).collect();
     let &(call, row_new) = after.first().ok_or("no row after the staff report label")?;
     let danger = image
@@ -2621,7 +2615,8 @@ fn header_anchors(image: &Image) -> Result<(usize, usize), String> {
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn locate_header_x86(image: &Image) -> Result<Header, String> {
     let (builder, click) = header_anchors(image)?;
-    let called: Vec<usize> = outside_calls_x86(image, click)
+    let called: Vec<usize> = image
+        .branches_of(click, OUTSIDE_CODE_CALLS)
         .into_iter()
         .map(|(_, target)| target)
         .collect();
@@ -2664,7 +2659,8 @@ fn locate_header_x86(image: &Image) -> Result<Header, String> {
                 .collect(),
         ))
     };
-    let mut queue: VecDeque<(usize, u8)> = outside_calls_x86(image, view)
+    let mut queue: VecDeque<(usize, u8)> = image
+        .branches_of(view, OUTSIDE_CODE_CALLS)
         .into_iter()
         .skip_while(|&(_, target)| target != builder)
         .skip(1)
@@ -2679,7 +2675,8 @@ fn locate_header_x86(image: &Image) -> Result<Header, String> {
         }
         if depth < 2 {
             queue.extend(
-                outside_calls_x86(image, function)
+                image
+                    .branches_of(function, OUTSIDE_CODE_CALLS)
                     .into_iter()
                     .map(|(_, target)| (target, depth + 1)),
             );
@@ -2752,7 +2749,8 @@ fn locate_header_x86(image: &Image) -> Result<Header, String> {
         }
         if depth < 2 {
             queue.extend(
-                outside_calls_x86(image, function)
+                image
+                    .branches_of(function, OUTSIDE_CODE_CALLS)
                     .into_iter()
                     .map(|(_, target)| (target, depth + 1)),
             );

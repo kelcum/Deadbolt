@@ -3,14 +3,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{Mnemonic, OpKind, Register};
 
-use super::locate::{
-    external_callees_of, functions_referencing, read_u32, read_vtable_fn, x86_calls, x86_code, x86_entry,
-};
+use super::locate::{OUTSIDE_CALLS, external_callees_of, functions_referencing, read_u32, x86_code, x86_entry};
 use crate::api::settings_model;
 use crate::utils::arguments::{self, Abi};
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Image, Slots};
 
 static NO_MOSAIC_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static NO_MOSAIC_ALLOC: AtomicUsize = AtomicUsize::new(0);
@@ -100,13 +98,7 @@ fn x86_host_calls(image: &Image, abi: Abi, start: usize, end: usize) -> Vec<(Hos
                 }
             }
             Mnemonic::Call => {
-                let target = match ins.op0_kind() {
-                    OpKind::NearBranch64 => Some(ins.near_branch_target() as usize),
-                    OpKind::Memory if ins.is_ip_rel_memory_operand() => {
-                        read_vtable_fn(image, ins.ip_rel_memory_address() as usize)
-                    }
-                    _ => None,
-                };
+                let target = image.branch_target(&ins, Slots::InImage);
                 let value = |reg: Register| known.get(&reg).copied();
                 if let Some(target) = target {
                     if value(args[0]) == Some(ALIGN as u64) && value(args[1]).is_some() {
@@ -161,15 +153,7 @@ pub fn locate_no_mosaic(image: &Image) -> Result<NoMosaicTargets, String> {
     if notices.is_empty() {
         return Err("clip-message-notice not found".to_owned());
     }
-    let callees = |func: usize| -> Vec<usize> {
-        if image.arm64 {
-            return external_callees_of(image, func);
-        }
-        image
-            .function_bounds(func)
-            .map(|(start, end)| x86_calls(image, start, end))
-            .unwrap_or_default()
-    };
+    let callees = |func: usize| image.callees(func, OUTSIDE_CALLS);
     let switches_on_four = |func: usize| -> bool {
         let Some((start, end)) = image.function_bounds(func) else {
             return false;

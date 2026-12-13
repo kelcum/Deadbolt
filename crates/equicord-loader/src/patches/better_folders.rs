@@ -4,12 +4,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::Mnemonic;
 
-use super::locate::{
-    address_loads, external_callees_of, follow_tail_branches, read_vtable_fn, unique_caller, x86_calls, x86_code,
-};
+use super::locate::{address_loads, external_callees_of, follow_tail_branches, unique_caller, x86_code};
 use crate::api::settings_model;
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image, Slots};
 
 static TOGGLE_FOLDER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SET_FOLDER_EXP_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -88,7 +86,7 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
                 .collect()
         };
         for (_, target) in loads {
-            if let Some(str_ptr) = read_vtable_fn(image, target)
+            if let Some(str_ptr) = image.slot(target, Slots::InImage)
                 && image.read(str_ptr, 27) == Some(b"guilds_bar.expanded_folders")
             {
                 pref_descs.insert(target);
@@ -148,9 +146,10 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
             .skip_while(|ins| !(ins.is_ip_rel_memory_operand() && ins.ip_rel_memory_address() as usize == desc))
             .find(|ins| ins.mnemonic() == Mnemonic::Call)
             .and_then(|call| {
-                x86_calls(image, call.ip() as usize, call.next_ip() as usize)
+                image
+                    .branches(call.ip() as usize, call.next_ip() as usize, Callees::CALLS)
                     .first()
-                    .copied()
+                    .map(|&(_, target)| target)
             })
             .ok_or("guilds_bar.expanded_folders setter not found")?;
         let collapse_hits: BTreeSet<usize> = image
@@ -188,7 +187,12 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
                 continue;
             };
             if let Some(call) = code[at..].iter().find(|ins| ins.mnemonic() == Mnemonic::Call) {
-                setters.extend(x86_calls(image, call.ip() as usize, call.next_ip() as usize));
+                setters.extend(
+                    image
+                        .branches(call.ip() as usize, call.next_ip() as usize, Callees::CALLS)
+                        .into_iter()
+                        .map(|(_, target)| target),
+                );
             }
         }
         if let [setter] = setters.into_iter().collect::<Vec<_>>()[..] {

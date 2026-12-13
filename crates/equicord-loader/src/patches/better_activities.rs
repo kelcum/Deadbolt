@@ -6,11 +6,11 @@ use iced_x86::{Mnemonic, OpKind, Register};
 use serde_json::{Value, json};
 
 use super::force_owner_crown;
-use super::locate::{address_loads, functions_referencing, read_u32, read_vtable_fn, x86_code};
+use super::locate::{address_loads, functions_referencing, read_u32, x86_code};
 use crate::api::{SharedString, settings_model, state};
 use crate::components::gpui::{self, Gpui};
 use crate::utils::arm64::{self, Ins};
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image};
 
 const IMAGE_LIMIT: usize = 0x200;
 const URL_LIMIT: usize = 512;
@@ -52,32 +52,6 @@ struct Picture([MaybeUninit<u64>; IMAGE_LIMIT / 8]);
 enum Icon {
     Picture(String),
     Native(&'static str, u32),
-}
-
-fn calls(image: &Image, start: usize, end: usize) -> Vec<(usize, usize)> {
-    if image.arm64 {
-        return image.calls_in(start, end);
-    }
-    x86_code(image, start, end)
-        .into_iter()
-        .filter(|ins| ins.mnemonic() == Mnemonic::Call)
-        .filter_map(|ins| {
-            let target = match ins.op0_kind() {
-                OpKind::NearBranch64 => ins.near_branch_target() as usize,
-                OpKind::Memory if ins.is_ip_rel_memory_operand() => {
-                    read_vtable_fn(image, ins.ip_rel_memory_address() as usize)?
-                }
-                _ => return None,
-            };
-            Some((ins.ip() as usize, target))
-        })
-        .collect()
-}
-
-fn callees(image: &Image, function: usize) -> Vec<usize> {
-    image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
-        calls(image, start, end).into_iter().map(|(_, target)| target).collect()
-    })
 }
 
 fn arm64_code(image: &Image, start: usize, end: usize) -> Vec<(usize, Ins)> {
@@ -154,7 +128,7 @@ fn status_line(image: &Image, row: usize) -> Result<Targets, String> {
     let (start, end) = image.function_bounds(row).ok_or_else(|| what("no bounds"))?;
     let mut found = Vec::new();
     for (site, status) in options(image, start, end) {
-        let after = calls(image, site, end.min(site + 0x300));
+        let after = image.branches(site, end.min(site + 0x300), Callees::CALLS);
         let Some(
             &[
                 (_, element),
@@ -191,8 +165,8 @@ fn status_line(image: &Image, row: usize) -> Result<Targets, String> {
         let [(_, scale_key)] = keys[..] else {
             continue;
         };
-        let style = callees(image, flex).first().copied();
-        let Some(style) = style.filter(|_| callees(image, width).first().copied() == style) else {
+        let style = image.callees(flex, Callees::CALLS).first().copied();
+        let Some(style) = style.filter(|_| image.callees(width, Callees::CALLS).first().copied() == style) else {
             continue;
         };
         found.push(Targets {
@@ -219,11 +193,11 @@ fn status_line(image: &Image, row: usize) -> Result<Targets, String> {
 }
 
 fn artwork(image: &Image, targets: &mut Targets, unknown_game: u16) -> Result<(), String> {
-    let pushes = callees(image, targets.push);
+    let pushes = image.callees(targets.push, Callees::CALLS);
     let pushes = pushes.first_chunk::<2>().ok_or("child push has no callees")?;
     // Newer builds may turn the argument into a child in a call of its own first.
     let pushes_child = |callees: &[usize]| callees.windows(2).take(2).any(|pair| pair == pushes);
-    if !pushes_child(&callees(image, targets.push_element)) {
+    if !pushes_child(&image.callees(targets.push_element, Callees::CALLS)) {
         return Err("the element push does not match the child push".to_owned());
     }
     let word = 0x0100_0000 | u32::from(unknown_game);
@@ -232,7 +206,7 @@ fn artwork(image: &Image, targets: &mut Targets, unknown_game: u16) -> Result<()
         let Some((start, end)) = image.function_bounds(art) else {
             continue;
         };
-        let sites = calls(image, start, end);
+        let sites = image.branches(start, end, Callees::CALLS);
         let icon_at = if image.arm64 {
             arm64_code(image, start, end)
                 .windows(2)
@@ -260,18 +234,18 @@ fn artwork(image: &Image, targets: &mut Targets, unknown_game: u16) -> Result<()
         };
         let Some(push_icon) = icon_at.and_then(|at| {
             let mut after = sites.iter().filter(|(site, _)| *site > at).take(4).map(|&(_, f)| f);
-            after.find(|&f| pushes_child(&callees(image, f)))
+            after.find(|&f| pushes_child(&image.callees(f, Callees::CALLS)))
         }) else {
             continue;
         };
         for (i, &(_, push_image)) in sites.iter().enumerate() {
-            let [boxed, rest @ ..] = &callees(image, push_image)[..] else {
+            let [boxed, rest @ ..] = &image.callees(push_image, Callees::CALLS)[..] else {
                 continue;
             };
             if pushes.contains(boxed) || !pushes_child(rest) {
                 continue;
             }
-            let copies = callees(image, *boxed);
+            let copies = image.callees(*boxed, Callees::CALLS);
             // Both take a value in w1, a setter that takes only the picture can follow them.
             let mut before = sites[..i]
                 .windows(2)
@@ -309,7 +283,7 @@ fn artwork(image: &Image, targets: &mut Targets, unknown_game: u16) -> Result<()
             let Some(size) = allocated.and_then(|size| size.checked_sub(0x10)) else {
                 continue;
             };
-            if size <= IMAGE_LIMIT && callees(image, radius).iter().all(|f| copies.contains(f)) {
+            if size <= IMAGE_LIMIT && image.callees(radius, Callees::CALLS).iter().all(|f| copies.contains(f)) {
                 found.push((push_icon, push_image, new, radius, size));
             }
         }

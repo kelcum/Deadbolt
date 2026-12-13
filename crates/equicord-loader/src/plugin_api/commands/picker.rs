@@ -16,7 +16,7 @@ use crate::plugin_api::commands;
 use crate::utils::arguments;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image};
 
 const BUILT_IN_STRIDE: usize = 0x58;
 const COMMAND_SIZES: [usize; 2] = [0x238, 0xa0];
@@ -517,10 +517,10 @@ fn collectors_x86(image: &Image, table_start: usize, table_end: usize) -> Vec<us
             if !ends.iter().any(|end| (from..to).contains(end)) {
                 return None;
             }
-            let target = Decoder::with_ip(64, image.read(site, to - site)?, site as u64, DecoderOptions::NONE)
+            let (_, target) = image
+                .branches(site, to, Callees::CODE_CALLS)
                 .into_iter()
-                .filter_map(|ins| call_target(image, &ins))
-                .find(|target| !(from..to).contains(target))?;
+                .find(|(_, target)| !(from..to).contains(target))?;
             let (start, end) = image.function_bounds(target).filter(|&(start, _)| start == target)?;
             let (mut stride, mut command_size) = (false, false);
             for ins in Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE) {

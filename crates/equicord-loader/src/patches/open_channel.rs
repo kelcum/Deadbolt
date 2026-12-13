@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use iced_x86::Mnemonic;
 use serde_json::Value;
 
-use super::locate::{functions_referencing, read_u32, x86_calls, x86_code, x86_entry};
+use super::locate::{functions_referencing, read_u32, x86_code, x86_entry};
 use crate::plugin_api::extensions;
 use crate::plugin_api::notifications;
 use crate::plugins::natives;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image};
 
 const WORKSPACE: &str = "discord_desktop_workspace::workspace::Workspace";
 const LINK: &[u8] = b"discord_desktop_workspace::nav::channel_links::<impl discord_desktop_workspace::workspace::Workspace>::open_channel_link::{{closure}}";
@@ -111,16 +111,8 @@ fn locate_update(image: &Image) -> Result<usize, String> {
         let Some((_, end)) = image.function_bounds(site) else {
             continue;
         };
-        let calls = if image.arm64 {
-            image
-                .calls_in(site, end)
-                .into_iter()
-                .map(|(_, target)| target)
-                .collect()
-        } else {
-            x86_calls(image, site, end.min(site + 0x100))
-        };
-        if let Some(&target) = calls.first() {
+        let reach = if image.arm64 { end } else { end.min(site + 0x100) };
+        if let Some(&(_, target)) = image.branches(site, reach, Callees::CALLS).first() {
             *uses.entry(target).or_default() += 1;
         }
     }

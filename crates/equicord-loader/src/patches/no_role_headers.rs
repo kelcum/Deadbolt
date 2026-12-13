@@ -3,11 +3,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{InstructionInfoFactory, Mnemonic, OpAccess, Register};
 
-use super::locate::{functions_referencing, x86_calls, x86_code};
+use super::locate::{functions_referencing, x86_code};
 use crate::api::settings_model;
 use crate::components::gpui::{self, Gpui};
 use crate::utils::hook::Hook;
-use crate::utils::image::{Bounded, Image};
+use crate::utils::image::{Bounded, Callees, Image};
 
 const HEIGHT_CALLERS_MAX: u32 = 31;
 
@@ -22,11 +22,11 @@ pub struct NoRoleHeadersTargets {
 
 pub fn locate_no_role_headers(image: &Image) -> Result<NoRoleHeadersTargets, String> {
     let callees = |start: usize, end: usize| -> HashSet<usize> {
-        let mut out: HashSet<usize> = image.calls_in(start, end).into_iter().map(|(_, c)| c).collect();
-        if !image.arm64 {
-            out.extend(x86_calls(image, start, end));
-        }
-        out
+        image
+            .branches(start, end, Callees::DIRECT_AND_SLOT_CALLS)
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect()
     };
     let mut rows = functions_referencing(image, b"member-group-host");
     if rows.is_empty() {
@@ -89,7 +89,8 @@ pub fn locate_no_role_headers(image: &Image) -> Result<NoRoleHeadersTargets, Str
         height_fns.retain(|&c| {
             code.iter().enumerate().all(|(i, call)| {
                 call.mnemonic() != Mnemonic::Call
-                    || x86_calls(image, call.ip() as usize, call.next_ip() as usize) != [c]
+                    || image.branches(call.ip() as usize, call.next_ip() as usize, Callees::CALLS)
+                        != [(call.ip() as usize, c)]
                     || code[i + 1..]
                         .iter()
                         .find(|ins| ins.mnemonic() != Mnemonic::Nop)

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use iced_x86::{Code, Decoder, DecoderOptions};
+use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind};
 
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::sys;
@@ -66,6 +66,117 @@ pub enum Branch {
     Call,
     CallOrJump,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum X86Jumps {
+    Skipped,
+    Rel32,
+    Any,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slots {
+    Skipped,
+    InImage,
+    InCode,
+    Unchecked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct X86Rule {
+    pub jumps: X86Jumps,
+    pub slots: Slots,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arm64Jumps {
+    Skipped,
+    Counted,
+    EndWalkOutside,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arm64Thunks {
+    Kept,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    LookedThrough,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arm64Rule {
+    pub jumps: Arm64Jumps,
+    pub thunks: Arm64Thunks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follow {
+    Nothing,
+    SmallCallees,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Own {
+    Kept,
+    Dropped(Follow),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Body,
+    FirstReturn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Callees {
+    pub x86: X86Rule,
+    pub arm64: Arm64Rule,
+    pub own: Own,
+    pub reach: Reach,
+}
+
+impl Callees {
+    pub const DIRECT: Callees = Callees {
+        x86: X86Rule {
+            jumps: X86Jumps::Rel32,
+            slots: Slots::Skipped,
+        },
+        arm64: Arm64Rule {
+            jumps: Arm64Jumps::Counted,
+            thunks: Arm64Thunks::Kept,
+        },
+        own: Own::Kept,
+        reach: Reach::Body,
+    };
+    pub const OUTSIDE_DIRECT: Callees = Callees {
+        own: Own::Dropped(Follow::Nothing),
+        ..Callees::DIRECT
+    };
+    pub const CALLS: Callees = Callees {
+        x86: X86Rule {
+            jumps: X86Jumps::Skipped,
+            slots: Slots::InImage,
+        },
+        ..Callees::DIRECT
+    };
+    pub const DIRECT_AND_SLOT_CALLS: Callees = Callees {
+        x86: X86Rule {
+            slots: Slots::InImage,
+            ..Callees::DIRECT.x86
+        },
+        ..Callees::DIRECT
+    };
+    pub const CODE_CALLS: Callees = Callees {
+        x86: X86Rule {
+            slots: Slots::InCode,
+            ..Callees::CALLS.x86
+        },
+        ..Callees::CALLS
+    };
+}
+
+const ARM64_THUNK_MAX_BYTES: usize = 48;
+pub const SMALL_CALLEE_MAX_BYTES: usize = 0x40;
+const SLOT_RVA_MASK: u64 = 0x000f_ffff_ffff;
 
 #[derive(Debug, PartialEq)]
 pub enum Bounded {
@@ -1087,30 +1198,157 @@ impl Image {
         self.refs(Reference::Call, target)
     }
 
-    #[allow(dead_code)]
     pub fn calls_in(&self, start: usize, end: usize) -> Vec<(usize, usize)> {
+        self.branches(start, end, Callees::DIRECT)
+    }
+
+    pub fn callees(&self, function: usize, rule: Callees) -> Vec<usize> {
+        self.branches_of(function, rule)
+            .into_iter()
+            .map(|(_, target)| target)
+            .collect()
+    }
+
+    pub fn branches_of(&self, function: usize, rule: Callees) -> Vec<(usize, usize)> {
+        self.function_bounds(function)
+            .map_or_else(Vec::new, |(start, end)| self.branches(start, end, rule))
+    }
+
+    pub fn branches(&self, start: usize, end: usize, rule: Callees) -> Vec<(usize, usize)> {
         let Some(bytes) = end.checked_sub(start).and_then(|len| self.read(start, len)) else {
             return Vec::new();
         };
-        if self.arm64 {
-            return bytes
+        let found: Vec<(usize, usize)> = if self.arm64 {
+            bytes
                 .as_chunks::<4>()
                 .0
                 .iter()
                 .enumerate()
-                .filter_map(
-                    |(i, word)| match arm64::decode(u32::from_le_bytes(*word), start + i * 4) {
-                        Ins::Bl(target) | Ins::B(target) => Some((start + i * 4, target)),
-                        _ => None,
-                    },
-                )
-                .collect();
+                .map(|(i, word)| (start + i * 4, arm64::decode(u32::from_le_bytes(*word), start + i * 4)))
+                .take_while(|&(_, ins)| match (rule.reach, ins, rule.arm64.jumps) {
+                    (Reach::FirstReturn, Ins::Ret, _) => false,
+                    (_, Ins::B(to), Arm64Jumps::EndWalkOutside) => (start..end).contains(&to),
+                    _ => true,
+                })
+                .filter_map(|(site, ins)| match (ins, rule.arm64.jumps) {
+                    (Ins::Bl(target), _) | (Ins::B(target), Arm64Jumps::Counted) => Some((site, target)),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+                .into_iter()
+                .take_while(|ins| match rule.reach {
+                    Reach::Body => true,
+                    Reach::FirstReturn => ins.mnemonic() != Mnemonic::Ret,
+                })
+                .filter_map(|ins| Some((ins.ip() as usize, self.x86_branch_target(&ins, rule.x86)?)))
+                .collect()
+        };
+        let mut out = Vec::with_capacity(found.len());
+        let mut small_callees: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (site, target) in found {
+            let follow = match rule.own {
+                Own::Dropped(_) if (start..end).contains(&target) => continue,
+                Own::Dropped(follow) => follow,
+                Own::Kept => Follow::Nothing,
+            };
+            out.push((site, target));
+            match rule.arm64.thunks {
+                Arm64Thunks::Kept => {}
+                Arm64Thunks::LookedThrough => out.extend(self.arm64_thunk_destination(target).map(|dest| (site, dest))),
+            }
+            match follow {
+                Follow::Nothing => {}
+                Follow::SmallCallees => {
+                    let inner = small_callees
+                        .entry(target)
+                        .or_insert_with(|| match self.function_bounds(target) {
+                            Some((from, to)) if to - from <= SMALL_CALLEE_MAX_BYTES => self.callees(
+                                target,
+                                Callees {
+                                    own: Own::Dropped(Follow::Nothing),
+                                    ..rule
+                                },
+                            ),
+                            _ => Vec::new(),
+                        });
+                    out.extend(inner.iter().map(|&callee| (site, callee)));
+                }
+            }
         }
-        Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
-            .into_iter()
-            .filter(|ins| matches!(ins.code(), Code::Call_rel32_64 | Code::Jmp_rel32_64))
-            .map(|ins| (ins.ip() as usize, ins.near_branch_target() as usize))
-            .collect()
+        out
+    }
+
+    fn x86_branch_target(&self, ins: &Instruction, rule: X86Rule) -> Option<usize> {
+        let jump = match ins.mnemonic() {
+            Mnemonic::Call => false,
+            Mnemonic::Jmp => true,
+            _ => return None,
+        };
+        let counted = !jump
+            || match rule.jumps {
+                X86Jumps::Skipped => false,
+                X86Jumps::Rel32 => ins.code() == Code::Jmp_rel32_64,
+                X86Jumps::Any => true,
+            };
+        counted.then(|| self.branch_target(ins, rule.slots)).flatten()
+    }
+
+    pub fn branch_target(&self, ins: &Instruction, slots: Slots) -> Option<usize> {
+        match ins.op0_kind() {
+            OpKind::NearBranch64 => Some(ins.near_branch_target() as usize),
+            OpKind::Memory if ins.is_ip_rel_memory_operand() => self.slot(ins.ip_rel_memory_address() as usize, slots),
+            _ => None,
+        }
+    }
+
+    pub fn slot(&self, slot: usize, rule: Slots) -> Option<usize> {
+        let raw = u64::from_le_bytes(self.read(slot, 8)?.try_into().ok()?);
+        let target = raw as usize;
+        match rule {
+            Slots::Skipped => None,
+            Slots::Unchecked => Some(target),
+            Slots::InCode => {
+                let (start, end) = self.code?;
+                (self.base + start..self.base + end).contains(&target).then_some(target)
+            }
+            Slots::InImage if (self.base..self.base + self.size).contains(&target) => Some(target),
+            Slots::InImage => {
+                let rva = (raw & SLOT_RVA_MASK) as usize;
+                (raw >> 63 == 0 && rva > 0 && rva < self.size).then_some(self.base + rva)
+            }
+        }
+    }
+
+    fn arm64_thunk_destination(&self, target: usize) -> Option<usize> {
+        if !self.arm64 {
+            return None;
+        }
+        let (from, to) = self
+            .function_bounds(target)
+            .filter(|&(from, to)| from == target && to - from <= ARM64_THUNK_MAX_BYTES)?;
+        let words = self.read(from, to - from).unwrap_or_default().as_chunks::<4>().0;
+        let code: Vec<Ins> = words
+            .iter()
+            .enumerate()
+            .map(|(i, word)| arm64::decode(u32::from_le_bytes(*word), from + i * 4))
+            .collect();
+        let has_prologue = code.iter().any(|ins| {
+            matches!(ins, Ins::Add { rd: 31, rn: 31, imm, flags: false } if *imm < 0)
+                || matches!(
+                    ins,
+                    Ins::StorePair {
+                        rn: 31,
+                        mode: Addressing::PreIndex,
+                        ..
+                    }
+                )
+        });
+        match code.last() {
+            Some(&Ins::B(dest)) if !has_prologue && !(from..to).contains(&dest) => Some(dest),
+            _ => None,
+        }
     }
 
     #[allow(dead_code)]
@@ -2329,6 +2567,315 @@ mod tests {
                 "{variable}"
             );
         }
+    }
+
+    fn put_rel32(memory: &mut [u8], at: usize, opcode: &[u8], target: usize) {
+        let next = at + opcode.len() + 4;
+        memory[at..at + opcode.len()].copy_from_slice(opcode);
+        memory[at + opcode.len()..next].copy_from_slice(&(target as i32 - next as i32).to_le_bytes());
+    }
+
+    fn amd64_callees_image() -> Vec<u8> {
+        let mut memory = amd64_image(0x2100);
+        memory[0x120..0x124].copy_from_slice(&0x2800u32.to_le_bytes());
+        memory[0x124..0x128].copy_from_slice(&36u32.to_le_bytes());
+        for (i, (begin, end)) in [(0x1100u32, 0x111eu32), (0x1180, 0x11a0), (0x1200, 0x1210)]
+            .into_iter()
+            .enumerate()
+        {
+            memory[0x2800 + i * 12..0x2804 + i * 12].copy_from_slice(&begin.to_le_bytes());
+            memory[0x2804 + i * 12..0x2808 + i * 12].copy_from_slice(&end.to_le_bytes());
+        }
+        put_rel32(&mut memory, 0x1100, &[0xE8], 0x1200);
+        put_rel32(&mut memory, 0x1105, &[0xFF, 0x15], 0x2210);
+        put_rel32(&mut memory, 0x110b, &[0xE8], 0x1100);
+        memory[0x1110..0x1112].copy_from_slice(&[0xEB, 0x6E]);
+        put_rel32(&mut memory, 0x1112, &[0xFF, 0x25], 0x2218);
+        memory[0x1118] = 0xC3;
+        put_rel32(&mut memory, 0x1119, &[0xE9], 0x1500);
+        put_rel32(&mut memory, 0x1200, &[0xE8], 0x1600);
+        put_rel32(&mut memory, 0x1800, &[0xE8], 0x1200);
+        memory[0x1805] = 0xC3;
+        put_rel32(&mut memory, 0x1806, &[0xE8], 0x1300);
+        put_rel32(&mut memory, 0x1840, &[0xFF, 0x15], 0x2220);
+        put_rel32(&mut memory, 0x1846, &[0xFF, 0x15], 0x2228);
+        put_rel32(&mut memory, 0x184c, &[0xFF, 0x15], 0x2210);
+        memory
+    }
+
+    fn amd64_callees_loaded(memory: &mut [u8]) -> super::Image {
+        let base = memory.as_ptr() as usize;
+        memory[0x2210..0x2218].copy_from_slice(&(base + 0x1300).to_le_bytes());
+        memory[0x2218..0x2220].copy_from_slice(&(base + 0x1400).to_le_bytes());
+        memory[0x2220..0x2228].copy_from_slice(&(base + 0x2100).to_le_bytes());
+        memory[0x2228..0x2230].copy_from_slice(&0x1234u64.to_le_bytes());
+        loaded(memory)
+    }
+
+    #[test]
+    fn x86_callees_count_the_branch_kinds_each_rule_asks_for() {
+        use super::{Arm64Rule, Arm64Thunks, Callees, Follow, Own, Reach, Slots, X86Jumps, X86Rule};
+        let mut memory = amd64_callees_image();
+        let image = amd64_callees_loaded(&mut memory);
+        let at = |pairs: &[(usize, usize)]| -> Vec<(usize, usize)> {
+            pairs
+                .iter()
+                .map(|&(site, to)| (image.base + site, image.base + to))
+                .collect()
+        };
+        let (start, end) = (image.base + 0x1100, image.base + 0x111e);
+        assert_eq!(image.function_bounds(image.base + 0x1105), Some((start, end)));
+        assert_eq!(
+            image.branches(start, end, Callees::DIRECT),
+            at(&[(0x1100, 0x1200), (0x110b, 0x1100), (0x1119, 0x1500)])
+        );
+        assert_eq!(image.calls_in(start, end), image.branches(start, end, Callees::DIRECT));
+        assert_eq!(
+            image.branches(start, end, Callees::CALLS),
+            at(&[(0x1100, 0x1200), (0x1105, 0x1300), (0x110b, 0x1100)])
+        );
+        let every_branch_outside = Callees {
+            x86: X86Rule {
+                jumps: X86Jumps::Any,
+                ..Callees::CALLS.x86
+            },
+            own: Own::Dropped(Follow::Nothing),
+            ..Callees::CALLS
+        };
+        assert_eq!(
+            image.branches(start, end, every_branch_outside),
+            at(&[
+                (0x1100, 0x1200),
+                (0x1105, 0x1300),
+                (0x1110, 0x1180),
+                (0x1112, 0x1400),
+                (0x1119, 0x1500)
+            ])
+        );
+        let until_return = Callees {
+            reach: Reach::FirstReturn,
+            ..Callees::DIRECT
+        };
+        assert_eq!(
+            image.branches(start, end, until_return),
+            at(&[(0x1100, 0x1200), (0x110b, 0x1100)])
+        );
+        let (call_ret_call, after) = (image.base + 0x1800, image.base + 0x180b);
+        assert_eq!(
+            image.branches(call_ret_call, after, until_return),
+            at(&[(0x1800, 0x1200)])
+        );
+        assert_eq!(
+            image.branches(call_ret_call, after, Callees::DIRECT),
+            at(&[(0x1800, 0x1200), (0x1806, 0x1300)])
+        );
+        let slot_calls = |slots: Slots| {
+            let rule = Callees {
+                x86: X86Rule {
+                    slots,
+                    ..Callees::CALLS.x86
+                },
+                ..Callees::CALLS
+            };
+            image.branches(image.base + 0x1840, image.base + 0x1852, rule)
+        };
+        assert_eq!(
+            slot_calls(Slots::InImage),
+            at(&[(0x1840, 0x2100), (0x1846, 0x1234), (0x184c, 0x1300)])
+        );
+        assert_eq!(slot_calls(Slots::InCode), at(&[(0x184c, 0x1300)]));
+        assert_eq!(
+            slot_calls(Slots::Unchecked),
+            [
+                (image.base + 0x1840, image.base + 0x2100),
+                (image.base + 0x1846, 0x1234),
+                (image.base + 0x184c, image.base + 0x1300)
+            ]
+        );
+        assert!(slot_calls(Slots::Skipped).is_empty());
+        let small_callees_outside = Callees {
+            own: Own::Dropped(Follow::SmallCallees),
+            ..Callees::DIRECT
+        };
+        let base = image.base;
+        assert_eq!(
+            image.callees(start + 5, small_callees_outside),
+            [base + 0x1200, base + 0x1600, base + 0x1500]
+        );
+        let thunks = Callees {
+            arm64: Arm64Rule {
+                thunks: Arm64Thunks::LookedThrough,
+                ..Callees::DIRECT.arm64
+            },
+            ..Callees::DIRECT
+        };
+        assert_eq!(image.callees(start, thunks), image.callees(start, Callees::DIRECT));
+        assert!(image.callees(base + 0x1700, Callees::DIRECT).is_empty());
+        assert_eq!(
+            image.branches_of(start + 5, Callees::DIRECT),
+            image.branches(start, end, Callees::DIRECT)
+        );
+        assert_eq!(image.slot(base + 0x2220, Slots::InImage), Some(base + 0x2100));
+        assert_eq!(image.slot(base + 0x2220, Slots::InCode), None);
+        assert_eq!(image.slot(base + 0x2210, Slots::InCode), Some(base + 0x1300));
+        assert_eq!(image.slot(base + 0x2228, Slots::InImage), Some(base + 0x1234));
+        assert_eq!(image.slot(base + 0x2228, Slots::Unchecked), Some(0x1234));
+        assert_eq!(image.slot(base + 0x2210, Slots::Skipped), None);
+    }
+
+    fn arm64_branch(pc: usize, target: usize, opcode: u32) -> [u8; 4] {
+        (opcode | ((target.wrapping_sub(pc) as u32 >> 2) & 0x03ff_ffff)).to_le_bytes()
+    }
+
+    fn arm64_callees_image() -> Vec<u8> {
+        const BL: u32 = 0x9400_0000;
+        const B: u32 = 0x1400_0000;
+        const RET: u32 = 0xd65f_03c0;
+        const NOP: u32 = 0xd503_201f;
+        const STP_FRAME: u32 = 0xa9bf_7bfd;
+        let mut memory = vec![0u8; 0x3000];
+        let mut put = |at: usize, bytes: &[u8]| memory[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0, &0xfeed_facfu32.to_le_bytes());
+        put(4, &0x0100_000cu32.to_le_bytes());
+        put(0x10, &2u32.to_le_bytes());
+        put(0x14, &0xa8u32.to_le_bytes());
+        put(0x20, &0x19u32.to_le_bytes());
+        put(0x24, &0x98u32.to_le_bytes());
+        put(0x28, b"__TEXT\0\0\0\0\0\0\0\0\0\0");
+        put(0x38, &0x1_0000_0000u64.to_le_bytes());
+        put(0x40, &0x3000u64.to_le_bytes());
+        put(0x50, &0x3000u64.to_le_bytes());
+        put(0x60, &1u32.to_le_bytes());
+        put(0x68, b"__text\0\0\0\0\0\0\0\0\0\0");
+        put(0x78, b"__TEXT\0\0\0\0\0\0\0\0\0\0");
+        put(0x88, &0x1_0000_1000u64.to_le_bytes());
+        put(0x90, &0x1000u64.to_le_bytes());
+        put(0xb8, &0x26u32.to_le_bytes());
+        put(0xbc, &16u32.to_le_bytes());
+        put(0xc0, &0x2000u32.to_le_bytes());
+        put(0xc4, &16u32.to_le_bytes());
+        put(0x2000, &[0x80, 0x20, 0x80, 0x02, 0x80, 0x02, 0x80, 0x02, 0x80, 0x06, 0]);
+        put(0x1000, &arm64_branch(0x1000, 0x1100, BL));
+        put(0x1004, &arm64_branch(0x1004, 0x1200, BL));
+        put(0x1008, &arm64_branch(0x1008, 0x1004, B));
+        put(0x100c, &RET.to_le_bytes());
+        put(0x1010, &arm64_branch(0x1010, 0x1300, B));
+        put(0x1100, &NOP.to_le_bytes());
+        put(0x1104, &arm64_branch(0x1104, 0x1400, B));
+        put(0x1200, &STP_FRAME.to_le_bytes());
+        put(0x1204, &arm64_branch(0x1204, 0x1500, B));
+        put(0x1300, &arm64_branch(0x1300, 0x1100, BL));
+        put(0x1304, &arm64_branch(0x1304, 0x1500, B));
+        put(0x1308, &arm64_branch(0x1308, 0x1200, BL));
+        put(0x130c, &RET.to_le_bytes());
+        put(0x1600, &arm64_branch(0x1600, 0x1200, BL));
+        put(0x1604, &arm64_branch(0x1604, 0x1600, B));
+        put(0x1608, &arm64_branch(0x1608, 0x1300, BL));
+        put(0x160c, &arm64_branch(0x160c, 0x1200, BL));
+        put(0x1610, &RET.to_le_bytes());
+        memory
+    }
+
+    #[test]
+    fn arm64_callees_count_bl_and_b_and_look_through_outlined_thunks() {
+        use super::{Arm64Jumps, Arm64Rule, Arm64Thunks, Callees, Follow, Own, Reach};
+        let memory = arm64_callees_image();
+        let image = super::Image::loaded(memory.as_ptr() as usize, memory.len());
+        assert!(image.arm64);
+        let base = image.base;
+        let at = |pairs: &[(usize, usize)]| -> Vec<(usize, usize)> {
+            pairs.iter().map(|&(site, to)| (base + site, base + to)).collect()
+        };
+        let (start, end) = (base + 0x1000, base + 0x1014);
+        assert_eq!(image.function_bounds(base + 0x1010), Some((start, end)));
+        assert_eq!(
+            image.branches(start, end, Callees::DIRECT),
+            at(&[(0x1000, 0x1100), (0x1004, 0x1200), (0x1008, 0x1004), (0x1010, 0x1300)])
+        );
+        assert_eq!(
+            image.branches(start, end, Callees::CALLS),
+            image.branches(start, end, Callees::DIRECT)
+        );
+        let bl_only = Callees {
+            arm64: Arm64Rule {
+                jumps: Arm64Jumps::Skipped,
+                ..Callees::DIRECT.arm64
+            },
+            ..Callees::DIRECT
+        };
+        assert_eq!(
+            image.branches(start, end, bl_only),
+            at(&[(0x1000, 0x1100), (0x1004, 0x1200)])
+        );
+        let until_return = Callees {
+            reach: Reach::FirstReturn,
+            ..Callees::DIRECT
+        };
+        assert_eq!(
+            image.branches(start, end, until_return),
+            at(&[(0x1000, 0x1100), (0x1004, 0x1200), (0x1008, 0x1004)])
+        );
+        let exit = base + 0x1300;
+        let before_exit = Callees {
+            arm64: Arm64Rule {
+                jumps: Arm64Jumps::EndWalkOutside,
+                ..Callees::DIRECT.arm64
+            },
+            ..until_return
+        };
+        assert_eq!(
+            image.callees(exit, until_return),
+            [base + 0x1100, base + 0x1500, base + 0x1200]
+        );
+        assert_eq!(image.callees(exit, before_exit), [base + 0x1100]);
+        assert_eq!(image.callees(start, before_exit), [base + 0x1100, base + 0x1200]);
+        let inner_jump = base + 0x1600;
+        assert_eq!(image.function_bounds(inner_jump), Some((inner_jump, base + 0x1614)));
+        assert_eq!(
+            image.callees(inner_jump, before_exit),
+            [base + 0x1200, base + 0x1300, base + 0x1200]
+        );
+        let through_thunks = Callees {
+            arm64: Arm64Rule {
+                thunks: Arm64Thunks::LookedThrough,
+                ..Callees::DIRECT.arm64
+            },
+            ..Callees::OUTSIDE_DIRECT
+        };
+        assert_eq!(
+            image.callees(start, through_thunks),
+            [base + 0x1100, base + 0x1400, base + 0x1200, base + 0x1300]
+        );
+        let through_small = Callees {
+            own: Own::Dropped(Follow::SmallCallees),
+            ..Callees::DIRECT
+        };
+        assert_eq!(
+            image.callees(start, through_small),
+            [
+                base + 0x1100,
+                base + 0x1400,
+                base + 0x1200,
+                base + 0x1500,
+                base + 0x1300,
+                base + 0x1100,
+                base + 0x1500,
+                base + 0x1200
+            ]
+        );
+        assert_eq!(
+            image.branches_of(inner_jump, through_small),
+            at(&[
+                (0x1600, 0x1200),
+                (0x1600, 0x1500),
+                (0x1608, 0x1300),
+                (0x1608, 0x1100),
+                (0x1608, 0x1500),
+                (0x1608, 0x1200),
+                (0x160c, 0x1200),
+                (0x160c, 0x1500)
+            ])
+        );
     }
 
     #[test]

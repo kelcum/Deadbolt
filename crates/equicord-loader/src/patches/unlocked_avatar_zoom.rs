@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use iced_x86::{Decoder, DecoderOptions};
 use iced_x86::{Instruction, Mnemonic};
 
-use super::locate::{FMOV_S0_1_0, adrp_add_targets, follow_tail_branches, read_u32, read_vtable_fn, x86_body};
+use super::locate::{FMOV_S0_1_0, adrp_add_targets, follow_tail_branches, read_u32, x86_body};
 use crate::api::settings_model;
 use crate::components::gpui;
-use crate::utils::image::Image;
+use crate::utils::image::{Image, Slots};
 
 // Live-patchable `fmov s1, #2.0` (`0x1e201001`) addresses for UnlockedAvatarZoom, `movss` loads of 2.0 on x86-64.
 static ZOOM_CLAMP_SITES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -137,7 +137,7 @@ pub fn locate_unlocked_avatar_zoom(image: &Image) -> Result<UnlockedAvatarZoomTa
             let vtables = code
                 .iter()
                 .filter(|ins| ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand())
-                .filter_map(|ins| read_vtable_fn(image, ins.ip_rel_memory_address() as usize + 0x20));
+                .filter_map(|ins| image.slot(ins.ip_rel_memory_address() as usize + 0x20, Slots::InImage));
             let slots = code
                 .iter()
                 .filter(|ins| ins.is_ip_rel_memory_operand())
@@ -240,7 +240,7 @@ pub fn locate_unlocked_avatar_zoom(image: &Image) -> Result<UnlockedAvatarZoomTa
                 }
             }
             for (_, vt) in adrp_add_targets(image, fs, fe) {
-                if let Some(vf) = read_vtable_fn(image, vt + 0x20) {
+                if let Some(vf) = image.slot(vt + 0x20, Slots::InImage) {
                     let target = follow_tail_branches(image, vf);
                     if !visited.contains(&target) && image.function_bounds(target).is_some_and(|(s, e)| e - s <= 0x2000)
                     {

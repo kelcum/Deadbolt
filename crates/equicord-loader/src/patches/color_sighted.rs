@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::locate::{address_loads, functions_referencing, read_vtable_fn};
+use super::locate::{address_loads, functions_referencing};
 use crate::api::settings_model;
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Image, Slots};
 
 static COLOR_SIGHTED_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
@@ -34,7 +34,7 @@ pub fn locate_color_sighted(image: &Image) -> Result<usize, String> {
             continue;
         };
         let has_avatar_status_loc = address_loads(image, cs, ce).into_iter().any(|(_, loc)| {
-            let Some(ptr) = read_vtable_fn(image, loc) else {
+            let Some(ptr) = image.slot(loc, Slots::InImage) else {
                 return false;
             };
             let Some(len_bytes) = image.read(loc + 8, 8) else {

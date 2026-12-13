@@ -5,12 +5,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::locate::{functions_referencing, read_u32, x86_calls, x86_code, x86_entry, x86_has_immediate};
+use super::locate::{functions_referencing, read_u32, x86_code, x86_entry, x86_has_immediate};
 use crate::api::settings_model;
 use crate::log;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image};
 
 const EXTENSIONS: &str = ".psd,.blend,.exe,.dmg,.app,.apk,.iso";
 const MOST_BYTES: usize = 512 << 20;
@@ -232,21 +232,6 @@ fn folder() -> PathBuf {
     crate::home().join("cache").join("zips")
 }
 
-fn callees(image: &Image, function: usize) -> BTreeSet<usize> {
-    let Some((start, end)) = image.function_bounds(function) else {
-        return BTreeSet::new();
-    };
-    if image.arm64 {
-        image
-            .calls_in(start, end)
-            .into_iter()
-            .map(|(_, target)| target)
-            .collect()
-    } else {
-        x86_calls(image, start, end).into_iter().collect()
-    }
-}
-
 #[derive(Debug)]
 struct Found {
     stage: usize,
@@ -278,7 +263,10 @@ fn locate(image: &Image) -> Result<Found, String> {
     };
     let found: Vec<(usize, usize)> = functions_referencing(image, b"drag_drop")
         .into_iter()
-        .flat_map(|dropped| callees(image, dropped).into_iter().map(move |stage| (stage, dropped)))
+        .flat_map(|dropped| {
+            let stages: BTreeSet<usize> = image.callees(dropped, Callees::CALLS).into_iter().collect();
+            stages.into_iter().map(move |stage| (stage, dropped))
+        })
         .filter(|&(stage, _)| stages(stage))
         .collect();
     let [(stage, dropped)] = found[..] else {

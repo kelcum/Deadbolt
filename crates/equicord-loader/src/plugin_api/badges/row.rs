@@ -12,7 +12,7 @@ use crate::components::gpui::{self, Div, Gpui, MODAL_SIZE_LG, MODAL_SIZE_SM};
 use crate::plugin_api::badges::{self, ProfileBadge, Source};
 use crate::plugins::{self, natives};
 use crate::utils::arm64::{self, Ins};
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image};
 
 #[cfg(target_arch = "x86_64")]
 const ROW_ARGUMENTS: usize = 7;
@@ -183,21 +183,7 @@ fn decode_x86(image: &Image, function: usize) -> Option<Vec<Instruction>> {
 // ITEM_SIZE elements, and it fills the fields we write.
 fn locate_reserve(image: &Image, builder: usize) -> Result<usize, String> {
     let callees = |function: usize| -> Vec<usize> {
-        let mut found: Vec<usize> = if image.arm64 {
-            image
-                .function_bounds(function)
-                .map(|(start, end)| image.calls_in(start, end))
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(_, target)| target)
-                .collect()
-        } else {
-            decode_x86(image, function)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|ins| gpui::call_target(image, ins))
-                .collect()
-        };
+        let mut found = image.callees(function, Callees::CODE_CALLS);
         found.sort_unstable();
         found.dedup();
         found

@@ -16,11 +16,10 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 
 use crate::api::{settings_model, styles};
-use crate::components::gpui;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Follow, Image, Own, X86Jumps, X86Rule};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThemeLayout {
@@ -227,24 +226,14 @@ fn hsl_to_rgba_u32(h_deg: f32, s: f32, l: f32, a: u8) -> u32 {
     rgb_f32_to_rgba_u32([r1 + m, g1 + m, b1 + m], a)
 }
 
-fn calls(image: &Image, start: usize, end: usize) -> Vec<(usize, usize)> {
-    if image.arm64 {
-        return image
-            .calls_in(start, end)
-            .into_iter()
-            .filter(|(_, target)| !(start..end).contains(target))
-            .collect();
-    }
-    let Some(code) = image.read(start, end - start) else {
-        return Vec::new();
-    };
-    Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
-        .into_iter()
-        .filter(|ins| matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Jmp))
-        .filter_map(|ins| Some((ins.ip() as usize, gpui::branch_target(image, &ins)?)))
-        .filter(|(_, target)| !(start..end).contains(target))
-        .collect()
-}
+const OUTSIDE_BRANCHES: Callees = Callees {
+    x86: X86Rule {
+        jumps: X86Jumps::Any,
+        ..Callees::CODE_CALLS.x86
+    },
+    own: Own::Dropped(Follow::Nothing),
+    ..Callees::CODE_CALLS
+};
 
 fn decode_x86(image: &Image, (start, end): (usize, usize)) -> Vec<Instruction> {
     image
@@ -352,7 +341,8 @@ fn locate_wrapper(image: &Image, getter: usize) -> Result<Option<(usize, usize)>
     let (start, end) = image
         .function_bounds(wrapper)
         .ok_or_else(|| format!("no bounds for the ManaTheme wrapper at {wrapper:#x}"))?;
-    let scopes = calls(image, start, end)
+    let scopes = image
+        .branches(start, end, OUTSIDE_BRANCHES)
         .first()
         .map(|&(_, scopes)| scopes)
         .filter(|&scopes| scopes != getter)
@@ -419,7 +409,7 @@ fn extract_static_theme_size(image: &Image, (bs, be): (usize, usize)) -> Option<
     if let Some(size) = find_in((bs, be)) {
         return Some(size);
     }
-    for (_, callee) in calls(image, bs, be) {
+    for (_, callee) in image.branches(bs, be, OUTSIDE_BRANCHES) {
         let Some((cs, ce)) = image
             .function_bounds(callee)
             .filter(|&(s, e)| s == callee && e - s <= 0x100)
@@ -478,11 +468,11 @@ pub fn locate_palette_mix(image: &Image) -> Result<(usize, usize, ThemeLayout), 
     // 3. Inside `theme_mix_cached_gradient`, find `palette_cache_get_2`: the callee containing the
     //    adjacent call pair `base_palette_for_theme; ...; Palette::mix` (<= 0x30 bytes apart),
     //    where `base_palette_for_theme` is <= 0x100 bytes and `Palette::mix` is >= 0x2000 bytes.
-    for (_, callee) in calls(image, cached_start, cached_end) {
+    for (_, callee) in image.branches(cached_start, cached_end, OUTSIDE_BRANCHES) {
         let Some((cs, ce)) = image.function_bounds(callee) else {
             continue;
         };
-        let sub_calls = calls(image, cs, ce);
+        let sub_calls = image.branches(cs, ce, OUTSIDE_BRANCHES);
         for pair in sub_calls.windows(2) {
             let (call0_site, base_fn) = pair[0];
             let (call1_site, mix_candidate) = pair[1];

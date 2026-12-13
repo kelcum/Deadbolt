@@ -3,14 +3,10 @@ use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::Mnemonic;
-
-use super::locate::{calls, read_u32, x86_code};
 use crate::api::settings_model;
 use crate::utils::arguments::forwards;
-use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image, Reach};
 
 const POPOUT_GUILD: usize = 0;
 const POPOUT_USER: usize = 0x118 / 8;
@@ -28,45 +24,23 @@ pub struct Targets {
 #[repr(C)]
 struct View([usize; 7]);
 
-fn callees(image: &Image, function: usize) -> Vec<usize> {
-    image
-        .function_bounds(function)
-        .map(|(start, end)| calls(image, start, end).into_iter().map(|(_, at)| at).collect())
-        .unwrap_or_default()
-}
-
-// The calls up to the first return, so the landing pads after it are left out.
-fn returning_callees(image: &Image, function: usize) -> Vec<usize> {
-    image
-        .function_bounds(function)
-        .map(|(start, end)| {
-            let ret = if image.arm64 {
-                (start..end)
-                    .step_by(4)
-                    .find(|&pc| read_u32(image, pc).is_some_and(|word| arm64::decode(word, pc) == Ins::Ret))
-            } else {
-                x86_code(image, start, end)
-                    .iter()
-                    .find(|ins| ins.mnemonic() == Mnemonic::Ret)
-                    .map(|ins| ins.ip() as usize)
-            };
-            calls(image, start, ret.unwrap_or(end))
-                .into_iter()
-                .map(|(_, at)| at)
-                .collect()
-        })
-        .unwrap_or_default()
-}
+const RETURNING_CALLS: Callees = Callees {
+    reach: Reach::FirstReturn,
+    ..Callees::DIRECT_AND_SLOT_CALLS
+};
 
 pub fn locate(image: &Image) -> Result<Targets, String> {
     let openers: Vec<Vec<usize>> = image
         .functions_at_column(b"nav/profile_modal.rs", 41)
         .into_iter()
-        .map(|(start, _)| returning_callees(image, start))
+        .map(|(start, _)| image.callees(start, RETURNING_CALLS))
         .collect();
     // An opener may reach the profile opener through a wrapper of its own.
     let reaches = |calls: &[usize], open: usize| {
-        calls.contains(&open) || calls.iter().any(|&at| callees(image, at).contains(&open))
+        calls.contains(&open)
+            || calls
+                .iter()
+                .any(|&at| image.callees(at, Callees::DIRECT_AND_SLOT_CALLS).contains(&open))
     };
     let own: BTreeSet<[usize; 2]> = openers
         .iter()
@@ -82,9 +56,15 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
         .filter_map(|site| image.function_start(site))
         // Newer builds fill the request in a leaf helper first.
         .filter(|&at| {
-            callees(image, at)
+            image
+                .callees(at, Callees::DIRECT_AND_SLOT_CALLS)
                 .split_last()
-                .is_some_and(|(&last, before)| last == open && before.iter().all(|&at| callees(image, at).is_empty()))
+                .is_some_and(|(&last, before)| {
+                    last == open
+                        && before
+                            .iter()
+                            .all(|&at| image.callees(at, Callees::DIRECT_AND_SLOT_CALLS).is_empty())
+                })
         })
         .collect();
     let mut wrappers: Vec<(usize, usize)> = wrappers.into_iter().map(|at| (image.callers(at).len(), at)).collect();
@@ -93,17 +73,24 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
         [.., (second, _), (most, modal)] if most > second => modal,
         _ => return Err("AlwaysExpandProfiles: user profile modal unclear".to_owned()),
     };
-    let hooks: BTreeSet<usize> = callees(image, open).into_iter().collect();
+    let hooks: BTreeSet<usize> = image
+        .callees(open, Callees::DIRECT_AND_SLOT_CALLS)
+        .into_iter()
+        .collect();
     let near: BTreeSet<usize> = image
         .functions_at_column(b"sidebar_voice/rows.rs", 45)
         .into_iter()
-        .flat_map(|(start, _)| callees(image, start))
-        .flat_map(|at| callees(image, at))
+        .flat_map(|(start, _)| image.callees(start, Callees::DIRECT_AND_SLOT_CALLS))
+        .flat_map(|at| image.callees(at, Callees::DIRECT_AND_SLOT_CALLS))
         .collect();
     let mut near: Vec<(usize, usize)> = near
         .into_iter()
         .map(|at| {
-            let shared: BTreeSet<usize> = callees(image, at).into_iter().filter(|at| hooks.contains(at)).collect();
+            let shared: BTreeSet<usize> = image
+                .callees(at, Callees::DIRECT_AND_SLOT_CALLS)
+                .into_iter()
+                .filter(|at| hooks.contains(at))
+                .collect();
             (shared.len(), at)
         })
         .collect();

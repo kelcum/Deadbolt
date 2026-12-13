@@ -3,27 +3,30 @@ use std::collections::BTreeSet;
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind};
 
 use crate::utils::arm64::{self, Ins};
-use crate::utils::image::Image;
+use crate::utils::image::{Arm64Jumps, Arm64Rule, Callees, Follow, Image, Own};
+
+pub(super) const BL_CALLS: Callees = Callees {
+    arm64: Arm64Rule {
+        jumps: Arm64Jumps::Skipped,
+        ..Callees::CALLS.arm64
+    },
+    ..Callees::CALLS
+};
+
+pub(super) const OUTSIDE_CALLS: Callees = Callees {
+    own: Own::Dropped(Follow::Nothing),
+    ..Callees::CALLS
+};
+
+pub(super) const OUTSIDE_DIRECT_AND_SLOT_CALLS: Callees = Callees {
+    own: Own::Dropped(Follow::Nothing),
+    ..Callees::DIRECT_AND_SLOT_CALLS
+};
 
 pub const FEW_CALLERS_SITES_MAX: u32 = 1024;
 
 pub(super) fn read_u32(image: &Image, addr: usize) -> Option<u32> {
     Some(u32::from_le_bytes(image.read(addr, 4)?.try_into().ok()?))
-}
-
-pub(super) fn read_vtable_fn(image: &Image, slot_addr: usize) -> Option<usize> {
-    let raw = u64::from_le_bytes(image.read(slot_addr, 8)?.try_into().ok()?);
-    let cand = raw as usize;
-    if cand >= image.base && cand < image.base + image.size {
-        return Some(cand);
-    }
-    if (raw >> 63) == 0 {
-        let rva = (raw & 0x000f_ffff_ffff) as usize;
-        if rva > 0 && rva < image.size {
-            return Some(image.base + rva);
-        }
-    }
-    None
 }
 
 pub(super) fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
@@ -102,37 +105,6 @@ pub(super) fn follow_tail_branches(image: &Image, mut func: usize) -> usize {
     func
 }
 
-pub(super) fn x86_calls(image: &Image, start: usize, end: usize) -> Vec<usize> {
-    x86_code(image, start, end)
-        .into_iter()
-        .filter(|ins| ins.mnemonic() == Mnemonic::Call)
-        .filter_map(|ins| match ins.op0_kind() {
-            OpKind::NearBranch64 => Some(ins.near_branch_target() as usize),
-            OpKind::Memory if ins.is_ip_rel_memory_operand() => {
-                read_vtable_fn(image, ins.ip_rel_memory_address() as usize)
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-pub(super) fn calls(image: &Image, start: usize, end: usize) -> Vec<(usize, usize)> {
-    let mut out = image.calls_in(start, end);
-    if !image.arm64 {
-        out.extend(
-            x86_code(image, start, end)
-                .iter()
-                .filter(|ins| ins.mnemonic() == Mnemonic::Call && ins.is_ip_rel_memory_operand())
-                .filter_map(|ins| {
-                    let target = read_vtable_fn(image, ins.ip_rel_memory_address() as usize)?;
-                    Some((ins.ip() as usize, target))
-                }),
-        );
-        out.sort_unstable();
-    }
-    out
-}
-
 pub(super) fn x86_body(image: &Image, func: usize) -> Option<((usize, usize), Vec<Instruction>)> {
     let (start, end) = image.function_bounds(func)?;
     Some(((start, end), x86_code(image, start, end)))
@@ -201,14 +173,7 @@ pub struct LivePatchTarget {
 }
 
 pub(super) fn external_callees_of(image: &Image, func: usize) -> Vec<usize> {
-    let Some((s, e)) = image.function_bounds(func) else {
-        return Vec::new();
-    };
-    let mut out: Vec<usize> = image
-        .calls_in(s, e)
-        .into_iter()
-        .filter_map(|(_, c)| (c < s || c >= e).then_some(c))
-        .collect();
+    let mut out = image.callees(func, Callees::OUTSIDE_DIRECT);
     out.sort_unstable();
     out.dedup();
     out

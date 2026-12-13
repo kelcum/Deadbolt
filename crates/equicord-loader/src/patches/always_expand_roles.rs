@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::locate::{calls, functions_referencing};
+use super::locate::functions_referencing;
 use crate::api::settings_model;
 use crate::utils::arguments::forwards;
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image};
 
 static VISIBLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static TOGGLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -56,7 +56,8 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     )?;
     let (start, _) = image.function_bounds(card).ok_or("AlwaysExpandRoles: no card bounds")?;
     let first = sites.into_iter().filter(|&site| site > start).min().unwrap_or(start);
-    let visible = calls(image, start, first)
+    let visible = image
+        .branches(start, first, Callees::DIRECT_AND_SLOT_CALLS)
         .iter()
         .rev()
         .take(3)

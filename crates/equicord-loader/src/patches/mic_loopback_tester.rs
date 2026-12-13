@@ -3,10 +3,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use iced_x86::Code;
 
-use super::locate::{
-    address_loads, functions_referencing, last_external_b, lea_sites_in, read_vtable_fn, x86_calls, x86_code,
-};
-use crate::utils::image::Image;
+use super::locate::{address_loads, functions_referencing, last_external_b, lea_sites_in, x86_code};
+use crate::utils::image::{Callees, Image, Slots};
 
 static SET_MIC_TEST_FN: AtomicUsize = AtomicUsize::new(0);
 static MIC_TEST_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -33,17 +31,8 @@ pub fn locate_mic_loopback_tester(image: &Image) -> Result<usize, String> {
     if start_pc >= end_pc {
         return Err("noise-popout-mic-test range inverted".to_owned());
     }
-    let callees = if image.arm64 {
-        image
-            .calls_in(start_pc, end_pc)
-            .into_iter()
-            .map(|(_, callee)| callee)
-            .collect()
-    } else {
-        x86_calls(image, start_pc, end_pc)
-    };
     let mut hits = Vec::new();
-    for callee in callees {
+    for (_, callee) in image.branches(start_pc, end_pc, Callees::CALLS) {
         if callee >= rs && callee < re {
             continue;
         }
@@ -51,7 +40,7 @@ pub fn locate_mic_loopback_tester(image: &Image) -> Result<usize, String> {
             continue;
         };
         for (_, vt) in address_loads(image, cs, ce) {
-            if let Some(call_mut) = read_vtable_fn(image, vt + 32) {
+            if let Some(call_mut) = image.slot(vt + 32, Slots::InImage) {
                 let tail = if image.arm64 {
                     last_external_b(image, call_mut)
                 } else {

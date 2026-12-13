@@ -7,7 +7,7 @@ use super::locate::{external_callees_of, functions_referencing, read_u32, x86_bo
 use crate::plugin_api::audio_player;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Follow, Image, Own};
 
 static NATIVE_AUDIO_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static PLAY_FLAG: AtomicBool = AtomicBool::new(false);
@@ -50,20 +50,12 @@ pub fn locate_native_audio(image: &Image) -> Result<NativeAudioTargets, String> 
         }
     }
 
-    // Expand callees through tiny LLVM outlined thunks (size <= 0x40) so
-    // `ensure_sound_thread` and `Sender::<Command>::send` are always reached.
-    let callees_through_thunks = |func: usize| -> HashSet<usize> {
-        let mut set: HashSet<usize> = external_callees_of(image, func).into_iter().collect();
-        let direct: Vec<usize> = set.iter().copied().collect();
-        for c in direct {
-            if image.function_bounds(c).is_some_and(|(s, e)| e - s <= 0x40) {
-                for sub in external_callees_of(image, c) {
-                    set.insert(sub);
-                }
-            }
-        }
-        set
+    let through_small = Callees {
+        own: Own::Dropped(Follow::SmallCallees),
+        ..Callees::DIRECT
     };
+    let callees_through_thunks =
+        |func: usize| -> HashSet<usize> { image.callees(func, through_small).into_iter().collect() };
 
     // Soundboard & soundmoji players share `ensure_sound_thread` and `Sender::<Command>::send`
     // with `play_bundled_core`, whereas generic runtime helpers in `S0` do not.

@@ -2,15 +2,13 @@ use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::{Mnemonic, OpKind};
+use iced_x86::Mnemonic;
 
-use super::locate::{
-    external_callees_of, last_external_b, read_u32, read_vtable_fn, x86_body, x86_calls, x86_entry, x86_has_immediate,
-};
+use super::locate::{OUTSIDE_CALLS, last_external_b, read_u32, x86_body, x86_entry, x86_has_immediate};
 use crate::api::settings_model;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Image, SMALL_CALLEE_MAX_BYTES, Slots};
 
 static BLUR_NSFW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
@@ -19,15 +17,7 @@ pub fn locate_blur_nsfw(image: &Image) -> Result<usize, String> {
     if checks.is_empty() {
         return Err("forwarding.rs:44 not found".to_owned());
     }
-    let callees = |func: usize| -> Vec<usize> {
-        if image.arm64 {
-            return external_callees_of(image, func);
-        }
-        image
-            .function_bounds(func)
-            .map(|(start, end)| x86_calls(image, start, end))
-            .unwrap_or_default()
-    };
+    let callees = |func: usize| image.callees(func, OUTSIDE_CALLS);
     let tail = |func: usize| -> Option<usize> {
         if image.arm64 {
             return last_external_b(image, func);
@@ -36,13 +26,7 @@ pub fn locate_blur_nsfw(image: &Image) -> Result<usize, String> {
         body.iter()
             .rev()
             .find(|ins| ins.mnemonic() == Mnemonic::Jmp)
-            .and_then(|ins| match ins.op0_kind() {
-                OpKind::NearBranch64 => Some(ins.near_branch_target() as usize),
-                OpKind::Memory if ins.is_ip_rel_memory_operand() => {
-                    read_vtable_fn(image, ins.ip_rel_memory_address() as usize)
-                }
-                _ => None,
-            })
+            .and_then(|ins| image.branch_target(ins, Slots::InImage))
             .filter(|&target| target < start || target >= end)
     };
     let returns_reasons = |leaf: usize| -> bool {
@@ -75,7 +59,9 @@ pub fn locate_blur_nsfw(image: &Image) -> Result<usize, String> {
                 if !seen.insert(callee) {
                     continue;
                 }
-                if image.function_bounds(callee).is_some_and(|(s, e)| e - s <= 0x40)
+                if image
+                    .function_bounds(callee)
+                    .is_some_and(|(s, e)| e - s <= SMALL_CALLEE_MAX_BYTES)
                     && tail(callee).is_some_and(returns_reasons)
                 {
                     hits.insert(callee);

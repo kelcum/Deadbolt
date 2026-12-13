@@ -403,7 +403,7 @@ mod native {
     use crate::utils::arguments;
     use crate::utils::arm64::{self, Addressing, Ins};
     use crate::utils::hook::Hook;
-    use crate::utils::image::Image;
+    use crate::utils::image::{Arm64Rule, Arm64Thunks, Callees, Image};
 
     const OPTIONS_LIMIT: usize = 0x1000;
     const SPAWN_ARGUMENTS: usize = 6;
@@ -970,55 +970,13 @@ mod native {
         }
     }
 
-    fn callees(image: &Image, function: usize) -> Vec<usize> {
-        let Some((start, end)) = image.function_bounds(function) else {
-            return Vec::new();
-        };
-        let direct: Vec<usize> = image
-            .calls_in(start, end)
-            .into_iter()
-            .map(|(_, target)| target)
-            .filter(|target| !(start..end).contains(target))
-            .collect();
-        if !image.arm64 {
-            return direct;
-        }
-        // Unwrap LLVM AArch64 outlined tail-call helpers (tiny functions without a prologue ending in `b target`).
-        let mut out = Vec::with_capacity(direct.len());
-        for target in direct {
-            out.push(target);
-            if let Some((from, to)) = image.function_bounds(target).filter(|&(from, _)| from == target)
-                && to - from <= 48
-            {
-                let insns = decoded_arm64(image, from, to);
-                let has_prologue = insns.iter().any(|&(_, _, ins)| {
-                    matches!(
-                        ins,
-                        Ins::Add {
-                            rd: 31,
-                            rn: 31,
-                            imm,
-                            flags: false,
-                        } if imm < 0
-                    ) || matches!(
-                        ins,
-                        Ins::StorePair {
-                            rn: 31,
-                            mode: Addressing::PreIndex,
-                            ..
-                        }
-                    )
-                });
-                if !has_prologue
-                    && let Some(&(_, _, Ins::B(dest))) = insns.last()
-                    && !(from..to).contains(&dest)
-                {
-                    out.push(dest);
-                }
-            }
-        }
-        out
-    }
+    const CALLEES: Callees = Callees {
+        arm64: Arm64Rule {
+            thunks: Arm64Thunks::LookedThrough,
+            ..Callees::DIRECT.arm64
+        },
+        ..Callees::OUTSIDE_DIRECT
+    };
 
     fn decoded(image: &Image, start: usize, end: usize) -> Vec<Instruction> {
         let code = image.read(start, end - start).unwrap_or_default();
@@ -2479,8 +2437,8 @@ mod native {
             .flat_map(|at| image.lea_refs(at))
             .collect();
         for &route in &routes {
-            for send_bytes in callees(image, route) {
-                let mut candidates_fn = callees(image, send_bytes);
+            for send_bytes in image.callees(route, CALLEES) {
+                let mut candidates_fn = image.callees(send_bytes, CALLEES);
                 // Only inspect `send_bytes` directly if it isn't a tiny outlined vtable-load snippet.
                 if !image.arm64
                     || image
@@ -2528,7 +2486,9 @@ mod native {
                                 .call_refs(boxer)
                                 .into_iter()
                                 .filter_map(|site| image.function_start(site))
-                                .filter(|&wrapper| matches!(callees(image, wrapper)[..], [only] if only == boxer))
+                                .filter(
+                                    |&wrapper| matches!(image.callees(wrapper, CALLEES)[..], [only] if only == boxer),
+                                )
                                 .map(|wrapper| (wrapper, vtable)),
                         );
                     }
@@ -2544,7 +2504,8 @@ mod native {
         let reply = reply_field(image, poll)?;
         // The future's drop frees the boxed send future, then the arguments.
         let box_drop = if image.arm64 {
-            let mut found: Vec<usize> = callees(image, word(vtable).unwrap_or_default())
+            let mut found: Vec<usize> = image
+                .callees(word(vtable).unwrap_or_default(), CALLEES)
                 .into_iter()
                 .filter(|&target| {
                     let Some((from, to)) = image.function_bounds(target).filter(|&(from, _)| from == target) else {
@@ -2575,7 +2536,7 @@ mod native {
                 _ => return Err(format!("Box drop not unique ({} matches)", found.len())),
             }
         } else {
-            match callees(image, word(vtable).unwrap_or_default())[..] {
+            match image.callees(word(vtable).unwrap_or_default(), CALLEES)[..] {
                 [box_drop, _] => box_drop,
                 ref found => return Err(format!("Box drop not found ({} calls)", found.len())),
             }
@@ -2590,7 +2551,8 @@ mod native {
             .flat_map(|at| image.lea_refs(at))
             .collect();
         let send_poll = function(image, "send poll", send_poll)?;
-        let mut errors: Vec<usize> = callees(image, send_poll)
+        let mut errors: Vec<usize> = image
+            .callees(send_poll, CALLEES)
             .into_iter()
             .filter(|&target| {
                 let Some((start, end)) = image.function_bounds(target).filter(|&(start, _)| start == target) else {
@@ -2676,7 +2638,7 @@ mod native {
                             .collect()
                     };
                     let mut out = scan_memcpy(start, end);
-                    for target in callees(image, start) {
+                    for target in image.callees(start, CALLEES) {
                         if let Some((from, to)) = image.function_bounds(target).filter(|&(from, _)| from == target)
                             && to - from <= 32
                         {
@@ -2753,7 +2715,10 @@ mod native {
             .flat_map(|at| image.lea_refs(at))
             .collect();
         let builder = function(image, "header builder", builder)?;
-        let header_map = *callees(image, builder).first().ok_or("HeaderMap::new not found")?;
+        let header_map = *image
+            .callees(builder, CALLEES)
+            .first()
+            .ok_or("HeaderMap::new not found")?;
         let mut inserts: Vec<usize> = [&b"X-Installation-ID"[..], b"X-Fingerprint"]
             .into_iter()
             .flat_map(|name| image.find(name))
@@ -2796,7 +2761,7 @@ mod native {
             "external streaming poll",
             image.column_refs(b"external_streaming.rs", 22),
         )?;
-        let calls = callees(image, streaming);
+        let calls = image.callees(streaming, CALLEES);
         let execute = match calls.iter().position(|&target| target == box_drop) {
             Some(at) if at > 0 => calls[at - 1],
             _ => return Err("Client::execute not found".to_owned()),
@@ -2826,7 +2791,7 @@ mod native {
         let mut drops: Vec<usize> = calls
             .iter()
             .copied()
-            .filter(|&target| match callees(image, target)[..] {
+            .filter(|&target| match image.callees(target, CALLEES)[..] {
                 [map, vec] => calls.contains(&map) && calls.contains(&vec),
                 _ => false,
             })
@@ -2840,16 +2805,19 @@ mod native {
         // hyper's h1 encode calls write_headers (HeaderMap::iter, Iter::next, HeaderName::as_str,
         // Vec::extend) and its title case twin, which starts with the same three. Encode calls extend too.
         let encode = function(image, "hyper encode", image.column_refs(b"h1/role.rs", 13))?;
-        let encode_calls = callees(image, encode);
+        let encode_calls = image.callees(encode, CALLEES);
         let lists: Vec<Vec<usize>> = encode_calls
             .iter()
             .map(|&target| {
-                callees(image, target).into_iter().fold(Vec::new(), |mut calls, call| {
-                    if !calls.contains(&call) {
-                        calls.push(call);
-                    }
-                    calls
-                })
+                image
+                    .callees(target, CALLEES)
+                    .into_iter()
+                    .fold(Vec::new(), |mut calls, call| {
+                        if !calls.contains(&call) {
+                            calls.push(call);
+                        }
+                        calls
+                    })
             })
             .collect();
         let mut writers: Vec<&Vec<usize>> = lists

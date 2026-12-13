@@ -23,7 +23,7 @@ use crate::api::settings_model;
 use crate::components::gpui::{self, Div, Gpui};
 #[cfg(target_os = "macos")]
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image};
 
 static USER_AREA_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CONTROL_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -381,12 +381,13 @@ fn locate_panels(image: &Image) -> Result<(usize, usize, usize), String> {
     let [(render, end)] = renders[..] else {
         return Err(format!("UserPanels render not unique ({} matches)", renders.len()));
     };
-    let code = image
+    image
         .read(render, end - render)
         .ok_or("UserPanels render outside the image")?;
-    let calls: Vec<usize> = iced_x86::Decoder::with_ip(64, code, render as u64, iced_x86::DecoderOptions::NONE)
+    let calls: Vec<usize> = image
+        .branches(render, end, Callees::CODE_CALLS)
         .into_iter()
-        .filter_map(|ins| gpui::call_target(image, &ins))
+        .map(|(_, target)| target)
         .collect();
     let mut latest: Vec<usize> = Vec::new();
     for &target in calls.iter().rev() {
@@ -408,23 +409,6 @@ fn locate_panels(image: &Image) -> Result<(usize, usize, usize), String> {
         .ok_or_else(|| "no call in the UserPanels render has callers only there".to_owned())
 }
 
-fn calls(image: &Image, start: usize, end: usize) -> Vec<usize> {
-    if image.arm64 {
-        return image
-            .calls_in(start, end)
-            .into_iter()
-            .map(|(_, target)| target)
-            .collect();
-    }
-    let Some(code) = image.read(start, end - start) else {
-        return Vec::new();
-    };
-    iced_x86::Decoder::with_ip(64, code, start as u64, iced_x86::DecoderOptions::NONE)
-        .into_iter()
-        .filter_map(|ins| gpui::call_target(image, &ins))
-        .collect()
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Inline {
     control: usize,
@@ -438,10 +422,11 @@ fn locate_inline(image: &Image) -> Result<Inline, String> {
     let (start, end) = image
         .function_bounds(row)
         .ok_or_else(|| format!("no function around the account row at {row:#x}"))?;
-    let children: BTreeSet<usize> = calls(image, start, end)
+    let children: BTreeSet<usize> = image
+        .branches(start, end, Callees::CODE_CALLS)
         .windows(2)
-        .filter(|pair| pair[0] == control)
-        .map(|pair| pair[1])
+        .filter(|pair| pair[0].1 == control)
+        .map(|pair| pair[1].1)
         .collect();
     let [child] = children.iter().copied().collect::<Vec<_>>()[..] else {
         return Err(format!(
@@ -455,15 +440,19 @@ fn locate_inline(image: &Image) -> Result<Inline, String> {
         .ok_or_else(|| format!("account row child {child:#x} is not a function start"))?;
     let pools = image.functions_at_column(b"leyline/src/box_pool.rs", 47);
     // Newer builds may turn the argument into a child in a call of its own first.
-    let Some((make_mut, push)) = calls(image, start, end).windows(2).take(2).find_map(|pair| {
-        let make_mut = match image.calls_in(pair[0], pair[0] + 5)[..] {
-            [(at, target)] if at == pair[0] => target,
-            _ => pair[0],
+    let calls = image.branches(start, end, Callees::CODE_CALLS);
+    let Some((make_mut, push)) = calls.windows(2).take(2).find_map(|pair| {
+        let &[(_, first), (_, second)] = pair else {
+            return None;
+        };
+        let make_mut = match image.calls_in(first, first + 5)[..] {
+            [(at, target)] if at == first => target,
+            _ => first,
         };
         pools
             .iter()
             .any(|&(start, _)| start == make_mut)
-            .then_some((make_mut, pair[1]))
+            .then_some((make_mut, second))
     }) else {
         return Err(format!(
             "account row child {child:#x} does not start with box_pool make_mut"

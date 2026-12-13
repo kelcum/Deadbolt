@@ -21,7 +21,7 @@ use crate::components::gpui::{self, Gpui};
 use crate::utils::arguments::Abi;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image};
 use crate::utils::sys::is_plausible_ptr;
 
 static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -235,9 +235,10 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
                 })
                 .unwrap_or_default()
         };
-        let mut callees: Vec<usize> = decode(from, to - from)
-            .iter()
-            .filter_map(|ins| gpui::call_target(image, ins))
+        let mut callees: Vec<usize> = image
+            .branches(from, to, Callees::CODE_CALLS)
+            .into_iter()
+            .map(|(_, target)| target)
             .collect();
         callees.sort_unstable();
         callees.dedup();

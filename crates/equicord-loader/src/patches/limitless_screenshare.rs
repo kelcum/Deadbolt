@@ -2,12 +2,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{Mnemonic, OpKind, Register};
 
-use super::locate::{functions_referencing, read_u32, x86_body, x86_calls, x86_entry, x86_has_immediate};
+use super::locate::{functions_referencing, read_u32, x86_body, x86_entry, x86_has_immediate};
 use crate::api::settings_model;
 use crate::components::gpui;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image};
 
 static SCREENSHARE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
@@ -20,8 +20,7 @@ pub fn locate_limitless_screenshare(image: &Image) -> Result<usize, String> {
             let Some(((os, oe), _)) = x86_body(image, *owner) else {
                 continue;
             };
-            let calls = image.calls_in(os, oe).into_iter().map(|(_, target)| target);
-            for callee in calls.chain(x86_calls(image, os, oe)) {
+            for (_, callee) in image.branches(os, oe, Callees::DIRECT_AND_SLOT_CALLS) {
                 let Some((_, code)) = x86_body(image, callee) else {
                     continue;
                 };

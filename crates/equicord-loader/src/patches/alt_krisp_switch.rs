@@ -5,13 +5,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use iced_x86::{MemorySize, Mnemonic, OpKind, Register};
 
 use super::locate::{
-    address_loads, external_callees_of, functions_referencing, last_external_b, lea_sites_in, read_u32, read_vtable_fn,
-    x86_body, x86_calls, x86_code, x86_entry,
+    BL_CALLS, address_loads, external_callees_of, functions_referencing, last_external_b, lea_sites_in, read_u32,
+    x86_body, x86_code, x86_entry,
 };
 use crate::api::settings_model;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image, Slots};
 
 static ALT_KRISP_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static VOICE_PROC_PATCH_FN: AtomicUsize = AtomicUsize::new(0);
@@ -23,30 +23,12 @@ pub struct AltKrispSwitchTargets {
     pub on_change_is_call_mut: bool,
 }
 
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-fn external_bl_targets(image: &Image, func: usize) -> Vec<usize> {
-    let Some((s, e)) = image.function_bounds(func) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    let mut pc = s;
-    while pc + 4 <= e {
-        if let Some(w) = read_u32(image, pc)
-            && let Ins::Bl(target) = arm64::decode(w, pc)
-        {
-            out.push(target);
-        }
-        pc += 4;
-    }
-    out
-}
-
 /// Follow up to 3 closure-vtable tail-branch wrappers (stopping once a function
 /// makes `BL` calls or has no external tail `B`).
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn follow_wrapper_tail_b(image: &Image, mut func: usize) -> usize {
     for _ in 0..4 {
-        if !external_bl_targets(image, func).is_empty() {
+        if !image.callees(func, BL_CALLS).is_empty() {
             break;
         }
         if let Some(next) = last_external_b(image, func) {
@@ -84,31 +66,28 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
     let voice_fns = functions_referencing(image, b"voice processing");
     if !image.arm64 {
         let mut handlers = Vec::new();
-        for (cs, ce) in x86_calls(image, start_pc, end_pc)
+        for (cs, ce) in image
+            .branches(start_pc, end_pc, Callees::CALLS)
             .into_iter()
+            .map(|(_, callee)| callee)
             .filter(|callee| !(rs..re).contains(callee))
             .filter_map(|callee| image.function_bounds(callee))
         {
             for (_, vt) in address_loads(image, cs, ce) {
-                let Some(call_mut) = read_vtable_fn(image, vt + 32) else {
+                let Some(call_mut) = image.slot(vt + 32, Slots::InImage) else {
                     continue;
                 };
                 let jump = x86_code(image, call_mut, call_mut + 0x20)
                     .into_iter()
                     .take_while(|ins| !matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Ret))
                     .find(|ins| ins.mnemonic() == Mnemonic::Jmp);
-                let target = jump.and_then(|ins| match ins.op0_kind() {
-                    OpKind::NearBranch64 => Some(ins.near_branch_target() as usize),
-                    OpKind::Memory if ins.is_ip_rel_memory_operand() => {
-                        read_vtable_fn(image, ins.ip_rel_memory_address() as usize)
-                    }
-                    _ => None,
-                });
+                let target = jump.and_then(|ins| image.branch_target(&ins, Slots::InImage));
                 if let Some(target) = target.filter(|&t| t >= call_mut + 0x20 || t < call_mut) {
                     handlers.push((target, false));
                 } else if image
-                    .function_bounds(call_mut)
-                    .is_some_and(|(s, e)| x86_calls(image, s, e).iter().any(|f| voice_fns.contains(f)))
+                    .callees(call_mut, Callees::CALLS)
+                    .iter()
+                    .any(|f| voice_fns.contains(f))
                 {
                     handlers.push((call_mut, true));
                 }
@@ -123,13 +102,11 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
             ));
         };
         let set_nc = image
-            .function_bounds(popout_switch_on_change)
-            .and_then(|(s, e)| x86_calls(image, s, e).last().copied())
+            .callees(popout_switch_on_change, Callees::CALLS)
+            .last()
+            .copied()
             .ok_or("popout switch on_change makes no call")?;
-        let nc_callees: HashSet<usize> = image
-            .function_bounds(set_nc)
-            .map(|(s, e)| x86_calls(image, s, e).into_iter().collect())
-            .unwrap_or_default();
+        let nc_callees: HashSet<usize> = image.callees(set_nc, Callees::CALLS).into_iter().collect();
         // The patch setter is the `voice processing` sibling whose closure reads the 4-byte patch by value.
         let patch_fns: Vec<usize> = voice_fns
             .iter()
@@ -137,13 +114,15 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
             .filter(|&f| f != set_nc)
             .filter(|&f| {
                 image.function_bounds(f).is_some_and(|(s, e)| {
-                    x86_calls(image, s, e)
+                    image
+                        .callees(f, Callees::CALLS)
                         .into_iter()
                         .filter(|c| nc_callees.contains(c))
                         .count()
                         >= 8
                         && address_loads(image, s, e).into_iter().any(|(_, vt)| {
-                            read_vtable_fn(image, vt + 32)
+                            image
+                                .slot(vt + 32, Slots::InImage)
                                 .and_then(|body| x86_body(image, body))
                                 .is_some_and(|(_, code)| {
                                     code.iter().any(|ins| {
@@ -188,11 +167,11 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
         };
         for (_, vt) in address_loads(image, cs, ce) {
             // Closure vtable slot 4 (+0x20) is `FnMut::call_mut`.
-            if let Some(call_mut) = read_vtable_fn(image, vt + 32)
+            if let Some(call_mut) = image.slot(vt + 32, Slots::InImage)
                 && image.function_bounds(call_mut).is_some()
             {
                 let target = follow_wrapper_tail_b(image, call_mut);
-                if external_bl_targets(image, target).iter().any(|f| voice_fns.contains(f)) {
+                if image.callees(target, BL_CALLS).iter().any(|f| voice_fns.contains(f)) {
                     switch_handlers.push((target, target == call_mut));
                 }
             }
@@ -207,7 +186,7 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
         ));
     };
 
-    let bls = external_bl_targets(image, popout_switch_on_change);
+    let bls = image.callees(popout_switch_on_change, BL_CALLS);
     let set_nc = *bls
         .get(1)
         .or(bls.last())
@@ -257,7 +236,8 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
                             >= 10
                         && image.function_bounds(f).is_some_and(|(s, e)| {
                             address_loads(image, s, e).into_iter().any(|(_, vt)| {
-                                read_vtable_fn(image, vt + 32)
+                                image
+                                    .slot(vt + 32, Slots::InImage)
                                     .and_then(|body| image.function_bounds(body))
                                     .is_some_and(|(bs, be)| {
                                         (bs..be).step_by(4).any(|pc| {
