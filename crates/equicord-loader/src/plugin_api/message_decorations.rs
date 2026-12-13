@@ -10,6 +10,7 @@
 
 use core::ffi::c_void;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -728,28 +729,62 @@ fn on_message_slot_right_click(arg: &'static str, _app: *mut c_void) {
     dispatch_message_slot_event("equicord:extension-context", arg);
 }
 
-fn on_toggle_collapsed_deleted(arg: &'static str, app: *mut c_void) {
-    if let Ok(msg_id) = arg.parse::<u64>() {
-        crate::api::state::toggle_deleted_collapsed(msg_id);
-        Gpui::notify_current_view(app);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MessageId(u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ChannelId(NonZeroU64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RowClick {
+    message: MessageId,
+    channel: Option<ChannelId>,
+}
+
+impl RowClick {
+    fn of_row(message: MessageId, channel: u64) -> RowClick {
+        RowClick {
+            message,
+            channel: NonZeroU64::new(channel).map(ChannelId),
+        }
+    }
+
+    fn words(self) -> [u64; 2] {
+        [self.message.0, self.channel.map_or(0, |channel| channel.0.get())]
+    }
+
+    fn from_words([message, channel]: [u64; 2]) -> RowClick {
+        RowClick::of_row(MessageId(message), channel)
     }
 }
 
-fn on_edit_history_click(arg: &'static str, _app: *mut c_void) {
-    let mut parts = arg.split('\x1f');
-    let (Some(msg_id), Some(ch_id)) = (parts.next(), parts.next()) else {
-        return;
-    };
+fn attach_row_click(g: &Gpui, div: gpui::Div, click: RowClick, handler: fn([u64; 2], *mut c_void)) -> gpui::Div {
+    g.attach_left_click_ids(div, click.words(), handler)
+}
+
+fn on_toggle_collapsed_deleted(words: [u64; 2], app: *mut c_void) {
+    crate::api::state::toggle_deleted_collapsed(RowClick::from_words(words).message.0);
+    Gpui::notify_current_view(app);
+}
+
+fn on_edit_history_click(words: [u64; 2], _app: *mut c_void) {
+    crate::bridge::dispatch_event(
+        "equicord:extension-click",
+        edit_history_payload(RowClick::from_words(words)),
+    );
+}
+
+fn edit_history_payload(click: RowClick) -> serde_json::Value {
     let mut payload = json!({
         "slot": "message_edit_history",
         "owner": "MessageLogger",
         "id": "open-history-modal",
-        "messageId": msg_id,
+        "messageId": click.message.0.to_string(),
     });
-    if !ch_id.is_empty() && ch_id != "0" {
-        payload["channelId"] = json!(ch_id);
+    if let Some(channel) = click.channel {
+        payload["channelId"] = json!(channel.0.to_string());
     }
-    crate::bridge::dispatch_event("equicord:extension-click", payload);
+    payload
 }
 
 /// Split a diff segment's text into word/whitespace runs so GPUI `flex_wrap: Wrap` wraps
@@ -788,13 +823,7 @@ fn split_diff_chunks(text: &str) -> Vec<&str> {
 /// Build native GPUI inline edit history lines with exact Original Equicord `messageLogger.css`
 /// diff colors (`#85e89d` added green, `#f47068` removed red, 80% brightness unchanged gray)
 /// and a clickable `(edited)` marker opening `HistoryModal`.
-fn render_edit_history_lines(
-    g: &Gpui,
-    lines: &[crate::api::state::EditHistoryLine],
-    row_msg_id: u64,
-    row_ch_id: u64,
-) -> gpui::Div {
-    let click_arg = intern(&format!("{row_msg_id}\x1f{row_ch_id}"));
+fn render_edit_history_lines(g: &Gpui, lines: &[crate::api::state::EditHistoryLine], click: RowClick) -> gpui::Div {
     let mut col = g.style(g.flex_col(g.flex(g.div())), |style| {
         style.width(1.0);
         style.px::<1>(style.layout.padding + 24, 72.0); // align with message body column
@@ -839,7 +868,7 @@ fn render_edit_history_lines(
                 style.px::<4>(style.layout.corner_radii, 3.0);
             });
             let marker = g.hover_background(marker, [0.0, 0.0, 1.0, 0.06]);
-            let marker = g.attach_left_click(marker, click_arg, on_edit_history_click);
+            let marker = attach_row_click(g, marker, click, on_edit_history_click);
             let marker = g.child(marker, g.text(suffix_label, 12.0, 400.0, [0.61, 0.06, 0.56, 1.0]));
             row = g.child(row, marker);
         }
@@ -994,7 +1023,6 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
         }
         if ov.deleted && ov.collapsed && !ov.collapsed_expanded {
             let g = Gpui;
-            let toggle_arg = intern(&row_msg_id.to_string());
             let mut bar = g.style(g.flex(g.div()), |style| {
                 style.width(1.0);
                 style.px::<1>(style.layout.padding + 24, 72.0);
@@ -1004,7 +1032,12 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
                 style.put(style.layout.align_items, 4u8);
             });
             bar = g.hover_background(bar, [0.0, 0.0, 1.0, 0.04]);
-            bar = g.attach_left_click(bar, toggle_arg, on_toggle_collapsed_deleted);
+            bar = attach_row_click(
+                &g,
+                bar,
+                RowClick::of_row(MessageId(row_msg_id), row_ch_id),
+                on_toggle_collapsed_deleted,
+            );
             bar = g.child(bar, g.text("1 deleted message", 13.0, 500.0, [0.0, 0.85, 0.61, 0.9]));
             bar = g.child(bar, g.text("— Show message", 13.0, 400.0, [0.61, 0.06, 0.62, 1.0]));
             let mut wrap = g.style(g.flex_col(g.flex(g.div())), |style| {
@@ -1243,7 +1276,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
             if !ov.edit_lines.is_empty() {
                 outer = g.child(
                     outer,
-                    render_edit_history_lines(&g, &ov.edit_lines, row_msg_id, row_ch_id),
+                    render_edit_history_lines(&g, &ov.edit_lines, RowClick::of_row(MessageId(row_msg_id), row_ch_id)),
                 );
             }
             if ov.content.is_some() || ov.embed_title.is_some() || ov.embed_description.is_some() {
@@ -1613,6 +1646,67 @@ mod tests {
             meta,
             hidden: false,
         }
+    }
+
+    #[test]
+    fn a_row_click_comes_back_from_its_listener_words_unchanged() {
+        let with_channel = RowClick {
+            message: MessageId(1234),
+            channel: NonZeroU64::new(5678).map(ChannelId),
+        };
+        assert_eq!(with_channel.words(), [1234, 5678]);
+        assert_eq!(RowClick::from_words([1234, 5678]), with_channel);
+        let without_channel = RowClick {
+            message: MessageId(1234),
+            channel: None,
+        };
+        assert_eq!(without_channel.words(), [1234, 0]);
+        assert_eq!(RowClick::from_words([1234, 0]), without_channel);
+    }
+
+    #[test]
+    fn edit_history_click_names_the_message_and_its_channel() {
+        assert_eq!(
+            edit_history_payload(RowClick::of_row(MessageId(1234), 5678)),
+            json!({
+                "slot": "message_edit_history",
+                "owner": "MessageLogger",
+                "id": "open-history-modal",
+                "messageId": "1234",
+                "channelId": "5678",
+            })
+        );
+        assert_eq!(
+            edit_history_payload(RowClick::of_row(MessageId(1234), 0)),
+            json!({
+                "slot": "message_edit_history",
+                "owner": "MessageLogger",
+                "id": "open-history-modal",
+                "messageId": "1234",
+            })
+        );
+        assert_eq!(
+            edit_history_payload(RowClick::of_row(MessageId(1_300_000_000_000_000_001), 0)),
+            json!({
+                "slot": "message_edit_history",
+                "owner": "MessageLogger",
+                "id": "open-history-modal",
+                "messageId": "1300000000000000001",
+            })
+        );
+        assert_eq!(
+            edit_history_payload(RowClick::of_row(
+                MessageId(1_300_000_000_000_000_001),
+                1_300_000_000_000_000_003
+            )),
+            json!({
+                "slot": "message_edit_history",
+                "owner": "MessageLogger",
+                "id": "open-history-modal",
+                "messageId": "1300000000000000001",
+                "channelId": "1300000000000000003",
+            })
+        );
     }
 
     #[test]
