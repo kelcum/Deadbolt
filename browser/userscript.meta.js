@@ -5,7 +5,7 @@
 // @author          kelcum (https://github.com/kelcum)
 // @namespace       https://github.com/kelcum/Deadbolt
 // @supportURL      https://github.com/kelcum/Deadbolt
-// @icon            https://raw.githubusercontent.com/kelcum/Deadbolt/refs/heads/main/browser/icon.png
+// @icon            https://raw.githubusercontent.com/kelcum/Deadbolt/refs/heads/main/browser/icons/icon-256.png
 // @license         GPL-3.0
 // @match           *://*.discord.com/*
 // @grant           GM_xmlhttpRequest

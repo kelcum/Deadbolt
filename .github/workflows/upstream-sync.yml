@@ -7,6 +7,7 @@ on:
 permissions:
     contents: write
     actions: write
+    checks: read
 
 concurrency:
     group: upstream-sync
@@ -43,10 +44,12 @@ jobs:
                       exit 0
                   fi
                   if ! git merge --no-ff --no-edit upstream/main; then
-                      if git diff --name-only --diff-filter=U | grep -qx README.md; then
-                          git checkout --ours -- README.md
-                          git add README.md
-                      fi
+                      for f in README.md browser/userscript.meta.js; do
+                          if git diff --name-only --diff-filter=U | grep -qx "$f"; then
+                              git checkout --ours -- "$f"
+                              git add "$f"
+                          fi
+                      done
                       left=$(git diff --name-only --diff-filter=U)
                       if [ -n "$left" ]; then
                           {
@@ -55,7 +58,21 @@ jobs:
                               echo "$left"
                               echo '```'
                           } >> "$GITHUB_STEP_SUMMARY"
-                          echo "::error::Equicord merge conflicts in: $(echo $left)"
+                          files=$(echo $left)
+                          prev_run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/upstream-sync.yml/runs?status=completed&per_page=1" --jq '.workflow_runs[0].id // empty')
+                          prev=""
+                          if [ -n "$prev_run" ]; then
+                              for job in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prev_run/jobs" --jq '.jobs[].id'); do
+                                  prev="$prev$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" --jq '.[].message')"
+                              done
+                          fi
+                          if echo "$prev" | grep -qxF "Equicord merge conflicts in: $files"; then
+                              echo "::warning::Equicord merge conflicts in: $files"
+                              echo "Same conflicts as the last run, already reported, so this run does not fail again." >> "$GITHUB_STEP_SUMMARY"
+                              echo "behind=0" >> "$GITHUB_OUTPUT"
+                              exit 0
+                          fi
+                          echo "::error::Equicord merge conflicts in: $files"
                           exit 1
                       fi
                       git commit --no-edit
