@@ -1239,7 +1239,7 @@
                         slot,
                         target: tgt,
                         id: itemId,
-                        meta: meta ?? {},
+                        meta: typeof meta?.onContextMenu === "function" ? { ...meta, contextMenu: true } : meta ?? {},
                     })));
                     if (res.error !== undefined) throw new Error(res.error);
                     const prev = extensionHandlers.get(key);

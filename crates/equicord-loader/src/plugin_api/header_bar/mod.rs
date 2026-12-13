@@ -130,7 +130,7 @@ extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
     if orig[0] == 0 {
         return;
     }
-    let entries = crate::plugin_api::extensions::visible_for_slot("header_bar");
+    let entries = crate::plugin_api::extensions::visible_by_priority("header_bar");
     #[cfg(windows)]
     let registered = crate::plugin_api::header_bar::registry::channel_toolbar_buttons();
     #[cfg(not(windows))]

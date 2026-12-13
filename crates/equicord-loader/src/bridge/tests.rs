@@ -7743,6 +7743,30 @@ equicord.definePlugin({
 }
 
 #[test]
+fn a_slot_button_with_on_context_menu_is_registered_as_right_clickable() {
+    let mut rig = Rig::new();
+    let body = r##"
+equicord.definePlugin({
+    name: "SlotContextMenuTest",
+    description: "Registers a button with a right-click handler",
+    start() {
+        this._remove = equicord.ui.chatBox.add("ctx-btn", { label: "Ctx", onContextMenu() {} });
+    },
+    stop() {
+        this._remove?.();
+    },
+});
+"##;
+    rig.load("SlotContextMenuTest", body);
+    let entry = crate::plugin_api::extensions::visible_for_slot("chat_button")
+        .into_iter()
+        .find(|e| e.owner == "SlotContextMenuTest");
+    rig.disable("SlotContextMenuTest");
+    plugins::unregister("SlotContextMenuTest");
+    assert_eq!(entry.map(|e| e.meta["contextMenu"].clone()), Some(json!(true)));
+}
+
+#[test]
 fn final_five_ui_slots_onclick_dispatch_and_cleanup() {
     let mut rig = Rig::new();
     let body = r##"

@@ -639,6 +639,13 @@ declare namespace Equicord {
         iconOnly?: boolean;
         /** Context-menu danger styling shorthand (equivalent to color: "danger"). */
         danger?: boolean;
+        /** headerBar: the title bar ("headerbar", the default) or the channel toolbar ("channeltoolbar"). */
+        location?: "headerbar" | "channeltoolbar";
+        /** chatBox: only the main chat ("main"), or the main chat and the thread sidebar ("any"). Every composer when unset. */
+        chat?: "main" | "any";
+        /** userArea: the red or orange glow Discord gives a muted or deafened button. */
+        redGlow?: boolean;
+        orangeGlow?: boolean;
         disabled?: boolean;
         slash?: boolean;
         contextMenu?: boolean;

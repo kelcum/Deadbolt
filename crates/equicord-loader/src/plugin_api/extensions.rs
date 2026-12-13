@@ -255,6 +255,16 @@ pub fn visible_for_slot(slot: &str) -> Vec<ExtensionEntry> {
     found
 }
 
+/// The visible entries of `slot`, lowest `priority` first, ties in registry order.
+pub fn visible_by_priority(slot: &str) -> Vec<ExtensionEntry> {
+    let mut entries = visible_for_slot(slot);
+    entries.sort_by(|a, b| {
+        let priority = |entry: &ExtensionEntry| entry.meta["priority"].as_f64().unwrap_or(0.0);
+        priority(a).total_cmp(&priority(b))
+    });
+    entries
+}
+
 /// The visible entries of each of `slots` that pass `keep`, in registry order, from one registry read.
 /// `keep` runs under the read lock, so it must not call back into the registry or into Phoenix.
 pub fn visible_matching<const N: usize>(
@@ -407,6 +417,29 @@ mod tests {
         set_hidden("message_decoration", owner, "keep-f", false);
         clear_owner(owner);
         assert!(visible_matching(slots, keep).iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn user_area_entries_come_lowest_priority_first_with_ties_in_registry_order() {
+        let _lock = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let owner = "ExtPriorityPlugin";
+        for (id, meta) in [
+            ("right", json!({ "priority": 30 })),
+            ("first-zero", json!({})),
+            ("left", json!({ "priority": -5 })),
+            ("second-zero", json!({ "priority": 0 })),
+        ] {
+            register(owner, "user_area", "", id, meta).unwrap();
+        }
+        let order: Vec<String> = visible_by_priority("user_area")
+            .into_iter()
+            .filter(|e| e.owner == owner)
+            .map(|e| e.id)
+            .collect();
+        clear_owner(owner);
+        assert_eq!(order, ["left", "first-zero", "second-zero", "right"]);
     }
 
     #[test]
