@@ -14,7 +14,7 @@ use std::sync::RwLock;
 #[cfg(not(test))]
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const MAX_USERS: usize = 4096;
 const MAX_PRESENCES: usize = 2048;
@@ -333,10 +333,10 @@ fn record_guild(state: &mut ClientState, guild: &Value) {
         }
     }
     let mut push_channel = |ch: &Value| {
-        if let Some(cid) = ch.get("id").and_then(Value::as_str) {
-            if !channel_ids.iter().any(|v| v.as_str() == Some(cid)) {
-                channel_ids.push(Value::String(cid.to_owned()));
-            }
+        if let Some(cid) = ch.get("id").and_then(Value::as_str)
+            && !channel_ids.iter().any(|v| v.as_str() == Some(cid))
+        {
+            channel_ids.push(Value::String(cid.to_owned()));
         }
         record_channel(state, ch, Some(gid));
     };
@@ -380,15 +380,15 @@ fn record_guild(state: &mut ClientState, guild: &Value) {
             .or_else(|| existing.as_ref().and_then(|e| e.get(key)))
     };
     let array_field = |key: &str| -> Value {
-        if let Some(arr) = guild.get(key).and_then(Value::as_array) {
-            if !arr.is_empty() || !is_partial {
-                return Value::Array(arr.clone());
-            }
+        if let Some(arr) = guild.get(key).and_then(Value::as_array)
+            && (!arr.is_empty() || !is_partial)
+        {
+            return Value::Array(arr.clone());
         }
-        if let Some(arr) = partial.and_then(|p| p.get(key)).and_then(Value::as_array) {
-            if !arr.is_empty() {
-                return Value::Array(arr.clone());
-            }
+        if let Some(arr) = partial.and_then(|p| p.get(key)).and_then(Value::as_array)
+            && !arr.is_empty()
+        {
+            return Value::Array(arr.clone());
         }
         existing
             .as_ref()
@@ -471,10 +471,10 @@ fn record_presence(state: &mut ClientState, p: &Value) {
         if let Some(status) = p.get("status").and_then(Value::as_str) {
             state.status = status.to_owned();
         }
-        if let Some(acts) = p.get("activities") {
-            if acts.is_array() {
-                state.self_activities = compact(acts);
-            }
+        if let Some(acts) = p.get("activities")
+            && acts.is_array()
+        {
+            state.self_activities = compact(acts);
         }
     }
     if !state.presences.contains_key(uid) {
@@ -501,10 +501,10 @@ fn record_message(state: &mut ClientState, msg: &Value) {
         record_user(state, author);
     }
     if !state.messages.contains_key(ch) {
-        if state.message_channel_order.len() >= MAX_CHANNELS_TRACKED {
-            if let Some(oldest) = state.message_channel_order.pop_front() {
-                state.messages.remove(&oldest);
-            }
+        if state.message_channel_order.len() >= MAX_CHANNELS_TRACKED
+            && let Some(oldest) = state.message_channel_order.pop_front()
+        {
+            state.messages.remove(&oldest);
         }
         state.message_channel_order.push_back(ch.to_owned());
     }
@@ -546,14 +546,14 @@ pub fn ingest(event: &str, data_json: &str) {
                 state.me = Some(compact(user));
                 record_user(state, user);
             }
-            if let Some(sessions) = data.get("sessions").and_then(Value::as_array) {
-                if let Some(first) = sessions.first() {
-                    if let Some(s) = first.get("status").and_then(Value::as_str) {
-                        state.status = s.to_owned();
-                    }
-                    if let Some(acts) = first.get("activities").filter(|v| v.is_array()) {
-                        state.self_activities = compact(acts);
-                    }
+            if let Some(sessions) = data.get("sessions").and_then(Value::as_array)
+                && let Some(first) = sessions.first()
+            {
+                if let Some(s) = first.get("status").and_then(Value::as_str) {
+                    state.status = s.to_owned();
+                }
+                if let Some(acts) = first.get("activities").filter(|v| v.is_array()) {
+                    state.self_activities = compact(acts);
                 }
             }
             if let Some(users) = data.get("users").and_then(Value::as_array) {
@@ -612,37 +612,30 @@ pub fn ingest(event: &str, data_json: &str) {
             }
         }
         "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
-            if let (Some(gid), Some(role)) = (data.get("guild_id").and_then(Value::as_str), data.get("role")) {
-                if let Some(raw) = state.guilds.get_mut(gid) {
-                    if let Ok(mut g) = serde_json::from_str::<Value>(raw) {
-                        if let Some(roles) = g.get_mut("roles").and_then(Value::as_array_mut) {
-                            let rid = role.get("id").and_then(Value::as_str);
-                            if let Some(existing) =
-                                roles.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == rid)
-                            {
-                                *existing = role.clone();
-                            } else {
-                                roles.push(role.clone());
-                            }
-                            *raw = compact(&g);
-                        }
-                    }
+            if let (Some(gid), Some(role)) = (data.get("guild_id").and_then(Value::as_str), data.get("role"))
+                && let Some(raw) = state.guilds.get_mut(gid)
+                && let Ok(mut g) = serde_json::from_str::<Value>(raw)
+                && let Some(roles) = g.get_mut("roles").and_then(Value::as_array_mut)
+            {
+                let rid = role.get("id").and_then(Value::as_str);
+                if let Some(existing) = roles.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == rid) {
+                    *existing = role.clone();
+                } else {
+                    roles.push(role.clone());
                 }
+                *raw = compact(&g);
             }
         }
         "GUILD_ROLE_DELETE" => {
             if let (Some(gid), Some(rid)) = (
                 data.get("guild_id").and_then(Value::as_str),
                 data.get("role_id").and_then(Value::as_str),
-            ) {
-                if let Some(raw) = state.guilds.get_mut(gid) {
-                    if let Ok(mut g) = serde_json::from_str::<Value>(raw) {
-                        if let Some(roles) = g.get_mut("roles").and_then(Value::as_array_mut) {
-                            roles.retain(|r| r.get("id").and_then(Value::as_str) != Some(rid));
-                            *raw = compact(&g);
-                        }
-                    }
-                }
+            ) && let Some(raw) = state.guilds.get_mut(gid)
+                && let Ok(mut g) = serde_json::from_str::<Value>(raw)
+                && let Some(roles) = g.get_mut("roles").and_then(Value::as_array_mut)
+            {
+                roles.retain(|r| r.get("id").and_then(Value::as_str) != Some(rid));
+                *raw = compact(&g);
             }
         }
         "GUILD_MEMBERS_CHUNK" => {
@@ -652,29 +645,28 @@ pub fn ingest(event: &str, data_json: &str) {
                         record_user(state, u);
                     }
                 }
-                if let Some(gid) = data.get("guild_id").and_then(Value::as_str) {
-                    if let Some(raw) = state.guilds.get_mut(gid) {
-                        if let Ok(mut g) = serde_json::from_str::<Value>(raw) {
-                            if let Some(existing) = g.get_mut("members").and_then(Value::as_array_mut) {
-                                for m in members {
-                                    if existing.len() >= MAX_GUILD_MEMBERS {
-                                        break;
-                                    }
-                                    let uid = m.get("user").and_then(|u| u.get("id")).and_then(Value::as_str);
-                                    if let Some(uid) = uid {
-                                        if let Some(slot) = existing.iter_mut().find(|e| {
-                                            e.get("user").and_then(|u| u.get("id")).and_then(Value::as_str) == Some(uid)
-                                        }) {
-                                            *slot = m.clone();
-                                        } else {
-                                            existing.push(m.clone());
-                                        }
-                                    }
-                                }
-                                *raw = compact(&g);
+                if let Some(gid) = data.get("guild_id").and_then(Value::as_str)
+                    && let Some(raw) = state.guilds.get_mut(gid)
+                    && let Ok(mut g) = serde_json::from_str::<Value>(raw)
+                    && let Some(existing) = g.get_mut("members").and_then(Value::as_array_mut)
+                {
+                    for m in members {
+                        if existing.len() >= MAX_GUILD_MEMBERS {
+                            break;
+                        }
+                        let uid = m.get("user").and_then(|u| u.get("id")).and_then(Value::as_str);
+                        if let Some(uid) = uid {
+                            if let Some(slot) = existing
+                                .iter_mut()
+                                .find(|e| e.get("user").and_then(|u| u.get("id")).and_then(Value::as_str) == Some(uid))
+                            {
+                                *slot = m.clone();
+                            } else {
+                                existing.push(m.clone());
                             }
                         }
                     }
+                    *raw = compact(&g);
                 }
             }
         }
@@ -729,17 +721,13 @@ pub fn ingest(event: &str, data_json: &str) {
             if let (Some(cid), Some(gid)) = (
                 data.get("id").and_then(Value::as_str),
                 data.get("guild_id").and_then(Value::as_str),
-            ) {
-                if let Some(raw) = state.guilds.get_mut(gid) {
-                    if let Ok(mut g) = serde_json::from_str::<Value>(raw) {
-                        if let Some(cids) = g.get_mut("channel_ids").and_then(Value::as_array_mut) {
-                            if !cids.iter().any(|v| v.as_str() == Some(cid)) {
-                                cids.push(Value::String(cid.to_owned()));
-                                *raw = compact(&g);
-                            }
-                        }
-                    }
-                }
+            ) && let Some(raw) = state.guilds.get_mut(gid)
+                && let Ok(mut g) = serde_json::from_str::<Value>(raw)
+                && let Some(cids) = g.get_mut("channel_ids").and_then(Value::as_array_mut)
+                && !cids.iter().any(|v| v.as_str() == Some(cid))
+            {
+                cids.push(Value::String(cid.to_owned()));
+                *raw = compact(&g);
             }
         }
         "CHANNEL_DELETE" | "THREAD_DELETE" => {
@@ -752,17 +740,15 @@ pub fn ingest(event: &str, data_json: &str) {
                     .and_then(Value::as_str)
                     .map(str::to_owned)
                     .or(cached_gid);
-                if let Some(gid) = gid {
-                    if let Some(raw) = state.guilds.get_mut(&gid) {
-                        if let Ok(mut g) = serde_json::from_str::<Value>(raw) {
-                            if let Some(cids) = g.get_mut("channel_ids").and_then(Value::as_array_mut) {
-                                let before = cids.len();
-                                cids.retain(|v| v.as_str() != Some(id));
-                                if cids.len() != before {
-                                    *raw = compact(&g);
-                                }
-                            }
-                        }
+                if let Some(gid) = gid
+                    && let Some(raw) = state.guilds.get_mut(&gid)
+                    && let Ok(mut g) = serde_json::from_str::<Value>(raw)
+                    && let Some(cids) = g.get_mut("channel_ids").and_then(Value::as_array_mut)
+                {
+                    let before = cids.len();
+                    cids.retain(|v| v.as_str() != Some(id));
+                    if cids.len() != before {
+                        *raw = compact(&g);
                     }
                 }
             }
@@ -799,39 +785,33 @@ pub fn ingest(event: &str, data_json: &str) {
             if let (Some(ch), Some(id)) = (
                 data.get("channel_id").and_then(Value::as_str),
                 data.get("id").and_then(Value::as_str),
-            ) {
-                if let Some(list) = state.messages.get_mut(ch) {
-                    if let Some(existing) = list.iter_mut().find(|m| m.id == id) {
-                        if let Ok(mut parsed) = serde_json::from_str::<Value>(&existing.json) {
-                            if let (Some(dst), Some(src)) = (parsed.as_object_mut(), data.as_object()) {
-                                for (k, v) in src {
-                                    dst.insert(k.clone(), v.clone());
-                                }
-                                existing.set(&parsed);
-                            }
-                        }
-                    }
+            ) && let Some(list) = state.messages.get_mut(ch)
+                && let Some(existing) = list.iter_mut().find(|m| m.id == id)
+                && let Ok(mut parsed) = serde_json::from_str::<Value>(&existing.json)
+                && let (Some(dst), Some(src)) = (parsed.as_object_mut(), data.as_object())
+            {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
                 }
+                existing.set(&parsed);
             }
         }
         "MESSAGE_DELETE" => {
             if let (Some(ch), Some(id)) = (
                 data.get("channel_id").and_then(Value::as_str),
                 data.get("id").and_then(Value::as_str),
-            ) {
-                if let Some(list) = state.messages.get_mut(ch) {
-                    list.retain(|m| m.id != id);
-                }
+            ) && let Some(list) = state.messages.get_mut(ch)
+            {
+                list.retain(|m| m.id != id);
             }
         }
         "MESSAGE_DELETE_BULK" => {
             if let (Some(ch), Some(ids)) = (
                 data.get("channel_id").and_then(Value::as_str),
                 data.get("ids").and_then(Value::as_array),
-            ) {
-                if let Some(list) = state.messages.get_mut(ch) {
-                    list.retain(|m| !ids.iter().any(|x| x.as_str() == Some(m.id.as_str())));
-                }
+            ) && let Some(list) = state.messages.get_mut(ch)
+            {
+                list.retain(|m| !ids.iter().any(|x| x.as_str() == Some(m.id.as_str())));
             }
         }
         _ => {}
@@ -994,10 +974,10 @@ pub fn hydrate_guild_async(guild_id: u64) {
             }
             if !map.contains_key(&guild_id) && map.len() >= MAX_HYDRATED_GUILDS {
                 map.retain(|_, t| now.duration_since(*t) < HYDRATE_TTL);
-                if map.len() >= MAX_HYDRATED_GUILDS {
-                    if let Some(oldest) = map.iter().min_by_key(|(_, &t)| t).map(|(&k, _)| k) {
-                        map.remove(&oldest);
-                    }
+                if map.len() >= MAX_HYDRATED_GUILDS
+                    && let Some(oldest) = map.iter().min_by_key(|&(_, &t)| t).map(|(&k, _)| k)
+                {
+                    map.remove(&oldest);
                 }
             }
             map.insert(guild_id, now);
@@ -1005,58 +985,56 @@ pub fn hydrate_guild_async(guild_id: u64) {
         let gid_str = guild_id.to_string();
         let req_guild = json!({ "method": "GET", "path": format!("/guilds/{gid_str}") }).to_string();
         crate::api::rest::send(&req_guild, move |res| {
-            if let Ok(resp) = res {
-                if (200..300).contains(&resp.status) {
-                    if let Ok(guild_val) = serde_json::from_str::<Value>(&resp.text) {
-                        with_state_mut(|s| record_guild(s, &guild_val));
-                    }
-                }
+            if let Ok(resp) = res
+                && (200..300).contains(&resp.status)
+                && let Ok(guild_val) = serde_json::from_str::<Value>(&resp.text)
+            {
+                with_state_mut(|s| record_guild(s, &guild_val));
             }
         });
         let gid_str2 = guild_id.to_string();
         let req_ch = json!({ "method": "GET", "path": format!("/guilds/{gid_str2}/channels") }).to_string();
         crate::api::rest::send(&req_ch, move |res| {
-            if let Ok(resp) = res {
-                if (200..300).contains(&resp.status) {
-                    if let Ok(Value::Array(channels)) = serde_json::from_str::<Value>(&resp.text) {
-                        with_state_mut(|s| {
-                            let mut cids = Vec::with_capacity(channels.len());
-                            for ch in &channels {
-                                if let Some(cid) = ch.get("id").and_then(Value::as_str) {
-                                    if !cids.iter().any(|v: &Value| v.as_str() == Some(cid)) {
-                                        cids.push(Value::String(cid.to_owned()));
-                                    }
-                                }
-                                record_channel(s, ch, Some(&gid_str2));
-                            }
-                            if let Some(raw) = s.guilds.get_mut(&gid_str2) {
-                                if let Ok(mut g) = serde_json::from_str::<Value>(raw) {
-                                    let mut merged = g
-                                        .get("channel_ids")
-                                        .and_then(Value::as_array)
-                                        .cloned()
-                                        .unwrap_or_default();
-                                    for cid in cids {
-                                        if cid
-                                            .as_str()
-                                            .is_some_and(|cid_str| !merged.iter().any(|v| v.as_str() == Some(cid_str)))
-                                        {
-                                            merged.push(cid);
-                                        }
-                                    }
-                                    g["channel_ids"] = Value::Array(merged);
-                                    *raw = compact(&g);
-                                }
-                            } else {
-                                let shell = json!({
-                                    "id": gid_str2,
-                                    "channel_ids": cids,
-                                });
-                                s.guilds.insert(gid_str2.clone(), compact(&shell));
-                            }
-                        });
+            if let Ok(resp) = res
+                && (200..300).contains(&resp.status)
+                && let Ok(Value::Array(channels)) = serde_json::from_str::<Value>(&resp.text)
+            {
+                with_state_mut(|s| {
+                    let mut cids = Vec::with_capacity(channels.len());
+                    for ch in &channels {
+                        if let Some(cid) = ch.get("id").and_then(Value::as_str)
+                            && !cids.iter().any(|v: &Value| v.as_str() == Some(cid))
+                        {
+                            cids.push(Value::String(cid.to_owned()));
+                        }
+                        record_channel(s, ch, Some(&gid_str2));
                     }
-                }
+                    if let Some(raw) = s.guilds.get_mut(&gid_str2) {
+                        if let Ok(mut g) = serde_json::from_str::<Value>(raw) {
+                            let mut merged = g
+                                .get("channel_ids")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            for cid in cids {
+                                if cid
+                                    .as_str()
+                                    .is_some_and(|cid_str| !merged.iter().any(|v| v.as_str() == Some(cid_str)))
+                                {
+                                    merged.push(cid);
+                                }
+                            }
+                            g["channel_ids"] = Value::Array(merged);
+                            *raw = compact(&g);
+                        }
+                    } else {
+                        let shell = json!({
+                            "id": gid_str2,
+                            "channel_ids": cids,
+                        });
+                        s.guilds.insert(gid_str2.clone(), compact(&shell));
+                    }
+                });
             }
         });
     }
@@ -1113,10 +1091,10 @@ pub fn hydrate_channel_async(channel_id: u64) {
             }
             if !map.contains_key(&channel_id) && map.len() >= MAX_HYDRATED_CHANNELS {
                 map.retain(|_, t| now.duration_since(*t) < HYDRATE_TTL);
-                if map.len() >= MAX_HYDRATED_CHANNELS {
-                    if let Some(oldest) = map.iter().min_by_key(|(_, &t)| t).map(|(&k, _)| k) {
-                        map.remove(&oldest);
-                    }
+                if map.len() >= MAX_HYDRATED_CHANNELS
+                    && let Some(oldest) = map.iter().min_by_key(|&(_, &t)| t).map(|(&k, _)| k)
+                {
+                    map.remove(&oldest);
                 }
             }
             map.insert(channel_id, now);
@@ -1124,21 +1102,20 @@ pub fn hydrate_channel_async(channel_id: u64) {
         if !has_channel {
             let req_ch = json!({ "method": "GET", "path": format!("/channels/{key}") }).to_string();
             crate::api::rest::send(&req_ch, move |res| {
-                if let Ok(resp) = res {
-                    if (200..300).contains(&resp.status) {
-                        if let Ok(ch_val) = serde_json::from_str::<Value>(&resp.text) {
-                            let gid = ch_val
-                                .get("guild_id")
-                                .and_then(Value::as_str)
-                                .and_then(|s| s.parse::<u64>().ok());
-                            with_state_mut(|s| record_channel(s, &ch_val, None));
-                            if let Some(gid) = gid {
-                                if crate::plugin_api::extensions::live_context().channel_id == channel_id {
-                                    crate::plugin_api::extensions::record_active_guild(gid);
-                                }
-                                hydrate_guild_async(gid);
-                            }
+                if let Ok(resp) = res
+                    && (200..300).contains(&resp.status)
+                    && let Ok(ch_val) = serde_json::from_str::<Value>(&resp.text)
+                {
+                    let gid = ch_val
+                        .get("guild_id")
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.parse::<u64>().ok());
+                    with_state_mut(|s| record_channel(s, &ch_val, None));
+                    if let Some(gid) = gid {
+                        if crate::plugin_api::extensions::live_context().channel_id == channel_id {
+                            crate::plugin_api::extensions::record_active_guild(gid);
                         }
+                        hydrate_guild_async(gid);
                     }
                 }
             });
@@ -1147,10 +1124,10 @@ pub fn hydrate_channel_async(channel_id: u64) {
             let req_msgs =
                 json!({ "method": "GET", "path": format!("/channels/{channel_id}/messages?limit=50") }).to_string();
             crate::api::rest::send(&req_msgs, move |res| {
-                if let Ok(resp) = res {
-                    if (200..300).contains(&resp.status) {
-                        record_message_page(&resp.text);
-                    }
+                if let Ok(resp) = res
+                    && (200..300).contains(&resp.status)
+                {
+                    record_message_page(&resp.text);
                 }
             });
         }
@@ -1175,10 +1152,10 @@ pub fn toggle_deleted_collapsed(message_id: u64) {
     if message_id == 0 {
         return;
     }
-    if let Ok(mut guard) = MESSAGE_OVERRIDES.write() {
-        if let Some(entry) = guard.as_mut().and_then(|c| c.map.get_mut(&message_id)) {
-            entry.collapsed_expanded = !entry.collapsed_expanded;
-        }
+    if let Ok(mut guard) = MESSAGE_OVERRIDES.write()
+        && let Some(entry) = guard.as_mut().and_then(|c| c.map.get_mut(&message_id))
+    {
+        entry.collapsed_expanded = !entry.collapsed_expanded;
     }
 }
 
@@ -1227,142 +1204,139 @@ fn parse_edit_lines(val: &Value) -> Vec<EditHistoryLine> {
 pub fn patch_message(channel_id: &str, message_id: &str, patch: &Value) -> bool {
     let mut updated = false;
     with_state_mut(|state| {
-        if let Some(list) = state.messages.get_mut(channel_id) {
-            if let Some(existing) = list.iter_mut().find(|m| m.id == message_id) {
-                if let Ok(mut parsed) = serde_json::from_str::<Value>(&existing.json) {
-                    if let (Some(dst), Some(src)) = (parsed.as_object_mut(), patch.as_object()) {
-                        for (k, v) in src {
-                            if !k.starts_with("__equicord") {
-                                dst.insert(k.clone(), v.clone());
-                            }
-                        }
-                        existing.set(&parsed);
-                        updated = true;
-                    }
+        if let Some(list) = state.messages.get_mut(channel_id)
+            && let Some(existing) = list.iter_mut().find(|m| m.id == message_id)
+            && let Ok(mut parsed) = serde_json::from_str::<Value>(&existing.json)
+            && let (Some(dst), Some(src)) = (parsed.as_object_mut(), patch.as_object())
+        {
+            for (k, v) in src {
+                if !k.starts_with("__equicord") {
+                    dst.insert(k.clone(), v.clone());
                 }
             }
+            existing.set(&parsed);
+            updated = true;
         }
     });
     let mut override_changed = false;
-    if let Ok(mid) = message_id.parse::<u64>() {
-        if mid != 0 {
-            if let Ok(mut guard) = MESSAGE_OVERRIDES.write() {
-                let cache = guard.get_or_insert_with(OverrideCache::default);
-                let is_new = !cache.map.contains_key(&mid);
-                if is_new && cache.map.len() >= MAX_MESSAGE_OVERRIDES {
-                    while let Some(oldest) = cache.order.pop_front() {
-                        if cache.map.remove(&oldest).is_some() {
-                            break;
-                        }
-                    }
-                }
-                if is_new {
-                    cache.order.push_back(mid);
-                    if cache.order.len() > MAX_MESSAGE_OVERRIDES * 2 {
-                        let map_ref = &cache.map;
-                        cache.order.retain(|k| map_ref.contains_key(k));
-                    }
-                }
-                let entry = cache.map.entry(mid).or_default();
-                let mut touched = false;
-                if let Some(hidden) = patch.get("__equicordHidden").and_then(Value::as_bool) {
-                    entry.hidden = hidden;
-                    touched = true;
-                }
-                if patch.get("__equicordClearMessageLogger").and_then(Value::as_bool) == Some(true) {
-                    entry.deleted = false;
-                    entry.highlight_hidden = false;
-                    entry.collapsed = false;
-                    entry.collapsed_expanded = false;
-                    entry.edit_lines.clear();
-                    entry.has_history = false;
-                    entry.diff_disabled = false;
-                    entry.show_edit_diffs = false;
-                    touched = true;
-                }
-                if let Some(ml) = patch.get("__equicordMessageLogger").and_then(Value::as_object) {
-                    if let Some(v) = ml.get("deleted").and_then(Value::as_bool) {
-                        entry.deleted = v;
-                        touched = true;
-                    }
-                    if let Some(v) = ml.get("deleteStyle").and_then(Value::as_str) {
-                        entry.delete_style = v.to_owned();
-                        touched = true;
-                    }
-                    if let Some(v) = ml.get("highlightHidden").and_then(Value::as_bool) {
-                        entry.highlight_hidden = v;
-                        touched = true;
-                    }
-                    if let Some(v) = ml.get("collapsed").and_then(Value::as_bool) {
-                        entry.collapsed = v;
-                        touched = true;
-                    }
-                    if let Some(v) = ml.get("hasHistory").and_then(Value::as_bool) {
-                        entry.has_history = v;
-                        touched = true;
-                    }
-                    if let Some(v) = ml.get("diffDisabled").and_then(Value::as_bool) {
-                        entry.diff_disabled = v;
-                        touched = true;
-                    }
-                    if let Some(v) = ml.get("showEditDiffs").and_then(Value::as_bool) {
-                        entry.show_edit_diffs = v;
-                        touched = true;
-                    }
-                    if let Some(v) = ml.get("editLines") {
-                        entry.edit_lines = parse_edit_lines(v);
-                        touched = true;
-                    }
-                }
-                if let Some(hide_media) = patch.get("__equicordHideMedia").and_then(Value::as_bool) {
-                    entry.hide_media = hide_media;
-                    touched = true;
-                } else if patch
-                    .get("attachments")
-                    .and_then(Value::as_array)
-                    .is_some_and(Vec::is_empty)
-                    && patch.get("embeds").and_then(Value::as_array).is_some_and(Vec::is_empty)
-                {
-                    entry.hide_media = true;
-                    touched = true;
-                } else if patch
-                    .get("attachments")
-                    .and_then(Value::as_array)
-                    .is_some_and(|a| !a.is_empty())
-                {
-                    entry.hide_media = false;
-                    touched = true;
-                }
-                if let Some(content) = patch.get("content").and_then(Value::as_str) {
-                    entry.content = Some(content.to_owned());
-                    touched = true;
-                }
-                if let Some(embeds) = patch.get("embeds").and_then(Value::as_array) {
-                    if let Some(first) = embeds.first() {
-                        entry.embed_title = first.get("title").and_then(Value::as_str).map(str::to_owned);
-                        entry.embed_description = first.get("description").and_then(Value::as_str).map(str::to_owned);
-                        entry.embed_url = first
-                            .get("url")
-                            .or_else(|| first.get("image").and_then(|i| i.get("url")))
-                            .or_else(|| first.get("thumbnail").and_then(|i| i.get("url")))
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                        touched = true;
-                    } else {
-                        entry.embed_title = None;
-                        entry.embed_description = None;
-                        entry.embed_url = None;
-                        touched = true;
-                    }
-                }
-                if entry.is_empty() {
-                    cache.map.remove(&mid);
-                }
-                if touched {
-                    updated = true;
-                    override_changed = true;
+    if let Ok(mid) = message_id.parse::<u64>()
+        && mid != 0
+        && let Ok(mut guard) = MESSAGE_OVERRIDES.write()
+    {
+        let cache = guard.get_or_insert_with(OverrideCache::default);
+        let is_new = !cache.map.contains_key(&mid);
+        if is_new && cache.map.len() >= MAX_MESSAGE_OVERRIDES {
+            while let Some(oldest) = cache.order.pop_front() {
+                if cache.map.remove(&oldest).is_some() {
+                    break;
                 }
             }
+        }
+        if is_new {
+            cache.order.push_back(mid);
+            if cache.order.len() > MAX_MESSAGE_OVERRIDES * 2 {
+                let map_ref = &cache.map;
+                cache.order.retain(|k| map_ref.contains_key(k));
+            }
+        }
+        let entry = cache.map.entry(mid).or_default();
+        let mut touched = false;
+        if let Some(hidden) = patch.get("__equicordHidden").and_then(Value::as_bool) {
+            entry.hidden = hidden;
+            touched = true;
+        }
+        if patch.get("__equicordClearMessageLogger").and_then(Value::as_bool) == Some(true) {
+            entry.deleted = false;
+            entry.highlight_hidden = false;
+            entry.collapsed = false;
+            entry.collapsed_expanded = false;
+            entry.edit_lines.clear();
+            entry.has_history = false;
+            entry.diff_disabled = false;
+            entry.show_edit_diffs = false;
+            touched = true;
+        }
+        if let Some(ml) = patch.get("__equicordMessageLogger").and_then(Value::as_object) {
+            if let Some(v) = ml.get("deleted").and_then(Value::as_bool) {
+                entry.deleted = v;
+                touched = true;
+            }
+            if let Some(v) = ml.get("deleteStyle").and_then(Value::as_str) {
+                entry.delete_style = v.to_owned();
+                touched = true;
+            }
+            if let Some(v) = ml.get("highlightHidden").and_then(Value::as_bool) {
+                entry.highlight_hidden = v;
+                touched = true;
+            }
+            if let Some(v) = ml.get("collapsed").and_then(Value::as_bool) {
+                entry.collapsed = v;
+                touched = true;
+            }
+            if let Some(v) = ml.get("hasHistory").and_then(Value::as_bool) {
+                entry.has_history = v;
+                touched = true;
+            }
+            if let Some(v) = ml.get("diffDisabled").and_then(Value::as_bool) {
+                entry.diff_disabled = v;
+                touched = true;
+            }
+            if let Some(v) = ml.get("showEditDiffs").and_then(Value::as_bool) {
+                entry.show_edit_diffs = v;
+                touched = true;
+            }
+            if let Some(v) = ml.get("editLines") {
+                entry.edit_lines = parse_edit_lines(v);
+                touched = true;
+            }
+        }
+        if let Some(hide_media) = patch.get("__equicordHideMedia").and_then(Value::as_bool) {
+            entry.hide_media = hide_media;
+            touched = true;
+        } else if patch
+            .get("attachments")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+            && patch.get("embeds").and_then(Value::as_array).is_some_and(Vec::is_empty)
+        {
+            entry.hide_media = true;
+            touched = true;
+        } else if patch
+            .get("attachments")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+        {
+            entry.hide_media = false;
+            touched = true;
+        }
+        if let Some(content) = patch.get("content").and_then(Value::as_str) {
+            entry.content = Some(content.to_owned());
+            touched = true;
+        }
+        if let Some(embeds) = patch.get("embeds").and_then(Value::as_array) {
+            if let Some(first) = embeds.first() {
+                entry.embed_title = first.get("title").and_then(Value::as_str).map(str::to_owned);
+                entry.embed_description = first.get("description").and_then(Value::as_str).map(str::to_owned);
+                entry.embed_url = first
+                    .get("url")
+                    .or_else(|| first.get("image").and_then(|i| i.get("url")))
+                    .or_else(|| first.get("thumbnail").and_then(|i| i.get("url")))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                touched = true;
+            } else {
+                entry.embed_title = None;
+                entry.embed_description = None;
+                entry.embed_url = None;
+                touched = true;
+            }
+        }
+        if entry.is_empty() {
+            cache.map.remove(&mid);
+        }
+        if touched {
+            updated = true;
+            override_changed = true;
         }
     }
     #[cfg(all(target_arch = "aarch64", not(test)))]

@@ -1,13 +1,13 @@
 //! Plugin buttons in the composer. On Windows x64, buttons join the native action row.
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Mutex;
+#[cfg(all(windows, target_arch = "x86_64"))]
+use std::sync::OnceLock;
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 use std::sync::atomic::AtomicUsize;
 #[cfg(all(not(windows), target_arch = "x86_64"))]
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
-#[cfg(all(windows, target_arch = "x86_64"))]
-use std::sync::OnceLock;
 
 use serde_json::json;
 
@@ -213,7 +213,7 @@ extern "C" fn eq_chat_bar_post(out: *mut [u64; 4]) {
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_chat_bar_entry();
 }
 

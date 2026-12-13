@@ -611,7 +611,7 @@ pub fn outbound(frame: &[u8]) -> Option<OutboundDispatch> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::sync::Mutex;
 
     use crate::api::settings_model::tests::LOCK;
@@ -621,10 +621,13 @@ mod tests {
     #[test]
     fn frames_nobody_listens_to_are_untouched() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var(
-            "EQUICORD_HOME",
-            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
-        );
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe {
+            std::env::set_var(
+                "EQUICORD_HOME",
+                std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
+            )
+        };
         assert!(inbound(FRAME).is_none());
         let id = after(Owner::new(), "OTHER_EVENT", |_, _| {});
         assert!(inbound(FRAME).is_none());
@@ -636,10 +639,13 @@ mod tests {
     #[test]
     fn before_handlers_chain_and_after_sees_the_result() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var(
-            "EQUICORD_HOME",
-            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
-        );
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe {
+            std::env::set_var(
+                "EQUICORD_HOME",
+                std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
+            )
+        };
         let seen = Arc::new(Mutex::new(String::new()));
         let out = seen.clone();
         let owner = Owner::new();
@@ -660,10 +666,13 @@ mod tests {
     #[test]
     fn dropped_events_keep_their_sequence() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var(
-            "EQUICORD_HOME",
-            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
-        );
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe {
+            std::env::set_var(
+                "EQUICORD_HOME",
+                std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
+            )
+        };
         let id = before(Owner::new(), "TEST_EVENT", |_, _| Verdict::Drop);
         let dispatch = inbound(FRAME).unwrap();
         let frame: Value = serde_json::from_slice(dispatch.frame.as_ref().unwrap()).unwrap();
@@ -676,10 +685,13 @@ mod tests {
     #[test]
     fn an_owner_with_a_named_and_a_wildcard_entry_is_asked_once() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var(
-            "EQUICORD_HOME",
-            std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
-        );
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe {
+            std::env::set_var(
+                "EQUICORD_HOME",
+                std::env::temp_dir().join(format!("eq-gateway-test-{}", std::process::id())),
+            )
+        };
         let (mine, other) = (Owner::new(), Owner::new());
         let calls = Arc::new(Mutex::new(Vec::new()));
         let note = |name: &'static str| {

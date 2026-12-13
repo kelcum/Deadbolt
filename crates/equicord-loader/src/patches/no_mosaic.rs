@@ -375,7 +375,7 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_no_mosaic_entry();
     fn eq_call_no_mosaic_tramp(
         tramp: usize,
@@ -387,7 +387,7 @@ extern "C" {
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn eq_no_mosaic_detour(ratios: *const f32, len: usize, sret: *mut RawVec<MosaicRow>, max_width: f32) {
     let tramp = NO_MOSAIC_TRAMP.load(Ordering::Acquire);
     // SAFETY: the trampoline keeps layout_mosaic's signature, the shim moves the sret pointer into x8.

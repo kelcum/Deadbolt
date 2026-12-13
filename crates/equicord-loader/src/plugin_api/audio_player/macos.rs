@@ -1,4 +1,4 @@
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -16,7 +16,7 @@ struct CMTime {
 }
 
 #[link(name = "objc")]
-extern "C" {
+unsafe extern "C" {
     fn objc_getClass(name: *const c_char) -> Id;
     fn sel_registerName(name: *const c_char) -> Id;
     fn objc_msgSend();
@@ -30,12 +30,12 @@ extern "C" {
 use objc_msgSend as objc_msgSend_stret;
 
 #[link(name = "AVFoundation", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     static AVAudioTimePitchAlgorithmTimeDomain: Id;
 }
 
 #[link(name = "CoreMedia", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn CMTimeMakeWithSeconds(seconds: f64, timescale: i32) -> CMTime;
     fn CMTimeGetSeconds(time: CMTime) -> f64;
 }

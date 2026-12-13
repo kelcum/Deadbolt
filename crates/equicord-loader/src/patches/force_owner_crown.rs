@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use iced_x86::{Code, Mnemonic, OpKind, Register};
@@ -248,7 +248,7 @@ extern "C-unwind" fn detour<const SLOT: usize>(a: usize, b: usize, c: usize, d: 
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn eq_force_owner_crown_pre(props: *mut u8, slot: usize) -> *mut u8 {
     // SAFETY: `props` is the row builder's x0.
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
@@ -259,7 +259,7 @@ extern "C" fn eq_force_owner_crown_pre(props: *mut u8, slot: usize) -> *mut u8 {
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn eq_force_owner_crown_post(forced: *mut u8) {
     if !forced.is_null() {
         // SAFETY: `force` set this byte in the caller's props, which outlive the call.
@@ -268,7 +268,7 @@ extern "C" fn eq_force_owner_crown_post(forced: *mut u8) {
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_force_owner_crown_entry_0();
     fn eq_force_owner_crown_entry_1();
     fn eq_force_owner_crown_entry_2();

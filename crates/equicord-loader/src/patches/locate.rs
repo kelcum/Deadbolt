@@ -38,14 +38,13 @@ pub(super) fn adrp_add_targets(image: &Image, start: usize, end: usize) -> Vec<(
     let mut out = Vec::new();
     let mut pc = start;
     while pc + 8 <= end {
-        if let (Some(w0), Some(w1)) = (read_u32(image, pc), read_u32(image, pc + 4)) {
-            if let (Ins::Adrp { rd, page }, Ins::Add { rn, imm, .. }) =
+        if let (Some(w0), Some(w1)) = (read_u32(image, pc), read_u32(image, pc + 4))
+            && let (Ins::Adrp { rd, page }, Ins::Add { rn, imm, .. }) =
                 (arm64::decode(w0, pc), arm64::decode(w1, pc + 4))
-            {
-                if rd == rn && imm >= 0 {
-                    out.push((pc, page.wrapping_add(imm as usize)));
-                }
-            }
+            && rd == rn
+            && imm >= 0
+        {
+            out.push((pc, page.wrapping_add(imm as usize)));
         }
         pc += 4;
     }
@@ -81,21 +80,20 @@ pub(super) fn follow_tail_branches(image: &Image, mut func: usize) -> usize {
         let mut last_b = None;
         let mut pc = start;
         while pc + 4 <= end {
-            if let Some(w) = read_u32(image, pc) {
-                if let Ins::B(target) = arm64::decode(w, pc) {
-                    if target < start || target >= end {
-                        last_b = Some(target);
-                    }
-                }
+            if let Some(w) = read_u32(image, pc)
+                && let Ins::B(target) = arm64::decode(w, pc)
+                && (target < start || target >= end)
+            {
+                last_b = Some(target);
             }
             pc += 4;
         }
         // Only follow pure thunk functions (very small body ending in `B`).
-        if end - start <= 0x20 {
-            if let Some(next) = last_b {
-                func = next;
-                continue;
-            }
+        if end - start <= 0x20
+            && let Some(next) = last_b
+        {
+            func = next;
+            continue;
         }
         break;
     }
@@ -219,12 +217,11 @@ pub(super) fn last_external_b(image: &Image, func: usize) -> Option<usize> {
     let mut last = None;
     let mut pc = s;
     while pc + 4 <= e {
-        if let Some(w) = read_u32(image, pc) {
-            if let Ins::B(target) = arm64::decode(w, pc) {
-                if target < s || target >= e {
-                    last = Some(target);
-                }
-            }
+        if let Some(w) = read_u32(image, pc)
+            && let Ins::B(target) = arm64::decode(w, pc)
+            && (target < s || target >= e)
+        {
+            last = Some(target);
         }
         pc += 4;
     }

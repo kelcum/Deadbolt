@@ -6,8 +6,8 @@ use std::sync::{Mutex, OnceLock};
 
 use super::modal::RENDER_WINDOW;
 use super::{
-    CallbackVtable, Div, Gpui, ScrollOffset, Style, BASICS, BUTTON_FOR_CALLBACK, CONTROLS, DISMISS, DIV_VTABLE, HOVER,
-    OVERLAY,
+    BASICS, BUTTON_FOR_CALLBACK, CONTROLS, CallbackVtable, DISMISS, DIV_VTABLE, Div, Gpui, HOVER, OVERLAY,
+    ScrollOffset, Style,
 };
 
 #[cfg(windows)]

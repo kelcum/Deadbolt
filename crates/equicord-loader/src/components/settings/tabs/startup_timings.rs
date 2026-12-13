@@ -45,7 +45,8 @@ pub(crate) fn enable_capture() {
                 .is_some_and(|target| target.trim() == "startup")
         });
         if !has_startup {
-            std::env::set_var("DISCORD_DESKTOP_LOG", format!("{filter},startup=info"));
+            // SAFETY: Windows only, where the environment may change while other threads read it.
+            unsafe { std::env::set_var("DISCORD_DESKTOP_LOG", format!("{filter},startup=info")) };
         }
     }
 }

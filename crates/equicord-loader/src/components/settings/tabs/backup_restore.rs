@@ -1,14 +1,14 @@
+use std::ffi::OsString;
 #[cfg(windows)]
 use std::ffi::c_void;
-use std::ffi::OsString;
 use std::io::Read;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::ffi::OsStringExt;
 #[cfg(windows)]
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::plugins::intern;
 use crate::api::settings_model::{self, Literal, TOGGLES};
@@ -49,20 +49,20 @@ struct OpenFileName {
 
 #[cfg(windows)]
 #[link(name = "comdlg32")]
-extern "system" {
+unsafe extern "system" {
     fn GetOpenFileNameW(dialog: *mut OpenFileName) -> i32;
     fn GetSaveFileNameW(dialog: *mut OpenFileName) -> i32;
 }
 
 #[cfg(windows)]
 #[link(name = "ole32")]
-extern "system" {
+unsafe extern "system" {
     fn CoInitializeEx(reserved: *mut c_void, model: u32) -> i32;
 }
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn GetLocalTime(time: *mut [u16; 8]);
 }
 
@@ -349,12 +349,11 @@ fn keys(scope: Scope) -> impl Iterator<Item = (String, Literal)> {
 }
 
 fn import_json(json: serde_json::Value, scope: Scope) -> Result<(usize, usize), String> {
-    if matches!(scope, Scope::All) {
-        if let Some(ds) = json.get("dataStore") {
-            if !ds.is_array() {
-                return Err("dataStore backup must be an array of [key, value] pairs".to_owned());
-            }
-        }
+    if matches!(scope, Scope::All)
+        && let Some(ds) = json.get("dataStore")
+        && !ds.is_array()
+    {
+        return Err("dataStore backup must be an array of [key, value] pairs".to_owned());
     }
     let count = settings_model::import(&json, keys(scope)).map_err(|err| err.to_string())?;
     let mut extra = 0usize;

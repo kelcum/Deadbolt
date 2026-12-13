@@ -8,12 +8,12 @@ use std::sync::OnceLock;
 #[cfg(target_arch = "x86_64")]
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 #[cfg(any(windows, target_os = "macos"))]
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[cfg(target_arch = "x86_64")]
 use crate::components::gpui::{abi, call_target};
 use crate::utils::arm64::{self, Addressing, Ins};
-use crate::utils::image::{choose, Image, Survivors};
+use crate::utils::image::{Image, Survivors, choose};
 
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 #[derive(PartialEq)]
@@ -315,12 +315,11 @@ fn store_at_arm64(image: &Image, site: usize) -> Result<Store, String> {
                     } if rn == frame && imm == guard
                 )
             });
-            if sets_guard {
-                if let Some(&Ins::B(dest)) = stub.last() {
-                    if !(from..to).contains(&dest) {
-                        return Some(dest);
-                    }
-                }
+            if sets_guard
+                && let Some(&Ins::B(dest)) = stub.last()
+                && !(from..to).contains(&dest)
+            {
+                return Some(dest);
             }
             None
         })
@@ -340,12 +339,11 @@ fn store_at_arm64(image: &Image, site: usize) -> Result<Store, String> {
     let mut store_regs: Vec<(u8, usize)> = store.into_iter().map(|r| (r, 0)).collect();
     store_regs.extend(deref.map(|(_, header)| (0, header)));
     for &(_, _, ins) in &insns[read + 1..lookup] {
-        if let Ins::MovReg { rd, rm } = ins {
-            if let Some(&(_, base_off)) = store_regs.iter().find(|&&(r, _)| r == rm) {
-                if !store_regs.iter().any(|&(r, _)| r == rd) {
-                    store_regs.push((rd, base_off));
-                }
-            }
+        if let Ins::MovReg { rd, rm } = ins
+            && let Some(&(_, base_off)) = store_regs.iter().find(|&&(r, _)| r == rm)
+            && !store_regs.iter().any(|&(r, _)| r == rd)
+        {
+            store_regs.push((rd, base_off));
         }
     }
     // `users` map pointer is passed to `lookup` in x0 via `add x0, store, #users` (or `mov wN, #users; add x0, store, xN`).

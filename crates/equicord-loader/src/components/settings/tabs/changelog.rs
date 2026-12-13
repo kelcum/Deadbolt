@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::plugins::intern;
 use super::REPO_URL;
+use super::plugins::intern;
 use crate::api::rest;
 use crate::components::gpui::{Ask, Div, Gpui, SharedString};
 use crate::plugin_api::notifications;

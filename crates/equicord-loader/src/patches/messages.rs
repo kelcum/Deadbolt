@@ -4,20 +4,20 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::LocalKey;
 
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::api::gateway::{self, Verdict};
 use crate::api::rest;
 use crate::log;
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::{choose, Image, Survivors};
+use crate::utils::image::{Image, Survivors, choose};
 
 static POLL: AtomicUsize = AtomicUsize::new(0);
 static CREATE: AtomicUsize = AtomicUsize::new(0);
@@ -140,13 +140,13 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "aarch64")]
-extern "C-unwind" {
+unsafe extern "C-unwind" {
     fn eq_messages_poll_entry();
     fn eq_messages_create_entry();
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C-unwind" fn eq_messages_poll_detour(future: usize, cx: usize, out: *mut u8) -> arm64::Pair {
     let tramp = POLL.load(Ordering::Acquire);
     let _restore = Restore(&FUTURE, FUTURE.replace(future));
@@ -155,7 +155,7 @@ extern "C-unwind" fn eq_messages_poll_detour(future: usize, cx: usize, out: *mut
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C-unwind" fn eq_messages_create_detour(text: *const u8, len: usize, nonce: u64, out: *mut u8) -> arm64::Pair {
     let tramp = CREATE.load(Ordering::Acquire);
     let call = |text: *const u8, len: usize| {
@@ -232,7 +232,7 @@ extern "C-unwind" fn flag(client: usize, index: usize) -> usize {
     original(client, index)
 }
 
-extern "C" {
+unsafe extern "C" {
     fn eq_send_bytes();
 }
 
@@ -456,70 +456,67 @@ extern "C" fn edit(
         }
 
         // Run generic onBeforeRestRequest interceptors.
-        if has_rest_hook {
-            if let Some(name) = method_name(method_code) {
-                let data = json!({
-                    "method": name,
-                    "url": route,
-                    "body": json.as_ref().unwrap_or(&Value::Null),
-                });
-                match gateway::local("equicord:rest-before", data.to_string()) {
-                    Some(Verdict::Drop) => {
-                        log(&format!("rest: a plugin cancelled {name} {route}"));
-                        out.write([&REFUSED as *const FutureVtable as usize; 2]);
-                        return true;
-                    }
-                    Some(Verdict::Replace(next)) => {
-                        let next: Value = serde_json::from_str(&next).unwrap_or_default();
-                        if !next["body"].is_null() && json.as_ref() != Some(&next["body"]) {
-                            json = Some(next["body"].clone());
-                            dirty = true;
-                        }
-                        if !route_slot.is_null() {
-                            if let Some(new_url) = next["url"]
-                                .as_str()
-                                .filter(|u| u.starts_with('/') && u.len() <= 4096 && *u != route)
-                            {
-                                if let Some(interned) = intern_route(new_url) {
-                                    route_slot.write([interned.as_ptr() as usize, interned.len()]);
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
+        if has_rest_hook && let Some(name) = method_name(method_code) {
+            let data = json!({
+                "method": name,
+                "url": route,
+                "body": json.as_ref().unwrap_or(&Value::Null),
+            });
+            match gateway::local("equicord:rest-before", data.to_string()) {
+                Some(Verdict::Drop) => {
+                    log(&format!("rest: a plugin cancelled {name} {route}"));
+                    out.write([&REFUSED as *const FutureVtable as usize; 2]);
+                    return true;
                 }
+                Some(Verdict::Replace(next)) => {
+                    let next: Value = serde_json::from_str(&next).unwrap_or_default();
+                    if !next["body"].is_null() && json.as_ref() != Some(&next["body"]) {
+                        json = Some(next["body"].clone());
+                        dirty = true;
+                    }
+                    if !route_slot.is_null()
+                        && let Some(new_url) = next["url"]
+                            .as_str()
+                            .filter(|u| u.starts_with('/') && u.len() <= 4096 && *u != route)
+                        && let Some(interned) = intern_route(new_url)
+                    {
+                        route_slot.write([interned.as_ptr() as usize, interned.len()]);
+                    }
+                }
+                _ => {}
             }
         }
 
         // Run message edit interceptors for PATCH /channels/<id>/messages/<msg_id>.
-        if let (Some((channel, Some(message))), Some(ref mut payload)) = (valid_message_route, json.as_mut()) {
-            if let Some(content) = payload["content"].as_str().map(str::to_owned) {
-                let data = json!({ "channelId": channel, "messageId": message, "content": content });
-                match gateway::local("equicord:edit", data.to_string()) {
-                    Some(Verdict::Drop) => {
-                        log("messages: a plugin cancelled an edit");
-                        out.write([&REFUSED as *const FutureVtable as usize; 2]);
-                        return true;
-                    }
-                    Some(Verdict::Replace(next)) => {
-                        let next: Value = serde_json::from_str(&next).unwrap_or_default();
-                        if let Some(next) = next["content"].as_str().filter(|next| *next != content) {
-                            payload["content"] = next.into();
-                            dirty = true;
-                        }
-                    }
-                    _ => {}
+        if let (Some((channel, Some(message))), Some(ref mut payload)) = (valid_message_route, json.as_mut())
+            && let Some(content) = payload["content"].as_str().map(str::to_owned)
+        {
+            let data = json!({ "channelId": channel, "messageId": message, "content": content });
+            match gateway::local("equicord:edit", data.to_string()) {
+                Some(Verdict::Drop) => {
+                    log("messages: a plugin cancelled an edit");
+                    out.write([&REFUSED as *const FutureVtable as usize; 2]);
+                    return true;
                 }
+                Some(Verdict::Replace(next)) => {
+                    let next: Value = serde_json::from_str(&next).unwrap_or_default();
+                    if let Some(next) = next["content"].as_str().filter(|next| *next != content) {
+                        payload["content"] = next.into();
+                        dirty = true;
+                    }
+                }
+                _ => {}
             }
         }
 
-        if dirty && !custom_body {
-            if let Some(payload) = json {
-                // Phoenix's static Bytes vtable needs data that lives forever.
-                let body: &'static [u8] = Vec::leak(payload.to_string().into_bytes());
-                let options = std::slice::from_raw_parts_mut(options, layout.size / 8);
-                rest::put_body(options, layout, JSON_TYPE, body, static_bytes);
-            }
+        if dirty
+            && !custom_body
+            && let Some(payload) = json
+        {
+            // Phoenix's static Bytes vtable needs data that lives forever.
+            let body: &'static [u8] = Vec::leak(payload.to_string().into_bytes());
+            let options = std::slice::from_raw_parts_mut(options, layout.size / 8);
+            rest::put_body(options, layout, JSON_TYPE, body, static_bytes);
         }
         false
     }))
@@ -557,10 +554,9 @@ fn arm64_addresses(image: &Image, start: usize, end: usize) -> Vec<usize> {
                     if let Ins::Add {
                         rn, imm, flags: false, ..
                     } = next
+                        && rn == rd
                     {
-                        if rn == rd {
-                            out.push(page.wrapping_add(imm as usize));
-                        }
+                        out.push(page.wrapping_add(imm as usize));
                     }
                     if arm64::writes_gpr(word, rd)
                         || matches!(next, Ins::B(_) | Ins::Bl(_) | Ins::Br(_) | Ins::Blr(_) | Ins::Ret)
@@ -811,11 +807,11 @@ fn post_poll(
                         _ => {}
                     }
                 }
-                if r0 == Some(client) {
-                    if let (Some(ch), Some(nonce)) = (r1, r2) {
-                        channel_nonce = Some((ch, nonce));
-                        break;
-                    }
+                if r0 == Some(client)
+                    && let (Some(ch), Some(nonce)) = (r1, r2)
+                {
+                    channel_nonce = Some((ch, nonce));
+                    break;
                 }
             }
         }

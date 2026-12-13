@@ -1,7 +1,7 @@
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(target_arch = "aarch64")]
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::MemorySize;
 #[cfg(target_arch = "x86_64")]
@@ -36,10 +36,10 @@ fn find_mov_200f(image: &Image, start: usize, end: usize) -> Option<usize> {
     let target = u64::from(200.0f32.to_bits());
     let mut pc = start;
     while pc + 4 <= end {
-        if let Some(w) = read_u32(image, pc) {
-            if matches!(arm64::decode(w, pc), Ins::Mov { imm, .. } if imm == target) {
-                return Some(pc);
-            }
+        if let Some(w) = read_u32(image, pc)
+            && matches!(arm64::decode(w, pc), Ins::Mov { imm, .. } if imm == target)
+        {
+            return Some(pc);
         }
         pc += 4;
     }
@@ -190,10 +190,10 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
                     let mut has_200f64 = false;
                     let mut pc = cs;
                     while pc + 4 <= ce {
-                        if let Some(w) = read_u32(image, pc) {
-                            if matches!(arm64::decode(w, pc), Ins::Mov { imm, .. } if imm == max_f64) {
-                                has_200f64 = true;
-                            }
+                        if let Some(w) = read_u32(image, pc)
+                            && matches!(arm64::decode(w, pc), Ins::Mov { imm, .. } if imm == max_f64)
+                        {
+                            has_200f64 = true;
                         }
                         pc += 4;
                     }
@@ -214,10 +214,10 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
     // excluding the global Output Volume slider (which calls neither `perceptual_to_amplitude_f32` nor
     // references `"stream-volume-slider"`).
     for stream_render in functions_referencing(image, b"stream-volume-slider") {
-        if let Some((ss, se)) = image.function_bounds(stream_render) {
-            if let Some(mov_pc) = find_mov_200f(image, ss, se) {
-                perceptual_sites.push(mov_pc);
-            }
+        if let Some((ss, se)) = image.function_bounds(stream_render)
+            && let Some(mov_pc) = find_mov_200f(image, ss, se)
+        {
+            perceptual_sites.push(mov_pc);
         }
     }
 
@@ -247,12 +247,11 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
         .intersection(&sm_callees)
         .copied()
         .find(|&f| is_perc_to_amp_wrapper(f));
-    if perc_to_amp.is_none() {
-        if let Some((_, ae)) = image.function_bounds(amp_to_perceptual_f32) {
-            if is_perc_to_amp_wrapper(ae) {
-                perc_to_amp = Some(ae);
-            }
-        }
+    if perc_to_amp.is_none()
+        && let Some((_, ae)) = image.function_bounds(amp_to_perceptual_f32)
+        && is_perc_to_amp_wrapper(ae)
+    {
+        perc_to_amp = Some(ae);
     }
     if let Some(p2a) = perc_to_amp {
         let mut callers: Vec<usize> = image
@@ -263,10 +262,10 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
         callers.sort_unstable();
         callers.dedup();
         for caller in callers {
-            if let Some((cs, ce)) = image.function_bounds(caller) {
-                if let Some(mov_pc) = find_mov_200f(image, cs, ce) {
-                    perceptual_sites.push(mov_pc);
-                }
+            if let Some((cs, ce)) = image.function_bounds(caller)
+                && let Some(mov_pc) = find_mov_200f(image, cs, ce)
+            {
+                perceptual_sites.push(mov_pc);
             }
         }
     }
@@ -289,10 +288,10 @@ pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, Stri
                         continue;
                     };
                     for (_, set_vol) in image.calls_in(ps, pe) {
-                        if let Some((vs, ve)) = image.function_bounds(set_vol) {
-                            if let Some(mov_pc) = find_mov_200f(image, vs, ve) {
-                                amplitude_sites.push(mov_pc);
-                            }
+                        if let Some((vs, ve)) = image.function_bounds(set_vol)
+                            && let Some(mov_pc) = find_mov_200f(image, vs, ve)
+                        {
+                            amplitude_sites.push(mov_pc);
                         }
                     }
                 }

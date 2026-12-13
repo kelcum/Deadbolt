@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::{home, log};
 
@@ -147,7 +147,7 @@ mod flusher {
     use std::sync::{Arc, Condvar, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    use super::{cache, save_to_disk, DISK_WRITER};
+    use super::{DISK_WRITER, cache, save_to_disk};
     use crate::log;
 
     const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -237,10 +237,10 @@ mod flusher {
                     let guard = cache().read().unwrap_or_else(|e| e.into_inner());
                     guard.get(&path).cloned()
                 };
-                if let Some(map) = snapshot {
-                    if let Err(err) = save_to_disk(&path, &map) {
-                        log(&format!("datastore: async save {} failed: {err}", path.display()));
-                    }
+                if let Some(map) = snapshot
+                    && let Err(err) = save_to_disk(&path, &map)
+                {
+                    log(&format!("datastore: async save {} failed: {err}", path.display()));
                 }
             }
         }
@@ -249,10 +249,10 @@ mod flusher {
 
 fn read_store<R>(store: Option<&str>, f: impl FnOnce(&BTreeMap<String, Value>) -> R) -> R {
     let path = store_path(store);
-    if let Ok(guard) = cache().read() {
-        if let Some(map) = guard.get(&path) {
-            return f(map);
-        }
+    if let Ok(guard) = cache().read()
+        && let Some(map) = guard.get(&path)
+    {
+        return f(map);
     }
     let loaded = load_from_disk(&path);
     let result = f(&loaded);
@@ -438,12 +438,11 @@ pub fn import_entries(value: &Value) -> Result<usize, String> {
     };
     let mut pairs = Vec::with_capacity(list.len());
     for item in list {
-        if let Some(pair) = item.as_array() {
-            if pair.len() >= 2 {
-                if let Some(key) = pair[0].as_str() {
-                    pairs.push((key.to_owned(), pair[1].clone()));
-                }
-            }
+        if let Some(pair) = item.as_array()
+            && pair.len() >= 2
+            && let Some(key) = pair[0].as_str()
+        {
+            pairs.push((key.to_owned(), pair[1].clone()));
         }
     }
     let count = pairs.len();
@@ -481,12 +480,11 @@ pub fn dispatch(store: Option<&str>, op: &str, payload: &Value) -> Result<Value,
                 .ok_or("dataStore.setMany expects entries array")?;
             let mut pairs = Vec::with_capacity(list.len());
             for item in list {
-                if let Some(pair) = item.as_array() {
-                    if pair.len() >= 2 {
-                        if let Some(key) = pair[0].as_str() {
-                            pairs.push((key.to_owned(), pair[1].clone()));
-                        }
-                    }
+                if let Some(pair) = item.as_array()
+                    && pair.len() >= 2
+                    && let Some(key) = pair[0].as_str()
+                {
+                    pairs.push((key.to_owned(), pair[1].clone()));
                 }
             }
             set_many(store, pairs)?;
@@ -531,7 +529,8 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-datastore-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
 
         assert_eq!(get(None, "alpha"), None);
         set(None, "alpha".into(), json!({ "n": 42 })).unwrap();

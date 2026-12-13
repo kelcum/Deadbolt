@@ -4,20 +4,20 @@ use std::{
     cell::Cell,
     ffi::c_void,
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::Relaxed},
         OnceLock,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
 };
 
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, Register};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::{
-    components::gpui::{self, intern, Div, Gpui},
+    components::gpui::{self, Div, Gpui, intern},
     plugin_api::extensions::{self, ExtensionEntry},
     utils::{
         arguments,
-        hook::{replace_direct_call, Hook},
+        hook::{Hook, replace_direct_call},
         image::Image,
     },
 };
@@ -722,7 +722,7 @@ fn on_tile_click(action: &'static str, app: *mut c_void) {
     #[cfg(windows)]
     {
         #[link(name = "user32")]
-        extern "system" {
+        unsafe extern "system" {
             fn GetKeyState(key: i32) -> i16;
         }
         // SAFETY: this callback runs in the Windows mouse-down dispatch.

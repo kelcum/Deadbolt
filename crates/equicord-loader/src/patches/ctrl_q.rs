@@ -4,12 +4,12 @@ use std::time::Duration;
 use crate::api::settings_model::{self, CTRL_Q};
 
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn GetCurrentProcessId() -> u32;
 }
 
 #[link(name = "user32")]
-extern "system" {
+unsafe extern "system" {
     fn GetAsyncKeyState(key: i32) -> i16;
     fn GetForegroundWindow() -> *mut c_void;
     fn GetWindowThreadProcessId(wnd: *mut c_void, pid: *mut u32) -> u32;

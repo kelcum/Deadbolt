@@ -1,9 +1,9 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
-#[cfg(target_arch = "aarch64")]
-use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(target_arch = "x86_64")]
 use std::sync::Mutex;
+#[cfg(target_arch = "aarch64")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{Mnemonic, OpKind};
 
@@ -136,7 +136,7 @@ impl Drop for TypingDotsGuard {
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn eq_typing_dots_detour(self_ptr: usize, window: usize, cx: usize, sret_out: *mut u8) {
     let prev = IN_TYPING_DOTS.with(|c| c.get());
     let suppress = settings_model::get_or("plugins.NoTypingAnimation.enabled", false);
@@ -149,7 +149,7 @@ extern "C" fn eq_typing_dots_detour(self_ptr: usize, window: usize, cx: usize, s
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn eq_prepare_pulse_config(orig: *const u8, scratch: *mut u8) -> *const u8 {
     if orig.is_null() || !IN_TYPING_DOTS.with(|c| c.get()) {
         return orig;
@@ -204,7 +204,7 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_typing_dots_entry();
     fn eq_pulse_anim_entry();
 }

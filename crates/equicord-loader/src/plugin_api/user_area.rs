@@ -10,19 +10,19 @@
 
 use core::ffi::c_void;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, OnceLock};
 #[cfg(target_os = "macos")]
 use std::time::Duration;
 use std::time::Instant;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::api::settings_model;
 use crate::components::gpui::{self, Div, Gpui};
 #[cfg(target_os = "macos")]
-use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
+use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 use crate::utils::image::Image;
 
 static USER_AREA_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -96,11 +96,11 @@ fn ensure_music_icons() {
 }
 
 fn wake_music_ticker() {
-    if let Some((lock, cvar)) = MUSIC_TICKER_WAKE.get() {
-        if let Ok(mut seq) = lock.lock() {
-            *seq = seq.wrapping_add(1);
-            cvar.notify_one();
-        }
+    if let Some((lock, cvar)) = MUSIC_TICKER_WAKE.get()
+        && let Ok(mut seq) = lock.lock()
+    {
+        *seq = seq.wrapping_add(1);
+        cvar.notify_one();
     }
 }
 
@@ -132,7 +132,7 @@ extern "C" fn on_main_queue_music_redraw(_ctx: *mut c_void) {
 
 #[cfg(target_os = "macos")]
 fn dispatch_main_async(work: extern "C" fn(*mut c_void)) -> bool {
-    extern "C" {
+    unsafe extern "C" {
         fn dlsym(handle: *mut c_void, name: *const core::ffi::c_char) -> *mut c_void;
     }
     const RTLD_DEFAULT: *mut c_void = (-2isize) as *mut c_void;
@@ -768,35 +768,37 @@ fn ensure_spotify_poller() {
         if SPOTIFY_POLLER_STARTED.swap(true, Ordering::AcqRel) {
             return;
         }
-        std::thread::spawn(|| loop {
-            let enabled = settings_model::get_or("plugins.MusicControls.enabled", false)
-                && (settings_model::get_or("plugins.MusicControls.showSpotifyControls", false)
-                    || settings_model::get_or("plugins.MusicControls.showSpotifyLyrics", false));
-            if !enabled {
-                if let Ok(mut g) = SPOTIFY_STATE.lock() {
-                    *g = None;
+        std::thread::spawn(|| {
+            loop {
+                let enabled = settings_model::get_or("plugins.MusicControls.enabled", false)
+                    && (settings_model::get_or("plugins.MusicControls.showSpotifyControls", false)
+                        || settings_model::get_or("plugins.MusicControls.showSpotifyLyrics", false));
+                if !enabled {
+                    if let Ok(mut g) = SPOTIFY_STATE.lock() {
+                        *g = None;
+                    }
+                    std::thread::sleep(Duration::from_millis(2000));
+                    continue;
                 }
-                std::thread::sleep(Duration::from_millis(2000));
-                continue;
+                let next = poll_spotify_macos();
+                let playing = next.as_ref().is_some_and(|t| t.playing);
+                MUSIC_PLAYING.store(playing, Ordering::Release);
+                let sleep_ms = if next.is_some() { 2000 } else { 3000 };
+                let changed = if let Ok(mut g) = SPOTIFY_STATE.lock() {
+                    let diff = g.as_ref().map(|t| (&t.track_id, t.playing, t.shuffling, t.repeating))
+                        != next
+                            .as_ref()
+                            .map(|t| (&t.track_id, t.playing, t.shuffling, t.repeating));
+                    *g = next;
+                    diff
+                } else {
+                    false
+                };
+                if changed {
+                    request_main_thread_redraw();
+                }
+                std::thread::sleep(Duration::from_millis(sleep_ms));
             }
-            let next = poll_spotify_macos();
-            let playing = next.as_ref().is_some_and(|t| t.playing);
-            MUSIC_PLAYING.store(playing, Ordering::Release);
-            let sleep_ms = if next.is_some() { 2000 } else { 3000 };
-            let changed = if let Ok(mut g) = SPOTIFY_STATE.lock() {
-                let diff = g.as_ref().map(|t| (&t.track_id, t.playing, t.shuffling, t.repeating))
-                    != next
-                        .as_ref()
-                        .map(|t| (&t.track_id, t.playing, t.shuffling, t.repeating));
-                *g = next;
-                diff
-            } else {
-                false
-            };
-            if changed {
-                request_main_thread_redraw();
-            }
-            std::thread::sleep(Duration::from_millis(sleep_ms));
         });
     }
 }
@@ -877,17 +879,17 @@ fn on_music_action_with_app(action: &'static str, app: *mut c_void) {
                     return;
                 }
                 "music:playpause" => {
-                    if let Ok(mut g) = SPOTIFY_STATE.lock() {
-                        if let Some(t) = g.as_mut() {
-                            let extra = if t.playing {
-                                t.updated_at.elapsed().as_millis() as u64
-                            } else {
-                                0
-                            };
-                            t.position_ms = (t.position_ms + extra).min(t.duration_ms.max(t.position_ms));
-                            t.updated_at = Instant::now();
-                            t.playing = !t.playing;
-                        }
+                    if let Ok(mut g) = SPOTIFY_STATE.lock()
+                        && let Some(t) = g.as_mut()
+                    {
+                        let extra = if t.playing {
+                            t.updated_at.elapsed().as_millis() as u64
+                        } else {
+                            0
+                        };
+                        t.position_ms = (t.position_ms + extra).min(t.duration_ms.max(t.position_ms));
+                        t.updated_at = Instant::now();
+                        t.playing = !t.playing;
                     }
                     run_spotify_applescript(r#"tell application "Spotify" to playpause"#.to_owned());
                 }
@@ -912,11 +914,11 @@ fn on_music_action_with_app(action: &'static str, app: *mut c_void) {
                         })
                         .unwrap_or(0);
                     if restart_if_gt_3s && pos_ms > 3000 {
-                        if let Ok(mut g) = SPOTIFY_STATE.lock() {
-                            if let Some(t) = g.as_mut() {
-                                t.position_ms = 0;
-                                t.updated_at = Instant::now();
-                            }
+                        if let Ok(mut g) = SPOTIFY_STATE.lock()
+                            && let Some(t) = g.as_mut()
+                        {
+                            t.position_ms = 0;
+                            t.updated_at = Instant::now();
                         }
                         run_spotify_applescript(r#"tell application "Spotify" to set player position to 0"#.to_owned());
                     } else {
@@ -1127,10 +1129,8 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
     });
     wrapper = g.block_mouse(wrapper);
 
-    if lyrics_above {
-        if let Some(line) = lyric_line {
-            wrapper = g.child(wrapper, render_lyrics_strip(g, line));
-        }
+    if lyrics_above && let Some(line) = lyric_line {
+        wrapper = g.child(wrapper, render_lyrics_strip(g, line));
     }
 
     if show_player {
@@ -1367,10 +1367,8 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
         wrapper = g.child(wrapper, card);
     }
 
-    if !lyrics_above {
-        if let Some(line) = lyric_line {
-            wrapper = g.child(wrapper, render_lyrics_strip(g, line));
-        }
+    if !lyrics_above && let Some(line) = lyric_line {
+        wrapper = g.child(wrapper, render_lyrics_strip(g, line));
     }
 
     wrapper
@@ -1724,7 +1722,7 @@ extern "C" fn hosted_render(out: *mut u64, index: *const usize, _: *mut u8, _: u
     out
 }
 
-extern "C" {
+unsafe extern "C" {
     fn eq_hosted_entity();
     #[cfg(target_arch = "aarch64")]
     fn eq_hosted_empty();
@@ -1958,7 +1956,7 @@ fn render_window(image: &Image, render: usize) -> Result<usize, crate::utils::ar
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_user_area_entry();
 }
 
@@ -2003,7 +2001,7 @@ pub fn install(image: &Image) -> String {
     let (target, detour) = match site {
         Site::Controls(target) => (target, eq_user_area_entry as *const () as usize),
         Site::LastChild(target, _) => {
-            return format!("user_area: no arm64 entry for the host's last child at {target:#x}{inline}")
+            return format!("user_area: no arm64 entry for the host's last child at {target:#x}{inline}");
         }
     };
     #[cfg(target_arch = "x86_64")]

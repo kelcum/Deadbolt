@@ -1,4 +1,4 @@
-use crate::plugins::{define_plugin, Dev, Plugin};
+use crate::plugins::{Dev, Plugin, define_plugin};
 
 pub static PLUGIN: Plugin = define_plugin! {
     name: "BadgeAPI",

@@ -5,12 +5,12 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use iced_x86::{Mnemonic, OpKind, Register};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::locate::{functions_referencing, read_u32, x86_calls, x86_code};
 use crate::api::gateway::GatewayOp;
 use crate::api::settings_model;
-use crate::components::gpui::{self, open_custom_view_modal, redraw_view, Div, Gpui, MODAL_SIZE_SM};
+use crate::components::gpui::{self, Div, Gpui, MODAL_SIZE_SM, open_custom_view_modal, redraw_view};
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;

@@ -10,10 +10,10 @@
 
 use std::collections::HashSet;
 use std::ffi::c_void;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
 
 use crate::components::gpui::{self, Div, Gpui};
 use crate::utils::arguments;
@@ -223,7 +223,7 @@ fn on_notice_dismiss_arg(arg: &'static str) {
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_global_banner_entry();
 }
 

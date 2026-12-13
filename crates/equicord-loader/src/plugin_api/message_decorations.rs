@@ -11,8 +11,8 @@
 use core::ffi::c_void;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use serde_json::json;
@@ -20,7 +20,7 @@ use serde_json::json;
 use crate::components::gpui::{self, Gpui};
 use crate::utils::arguments::Abi;
 use crate::utils::arm64::{self, Ins};
-use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
+use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 use crate::utils::image::Image;
 use crate::utils::sys::is_plausible_ptr;
 
@@ -139,10 +139,10 @@ pub fn locate_row_fields(image: &Image, row_render: usize) -> Result<RowFields, 
                     simd: false,
                     ..
                 } = *next
+                    && rn == rt
+                    && (0x100..0x400).contains(&id)
                 {
-                    if rn == rt && (0x100..0x400).contains(&id) {
-                        found.insert((message as usize, id as usize));
-                    }
+                    found.insert((message as usize, id as usize));
                 }
             }
         }
@@ -384,10 +384,9 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
                 simd: false,
                 ..
             } = *ins
+                && (0x100..0x400).contains(&offset)
             {
-                if (0x100..0x400).contains(&offset) {
-                    byte_loads.push((rn, offset as usize));
-                }
+                byte_loads.push((rn, offset as usize));
             }
         }
         let flag_pair = byte_loads.iter().find_map(|&(rn, off)| {
@@ -920,10 +919,10 @@ fn entry_matches_row(
     if require_scope && !has_explicit_row_scope(entry) {
         return false;
     }
-    if let Some(aid) = entry.meta["authorId"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-        if row_author_id.is_empty() || aid != row_author_id {
-            return false;
-        }
+    if let Some(aid) = entry.meta["authorId"].as_str().map(str::trim).filter(|s| !s.is_empty())
+        && (row_author_id.is_empty() || aid != row_author_id)
+    {
+        return false;
     }
     crate::plugin_api::extensions::entry_matches_context(entry, row_msg_id, row_ch_id, "", row_author_id)
 }
@@ -986,11 +985,13 @@ fn eq_message_row_pre(row_self: *const u8) -> bool {
     if row_msg_id == 0 {
         return false;
     }
-    if let Some(ov) = crate::api::state::message_override(row_msg_id) {
-        if ov.deleted && !ov.highlight_hidden && ov.delete_style != "overlay" {
-            crate::components::theme_engine::set_deleted_text_override(true);
-            return true;
-        }
+    if let Some(ov) = crate::api::state::message_override(row_msg_id)
+        && ov.deleted
+        && !ov.highlight_hidden
+        && ov.delete_style != "overlay"
+    {
+        crate::components::theme_engine::set_deleted_text_override(true);
+        return true;
     }
     false
 }
@@ -1339,10 +1340,10 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
                     .as_str()
                     .map(str::trim)
                     .filter(|l| !l.is_empty() && !raw_text.contains(*l))
+                    && lbl.chars().count() <= 40
+                    && !lbl.eq_ignore_ascii_case("Preview ZIP")
                 {
-                    if lbl.chars().count() <= 40 && !lbl.eq_ignore_ascii_case("Preview ZIP") {
-                        display = format!("{display} · {lbl}");
-                    }
+                    display = format!("{display} · {lbl}");
                 }
                 let mut sub = g.style(g.flex(g.div()), |style| {
                     style.px::<1>(style.layout.padding, 2.0);
@@ -1491,7 +1492,7 @@ impl Drop for DeletedOverrideGuard {
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 unsafe extern "C-unwind" fn eq_message_row_render_wrapper(out: *mut [u64; 4], args: *const [usize; 8]) {
     let saved = unsafe { *args };
     let row_self = saved[0] as *const u8;
@@ -1506,7 +1507,7 @@ unsafe extern "C-unwind" fn eq_message_row_render_wrapper(out: *mut [u64; 4], ar
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_message_row_entry();
 }
 
@@ -1580,10 +1581,10 @@ pub fn install(image: &Image) -> String {
         }
         Err(err) => return format!("message_row: {err}"),
     }
-    if !image.arm64 {
-        if let Err(refusal) = crate::utils::arguments::forwards(image, target, ARGUMENTS) {
-            return refusal.describe("message_row: MessageRow::render");
-        }
+    if !image.arm64
+        && let Err(refusal) = crate::utils::arguments::forwards(image, target, ARGUMENTS)
+    {
+        return refusal.describe("message_row: MessageRow::render");
     }
     #[cfg(target_arch = "aarch64")]
     let entry = eq_message_row_entry as *const () as usize;

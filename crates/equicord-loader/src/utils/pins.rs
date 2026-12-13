@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::utils::image::{little_endian, BuildIdError, Image};
+use crate::utils::image::{BuildIdError, Image, little_endian};
 
 const ABSENT: &str = "none";
 const BY_HAND: &str = " # by hand";
@@ -965,8 +965,8 @@ impl Drop for Pins {
 #[cfg(test)]
 mod tests {
     use super::{
-        identity, merge, reviews, run_from, Address, Byte, Change, Count, IdentityError, Index, Offset, Origin,
-        PinError, Pins, Review, Run, RunRefusal, Size, Snapshot, Target,
+        Address, Byte, Change, Count, IdentityError, Index, Offset, Origin, PinError, Pins, Review, Run, RunRefusal,
+        Size, Snapshot, Target, identity, merge, reviews, run_from,
     };
     use crate::utils::image::Image;
     use std::collections::{BTreeMap, BTreeSet};
@@ -1221,9 +1221,11 @@ a.items.1 = 0x20
             .collect();
         left.sort();
         assert_eq!(left, ["linux-unmarked.txt", "windows-new.txt", "windows-newer.txt"]);
-        assert!(std::fs::read_to_string(path)
-            .unwrap()
-            .starts_with("# A made-up build.\n# First written at unix time "));
+        assert!(
+            std::fs::read_to_string(path)
+                .unwrap()
+                .starts_with("# A made-up build.\n# First written at unix time ")
+        );
     }
 
     #[test]

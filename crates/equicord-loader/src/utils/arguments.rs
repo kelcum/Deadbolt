@@ -398,11 +398,7 @@ enum FramePointer {
 
 impl FramePointer {
     fn merge(self, other: FramePointer) -> FramePointer {
-        if self == other {
-            self
-        } else {
-            FramePointer::Mixed
-        }
+        if self == other { self } else { FramePointer::Mixed }
     }
 }
 
@@ -776,7 +772,7 @@ impl Reader<'_> {
             Effect::PushRegister => self.frame.depth += 8,
             Effect::Reserve(size) => self.frame.depth += size,
             Effect::Release(_) | Effect::RestoreFromFramePointer | Effect::OtherStackChange => {
-                return Err(Refusal::UnknownStackChange(at).into())
+                return Err(Refusal::UnknownStackChange(at).into());
             }
             Effect::FramePointerAt(displacement) => {
                 self.frame.base = FramePointer::At(self.frame.depth - displacement);
@@ -803,7 +799,7 @@ impl Reader<'_> {
             Effect::Reserve(size) => after = size,
             Effect::Release(size) => self.frame.depth -= size,
             Effect::FramePointerAt(_) | Effect::FramePointerCopy if matches!(self.phase, Phase::Restored { .. }) => {
-                return Err(Refusal::FramePointerAfterRestore(at).into())
+                return Err(Refusal::FramePointerAfterRestore(at).into());
             }
             Effect::FramePointerAt(displacement) => self.frame.base = FramePointer::At(self.frame.depth - displacement),
             Effect::FramePointerCopy => self.frame.base = FramePointer::At(self.frame.depth),
@@ -847,7 +843,7 @@ impl Reader<'_> {
         }
         let below = match ins.memory_base() {
             Register::RSP if matches!(self.phase, Phase::Restored { .. }) => {
-                return Err(Refusal::StackReadAfterRestore(at))
+                return Err(Refusal::StackReadAfterRestore(at));
             }
             Register::RSP => self.frame.depth,
             Register::RBP => match (base_before, self.landing(base_before)) {
@@ -855,7 +851,7 @@ impl Reader<'_> {
                 (_, FramePointer::Absent) => return Ok(()),
                 (FramePointer::Mixed, FramePointer::Mixed) => return Err(Refusal::MixedFramePointer(at)),
                 (FramePointer::Absent | FramePointer::At(_), FramePointer::Mixed) => {
-                    return Err(Refusal::IndirectJumpFramePointer(at))
+                    return Err(Refusal::IndirectJumpFramePointer(at));
                 }
             },
             _ => return Ok(()),
@@ -1265,18 +1261,23 @@ impl Arm64Reader<'_, '_> {
         }
         let (call_at, target, after_call) = match next.get(i..) {
             Some(
-                [(_, _, Ins::Adrp { rd: 16, page }), (
-                    _,
-                    _,
-                    Ins::Load {
-                        rt: 16,
-                        rn: 16,
-                        offset,
-                        mode: Addressing::Offset,
-                        simd: false,
-                        ..
-                    },
-                ), (at, _, Ins::Blr(16)), ..],
+                [
+                    (_, _, Ins::Adrp { rd: 16, page }),
+                    (
+                        _,
+                        _,
+                        Ins::Load {
+                            rt: 16,
+                            rn: 16,
+                            offset,
+                            mode: Addressing::Offset,
+                            simd: false,
+                            ..
+                        },
+                    ),
+                    (at, _, Ins::Blr(16)),
+                    ..,
+                ],
             ) if *offset >= 0 => (*at, page.wrapping_add(*offset as usize), i + 3),
             Some([(at, _, Ins::Bl(target)), ..]) => (*at, *target, i + 1),
             _ => return Ok(None),
@@ -1322,8 +1323,12 @@ impl Arm64Reader<'_, '_> {
     //   mov xTmp, x30; bl OUTLINED; mov x30, xTmp
     // where OUTLINED only decrements sp / saves callee-saved registers and returns.
     fn outlined_prologue(&self, next: &[(usize, u32, Ins)]) -> Option<Reserved> {
-        let [(_, _, Ins::MovReg { rd: tmp, rm: 30 }), (_, _, Ins::Bl(target)), (_, _, Ins::MovReg { rd: 30, rm: tmp2 }), ..] =
-            next
+        let [
+            (_, _, Ins::MovReg { rd: tmp, rm: 30 }),
+            (_, _, Ins::Bl(target)),
+            (_, _, Ins::MovReg { rd: 30, rm: tmp2 }),
+            ..,
+        ] = next
         else {
             return None;
         };
@@ -1398,11 +1403,11 @@ impl Arm64Reader<'_, '_> {
         }
         match ins {
             Ins::B(target) if !self.function.contains(&target) => {
-                if let Phase::Body { entry } | Phase::Restored { entry } = self.phase {
-                    if self.is_outlined_epilogue(target, self.frame.depth) {
-                        self.back_to_body(entry);
-                        return Ok(1);
-                    }
+                if let Phase::Body { entry } | Phase::Restored { entry } = self.phase
+                    && self.is_outlined_epilogue(target, self.frame.depth)
+                {
+                    self.back_to_body(entry);
+                    return Ok(1);
                 }
                 return Err(Refusal::TailJump { at, target });
             }
@@ -1976,7 +1981,7 @@ fn slots<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{check, read, read_x86, Abi, Refusal};
+    use super::{Abi, Refusal, check, read, read_x86};
 
     fn no_probe(_: usize) -> bool {
         false

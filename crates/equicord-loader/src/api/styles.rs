@@ -4,14 +4,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::api::settings_model;
 use crate::home;
-use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
+use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 
 const MAX_CSS_BYTES: usize = 2 << 20;
 pub const ENABLED_THEMES_KEY: &str = "enabledThemes";
@@ -296,29 +296,29 @@ pub fn parse_theme_meta(file: &str, css: &str) -> ThemeMeta {
         source: String::new(),
         enabled: false,
     };
-    if let Some(start) = css.find("/**") {
-        if let Some(end_rel) = css[start + 3..].find("*/") {
-            let block = &css[start + 3..start + 3 + end_rel];
-            for raw_line in block.lines() {
-                let line = raw_line.trim().trim_start_matches('*').trim();
-                let Some(rest) = line.strip_prefix('@') else {
-                    continue;
-                };
-                let Some((key, val)) = rest.split_once(char::is_whitespace) else {
-                    continue;
-                };
-                let val = val.trim();
-                if val.is_empty() {
-                    continue;
-                }
-                match key.to_ascii_lowercase().as_str() {
-                    "name" => meta.name = val.to_owned(),
-                    "author" => meta.author = val.to_owned(),
-                    "description" => meta.description = val.to_owned(),
-                    "version" => meta.version = val.to_owned(),
-                    "source" | "website" if meta.source.is_empty() => meta.source = val.to_owned(),
-                    _ => {}
-                }
+    if let Some(start) = css.find("/**")
+        && let Some(end_rel) = css[start + 3..].find("*/")
+    {
+        let block = &css[start + 3..start + 3 + end_rel];
+        for raw_line in block.lines() {
+            let line = raw_line.trim().trim_start_matches('*').trim();
+            let Some(rest) = line.strip_prefix('@') else {
+                continue;
+            };
+            let Some((key, val)) = rest.split_once(char::is_whitespace) else {
+                continue;
+            };
+            let val = val.trim();
+            if val.is_empty() {
+                continue;
+            }
+            match key.to_ascii_lowercase().as_str() {
+                "name" => meta.name = val.to_owned(),
+                "author" => meta.author = val.to_owned(),
+                "description" => meta.description = val.to_owned(),
+                "version" => meta.version = val.to_owned(),
+                "source" | "website" if meta.source.is_empty() => meta.source = val.to_owned(),
+                _ => {}
             }
         }
     }
@@ -399,10 +399,10 @@ pub fn remove_theme_link(url: &str) {
 }
 
 pub fn cached_online_theme(url: &str) -> Option<String> {
-    if let Ok(cache) = ONLINE_CACHE.read() {
-        if let Some(css) = cache.get(url) {
-            return Some(css.clone());
-        }
+    if let Ok(cache) = ONLINE_CACHE.read()
+        && let Some(css) = cache.get(url)
+    {
+        return Some(css.clone());
     }
     let path = url_cache_file(url);
     let css = fs::read_to_string(path).ok()?;
@@ -455,22 +455,21 @@ pub fn sync_online_themes_async() {
                 let bytes = crate::api::rest::download_https(&url);
                 #[cfg(not(any(windows, target_os = "macos")))]
                 let bytes: Option<Vec<u8>> = None;
-                if let Some(bytes) = bytes {
-                    if bytes.len() <= MAX_CSS_BYTES {
-                        if let Ok(css) = String::from_utf8(bytes) {
-                            if !theme_links().iter().any(|l| l == &url) {
-                                continue;
-                            }
-                            let _ = write_atomic(&url_cache_file(&url), &css);
-                            if !theme_links().iter().any(|l| l == &url) {
-                                continue;
-                            }
-                            if let Ok(mut cache) = ONLINE_CACHE.write() {
-                                cache.insert(url, css);
-                            }
-                            bump_theme_revision();
-                        }
+                if let Some(bytes) = bytes
+                    && bytes.len() <= MAX_CSS_BYTES
+                    && let Ok(css) = String::from_utf8(bytes)
+                {
+                    if !theme_links().iter().any(|l| l == &url) {
+                        continue;
                     }
+                    let _ = write_atomic(&url_cache_file(&url), &css);
+                    if !theme_links().iter().any(|l| l == &url) {
+                        continue;
+                    }
+                    if let Ok(mut cache) = ONLINE_CACHE.write() {
+                        cache.insert(url, css);
+                    }
+                    bump_theme_revision();
                 }
             }
             if ONLINE_SYNC_PENDING.load(Ordering::SeqCst) {
@@ -697,11 +696,12 @@ const MAX_RESOLVED_VAR_STEPS: usize = 256;
 fn strip_important(mut val: &str) -> &str {
     loop {
         let trimmed = val.trim();
-        if let Some(prefix_len) = trimmed.len().checked_sub(10) {
-            if trimmed.is_char_boundary(prefix_len) && trimmed[prefix_len..].eq_ignore_ascii_case("!important") {
-                val = &trimmed[..prefix_len];
-                continue;
-            }
+        if let Some(prefix_len) = trimmed.len().checked_sub(10)
+            && trimmed.is_char_boundary(prefix_len)
+            && trimmed[prefix_len..].eq_ignore_ascii_case("!important")
+        {
+            val = &trimmed[..prefix_len];
+            continue;
         }
         return trimmed;
     }
@@ -1067,13 +1067,13 @@ fn styles_disk_fingerprint() -> (Option<(u64, u128)>, Vec<(String, u64, u128)>) 
     if let Ok(entries) = fs::read_dir(themes_dir_path()) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("css") {
-                if let (Some(name), Some((len, mtime))) = (
+            if path.extension().and_then(|e| e.to_str()) == Some("css")
+                && let (Some(name), Some((len, mtime))) = (
                     path.file_name().and_then(|n| n.to_str()).map(str::to_owned),
                     file_stamp(&path),
-                ) {
-                    themes.push((name, len, mtime));
-                }
+                )
+            {
+                themes.push((name, len, mtime));
             }
         }
     }
@@ -1187,7 +1187,8 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-styles-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
 
         set_quick_css("/* test */\n:root { --brand-500: #cba6f7; }").unwrap();
         assert_eq!(get_quick_css(), "/* test */\n:root { --brand-500: #cba6f7; }");
@@ -1198,9 +1199,11 @@ mod tests {
         let midnight = "midnight.theme.css";
         write_theme(midnight, "/**\n * @name Custom Midnight\n */").unwrap();
         let metas = list_theme_metas();
-        assert!(metas
-            .iter()
-            .any(|meta| meta.file == midnight && meta.name == "Custom Midnight"));
+        assert!(
+            metas
+                .iter()
+                .any(|meta| meta.file == midnight && meta.name == "Custom Midnight")
+        );
         assert_eq!(metas.len(), PRESETS.len());
         let meta = metas.iter().find(|meta| meta.file == preset_file).unwrap();
         assert_eq!(meta.name, "Catppuccin Mocha");
@@ -1264,17 +1267,21 @@ mod tests {
 
         register_style("StyleTest", "main", ".x { display: none; }").unwrap();
         assert!(set_style_enabled("StyleTest", "main", false));
-        assert!(list_styles()
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s["id"] == "main" && s["enabled"] == false));
+        assert!(
+            list_styles()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["id"] == "main" && s["enabled"] == false)
+        );
         clear_owner("StyleTest");
-        assert!(list_styles()
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|s| s["owner"] != "StyleTest"));
+        assert!(
+            list_styles()
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["owner"] != "StyleTest")
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

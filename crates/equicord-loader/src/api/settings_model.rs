@@ -432,7 +432,8 @@ pub(crate) mod tests {
             let path = std::env::temp_dir().join(format!("eq-{tag}-test-{}-{home}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             let previous = std::env::var_os("EQUICORD_HOME");
-            std::env::set_var("EQUICORD_HOME", &path);
+            // SAFETY: the test holds LOCK, so no other test uses the variable.
+            unsafe { std::env::set_var("EQUICORD_HOME", &path) };
             Home {
                 path,
                 previous,
@@ -451,9 +452,12 @@ pub(crate) mod tests {
 
     impl Drop for Home {
         fn drop(&mut self) {
-            match self.previous.take() {
-                Some(previous) => std::env::set_var("EQUICORD_HOME", previous),
-                None => std::env::remove_var("EQUICORD_HOME"),
+            // SAFETY: the test holds LOCK, so no other test uses the variable.
+            unsafe {
+                match self.previous.take() {
+                    Some(previous) => std::env::set_var("EQUICORD_HOME", previous),
+                    None => std::env::remove_var("EQUICORD_HOME"),
+                }
             }
             let _ = fs::remove_dir_all(&self.path);
         }
@@ -463,7 +467,8 @@ pub(crate) mod tests {
     fn import_reads_equicord_paths_and_export_round_trips() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
 
         let json = serde_json::json!({
             "enableReactDevtools": true,
@@ -487,7 +492,8 @@ pub(crate) mod tests {
     fn export_leaves_out_a_key_that_collides_with_another() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
         let flag = Literal::Bool(true);
         let under = export([("plugins.Test.a", flag), ("plugins.Test.a.b", Literal::Text("x"))]);
         assert_eq!(
@@ -506,7 +512,8 @@ pub(crate) mod tests {
     fn an_import_that_cannot_be_saved_changes_nothing() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
         let _ = fs::remove_dir_all(&tmp);
         set("enableReactDevtools", false);
         fs::create_dir_all(dir().join("settings.json.tmp")).unwrap();
@@ -522,7 +529,8 @@ pub(crate) mod tests {
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
         on_change(|key| {
             if key.starts_with("plugins.TestImport.") {
                 CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -554,7 +562,8 @@ pub(crate) mod tests {
     fn text_over_the_limit_is_not_a_setting_value() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
         let keys = || [("plugins.Test.note", Literal::Text(""))];
         let long = serde_json::json!({ "plugins": { "Test": { "note": "x".repeat(TEXT_LIMIT + 1) } } });
         assert_eq!(import(&long, keys()).unwrap(), 0);
@@ -567,7 +576,8 @@ pub(crate) mod tests {
     fn toggle_persists_and_reloads() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
         let _ = fs::remove_dir_all(&tmp);
 
         assert!(get("useQuickCss"));
@@ -583,7 +593,8 @@ pub(crate) mod tests {
     fn native_cfg_migrates_once_and_bad_json_is_kept() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(dir()).unwrap();
 
@@ -615,7 +626,8 @@ pub(crate) mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(dir()).unwrap();
         fs::write(dir().join("settings.json"), r#"{"keep":true}"#).unwrap();
@@ -652,7 +664,8 @@ pub(crate) mod tests {
         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
         on_change(|key| {
             if key == "plugins.Test.same" {
                 CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -670,7 +683,8 @@ pub(crate) mod tests {
     fn settings_reject_the_wrong_type() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
         let setting = Setting {
             key: "plugins.Test.mode",
             label: "Mode",

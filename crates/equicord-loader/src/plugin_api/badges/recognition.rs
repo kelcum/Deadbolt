@@ -1,4 +1,4 @@
-use core::ffi::{c_char, c_void, CStr};
+use core::ffi::{CStr, c_char, c_void};
 use core::sync::atomic::{AtomicU8, Ordering};
 #[cfg(windows)]
 use std::ffi::OsString;
@@ -19,7 +19,7 @@ const DONORS_REFRESH: std::time::Duration = std::time::Duration::from_secs(30 * 
     link(name = "libsqlite3.so.0", kind = "dylib", modifiers = "+verbatim")
 )]
 #[cfg_attr(target_os = "macos", link(name = "sqlite3"))]
-extern "C" {
+unsafe extern "C" {
     fn sqlite3_open_v2(path: *const c_char, db: *mut *mut c_void, flags: i32, vfs: *const c_char) -> i32;
     fn sqlite3_close(db: *mut c_void) -> i32;
     fn sqlite3_prepare_v2(
@@ -37,7 +37,7 @@ extern "C" {
 
 #[cfg(windows)]
 #[link(name = "urlmon")]
-extern "system" {
+unsafe extern "system" {
     fn URLDownloadToCacheFileW(
         caller: *mut c_void,
         url: *const u16,
@@ -160,15 +160,14 @@ pub fn start() {
         let mut fresh = false;
         loop {
             for (flag, data) in fetch_donors(fresh) {
-                if let (Some(ref memory), Some(ref id_str)) = (&memory, &id) {
-                    if flags & flag == 0
-                        && memory.int(
-                            c"SELECT EXISTS(SELECT 1 FROM json_each(?1) WHERE key=?2)",
-                            &[&data, id_str.as_bytes()],
-                        ) == Some(1)
-                    {
-                        FLAGS.fetch_or(flag, Ordering::Relaxed);
-                    }
+                if let (Some(memory), Some(id_str)) = (&memory, &id)
+                    && flags & flag == 0
+                    && memory.int(
+                        c"SELECT EXISTS(SELECT 1 FROM json_each(?1) WHERE key=?2)",
+                        &[&data, id_str.as_bytes()],
+                    ) == Some(1)
+                {
+                    FLAGS.fetch_or(flag, Ordering::Relaxed);
                 }
             }
             fresh = true;

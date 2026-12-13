@@ -2,7 +2,7 @@ use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Reg
 
 use crate::plugins::{Dev, Plugin};
 use crate::utils::arm64::{self, Addressing, Ins};
-use crate::utils::image::{choose, Image, Survivors};
+use crate::utils::image::{Image, Survivors, choose};
 
 pub static PLUGIN: Plugin = define_plugin! {
     name: "NoBuildExpiry",

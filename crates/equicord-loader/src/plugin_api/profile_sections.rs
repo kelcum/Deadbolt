@@ -7,8 +7,8 @@
 //! `equicord:extension-click`.
 
 use std::collections::{BTreeSet, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Register};
 use serde_json::json;
@@ -109,20 +109,23 @@ pub fn locate_profile_bodies(image: &Image) -> Result<ProfileBodies, String> {
         words
             .windows(2)
             .filter_map(|loads| match *loads {
-                [Ins::Load {
-                    rt,
-                    rn: card,
-                    offset: user,
-                    size: 8,
-                    simd: false,
-                    ..
-                }, Ins::LoadPair {
-                    rn: pair_base,
-                    offset: 0,
-                    size: 8,
-                    simd: false,
-                    ..
-                }] if user >= 0x100 && rt != card && card == pair_base => Some(user as usize),
+                [
+                    Ins::Load {
+                        rt,
+                        rn: card,
+                        offset: user,
+                        size: 8,
+                        simd: false,
+                        ..
+                    },
+                    Ins::LoadPair {
+                        rn: pair_base,
+                        offset: 0,
+                        size: 8,
+                        simd: false,
+                        ..
+                    },
+                ] if user >= 0x100 && rt != card && card == pair_base => Some(user as usize),
                 _ => None,
             })
             .collect()
@@ -280,10 +283,10 @@ fn entry_matches_profile_user(
     if entry.meta["hidden"].as_bool() == Some(true) || entry.meta["visible"].as_bool() == Some(false) {
         return false;
     }
-    if let Some(aid) = entry.meta["authorId"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-        if user_str.is_empty() || aid != user_str {
-            return false;
-        }
+    if let Some(aid) = entry.meta["authorId"].as_str().map(str::trim).filter(|s| !s.is_empty())
+        && (user_str.is_empty() || aid != user_str)
+    {
+        return false;
     }
     crate::plugin_api::extensions::entry_matches_context(entry, "", ch_str, guild_str, user_str)
 }
@@ -377,7 +380,7 @@ extern "C" fn eq_profile_any_post(out: *mut [u64; 4], user_id: u64) {
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_profile_popout_entry();
     fn eq_profile_modal_entry();
 }

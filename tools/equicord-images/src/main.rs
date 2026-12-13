@@ -17,11 +17,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 
 use download::{Client, FetchError};
-use manifest::{parse_phoenix_index, parse_update, ManifestError, Package, Sha256, Version};
+use manifest::{ManifestError, Package, Sha256, Version, parse_phoenix_index, parse_update};
 use mask::{Masker, Masking};
 use path_error::PathError;
-use target::{Os, Target, DEFAULT_TARGETS};
-use template::{ManifestTemplate, ENV_VAR, LOCAL_FILE};
+use target::{DEFAULT_TARGETS, Os, Target};
+use template::{ENV_VAR, LOCAL_FILE, ManifestTemplate};
 use unpack::UnpackError;
 
 const IMAGES_DIR: &str = "phoenix-images";
@@ -613,11 +613,7 @@ enum Shell {
 
 impl Shell {
     fn host() -> Shell {
-        if cfg!(windows) {
-            Shell::PowerShell
-        } else {
-            Shell::Sh
-        }
+        if cfg!(windows) { Shell::PowerShell } else { Shell::Sh }
     }
 }
 

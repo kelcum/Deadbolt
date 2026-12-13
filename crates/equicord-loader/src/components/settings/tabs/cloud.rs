@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::plugins::intern;
 use crate::api::rest::{self, Response};
@@ -56,8 +56,7 @@ const DIRECTIONS: [Choice; 4] = [
 
 const ERASE_SETTINGS: Ask = Ask {
     title: "Delete Cloud Settings",
-    message:
-        "Are you sure you want to delete your synced settings from the cloud? Your local settings won't be affected.",
+    message: "Are you sure you want to delete your synced settings from the cloud? Your local settings won't be affected.",
     confirm: "Delete Settings",
     action: delete_settings,
 };
@@ -374,23 +373,22 @@ fn apply_datastore_downloads(response: &Value) -> usize {
         let Some(key) = entry["key"].as_str() else { continue };
         let Some(raw) = entry["value"].as_str() else { continue };
         if key == "dataStore" {
-            if let Some(val) = decode_b64_json(raw) {
-                if let Ok(count) = datastore::import_entries(&val) {
-                    applied += count;
-                }
+            if let Some(val) = decode_b64_json(raw)
+                && let Ok(count) = datastore::import_entries(&val)
+            {
+                applied += count;
             }
         } else if key == "quickCss" {
-            if let Some(css) = decode_b64_text(raw) {
-                if styles::set_quick_css(&css).is_ok() {
-                    applied += 1;
-                }
+            if let Some(css) = decode_b64_text(raw)
+                && styles::set_quick_css(&css).is_ok()
+            {
+                applied += 1;
             }
-        } else if let Some(ds_key) = key.strip_prefix("dataStore/") {
-            if let Some(val) = decode_b64_json(raw) {
-                if datastore::set(None, ds_key.to_owned(), val).is_ok() {
-                    applied += 1;
-                }
-            }
+        } else if let Some(ds_key) = key.strip_prefix("dataStore/")
+            && let Some(val) = decode_b64_json(raw)
+            && datastore::set(None, ds_key.to_owned(), val).is_ok()
+        {
+            applied += 1;
         }
     }
     applied
@@ -428,13 +426,12 @@ fn me(next: impl FnOnce(String) + Send + 'static) {
 
 fn me_best_effort(next: impl FnOnce(String) + Send + 'static) {
     rest::send(r#"{"method":"GET","path":"/users/@me"}"#, move |result| {
-        if let Ok(response) = result {
-            if response.status == 200 {
-                if let Some(id) = json(&response)["id"].as_str() {
-                    *USER.lock().unwrap_or_else(|err| err.into_inner()) = Some(id.to_owned());
-                    next(id.to_owned());
-                }
-            }
+        if let Ok(response) = result
+            && response.status == 200
+            && let Some(id) = json(&response)["id"].as_str()
+        {
+            *USER.lock().unwrap_or_else(|err| err.into_inner()) = Some(id.to_owned());
+            next(id.to_owned());
         }
     });
 }
@@ -886,10 +883,10 @@ pub fn start() {
         if !should_auto_sync("push") {
             return;
         }
-        let gen = PUSH_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+        let generation = PUSH_GEN.fetch_add(1, Ordering::AcqRel) + 1;
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(5));
-            if PUSH_GEN.load(Ordering::Acquire) == gen && should_auto_sync("push") {
+            if PUSH_GEN.load(Ordering::Acquire) == generation && should_auto_sync("push") {
                 log("cloud: auto-pushing changed settings");
                 push();
             }
@@ -1334,7 +1331,7 @@ pub fn render(g: &Gpui) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     #[test]
     fn base64_round_trips() {

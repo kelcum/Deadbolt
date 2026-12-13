@@ -87,7 +87,7 @@ extern "C-unwind" fn upload_button_detour(pane: *mut c_void, click_count: usize,
 }
 
 #[cfg(all(target_arch = "x86_64", not(windows)))]
-extern "C" {
+unsafe extern "C" {
     fn eq_upload_button_entry();
 }
 

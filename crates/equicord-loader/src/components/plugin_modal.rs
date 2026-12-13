@@ -7,11 +7,11 @@ use std::collections::HashSet;
 use std::ffi::c_void;
 use std::sync::Mutex;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::gpui::{
-    close_view_modal, open_custom_view_modal, redraw_view, set_view_modal_meta, Div, Gpui, MODAL_SIZE_LG,
-    MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL,
+    Div, Gpui, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, close_view_modal, open_custom_view_modal,
+    redraw_view, set_view_modal_meta,
 };
 
 const TEXT: [f32; 4] = [0.0, 0.0, 0.96, 1.0];
@@ -744,10 +744,10 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
             } else {
                 4
             };
-            if uid != 0 {
-                if let Some(av) = g.native_avatar(uid, name, mana_size) {
-                    return g.style(av, |style| style.flex_shrink(0.0));
-                }
+            if uid != 0
+                && let Some(av) = g.native_avatar(uid, name, mana_size)
+            {
+                return g.style(av, |style| style.flex_shrink(0.0));
             }
             // Fallback circular initial badge when user is not cached in Phoenix's user store.
             let initial = intern(

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sha2::Digest;
 
-use crate::manifest::{Package, Sha256, MAX_PACKAGE_SIZE};
+use crate::manifest::{MAX_PACKAGE_SIZE, Package, Sha256};
 use crate::path_error::PathError;
 
 const MAX_MANIFEST_ANSWER: u64 = 1 << 20;

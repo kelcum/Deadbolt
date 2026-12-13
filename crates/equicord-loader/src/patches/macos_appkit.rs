@@ -8,8 +8,8 @@
 // - `-[NSWindow setTitle:]`:
 //     * Replaces the "Discord" window title prefix when `Title` is enabled
 
-use std::ffi::{c_char, c_void, CStr, CString};
-use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::api::settings_model;
@@ -22,7 +22,7 @@ type Method = *mut c_void;
 type Imp = *const c_void;
 
 #[link(name = "objc")]
-extern "C" {
+unsafe extern "C" {
     fn objc_getClass(name: *const c_char) -> Class;
     fn sel_registerName(name: *const c_char) -> Sel;
     fn class_getInstanceMethod(cls: Class, name: Sel) -> Method;
@@ -189,22 +189,23 @@ extern "C" fn set_title_detour(this: Id, sel: Sel, title: Id) {
         let ns_str_cls = CLS_NSSTRING.load(Ordering::Relaxed) as Id;
         // SAFETY: `title` is an `NSString*` passed to `-[NSWindow setTitle:]`.
         let raw = unsafe { msg_send_cstr(title, sel_utf8) };
-        if !raw.is_null() && !ns_str_cls.is_null() {
-            if let Ok(cur) = unsafe { CStr::from_ptr(raw) }.to_str() {
-                let replaced = if cur.starts_with(&prefix) {
-                    None
-                } else if cur == "Discord" || cur == "Discord Development" {
-                    Some(prefix.clone())
-                } else {
-                    Some(format!("{prefix} | {cur}"))
-                };
-                if let Some(next) = replaced {
-                    if let Ok(cstr) = CString::new(next) {
-                        let ns = unsafe { msg_send_nsstring(ns_str_cls, sel_mk, cstr.as_ptr()) };
-                        if !ns.is_null() {
-                            effective = ns;
-                        }
-                    }
+        if !raw.is_null()
+            && !ns_str_cls.is_null()
+            && let Ok(cur) = unsafe { CStr::from_ptr(raw) }.to_str()
+        {
+            let replaced = if cur.starts_with(&prefix) {
+                None
+            } else if cur == "Discord" || cur == "Discord Development" {
+                Some(prefix.clone())
+            } else {
+                Some(format!("{prefix} | {cur}"))
+            };
+            if let Some(next) = replaced
+                && let Ok(cstr) = CString::new(next)
+            {
+                let ns = unsafe { msg_send_nsstring(ns_str_cls, sel_mk, cstr.as_ptr()) };
+                if !ns.is_null() {
+                    effective = ns;
                 }
             }
         }
@@ -215,18 +216,18 @@ extern "C" fn set_title_detour(this: Id, sel: Sel, title: Id) {
         f(this, sel, effective);
     }
     // Harmonize native macOS NSWindow chrome background with the active Equicord theme, if any.
-    if !this.is_null() {
-        if let Some([r, g, b]) = crate::api::styles::active_palette().bg_rgb {
-            let color_cls = CLS_NSCOLOR.load(Ordering::Relaxed) as Id;
-            let sel_srgb = SEL_COLOR_WITH_SRGB.load(Ordering::Relaxed) as Sel;
-            let sel_set_bg = SEL_SET_BG_COLOR.load(Ordering::Relaxed) as Sel;
-            if !color_cls.is_null() && !sel_srgb.is_null() && !sel_set_bg.is_null() {
-                // SAFETY: `this` is a live `NSWindow*` and `color_cls` is `NSColor`.
-                let color =
-                    unsafe { msg_send_srgb_color(color_cls, sel_srgb, f64::from(r), f64::from(g), f64::from(b), 1.0) };
-                if !color.is_null() {
-                    unsafe { msg_send_void_id(this, sel_set_bg, color) };
-                }
+    if !this.is_null()
+        && let Some([r, g, b]) = crate::api::styles::active_palette().bg_rgb
+    {
+        let color_cls = CLS_NSCOLOR.load(Ordering::Relaxed) as Id;
+        let sel_srgb = SEL_COLOR_WITH_SRGB.load(Ordering::Relaxed) as Sel;
+        let sel_set_bg = SEL_SET_BG_COLOR.load(Ordering::Relaxed) as Sel;
+        if !color_cls.is_null() && !sel_srgb.is_null() && !sel_set_bg.is_null() {
+            // SAFETY: `this` is a live `NSWindow*` and `color_cls` is `NSColor`.
+            let color =
+                unsafe { msg_send_srgb_color(color_cls, sel_srgb, f64::from(r), f64::from(g), f64::from(b), 1.0) };
+            if !color.is_null() {
+                unsafe { msg_send_void_id(this, sel_set_bg, color) };
             }
         }
     }

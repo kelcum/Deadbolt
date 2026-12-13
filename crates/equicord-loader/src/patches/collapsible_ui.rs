@@ -90,7 +90,7 @@ pub fn locate_collapsible_ui(image: &Image) -> Result<CollapsibleUiTargets, Stri
     })
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn eq_try_collapse_any(out: *mut u8) -> u32 {
     if out.is_null() || !gpui::is_ready() {
         return 0;
@@ -106,7 +106,7 @@ extern "C" fn eq_try_collapse_any(out: *mut u8) -> u32 {
     1
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn eq_try_collapse_div(out: *mut u8, panel_kind: u32) -> u32 {
     if out.is_null() || !gpui::is_ready() {
         return 0;
@@ -187,7 +187,7 @@ pub fn hidden_user_area(g: &Gpui) -> Option<gpui::Div> {
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn eq_user_area_post_collapse(out: *mut u8, app: *mut core::ffi::c_void, window: *mut core::ffi::c_void) {
     if out.is_null() || !gpui::is_ready() {
         return;
@@ -222,7 +222,7 @@ extern "C" fn eq_user_area_post_collapse(out: *mut u8, app: *mut core::ffi::c_vo
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_collapse_guild_bar_entry();
     fn eq_collapse_channel_list_entry();
     fn eq_collapse_header_bar_entry();

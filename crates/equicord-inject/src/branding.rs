@@ -12,7 +12,7 @@ const TAG: &[u8; 4] = b"EQB1";
 type Handle = *mut c_void;
 
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn LoadLibraryExW(path: *const u16, file: Handle, flags: u32) -> Handle;
     fn FindResourceW(module: Handle, name: *const c_void, kind: *const c_void) -> Handle;
     fn SizeofResource(module: Handle, resource: Handle) -> u32;
@@ -347,15 +347,15 @@ pub(super) fn uninstall(app: &Path, file: &mut File) -> io::Result<()> {
         return Ok(());
     };
     let record = Record::read(&bytes).ok_or_else(|| invalid("invalid Equicord branding backup"))?;
-    if let Some((stamp, offset, current)) = resource_section(file)? {
-        if stamp == record.stamp {
-            if !record.owns(stamp, offset, &current) {
-                return Err(invalid(
-                    "Phoenix resources changed since Equicord branding was backed up",
-                ));
-            }
-            replace_section(file, offset, record.original)?;
+    if let Some((stamp, offset, current)) = resource_section(file)?
+        && stamp == record.stamp
+    {
+        if !record.owns(stamp, offset, &current) {
+            return Err(invalid(
+                "Phoenix resources changed since Equicord branding was backed up",
+            ));
         }
+        replace_section(file, offset, record.original)?;
     }
     fs::remove_file(app.join(RECORD))
 }

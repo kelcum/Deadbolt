@@ -1,13 +1,13 @@
 use std::collections::HashMap;
-use std::mem::{transmute, MaybeUninit};
+use std::mem::{MaybeUninit, transmute};
 use std::sync::{Mutex, OnceLock};
 
 use iced_x86::{Mnemonic, OpKind, Register};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::force_owner_crown;
 use super::locate::{address_loads, functions_referencing, read_u32, read_vtable_fn, x86_code};
-use crate::api::{settings_model, state, SharedString};
+use crate::api::{SharedString, settings_model, state};
 use crate::components::gpui::{self, Gpui};
 use crate::utils::arm64::{self, Ins};
 use crate::utils::image::Image;
@@ -156,7 +156,25 @@ fn status_line(image: &Image, row: usize) -> Result<Targets, String> {
     for (site, status) in options(image, start, end) {
         let after = calls(image, site, end.min(site + 0x300));
         let Some(
-            &[(_, element), _, (_, width), (_, flex), _, (_, line), (_, push_element), (_, again), (_, width2), (overflow, _), (scaled, scale), _, (_, inner), (_, push), (_, line2), (_, outer), (_, outer2)],
+            &[
+                (_, element),
+                _,
+                (_, width),
+                (_, flex),
+                _,
+                (_, line),
+                (_, push_element),
+                (_, again),
+                (_, width2),
+                (overflow, _),
+                (scaled, scale),
+                _,
+                (_, inner),
+                (_, push),
+                (_, line2),
+                (_, outer),
+                (_, outer2),
+            ],
         ) = after.first_chunk::<17>()
         else {
             continue;

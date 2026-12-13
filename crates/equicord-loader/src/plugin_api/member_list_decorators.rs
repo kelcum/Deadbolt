@@ -9,10 +9,10 @@
 
 use core::ffi::c_void;
 use std::collections::HashSet;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
 
 use serde_json::json;
 
@@ -306,11 +306,11 @@ extern "C" fn eq_member_list_post(out: *mut [u64; 4]) {
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_member_list_entry();
 }
 
-#[cfg_attr(target_arch = "aarch64", no_mangle)]
+#[cfg_attr(target_arch = "aarch64", unsafe(no_mangle))]
 extern "C" fn eq_member_list_try_collapse(out: *mut u8) -> u32 {
     if out.is_null() || !gpui::is_ready() {
         return 0;

@@ -4,15 +4,15 @@
 
 use std::collections::HashSet;
 use std::ffi::c_void;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
 
 use serde_json::json;
 
 use crate::components::gpui::{self, Gpui};
-use crate::components::plugin_modal::{parse_color, RED};
+use crate::components::plugin_modal::{RED, parse_color};
 use crate::utils::arguments;
 use crate::utils::image::Image;
 
@@ -248,7 +248,7 @@ extern "C" fn eq_rail_add_post(out: *mut [u64; 4], kind: u32) {
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_rail_item_entry();
     fn eq_rail_add_entry();
 }

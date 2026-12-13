@@ -8,16 +8,16 @@ use std::sync::{Mutex, RwLock};
 use serde_json::Value;
 
 use super::REPO_URL;
-use crate::api::settings_model::{self, Choices, Literal, Setting};
 use crate::api::SharedString;
+use crate::api::settings_model::{self, Choices, Literal, Setting};
 #[cfg(any(windows, target_os = "macos"))]
 use crate::api::{rest, users};
 use crate::bridge;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::components::artwork;
-use crate::components::gpui::{open_custom_view_modal, Ask, Choice, Div, Gpui, MODAL_SIZE_MD};
+use crate::components::gpui::{Ask, Choice, Div, Gpui, MODAL_SIZE_MD, open_custom_view_modal};
 #[cfg(any(windows, target_os = "macos"))]
-use crate::components::gpui::{redraw_view, ViewRefusal};
+use crate::components::gpui::{ViewRefusal, redraw_view};
 use crate::patches::relaunch;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::plugin_api::badges::recognition;
@@ -708,19 +708,19 @@ fn build_card_meta(plugin: &'static Plugin) -> &'static CardMeta {
 fn card_meta_batch(plugins: &[&'static Plugin]) -> Vec<&'static CardMeta> {
     let mut missing = false;
     let mut out = Vec::with_capacity(plugins.len());
-    if let Ok(guard) = CARD_META_CACHE.read() {
-        if let Some(map) = guard.as_ref() {
-            for &p in plugins {
-                if let Some(&meta) = map.get(&(p as *const Plugin as usize)) {
-                    out.push(meta);
-                } else {
-                    missing = true;
-                    break;
-                }
+    if let Ok(guard) = CARD_META_CACHE.read()
+        && let Some(map) = guard.as_ref()
+    {
+        for &p in plugins {
+            if let Some(&meta) = map.get(&(p as *const Plugin as usize)) {
+                out.push(meta);
+            } else {
+                missing = true;
+                break;
             }
-            if !missing {
-                return out;
-            }
+        }
+        if !missing {
+            return out;
         }
     }
     out.clear();
@@ -735,10 +735,11 @@ fn card_meta_batch(plugins: &[&'static Plugin]) -> Vec<&'static CardMeta> {
 }
 
 fn cached_tags(plugins: &[&'static Plugin]) -> &'static [Choice] {
-    if let Ok(guard) = TAG_CHOICES_CACHE.read() {
-        if guard.0 == plugins.len() && !guard.1.is_empty() {
-            return guard.1;
-        }
+    if let Ok(guard) = TAG_CHOICES_CACHE.read()
+        && guard.0 == plugins.len()
+        && !guard.1.is_empty()
+    {
+        return guard.1;
     }
     let tags: BTreeSet<&'static str> = plugins.iter().flat_map(|plugin| plugin.tags).copied().collect();
     let list: &'static [Choice] = Box::leak(

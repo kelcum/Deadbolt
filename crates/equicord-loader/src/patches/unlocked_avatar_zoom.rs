@@ -1,13 +1,13 @@
 use std::collections::{HashSet, VecDeque};
+use std::sync::Mutex;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
 
 #[cfg(target_arch = "x86_64")]
 use iced_x86::{Decoder, DecoderOptions};
 use iced_x86::{Instruction, Mnemonic};
 
-use super::locate::{adrp_add_targets, follow_tail_branches, read_u32, read_vtable_fn, x86_body, FMOV_S0_1_0};
+use super::locate::{FMOV_S0_1_0, adrp_add_targets, follow_tail_branches, read_u32, read_vtable_fn, x86_body};
 use crate::api::settings_model;
 use crate::components::gpui;
 use crate::utils::image::Image;

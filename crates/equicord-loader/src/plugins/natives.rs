@@ -151,17 +151,15 @@ fn open_external(args: &Value) -> Result<Value, String> {
             // Keep discord:// deep links inside the running Phoenix .app bundle instead of
             // letting LaunchServices route them to Discord Stable.
             let mut cmd = clean_cmd("/usr/bin/open");
-            if url.to_ascii_lowercase().starts_with("discord://") {
-                if let Ok(exe) = std::env::current_exe() {
-                    if let Some(app_bundle) = exe
-                        .parent()
-                        .and_then(|p| p.parent())
-                        .and_then(|p| p.parent())
-                        .filter(|p| p.extension().is_some_and(|e| e == "app"))
-                    {
-                        cmd.arg("-a").arg(app_bundle);
-                    }
-                }
+            if url.to_ascii_lowercase().starts_with("discord://")
+                && let Ok(exe) = std::env::current_exe()
+                && let Some(app_bundle) = exe
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .and_then(|p| p.parent())
+                    .filter(|p| p.extension().is_some_and(|e| e == "app"))
+            {
+                cmd.arg("-a").arg(app_bundle);
             }
             let _ = cmd
                 .arg(&url)
@@ -473,7 +471,7 @@ fn resolve_time_zone(args: &Value) -> Result<Value, String> {
     const CF_EPOCH_OFFSET_SECS: f64 = 978_307_200.0; // 2001-01-01T00:00:00Z - 1970-01-01T00:00:00Z
 
     #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
+    unsafe extern "C" {
         fn CFStringCreateWithBytes(
             alloc: *const c_void,
             bytes: *const u8,

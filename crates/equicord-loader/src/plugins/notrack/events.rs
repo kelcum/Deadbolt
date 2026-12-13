@@ -143,12 +143,12 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "aarch64")]
-extern "C-unwind" {
+unsafe extern "C-unwind" {
     fn eq_track_entry();
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C-unwind" fn eq_track_prepare(args: *mut [usize; 8]) -> usize {
     // SAFETY: `eq_track_entry` spilled x0..x7 into `args`.
     let args = unsafe { &mut *args };

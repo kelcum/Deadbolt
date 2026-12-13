@@ -5,7 +5,7 @@ mod imp {
     type Handle = *mut c_void;
 
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetModuleHandleW(name: *const u16) -> Handle;
         fn VirtualAlloc(addr: *const c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
         fn VirtualProtect(addr: *const c_void, size: usize, new: u32, old: *mut u32) -> i32;
@@ -109,7 +109,7 @@ mod imp {
     #[cfg(not(target_os = "macos"))]
     const MAP_FIXED_NOREPLACE: c_int = 0x100000;
 
-    extern "C" {
+    unsafe extern "C" {
         #[cfg(not(target_os = "macos"))]
         fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
         #[cfg(not(target_os = "macos"))]
@@ -161,7 +161,7 @@ mod imp {
     }
 
     #[cfg(not(target_os = "macos"))]
-    extern "C" {
+    unsafe extern "C" {
         fn dl_iterate_phdr(
             callback: extern "C" fn(*mut DlPhdrInfo, usize, *mut c_void) -> c_int,
             data: *mut c_void,
@@ -230,7 +230,7 @@ mod imp {
     }
 
     #[cfg(target_os = "macos")]
-    extern "C" {
+    unsafe extern "C" {
         fn _dyld_image_count() -> u32;
         fn _dyld_get_image_header(index: u32) -> *const MachHeader64;
         fn _dyld_get_image_vmaddr_slide(index: u32) -> isize;
@@ -304,11 +304,7 @@ mod imp {
                 0,
             )
         };
-        if p as isize == -1 {
-            0
-        } else {
-            p as usize
-        }
+        if p as isize == -1 { 0 } else { p as usize }
     }
 
     // Apple silicon only maps W+X with MAP_JIT; write into it through write_code.
@@ -383,11 +379,7 @@ mod imp {
                 unsafe { munmap(p, size) };
             }
         }
-        if exec {
-            alloc_exec(size)
-        } else {
-            0
-        }
+        if exec { alloc_exec(size) } else { 0 }
     }
 
     #[cfg(target_os = "macos")]
@@ -533,7 +525,7 @@ pub fn alloc_exec_near(near: usize, size: usize) -> usize {
 pub fn release_memory_pressure() {
     #[cfg(target_os = "macos")]
     {
-        extern "C" {
+        unsafe extern "C" {
             fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
         }
         // SAFETY: NULL relieves pressure across all malloc zones; goal=0 reclaims empty magazines.
@@ -588,7 +580,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn near_candidates_from_inside_the_image_are_all_outside_it() {
-        use super::{candidates_near, REACH};
+        use super::{REACH, candidates_near};
         let near = IMAGE.0 + 0x9a7_e600;
         assert_eq!(
             candidates_near(near, Some(IMAGE)).take(4).collect::<Vec<_>>(),
@@ -629,7 +621,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn memory_near_code_of_the_image_is_outside_it_within_reach_and_its_own() {
-        use super::{alloc_exec_near, host_image, REACH};
+        use super::{REACH, alloc_exec_near, host_image};
         let (base, size) = host_image().unwrap();
         let near = base + size / 2;
         let (first, second) = (alloc_exec_near(near, 0x210), alloc_exec_near(near, 128));

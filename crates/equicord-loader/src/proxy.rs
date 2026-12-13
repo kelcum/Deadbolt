@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::sync::OnceLock;
 
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn GetSystemDirectoryW(buffer: *mut u16, len: u32) -> u32;
     fn LoadLibraryW(name: *const u16) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *const c_void;
@@ -40,7 +40,7 @@ fn real(name: &[u8]) -> *const c_void {
 
 macro_rules! forward {
     ($name:ident ( $($arg:ident : $ty:ty),* $(,)? ) -> $ret:ty) => {
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub extern "system" fn $name($($arg: $ty),*) -> $ret {
             // SAFETY: a null pointer becomes None, anything else is the real export with this exact ABI.
             let f: Option<extern "system" fn($($ty),*) -> $ret> =

@@ -4,17 +4,17 @@
 mod os;
 
 use std::collections::HashMap;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::api::gateway::{self, Verdict};
-use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
+use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 
 pub const PROCESS: &str = "equicord:audio";
 
@@ -176,10 +176,10 @@ fn process(sound: &mut Sound) {
 
 fn processed(owner: &str, mut op: Op) -> Op {
     // Phoenix's own sounds went through `process_bundled`.
-    if let Op::Load(sound) | Op::Set(sound) = &mut op {
-        if owner != PHOENIX {
-            process(sound);
-        }
+    if let Op::Load(sound) | Op::Set(sound) = &mut op
+        && owner != PHOENIX
+    {
+        process(sound);
     }
     op
 }

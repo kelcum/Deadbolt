@@ -225,11 +225,7 @@ fn write(patched: &mut Patched, applied: bool) -> Result<(), String> {
         return Ok(());
     }
     fn bytes(site: &Site, applied: bool) -> &[u8] {
-        if applied {
-            &site.replace
-        } else {
-            &site.original
-        }
+        if applied { &site.replace } else { &site.original }
     }
     for (written, site) in patched.sites.iter().enumerate() {
         // SAFETY: the site was matched in the host's code and the bytes are as long as the original.
@@ -316,7 +312,7 @@ mod tests {
 
     use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind};
 
-    use super::{anchored, functions, hex, locate, owner, Patched, Site};
+    use super::{Patched, Site, anchored, functions, hex, locate, owner};
     use crate::utils::image::Image;
     use crate::utils::pins::{Byte, Pins};
 

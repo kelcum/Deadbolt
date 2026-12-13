@@ -31,10 +31,10 @@ fn external_bl_targets(image: &Image, func: usize) -> Vec<usize> {
     let mut out = Vec::new();
     let mut pc = s;
     while pc + 4 <= e {
-        if let Some(w) = read_u32(image, pc) {
-            if let Ins::Bl(target) = arm64::decode(w, pc) {
-                out.push(target);
-            }
+        if let Some(w) = read_u32(image, pc)
+            && let Ins::Bl(target) = arm64::decode(w, pc)
+        {
+            out.push(target);
         }
         pc += 4;
     }
@@ -188,12 +188,12 @@ pub fn locate_alt_krisp_switch(image: &Image) -> Result<AltKrispSwitchTargets, S
         };
         for (_, vt) in address_loads(image, cs, ce) {
             // Closure vtable slot 4 (+0x20) is `FnMut::call_mut`.
-            if let Some(call_mut) = read_vtable_fn(image, vt + 32) {
-                if image.function_bounds(call_mut).is_some() {
-                    let target = follow_wrapper_tail_b(image, call_mut);
-                    if external_bl_targets(image, target).iter().any(|f| voice_fns.contains(f)) {
-                        switch_handlers.push((target, target == call_mut));
-                    }
+            if let Some(call_mut) = read_vtable_fn(image, vt + 32)
+                && image.function_bounds(call_mut).is_some()
+            {
+                let target = follow_wrapper_tail_b(image, call_mut);
+                if external_bl_targets(image, target).iter().any(|f| voice_fns.contains(f)) {
+                    switch_handlers.push((target, target == call_mut));
                 }
             }
         }

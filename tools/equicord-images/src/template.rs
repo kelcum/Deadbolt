@@ -117,7 +117,10 @@ impl fmt::Display for TemplateError {
                 write!(f, "Could not read {}: {reason}.", file.display())
             }
             TemplateError::NotOneLine(source) => {
-                write!(f, "The manifest address template in {source} has to be one line without spaces.")
+                write!(
+                    f,
+                    "The manifest address template in {source} has to be one line without spaces."
+                )
             }
             TemplateError::NotHttps(source) => {
                 write!(f, "The manifest address template in {source} has to start with https.")

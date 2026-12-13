@@ -407,7 +407,7 @@ fn report(result: Result<Option<impl std::fmt::Display>, SetupError>, closing: &
 #[cfg(windows)]
 fn launch_and_inject() {
     use std::env;
-    use std::ffi::{c_void, OsStr, OsString};
+    use std::ffi::{OsStr, OsString, c_void};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::PathBuf;
@@ -438,7 +438,7 @@ fn launch_and_inject() {
     const _: () = assert!(std::mem::size_of::<StartupInfo>() == 104);
 
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn CreateProcessW(
             application: *const u16,
             command_line: *mut u16,
@@ -485,10 +485,10 @@ fn launch_and_inject() {
 
     let app = app_dir().unwrap_or_else(|err| fail(err));
     let exe = phoenix_exe(&app).unwrap_or_else(|err| fail(err));
-    if open_for_patching(&exe).is_ok() {
-        if let Err(err) = branding::install(&app, &exe) {
-            eprintln!("equicord-inject: could not apply Equicord branding: {err}");
-        }
+    if open_for_patching(&exe).is_ok()
+        && let Err(err) = branding::install(&app, &exe)
+    {
+        eprintln!("equicord-inject: could not apply Equicord branding: {err}");
     }
 
     let exe_w = wide(exe.as_os_str());
@@ -589,7 +589,7 @@ mod tests {
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::{Path, PathBuf};
 
-    use load_config::tests::{discord_exe, BUILD, SHIPPED_FLAGS};
+    use load_config::tests::{BUILD, SHIPPED_FLAGS, discord_exe};
 
     const RECORD: &str = "8286 2048 1610612737";
     const FILE_SHARE_READ: u32 = 1;

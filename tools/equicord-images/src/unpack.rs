@@ -6,7 +6,7 @@ use std::path::Path;
 
 use sha2::Digest;
 
-use crate::manifest::{parse_delta, printable, DeltaManifest, ManifestError, Sha256};
+use crate::manifest::{DeltaManifest, ManifestError, Sha256, parse_delta, printable};
 use crate::path_error::PathError;
 
 pub const MANIFEST_NAME: &str = "delta_manifest.json";
@@ -303,7 +303,7 @@ fn verify(manifest: &DeltaManifest, written: &BTreeMap<String, Sha256>) -> Resul
                     path: path.clone(),
                     expected: *expected,
                     actual: *actual,
-                })
+                });
             }
             Some(_) => {}
         }

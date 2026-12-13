@@ -48,22 +48,21 @@ pub fn locate_disable_call_idle(image: &Image) -> Result<usize, String> {
         };
         let mut pc = start;
         while pc + 4 <= end {
-            if let Some(w) = read_u32(image, pc) {
-                if let Ins::B(target) = arm64::decode(w, pc) {
-                    if target < start || target >= end {
-                        // Verify target arms the 180s (`0xb4`) idle disconnect timer.
-                        if let Some((ts, te)) = image.function_bounds(target) {
-                            let mut tpc = ts;
-                            while tpc + 4 <= te {
-                                if let Some(tw) = read_u32(image, tpc) {
-                                    if matches!(arm64::decode(tw, tpc), Ins::Mov { rd: 1, imm: 180 }) {
-                                        tail_targets.push(target);
-                                        break;
-                                    }
-                                }
-                                tpc += 4;
-                            }
+            if let Some(w) = read_u32(image, pc)
+                && let Ins::B(target) = arm64::decode(w, pc)
+                && (target < start || target >= end)
+            {
+                // Verify target arms the 180s (`0xb4`) idle disconnect timer.
+                if let Some((ts, te)) = image.function_bounds(target) {
+                    let mut tpc = ts;
+                    while tpc + 4 <= te {
+                        if let Some(tw) = read_u32(image, tpc)
+                            && matches!(arm64::decode(tw, tpc), Ins::Mov { rd: 1, imm: 180 })
+                        {
+                            tail_targets.push(target);
+                            break;
                         }
+                        tpc += 4;
                     }
                 }
             }

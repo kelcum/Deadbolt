@@ -2,6 +2,18 @@
 
 The rules for people are the rules for agents: [CONTRIBUTING.md](CONTRIBUTING.md) for checks, commits and pull requests, [docs/style.md](docs/style.md) for code, [docs/architecture.md](docs/architecture.md) for how the loader is built. Read them before planning or writing anything. These notes add what is easy to get wrong.
 
+## Prefer flat Rust
+
+Use the short modern form when it reads better, and keep the main path unindented.
+
+- `let Some(x) = y else { return };` over `match y { Some(x) => x, None => return }` or a body nested in `if let`.
+- `?` over a `match` that only passes the error on. Add context with `map_err` or `ok_or_else`.
+- `matches!`, `is_some_and`, `map_or` and destructuring over a `match` or `if let` that only yields a bool or a default.
+- Early `return` or `continue`, or an `if let ... && let ...` chain, over nested `if`.
+- Inline format arguments: `format!("{name}")` over `format!("{}", name)`.
+
+Keep the `match` when both arms do real work or the error is needed for the log, `let else` throws it away. Use this in code you write or touch, do not rewrite the rest.
+
 ## Locating Phoenix code: avoid hex patterns
 
 Don't rely on hex byte signatures when anything else works. Find targets through string literals, panic `Location`s, `lea_refs`, the call graph and `.rdata` vtable slots. Don't use hex instruction patterns (prologues like `55 41 57 ... 48 C7 85 .. FE FF FF FF`) when another way exists. Hex is only for the last step, reading an offset or immediate out of one instruction, or when nothing else reaches the target. `components/gpui/locate.rs` shows the style.

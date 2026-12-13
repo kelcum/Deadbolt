@@ -7,10 +7,10 @@
 // automatically cleaned up on stop/reload.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 static LAST_PROFILE_USER_ID: AtomicU64 = AtomicU64::new(0);
 static LAST_MESSAGE_ID: AtomicU64 = AtomicU64::new(0);
@@ -82,13 +82,13 @@ pub struct LiveUiContext {
 pub fn live_context() -> LiveUiContext {
     let channel_id = LAST_CHANNEL_ID.load(Ordering::Relaxed);
     let mut guild_id = LAST_GUILD_ID.load(Ordering::Relaxed);
-    if guild_id == 0 && is_snowflake(channel_id) {
-        if let Some(gid) = crate::api::state::channel_guild_id(channel_id) {
-            if is_snowflake(gid) {
-                LAST_GUILD_ID.store(gid, Ordering::Relaxed);
-                guild_id = gid;
-            }
-        }
+    if guild_id == 0
+        && is_snowflake(channel_id)
+        && let Some(gid) = crate::api::state::channel_guild_id(channel_id)
+        && is_snowflake(gid)
+    {
+        LAST_GUILD_ID.store(gid, Ordering::Relaxed);
+        guild_id = gid;
     }
     LiveUiContext {
         user_id: LAST_PROFILE_USER_ID.load(Ordering::Relaxed),
@@ -267,10 +267,10 @@ pub fn visible_matching<const N: usize>(
     }
     let reg = REGISTRY.read().unwrap_or_else(|e| e.into_inner());
     for entry in reg.iter().filter(|e| !e.hidden) {
-        if let Some(index) = slots.iter().position(|slot| entry.slot == *slot) {
-            if keep(entry) {
-                found[index].push(entry.clone());
-            }
+        if let Some(index) = slots.iter().position(|slot| entry.slot == *slot)
+            && keep(entry)
+        {
+            found[index].push(entry.clone());
         }
     }
     found
@@ -432,17 +432,21 @@ mod tests {
         assert!(register("ExtTestPlugin", "invalid_slot", "", "x", json!({})).is_err());
 
         let menus = list(Some("context_menu"), Some("message"));
-        assert!(menus
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v["id"] == "copy-raw" && v["owner"] == "ExtTestPlugin"));
+        assert!(
+            menus
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["id"] == "copy-raw" && v["owner"] == "ExtTestPlugin")
+        );
         let buttons = list(Some("chat_button"), None);
-        assert!(buttons
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v["id"] == "silent-btn" && v["hidden"] == false));
+        assert!(
+            buttons
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["id"] == "silent-btn" && v["hidden"] == false)
+        );
 
         assert!(update(
             "ExtTestPlugin",
@@ -459,19 +463,23 @@ mod tests {
         set_hidden("chat_button", "ExtTestPlugin", "silent-btn", true);
         assert!(is_hidden("chat_button", "ExtTestPlugin", "silent-btn"));
         let buttons_hidden = list(Some("chat_button"), None);
-        assert!(buttons_hidden
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v["id"] == "silent-btn" && v["hidden"] == true));
+        assert!(
+            buttons_hidden
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["id"] == "silent-btn" && v["hidden"] == true)
+        );
         set_hidden("chat_button", "ExtTestPlugin", "silent-btn", false);
 
         clear_owner("ExtTestPlugin");
-        assert!(list(None, None)
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|v| v["owner"] != "ExtTestPlugin"));
+        assert!(
+            list(None, None)
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["owner"] != "ExtTestPlugin")
+        );
 
         // Verify live UI context snowflake validation & storage.
         assert!(!is_snowflake(0));

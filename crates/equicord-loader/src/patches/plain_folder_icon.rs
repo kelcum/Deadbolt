@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use iced_x86::{Code, Mnemonic};
 
-use super::locate::{functions_referencing, read_u32, x86_code, LivePatchTarget, FMOV_S0_1_0};
+use super::locate::{FMOV_S0_1_0, LivePatchTarget, functions_referencing, read_u32, x86_code};
 use crate::api::settings_model;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::image::Image;
@@ -61,16 +61,15 @@ pub fn locate_plain_folder_icon(image: &Image) -> Result<LivePatchTarget, String
             for off in [4usize, 8] {
                 if pc + off + 8 <= fe && read_u32(image, pc + off).is_some_and(is_fcmp_sn_s0) {
                     let b_pc = pc + off + 4;
-                    if let Some(w) = read_u32(image, b_pc) {
-                        if let Ins::BCond { cond: 0xa, target } = arm64::decode(w, b_pc) {
-                            if let Some(enabled_word) = arm64::encode_b(b_pc, target) {
-                                hits.push(LivePatchTarget {
-                                    site: b_pc,
-                                    orig_word: w,
-                                    enabled_word,
-                                });
-                            }
-                        }
+                    if let Some(w) = read_u32(image, b_pc)
+                        && let Ins::BCond { cond: 0xa, target } = arm64::decode(w, b_pc)
+                        && let Some(enabled_word) = arm64::encode_b(b_pc, target)
+                    {
+                        hits.push(LivePatchTarget {
+                            site: b_pc,
+                            orig_word: w,
+                            enabled_word,
+                        });
                     }
                 }
             }

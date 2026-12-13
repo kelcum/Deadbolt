@@ -4,7 +4,7 @@
 // table and `collect_built_in_commands`.
 
 use std::collections::{BTreeSet, HashSet};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -166,12 +166,11 @@ fn is_valid_command_name(name: &str) -> bool {
 
 fn combined_table(orig_start: usize, orig_end: usize) -> Option<Arc<Vec<BuiltInCommand>>> {
     let ver = commands::version();
-    if let Ok(guard) = CACHED.lock() {
-        if let Some(ref cached) = *guard {
-            if cached.version == ver {
-                return Some(cached.commands.clone());
-            }
-        }
+    if let Ok(guard) = CACHED.lock()
+        && let Some(ref cached) = *guard
+        && cached.version == ver
+    {
+        return Some(cached.commands.clone());
     }
     let orig_count = (orig_end.saturating_sub(orig_start)) / BUILT_IN_STRIDE;
     if orig_count == 0 || orig_count > 64 {
@@ -277,7 +276,7 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_collect_commands_entry();
     fn eq_call_collect_commands_tramp(tramp: usize, iter: *mut BuiltInIterHead, out: *mut u8);
     fn eq_rewrite_command_entry();
@@ -359,15 +358,15 @@ fn swap_in_combined_table(iter: *mut BuiltInIterHead) -> Option<Arc<Vec<BuiltInC
         let _ = catch_unwind(AssertUnwindSafe(|| {
             // SAFETY: iter points to the stack-allocated FilterMap<slice::Iter<BuiltInCommand>, ...>.
             let head = unsafe { &mut *iter };
-            if head.ptr as usize == orig_start && head.end as usize == orig_end {
-                if let Some(table) = combined_table(orig_start, orig_end) {
-                    if !table.is_empty() {
-                        head.ptr = table.as_ptr();
-                        // SAFETY: table.len() is the exact length of the slice.
-                        head.end = unsafe { table.as_ptr().add(table.len()) };
-                        keep_alive = Some(table);
-                    }
-                }
+            if head.ptr as usize == orig_start
+                && head.end as usize == orig_end
+                && let Some(table) = combined_table(orig_start, orig_end)
+                && !table.is_empty()
+            {
+                head.ptr = table.as_ptr();
+                // SAFETY: table.len() is the exact length of the slice.
+                head.end = unsafe { table.as_ptr().add(table.len()) };
+                keep_alive = Some(table);
             }
         }));
     }
@@ -375,7 +374,7 @@ fn swap_in_combined_table(iter: *mut BuiltInIterHead) -> Option<Arc<Vec<BuiltInC
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn eq_collect_commands_detour(iter: *mut BuiltInIterHead, out: *mut u8) {
     let tramp = COLLECT_TRAMP.load(Ordering::Acquire);
     // Keep the Arc alive on our stack until collect_built_in_commands finishes iterating it.
@@ -491,17 +490,17 @@ fn collectors_arm64(image: &Image, table_start: usize, span: usize) -> Vec<usize
             Ins::Bl(target) if !(from..to).contains(&target) => Some(target),
             _ => None,
         });
-        if let Some(target) = first_bl {
-            if let Some(((_, _), cwords)) = decode_func_arm64(image, target) {
-                let has_stride = cwords
-                    .iter()
-                    .any(|&(_, ci)| matches!(ci, Ins::Add { imm, .. } if imm as usize == BUILT_IN_STRIDE));
-                let has_cmd_size = cwords
-                    .iter()
-                    .any(|&(_, ci)| matches!(ci, Ins::Mov { imm, .. } if COMMAND_SIZES.contains(&(imm as usize))));
-                if has_stride && has_cmd_size {
-                    collectors.push(target);
-                }
+        if let Some(target) = first_bl
+            && let Some(((_, _), cwords)) = decode_func_arm64(image, target)
+        {
+            let has_stride = cwords
+                .iter()
+                .any(|&(_, ci)| matches!(ci, Ins::Add { imm, .. } if imm as usize == BUILT_IN_STRIDE));
+            let has_cmd_size = cwords
+                .iter()
+                .any(|&(_, ci)| matches!(ci, Ins::Mov { imm, .. } if COMMAND_SIZES.contains(&(imm as usize))));
+            if has_stride && has_cmd_size {
+                collectors.push(target);
             }
         }
     }
@@ -673,10 +672,10 @@ pub fn install(image: &Image) -> String {
         Ok(found) => found,
         Err(err) => return format!("commands: {err}"),
     };
-    if !image.arm64 {
-        if let Err(refusal) = arguments::forwards(image, targets.collect_fn, 2) {
-            return format!("commands: {}", refusal.describe("collector"));
-        }
+    if !image.arm64
+        && let Err(refusal) = arguments::forwards(image, targets.collect_fn, 2)
+    {
+        return format!("commands: {}", refusal.describe("collector"));
     }
     TABLE_START.store(targets.table_start, Ordering::Relaxed);
     TABLE_END.store(targets.table_end, Ordering::Relaxed);
@@ -701,10 +700,10 @@ pub fn install(image: &Image) -> String {
 
     match locate_executor(image) {
         Ok((rewrite_fn, try_alloc)) => {
-            if !image.arm64 {
-                if let Err(refusal) = arguments::forwards(image, rewrite_fn, 3) {
-                    return format!("{collect_status}; executor {}", refusal.describe("rewriter"));
-                }
+            if !image.arm64
+                && let Err(refusal) = arguments::forwards(image, rewrite_fn, 3)
+            {
+                return format!("{collect_status}; executor {}", refusal.describe("rewriter"));
             }
             TRY_ALLOC_FN.store(try_alloc, Ordering::Relaxed);
             #[cfg(target_arch = "aarch64")]

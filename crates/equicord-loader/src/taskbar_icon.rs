@@ -2,8 +2,8 @@
 
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 type Handle = *mut c_void;
 type Event = extern "system" fn(Handle, u32, Handle, i32, i32, u32, u32);
@@ -69,12 +69,12 @@ const APP_USER_MODEL: Guid = Guid(
 );
 
 #[link(name = "shell32")]
-extern "system" {
+unsafe extern "system" {
     fn SHGetPropertyStoreForWindow(window: Handle, iid: &Guid, store: *mut *mut PropertyStore) -> i32;
 }
 
 #[link(name = "ole32")]
-extern "system" {
+unsafe extern "system" {
     fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
     fn CoUninitialize();
 }
@@ -126,11 +126,7 @@ impl ShellIdentity {
                 };
                 // SAFETY: VT_LPWSTR borrows a nul-terminated string for this SetValue call.
                 let status = unsafe { (methods.set_value)(store, &key, &value) };
-                if status < 0 {
-                    Err(status)
-                } else {
-                    Ok(())
-                }
+                if status < 0 { Err(status) } else { Ok(()) }
             });
         // SAFETY: SHGetPropertyStoreForWindow gave this function one reference.
         unsafe { (methods.release)(store) };
@@ -150,7 +146,7 @@ struct Message {
 }
 
 #[link(name = "user32")]
-extern "system" {
+unsafe extern "system" {
     fn CreateIconFromResourceEx(
         data: *const u8,
         len: u32,
@@ -210,14 +206,13 @@ extern "system" fn apply(window: Handle, _: isize) -> i32 {
             PostMessageW(window, SET_ICON, size, icon as isize);
         }
     }
-    if let Some(shell) = SHELL.get() {
-        if let Err(status) = shell.apply(window) {
-            if !SHELL_FAILURE.swap(true, Ordering::Relaxed) {
-                crate::log(&format!(
-                    "taskbar icon: could not set the grouped tile properties ({status:#x})"
-                ));
-            }
-        }
+    if let Some(shell) = SHELL.get()
+        && let Err(status) = shell.apply(window)
+        && !SHELL_FAILURE.swap(true, Ordering::Relaxed)
+    {
+        crate::log(&format!(
+            "taskbar icon: could not set the grouped tile properties ({status:#x})"
+        ));
     }
     1
 }

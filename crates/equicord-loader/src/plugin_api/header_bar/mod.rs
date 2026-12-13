@@ -13,10 +13,10 @@ pub mod registry;
 pub mod title_bar;
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
 
 use serde_json::json;
 
@@ -195,7 +195,7 @@ extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_header_bar_entry();
 }
 

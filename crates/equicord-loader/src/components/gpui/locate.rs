@@ -7,7 +7,7 @@ use iced_x86::{
 };
 
 use crate::utils::arm64::{self, Addressing, Ins};
-use crate::utils::image::{choose, Image, Survivors};
+use crate::utils::image::{Image, Survivors, choose};
 
 pub static BASICS: OnceLock<Basics> = OnceLock::new();
 pub static PREPARED: OnceLock<bool> = OnceLock::new();
@@ -404,10 +404,10 @@ impl Layout {
                     (Mnemonic::Push, OpKind::Immediate8to64, _) => pushed = Some(ins.immediate8to64() as usize),
                     (Mnemonic::Pop, OpKind::Register, _) if ins.op0_register() == args[2] => length = pushed,
                     (Mnemonic::Call, _, _) => {
-                        if let (Some(name), Some(length), Some(offset)) = (name.take(), length.take(), offset.take()) {
-                            if let Some(field) = image.read(name, length) {
-                                fields.insert(field, offset);
-                            }
+                        if let (Some(name), Some(length), Some(offset)) = (name.take(), length.take(), offset.take())
+                            && let Some(field) = image.read(name, length)
+                        {
+                            fields.insert(field, offset);
                         }
                     }
                     (Mnemonic::Ret | Mnemonic::Int3 | Mnemonic::Ud2, _, _) => break,
@@ -440,11 +440,11 @@ impl Layout {
         let mut this: Option<u8> = None;
         if let Ok(pre) = decode_arm64(image, formatter.saturating_sub(0x18), 0x18) {
             for &(_, ins) in pre.iter().rev() {
-                if let Ins::MovReg { rd, rm: 0 } = ins {
-                    if rd < 29 {
-                        this = Some(rd);
-                        break;
-                    }
+                if let Ins::MovReg { rd, rm: 0 } = ins
+                    && rd < 29
+                {
+                    this = Some(rd);
+                    break;
                 }
             }
         }
@@ -515,13 +515,13 @@ impl Layout {
                             derived.remove(&rt);
                             pages[usize::from(rt)] = None;
                         }
-                        if matches!(mode, Addressing::PreIndex | Addressing::PostIndex) {
-                            if let Some(&base_off) = derived.get(&rn) {
-                                if let Some(next) = base_off.checked_add_signed(ld_off as isize) {
-                                    derived.insert(rn, next);
-                                } else {
-                                    derived.remove(&rn);
-                                }
+                        if matches!(mode, Addressing::PreIndex | Addressing::PostIndex)
+                            && let Some(&base_off) = derived.get(&rn)
+                        {
+                            if let Some(next) = base_off.checked_add_signed(ld_off as isize) {
+                                derived.insert(rn, next);
+                            } else {
+                                derived.remove(&rn);
                             }
                         }
                     }
@@ -530,10 +530,10 @@ impl Layout {
                         derived.remove(&2);
                     }
                     Ins::Bl(_) => {
-                        if let (Some(n), Some(l), Some(o)) = (name.take(), length.take(), derived.get(&3).copied()) {
-                            if let Some(field) = image.read(n, l) {
-                                fields.insert(field, o);
-                            }
+                        if let (Some(n), Some(l), Some(o)) = (name.take(), length.take(), derived.get(&3).copied())
+                            && let Some(field) = image.read(n, l)
+                        {
+                            fields.insert(field, o);
                         }
                         pages = [None; 32];
                         derived.retain(|&r, _| r >= 19);
@@ -750,7 +750,7 @@ pub(super) fn unwrap_arm64_call(image: &Image, caller: usize, mut target: usize)
                 }
                 Ins::B(_) => return Some(target),
                 Ins::Bl(_) | Ins::Blr(_) | Ins::Br(_) | Ins::BCond { .. } | Ins::Cbz { .. } | Ins::Tbz { .. } => {
-                    return Some(target)
+                    return Some(target);
                 }
                 Ins::Add {
                     rd: 31,
@@ -1009,8 +1009,8 @@ fn callback_layout_arm64(image: &Image, setter: usize) -> Result<(usize, usize),
         let mut vreg = None;
         let mut after_vtable = 0;
         for j in (i + 1)..code.len().min(i + 5) {
-            if let (_, Ins::Adrp { rd, .. }) = code[j] {
-                if let Some(&(
+            if let (_, Ins::Adrp { rd, .. }) = code[j]
+                && let Some(&(
                     _,
                     Ins::Add {
                         rd: rd2,
@@ -1019,13 +1019,11 @@ fn callback_layout_arm64(image: &Image, setter: usize) -> Result<(usize, usize),
                         ..
                     },
                 )) = code.get(j + 1)
-                {
-                    if rn == rd {
-                        vreg = Some(rd2);
-                        after_vtable = j + 2;
-                        break;
-                    }
-                }
+                && rn == rd
+            {
+                vreg = Some(rd2);
+                after_vtable = j + 2;
+                break;
             }
         }
         let Some(vreg) = vreg else { continue };
@@ -1097,7 +1095,20 @@ pub(super) fn basics(image: &Image) -> Result<Basics, String> {
         })
         .ok_or("External token row builders missing")?;
     let calls = direct_calls(image, row, 0x300, true)?;
-    let [div_new, _, pad_axes, div_flex, _, _, _, _, text_block, .., div_child_button, div_child] = calls.as_slice()
+    let [
+        div_new,
+        _,
+        pad_axes,
+        div_flex,
+        _,
+        _,
+        _,
+        _,
+        text_block,
+        ..,
+        div_child_button,
+        div_child,
+    ] = calls.as_slice()
     else {
         return Err("Settings row builders missing".to_owned());
     };
@@ -1121,15 +1132,18 @@ pub(super) fn basics(image: &Image) -> Result<Basics, String> {
             })
             .find_map(|(site, party)| {
                 let pair = decode_arm64(image, site, 8).ok()?;
-                let [(_, Ins::Adrp { rd: 0, page }), (
-                    _,
-                    Ins::Add {
-                        rd: 0,
-                        rn: 0,
-                        imm,
-                        flags: false,
-                    },
-                )] = pair[..]
+                let [
+                    (_, Ins::Adrp { rd: 0, page }),
+                    (
+                        _,
+                        Ins::Add {
+                            rd: 0,
+                            rn: 0,
+                            imm,
+                            flags: false,
+                        },
+                    ),
+                ] = pair[..]
                 else {
                     return None;
                 };
@@ -1176,10 +1190,10 @@ pub(super) fn basics(image: &Image) -> Result<Basics, String> {
     let mut children = None;
     if image.arm64 {
         for (pc, ins) in decode_arm64(image, *div_child, 0x80)? {
-            if let Ins::Bl(target) = ins {
-                if unwrap_arm64_call(image, pc, target) == Some(*push) {
-                    break;
-                }
+            if let Ins::Bl(target) = ins
+                && unwrap_arm64_call(image, pc, target) == Some(*push)
+            {
+                break;
             }
             if let Ins::Add {
                 rd: 0,
@@ -1187,10 +1201,10 @@ pub(super) fn basics(image: &Image) -> Result<Basics, String> {
                 imm,
                 flags: false,
             } = ins
+                && rn < 29
+                && imm >= 0
             {
-                if rn < 29 && imm >= 0 {
-                    children = Some(imm as usize);
-                }
+                children = Some(imm as usize);
             }
         }
     } else {
@@ -1988,25 +2002,25 @@ fn page_read_arm64(image: &Image, function: usize, arg: u8) -> Option<usize> {
     for (_, ins) in decode_arm64(image, function, 0x200).ok()? {
         if let Ins::Bl(helper) = ins {
             // LLVM may outline argument-to-callee-saved register moves (`mov x21, x1; mov x19, x0; ret`).
-            if let Ok(body) = decode_arm64(image, helper, 32) {
-                if let Some(ret_idx) = body.iter().position(|&(_, h)| matches!(h, Ins::Ret)) {
-                    let pure = body[..ret_idx].iter().all(|&(_, h)| {
-                        !matches!(
-                            h,
-                            Ins::Bl(_)
-                                | Ins::Blr(_)
-                                | Ins::B(_)
-                                | Ins::Br(_)
-                                | Ins::BCond { .. }
-                                | Ins::Cbz { .. }
-                                | Ins::Tbz { .. }
-                        )
-                    });
-                    if pure {
-                        for &(_, h) in &body[..ret_idx] {
-                            if let Some(off) = step(&mut copies, h) {
-                                return Some(off);
-                            }
+            if let Ok(body) = decode_arm64(image, helper, 32)
+                && let Some(ret_idx) = body.iter().position(|&(_, h)| matches!(h, Ins::Ret))
+            {
+                let pure = body[..ret_idx].iter().all(|&(_, h)| {
+                    !matches!(
+                        h,
+                        Ins::Bl(_)
+                            | Ins::Blr(_)
+                            | Ins::B(_)
+                            | Ins::Br(_)
+                            | Ins::BCond { .. }
+                            | Ins::Cbz { .. }
+                            | Ins::Tbz { .. }
+                    )
+                });
+                if pure {
+                    for &(_, h) in &body[..ret_idx] {
+                        if let Some(off) = step(&mut copies, h) {
+                            return Some(off);
                         }
                     }
                 }
@@ -2038,10 +2052,10 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
             simd: false,
             ..
         } = arm64::decode(word, pc)
+            && rn < 29
+            && offset as usize == page_at
         {
-            if rn < 29 && offset as usize == page_at {
-                nav_candidates.push(pc);
-            }
+            nav_candidates.push(pc);
         }
     }
     let nav = choose(nav_candidates, Survivors::Agree, |store| {
@@ -2177,22 +2191,21 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
             if function == rows {
                 // Row builder loop bound: `cmp xReg, #(SECTIONS + 1) * ENTRY` (`0x1c0`) right before `site`.
                 for &(pc, ins) in &window {
-                    if pc + 0x20 >= site && pc < site + 0x60 {
-                        if let Ins::Add {
+                    if pc + 0x20 >= site
+                        && pc < site + 0x60
+                        && let Ins::Add {
                             rd: 31,
                             imm,
                             flags: true,
                             ..
                         } = ins
-                        {
-                            let val = (-imm) as usize;
-                            if ((SECTIONS - 1) * ENTRY..=(SECTIONS + 1) * ENTRY).contains(&val) && val.is_multiple_of(8)
-                            {
-                                bounds.push(Bound {
-                                    at: pc,
-                                    limit: val as u32,
-                                });
-                            }
+                    {
+                        let val = (-imm) as usize;
+                        if ((SECTIONS - 1) * ENTRY..=(SECTIONS + 1) * ENTRY).contains(&val) && val.is_multiple_of(8) {
+                            bounds.push(Bound {
+                                at: pc,
+                                limit: val as u32,
+                            });
                         }
                     }
                 }
@@ -2203,31 +2216,37 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
             let mut matched = false;
 
             // End-offset pattern: `adrp xDst; add xDst, xDst, #off; add xEnd, xDst, #0x180`.
-            if let [(_, Ins::Adrp { rd, .. }), (
-                _,
-                Ins::Add {
-                    rd: base,
-                    rn,
-                    flags: false,
-                    ..
-                },
-            ), (
-                end_pc,
-                Ins::Add {
-                    rn: end_rn,
-                    imm,
-                    flags: false,
-                    ..
-                },
-            ), ..] = after_site.as_slice()
+            if let [
+                (_, Ins::Adrp { rd, .. }),
+                (
+                    _,
+                    Ins::Add {
+                        rd: base,
+                        rn,
+                        flags: false,
+                        ..
+                    },
+                ),
+                (
+                    end_pc,
+                    Ins::Add {
+                        rn: end_rn,
+                        imm,
+                        flags: false,
+                        ..
+                    },
+                ),
+                ..,
+            ] = after_site.as_slice()
+                && *rn == *rd
+                && *end_rn == *base
+                && *imm as usize == SECTIONS * ENTRY
             {
-                if *rn == *rd && *end_rn == *base && *imm as usize == SECTIONS * ENTRY {
-                    bounds.push(Bound {
-                        at: *end_pc,
-                        limit: (SECTIONS * ENTRY) as u32,
-                    });
-                    matched = true;
-                }
+                bounds.push(Bound {
+                    at: *end_pc,
+                    limit: (SECTIONS * ENTRY) as u32,
+                });
+                matched = true;
             }
 
             // Countdown pattern: `mov wCnt, #0x180` + `mov wFF, #0xff` + `sub[s] xCnt, xCnt, #0x40`.
@@ -2259,37 +2278,40 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
                 }
             }
 
-            if !matched {
-                if let Some(cmp_pc) = after_site.windows(2).find_map(|w| {
-                    let [(
-                        _,
-                        Ins::Add {
-                            rd,
-                            rn,
-                            imm: step,
-                            flags: false,
-                        },
-                    ), (
-                        cmp_pc,
-                        Ins::Add {
-                            rd: 31,
-                            rn: crn,
-                            imm: limit,
-                            flags: true,
-                        },
-                    )] = w
+            if !matched
+                && let Some(cmp_pc) = after_site.windows(2).find_map(|w| {
+                    let [
+                        (
+                            _,
+                            Ins::Add {
+                                rd,
+                                rn,
+                                imm: step,
+                                flags: false,
+                            },
+                        ),
+                        (
+                            cmp_pc,
+                            Ins::Add {
+                                rd: 31,
+                                rn: crn,
+                                imm: limit,
+                                flags: true,
+                            },
+                        ),
+                    ] = w
                     else {
                         return None;
                     };
                     (*rd == *rn && *crn == *rd && *step as usize == ENTRY && (-*limit) as usize == SECTIONS * ENTRY)
                         .then_some(*cmp_pc)
-                }) {
-                    bounds.push(Bound {
-                        at: cmp_pc,
-                        limit: (SECTIONS * ENTRY) as u32,
-                    });
-                    matched = true;
-                }
+                })
+            {
+                bounds.push(Bound {
+                    at: cmp_pc,
+                    limit: (SECTIONS * ENTRY) as u32,
+                });
+                matched = true;
             }
 
             if matched {
@@ -2437,8 +2459,7 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
             rn: 0,
             imm: 0x1c,
         } = arm64::decode(words[i], pc)
-        {
-            if matches!(
+            && matches!(
                 arm64::decode(words[i + 1], pc + 4),
                 Ins::Add {
                     rd: 31,
@@ -2446,12 +2467,12 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
                     imm: -4,
                     flags: true
                 } if rn == tmp
-            ) && matches!(arm64::decode(words[i + 2], pc + 8), Ins::Mov { imm: 1, .. })
-                && matches!(arm64::decode(words[i + 3], pc + 12), Ins::Csneg { rd: 0, .. })
-                && matches!(arm64::decode(words[i + 4], pc + 16), Ins::Ret)
-            {
-                parents.push(pc);
-            }
+            )
+            && matches!(arm64::decode(words[i + 2], pc + 8), Ins::Mov { imm: 1, .. })
+            && matches!(arm64::decode(words[i + 3], pc + 12), Ins::Csneg { rd: 0, .. })
+            && matches!(arm64::decode(words[i + 4], pc + 16), Ins::Ret)
+        {
+            parents.push(pc);
         }
     }
     let [parent] = parents[..] else {
@@ -2473,12 +2494,15 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
             .ok_or("settings gear menu outside a function")?;
         let insns = decode_arm64(image, start, end - start)?;
         for pair in insns.windows(2) {
-            let [(_, Ins::Adrp { rd, page }), (
-                _,
-                Ins::Add {
-                    rn, imm, flags: false, ..
-                },
-            )] = pair
+            let [
+                (_, Ins::Adrp { rd, page }),
+                (
+                    _,
+                    Ins::Add {
+                        rn, imm, flags: false, ..
+                    },
+                ),
+            ] = pair
             else {
                 continue;
             };
@@ -2539,27 +2563,32 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
             code.truncate(code.iter().position(|(_, ins)| matches!(ins, Ins::Ret)).unwrap_or(0));
         }
         for triple in code.windows(3) {
-            if let [(_, Ins::Adrp { rd, page }), (
-                _,
-                Ins::Add {
-                    rd: base,
-                    rn,
-                    imm,
-                    flags: false,
-                },
-            ), (
-                _,
-                Ins::LoadIndexed {
-                    rn: lrn,
-                    size: 2,
-                    simd: false,
-                    ..
-                },
-            )] = triple
+            if let [
+                (_, Ins::Adrp { rd, page }),
+                (
+                    _,
+                    Ins::Add {
+                        rd: base,
+                        rn,
+                        imm,
+                        flags: false,
+                    },
+                ),
+                (
+                    _,
+                    Ins::LoadIndexed {
+                        rn: lrn,
+                        size: 2,
+                        simd: false,
+                        ..
+                    },
+                ),
+            ] = triple
+                && rn == rd
+                && lrn == base
+                && *imm >= 0
             {
-                if rn == rd && lrn == base && *imm >= 0 {
-                    icon_tables.push(page.wrapping_add(*imm as usize));
-                }
+                icon_tables.push(page.wrapping_add(*imm as usize));
             }
         }
     }
@@ -2580,10 +2609,13 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
         .into_iter()
         .flat_map(|logout| image.lea_refs(logout))
     {
-        if let Some((start, end)) = image.function_bounds(site) {
-            if let Ok(insns) = decode_arm64(image, start, end - start) {
-                for quad in insns.windows(4) {
-                    if let [(at, Ins::Adrp { rd, page }), (
+        if let Some((start, end)) = image.function_bounds(site)
+            && let Ok(insns) = decode_arm64(image, start, end - start)
+        {
+            for quad in insns.windows(4) {
+                if let [
+                    (at, Ins::Adrp { rd, page }),
+                    (
                         _,
                         Ins::Add {
                             rd: base,
@@ -2591,7 +2623,8 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
                             imm,
                             flags: false,
                         },
-                    ), (
+                    ),
+                    (
                         _,
                         Ins::AddReg {
                             rd: ptr,
@@ -2600,7 +2633,8 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
                             flags: false,
                             ..
                         },
-                    ), (
+                    ),
+                    (
                         _,
                         Ins::Load {
                             rn: lrn,
@@ -2610,19 +2644,19 @@ fn sidebar_arm64(image: &Image, render: usize, icons: &[&str]) -> Result<Sidebar
                             simd: false,
                             ..
                         },
-                    )] = quad
+                    ),
+                ] = quad
+                    && rn == rd
+                    && a == base
+                    && lrn == ptr
+                    && *imm >= 0
+                {
+                    let tbl2 = page.wrapping_add(*imm as usize);
+                    // Verify entries 1..12 match our native icon table.
+                    if let (Some(a_bytes), Some(b_bytes)) = (image.read(icon_table + 2, 22), image.read(tbl2, 22))
+                        && a_bytes == b_bytes
                     {
-                        if rn == rd && a == base && lrn == ptr && *imm >= 0 {
-                            let tbl2 = page.wrapping_add(*imm as usize);
-                            // Verify entries 1..12 match our native icon table.
-                            if let (Some(a_bytes), Some(b_bytes)) =
-                                (image.read(icon_table + 2, 22), image.read(tbl2, 22))
-                            {
-                                if a_bytes == b_bytes {
-                                    icon_offset_sites.push(*at);
-                                }
-                            }
-                        }
+                        icon_offset_sites.push(*at);
                     }
                 }
             }

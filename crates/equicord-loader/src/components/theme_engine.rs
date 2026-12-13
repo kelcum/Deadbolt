@@ -10,8 +10,8 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 
@@ -701,82 +701,85 @@ fn rebuild_static(
         }
         let (bh, bsat, blig, _) = rgba_u32_to_hsl(orig_c);
         // Brand / accent Blurple tokens.
-        if let Some((ah, asat, _, _)) = accent_hsl {
-            if (220.0..=252.0).contains(&bh) && bsat > 0.40 {
-                write_u32_at(
-                    custom_palette,
-                    off,
-                    hsl_to_rgba_u32(ah, (bsat * 0.3 + asat * 0.7).clamp(0.0, 1.0), blig, orig_a),
-                );
-                continue;
-            }
+        if let Some((ah, asat, _, _)) = accent_hsl
+            && (220.0..=252.0).contains(&bh)
+            && bsat > 0.40
+        {
+            write_u32_at(
+                custom_palette,
+                off,
+                hsl_to_rgba_u32(ah, (bsat * 0.3 + asat * 0.7).clamp(0.0, 1.0), blig, orig_a),
+            );
+            continue;
         }
         // Semi-transparent neutral border / hairline divider tokens.
-        if let Some(border_rgb) = pal.border_rgb {
-            if (8..=90).contains(&orig_a) && bsat < 0.15 {
-                write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(border_rgb, orig_a));
-                continue;
-            }
+        if let Some(border_rgb) = pal.border_rgb
+            && (8..=90).contains(&orig_a)
+            && bsat < 0.15
+        {
+            write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(border_rgb, orig_a));
+            continue;
         }
         // Opaque / high-alpha neutral text, heading, muted, and elevated card surface tokens.
         if orig_a >= 200 && bsat < 0.14 {
             if !is_light_base {
                 // Dark base: bright neutral tokens are heading/body text; mid-lightness are muted text;
                 // subtle elevated dark grays are floating/card surfaces.
-                if let Some(hdr) = header_rgb {
-                    if blig >= 0.96 && pal.header_rgb.is_some() {
-                        write_u32_at(custom_palette, off, lerp_rgba_rgb(orig_c, hdr, 0.75));
-                        continue;
-                    }
+                if let Some(hdr) = header_rgb
+                    && blig >= 0.96
+                    && pal.header_rgb.is_some()
+                {
+                    write_u32_at(custom_palette, off, lerp_rgba_rgb(orig_c, hdr, 0.75));
+                    continue;
                 }
-                if let Some(txt) = text_rgb {
-                    if (0.82..0.995).contains(&blig)
-                        || matches!(orig_c & 0xffff_ff00, 0xf3f3_f400 | 0xf2f3_f500 | 0xdbde_e100)
-                    {
-                        write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(txt, orig_a));
-                        continue;
-                    }
+                if let Some(txt) = text_rgb
+                    && ((0.82..0.995).contains(&blig)
+                        || matches!(orig_c & 0xffff_ff00, 0xf3f3_f400 | 0xf2f3_f500 | 0xdbde_e100))
+                {
+                    write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(txt, orig_a));
+                    continue;
                 }
-                if let Some(mut_c) = pal.muted_rgb {
-                    if (0.48..0.82).contains(&blig)
-                        || matches!(orig_c & 0xffff_ff00, 0xabac_b200 | 0x949b_a400 | 0x9d9e_a500)
-                    {
-                        write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(mut_c, orig_a));
-                        continue;
-                    }
+                if let Some(mut_c) = pal.muted_rgb
+                    && ((0.48..0.82).contains(&blig)
+                        || matches!(orig_c & 0xffff_ff00, 0xabac_b200 | 0x949b_a400 | 0x9d9e_a500))
+                {
+                    write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(mut_c, orig_a));
+                    continue;
                 }
-                if let Some(surf_rgb) = pal.surface_rgb {
-                    if orig_a == 255 && (0.14..0.28).contains(&blig) {
-                        let cur = read_u32_at(custom_palette, off);
-                        write_u32_at(custom_palette, off, lerp_rgba_rgb(cur, surf_rgb, 0.65));
-                    }
+                if let Some(surf_rgb) = pal.surface_rgb
+                    && orig_a == 255
+                    && (0.14..0.28).contains(&blig)
+                {
+                    let cur = read_u32_at(custom_palette, off);
+                    write_u32_at(custom_palette, off, lerp_rgba_rgb(cur, surf_rgb, 0.65));
                 }
             } else {
                 // Light base: dark neutral tokens are heading/body text; mid-dark are muted text;
                 // high-lightness off-whites are floating/card surfaces.
-                if let Some(hdr) = header_rgb {
-                    if blig <= 0.12 {
-                        write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(hdr, orig_a));
-                        continue;
-                    }
+                if let Some(hdr) = header_rgb
+                    && blig <= 0.12
+                {
+                    write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(hdr, orig_a));
+                    continue;
                 }
-                if let Some(txt) = text_rgb {
-                    if blig <= 0.28 || matches!(orig_c & 0xffff_ff00, 0x2e30_3500 | 0x3133_3800 | 0x0606_0700) {
-                        write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(txt, orig_a));
-                        continue;
-                    }
+                if let Some(txt) = text_rgb
+                    && (blig <= 0.28 || matches!(orig_c & 0xffff_ff00, 0x2e30_3500 | 0x3133_3800 | 0x0606_0700))
+                {
+                    write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(txt, orig_a));
+                    continue;
                 }
-                if let Some(mut_c) = pal.muted_rgb {
-                    if (0.28..0.58).contains(&blig) {
-                        write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(mut_c, orig_a));
-                        continue;
-                    }
+                if let Some(mut_c) = pal.muted_rgb
+                    && (0.28..0.58).contains(&blig)
+                {
+                    write_u32_at(custom_palette, off, rgb_f32_to_rgba_u32(mut_c, orig_a));
+                    continue;
                 }
-                if let Some(surf_rgb) = pal.surface_rgb {
-                    if orig_a == 255 && (0.90..0.985).contains(&blig) {
-                        let cur = read_u32_at(custom_palette, off);
-                        write_u32_at(custom_palette, off, lerp_rgba_rgb(cur, surf_rgb, 0.65));
-                    }
+                if let Some(surf_rgb) = pal.surface_rgb
+                    && orig_a == 255
+                    && (0.90..0.985).contains(&blig)
+                {
+                    let cur = read_u32_at(custom_palette, off);
+                    write_u32_at(custom_palette, off, lerp_rgba_rgb(cur, surf_rgb, 0.65));
                 }
             }
         }
@@ -1112,10 +1115,10 @@ pub fn install(image: &Image) -> String {
         Ok(t) => t,
         Err(err) => return format!("theme_engine: {err}"),
     };
-    if !image.arm64 {
-        if let Err(refusal) = crate::utils::arguments::forwards(image, targets.mana_theme_current, 2) {
-            return refusal.describe("theme_engine: the ManaTheme getter");
-        }
+    if !image.arm64
+        && let Err(refusal) = crate::utils::arguments::forwards(image, targets.mana_theme_current, 2)
+    {
+        return refusal.describe("theme_engine: the ManaTheme getter");
     }
     BASE_PALETTE_FOR_THEME.store(targets.base_palette_for_theme, Ordering::Relaxed);
     PALETTE_MIX.store(targets.palette_mix, Ordering::Relaxed);
@@ -1237,7 +1240,7 @@ mod tests {
     );
 
     #[cfg(target_arch = "aarch64")]
-    extern "C-unwind" {
+    unsafe extern "C-unwind" {
         #[link_name = "eq_fake_palette_mix_sret"]
         fn fake_palette_mix_sret();
     }
@@ -1266,7 +1269,8 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-theme-cache-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &tmp);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
         styles::register_style(
             "ThemeCacheTest",
             "main",

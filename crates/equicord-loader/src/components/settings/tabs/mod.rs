@@ -35,7 +35,8 @@ mod tests {
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let home = std::env::temp_dir().join(format!("eq-state-test-{}", std::process::id()));
-        std::env::set_var("EQUICORD_HOME", &home);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &home) };
         let _ = std::fs::remove_dir_all(&home);
         let file = home.join("settings").join("made-up.json");
 

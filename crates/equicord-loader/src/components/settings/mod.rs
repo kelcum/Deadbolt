@@ -142,13 +142,13 @@ static EQ_SECTION_PAGEIDS: [u8; PAGE_LABELS.len()] = {
 };
 
 #[cfg(target_arch = "x86_64")]
-extern "C-unwind" {
+unsafe extern "C-unwind" {
     fn eq_section_detour(out: usize, view: *mut u8, a: usize, b: usize, c: usize, d: usize) -> usize;
     fn eq_section_captured_detour(out: usize, id: usize, captures: *const usize) -> usize;
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C-unwind" {
+unsafe extern "C-unwind" {
     fn eq_section_detour(view: *mut u8, a: usize, b: usize, c: usize, d: usize) -> usize;
 }
 
@@ -249,12 +249,12 @@ global_asm!(
 );
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_label_entry();
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn eq_label_detour_arm64(page: u8, sret: *mut u8) -> crate::utils::arm64::Pair {
     let index = page.wrapping_sub(FIRST_PAGE) as usize;
     // SAFETY: the trampoline and constructor use the host's ABI (sret in x8).
@@ -536,7 +536,7 @@ extern "C-unwind" fn settings_scroll_detour(
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_settings_scroll_entry();
 }
 
@@ -704,7 +704,10 @@ impl Refusal {
     fn describe(&self, plan: &[Write]) -> String {
         let named = |index: usize| format!("write {} of {} ({})", index + 1, plan.len(), plan[index]);
         match self {
-            Refusal::NotLocated { write, found: Some(found) } => format!(
+            Refusal::NotLocated {
+                write,
+                found: Some(found),
+            } => format!(
                 "section table {} refused, the bytes there are {}, not the {} the locator decoded, so nothing was written",
                 named(*write),
                 hex(found),
@@ -728,7 +731,11 @@ impl Refusal {
                 "section table {} failed and rollback stopped at {}, so these writes stay: {}",
                 named(*write),
                 named(*at),
-                plan[..=*at].iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+                plan[..=*at]
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         }
     }

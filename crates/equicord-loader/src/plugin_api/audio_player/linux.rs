@@ -1,4 +1,4 @@
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -8,7 +8,7 @@ use super::Status;
 type Object = *mut c_void;
 
 #[link(name = "dl")]
-extern "C" {
+unsafe extern "C" {
     fn dlopen(name: *const c_char, flags: c_int) -> Object;
     fn dlsym(library: Object, name: *const c_char) -> Object;
 }

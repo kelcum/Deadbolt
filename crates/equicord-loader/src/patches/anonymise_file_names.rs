@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::locate::{functions_referencing, read_u32, x86_calls, x86_code, x86_entry, x86_has_immediate};
-use crate::api::{settings_model, SharedString};
+use crate::api::{SharedString, settings_model};
 use crate::components::gpui::{self, Gpui};
 use crate::plugins::natives;
 use crate::utils::arm64::{self, Ins};

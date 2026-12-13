@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const EQUICORD_CONTRIBUTORS: &[u64] = include!("contributors_equicord.rs");
 const VENCORD_CONTRIBUTORS: &[u64] = include!("contributors_vencord.rs");
@@ -117,10 +117,10 @@ fn parse_donors(bytes: &[u8], source: &Source) -> Option<HashMap<String, Vec<Pro
                         "position": START,
                         "source": format!("{prefix}_donor"),
                     });
-                    if !entry["2"].is_null() {
-                        if let Some((path, extension)) = icon.rsplit_once('.') {
-                            value["largeIconSrc"] = json!(format!("{path}@2x.{extension}"));
-                        }
+                    if !entry["2"].is_null()
+                        && let Some((path, extension)) = icon.rsplit_once('.')
+                    {
+                        value["largeIconSrc"] = json!(format!("{path}@2x.{extension}"));
                     }
                     ProfileBadge {
                         source: source.clone(),

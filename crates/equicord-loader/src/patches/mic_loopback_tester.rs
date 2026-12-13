@@ -63,10 +63,10 @@ pub fn locate_mic_loopback_tester(image: &Image) -> Result<usize, String> {
                             .rfind(|&t| t < s || t >= e)
                     })
                 };
-                if let Some(target) = tail {
-                    if image.function_bounds(target).is_some_and(|(ts, te)| te - ts >= 0x100) {
-                        hits.push(target);
-                    }
+                if let Some(target) = tail
+                    && image.function_bounds(target).is_some_and(|(ts, te)| te - ts >= 0x100)
+                {
+                    hits.push(target);
                 }
             }
         }

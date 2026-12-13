@@ -4,7 +4,7 @@ use super::engine::Engine;
 use super::*;
 
 use crate::api::settings_model::tests::LOCK;
-use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
+use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 
 struct Rig {
     engine: Engine,
@@ -21,7 +21,8 @@ impl Rig {
         let n = HOMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let home = std::env::temp_dir().join(format!("eq-bridge-test-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        std::env::set_var("EQUICORD_HOME", &home);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &home) };
         let (sender, tasks) = channel();
         *TASKS.lock().unwrap() = Some(sender);
         Rig {
@@ -1714,16 +1715,18 @@ fn reply_ping_control_follows_always_whitelist_and_blacklist() {
     assert_eq!(parsed["mentions"], json!([]));
 
     // Reply to someone else is untouched.
-    assert!(replaced(
-        &mut rig,
-        &json!({
-            "id": "m5",
-            "author": { "id": "400" },
-            "mentions": [],
-            "referenced_message": { "author": { "id": "999" } }
-        })
-    )
-    .is_none());
+    assert!(
+        replaced(
+            &mut rig,
+            &json!({
+                "id": "m5",
+                "author": { "id": "400" },
+                "mentions": [],
+                "referenced_message": { "author": { "id": "999" } }
+            })
+        )
+        .is_none()
+    );
 
     // Fallback when referenced_message is absent: matches cached own message id.
     rig.after("MESSAGE_CREATE", r#"{"id":"own-1","author":{"id":"100"}}"#);
@@ -2882,10 +2885,12 @@ fn scheduled_messages_better_sessions_and_status_while_active_drive_rest_and_tim
         assert_eq!(calls[0]["path"], "/channels/55/messages");
         assert_eq!(calls[0]["body"]["content"], "ping soon");
     }
-    assert!(rig.storage("ScheduledMessages")["scheduledQueue"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        rig.storage("ScheduledMessages")["scheduledQueue"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     plugins::unregister("ScheduledMessages");
 
     // BetterSessions: mock GET /auth/sessions and verify new-session notification + datastore persistence
@@ -3146,10 +3151,12 @@ fn fix_images_quality_dearrow_translate_i_remember_you_and_voice_stats() {
     };
     let parsed: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(parsed["embeds"][0]["title"], "Actual Clean Video Title");
-    assert!(parsed["embeds"][0]["thumbnail"]["url"]
-        .as_str()
-        .unwrap()
-        .contains("time=42.5"));
+    assert!(
+        parsed["embeds"][0]["thumbnail"]["url"]
+            .as_str()
+            .unwrap()
+            .contains("time=42.5")
+    );
     plugins::unregister("Dearrow");
 
     // Translate (UI component + /translate via mocked Google Translate fetch -> RestAPI.post)
@@ -3330,9 +3337,11 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
         assert_eq!(calls[0]["body"]["sound_id"], "55555");
     }
     rig.ui_action("ExitSounds", "soundId", "preview", None);
-    assert!(played()
-        .iter()
-        .any(|sound| sound.audio.ends_with("/55555") && sound.volume == 50.0));
+    assert!(
+        played()
+            .iter()
+            .any(|sound| sound.audio.ends_with("/55555") && sound.volume == 50.0)
+    );
     plugins::unregister("ExitSounds");
 
     // HopOn: matching message in active channel calls openExternal; other channels & self ignored
@@ -3516,11 +3525,13 @@ fn streaks_message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
     );
     let cmd = json!({ "channelId": "1", "content": "/inrole Moderators", "nonce": "1" }).to_string();
     assert!(matches!(rig.before("equicord:send", &cmd), Some(Verdict::Drop)));
-    assert!(TOASTS
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|t| t.contains("Moderators (1)") && t.contains("Alice")));
+    assert!(
+        TOASTS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.contains("Moderators (1)") && t.contains("Alice"))
+    );
     plugins::unregister("InRole");
 
     // SaveFavoriteGIFs
@@ -3662,10 +3673,12 @@ fn invisible_chat_fake_nitro_message_link_embeds_valid_user_valid_reply_and_show
     };
     let parsed: Value = serde_json::from_str(&out).unwrap();
     assert!(parsed["body"].get("sticker_ids").is_none());
-    assert!(parsed["body"]["content"]
-        .as_str()
-        .unwrap()
-        .contains("stickers/888.png?size=160"));
+    assert!(
+        parsed["body"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("stickers/888.png?size=160")
+    );
     plugins::unregister("FakeNitro");
 
     // MessageLinkEmbeds + ValidUser + ValidReply
@@ -3769,10 +3782,12 @@ fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url
     let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &reply) else {
         panic!("expected ClientSideBlock reply scrub");
     };
-    assert!(serde_json::from_str::<Value>(&out)
-        .unwrap()
-        .get("referenced_message")
-        .is_none());
+    assert!(
+        serde_json::from_str::<Value>(&out)
+            .unwrap()
+            .get("referenced_message")
+            .is_none()
+    );
     settings_model::put("plugins.ClientSideBlock.usersToBlock", json!(""));
     settings_model::put("plugins.ClientSideBlock.blockedReplyDisplay", json!("displayText"));
     plugins::unregister("ClientSideBlock");
@@ -3947,10 +3962,12 @@ fn rest_and_command_batch3_stop_auto_unread_status_presets_read_all_unsuppress_p
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0]["method"], "PATCH");
         assert_eq!(calls[0]["path"], "/guilds/g1");
-        assert!(calls[0]["body"]["features"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("INVITES_DISABLED")));
+        assert!(
+            calls[0]["body"]["features"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("INVITES_DISABLED"))
+        );
     }
     plugins::unregister("PauseInvitesForever");
 
@@ -4001,10 +4018,12 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
     let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &slow) else {
         panic!("expected MessageLatency tag");
     };
-    assert!(serde_json::from_str::<Value>(&out).unwrap()["content"]
-        .as_str()
-        .unwrap()
-        .contains("5 seconds latency"));
+    assert!(
+        serde_json::from_str::<Value>(&out).unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("5 seconds latency")
+    );
     plugins::unregister("MessageLatency");
 
     // RichMagnetLinks + ImageLink + UrlHighlighter
@@ -4034,19 +4053,23 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
     let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &img_only) else {
         panic!("expected ImageLink zero-width space");
     };
-    assert!(serde_json::from_str::<Value>(&out).unwrap()["content"]
-        .as_str()
-        .unwrap()
-        .ends_with('\u{200b}'));
+    assert!(
+        serde_json::from_str::<Value>(&out).unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .ends_with('\u{200b}')
+    );
 
     let gh = json!({ "content": "see https://github.com/Equicord/Equicord-2" }).to_string();
     let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &gh) else {
         panic!("expected UrlHighlighter badge");
     };
-    assert!(serde_json::from_str::<Value>(&out).unwrap()["content"]
-        .as_str()
-        .unwrap()
-        .contains("`[GitHub]`"));
+    assert!(
+        serde_json::from_str::<Value>(&out).unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("`[GitHub]`")
+    );
     for p in ["RichMagnetLinks", "ImageLink", "UrlHighlighter"] {
         plugins::unregister(p);
     }
@@ -4311,10 +4334,12 @@ fn batch4_plus_reacts_search_cancel_friend_and_voice_chat_utils() {
         let calls = rest.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0]["method"], "PUT");
-        assert!(calls[0]["path"]
-            .as_str()
-            .unwrap()
-            .starts_with("/channels/1/messages/m1/reactions/"));
+        assert!(
+            calls[0]["path"]
+                .as_str()
+                .unwrap()
+                .starts_with("/channels/1/messages/m1/reactions/")
+        );
     }
     plugins::unregister("BetterPlusReacts");
 
@@ -4371,12 +4396,16 @@ fn batch4_plus_reacts_search_cancel_friend_and_voice_chat_utils() {
     );
     {
         let calls = rest.lock().unwrap();
-        assert!(calls
-            .iter()
-            .any(|c| c["method"] == "DELETE" && c["path"] == "/users/@me/relationships/404"));
-        assert!(calls
-            .iter()
-            .any(|c| c["method"] == "PATCH" && c["path"] == "/guilds/g1/members/200" && c["body"]["mute"] == true));
+        assert!(
+            calls
+                .iter()
+                .any(|c| c["method"] == "DELETE" && c["path"] == "/users/@me/relationships/404")
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|c| c["method"] == "PATCH" && c["path"] == "/guilds/g1/members/200" && c["body"]["mute"] == true)
+        );
     }
     for p in ["CancelFriendRequest", "VoiceChatUtilities"] {
         plugins::unregister(p);
@@ -4662,11 +4691,13 @@ fn datastore_notifications_badges_and_cloud_apis_work_end_to_end() {
     rig.engine
         .handle(Task::Setting("plugins.TestBackendMilestone2.enabled".to_owned()));
     let remaining = crate::plugin_api::badges::list_plugin_badges();
-    assert!(remaining
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|b| b["owner"] != "TestBackendMilestone2"));
+    assert!(
+        remaining
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["owner"] != "TestBackendMilestone2")
+    );
 }
 
 #[test]
@@ -4829,21 +4860,27 @@ fn gateway_send_ui_extensions_notices_styles_and_message_updater_work_end_to_end
     settings_model::set("plugins.TestBackendMilestone4.enabled", false);
     rig.engine
         .handle(Task::Setting("plugins.TestBackendMilestone4.enabled".to_owned()));
-    assert!(crate::plugin_api::extensions::list(None, None)
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|e| e["owner"] != "TestBackendMilestone4"));
-    assert!(crate::plugin_api::notices::list()
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|n| n["owner"] != "TestBackendMilestone4"));
-    assert!(crate::api::styles::list_styles()
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|s| s["owner"] != "TestBackendMilestone4"));
+    assert!(
+        crate::plugin_api::extensions::list(None, None)
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["owner"] != "TestBackendMilestone4")
+    );
+    assert!(
+        crate::plugin_api::notices::list()
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n["owner"] != "TestBackendMilestone4")
+    );
+    assert!(
+        crate::api::styles::list_styles()
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["owner"] != "TestBackendMilestone4")
+    );
     crate::api::state::reset();
 }
 
@@ -4944,11 +4981,13 @@ fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
     // 4. GameActivityToggle: registers user_area extension and strips game activity when toggled off
     rig.builtin("GameActivityToggle");
     let slots = crate::plugin_api::extensions::list(Some("user_area"), None);
-    assert!(slots
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e["id"] == "game-activity-toggle"));
+    assert!(
+        slots
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == "game-activity-toggle")
+    );
     rig.click("user_area", "GameActivityToggle", "game-activity-toggle", json!({}));
     let _ = crate::api::gateway::drain_queued_sends();
     let Some(Verdict::Replace(stripped)) = rig.before("equicord:out:PRESENCE_UPDATE", &mixed) else {
@@ -5160,11 +5199,13 @@ fn batch5_context_menu_and_inspection_utility_plugins() {
         );
     }
     let popovers = crate::plugin_api::extensions::list(Some("message_popover"), None);
-    assert!(popovers
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e["id"] == "download-all-attachments"));
+    assert!(
+        popovers
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == "download-all-attachments")
+    );
 
     for p in [
         "GuildPickerDumper",
@@ -5836,11 +5877,13 @@ fn batch9_server_profile_tone_color_and_quote_plugins() {
     rig.pump();
 
     // WigglyText registers keyframe stylesheet
-    assert!(crate::api::styles::list_styles()
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|s| s["id"] == "wiggly-text-keyframes"));
+    assert!(
+        crate::api::styles::list_styles()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "wiggly-text-keyframes")
+    );
 
     crate::api::state::reset();
 }
@@ -5993,11 +6036,13 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
     );
 
     // BlurNSFW registered its CSS stylesheet
-    assert!(crate::api::styles::list_styles()
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|s| s["id"] == "blur-nsfw"));
+    assert!(
+        crate::api::styles::list_styles()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "blur-nsfw")
+    );
 
     rig.pump();
 
@@ -6433,11 +6478,13 @@ fn batch15_animalese_client_theme_font_loader_keyboard_sounds_and_media_plugins(
             .iter()
             .any(|e| e["owner"] == "ClipUpload")
     );
-    assert!(crate::plugin_api::extensions::list(Some("user_area"), None)
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e["owner"] == "MicLoopbackTester"));
+    assert!(
+        crate::plugin_api::extensions::list(Some("user_area"), None)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["owner"] == "MicLoopbackTester")
+    );
 
     // Animalese plays wav on incoming message in the active channel; KeyboardSounds plays click on outgoing message
     let _ = rig.before(
@@ -7035,9 +7082,11 @@ equicord.definePlugin({
 
     // Stopping the plugin unregisters the context menu entry and handler.
     rig.disable("CtxMenuClickTest");
-    assert!(crate::plugin_api::extensions::all_entries()
-        .into_iter()
-        .all(|e| e.owner != "CtxMenuClickTest"));
+    assert!(
+        crate::plugin_api::extensions::all_entries()
+            .into_iter()
+            .all(|e| e.owner != "CtxMenuClickTest")
+    );
     settings_model::put("plugins.CtxMenuClickTest.lastClick", json!(""));
     plugins::unregister("CtxMenuClickTest");
 }
@@ -7255,9 +7304,11 @@ equicord.definePlugin({
     rig.load("BannerChatBarTest", body);
 
     let visible = crate::plugin_api::extensions::visible_for_slot("chat_button");
-    assert!(visible
-        .iter()
-        .any(|e| e.owner == "BannerChatBarTest" && e.id == "quick-ping"));
+    assert!(
+        visible
+            .iter()
+            .any(|e| e.owner == "BannerChatBarTest" && e.id == "quick-ping")
+    );
 
     // Simulate clicking the live chat bar button.
     rig.after(
@@ -7284,9 +7335,11 @@ equicord.definePlugin({
     assert!(crate::plugin_api::notices::dismiss(&notice.id));
 
     rig.disable("BannerChatBarTest");
-    assert!(crate::plugin_api::extensions::visible_for_slot("chat_button")
-        .iter()
-        .all(|e| e.owner != "BannerChatBarTest"));
+    assert!(
+        crate::plugin_api::extensions::visible_for_slot("chat_button")
+            .iter()
+            .all(|e| e.owner != "BannerChatBarTest")
+    );
     settings_model::put("plugins.BannerChatBarTest.clicked", json!(""));
     settings_model::put("plugins.BannerChatBarTest.noticeAck", json!(""));
     plugins::unregister("BannerChatBarTest");
@@ -7323,15 +7376,21 @@ equicord.definePlugin({
     settings_model::put("plugins.MultiSlotUiTest.events", json!(""));
     rig.load("MultiSlotUiTest", body);
 
-    assert!(crate::plugin_api::extensions::visible_for_slot("header_bar")
-        .iter()
-        .any(|e| e.owner == "MultiSlotUiTest" && e.id == "hdr-btn"));
-    assert!(crate::plugin_api::extensions::visible_for_slot("user_area")
-        .iter()
-        .any(|e| e.owner == "MultiSlotUiTest" && e.id == "ua-btn"));
-    assert!(crate::plugin_api::extensions::visible_for_slot("message_popover")
-        .iter()
-        .any(|e| e.owner == "MultiSlotUiTest" && e.id == "pop-btn"));
+    assert!(
+        crate::plugin_api::extensions::visible_for_slot("header_bar")
+            .iter()
+            .any(|e| e.owner == "MultiSlotUiTest" && e.id == "hdr-btn")
+    );
+    assert!(
+        crate::plugin_api::extensions::visible_for_slot("user_area")
+            .iter()
+            .any(|e| e.owner == "MultiSlotUiTest" && e.id == "ua-btn")
+    );
+    assert!(
+        crate::plugin_api::extensions::visible_for_slot("message_popover")
+            .iter()
+            .any(|e| e.owner == "MultiSlotUiTest" && e.id == "pop-btn")
+    );
 
     for (slot, id) in [
         ("header_bar", "hdr-btn"),
@@ -7350,9 +7409,11 @@ equicord.definePlugin({
 
     rig.disable("MultiSlotUiTest");
     for slot in ["header_bar", "user_area", "message_popover"] {
-        assert!(crate::plugin_api::extensions::visible_for_slot(slot)
-            .iter()
-            .all(|e| e.owner != "MultiSlotUiTest"));
+        assert!(
+            crate::plugin_api::extensions::visible_for_slot(slot)
+                .iter()
+                .all(|e| e.owner != "MultiSlotUiTest")
+        );
     }
     settings_model::put("plugins.MultiSlotUiTest.events", json!(""));
     plugins::unregister("MultiSlotUiTest");
@@ -7399,9 +7460,11 @@ equicord.definePlugin({
         ("message_accessory", "msg-acc"),
     ];
     for (slot, id) in pairs {
-        assert!(crate::plugin_api::extensions::visible_for_slot(slot)
-            .iter()
-            .any(|e| e.owner == "FinalFiveSlotsTest" && e.id == id));
+        assert!(
+            crate::plugin_api::extensions::visible_for_slot(slot)
+                .iter()
+                .any(|e| e.owner == "FinalFiveSlotsTest" && e.id == id)
+        );
         rig.after(
             "equicord:extension-click",
             &json!({ "slot": slot, "owner": "FinalFiveSlotsTest", "id": id }).to_string(),
@@ -7416,9 +7479,11 @@ equicord.definePlugin({
 
     rig.disable("FinalFiveSlotsTest");
     for (slot, _) in pairs {
-        assert!(crate::plugin_api::extensions::visible_for_slot(slot)
-            .iter()
-            .all(|e| e.owner != "FinalFiveSlotsTest"));
+        assert!(
+            crate::plugin_api::extensions::visible_for_slot(slot)
+                .iter()
+                .all(|e| e.owner != "FinalFiveSlotsTest")
+        );
     }
     settings_model::put("plugins.FinalFiveSlotsTest.events", json!(""));
     plugins::unregister("FinalFiveSlotsTest");

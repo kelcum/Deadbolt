@@ -2,13 +2,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::LazyLock;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 use rquickjs::context::EvalOptions;
 use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Persistent, Runtime, Value as JsValue};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::{MetaEntry, Source, Task};
 use crate::api::gateway::{self, Verdict};
@@ -17,7 +17,7 @@ use crate::api::{rest, settings_model};
 use crate::patches::declared;
 use crate::plugin_api::audio_player;
 use crate::plugins::{self, Plugin};
-use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
+use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 use crate::utils::image::Image;
 use crate::{home, log};
 
@@ -1223,17 +1223,17 @@ impl Engine {
             (defined, Some(live))
         };
         let stale = cached.is_none_or(|entry| entry.settings != defined);
-        if let (Some(cache), Some(dirty), Some(code_hash)) = (meta_cache, cache_dirty, code_hash) {
-            if stale {
-                cache.insert(
-                    source.name.clone(),
-                    MetaEntry {
-                        code_hash,
-                        settings: defined.clone(),
-                    },
-                );
-                *dirty = true;
-            }
+        if let (Some(cache), Some(dirty), Some(code_hash)) = (meta_cache, cache_dirty, code_hash)
+            && stale
+        {
+            cache.insert(
+                source.name.clone(),
+                MetaEntry {
+                    code_hash,
+                    settings: defined.clone(),
+                },
+            );
+            *dirty = true;
         }
 
         let plugin: &'static Plugin = Box::leak(Box::new(Plugin {
@@ -1484,11 +1484,7 @@ impl Engine {
                 Some(Verdict::Pass) | None => {}
             }
         }
-        if changed {
-            Verdict::Replace(data)
-        } else {
-            Verdict::Pass
-        }
+        if changed { Verdict::Replace(data) } else { Verdict::Pass }
     }
 
     pub fn handle(&mut self, task: Task) {
@@ -1619,16 +1615,16 @@ impl Engine {
                 value,
                 reply,
             } => {
-                if let Some(index) = self.loaded.iter().position(|loaded| loaded.plugin.name == plugin) {
-                    if self.ensure_live(index) {
-                        self.call(index, TASK_LIMIT, |_, bridge| {
-                            bridge.get::<_, Function>("uiAction")?.call::<_, ()>((
-                                key.as_str(),
-                                action.as_str(),
-                                value.as_deref(),
-                            ))
-                        });
-                    }
+                if let Some(index) = self.loaded.iter().position(|loaded| loaded.plugin.name == plugin)
+                    && self.ensure_live(index)
+                {
+                    self.call(index, TASK_LIMIT, |_, bridge| {
+                        bridge.get::<_, Function>("uiAction")?.call::<_, ()>((
+                            key.as_str(),
+                            action.as_str(),
+                            value.as_deref(),
+                        ))
+                    });
                 }
                 let _ = reply.try_send(());
             }

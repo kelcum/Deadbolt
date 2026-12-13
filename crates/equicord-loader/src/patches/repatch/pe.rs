@@ -1,8 +1,8 @@
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
-use super::load_config::{load_flags, RECORD};
 use super::Patched;
+use super::load_config::{RECORD, load_flags};
 
 // The same steps and record as `equicord-inject --install`, so either can uninstall it.
 pub fn patch(lib: &Path, exe: &Path) -> Result<Patched, String> {
@@ -38,7 +38,7 @@ pub fn patch(lib: &Path, exe: &Path) -> Result<Patched, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::load_config::tests::{discord_exe, BUILD, SHIPPED_FLAGS};
+    use super::super::load_config::tests::{BUILD, SHIPPED_FLAGS, discord_exe};
     use super::*;
 
     const RECORD_TEXT: &str = "8286 2048 1610612737";

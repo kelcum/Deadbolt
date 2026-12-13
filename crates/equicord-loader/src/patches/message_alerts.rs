@@ -51,17 +51,21 @@ fn locate(image: &Image) -> Result<Found, String> {
         let shown: Vec<usize> = code
             .windows(3)
             .filter_map(|window| match [window[0].1, window[1].1, window[2].1] {
-                [Ins::Bl(target), Ins::Store {
-                    rt: 31,
-                    offset: 0,
-                    size: 1,
-                    ..
-                }, Ins::Store {
-                    rt: 0,
-                    offset: 1,
-                    size: 1,
-                    ..
-                }] => Some(target),
+                [
+                    Ins::Bl(target),
+                    Ins::Store {
+                        rt: 31,
+                        offset: 0,
+                        size: 1,
+                        ..
+                    },
+                    Ins::Store {
+                        rt: 0,
+                        offset: 1,
+                        size: 1,
+                        ..
+                    },
+                ] => Some(target),
                 _ => None,
             })
             .collect();

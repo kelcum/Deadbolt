@@ -154,7 +154,7 @@ extern "C" fn eq_hover_bar_pre(props: *mut u8) {
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_message_popover_entry();
     fn eq_hover_bar_entry();
 }
@@ -210,7 +210,7 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "x86_64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_hover_bar_entry();
 }
 

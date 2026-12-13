@@ -102,7 +102,7 @@ pub(super) fn add_theme_url(url: &str) -> Result<(), String> {
 }
 
 fn open_add_theme_url() {
-    use crate::components::gpui::{open_custom_view_modal, MODAL_SIZE_SM};
+    use crate::components::gpui::{MODAL_SIZE_SM, open_custom_view_modal};
     NEW_LINK.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let opened = open_custom_view_modal("Add Theme URL", MODAL_SIZE_SM, url_modal);
     if !opened {

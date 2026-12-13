@@ -5,11 +5,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Mutex;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use serde_json::json;
@@ -862,7 +862,7 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_menu_from_entries_entry();
     fn eq_menu_extend_entry();
     fn eq_call_menu_item_new(fn_ptr: usize, label: *const SharedString, kind: u8, checked: u8, out: *mut u8);
@@ -1026,7 +1026,7 @@ fn separator_entry() -> MenuEntry {
     sep
 }
 
-#[cfg_attr(target_arch = "aarch64", no_mangle)]
+#[cfg_attr(target_arch = "aarch64", unsafe(no_mangle))]
 extern "C" fn eq_submenu_call_detour(action: *const SubmenuAction, out: *mut RawVecMenuEntry) {
     if out.is_null() {
         return;
@@ -1261,17 +1261,15 @@ fn harvest_native_styles(entries: &[MenuEntry]) {
             }
         }
     }
-    if need_danger {
-        if let (Some(norm), Some(dang)) = (normal_tail, danger_tail) {
-            // Scan candidate variant/color bytes inside `+0x1d3..+0x1e0` starting with `+0x1de`
-            // (`Option<MenuItemVariant>`, initialized to `0xff` in `MenuItem::new` and defaulted
-            // to `2` in `0x1066186f8`).
-            for rel in [0x0eusize, 0x0d, 0x04, 0x03, 0x06, 0x07, 0x08, 0x0c, 0x0f] {
-                if dang[rel] != norm[rel] {
-                    let abs_off = tail_at + rel;
-                    HARVESTED_DANGER_BYTE.store((abs_off << 8) | usize::from(dang[rel]), Ordering::Relaxed);
-                    break;
-                }
+    if need_danger && let (Some(norm), Some(dang)) = (normal_tail, danger_tail) {
+        // Scan candidate variant/color bytes inside `+0x1d3..+0x1e0` starting with `+0x1de`
+        // (`Option<MenuItemVariant>`, initialized to `0xff` in `MenuItem::new` and defaulted
+        // to `2` in `0x1066186f8`).
+        for rel in [0x0eusize, 0x0d, 0x04, 0x03, 0x06, 0x07, 0x08, 0x0c, 0x0f] {
+            if dang[rel] != norm[rel] {
+                let abs_off = tail_at + rel;
+                HARVESTED_DANGER_BYTE.store((abs_off << 8) | usize::from(dang[rel]), Ordering::Relaxed);
+                break;
             }
         }
     }
@@ -1293,12 +1291,11 @@ fn strip_menu_entries(entries: &mut Vec<MenuEntry>, remove_labels: &[&str], stri
             0 | 1 | 3 => Some(SUBMENU_ITEM_OFFSET),
             _ => None,
         };
-        if let Some(off) = off {
-            if let Some(label) = unsafe { read_shared_string(ptr.add(off + ITEM_LABEL_OFFSET)) } {
-                if remove_labels.iter().any(|r| label.eq_ignore_ascii_case(r)) {
-                    continue;
-                }
-            }
+        if let Some(off) = off
+            && let Some(label) = unsafe { read_shared_string(ptr.add(off + ITEM_LABEL_OFFSET)) }
+            && remove_labels.iter().any(|r| label.eq_ignore_ascii_case(r))
+        {
+            continue;
         }
         filtered.push((entry, disc == 4));
     }
@@ -1455,17 +1452,17 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
 
             let after = anchor_labels(&ext.meta["after"]);
             let before = anchor_labels(&ext.meta["before"]);
-            if !after.is_empty() {
-                if let Some(pos) = find_entry_index_by_labels(&buf, &after, true) {
-                    buf.insert(pos + 1, entry);
-                    continue;
-                }
+            if !after.is_empty()
+                && let Some(pos) = find_entry_index_by_labels(&buf, &after, true)
+            {
+                buf.insert(pos + 1, entry);
+                continue;
             }
-            if !before.is_empty() {
-                if let Some(pos) = find_entry_index_by_labels(&buf, &before, false) {
-                    buf.insert(pos, entry);
-                    continue;
-                }
+            if !before.is_empty()
+                && let Some(pos) = find_entry_index_by_labels(&buf, &before, false)
+            {
+                buf.insert(pos, entry);
+                continue;
             }
             trailing.push((ext.meta["separatorBefore"].as_bool() == Some(true), entry));
         }
@@ -1568,12 +1565,12 @@ fn strip_custom_header_from_vec(vec: *mut RawVecMenuEntry) {
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn eq_transform_menu_vec(vec: *mut RawVecMenuEntry) {
     let _ = transform_menu_vec_inner(vec);
 }
 
-#[cfg_attr(target_arch = "aarch64", no_mangle)]
+#[cfg_attr(target_arch = "aarch64", unsafe(no_mangle))]
 extern "C" fn eq_transform_menu_extend(dst: *mut RawVecMenuEntry, src: *mut RawVecMenuEntry) {
     let target = transform_menu_vec_inner(src);
     if target == Some("message") {
@@ -1773,14 +1770,15 @@ fn locate_menu_from_entries_arm64(image: &Image, menu_from: usize) -> Result<usi
         for win in words.windows(3) {
             let sets_x8 = matches!(win[0].1, Ins::Add { rd: 8, rn: 31, .. });
             let sets_x0 = matches!(win[1].1, Ins::Add { rd: 0, rn: 31, .. });
-            if sets_x8 && sets_x0 {
-                if let Ins::Bl(raw_callee) = win[2].1 {
-                    let callee = unwrap_arm64_tail(image, raw_callee);
-                    if let Some(((_, _), cwords)) = decode_func_arm64(image, callee) {
-                        let bl_count = cwords.iter().filter(|&&(_, ins)| matches!(ins, Ins::Bl(_))).count();
-                        if (8..=16).contains(&cwords.len()) && bl_count >= 2 {
-                            matches.push(callee);
-                        }
+            if sets_x8
+                && sets_x0
+                && let Ins::Bl(raw_callee) = win[2].1
+            {
+                let callee = unwrap_arm64_tail(image, raw_callee);
+                if let Some(((_, _), cwords)) = decode_func_arm64(image, callee) {
+                    let bl_count = cwords.iter().filter(|&&(_, ins)| matches!(ins, Ins::Bl(_))).count();
+                    if (8..=16).contains(&cwords.len()) && bl_count >= 2 {
+                        matches.push(callee);
                     }
                 }
             }
@@ -1914,13 +1912,12 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
                 .any(|&(_, ins)| matches!(ins, Ins::StoreIndexed { size: 8, .. }));
             writes_sep.then_some(bl)
         });
-        if let Some((grow_one, size)) = grow.and_then(|grow_one| Some((grow_one, grow_size_arm64(image, grow_one)?))) {
-            if words
+        if let Some((grow_one, size)) = grow.and_then(|grow_one| Some((grow_one, grow_size_arm64(image, grow_one)?)))
+            && words
                 .iter()
                 .any(|&(_, ins)| matches!(ins, Ins::Mov { imm, .. } if imm == size))
-            {
-                joins.push((target, grow_one, size as usize));
-            }
+        {
+            joins.push((target, grow_one, size as usize));
         }
     }
     if joins.is_empty() {
@@ -2077,10 +2074,10 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
             };
             let mut ctx_regs = vec![0u8];
             for &(_, ins) in words.iter().take(24) {
-                if let Ins::MovReg { rd, rm: 0 } = ins {
-                    if rd < 29 {
-                        ctx_regs.push(rd);
-                    }
+                if let Ins::MovReg { rd, rm: 0 } = ins
+                    && rd < 29
+                {
+                    ctx_regs.push(rd);
                 }
             }
             words.iter().take(80).any(|&(_, ins)| {
@@ -2112,10 +2109,10 @@ fn locate_arm64(image: &Image) -> Result<Targets, String> {
             let mut next = Vec::new();
             for func in level {
                 for site in image.call_refs(func) {
-                    if let Some(caller) = image.function_start(site) {
-                        if seen.insert(caller) {
-                            next.push(caller);
-                        }
+                    if let Some(caller) = image.function_start(site)
+                        && seen.insert(caller)
+                    {
+                        next.push(caller);
                     }
                 }
             }
@@ -2673,10 +2670,10 @@ fn locate_header_x86(image: &Image) -> Result<Header, String> {
         .collect();
     let mut collects = HashSet::new();
     while let Some((function, depth)) = queue.pop_front() {
-        if let Some((Some(size @ 0x100..), calls)) = after_div(function) {
-            if let [_, extend, ..] = calls[..] {
-                collects.insert((function, size as usize, extend));
-            }
+        if let Some((Some(size @ 0x100..), calls)) = after_div(function)
+            && let [_, extend, ..] = calls[..]
+        {
+            collects.insert((function, size as usize, extend));
         }
         if depth < 2 {
             queue.extend(
@@ -2797,29 +2794,29 @@ fn locate_header_arm64(image: &Image) -> Result<Header, String> {
         .collect();
     let mut collects = HashSet::new();
     while let Some((function, depth)) = queue.pop_front() {
-        if let Some((_, words)) = decode_func_arm64(image, function) {
-            if let Some(at) = words
+        if let Some((_, words)) = decode_func_arm64(image, function)
+            && let Some(at) = words
                 .iter()
                 .position(|&(_, ins)| matches!(ins, Ins::Mov { rd: 2 | 3, imm } if imm >= 0x100))
-            {
-                let Ins::Mov { imm: size, .. } = words[at].1 else {
+        {
+            let Ins::Mov { imm: size, .. } = words[at].1 else {
+                continue;
+            };
+            for &(_, ins) in &words[at..] {
+                let Ins::Bl(target) = ins else {
                     continue;
                 };
-                for &(_, ins) in &words[at..] {
-                    let Ins::Bl(target) = ins else {
-                        continue;
-                    };
-                    let extend = unwrap_arm64_tail(image, target);
-                    let reserve = outside_calls(extend).into_iter().find(|&reserve| {
-                        image.read(reserve, 0x30).is_some_and(|code| {
-                            code.as_chunks::<4>().0.iter().any(|word| {
-                                arm64::decode(u32::from_le_bytes(*word), 0) == Ins::Mov { rd: 4, imm: size }
-                            })
-                        })
-                    });
-                    if let Some(reserve) = reserve {
-                        collects.insert((function, size as usize, extend, reserve));
-                    }
+                let extend = unwrap_arm64_tail(image, target);
+                let reserve = outside_calls(extend).into_iter().find(|&reserve| {
+                    image.read(reserve, 0x30).is_some_and(|code| {
+                        code.as_chunks::<4>()
+                            .0
+                            .iter()
+                            .any(|word| arm64::decode(u32::from_le_bytes(*word), 0) == Ins::Mov { rd: 4, imm: size })
+                    })
+                });
+                if let Some(reserve) = reserve {
+                    collects.insert((function, size as usize, extend, reserve));
                 }
             }
         }
@@ -2982,7 +2979,7 @@ extern "C" fn record_user_menu_ids(user_id: u64, a1: usize, a2: usize, opts_ptr:
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_guild_menu_entry();
     fn eq_channel_menu_entry();
     fn eq_gdm_menu_entry();
@@ -3118,22 +3115,21 @@ pub fn install(image: &Image) -> String {
 
     // Hook `Vec<MenuEntry>::extend` (chat message right-click with 4-emoji reaction header bar
     // and `...` More button, which bypass `Menu::from_entries`).
-    if let Some(addr) = targets.menu_extend {
-        if let Ok(h) = unsafe { Hook::install(addr, eq_menu_extend_entry as *const () as usize, &MENU_EXTEND_TRAMP) } {
-            std::mem::forget(h);
-            msg.push_str(&format!("; extend={:#x}", addr - image.base));
-        }
+    if let Some(addr) = targets.menu_extend
+        && let Ok(h) = unsafe { Hook::install(addr, eq_menu_extend_entry as *const () as usize, &MENU_EXTEND_TRAMP) }
+    {
+        std::mem::forget(h);
+        msg.push_str(&format!("; extend={:#x}", addr - image.base));
     }
 
     // Hook passive chat message ID capture so `Menu::from_entries` knows the exact clicked
     // message & channel snowflakes (for deleted-message stripping and MessageLogger actions).
-    if let Some(addr) = targets.chat_message_menu {
-        if let Ok(h) =
+    if let Some(addr) = targets.chat_message_menu
+        && let Ok(h) =
             unsafe { Hook::install(addr, eq_chat_msg_menu_entry as *const () as usize, &CHAT_MSG_MENU_TRAMP) }
-        {
-            std::mem::forget(h);
-            msg.push_str(&format!("; chat_msg={:#x}", addr - image.base));
-        }
+    {
+        std::mem::forget(h);
+        msg.push_str(&format!("; chat_msg={:#x}", addr - image.base));
     }
 
     // Install passive right-click entity capture hooks (Guild, Channel, Group DM, Universal User/Member).
@@ -3165,11 +3161,11 @@ pub fn install(image: &Image) -> String {
             &USER_MENU_TRAMP,
         ),
     ] {
-        if let Some(addr) = target {
-            if let Ok(h) = unsafe { Hook::install(addr, entry, tramp) } {
-                std::mem::forget(h);
-                captured.push(format!("{label}={:#x}", addr - image.base));
-            }
+        if let Some(addr) = target
+            && let Ok(h) = unsafe { Hook::install(addr, entry, tramp) }
+        {
+            std::mem::forget(h);
+            captured.push(format!("{label}={:#x}", addr - image.base));
         }
     }
     if !captured.is_empty() {
@@ -3229,7 +3225,7 @@ extern "C" fn record_menu_ids_x86(tramp: *const AtomicUsize, a1: usize, a2: usiz
 }
 
 #[cfg(target_arch = "x86_64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_message_menu_capture();
     fn eq_user_menu_capture();
     fn eq_channel_menu_capture();
@@ -3711,7 +3707,7 @@ extern "C-unwind" fn eq_guild_header_click_arm64(
 }
 
 #[cfg(target_arch = "x86_64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_menu_extend_entry();
 }
 

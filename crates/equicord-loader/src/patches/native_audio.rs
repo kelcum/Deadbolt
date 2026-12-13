@@ -230,12 +230,14 @@ unsafe extern "C-unwind" fn play_bundled_core_detour(
         return play(name_ptr, name_len, volume, play_or_route);
     }
     let cow = bytes.cast::<usize>();
-    if sound.speed == 1.0 && !cow.is_null() && matches!(cow.read_unaligned(), BORROWED | NO_BYTES) {
-        if let Some(bundled) = audio_player::bundled(&sound.audio) {
-            cow.cast::<[usize; 3]>()
-                .write_unaligned([BORROWED, bundled.as_ptr() as usize, bundled.len()]);
-            return play(sound.audio.as_ptr(), sound.audio.len(), volume, play_or_route);
-        }
+    if sound.speed == 1.0
+        && !cow.is_null()
+        && matches!(cow.read_unaligned(), BORROWED | NO_BYTES)
+        && let Some(bundled) = audio_player::bundled(&sound.audio)
+    {
+        cow.cast::<[usize; 3]>()
+            .write_unaligned([BORROWED, bundled.as_ptr() as usize, bundled.len()]);
+        return play(sound.audio.as_ptr(), sound.audio.len(), volume, play_or_route);
     }
     play(name_ptr, name_len, 0.0, silent);
     audio_player::play_for_phoenix(sound);
@@ -263,7 +265,7 @@ fn install_hook(image: &Image) -> String {
     };
     #[cfg(target_arch = "x86_64")]
     {
-        use crate::utils::arguments::{abi, forwards, Abi};
+        use crate::utils::arguments::{Abi, abi, forwards};
 
         // The volume takes a slot of its own only on Windows.
         let slots = if abi(image) == Ok(Abi::Win64) { 8 } else { 7 };
@@ -295,7 +297,7 @@ mod tests {
 
     #[test]
     fn locates_the_x86_sites() {
-        use crate::utils::arguments::{abi, forwards, Abi};
+        use crate::utils::arguments::{Abi, abi, forwards};
         use crate::utils::pins::{Address, Byte, Pins};
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {

@@ -7,26 +7,26 @@ mod widgets;
 
 use core::ffi::c_void;
 use core::mem::transmute;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::components::artwork;
 use crate::utils::arm64::{self, Addressing, Ins};
-use crate::utils::image::{choose, Image, Survivors};
+use crate::utils::image::{Image, Survivors, choose};
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
+use locate::{BASICS, Basics, Builders, PREPARED, RasterArg, Style};
 #[cfg(target_arch = "x86_64")]
-pub use locate::{abi, SectionView};
+pub use locate::{SectionView, abi};
 pub use locate::{
-    anchor, asset_loader, branch_target, call_target, install, mana_asset_loader, readiness, sidebar, SharedString,
-    Sidebar,
+    SharedString, Sidebar, anchor, asset_loader, branch_target, call_target, install, mana_asset_loader, readiness,
+    sidebar,
 };
 use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
-use locate::{Basics, Builders, RasterArg, Style, BASICS, PREPARED};
 #[cfg(any(windows, target_os = "macos"))]
 pub use modal::ViewRefusal;
 pub use modal::{
-    close_view_modal, open_custom_view_modal, open_plugin_confirm, open_plugin_info, prepare_modals, redraw_view,
-    remember_workspace, set_view_modal_meta, Ask, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL,
+    Ask, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, close_view_modal, open_custom_view_modal,
+    open_plugin_confirm, open_plugin_info, prepare_modals, redraw_view, remember_workspace, set_view_modal_meta,
 };
 pub(crate) use scroll_offset::ScrollOffset;
 pub use widgets::Choice;
@@ -389,15 +389,18 @@ fn prepare_clipboard_arm64(image: &Image) -> Result<(usize, usize, [usize; 2], [
         let stores: Vec<usize> = insns
             .windows(2)
             .filter_map(|w| {
-                let [(_, Ins::Mov { rd, imm: u64::MAX }), (
-                    store_pc,
-                    Ins::Store {
-                        rt,
-                        size: 8,
-                        simd: false,
-                        ..
-                    },
-                )] = w
+                let [
+                    (_, Ins::Mov { rd, imm: u64::MAX }),
+                    (
+                        store_pc,
+                        Ins::Store {
+                            rt,
+                            size: 8,
+                            simd: false,
+                            ..
+                        },
+                    ),
+                ] = w
                 else {
                     return None;
                 };
@@ -682,19 +685,18 @@ fn prepare_hover_arm64(
                 _ => None,
             })?;
             insns[at..].windows(2).find_map(|pair| match pair {
-                [(
-                    _,
-                    Ins::Add {
-                        rd: 1,
-                        rn,
-                        imm,
-                        flags: false,
-                    },
-                ), (_, Ins::Mov { rd: 2, imm: size })]
-                    if (*rn, *imm) == buffer =>
-                {
-                    Some((default, *size as usize))
-                }
+                [
+                    (
+                        _,
+                        Ins::Add {
+                            rd: 1,
+                            rn,
+                            imm,
+                            flags: false,
+                        },
+                    ),
+                    (_, Ins::Mov { rd: 2, imm: size }),
+                ] if (*rn, *imm) == buffer => Some((default, *size as usize)),
                 _ => None,
             })
         })
@@ -782,10 +784,10 @@ fn prepare_hover_arm64(
                         }
                     }
                     _ => {
-                        if let Some((rn, imm5)) = ccmp_imm(word) {
-                            if let Some((off, sz)) = loaded[usize::from(rn)] {
-                                events.push((off, sz, u64::from(imm5)));
-                            }
+                        if let Some((rn, imm5)) = ccmp_imm(word)
+                            && let Some((off, sz)) = loaded[usize::from(rn)]
+                        {
+                            events.push((off, sz, u64::from(imm5)));
                         }
                     }
                 }
@@ -841,10 +843,10 @@ fn references_deferred_vtable(image: &Image, function: usize, methods: &[usize])
                 return false;
             }
             if image.arm64 {
-                if let Ok(first) = decode_arm64(image, target, 4) {
-                    if let [(_, Ins::B(real))] = first[..] {
-                        target = real;
-                    }
+                if let Ok(first) = decode_arm64(image, target, 4)
+                    && let [(_, Ins::B(real))] = first[..]
+                {
+                    target = real;
                 }
             } else if let Some(bytes) = image.read(target, 0x10) {
                 let thunk = Decoder::with_ip(64, bytes, target as u64, DecoderOptions::NONE).decode();
@@ -866,12 +868,15 @@ fn references_deferred_vtable(image: &Image, function: usize, methods: &[usize])
             return false;
         };
         return insns.windows(2).any(|pair| {
-            let [(_, Ins::Adrp { rd, page }), (
-                _,
-                Ins::Add {
-                    rn, imm, flags: false, ..
-                },
-            )] = pair
+            let [
+                (_, Ins::Adrp { rd, page }),
+                (
+                    _,
+                    Ins::Add {
+                        rn, imm, flags: false, ..
+                    },
+                ),
+            ] = pair
             else {
                 return false;
             };
@@ -898,25 +903,21 @@ fn is_deferred_into_any(image: &Image, candidate: usize, methods: &[usize]) -> b
     // Also follow a single tail call if Deferred::into_any jumps straight to AnyElement::new.
     if callees.is_empty() {
         if image.arm64 {
-            if let Ok(insns) = decode_arm64(image, start, end - start) {
-                if let Some(&(_, Ins::B(target))) = insns.last() {
-                    if target < start || target >= end {
-                        callees.push(target);
-                    }
-                }
+            if let Ok(insns) = decode_arm64(image, start, end - start)
+                && let Some(&(_, Ins::B(target))) = insns.last()
+                && (target < start || target >= end)
+            {
+                callees.push(target);
             }
-        } else if let Some(bytes) = image.read(start, end - start) {
-            if let Some(ins) = Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+        } else if let Some(bytes) = image.read(start, end - start)
+            && let Some(ins) = Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
                 .into_iter()
                 .filter(|ins| ins.mnemonic() == Mnemonic::Jmp)
                 .last()
-            {
-                if let Some(target) = locate::branch_target(image, &ins) {
-                    if target < start || target >= end {
-                        callees.push(target);
-                    }
-                }
-            }
+            && let Some(target) = locate::branch_target(image, &ins)
+            && (target < start || target >= end)
+        {
+            callees.push(target);
         }
     }
     matches!(callees[..], [callee] if references_deferred_vtable(image, callee, methods))
@@ -1029,10 +1030,10 @@ fn entity_id_halves(code: &[Instruction], args: [Register; 4], args32: [Register
                 _ => return Err(format!("{at:#x} reads a whole id argument")),
             }
         }
-        if ins.op0_kind() == OpKind::Register {
-            if let Some(i) = (1..=3).find(|&i| ins.op0_register().full_register() == args[i]) {
-                held[i - 1] = false;
-            }
+        if ins.op0_kind() == OpKind::Register
+            && let Some(i) = (1..=3).find(|&i| ins.op0_register().full_register() == args[i])
+        {
+            held[i - 1] = false;
         }
     }
     if halves != [true; 2] {
@@ -1280,25 +1281,28 @@ fn prepare_dismiss_arm64(image: &Image, into_any: usize) -> Result<(usize, usize
     let mouse_down = body(paint)
         .windows(2)
         .find_map(|pair| {
-            let [(
-                _,
-                Ins::Add {
-                    rn: base,
-                    imm,
-                    flags: false,
-                    ..
-                },
-            ), (
-                _,
-                Ins::Load {
-                    rn: lbase,
-                    offset,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                    ..
-                },
-            )] = pair
+            let [
+                (
+                    _,
+                    Ins::Add {
+                        rn: base,
+                        imm,
+                        flags: false,
+                        ..
+                    },
+                ),
+                (
+                    _,
+                    Ins::Load {
+                        rn: lbase,
+                        offset,
+                        size: 8,
+                        mode: Addressing::Offset,
+                        simd: false,
+                        ..
+                    },
+                ),
+            ] = pair
             else {
                 return None;
             };
@@ -1312,12 +1316,15 @@ fn prepare_dismiss_arm64(image: &Image, into_any: usize) -> Result<(usize, usize
     let element_id = into_body
         .windows(2)
         .filter_map(|pair| {
-            let [(_, Ins::Adrp { rd, page }), (
-                _,
-                Ins::Add {
-                    rn, imm, flags: false, ..
-                },
-            )] = pair
+            let [
+                (_, Ins::Adrp { rd, page }),
+                (
+                    _,
+                    Ins::Add {
+                        rn, imm, flags: false, ..
+                    },
+                ),
+            ] = pair
             else {
                 return None;
             };
@@ -1333,32 +1340,35 @@ fn prepare_dismiss_arm64(image: &Image, into_any: usize) -> Result<(usize, usize
             if !(code.base..code.base + code.size).contains(&layout) {
                 return None;
             }
-            if let Ok(first) = decode_arm64(image, layout, 4) {
-                if let [(_, Ins::B(target))] = first[..] {
-                    layout = target;
-                }
+            if let Ok(first) = decode_arm64(image, layout, 4)
+                && let [(_, Ins::B(target))] = first[..]
+            {
+                layout = target;
             }
             let insns = decode_arm64(image, layout, 0x100).ok()?;
             insns.windows(2).find_map(|pair| {
-                let [(
-                    _,
-                    Ins::Load {
-                        rt,
-                        rn,
-                        offset,
-                        size: 1,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    },
-                ), (
-                    _,
-                    Ins::Add {
-                        rd: 31,
-                        rn: crn,
-                        imm: -0xff,
-                        flags: true,
-                    },
-                )] = pair
+                let [
+                    (
+                        _,
+                        Ins::Load {
+                            rt,
+                            rn,
+                            offset,
+                            size: 1,
+                            mode: Addressing::Offset,
+                            simd: false,
+                        },
+                    ),
+                    (
+                        _,
+                        Ins::Add {
+                            rd: 31,
+                            rn: crn,
+                            imm: -0xff,
+                            flags: true,
+                        },
+                    ),
+                ] = pair
                 else {
                     return None;
                 };
@@ -1656,12 +1666,11 @@ fn prepare_switch_disabled(image: &Image, switch_new: usize, switch_size: usize)
                             if offset > 0 && rn < 29 && (offset as usize) + 2 <= switch_size {
                                 return Some(offset as usize);
                             }
-                            if offset == 0 {
-                                if let Some((_, base_off)) = add_bases[usize::from(rn)] {
-                                    if base_off + 2 <= switch_size {
-                                        return Some(base_off);
-                                    }
-                                }
+                            if offset == 0
+                                && let Some((_, base_off)) = add_bases[usize::from(rn)]
+                                && base_off + 2 <= switch_size
+                            {
+                                return Some(base_off);
                             }
                         }
                         _ => {}
@@ -1778,25 +1787,28 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
                     .take_while(|&(_, ins)| !matches!(ins, Ins::Ret))
                     .collect();
                 insns.windows(2).find_map(|window| {
-                    let [(
-                        _,
-                        Ins::Load {
-                            rt,
-                            rn,
-                            offset,
-                            size: 1,
-                            simd: false,
-                            ..
-                        },
-                    ), (
-                        _,
-                        Ins::Add {
-                            rd: 31,
-                            rn: crn,
-                            imm: -0xff,
-                            flags: true,
-                        },
-                    )] = window
+                    let [
+                        (
+                            _,
+                            Ins::Load {
+                                rt,
+                                rn,
+                                offset,
+                                size: 1,
+                                simd: false,
+                                ..
+                            },
+                        ),
+                        (
+                            _,
+                            Ins::Add {
+                                rd: 31,
+                                rn: crn,
+                                imm: -0xff,
+                                flags: true,
+                            },
+                        ),
+                    ] = window
                     else {
                         return None;
                     };
@@ -1947,10 +1959,11 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
                                     mode: Addressing::Offset,
                                     simd: false,
                                 } if h_one.contains(&rt) => {
-                                    if let Some(b) = buf {
-                                        if offset > b && ((offset - b) as usize) < builders.button_size {
-                                            return Some((offset - b) as usize);
-                                        }
+                                    if let Some(b) = buf
+                                        && offset > b
+                                        && ((offset - b) as usize) < builders.button_size
+                                    {
+                                        return Some((offset - b) as usize);
                                     }
                                 }
                                 Ins::Ret | Ins::B(_) => break,
@@ -1969,10 +1982,11 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
                     simd: false,
                 } if saw_new && one_regs.contains(&rt) && frame.contains_key(&rn) => {
                     let offset = frame[&rn] + offset;
-                    if let Some(b) = buf {
-                        if offset > b && ((offset - b) as usize) < builders.button_size {
-                            return Some((offset - b) as usize);
-                        }
+                    if let Some(b) = buf
+                        && offset > b
+                        && ((offset - b) as usize) < builders.button_size
+                    {
+                        return Some((offset - b) as usize);
                     }
                 }
                 _ => {}

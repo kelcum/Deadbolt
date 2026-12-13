@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, Register};
 
@@ -121,7 +121,7 @@ mod coretext_fonts {
     use std::path::Path;
 
     #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
+    unsafe extern "C" {
         fn CFURLCreateFromFileSystemRepresentation(
             allocator: *const c_void,
             buffer: *const u8,
@@ -132,7 +132,7 @@ mod coretext_fonts {
     }
 
     #[link(name = "CoreText", kind = "framework")]
-    extern "C" {
+    unsafe extern "C" {
         fn CTFontManagerRegisterFontsForURL(font_url: *const c_void, scope: u32, error: *mut *const c_void) -> u8;
     }
 

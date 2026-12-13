@@ -66,12 +66,11 @@ pub fn locate_limitless_screenshare(image: &Image) -> Result<usize, String> {
             continue;
         };
         for (call_pc, target) in image.calls_in(cs, ce) {
-            if call_pc >= cs + 4 {
-                if let Some(prev) = read_u32(image, call_pc - 4) {
-                    if matches!(arm64::decode(prev, call_pc - 4), Ins::Mov { rd: 5, imm: 60 }) {
-                        hits.push(target);
-                    }
-                }
+            if call_pc >= cs + 4
+                && let Some(prev) = read_u32(image, call_pc - 4)
+                && matches!(arm64::decode(prev, call_pc - 4), Ins::Mov { rd: 5, imm: 60 })
+            {
+                hits.push(target);
             }
         }
     }

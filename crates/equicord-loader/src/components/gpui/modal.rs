@@ -1,19 +1,19 @@
 use core::ffi::c_void;
 use core::mem::transmute;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 
 use super::locate::{abi, branch_target, call_target, decode_arm64, unwrap_arm64_call};
-use super::{anchor, direct_calls, Button, Callback, CallbackVtable, Div, Gpui, SharedString, BASICS, CONTROLS};
+use super::{BASICS, Button, CONTROLS, Callback, CallbackVtable, Div, Gpui, SharedString, anchor, direct_calls};
 use crate::api::SharedStringRefusal;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
 use crate::utils::arm64::{Addressing, Ins};
-use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
-use crate::utils::image::{choose, Image, Survivors};
+use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
+use crate::utils::image::{Image, Survivors, choose};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct EntityLookup {
@@ -685,7 +685,7 @@ pub fn open_plugin_confirm(id: u64, owner: String, title: String, message: Strin
 }
 
 #[cfg(target_arch = "x86_64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_call_pair(arg: *const [u64; 2], target: usize, out: *mut [u64; 2]);
 }
 
@@ -1067,12 +1067,11 @@ pub(super) fn callers(image: &Image, target: usize) -> Vec<usize> {
                             }
                         }
                         for site in image.call_refs(thunk) {
-                            if let Ok(insns) = decode_arm64(image, site, 4) {
-                                if matches!(insns.first(), Some((_, Ins::Bl(_))))
-                                    && unwrap_arm64_call(image, site, thunk) == Some(target)
-                                {
-                                    out.push(site);
-                                }
+                            if let Ok(insns) = decode_arm64(image, site, 4)
+                                && matches!(insns.first(), Some((_, Ins::Bl(_))))
+                                && unwrap_arm64_call(image, site, thunk) == Some(target)
+                            {
+                                out.push(site);
                             }
                         }
                     }
@@ -1221,7 +1220,7 @@ unsafe fn synthesize_weak_workspace(app: *mut c_void) -> Option<[u8; 0x20]> {
     if cand < 0x1000_0000 || (cand & 7) != 0 || cand == usize::MAX {
         return None;
     }
-    let gen = ws as u32;
+    let generation = ws as u32;
     let slot = (ws >> 32) as usize;
     let ptr = cand as *const usize;
     // ArcInner<RwLock<EntityRefCounts>>: [strong, weak, rwlock_state, pad, vec_ptr, vec_len, ...]
@@ -1298,7 +1297,7 @@ unsafe fn synthesize_weak_workspace(app: *mut c_void) -> Option<[u8; 0x20]> {
     let entry = unsafe { (vec_ptr as *const u8).add(slot * 16) };
     let ent_strong = unsafe { entry.cast::<usize>().read_unaligned() };
     let ent_gen = unsafe { entry.add(8).cast::<u32>().read_unaligned() };
-    if ent_gen != gen || ent_strong == 0 || ent_strong >= 100_000 {
+    if ent_gen != generation || ent_strong == 0 || ent_strong >= 100_000 {
         return None;
     }
     let mut out = [0u8; 0x20];
@@ -1382,7 +1381,7 @@ unsafe extern "C-unwind" fn on_open_view(
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_render_view_entry();
 }
 
@@ -1396,7 +1395,7 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 unsafe extern "C-unwind" fn eq_render_view_arm64(
     view: *const u8,
     window: *mut c_void,
@@ -1734,31 +1733,33 @@ fn host_key_thunk_arm64(image: &Image, site: usize) -> Result<usize, String> {
     };
     let leaf_code = decode_arm64(image, leaf, 0x34)?;
     let pair = match leaf_code.as_slice() {
-        [(
-            _,
-            Ins::Load {
-                rt,
-                rn: 0,
-                size: 8,
-                simd: false,
-                ..
-            },
-        ), (
-            _,
-            Ins::Add {
-                rd: 1,
-                rn: 0,
-                flags: false,
-                ..
-            },
-        ), (_, Ins::MovReg { rd: 0, rm }), (_, Ins::B(helper)), ..]
-            if rm == rt =>
-        {
-            decode_arm64(image, *helper, 0x30)?
-                .into_iter()
-                .take_while(|&(_, ins)| !matches!(ins, Ins::Ret))
-                .any(|(_, ins)| matches!(ins, Ins::MovReg { rd: 1, rm: 0 }))
-        }
+        [
+            (
+                _,
+                Ins::Load {
+                    rt,
+                    rn: 0,
+                    size: 8,
+                    simd: false,
+                    ..
+                },
+            ),
+            (
+                _,
+                Ins::Add {
+                    rd: 1,
+                    rn: 0,
+                    flags: false,
+                    ..
+                },
+            ),
+            (_, Ins::MovReg { rd: 0, rm }),
+            (_, Ins::B(helper)),
+            ..,
+        ] if rm == rt => decode_arm64(image, *helper, 0x30)?
+            .into_iter()
+            .take_while(|&(_, ins)| !matches!(ins, Ins::Ret))
+            .any(|(_, ins)| matches!(ins, Ins::MovReg { rd: 1, rm: 0 })),
         _ => {
             // Inlined pair return: `ldr xS, [x0, #..]; add x0, x0, #..; bl _; mov x1, x0; mov x0, xS`, newer builds
             // call twice.
@@ -1994,11 +1995,11 @@ fn prepare_avatars_arm64(image: &Image) -> Result<Avatars, String> {
                     size = Some(offset as usize + 1);
                     break;
                 }
-                if offset == 0 {
-                    if let Some(base_off) = add_bases[usize::from(rn)] {
-                        size = Some(base_off + 1);
-                        break;
-                    }
+                if offset == 0
+                    && let Some(base_off) = add_bases[usize::from(rn)]
+                {
+                    size = Some(base_off + 1);
+                    break;
                 }
             }
             _ => {}
@@ -2013,12 +2014,15 @@ fn prepare_avatars_arm64(image: &Image) -> Result<Avatars, String> {
         .filter(|&at| {
             decode_arm64(image, at, 0xc0).is_ok_and(|body| {
                 body.windows(2).any(|pair| {
-                    let [(_, Ins::Adrp { rd, page }), (
-                        _,
-                        Ins::Add {
-                            rn, imm, flags: false, ..
-                        },
-                    )] = pair
+                    let [
+                        (_, Ins::Adrp { rd, page }),
+                        (
+                            _,
+                            Ins::Add {
+                                rn, imm, flags: false, ..
+                            },
+                        ),
+                    ] = pair
                     else {
                         return false;
                     };
@@ -2333,27 +2337,30 @@ fn profile_from_card_arm64(image: &Image, api: usize, card: usize) -> Result<Pro
     let flag = body
         .windows(2)
         .find_map(|pair| {
-            let [(
-                _,
-                Ins::Store {
-                    rt: r0,
-                    rn: b0,
-                    offset: o0,
-                    size: 1,
-                    mode: Addressing::Offset,
-                    simd: false,
-                },
-            ), (
-                _,
-                Ins::Store {
-                    rt: 31,
-                    rn: b1,
-                    offset: o1,
-                    size: 1 | 2,
-                    mode: Addressing::Offset,
-                    simd: false,
-                },
-            )] = pair
+            let [
+                (
+                    _,
+                    Ins::Store {
+                        rt: r0,
+                        rn: b0,
+                        offset: o0,
+                        size: 1,
+                        mode: Addressing::Offset,
+                        simd: false,
+                    },
+                ),
+                (
+                    _,
+                    Ins::Store {
+                        rt: 31,
+                        rn: b1,
+                        offset: o1,
+                        size: 1 | 2,
+                        mode: Addressing::Offset,
+                        simd: false,
+                    },
+                ),
+            ] = pair
             else {
                 return None;
             };
@@ -3415,12 +3422,12 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
                             flags: false,
                         },
                     )) = setter_insns.get(i + 1)
+                        && rn == rd
+                        && imm >= 0
                     {
-                        if rn == rd && imm >= 0 {
-                            lea = Some((rd2, page.wrapping_add(imm as usize)));
-                            i += 2;
-                            continue;
-                        }
+                        lea = Some((rd2, page.wrapping_add(imm as usize)));
+                        i += 2;
+                        continue;
                     }
                 }
                 Ins::Store {
@@ -3700,22 +3707,25 @@ fn prepare_views_arm64(image: &Image, api: usize, into_any: usize) -> Result<Vie
                     .windows(2)
                     .rev()
                     .find_map(|w| {
-                        let [(
-                            _,
-                            Ins::Cbz {
-                                rt: 0, nonzero: false, ..
-                            },
-                        ), (
-                            _,
-                            Ins::Load {
-                                rn: 0,
-                                offset,
-                                size: 8,
-                                mode: Addressing::Offset,
-                                simd: false,
-                                ..
-                            },
-                        )] = w
+                        let [
+                            (
+                                _,
+                                Ins::Cbz {
+                                    rt: 0, nonzero: false, ..
+                                },
+                            ),
+                            (
+                                _,
+                                Ins::Load {
+                                    rn: 0,
+                                    offset,
+                                    size: 8,
+                                    mode: Addressing::Offset,
+                                    simd: false,
+                                    ..
+                                },
+                            ),
+                        ] = w
                         else {
                             return None;
                         };
@@ -3789,15 +3799,18 @@ fn locate_unlock_shared_slow_arm64(image: &Image, upgrade: usize) -> Option<usiz
     };
     let mut hits = Vec::new();
     for win in insns.windows(2) {
-        let [(
-            _,
-            Ins::Add {
-                rd: 31,
-                imm: -0x12,
-                flags: true,
-                ..
-            },
-        ), (br_pc, Ins::BCond { cond, target })] = win
+        let [
+            (
+                _,
+                Ins::Add {
+                    rd: 31,
+                    imm: -0x12,
+                    flags: true,
+                    ..
+                },
+            ),
+            (br_pc, Ins::BCond { cond, target }),
+        ] = win
         else {
             continue;
         };
@@ -3805,10 +3818,10 @@ fn locate_unlock_shared_slow_arm64(image: &Image, upgrade: usize) -> Option<usiz
             if let Some(callee) = first_bl(*target) {
                 hits.push(callee);
             }
-        } else if *cond == 1 {
-            if let Some(callee) = first_bl(br_pc + 4) {
-                hits.push(callee);
-            }
+        } else if *cond == 1
+            && let Some(callee) = first_bl(br_pc + 4)
+        {
+            hits.push(callee);
         }
     }
     hits.sort_unstable();
@@ -3949,18 +3962,15 @@ fn locate_modal_size_offset(image: &Image, modal_size: usize) -> Option<usize> {
             && ins.memory_size() == MemorySize::UInt8
             && self_regs.contains(&ins.memory_base())
             && ins.memory_index() == Register::None
+            && let Some(next) = insns[idx + 1..].iter().find(|next| next.op0_kind() != OpKind::Memory)
+            && next.mnemonic() == Mnemonic::Cmp
+            && next.op0_kind() == OpKind::Register
+            && next.op0_register().full_register() == ins.op0_register().full_register()
+            && (next.immediate32() & 0xff) == 0xff
         {
-            if let Some(next) = insns[idx + 1..].iter().find(|next| next.op0_kind() != OpKind::Memory) {
-                if next.mnemonic() == Mnemonic::Cmp
-                    && next.op0_kind() == OpKind::Register
-                    && next.op0_register().full_register() == ins.op0_register().full_register()
-                    && (next.immediate32() & 0xff) == 0xff
-                {
-                    let disp = ins.memory_displacement64() as usize;
-                    if disp < modal_size {
-                        hits.push(disp);
-                    }
-                }
+            let disp = ins.memory_displacement64() as usize;
+            if disp < modal_size {
+                hits.push(disp);
             }
         }
     }
@@ -4249,28 +4259,31 @@ fn modals_arm64(image: &Image, settings_section: usize) -> Result<Modals, String
             let body = decode_arm64(image, target, 0x60).ok()?;
             let mut zero_tested = Vec::new();
             for pair in body.windows(2) {
-                if let [(
-                    _,
-                    Ins::Load {
-                        rt,
-                        rn: 0,
-                        offset,
-                        size: 4,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    },
-                ), (
-                    _,
-                    Ins::Cbz {
-                        rt: crt,
-                        nonzero: false,
-                        ..
-                    },
-                )] = pair
+                if let [
+                    (
+                        _,
+                        Ins::Load {
+                            rt,
+                            rn: 0,
+                            offset,
+                            size: 4,
+                            mode: Addressing::Offset,
+                            simd: false,
+                        },
+                    ),
+                    (
+                        _,
+                        Ins::Cbz {
+                            rt: crt,
+                            nonzero: false,
+                            ..
+                        },
+                    ),
+                ] = pair
+                    && *offset > 0
+                    && *crt == *rt
                 {
-                    if *offset > 0 && *crt == *rt {
-                        zero_tested.push(*offset as usize);
-                    }
+                    zero_tested.push(*offset as usize);
                 }
             }
             zero_tested.into_iter().find(|&off| {
@@ -4295,52 +4308,55 @@ fn modals_arm64(image: &Image, settings_section: usize) -> Result<Modals, String
         .find_map(|pair| {
             let body = decode_arm64(image, pair[1].1, 0x40).ok()?;
             match body.as_slice() {
-                [(
-                    _,
-                    Ins::Add {
-                        rd: 0,
-                        rn: 0,
-                        imm,
-                        flags: false,
-                    },
-                ), (_, Ins::B(_)), ..]
-                    if *imm > 0 && entity_lookup_arm64(image, pair[0].1).is_ok() =>
-                {
-                    Some((pair[0].1, *imm as usize))
-                }
-                [(
-                    _,
-                    Ins::Load {
-                        rn: 0,
-                        offset: o0,
-                        size: 4,
-                        mode: Addressing::Offset,
-                        simd: false,
-                        ..
-                    },
-                ), (
-                    _,
-                    Ins::Load {
-                        rn: 0,
-                        offset: o1,
-                        size: 4,
-                        mode: Addressing::Offset,
-                        simd: false,
-                        ..
-                    },
-                ), (
-                    _,
-                    Ins::Load {
-                        rn: 0,
-                        offset: o2,
-                        size: 8,
-                        mode: Addressing::Offset,
-                        simd: false,
-                        ..
-                    },
-                ), rest @ ..]
-                    if *o0 > 0 && *o1 == *o0 + 4 && *o2 == *o0 + 8 =>
-                {
+                [
+                    (
+                        _,
+                        Ins::Add {
+                            rd: 0,
+                            rn: 0,
+                            imm,
+                            flags: false,
+                        },
+                    ),
+                    (_, Ins::B(_)),
+                    ..,
+                ] if *imm > 0 && entity_lookup_arm64(image, pair[0].1).is_ok() => Some((pair[0].1, *imm as usize)),
+                [
+                    (
+                        _,
+                        Ins::Load {
+                            rn: 0,
+                            offset: o0,
+                            size: 4,
+                            mode: Addressing::Offset,
+                            simd: false,
+                            ..
+                        },
+                    ),
+                    (
+                        _,
+                        Ins::Load {
+                            rn: 0,
+                            offset: o1,
+                            size: 4,
+                            mode: Addressing::Offset,
+                            simd: false,
+                            ..
+                        },
+                    ),
+                    (
+                        _,
+                        Ins::Load {
+                            rn: 0,
+                            offset: o2,
+                            size: 8,
+                            mode: Addressing::Offset,
+                            simd: false,
+                            ..
+                        },
+                    ),
+                    rest @ ..,
+                ] if *o0 > 0 && *o1 == *o0 + 4 && *o2 == *o0 + 8 => {
                     let ret = rest
                         .iter()
                         .position(|&(_, ins)| matches!(ins, Ins::Ret))
@@ -4491,22 +4507,26 @@ fn modals_arm64(image: &Image, settings_section: usize) -> Result<Modals, String
                     };
                     let wrapper_code = decode_arm64(image, *wrapper, 0x100).ok()?;
                     let (at, api, confirm) = wrapper_code.windows(3).enumerate().find_map(|(i, w)| {
-                        let [(pc, Ins::Bl(target)), (
-                            _,
-                            Ins::Cbz {
-                                rt: 0, nonzero: false, ..
-                            },
-                        ), (
-                            _,
-                            Ins::Load {
-                                rn: 0,
-                                offset,
-                                size: 8,
-                                mode: Addressing::Offset,
-                                simd: false,
-                                ..
-                            },
-                        )] = w
+                        let [
+                            (pc, Ins::Bl(target)),
+                            (
+                                _,
+                                Ins::Cbz {
+                                    rt: 0, nonzero: false, ..
+                                },
+                            ),
+                            (
+                                _,
+                                Ins::Load {
+                                    rn: 0,
+                                    offset,
+                                    size: 8,
+                                    mode: Addressing::Offset,
+                                    simd: false,
+                                    ..
+                                },
+                            ),
+                        ] = w
                         else {
                             return None;
                         };
@@ -4629,44 +4649,44 @@ fn entity_lookup_arm64(image: &Image, read: usize) -> Result<EntityLookup, Strin
             Ins::Bl(target) => {
                 // LLVM may outline the entity-id load, entities-map add, and tail branch into one helper
                 // (`ldp w8, w2, [x0]; add x0, x1, #entities; mov x1, x8; b lookup`).
-                if !saw_id || entities.is_none() {
-                    if let Ok(h) = decode_arm64(image, target, 0x24) {
-                        for &(_, hi) in &h {
-                            match hi {
-                                Ins::LoadPair {
-                                    rn: 0,
-                                    offset: 0,
-                                    size: 4,
-                                    mode: Addressing::Offset,
-                                    simd: false,
-                                    ..
-                                }
-                                | Ins::Load {
-                                    rn: 0,
-                                    offset: 0 | 4,
-                                    size: 4,
-                                    mode: Addressing::Offset,
-                                    simd: false,
-                                    ..
-                                } => saw_id = true,
-                                Ins::Add {
-                                    rd: 0,
-                                    rn: 1,
-                                    imm,
-                                    flags: false,
-                                } if imm > 0 && (imm as usize) < ENTITY_MAP_MAX => {
-                                    entities = Some(imm as usize);
-                                }
-                                Ins::B(dest) if saw_id => {
-                                    let entities = entities
-                                        .ok_or_else(|| format!("entity read {read:#x}: entity map offset missing"))?;
-                                    let function = unwrap_arm64_call(image, pc, dest)
-                                        .ok_or_else(|| format!("entity read {read:#x}: lookup call left code"))?;
-                                    return Ok(EntityLookup { function, entities });
-                                }
-                                Ins::Ret => break,
-                                _ => {}
+                if (!saw_id || entities.is_none())
+                    && let Ok(h) = decode_arm64(image, target, 0x24)
+                {
+                    for &(_, hi) in &h {
+                        match hi {
+                            Ins::LoadPair {
+                                rn: 0,
+                                offset: 0,
+                                size: 4,
+                                mode: Addressing::Offset,
+                                simd: false,
+                                ..
                             }
+                            | Ins::Load {
+                                rn: 0,
+                                offset: 0 | 4,
+                                size: 4,
+                                mode: Addressing::Offset,
+                                simd: false,
+                                ..
+                            } => saw_id = true,
+                            Ins::Add {
+                                rd: 0,
+                                rn: 1,
+                                imm,
+                                flags: false,
+                            } if imm > 0 && (imm as usize) < ENTITY_MAP_MAX => {
+                                entities = Some(imm as usize);
+                            }
+                            Ins::B(dest) if saw_id => {
+                                let entities = entities
+                                    .ok_or_else(|| format!("entity read {read:#x}: entity map offset missing"))?;
+                                let function = unwrap_arm64_call(image, pc, dest)
+                                    .ok_or_else(|| format!("entity read {read:#x}: lookup call left code"))?;
+                                return Ok(EntityLookup { function, entities });
+                            }
+                            Ins::Ret => break,
+                            _ => {}
                         }
                     }
                 }
@@ -4765,7 +4785,7 @@ fn app_entities(
             (Mnemonic::Sub, OpKind::Register, OpKind::Immediate8to64 | OpKind::Immediate32to64)
                 if to == Register::RSP =>
             {
-                continue
+                continue;
             }
             (Mnemonic::Mov, OpKind::Memory, OpKind::Register)
                 if ins.memory_base() == Register::RSP
@@ -4773,7 +4793,7 @@ fn app_entities(
                     && ins.segment_prefix() == Register::None
                     && ins.op1_register().is_gpr64() =>
             {
-                continue
+                continue;
             }
             (Mnemonic::Mov, OpKind::Register, OpKind::Register) => {
                 let source = ins.op1_register();
@@ -4813,15 +4833,17 @@ fn app_entities(
                 _ => return Err("a lea before the call reads from somewhere other than the app or the stack"),
             },
             _ => {
-                return Err("an instruction other than a push, a stack reservation or spill, a register move, an id load or a lea from the app or the stack sits before the call")
+                return Err(
+                    "an instruction other than a push, a stack reservation or spill, a register move, an id load or a lea from the app or the stack sits before the call",
+                );
             }
         };
         match family(to) {
             Some(index) if Some(index) == family(Register::RSP) => {
-                return Err("the stack pointer is written other than by a push or a stack reservation")
+                return Err("the stack pointer is written other than by a push or a stack reservation");
             }
             Some(index) if Some(index) == family(args[3]) => {
-                return Err("an argument register past the third is written before the call")
+                return Err("an argument register past the third is written before the call");
             }
             Some(index) => held[index] = value,
             None => {}
@@ -4849,17 +4871,20 @@ fn confirm_labels(image: &Image, modals: &Modals, labels: usize) -> Result<Confi
             .windows(2)
             .enumerate()
             .find_map(|(i, w)| {
-                let [(_, Ins::Mov { rd, imm: 2 }), (
-                    _,
-                    Ins::Store {
-                        rt,
-                        rn,
-                        offset,
-                        size: 1,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    },
-                )] = w
+                let [
+                    (_, Ins::Mov { rd, imm: 2 }),
+                    (
+                        _,
+                        Ins::Store {
+                            rt,
+                            rn,
+                            offset,
+                            size: 1,
+                            mode: Addressing::Offset,
+                            simd: false,
+                        },
+                    ),
+                ] = w
                 else {
                     return None;
                 };
@@ -5066,7 +5091,9 @@ fn confirm_records(image: &Image, modals: &Modals) -> Result<Confirm, String> {
         || fields != [option + message, option + 2 * message, option + 3 * message]
         || option + 4 * message != variant
     {
-        return Err(format!("confirm body fields {fields:x?} with the cancel at 0x{option:x} do not fit 0x{CONFIRM_RECORDS_BODY:x} bytes"));
+        return Err(format!(
+            "confirm body fields {fields:x?} with the cancel at 0x{option:x} do not fit 0x{CONFIRM_RECORDS_BODY:x} bytes"
+        ));
     }
     Ok(Confirm::Records {
         cancel_drop,
@@ -5275,58 +5302,61 @@ fn confirm_records_arm64(image: &Image, modals: &Modals) -> Result<Confirm, Stri
     } else {
         let cancel_insns = decode_arm64(image, cancel_drop, 0x14)?;
         let option = match cancel_insns.as_slice() {
-            [(
-                _,
-                Ins::Load {
-                    rt,
-                    rn: 0,
-                    offset,
-                    size: 8,
-                    mode: Addressing::PostIndex,
-                    simd: false,
-                },
-            ), (
-                _,
-                Ins::Cbz {
-                    rt: crt,
-                    nonzero: false,
-                    ..
-                },
-            ), (_, Ins::B(dest)), ..]
-                if *rt == *crt && *offset > 0 && *dest == message_drop =>
-            {
-                *offset as usize
-            }
-            [(
-                _,
-                Ins::Load {
-                    rt,
-                    rn: 0,
-                    offset: 0,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                },
-            ), (
-                _,
-                Ins::Cbz {
-                    rt: crt,
-                    nonzero: false,
-                    ..
-                },
-            ), (
-                _,
-                Ins::Add {
-                    rd: 0,
-                    rn: 0,
-                    imm,
-                    flags: false,
-                },
-            ), (_, Ins::B(dest)), ..]
-                if *rt == *crt && *imm > 0 && *dest == message_drop =>
-            {
-                *imm as usize
-            }
+            [
+                (
+                    _,
+                    Ins::Load {
+                        rt,
+                        rn: 0,
+                        offset,
+                        size: 8,
+                        mode: Addressing::PostIndex,
+                        simd: false,
+                    },
+                ),
+                (
+                    _,
+                    Ins::Cbz {
+                        rt: crt,
+                        nonzero: false,
+                        ..
+                    },
+                ),
+                (_, Ins::B(dest)),
+                ..,
+            ] if *rt == *crt && *offset > 0 && *dest == message_drop => *offset as usize,
+            [
+                (
+                    _,
+                    Ins::Load {
+                        rt,
+                        rn: 0,
+                        offset: 0,
+                        size: 8,
+                        mode: Addressing::Offset,
+                        simd: false,
+                    },
+                ),
+                (
+                    _,
+                    Ins::Cbz {
+                        rt: crt,
+                        nonzero: false,
+                        ..
+                    },
+                ),
+                (
+                    _,
+                    Ins::Add {
+                        rd: 0,
+                        rn: 0,
+                        imm,
+                        flags: false,
+                    },
+                ),
+                (_, Ins::B(dest)),
+                ..,
+            ] if *rt == *crt && *imm > 0 && *dest == message_drop => *imm as usize,
             _ => return Err(format!("{cancel_drop:#x} is not the cancel Option drop")),
         };
         (option, 0)
@@ -5637,10 +5667,11 @@ impl Gpui {
             RENDER_WINDOW.load(Ordering::Relaxed),
         );
         let Some(inputs) = INPUTS.get() else { return };
-        if app != 0 && window != 0 {
-            if let Some(field) = create_field(inputs, app, window, value, placeholder) {
-                FIELDS.lock().unwrap_or_else(|err| err.into_inner()).insert(id, field);
-            }
+        if app != 0
+            && window != 0
+            && let Some(field) = create_field(inputs, app, window, value, placeholder)
+        {
+            FIELDS.lock().unwrap_or_else(|err| err.into_inner()).insert(id, field);
         }
     }
 
@@ -6127,9 +6158,10 @@ mod tests {
             size_offset: None,
         });
         modals_without_an_entity_read();
-        assert!(Gpui
-            .modal_button(|| Div([0; 0x88]), "settings", "Plugin", content)
-            .is_none());
+        assert!(
+            Gpui.modal_button(|| Div([0; 0x88]), "settings", "Plugin", content)
+                .is_none()
+        );
     }
 
     #[test]

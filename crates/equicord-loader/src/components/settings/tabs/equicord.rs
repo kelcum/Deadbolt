@@ -1,6 +1,6 @@
+use std::ffi::OsStr;
 #[cfg(windows)]
 use std::ffi::c_void;
-use std::ffi::OsStr;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::plugins::intern;
 use crate::api::settings_model;
 use crate::components::artwork;
-use crate::components::gpui::{open_custom_view_modal, redraw_view, Choice, Div, Gpui, SharedString, MODAL_SIZE_MD};
+use crate::components::gpui::{Choice, Div, Gpui, MODAL_SIZE_MD, SharedString, open_custom_view_modal, redraw_view};
 use crate::patches::relaunch;
 use crate::plugin_api::badges::recognition;
 use crate::plugin_api::notices;
@@ -34,7 +34,7 @@ use crate::api::settings_model::CTRL_Q;
 
 #[cfg(windows)]
 #[link(name = "shell32")]
-extern "system" {
+unsafe extern "system" {
     fn ShellExecuteW(
         window: *mut c_void,
         operation: *const u16,
@@ -221,9 +221,15 @@ pub fn render(g: &Gpui) -> Div {
     let support = g.recognition_card(artwork::DONATIONS, mascot, 148.0, color);
     let support = if donor {
         let description = match (equicord_donor, vencord_donor) {
-            (true, true) => "All Vencord users can see your Vencord donor badge, and Equicord users can see your Equicord donor badge. To change your Vencord donor badge, contact @vending.machine. For your Equicord donor badge, make a ticket in Equicord's server.",
-            (false, true) => "All Vencord users can see your badge! You can manage your perks by messaging @vending.machine.",
-            _ => "All Equicord users can see your badge! You can manage your perks by making a ticket in Equicord's server.",
+            (true, true) => {
+                "All Vencord users can see your Vencord donor badge, and Equicord users can see your Equicord donor badge. To change your Vencord donor badge, contact @vending.machine. For your Equicord donor badge, make a ticket in Equicord's server."
+            }
+            (false, true) => {
+                "All Vencord users can see your badge! You can manage your perks by messaging @vending.machine."
+            }
+            _ => {
+                "All Equicord users can see your badge! You can manage your perks by making a ticket in Equicord's server."
+            }
         };
         let support = g.child(support, g.card_text("Donations", 14.0, false, vencord_donor));
         let support = g.child(

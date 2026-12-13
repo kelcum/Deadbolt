@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use super::plugins::intern;
 use super::REPO_URL;
+use super::plugins::intern;
 use crate::api::{rest, settings_model};
 use crate::components::gpui::{Div, Gpui, SharedString};
 use crate::log;
@@ -69,7 +69,7 @@ static AUTO: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn GetModuleHandleExW(flags: u32, address: *const c_void, module: *mut *mut c_void) -> i32;
     fn GetModuleFileNameW(module: *mut c_void, name: *mut u16, size: u32) -> u32;
 }
@@ -85,7 +85,7 @@ struct DlInfo {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[link(name = "dl")]
-extern "C" {
+unsafe extern "C" {
     fn dladdr(address: *const core::ffi::c_void, info: *mut DlInfo) -> i32;
 }
 
@@ -612,7 +612,9 @@ pub fn render(g: &Gpui) -> Div {
     let status = match &state {
         State::Idle | State::Checking => "Checking for updates...",
         State::UpToDate => "You're running the latest version of Equicord.",
-        State::Newer(_) => "Your local copy has more recent commits than the remote repository. This usually happens when you've made local changes. Please stash or reset them before updating.",
+        State::Newer(_) => {
+            "Your local copy has more recent commits than the remote repository. This usually happens when you've made local changes. Please stash or reset them before updating."
+        }
         State::Outdated(text, ..) => text,
         State::Updating(status) => status,
         State::Updated => "Successfully updated. Restart now to apply the changes?",
@@ -678,7 +680,7 @@ mod tests {
 
     #[cfg(windows)]
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn LoadLibraryW(name: *const u16) -> *mut c_void;
         fn FreeLibrary(module: *mut c_void) -> i32;
     }

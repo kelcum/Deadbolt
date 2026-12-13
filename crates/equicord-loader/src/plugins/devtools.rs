@@ -5,9 +5,9 @@
 // the settings getter so `toggle()` flips the same bit cleanly.
 
 #![cfg_attr(all(target_os = "macos", target_arch = "x86_64"), allow(dead_code, unused_imports))]
-use std::ffi::c_void;
 #[cfg(windows)]
 use std::ffi::OsStr;
+use std::ffi::c_void;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -23,7 +23,7 @@ use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 #[cfg(windows)]
-use crate::utils::image::{choose, Survivors};
+use crate::utils::image::{Survivors, choose};
 
 pub static PLUGIN: Plugin = define_plugin! {
     name: "DevTools",
@@ -38,14 +38,14 @@ pub static PLUGIN: Plugin = define_plugin! {
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn SetEnvironmentVariableW(name: *const u16, value: *const u16) -> i32;
     fn GetCurrentProcessId() -> u32;
 }
 
 #[cfg(windows)]
 #[link(name = "user32")]
-extern "system" {
+unsafe extern "system" {
     fn GetAsyncKeyState(key: i32) -> i16;
     fn GetForegroundWindow() -> *mut c_void;
     fn GetWindowThreadProcessId(wnd: *mut c_void, pid: *mut u32) -> u32;

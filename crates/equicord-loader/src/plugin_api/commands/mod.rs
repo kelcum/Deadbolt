@@ -4,11 +4,11 @@ pub mod picker;
 // Each plugin executes its own command handler in its isolated QuickJS sandbox while
 // sharing metadata here so `/eqhelp` and `equicord.commands.list()` see all active commands.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[derive(Clone, Debug)]
 pub struct CommandEntry {
@@ -145,10 +145,10 @@ pub fn send_bot_message(channel_id: &str, message: &Value) -> Value {
                     .collect::<Vec<_>>()
                     .join(": ")
             });
-        if !text.is_empty() {
-            if let Err(err) = crate::plugins::natives::call("showToast", &json!([text])) {
-                crate::log(&format!("commands: a bot message was not shown: {err}"));
-            }
+        if !text.is_empty()
+            && let Err(err) = crate::plugins::natives::call("showToast", &json!([text]))
+        {
+            crate::log(&format!("commands: a bot message was not shown: {err}"));
         }
     }
     full

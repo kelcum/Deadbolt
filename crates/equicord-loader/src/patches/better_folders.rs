@@ -88,10 +88,10 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
                 .collect()
         };
         for (_, target) in loads {
-            if let Some(str_ptr) = read_vtable_fn(image, target) {
-                if image.read(str_ptr, 27) == Some(b"guilds_bar.expanded_folders") {
-                    pref_descs.insert(target);
-                }
+            if let Some(str_ptr) = read_vtable_fn(image, target)
+                && image.read(str_ptr, 27) == Some(b"guilds_bar.expanded_folders")
+            {
+                pref_descs.insert(target);
             }
         }
     }

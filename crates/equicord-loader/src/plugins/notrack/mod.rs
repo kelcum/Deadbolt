@@ -2,10 +2,10 @@
 // before a socket opens. Only dedicated analytics subdomains, never the shared API host.
 // Phoenix resolves hosts through the platform getaddrinfo: ws2_32 on Windows, libc on Linux.
 
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::api::settings_model::{self, Choices, Literal, Setting, ANALYTICS};
+use crate::api::settings_model::{self, ANALYTICS, Choices, Literal, Setting};
 use crate::plugins::{Dev, Plugin};
 use crate::utils::hook::Hook;
 
@@ -13,14 +13,14 @@ pub mod events;
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn GetModuleHandleW(name: *const u16) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *const c_void;
 }
 
 #[cfg(not(windows))]
 #[link(name = "dl")]
-extern "C" {
+unsafe extern "C" {
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
 }
 

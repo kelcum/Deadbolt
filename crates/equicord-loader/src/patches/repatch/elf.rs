@@ -246,9 +246,11 @@ mod tests {
             assert_eq!(region["patched"], base64_encode(&patched[offset..offset + len]));
             assert_ne!(region["orig"], region["patched"]);
         }
-        assert!(regions
-            .iter()
-            .any(|region| region["patched"] == "JE9SSUdJTi9saWJlcXVpY29yZC5zbwA="));
+        assert!(
+            regions
+                .iter()
+                .any(|region| region["patched"] == "JE9SSUdJTi9saWJlcXVpY29yZC5zbwA=")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

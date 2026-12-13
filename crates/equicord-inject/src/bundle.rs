@@ -85,7 +85,7 @@ fn from_info_plist(bundle: &Path, packaging: PackagingMiss) -> Result<PathBuf, B
     let file = match std::fs::File::open(&plist) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(BundleError::NoExecutable { plist, packaging })
+            return Err(BundleError::NoExecutable { plist, packaging });
         }
         Err(err) => return Err(BundleError::PlistUnreadable(plist, err)),
     };
@@ -317,7 +317,9 @@ mod tests {
     }
 
     fn top_level(entries: &str) -> String {
-        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n{entries}\n</dict>\n</plist>\n")
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n{entries}\n</dict>\n</plist>\n"
+        )
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -243,10 +243,11 @@ fn locate_reserve(image: &Image, builder: usize) -> Result<usize, String> {
                         .iter()
                         .any(|ins| matches!(*ins, Ins::Mov { rd, imm } if rd == register && imm == value as u64))
                 };
-                if let Ins::Bl(target) = *call {
-                    if passes(3, 8) && passes(4, ITEM_SIZE) {
-                        found.push(target);
-                    }
+                if let Ins::Bl(target) = *call
+                    && passes(3, 8)
+                    && passes(4, ITEM_SIZE)
+                {
+                    found.push(target);
                 }
             }
             continue;
@@ -350,7 +351,7 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_badge_row_entry();
     fn eq_badge_items_entry();
 }
@@ -817,10 +818,10 @@ fn on_copy(arg: &'static str, app: *mut c_void) {
         return;
     };
     let field = if copy == "name" { "description" } else { "iconSrc" };
-    if let Some(text) = find(token).and_then(|(_, _, badge)| badge.text(field).map(str::to_owned)) {
-        if natives::call("copyToClipboard", &json!([text])).is_ok() {
-            let _ = natives::call("showToast", &json!(["Copied to clipboard!", "success"]));
-        }
+    if let Some(text) = find(token).and_then(|(_, _, badge)| badge.text(field).map(str::to_owned))
+        && natives::call("copyToClipboard", &json!([text])).is_ok()
+    {
+        let _ = natives::call("showToast", &json!(["Copied to clipboard!", "success"]));
     }
     close_menu(app);
 }

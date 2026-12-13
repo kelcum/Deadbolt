@@ -1,12 +1,12 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use iced_x86::{Mnemonic, OpKind, Register};
 
 use super::locate::{calls, functions_referencing, read_u32, x86_code};
-use crate::api::{settings_model, SharedString};
+use crate::api::{SharedString, settings_model};
 use crate::components::gpui::{self, Gpui};
 #[cfg(any(test, target_arch = "x86_64"))]
 use crate::utils::arguments::forwards;
@@ -426,12 +426,12 @@ extern "C-unwind" fn advanced_page_detour(self_ptr: *mut c_void, window: *mut c_
 }
 
 extern "C-unwind" fn advanced_header_detour(expanded: bool, theme: *const u8) -> usize {
-    if settings_model::get_or("plugins.AdvancedPermissions.enabled", false) {
-        if let Some(targets) = TARGETS.get() {
-            // SAFETY: `empty_div` takes no arguments and returns an owned leyline `Rc<Node>`.
-            let empty_div: extern "C-unwind" fn() -> usize = unsafe { std::mem::transmute(targets.empty_div) };
-            return empty_div();
-        }
+    if settings_model::get_or("plugins.AdvancedPermissions.enabled", false)
+        && let Some(targets) = TARGETS.get()
+    {
+        // SAFETY: `empty_div` takes no arguments and returns an owned leyline `Rc<Node>`.
+        let empty_div: extern "C-unwind" fn() -> usize = unsafe { std::mem::transmute(targets.empty_div) };
+        return empty_div();
     }
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(bool, *const u8) -> usize =
@@ -440,74 +440,74 @@ extern "C-unwind" fn advanced_header_detour(expanded: bool, theme: *const u8) ->
 }
 
 extern "C-unwind" fn simple_view_layout_detour(props: *mut SimpleViewProps, theme: *const u8) -> usize {
-    if settings_model::get_or("plugins.AdvancedPermissions.enabled", false) && !props.is_null() && !theme.is_null() {
-        if let Some(targets) = TARGETS.get() {
-            let mode = settings_model::with_read(|values| {
-                match values
-                    .get("plugins.AdvancedPermissions.simplifiedCard")
-                    .and_then(|v| v.as_str())
-                {
-                    Some("show") => SimplifiedCard::Show,
-                    Some("collapse") => SimplifiedCard::Collapse,
-                    _ => SimplifiedCard::Hide,
+    if settings_model::get_or("plugins.AdvancedPermissions.enabled", false)
+        && !props.is_null()
+        && !theme.is_null()
+        && let Some(targets) = TARGETS.get()
+    {
+        let mode = settings_model::with_read(|values| {
+            match values
+                .get("plugins.AdvancedPermissions.simplifiedCard")
+                .and_then(|v| v.as_str())
+            {
+                Some("show") => SimplifiedCard::Show,
+                Some("collapse") => SimplifiedCard::Collapse,
+                _ => SimplifiedCard::Hide,
+            }
+        });
+        match mode {
+            SimplifiedCard::Show => {}
+            SimplifiedCard::Hide => {
+                // SAFETY: `props` points to an initialized `SimpleViewProps` and `empty_div` / `drop_node`
+                // match Phoenix's leyline element ABIs.
+                unsafe {
+                    let empty_div: extern "C-unwind" fn() -> usize = std::mem::transmute(targets.empty_div);
+                    let old = (*props).private_card;
+                    (*props).private_card = empty_div();
+                    drop_node(targets.drop_slow, old);
                 }
-            });
-            match mode {
-                SimplifiedCard::Show => {}
-                SimplifiedCard::Hide => {
-                    // SAFETY: `props` points to an initialized `SimpleViewProps` and `empty_div` / `drop_node`
-                    // match Phoenix's leyline element ABIs.
-                    unsafe {
-                        let empty_div: extern "C-unwind" fn() -> usize = std::mem::transmute(targets.empty_div);
-                        let old = (*props).private_card;
-                        (*props).private_card = empty_div();
+            }
+            SimplifiedCard::Collapse => {
+                // SAFETY: `props` points to an initialized `SimpleViewProps` and all resolved builder
+                // targets match Phoenix's leyline element ABIs.
+                unsafe {
+                    let empty_div: extern "C-unwind" fn() -> usize = std::mem::transmute(targets.empty_div);
+                    let flex: extern "C-unwind" fn(usize) -> usize = std::mem::transmute(targets.flex);
+                    let flex_col: extern "C-unwind" fn(usize) -> usize = std::mem::transmute(targets.flex_col);
+                    let items_center: extern "C-unwind" fn(usize) -> usize = std::mem::transmute(targets.items_center);
+                    let gap: extern "C-unwind" fn(usize, f32) -> usize = std::mem::transmute(targets.gap);
+                    let text: extern "C-unwind" fn(u16, u32, u32, *const SharedString, *const u8) -> usize =
+                        std::mem::transmute(targets.text);
+                    let icon: extern "C-unwind" fn(usize, *const IconProps) -> usize =
+                        std::mem::transmute(targets.icon);
+                    let set_id: extern "C-unwind" fn(usize, *const u8, usize) -> usize =
+                        std::mem::transmute(targets.set_id);
+                    let append: extern "C-unwind" fn(usize, usize) -> usize = std::mem::transmute(targets.append_child);
+
+                    let old = (*props).private_card;
+                    let open = SIMPLIFIED_OPEN.load(Ordering::Acquire);
+                    let mut row = gap(items_center(flex(empty_div())), 8.0);
+                    row = set_id(row, b"csp-simplified-toggle".as_ptr(), 21);
+                    let title = SharedString::new("Simplified permissions");
+                    row = append(row, text(TEXT_STYLE_TITLE, 1, 0, &title, theme));
+                    let chevron = IconProps {
+                        kind: ICON_KIND,
+                        size: ICON_SIZE_PX,
+                        color: theme.add(THEME_ICON_COLOR).cast::<u32>().read(),
+                        zero: [0; 3],
+                        icon_id: if open { ICON_CHEVRON_DOWN } else { ICON_CHEVRON_RIGHT },
+                        flags: ICON_FLAGS,
+                    };
+                    row = append(row, icon(empty_div(), &chevron));
+                    make_clickable(targets, &mut row);
+
+                    let mut col = append(gap(flex_col(empty_div()), 12.0), row);
+                    if open {
+                        col = append(col, old);
+                    } else {
                         drop_node(targets.drop_slow, old);
                     }
-                }
-                SimplifiedCard::Collapse => {
-                    // SAFETY: `props` points to an initialized `SimpleViewProps` and all resolved builder
-                    // targets match Phoenix's leyline element ABIs.
-                    unsafe {
-                        let empty_div: extern "C-unwind" fn() -> usize = std::mem::transmute(targets.empty_div);
-                        let flex: extern "C-unwind" fn(usize) -> usize = std::mem::transmute(targets.flex);
-                        let flex_col: extern "C-unwind" fn(usize) -> usize = std::mem::transmute(targets.flex_col);
-                        let items_center: extern "C-unwind" fn(usize) -> usize =
-                            std::mem::transmute(targets.items_center);
-                        let gap: extern "C-unwind" fn(usize, f32) -> usize = std::mem::transmute(targets.gap);
-                        let text: extern "C-unwind" fn(u16, u32, u32, *const SharedString, *const u8) -> usize =
-                            std::mem::transmute(targets.text);
-                        let icon: extern "C-unwind" fn(usize, *const IconProps) -> usize =
-                            std::mem::transmute(targets.icon);
-                        let set_id: extern "C-unwind" fn(usize, *const u8, usize) -> usize =
-                            std::mem::transmute(targets.set_id);
-                        let append: extern "C-unwind" fn(usize, usize) -> usize =
-                            std::mem::transmute(targets.append_child);
-
-                        let old = (*props).private_card;
-                        let open = SIMPLIFIED_OPEN.load(Ordering::Acquire);
-                        let mut row = gap(items_center(flex(empty_div())), 8.0);
-                        row = set_id(row, b"csp-simplified-toggle".as_ptr(), 21);
-                        let title = SharedString::new("Simplified permissions");
-                        row = append(row, text(TEXT_STYLE_TITLE, 1, 0, &title, theme));
-                        let chevron = IconProps {
-                            kind: ICON_KIND,
-                            size: ICON_SIZE_PX,
-                            color: theme.add(THEME_ICON_COLOR).cast::<u32>().read(),
-                            zero: [0; 3],
-                            icon_id: if open { ICON_CHEVRON_DOWN } else { ICON_CHEVRON_RIGHT },
-                            flags: ICON_FLAGS,
-                        };
-                        row = append(row, icon(empty_div(), &chevron));
-                        make_clickable(targets, &mut row);
-
-                        let mut col = append(gap(flex_col(empty_div()), 12.0), row);
-                        if open {
-                            col = append(col, old);
-                        } else {
-                            drop_node(targets.drop_slow, old);
-                        }
-                        (*props).private_card = col;
-                    }
+                    (*props).private_card = col;
                 }
             }
         }

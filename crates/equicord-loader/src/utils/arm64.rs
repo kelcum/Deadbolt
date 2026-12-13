@@ -170,7 +170,7 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "aarch64")]
-extern "C-unwind" {
+unsafe extern "C-unwind" {
     fn eq_call_sret(target: usize, out: *mut u8, args: *const [usize; 8]) -> Pair;
 }
 
@@ -641,7 +641,7 @@ pub fn decode(word: u32, pc: usize) -> Ins {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode, encode_add_imm, encode_adrp, encode_b, encode_cmp_imm, writes_gpr, writes_sp, Addressing, Ins,
+        Addressing, Ins, decode, encode_add_imm, encode_adrp, encode_b, encode_cmp_imm, writes_gpr, writes_sp,
     };
 
     #[test]

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const MAX_FRAME_BYTES: usize = 1 << 20; // 1 MiB safety cap per WS frame
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -38,12 +38,12 @@ fn with_registry<R>(f: impl FnOnce(&mut SocketRegistry) -> R) -> R {
     f(reg)
 }
 
-fn is_owner_cancelled(owner: &str, gen: u64) -> bool {
-    with_registry(|r| r.owner_gens.get(owner).copied().unwrap_or(0) != gen)
+fn is_owner_cancelled(owner: &str, generation: u64) -> bool {
+    with_registry(|r| r.owner_gens.get(owner).copied().unwrap_or(0) != generation)
 }
 
-fn is_pending_cancelled(owner: &str, gen: u64, id: u64) -> bool {
-    with_registry(|r| r.owner_gens.get(owner).copied().unwrap_or(0) != gen || !r.pending.contains_key(&id))
+fn is_pending_cancelled(owner: &str, generation: u64, id: u64) -> bool {
+    with_registry(|r| r.owner_gens.get(owner).copied().unwrap_or(0) != generation || !r.pending.contains_key(&id))
 }
 
 #[derive(Clone, Copy)]
@@ -336,7 +336,7 @@ pub fn connect_ws(owner: &str, url: &str, sink: EventSink) -> Result<u64, String
     let (addr, host_header, path) = parse_localhost_ws_url(url)?;
     let id = NEXT_WS_ID.fetch_add(1, Ordering::Relaxed);
     let owner_owned = owner.to_owned();
-    let gen = with_registry(|r| {
+    let generation = with_registry(|r| {
         r.pending.insert(id, owner_owned.clone());
         r.owner_gens.get(owner).copied().unwrap_or(0)
     });
@@ -353,16 +353,16 @@ pub fn connect_ws(owner: &str, url: &str, sink: EventSink) -> Result<u64, String
         let pending_guard = PendingGuard(id);
 
         let emit = |event: &str, payload: Value| {
-            if !is_owner_cancelled(&owner_owned, gen) {
+            if !is_owner_cancelled(&owner_owned, generation) {
                 sink(id, event, payload);
             }
         };
         let emit_pending = |event: &str, payload: Value| {
-            if !is_pending_cancelled(&owner_owned, gen, id) {
+            if !is_pending_cancelled(&owner_owned, generation, id) {
                 sink(id, event, payload);
             }
         };
-        if is_pending_cancelled(&owner_owned, gen, id) {
+        if is_pending_cancelled(&owner_owned, generation, id) {
             return;
         }
         let Ok(mut stream) = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) else {
@@ -370,7 +370,7 @@ pub fn connect_ws(owner: &str, url: &str, sink: EventSink) -> Result<u64, String
             emit_pending("close", json!({ "code": 1006 }));
             return;
         };
-        if is_pending_cancelled(&owner_owned, gen, id) {
+        if is_pending_cancelled(&owner_owned, generation, id) {
             let _ = stream.shutdown(std::net::Shutdown::Both);
             return;
         }
@@ -396,7 +396,7 @@ pub fn connect_ws(owner: &str, url: &str, sink: EventSink) -> Result<u64, String
         let mut resp = Vec::with_capacity(512);
         let mut byte = [0u8; 1];
         while resp.len() < 8192 {
-            if is_pending_cancelled(&owner_owned, gen, id) {
+            if is_pending_cancelled(&owner_owned, generation, id) {
                 let _ = stream.shutdown(std::net::Shutdown::Both);
                 return;
             }
@@ -446,7 +446,7 @@ pub fn connect_ws(owner: &str, url: &str, sink: EventSink) -> Result<u64, String
         let writer = Arc::new(Mutex::new(stream));
         let inserted = with_registry(|r| {
             let was_pending = r.pending.remove(&id).is_some();
-            if !was_pending || r.owner_gens.get(&owner_owned).copied().unwrap_or(0) != gen {
+            if !was_pending || r.owner_gens.get(&owner_owned).copied().unwrap_or(0) != generation {
                 return false;
             }
             r.sockets.insert(
@@ -558,8 +558,8 @@ pub fn close_ws(owner: &str, id: u64) -> bool {
 
 pub fn clear_owner(owner: &str) {
     let conns: Vec<WsConn> = with_registry(|r| {
-        let gen = r.owner_gens.entry(owner.to_owned()).or_insert(0);
-        *gen = gen.wrapping_add(1);
+        let generation = r.owner_gens.entry(owner.to_owned()).or_insert(0);
+        *generation = generation.wrapping_add(1);
         r.pending.retain(|_, o| o != owner);
         let ids: Vec<u64> = r
             .sockets
@@ -624,7 +624,7 @@ pub(crate) const LOOPBACK_HTTP_CASES: &[(&str, bool)] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_localhost_ws_url, parse_loopback_url, LoopbackScheme, LOOPBACK_HTTP_CASES};
+    use super::{LOOPBACK_HTTP_CASES, LoopbackScheme, parse_localhost_ws_url, parse_loopback_url};
 
     #[test]
     fn loopback_http_urls_match_the_table() {

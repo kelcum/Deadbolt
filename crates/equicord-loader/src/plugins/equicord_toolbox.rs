@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use crate::api::settings_model::{self, Choices, Literal, Setting};
 use crate::api::styles;
-use crate::components::gpui::{intern, Div, Gpui, MenuMark};
+use crate::components::gpui::{Div, Gpui, MenuMark, intern};
 use crate::components::settings::tabs::{plugins as plugin_settings, themes as theme_settings};
 use crate::plugin_api::header_bar::registry::{HeaderBarButton, HeaderBarButtonData};
 use crate::plugin_api::notifications;

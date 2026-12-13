@@ -93,13 +93,13 @@ unsafe extern "C-unwind" fn load(sret: *mut Loaded, path: *const u8, len: usize)
             .iter()
             .find(|&&(name, _)| name.as_bytes() == req)
             .map(|&(_, asset)| asset);
-        if found.is_none() {
-            if let Ok(runtime) = RUNTIME.read() {
-                found = runtime
-                    .iter()
-                    .find(|&&(name, _)| name.as_bytes() == req)
-                    .map(|&(_, asset)| asset);
-            }
+        if found.is_none()
+            && let Ok(runtime) = RUNTIME.read()
+        {
+            found = runtime
+                .iter()
+                .find(|&&(name, _)| name.as_bytes() == req)
+                .map(|&(_, asset)| asset);
         }
         if let Some(asset) = found {
             if req == DONATIONS.as_bytes() && !LOADED.swap(true, Ordering::Relaxed) {
@@ -134,12 +134,12 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_artwork_entry();
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 unsafe extern "C-unwind" fn eq_artwork_load(
     path: *const u8,
     len: usize,
@@ -163,13 +163,13 @@ unsafe extern "C-unwind" fn eq_artwork_load(
             .iter()
             .find(|&&(name, _)| name.as_bytes() == req)
             .map(|&(_, asset)| asset);
-        if found.is_none() {
-            if let Ok(runtime) = RUNTIME.read() {
-                found = runtime
-                    .iter()
-                    .find(|&&(name, _)| name.as_bytes() == req)
-                    .map(|&(_, asset)| asset);
-            }
+        if found.is_none()
+            && let Ok(runtime) = RUNTIME.read()
+        {
+            found = runtime
+                .iter()
+                .find(|&&(name, _)| name.as_bytes() == req)
+                .map(|&(_, asset)| asset);
         }
         if let Some(asset) = found {
             if req == DONATIONS.as_bytes() && !LOADED.swap(true, Ordering::Relaxed) {
@@ -215,12 +215,12 @@ core::arch::global_asm!(
 );
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_mana_artwork_entry();
 }
 
 #[cfg(target_arch = "aarch64")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 unsafe extern "C-unwind" fn eq_mana_artwork_load(
     path: *const u8,
     len: usize,
@@ -265,20 +265,20 @@ pub fn install(image: &Image) -> String {
         Err(err) => return format!("artwork: asset loader not hooked: {err}"),
     };
     // Also hook the separate `mana` asset bundle (`mana/status-*.svg`) for ColorSighted.
-    if let Ok(mana_loader) = gpui::mana_asset_loader(image) {
-        if mana_loader != loader {
-            #[cfg(not(target_arch = "aarch64"))]
-            let mana_entry = mana_load as *const () as usize;
-            #[cfg(target_arch = "aarch64")]
-            let mana_entry = eq_mana_artwork_entry as *const () as usize;
-            // SAFETY: same GPUI `AssetSource::load` ABI on the `mana` bundle.
-            if let Ok(hook) = unsafe { Hook::install(mana_loader, mana_entry, &MANA_LOAD) } {
-                std::mem::forget(hook);
-                crate::log(&format!(
-                    "artwork: hooked mana asset loader at {:#x} for ColorSighted",
-                    mana_loader - image.base
-                ));
-            }
+    if let Ok(mana_loader) = gpui::mana_asset_loader(image)
+        && mana_loader != loader
+    {
+        #[cfg(not(target_arch = "aarch64"))]
+        let mana_entry = mana_load as *const () as usize;
+        #[cfg(target_arch = "aarch64")]
+        let mana_entry = eq_mana_artwork_entry as *const () as usize;
+        // SAFETY: same GPUI `AssetSource::load` ABI on the `mana` bundle.
+        if let Ok(hook) = unsafe { Hook::install(mana_loader, mana_entry, &MANA_LOAD) } {
+            std::mem::forget(hook);
+            crate::log(&format!(
+                "artwork: hooked mana asset loader at {:#x} for ColorSighted",
+                mana_loader - image.base
+            ));
         }
     }
     status

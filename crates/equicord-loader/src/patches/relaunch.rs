@@ -4,7 +4,7 @@ use crate::log;
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn GetCurrentThreadId() -> u32;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
     fn WaitForSingleObject(handle: *mut core::ffi::c_void, milliseconds: u32) -> u32;
@@ -13,12 +13,12 @@ extern "system" {
 
 #[cfg(windows)]
 #[link(name = "user32")]
-extern "system" {
+unsafe extern "system" {
     fn PostThreadMessageW(thread: u32, message: u32, wparam: usize, lparam: isize) -> i32;
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-extern "C" {
+unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
 }
 
@@ -78,7 +78,8 @@ pub fn wait_for_previous() {
     let Some(pid) = std::env::var(PREVIOUS).ok().and_then(|pid| pid.parse().ok()) else {
         return;
     };
-    std::env::remove_var(PREVIOUS);
+    // SAFETY: Windows only, where the environment may change while other threads read it.
+    unsafe { std::env::remove_var(PREVIOUS) };
     // SAFETY: the handle is requested only for waiting and closed here.
     unsafe {
         let handle = OpenProcess(SYNCHRONIZE, 0, pid);

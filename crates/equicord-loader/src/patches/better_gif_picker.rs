@@ -85,8 +85,8 @@ pub fn locate_better_gif_picker(image: &Image) -> Result<BetterGifPickerTargets,
         }
         let mut pc = cs;
         while pc + 8 <= ce {
-            if let Some(w0) = read_u32(image, pc) {
-                if let Ins::Load {
+            if let Some(w0) = read_u32(image, pc)
+                && let Ins::Load {
                     rt,
                     offset,
                     size: 1,
@@ -94,26 +94,25 @@ pub fn locate_better_gif_picker(image: &Image) -> Result<BetterGifPickerTargets,
                     simd: false,
                     ..
                 } = arm64::decode(w0, pc)
-                {
-                    let imm = offset as usize;
-                    if offset > 0 && (0x100..=0x800).contains(&imm) {
-                        let matched = [4usize, 8].into_iter().any(|off| {
-                            pc + off + 4 <= ce
-                                && read_u32(image, pc + off).is_some_and(|w| {
-                                    matches!(
-                                        arm64::decode(w, pc + off),
-                                        Ins::Add {
-                                            rd: 31,
-                                            rn,
-                                            imm: -4,
-                                            flags: true,
-                                        } if rn == rt
-                                    )
-                                })
-                        });
-                        if matched {
-                            mode_offs.push(imm);
-                        }
+            {
+                let imm = offset as usize;
+                if offset > 0 && (0x100..=0x800).contains(&imm) {
+                    let matched = [4usize, 8].into_iter().any(|off| {
+                        pc + off + 4 <= ce
+                            && read_u32(image, pc + off).is_some_and(|w| {
+                                matches!(
+                                    arm64::decode(w, pc + off),
+                                    Ins::Add {
+                                        rd: 31,
+                                        rn,
+                                        imm: -4,
+                                        flags: true,
+                                    } if rn == rt
+                                )
+                            })
+                    });
+                    if matched {
+                        mode_offs.push(imm);
                     }
                 }
             }
@@ -134,7 +133,7 @@ pub fn locate_better_gif_picker(image: &Image) -> Result<BetterGifPickerTargets,
     })
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn eq_gif_load_favs_detour(
     this: *mut u8,
     query: *mut c_void,
@@ -167,7 +166,7 @@ extern "C" fn eq_gif_load_favs_detour(
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_gif_load_favs_entry();
 }
 

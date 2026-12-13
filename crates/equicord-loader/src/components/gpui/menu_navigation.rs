@@ -1,7 +1,7 @@
 use core::ffi::c_void;
 use std::sync::Mutex;
 
-use super::{redraw_workspace, CallbackVtable, Gpui};
+use super::{CallbackVtable, Gpui, redraw_workspace};
 fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     value.lock().unwrap_or_else(|error| error.into_inner())
 }

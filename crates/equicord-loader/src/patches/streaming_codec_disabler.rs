@@ -216,7 +216,7 @@ extern "C" fn codec_offers_detour(caps: *const CodecCaps, flags: *const u8, sret
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_codec_offers_entry();
 }
 

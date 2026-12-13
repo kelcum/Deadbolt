@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::locate::{functions_referencing, read_u32, x86_calls, x86_code};
 use crate::api::settings_model;
@@ -135,14 +135,13 @@ pub fn locate_name_check(image: &Image) -> Result<NameCheck, String> {
                 let Some(word) = read_u32(image, pc) else { continue };
                 if let Ins::BCond { target, .. } | Ins::Cbz { target, .. } | Ins::Tbz { target, .. } =
                     arm64::decode(word, pc)
+                    && target == load
                 {
-                    if target == load {
-                        found.push(NameCheck {
-                            site: pc,
-                            original: word.to_le_bytes().to_vec(),
-                            skip: arm64::NOP.to_le_bytes().to_vec(),
-                        });
-                    }
+                    found.push(NameCheck {
+                        site: pc,
+                        original: word.to_le_bytes().to_vec(),
+                        skip: arm64::NOP.to_le_bytes().to_vec(),
+                    });
                 }
             }
         } else {

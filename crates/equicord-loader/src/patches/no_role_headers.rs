@@ -120,7 +120,7 @@ extern "C" fn role_header_height_detour() -> f32 {
     f()
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "C" fn eq_role_header_try_skip(row: *const u8, sret: *mut u8) -> u32 {
     if row.is_null() || sret.is_null() || !gpui::is_ready() {
         return 0;
@@ -163,7 +163,7 @@ extern "C-unwind" fn role_header_row_detour(
 }
 
 #[cfg(target_arch = "aarch64")]
-extern "C" {
+unsafe extern "C" {
     fn eq_role_header_row_entry();
 }
 

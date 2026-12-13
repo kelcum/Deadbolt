@@ -53,7 +53,12 @@ impl Os {
 
     pub fn binary_candidates(self) -> &'static [&'static str] {
         match self {
-            Os::Windows => &["DiscordCanary.exe", "DiscordPTB.exe", "DiscordDevelopment.exe", "Discord.exe"],
+            Os::Windows => &[
+                "DiscordCanary.exe",
+                "DiscordPTB.exe",
+                "DiscordDevelopment.exe",
+                "Discord.exe",
+            ],
             Os::Linux => &["bin/discord-phoenix", "bin/DiscordDevelopment"],
             Os::Macos => &[
                 "Discord Canary.app/Contents/MacOS/Discord Canary",

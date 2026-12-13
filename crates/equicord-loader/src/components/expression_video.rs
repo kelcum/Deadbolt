@@ -7,8 +7,8 @@ use std::{
     path::PathBuf,
     process::{Command, Stdio},
     sync::{
-        mpsc::{self, SyncSender},
         Mutex, OnceLock,
+        mpsc::{self, SyncSender},
     },
 };
 

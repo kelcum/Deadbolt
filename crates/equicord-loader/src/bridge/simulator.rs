@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::*;
 use crate::api::gateway;
@@ -56,7 +56,8 @@ impl PhoenixMirror {
                 .as_nanos()
         ));
         let _ = std::fs::remove_dir_all(&home);
-        std::env::set_var("EQUICORD_HOME", &home);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &home) };
 
         // Configure plugin settings before starting plugins (just like loading settings.json at boot).
         configure();
@@ -286,24 +287,23 @@ impl PhoenixMirror {
                 }
             }
             "MESSAGE_UPDATE" => {
-                if let (Some(ch), Some(id)) = (d["channel_id"].as_str(), d["id"].as_str()) {
-                    if let Some(list) = self.client_messages.get_mut(ch) {
-                        if let Some(existing) = list.iter_mut().find(|m| m["id"] == id) {
-                            if let Some(content) = d.get("content") {
-                                existing["content"] = content.clone();
-                            }
-                            if let Some(attachments) = d.get("attachments") {
-                                existing["attachments"] = attachments.clone();
-                            }
-                        }
+                if let (Some(ch), Some(id)) = (d["channel_id"].as_str(), d["id"].as_str())
+                    && let Some(list) = self.client_messages.get_mut(ch)
+                    && let Some(existing) = list.iter_mut().find(|m| m["id"] == id)
+                {
+                    if let Some(content) = d.get("content") {
+                        existing["content"] = content.clone();
+                    }
+                    if let Some(attachments) = d.get("attachments") {
+                        existing["attachments"] = attachments.clone();
                     }
                 }
             }
             "MESSAGE_DELETE" => {
-                if let (Some(ch), Some(id)) = (d["channel_id"].as_str(), d["id"].as_str()) {
-                    if let Some(list) = self.client_messages.get_mut(ch) {
-                        list.retain(|m| m["id"] != id);
-                    }
+                if let (Some(ch), Some(id)) = (d["channel_id"].as_str(), d["id"].as_str())
+                    && let Some(list) = self.client_messages.get_mut(ch)
+                {
+                    list.retain(|m| m["id"] != id);
                 }
             }
             _ => {}
@@ -621,17 +621,21 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
     rich_msg_2["id"] = json!(rich_msg_2_id.to_string());
     let enriched = mirror.dispatch("MESSAGE_CREATE", rich_msg_2);
     assert!(!enriched.dropped);
-    assert!(enriched.data()["attachments"][0]["proxy_url"]
-        .as_str()
-        .unwrap()
-        .contains("animated=true"));
+    assert!(
+        enriched.data()["attachments"][0]["proxy_url"]
+            .as_str()
+            .unwrap()
+            .contains("animated=true")
+    );
     assert_eq!(enriched.data()["embeds"][0]["title"], "Clean DeArrow Title");
     assert_eq!(enriched.data()["sticker_items"].as_array().unwrap().len(), 1);
     assert_eq!(enriched.data()["sticker_items"][0]["id"], "777");
-    assert!(enriched.data()["content"]
-        .as_str()
-        .unwrap()
-        .contains("Blocked Sticker. ID: 666"));
+    assert!(
+        enriched.data()["content"]
+            .as_str()
+            .unwrap()
+            .contains("Blocked Sticker. ID: 666")
+    );
 
     // MessageLogger: edit records structured GPUI edit history without mangling markdown content,
     // and delete is dropped so Phoenix keeps the message and marks it deleted natively!
@@ -780,10 +784,12 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
     // 9. Verify the shared Rust `api::state` store stayed hydrated across the full 115-plugin session:
     assert_eq!(crate::api::state::query("me", "", "")["id"], "100");
     assert_eq!(crate::api::state::query("channel", "1001", "")["name"], "general-chat");
-    assert!(!crate::api::state::query("messages", "1001", "50")
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        !crate::api::state::query("messages", "1001", "50")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     // 10. Every OptionType.COMPONENT UI renders cleanly through the live worker thread:
     settings_model::set("plugins.BlockKeywords.useRegex", true);

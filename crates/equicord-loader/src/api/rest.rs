@@ -18,7 +18,7 @@ pub struct Response {
 type Done = Box<dyn FnOnce(Result<Response, String>) + Send>;
 
 #[cfg(any(windows, target_os = "macos"))]
-pub use native::{core, defaults, install, put_body, resolved, take_bytes, Layout, StaticBytesVtable};
+pub use native::{Layout, StaticBytesVtable, core, defaults, install, put_body, resolved, take_bytes};
 
 // request is {"method", "path", "body"?, "headers"?}.
 #[cfg(test)]
@@ -140,7 +140,7 @@ pub fn download(url: &str) -> Option<Vec<u8>> {
 #[cfg(target_os = "macos")]
 mod macos_http {
     use std::collections::BTreeMap;
-    use std::ffi::{c_char, c_int, c_long, c_void, CStr, CString};
+    use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
     use std::sync::Once;
 
     use serde_json::Value;
@@ -153,7 +153,7 @@ mod macos_http {
     }
 
     #[link(name = "curl")]
-    extern "C" {
+    unsafe extern "C" {
         fn curl_global_init(flags: c_long) -> c_int;
         fn curl_easy_init() -> *mut c_void;
         fn curl_easy_cleanup(curl: *mut c_void);
@@ -278,12 +278,11 @@ mod macos_http {
                     slist = curl_slist_append(slist, line.as_ptr());
                 }
             }
-            if let Some((_, default_ct)) = &body {
-                if !has_ct {
-                    if let Ok(line) = CString::new(format!("content-type: {default_ct}")) {
-                        slist = curl_slist_append(slist, line.as_ptr());
-                    }
-                }
+            if let Some((_, default_ct)) = &body
+                && !has_ct
+                && let Ok(line) = CString::new(format!("content-type: {default_ct}"))
+            {
+                slist = curl_slist_append(slist, line.as_ptr());
             }
 
             curl_easy_setopt(curl, CURLOPT_URL, url_c.as_ptr());
@@ -390,8 +389,8 @@ mod macos_http {
 mod native {
     use std::collections::BTreeMap;
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use iced_x86::{
         Code, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
@@ -606,7 +605,7 @@ mod native {
                 .iter()
                 .zip(&self.written)
                 .enumerate()
-                .filter(|(_, (_, &written))| written)
+                .filter(|&(_, (_, &written))| written)
                 .map(|(at, (&byte, _))| (at, byte))
         }
 
@@ -828,7 +827,7 @@ mod native {
     }
 
     #[cfg(target_arch = "x86_64")]
-    extern "C" {
+    unsafe extern "C" {
         fn eq_call_fat(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, target: usize, out: *mut [usize; 2]);
     }
 
@@ -911,34 +910,33 @@ mod native {
         let mut out = Vec::with_capacity(direct.len());
         for target in direct {
             out.push(target);
-            if let Some((from, to)) = image.function_bounds(target).filter(|&(from, _)| from == target) {
-                if to - from <= 48 {
-                    let insns = decoded_arm64(image, from, to);
-                    let has_prologue = insns.iter().any(|&(_, _, ins)| {
-                        matches!(
-                            ins,
-                            Ins::Add {
-                                rd: 31,
-                                rn: 31,
-                                imm,
-                                flags: false,
-                            } if imm < 0
-                        ) || matches!(
-                            ins,
-                            Ins::StorePair {
-                                rn: 31,
-                                mode: Addressing::PreIndex,
-                                ..
-                            }
-                        )
-                    });
-                    if !has_prologue {
-                        if let Some(&(_, _, Ins::B(dest))) = insns.last() {
-                            if !(from..to).contains(&dest) {
-                                out.push(dest);
-                            }
+            if let Some((from, to)) = image.function_bounds(target).filter(|&(from, _)| from == target)
+                && to - from <= 48
+            {
+                let insns = decoded_arm64(image, from, to);
+                let has_prologue = insns.iter().any(|&(_, _, ins)| {
+                    matches!(
+                        ins,
+                        Ins::Add {
+                            rd: 31,
+                            rn: 31,
+                            imm,
+                            flags: false,
+                        } if imm < 0
+                    ) || matches!(
+                        ins,
+                        Ins::StorePair {
+                            rn: 31,
+                            mode: Addressing::PreIndex,
+                            ..
                         }
-                    }
+                    )
+                });
+                if !has_prologue
+                    && let Some(&(_, _, Ins::B(dest))) = insns.last()
+                    && !(from..to).contains(&dest)
+                {
+                    out.push(dest);
                 }
             }
         }
@@ -1111,26 +1109,24 @@ mod native {
                     simd: false,
                     ..
                 } = insns[i].2
+                    && offset >= 0
+                    && insns[i + 1..]
+                        .iter()
+                        .map_while(|&(_, word, next)| {
+                            let compared = matches!(
+                                next,
+                                Ins::Add {
+                                    rd: 31,
+                                    rn,
+                                    imm: -0xff,
+                                    flags: true,
+                                } if rn == rt
+                            );
+                            (compared || !arm64::writes_gpr(word, rt)).then_some(compared)
+                        })
+                        .any(|compared| compared)
                 {
-                    if offset >= 0
-                        && insns[i + 1..]
-                            .iter()
-                            .map_while(|&(_, word, next)| {
-                                let compared = matches!(
-                                    next,
-                                    Ins::Add {
-                                        rd: 31,
-                                        rn,
-                                        imm: -0xff,
-                                        flags: true,
-                                    } if rn == rt
-                                );
-                                (compared || !arm64::writes_gpr(word, rt)).then_some(compared)
-                            })
-                            .any(|compared| compared)
-                    {
-                        return Some(offset as usize);
-                    }
+                    return Some(offset as usize);
                 }
             }
             return None;
@@ -1390,17 +1386,17 @@ mod native {
                                     });
                             if let Some(ret) = pure_copy {
                                 for &(_, _, hi) in &h_insns[..ret] {
-                                    if let Ins::MovReg { rd, rm } = hi {
-                                        if rd < 31 {
-                                            if options.contains(&rm) {
-                                                if !options.contains(&rd) {
-                                                    options.push(rd);
-                                                }
-                                            } else {
-                                                options.retain(|&r| r != rd);
+                                    if let Ins::MovReg { rd, rm } = hi
+                                        && rd < 31
+                                    {
+                                        if options.contains(&rm) {
+                                            if !options.contains(&rd) {
+                                                options.push(rd);
                                             }
-                                            loaded[rd as usize] = loaded.get(rm as usize).copied().flatten();
+                                        } else {
+                                            options.retain(|&r| r != rd);
                                         }
+                                        loaded[rd as usize] = loaded.get(rm as usize).copied().flatten();
                                     }
                                 }
                                 continue;
@@ -2604,10 +2600,10 @@ mod native {
                     };
                     let mut out = scan_memcpy(start, end);
                     for target in callees(image, start) {
-                        if let Some((from, to)) = image.function_bounds(target).filter(|&(from, _)| from == target) {
-                            if to - from <= 32 {
-                                out.extend(scan_memcpy(from, to));
-                            }
+                        if let Some((from, to)) = image.function_bounds(target).filter(|&(from, _)| from == target)
+                            && to - from <= 32
+                        {
+                            out.extend(scan_memcpy(from, to));
                         }
                     }
                     return out;
@@ -2714,7 +2710,7 @@ mod native {
                 return Err(format!(
                     "transport error helper not unique ({} matches)",
                     messages.len()
-                ))
+                ));
             }
         };
 
@@ -3428,7 +3424,7 @@ mod tests {
 
     #[cfg(windows)]
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn VirtualAlloc(addr: *const c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
     }
 
@@ -3461,7 +3457,7 @@ mod tests {
 
     #[test]
     fn spawn_reads_no_argument_past_the_six_its_detour_forwards() {
-        use crate::utils::arguments::{forwards, Refusal};
+        use crate::utils::arguments::{Refusal, forwards};
         for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;

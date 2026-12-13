@@ -37,8 +37,8 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
         }
         let mut pc = s;
         while pc + 4 <= e {
-            if let Some(w) = read_u32(image, pc) {
-                if matches!(
+            if let Some(w) = read_u32(image, pc)
+                && matches!(
                     arm64::decode(w, pc),
                     Ins::Add {
                         rd: 31,
@@ -46,9 +46,9 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
                         imm: -5,
                         flags: true
                     }
-                ) {
-                    return true;
-                }
+                )
+            {
+                return true;
             }
             pc += 4;
         }
@@ -132,16 +132,15 @@ pub fn locate_unlimited_accounts(image: &Image) -> Result<usize, String> {
                     };
                     let mut pc = c2s;
                     while pc + 4 <= c2e {
-                        if let Some(w) = read_u32(image, pc) {
-                            if let Ins::B(target) = arm64::decode(w, pc) {
-                                if target < c2s || target >= c2e {
-                                    let dest = follow_tail_branches(image, target);
-                                    if let Some((ds, de)) = image.function_bounds(dest) {
-                                        for (_, callee) in image.calls_in(ds, de) {
-                                            if has_cmp_x1_5(callee) {
-                                                hits.push(callee);
-                                            }
-                                        }
+                        if let Some(w) = read_u32(image, pc)
+                            && let Ins::B(target) = arm64::decode(w, pc)
+                            && (target < c2s || target >= c2e)
+                        {
+                            let dest = follow_tail_branches(image, target);
+                            if let Some((ds, de)) = image.function_bounds(dest) {
+                                for (_, callee) in image.calls_in(ds, de) {
+                                    if has_cmp_x1_5(callee) {
+                                        hits.push(callee);
                                     }
                                 }
                             }

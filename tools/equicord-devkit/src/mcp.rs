@@ -1,5 +1,5 @@
 use crate::core::{Image, Kind};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
 pub fn run(image_path: Option<String>) {

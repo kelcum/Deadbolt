@@ -1,4 +1,4 @@
-use std::ffi::{c_void, CStr};
+use std::ffi::{CStr, c_void};
 use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -132,14 +132,14 @@ const SHUTDOWN: usize = 42;
 const SET_SOURCE_FROM_BYTE_STREAM: usize = 45;
 
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *const c_void;
     fn SetEvent(event: *mut c_void) -> i32;
 }
 
 #[link(name = "ole32")]
-extern "system" {
+unsafe extern "system" {
     fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
     fn CoCreateInstance(
         class: *const Guid,
@@ -151,12 +151,12 @@ extern "system" {
 }
 
 #[link(name = "shlwapi")]
-extern "system" {
+unsafe extern "system" {
     fn SHCreateMemStream(bytes: *const u8, len: u32) -> *mut c_void;
 }
 
 #[link(name = "oleaut32")]
-extern "system" {
+unsafe extern "system" {
     fn SysAllocString(text: *const u16) -> *mut u16;
     fn SysFreeString(text: *mut u16);
 }

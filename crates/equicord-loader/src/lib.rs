@@ -81,9 +81,10 @@ fn on_attach() {
     let host = Image::host();
     let answers = host.as_ref().map(restore_answers);
     plugins::register_native();
-    let mut status = vec![host
-        .as_ref()
-        .map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open)];
+    let mut status = vec![
+        host.as_ref()
+            .map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open),
+    ];
     status.extend(answers.iter().map(|answers| match answers {
         Ok((_, restored)) => restored.clone(),
         Err(off) => off.clone(),
@@ -430,7 +431,7 @@ fn is_crash_reporter() -> bool {
 }
 
 #[cfg(windows)]
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn DllMain(_module: *mut std::ffi::c_void, reason: u32, _reserved: *mut std::ffi::c_void) -> i32 {
     const DLL_PROCESS_ATTACH: u32 = 1;
     if reason == DLL_PROCESS_ATTACH {
@@ -450,7 +451,7 @@ pub extern "system" fn DllMain(_module: *mut std::ffi::c_void, reason: u32, _res
 #[cfg(windows)]
 fn first_loader_in_this_process() -> bool {
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn CreateMutexW(attributes: *const std::ffi::c_void, owned: i32, name: *const u16) -> *mut std::ffi::c_void;
         fn GetLastError() -> u32;
     }
@@ -476,7 +477,7 @@ mod tests {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 #[used]
-#[link_section = ".init_array"]
+#[unsafe(link_section = ".init_array")]
 static CTOR: extern "C" fn() = {
     extern "C" fn ctor() {
         #[cfg(target_os = "linux")]
@@ -502,7 +503,7 @@ static CTOR: extern "C" fn() = {
 
 #[cfg(target_os = "macos")]
 #[used]
-#[link_section = "__DATA,__mod_init_func"]
+#[unsafe(link_section = "__DATA,__mod_init_func")]
 static CTOR: extern "C" fn() = {
     extern "C" fn ctor() {
         if !std::env::current_exe().is_ok_and(|path| {
@@ -523,7 +524,8 @@ static CTOR: extern "C" fn() = {
             return;
         }
         patches::relaunch::remember_preload();
-        std::env::remove_var("DYLD_INSERT_LIBRARIES");
+        // SAFETY: this constructor runs before Phoenix's main, so no other thread reads the environment.
+        unsafe { std::env::remove_var("DYLD_INSERT_LIBRARIES") };
         log("macOS: attaching to the re-exec'd Phoenix image");
         attach();
     }
@@ -542,7 +544,7 @@ static TEST_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 #[cfg(test)]
 fn default_home() -> PathBuf {
-    extern "C" {
+    unsafe extern "C" {
         fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
     }
     extern "C" fn remove_test_home() {
@@ -722,10 +724,12 @@ mod home_tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let set = std::env::var_os("EQUICORD_HOME");
-        std::env::remove_var("EQUICORD_HOME");
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::remove_var("EQUICORD_HOME") };
         let home = super::home();
         if let Some(dir) = set {
-            std::env::set_var("EQUICORD_HOME", dir);
+            // SAFETY: the test holds LOCK, so no other test uses the variable.
+            unsafe { std::env::set_var("EQUICORD_HOME", dir) };
         }
         home
     }
@@ -734,10 +738,11 @@ mod home_tests {
     fn a_test_without_a_home_set_stays_in_its_own_temp_folder() {
         let home = home_without_the_variable();
         assert_eq!(home.parent(), Some(std::env::temp_dir().as_path()));
-        assert!(home
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with(&format!("eq-test-home-{}-", std::process::id()))));
+        assert!(
+            home.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&format!("eq-test-home-{}-", std::process::id())))
+        );
     }
 
     #[test]
@@ -774,9 +779,11 @@ mod log_tests {
         super::log("log test one");
         super::log("log test two");
         let second = first.join("second");
-        std::env::set_var("EQUICORD_HOME", &second);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &second) };
         super::log("log test three");
-        std::env::set_var("EQUICORD_HOME", &*first);
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &*first) };
         super::log("log test four");
         assert_eq!(lines(&first), ["one", "two", "four"]);
         assert_eq!(lines(&second), ["three"]);

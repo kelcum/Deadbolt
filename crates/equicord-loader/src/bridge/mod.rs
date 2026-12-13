@@ -3,14 +3,14 @@ mod engine;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
 #[cfg(windows)]
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Sender, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub(crate) use engine::b64_decode;
 
@@ -501,44 +501,46 @@ fn watch() {
         .collect();
     let spawned = std::thread::Builder::new()
         .name("equicord-plugin-watch".to_owned())
-        .spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(1));
-            let now = plugin_files();
-            for (path, modified) in &now {
-                if seen.get(path) == Some(modified) {
-                    continue;
-                }
-                let source = std::fs::read_to_string(path)
-                    .map_err(|err| err.to_string())
-                    .and_then(|code| parse(&code, true));
-                match source {
-                    Ok(source) => {
-                        if let Some(old) = names
-                            .insert(path.clone(), source.name.clone())
-                            .filter(|old| *old != source.name)
-                        {
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let now = plugin_files();
+                for (path, modified) in &now {
+                    if seen.get(path) == Some(modified) {
+                        continue;
+                    }
+                    let source = std::fs::read_to_string(path)
+                        .map_err(|err| err.to_string())
+                        .and_then(|code| parse(&code, true));
+                    match source {
+                        Ok(source) => {
+                            if let Some(old) = names
+                                .insert(path.clone(), source.name.clone())
+                                .filter(|old| *old != source.name)
+                            {
+                                send_priority(Task::Reload {
+                                    name: old.clone(),
+                                    source: builtin(&old),
+                                });
+                            }
                             send_priority(Task::Reload {
-                                name: old.clone(),
-                                source: builtin(&old),
+                                name: source.name.clone(),
+                                source: Some(source),
                             });
                         }
+                        Err(err) => log(&format!("plugins: {} could not be read: {err}", path.display())),
+                    }
+                }
+                for path in seen.keys().filter(|path| !now.contains_key(*path)) {
+                    if let Some(name) = names.remove(path) {
                         send_priority(Task::Reload {
-                            name: source.name.clone(),
-                            source: Some(source),
+                            source: builtin(&name),
+                            name,
                         });
                     }
-                    Err(err) => log(&format!("plugins: {} could not be read: {err}", path.display())),
                 }
+                seen = now;
             }
-            for path in seen.keys().filter(|path| !now.contains_key(*path)) {
-                if let Some(name) = names.remove(path) {
-                    send_priority(Task::Reload {
-                        source: builtin(&name),
-                        name,
-                    });
-                }
-            }
-            seen = now;
         });
     if let Err(err) = spawned {
         log(&format!("plugins: the plugin folder watch could not start: {err}"));
