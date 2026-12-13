@@ -451,6 +451,37 @@ pub(crate) fn home() -> PathBuf {
     if let Some(dir) = std::env::var_os("EQUICORD_HOME") {
         return PathBuf::from(dir);
     }
+    default_home()
+}
+
+#[cfg(test)]
+static TEST_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+fn default_home() -> PathBuf {
+    extern "C" {
+        fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
+    }
+    extern "C" fn remove_test_home() {
+        if let Some(home) = TEST_HOME.get() {
+            let _ = std::fs::remove_dir_all(home);
+        }
+    }
+    TEST_HOME
+        .get_or_init(|| {
+            let started = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            // SAFETY: atexit comes from the C runtime every target links, and the callback takes no arguments.
+            unsafe { atexit(remove_test_home) };
+            std::env::temp_dir().join(format!("eq-test-home-{}-{started}", std::process::id()))
+        })
+        .clone()
+}
+
+#[cfg(not(test))]
+fn default_home() -> PathBuf {
     #[cfg(windows)]
     {
         let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
@@ -568,6 +599,48 @@ mod panic_tests {
         assert_eq!(super::panic_text(formatted.as_ref()), "index 7 of 3");
         let other = std::panic::catch_unwind(|| std::panic::panic_any(5u8)).unwrap_err();
         assert_eq!(super::panic_text(other.as_ref()), "no message");
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use std::path::PathBuf;
+
+    fn home_without_the_variable() -> PathBuf {
+        let _lock = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let set = std::env::var_os("EQUICORD_HOME");
+        std::env::remove_var("EQUICORD_HOME");
+        let home = super::home();
+        if let Some(dir) = set {
+            std::env::set_var("EQUICORD_HOME", dir);
+        }
+        home
+    }
+
+    #[test]
+    fn a_test_without_a_home_set_stays_in_its_own_temp_folder() {
+        let home = home_without_the_variable();
+        assert_eq!(home.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(home
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(&format!("eq-test-home-{}-", std::process::id()))));
+    }
+
+    #[test]
+    fn a_settings_file_left_by_an_earlier_process_with_the_same_pid_is_not_read() {
+        let earlier = std::env::temp_dir().join(format!("eq-test-home-{}", std::process::id()));
+        std::fs::create_dir_all(earlier.join("settings")).unwrap();
+        std::fs::write(earlier.join("settings").join("settings.json"), r#"{ "stale": true }"#).unwrap();
+        let home = home_without_the_variable();
+        std::fs::remove_dir_all(&earlier).unwrap();
+        assert!(
+            !home.starts_with(&earlier),
+            "{} is the folder an earlier process left",
+            home.display()
+        );
     }
 }
 

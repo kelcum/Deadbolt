@@ -363,6 +363,15 @@ pub fn counts() -> Value {
 mod tests {
     use super::*;
 
+    struct Registered(&'static str);
+
+    impl Drop for Registered {
+        fn drop(&mut self) {
+            set_hidden("chat_button", self.0, "silent-btn", false);
+            clear_owner(self.0);
+        }
+    }
+
     #[test]
     fn one_read_of_several_slots_finds_the_visible_entries_of_each() {
         let _lock = crate::api::settings_model::tests::LOCK
@@ -402,9 +411,8 @@ mod tests {
 
     #[test]
     fn registers_queries_and_cleans_up_ui_extensions() {
-        let _lock = crate::api::settings_model::tests::LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _home = crate::api::settings_model::tests::Home::new("extensions");
+        let _registered = Registered("ExtTestPlugin");
         register(
             "ExtTestPlugin",
             "context_menu",
