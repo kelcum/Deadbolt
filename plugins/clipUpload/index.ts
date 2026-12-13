@@ -1,6 +1,7 @@
+import { DISCORD_EPOCH } from "../shared/snowflake";
+
 const { definePlugin, ui, RestAPI, native } = equicord;
 
-const DISCORD_EPOCH = 1420070400000n;
 let removeMenu: (() => void) | null = null;
 let active = false;
 

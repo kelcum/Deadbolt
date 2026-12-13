@@ -8,9 +8,11 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKin
 
 use super::locate::{abi, branch_target, call_target, decode_arm64, unwrap_arm64_call};
 use super::{anchor, direct_calls, Button, Callback, CallbackVtable, Div, Gpui, SharedString, BASICS, CONTROLS};
+use crate::api::SharedStringRefusal;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
 use crate::utils::arm64::{Addressing, Ins};
+use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
 use crate::utils::image::{choose, Image, Survivors};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,6 +22,7 @@ struct EntityLookup {
 }
 
 const ENTITY_MAP_MAX: usize = 0x1000;
+const MAX_FIELD_TEXT_BYTES: usize = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct EntityRead {
@@ -56,11 +59,7 @@ struct IntlRecord {
 
 impl IntlRecord {
     const fn new(key: &'static str, text: &'static str) -> IntlRecord {
-        let (bytes, mut hash, mut at) = (key.as_bytes(), 0xcbf2_9ce4_8422_2325u64, 0);
-        while at < bytes.len() {
-            hash = (hash ^ bytes[at] as u64).wrapping_mul(0x0100_0000_01b3);
-            at += 1;
-        }
+        let hash = fnv1a_64(FNV1A_64_OFFSET, key.as_bytes());
         IntlRecord {
             key: key.as_ptr(),
             key_len: key.len(),
@@ -180,6 +179,7 @@ struct Field {
     handle: [u8; 0x20],
     text: String,
     value: Option<String>,
+    oversize_reported: bool,
 }
 static FIELDS: Mutex<BTreeMap<&'static str, Field>> = Mutex::new(BTreeMap::new());
 #[repr(C, align(16))]
@@ -889,19 +889,12 @@ fn profile_drop_in(image: &Image, profile: &Profile) -> Option<usize> {
         return same_size;
     }
     let (args, _) = abi(image);
-    let code = image.code()?;
-    let bytes = code.read(code.base, code.size)?;
-    let slots = image.pointer_refs(profile.wrapper);
     // Other callers pass the view on instead; the drop is the call whose first argument
     // `lea` names the same stack slot the wrapper returned into. Linux calls through the GOT.
-    let mut drops: Vec<(bool, usize)> = memchr::memchr2_iter(0xE8, 0xFF, bytes)
-        .filter(|&at| at + 6 <= bytes.len())
-        .map(|at| code.base + at)
-        .filter(|&at| match image.read(at, 2) {
-            Some([0xE8, _]) => (at + 5).wrapping_add(image.read_i32(at + 1) as usize) == profile.wrapper,
-            Some([0xFF, 0x15]) => slots.contains(&(at + 6).wrapping_add(image.read_i32(at + 2) as usize)),
-            _ => false,
-        })
+    let mut drops: Vec<(bool, usize)> = image
+        .callers(profile.wrapper)
+        .into_iter()
+        .filter(|&at| image.read(at, 1) != Some(&[0xE9][..]))
         .filter_map(|at| {
             let instructions = code_from(image, image.function_start(at)?, at + 0x40)?;
             let call = instructions.iter().position(|ins| ins.ip() as usize == at)?;
@@ -1091,18 +1084,7 @@ pub(super) fn callers(image: &Image, target: usize) -> Vec<usize> {
         out.dedup();
         return out;
     }
-    let mut callers = image.call_refs(target);
-    let slots = image.pointer_refs(target);
-    if let Some(code) = image.code().filter(|_| !slots.is_empty()) {
-        let bytes = code.read(code.base, code.size).unwrap_or_default();
-        for at in memchr::memchr_iter(0xFF, &bytes[..bytes.len().saturating_sub(6)]) {
-            let rel = i32::from_le_bytes([bytes[at + 2], bytes[at + 3], bytes[at + 4], bytes[at + 5]]) as usize;
-            if bytes[at + 1] == 0x15 && slots.contains(&(code.base + at + 6).wrapping_add(rel)) {
-                callers.push(code.base + at);
-            }
-        }
-    }
-    callers
+    image.callers(target)
 }
 
 fn api_slot(app: *mut c_void, slot: usize) -> Option<usize> {
@@ -5530,6 +5512,7 @@ fn create_field(inputs: &Inputs, app: usize, window: usize, value: &str, placeho
             handle,
             text: value.to_owned(),
             value: Some(value.to_owned()),
+            oversize_reported: false,
         })
     }
 }
@@ -5710,19 +5693,20 @@ impl Gpui {
                 if state.is_null() {
                     return None;
                 }
-                // SharedString: inline below tag 0x18, then &'static str, then Arc<str>.
-                let at = state.add(inputs.value_at);
-                let (ptr, len) = (
-                    at.add(8).cast::<*const u8>().read_unaligned(),
-                    at.add(0x10).cast::<usize>().read_unaligned(),
-                );
-                let (ptr, len) = match *at {
-                    tag @ 0..0x18 => (at.add(1).cast_const(), usize::from(tag)),
-                    0x18 => (ptr, len),
-                    0x19 => (ptr.add(0x10), len),
-                    _ => return None,
+                let text = match SharedString::bytes_at(state.add(inputs.value_at), MAX_FIELD_TEXT_BYTES) {
+                    Ok(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+                    Err(SharedStringRefusal::TooLong { len }) => {
+                        let first = !std::mem::replace(&mut field.oversize_reported, true);
+                        drop(fields);
+                        if first {
+                            crate::log(&format!(
+                                "settings: text input {id} not drawn, its text is {len} bytes, over the {MAX_FIELD_TEXT_BYTES} byte cap"
+                            ));
+                        }
+                        return None;
+                    }
+                    Err(SharedStringRefusal::UnknownTag | SharedStringRefusal::NullPointer) => return None,
                 };
-                let text = String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned();
                 if text != field.text {
                     field.text = text.clone();
                     field.value = None;

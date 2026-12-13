@@ -420,6 +420,7 @@ pub(crate) mod tests {
 
     pub(crate) struct Home {
         path: PathBuf,
+        previous: Option<std::ffi::OsString>,
         _lock: std::sync::MutexGuard<'static, ()>,
     }
 
@@ -430,8 +431,13 @@ pub(crate) mod tests {
             let home = HOMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!("eq-{tag}-test-{}-{home}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
+            let previous = std::env::var_os("EQUICORD_HOME");
             std::env::set_var("EQUICORD_HOME", &path);
-            Home { path, _lock: lock }
+            Home {
+                path,
+                previous,
+                _lock: lock,
+            }
         }
     }
 
@@ -445,6 +451,10 @@ pub(crate) mod tests {
 
     impl Drop for Home {
         fn drop(&mut self) {
+            match self.previous.take() {
+                Some(previous) => std::env::set_var("EQUICORD_HOME", previous),
+                None => std::env::remove_var("EQUICORD_HOME"),
+            }
             let _ = fs::remove_dir_all(&self.path);
         }
     }

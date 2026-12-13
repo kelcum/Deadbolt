@@ -21,6 +21,8 @@ use serde_json::{json, Value};
 
 use crate::api::settings_model;
 use crate::components::gpui::{self, Div, Gpui};
+#[cfg(target_os = "macos")]
+use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
 use crate::utils::image::Image;
 
 static USER_AREA_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -72,6 +74,7 @@ static MM_SS_CACHE: Mutex<Option<HashMap<u64, &'static str>>> = Mutex::new(None)
 static ARTWORK_CACHE: Mutex<Option<HashMap<String, &'static str>>> = Mutex::new(None);
 
 const HOVER_ANIM_SECS: f32 = 0.20;
+const MAX_TIME_LABEL_SECS: u64 = 10 * 60 * 60 - 1;
 
 const ICON_SHUFFLE: &str = "equicord/music/shuffle.svg";
 const ICON_PREV: &str = "equicord/music/prev.svg";
@@ -277,7 +280,7 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 }
 
 fn mm_ss_label(ms: u64) -> &'static str {
-    let total_secs = ms / 1000;
+    let total_secs = (ms / 1000).min(MAX_TIME_LABEL_SECS);
     let mut guard = MM_SS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
     if let Some(&cached) = map.get(&total_secs) {
@@ -286,9 +289,7 @@ fn mm_ss_label(ms: u64) -> &'static str {
     let mins = total_secs / 60;
     let secs = total_secs % 60;
     let leaked: &'static str = Box::leak(format!("{mins:02}:{secs:02}").into_boxed_str());
-    if map.len() < 4096 {
-        map.insert(total_secs, leaked);
-    }
+    map.insert(total_secs, leaked);
     leaked
 }
 
@@ -748,11 +749,7 @@ fn resolve_artwork_asset(url: &str) -> Option<&'static str> {
     if bytes.is_empty() {
         return None;
     }
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for b in url.as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
+    let hash = fnv1a_64(FNV1A_64_OFFSET, url.as_bytes());
     let ext = if bytes.starts_with(b"\x89PNG") { "png" } else { "jpg" };
     let path = intern(&format!("equicord/music/art-{hash:016x}.{ext}"));
     crate::components::artwork::add(path, Vec::leak(bytes));
@@ -2076,6 +2073,23 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use super::*;
     use crate::utils::pins::{Address, Count, Index, Pins};
+
+    #[test]
+    fn time_labels_are_made_once_per_second_up_to_the_ceiling() {
+        for second in 0..5000 {
+            mm_ss_label(second * 1000);
+        }
+        let first = mm_ss_label(4_999_000);
+        let again = mm_ss_label(4_999_400);
+        assert_eq!(first, "83:19");
+        assert!(core::ptr::eq(first, again));
+        let ceiling = mm_ss_label(35_999_000);
+        assert_eq!(ceiling, "599:59");
+        assert!(core::ptr::eq(ceiling, mm_ss_label(36_000_000)));
+        assert!(core::ptr::eq(ceiling, mm_ss_label(u64::MAX)));
+        let cache = MM_SS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(cache.as_ref().map(HashMap::len), Some(5001));
+    }
 
     #[test]
     fn locates_user_area_hook() {

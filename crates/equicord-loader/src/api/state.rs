@@ -105,8 +105,32 @@ struct ClientState {
     voice_states: HashMap<String, (String, Box<str>)>,
     presences: HashMap<String, Box<str>>,
     presence_order: VecDeque<String>,
-    messages: HashMap<String, VecDeque<(String, Box<str>)>>,
+    messages: HashMap<String, VecDeque<CachedMessage>>,
     message_channel_order: VecDeque<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CachedMessage {
+    id: String,
+    author_id: Option<Box<str>>,
+    json: Box<str>,
+}
+
+impl CachedMessage {
+    fn new(id: &str, msg: &Value) -> Self {
+        let mut cached = Self {
+            id: id.to_owned(),
+            author_id: None,
+            json: Box::default(),
+        };
+        cached.set(msg);
+        cached
+    }
+
+    fn set(&mut self, msg: &Value) {
+        self.author_id = msg["author"]["id"].as_str().map(Box::from);
+        self.json = compact(msg);
+    }
 }
 
 impl Default for ClientState {
@@ -484,15 +508,14 @@ fn record_message(state: &mut ClientState, msg: &Value) {
         }
         state.message_channel_order.push_back(ch.to_owned());
     }
-    let encoded = compact(msg);
     let list = state.messages.entry(ch.to_owned()).or_default();
-    if let Some(existing) = list.iter_mut().find(|(mid, _)| mid == id) {
-        existing.1 = encoded;
+    if let Some(existing) = list.iter_mut().find(|m| m.id == id) {
+        existing.set(msg);
     } else {
         if list.len() >= MAX_MESSAGES_PER_CHANNEL {
             list.pop_front();
         }
-        list.push_back((id.to_owned(), encoded));
+        list.push_back(CachedMessage::new(id, msg));
     }
 }
 
@@ -778,13 +801,13 @@ pub fn ingest(event: &str, data_json: &str) {
                 data.get("id").and_then(Value::as_str),
             ) {
                 if let Some(list) = state.messages.get_mut(ch) {
-                    if let Some((_, existing)) = list.iter_mut().find(|(mid, _)| mid == id) {
-                        if let Ok(mut parsed) = serde_json::from_str::<Value>(existing) {
+                    if let Some(existing) = list.iter_mut().find(|m| m.id == id) {
+                        if let Ok(mut parsed) = serde_json::from_str::<Value>(&existing.json) {
                             if let (Some(dst), Some(src)) = (parsed.as_object_mut(), data.as_object()) {
                                 for (k, v) in src {
                                     dst.insert(k.clone(), v.clone());
                                 }
-                                *existing = compact(&parsed);
+                                existing.set(&parsed);
                             }
                         }
                     }
@@ -797,7 +820,7 @@ pub fn ingest(event: &str, data_json: &str) {
                 data.get("id").and_then(Value::as_str),
             ) {
                 if let Some(list) = state.messages.get_mut(ch) {
-                    list.retain(|(mid, _)| mid != id);
+                    list.retain(|m| m.id != id);
                 }
             }
         }
@@ -807,7 +830,7 @@ pub fn ingest(event: &str, data_json: &str) {
                 data.get("ids").and_then(Value::as_array),
             ) {
                 if let Some(list) = state.messages.get_mut(ch) {
-                    list.retain(|(mid, _)| !ids.iter().any(|x| x.as_str() == Some(mid.as_str())));
+                    list.retain(|m| !ids.iter().any(|x| x.as_str() == Some(m.id.as_str())));
                 }
             }
         }
@@ -881,14 +904,14 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
                 return "[]".to_owned();
             };
             let skip = list.len().saturating_sub(limit);
-            join_json_array(list.iter().skip(skip).map(|(_, v)| v.as_ref()))
+            join_json_array(list.iter().skip(skip).map(|m| m.json.as_ref()))
         })
         .unwrap_or_else(|| "[]".to_owned()),
         "message" => with_state(|s| {
             s.messages
                 .get(arg1)
-                .and_then(|list| list.iter().find(|(mid, _)| mid == arg2))
-                .map_or("null", |(_, v)| v.as_ref())
+                .and_then(|list| list.iter().find(|m| m.id == arg2))
+                .map_or("null", |m| m.json.as_ref())
                 .to_owned()
         })
         .unwrap_or_else(|| "null".to_owned()),
@@ -900,6 +923,20 @@ pub fn query_json(op: &str, arg1: &str, arg2: &str) -> String {
 #[allow(dead_code)]
 pub fn query(op: &str, arg1: &str, arg2: &str) -> Value {
     serde_json::from_str(&query_json(op, arg1, arg2)).unwrap_or(Value::Null)
+}
+
+/// The raw `author.id` text of a cached message, without parsing its JSON.
+pub fn message_author(channel_id: &str, message_id: &str) -> Option<String> {
+    with_state(|s| {
+        s.messages
+            .get(channel_id)?
+            .iter()
+            .find(|m| m.id == message_id)?
+            .author_id
+            .as_deref()
+            .map(str::to_owned)
+    })
+    .flatten()
 }
 
 /// Fast guild-id lookup for a cached channel snowflake.
@@ -1025,6 +1062,18 @@ pub fn hydrate_guild_async(guild_id: u64) {
     }
 }
 
+fn record_message_page(body: &str) {
+    if let Ok(Value::Array(mut msgs)) = serde_json::from_str::<Value>(body) {
+        // Discord returns newest-first; store oldest-first to match MESSAGE_CREATE order.
+        msgs.reverse();
+        with_state_mut(|s| {
+            for m in &msgs {
+                record_message(s, m);
+            }
+        });
+    }
+}
+
 /// Passively hydrate an active channel's metadata, parent guild, and recent messages via
 /// Phoenix's native REST client when opened from local SQLite cache without gateway history.
 pub fn hydrate_channel_async(channel_id: u64) {
@@ -1100,15 +1149,7 @@ pub fn hydrate_channel_async(channel_id: u64) {
             crate::api::rest::send(&req_msgs, move |res| {
                 if let Ok(resp) = res {
                     if (200..300).contains(&resp.status) {
-                        if let Ok(Value::Array(mut msgs)) = serde_json::from_str::<Value>(&resp.text) {
-                            // Discord returns newest-first; store oldest-first to match MESSAGE_CREATE order.
-                            msgs.reverse();
-                            with_state_mut(|s| {
-                                for m in &msgs {
-                                    record_message(s, m);
-                                }
-                            });
-                        }
+                        record_message_page(&resp.text);
                     }
                 }
             });
@@ -1187,15 +1228,15 @@ pub fn patch_message(channel_id: &str, message_id: &str, patch: &Value) -> bool 
     let mut updated = false;
     with_state_mut(|state| {
         if let Some(list) = state.messages.get_mut(channel_id) {
-            if let Some((_, existing)) = list.iter_mut().find(|(mid, _)| mid == message_id) {
-                if let Ok(mut parsed) = serde_json::from_str::<Value>(existing) {
+            if let Some(existing) = list.iter_mut().find(|m| m.id == message_id) {
+                if let Ok(mut parsed) = serde_json::from_str::<Value>(&existing.json) {
                     if let (Some(dst), Some(src)) = (parsed.as_object_mut(), patch.as_object()) {
                         for (k, v) in src {
                             if !k.starts_with("__equicord") {
                                 dst.insert(k.clone(), v.clone());
                             }
                         }
-                        *existing = compact(&parsed);
+                        existing.set(&parsed);
                         updated = true;
                     }
                 }
@@ -1387,6 +1428,69 @@ mod tests {
         let gone = json!({ "user": { "id": "848339671629299742" }, "status": "online", "activities": [] });
         ingest("PRESENCE_UPDATE", &gone.to_string());
         assert!(activities(848339671629299742).is_empty());
+    }
+
+    #[test]
+    fn a_cached_message_knows_its_author_through_edits_and_deletes() {
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        reset();
+        let message = |id: &str, author: &str| {
+            let username = if author == "1" { "nobody" } else { "prism" };
+            json!({ "id": id, "channel_id": "200", "content": "hi", "author": { "id": author, "username": username } })
+                .to_string()
+        };
+        ingest("MESSAGE_CREATE", &message("300", "390884143749136386"));
+        ingest("MESSAGE_CREATE", &message("301", "1"));
+        assert_eq!(message_author("200", "300").as_deref(), Some("390884143749136386"));
+        assert_eq!(message_author("200", "301").as_deref(), Some("1"));
+        assert_eq!(message_author("200", "302"), None);
+        assert_eq!(message_author("201", "300"), None);
+
+        ingest(
+            "MESSAGE_UPDATE",
+            &json!({ "id": "300", "channel_id": "200", "content": "edited" }).to_string(),
+        );
+        assert_eq!(message_author("200", "300").as_deref(), Some("390884143749136386"));
+        assert!(patch_message("200", "300", &json!({ "author": { "id": "1" } })));
+        assert_eq!(message_author("200", "300").as_deref(), Some("1"));
+        ingest("MESSAGE_CREATE", &message("300", "390884143749136386"));
+        assert_eq!(message_author("200", "300").as_deref(), Some("390884143749136386"));
+
+        ingest(
+            "MESSAGE_DELETE",
+            &json!({ "id": "300", "channel_id": "200" }).to_string(),
+        );
+        assert_eq!(message_author("200", "300"), None);
+        assert_eq!(message_author("200", "301").as_deref(), Some("1"));
+
+        ingest("MESSAGE_CREATE", &message("303", "+390884143749136386"));
+        assert_eq!(message_author("200", "303").as_deref(), Some("+390884143749136386"));
+        ingest(
+            "MESSAGE_CREATE",
+            &json!({ "id": "304", "channel_id": "200", "content": "hi" }).to_string(),
+        );
+        assert_eq!(message_author("200", "304"), None);
+
+        ingest(
+            "MESSAGE_DELETE_BULK",
+            &json!({ "ids": ["301", "999"], "channel_id": "200" }).to_string(),
+        );
+        assert_eq!(message_author("200", "301"), None);
+        assert_eq!(message_author("200", "303").as_deref(), Some("+390884143749136386"));
+
+        let page = |id: &str, author: &str| json!({ "id": id, "channel_id": "201", "author": { "id": author } });
+        record_message_page(&json!([page("401", "390884143749136386"), page("400", "1")]).to_string());
+        assert_eq!(message_author("201", "400").as_deref(), Some("1"));
+        assert_eq!(message_author("201", "401").as_deref(), Some("390884143749136386"));
+
+        for i in 0..=MAX_MESSAGES_PER_CHANNEL {
+            let id = (500 + i).to_string();
+            let author = if i == 0 { "1" } else { "390884143749136386" };
+            ingest("MESSAGE_CREATE", &message(&id, author));
+        }
+        assert_eq!(message_author("200", "500"), None);
+        assert_eq!(message_author("200", "501").as_deref(), Some("390884143749136386"));
+        assert_eq!(message_author("200", "600").as_deref(), Some("390884143749136386"));
     }
 
     #[test]

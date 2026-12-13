@@ -8,6 +8,7 @@ use iced_x86::{Mnemonic, OpKind, Register};
 use serde_json::{json, Value};
 
 use super::locate::{functions_referencing, read_u32, x86_calls, x86_code};
+use crate::api::gateway::GatewayOp;
 use crate::api::settings_model;
 use crate::components::gpui::{self, open_custom_view_modal, redraw_view, Div, Gpui, MODAL_SIZE_SM};
 use crate::utils::arm64::{self, Ins};
@@ -315,7 +316,7 @@ fn show_members(guild: u64, role: u64, ids: &[u64]) {
         .collect();
     if !missing.is_empty() {
         let _ = crate::api::gateway::enqueue_send(
-            8,
+            GatewayOp::RequestGuildMembers as u8,
             &json!({ "guild_id": guild.to_string(), "user_ids": missing, "presences": false }),
         );
     }

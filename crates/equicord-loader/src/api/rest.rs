@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use super::local_net::is_loopback_http_url;
+
 pub struct Response {
     pub status: u16,
     pub headers: BTreeMap<String, String>,
@@ -63,26 +65,16 @@ pub fn external_raw(request: &Value, body: Vec<u8>, done: impl FnOnce(Result<Res
     fetch(request, Some((body, "application/octet-stream")), Box::new(done));
 }
 
+const EXTERNAL_URL_REFUSED: &str = "url must be https:// or http:// to localhost, 127.0.0.1 or [::1]";
+
 fn is_allowed_external_url(url: &str) -> bool {
-    if url.starts_with("https://") {
-        return true;
-    }
-    if let Some(rest) = url.strip_prefix("http://") {
-        let host_port = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        return host_port.eq_ignore_ascii_case("localhost")
-            || host_port.starts_with("localhost:")
-            || host_port == "127.0.0.1"
-            || host_port.starts_with("127.0.0.1:")
-            || host_port == "[::1]"
-            || host_port.starts_with("[::1]:");
-    }
-    false
+    url.starts_with("https://") || is_loopback_http_url(url)
 }
 
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_variables))]
 fn fetch(request: &Value, body: Option<(Vec<u8>, &'static str)>, done: Done) {
     if !is_allowed_external_url(request["path"].as_str().unwrap_or_default()) {
-        return done(Err("url must start with https://".to_owned()));
+        return done(Err(EXTERNAL_URL_REFUSED.to_owned()));
     }
     #[cfg(test)]
     {
@@ -246,7 +238,7 @@ mod macos_http {
             }
         });
         if !super::is_allowed_external_url(url) {
-            return Err("url must start with https://".to_owned());
+            return Err(super::EXTERNAL_URL_REFUSED.to_owned());
         }
         let url_c = CString::new(url).map_err(|_| "url contains NUL byte".to_owned())?;
         if method.bytes().any(|b| b == b'\r' || b == b'\n' || b == b'\0') {
@@ -3392,6 +3384,19 @@ mod native {
                 &FETCH_VTABLE as *const FutureVtable<Fetch> as usize,
             )
         };
+    }
+}
+
+#[cfg(test)]
+mod external_url_tests {
+    use crate::api::local_net::LOOPBACK_HTTP_CASES;
+
+    #[test]
+    fn plain_http_reaches_only_loopback_hosts() {
+        for &(url, expected) in LOOPBACK_HTTP_CASES {
+            assert_eq!(super::is_allowed_external_url(url), expected, "{url}");
+        }
+        assert!(super::is_allowed_external_url("https://example.com/"));
     }
 }
 

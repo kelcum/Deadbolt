@@ -6,7 +6,8 @@ use std::sync::{Mutex, OnceLock};
 
 use super::modal::RENDER_WINDOW;
 use super::{
-    CallbackVtable, Div, Gpui, Style, BASICS, BUTTON_FOR_CALLBACK, CONTROLS, DISMISS, DIV_VTABLE, HOVER, OVERLAY,
+    CallbackVtable, Div, Gpui, ScrollOffset, Style, BASICS, BUTTON_FOR_CALLBACK, CONTROLS, DISMISS, DIV_VTABLE, HOVER,
+    OVERLAY,
 };
 
 #[cfg(windows)]
@@ -104,6 +105,7 @@ static DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_dismiss as *con
 static TOGGLE_CALLBACK: CallbackVtable = CallbackVtable::new(on_toggle as *const c_void);
 static RIGHT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_right_click_event as *const c_void);
 static LEFT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_left_click_event as *const c_void);
+static ID_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_id_click_event as *const c_void);
 static SEEK_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_seek_click_event as *const c_void);
 static HOVER_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_move_event as *const c_void);
 static HOVER_ID_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_id_event as *const c_void);
@@ -188,6 +190,19 @@ unsafe extern "C-unwind" fn on_right_click_event(
     handler(arg, app);
 }
 
+unsafe fn is_left_press_inside(event: *const [f32; 2], phase: u8, hitbox: *const u8) -> bool {
+    if phase != 0 {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    if crate::patches::macos_appkit::is_recent_right_click() {
+        return false;
+    }
+    // SAFETY: MouseDownEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
+    let ([x, y], [left, top, width, height]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    (left..=left + width).contains(&x) && (top..=top + height).contains(&y)
+}
+
 unsafe extern "C-unwind" fn on_left_click_event(
     listener: *const [usize; 3],
     event: *const [f32; 2],
@@ -196,16 +211,8 @@ unsafe extern "C-unwind" fn on_left_click_event(
     _window: *mut c_void,
     app: *mut c_void,
 ) {
-    if phase != 0 {
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    if crate::patches::macos_appkit::is_recent_right_click() {
-        return;
-    }
-    // SAFETY: MouseDownEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
-    let ([x, y], [left, top, width, height]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
-    if !(left..=left + width).contains(&x) || !(top..=top + height).contains(&y) {
+    // SAFETY: gpui passes the MouseDownEvent and the Hitbox of the listening element.
+    if !unsafe { is_left_press_inside(event, phase, hitbox) } {
         return;
     }
     // SAFETY: `listener` holds `[handler_fn, arg_ptr, arg_len]`.
@@ -217,6 +224,25 @@ unsafe extern "C-unwind" fn on_left_click_event(
         )
     };
     handler(arg, app);
+}
+
+unsafe extern "C-unwind" fn on_id_click_event(
+    listener: *const [usize; 3],
+    event: *const [f32; 2],
+    phase: u8,
+    hitbox: *const u8,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
+    // SAFETY: gpui passes the MouseDownEvent and the Hitbox of the listening element.
+    if !unsafe { is_left_press_inside(event, phase, hitbox) } {
+        return;
+    }
+    // SAFETY: `listener` holds `[handler_fn, first_id, second_id]`.
+    let [handler, first, second] = unsafe { *listener };
+    // SAFETY: `attach_left_click_ids` stores a `fn([u64; 2], *mut c_void)` in the first word.
+    let handler = unsafe { transmute::<usize, fn([u64; 2], *mut c_void)>(handler) };
+    handler([first as u64, second as u64], app);
 }
 
 unsafe extern "C-unwind" fn on_seek_click_event(
@@ -348,9 +374,8 @@ unsafe extern "C-unwind" fn on_select(
             open.insert(arg);
             let scroll = SCROLL.load(Ordering::Relaxed) as *mut u8;
             if !scroll.is_null() {
-                // SAFETY: the Point follows the RcBox counts and the RefCell flag, and only the
-                // main thread touches it.
-                unsafe { scroll.add(0x18).cast::<[f32; 2]>().write([0.0; 2]) };
+                // SAFETY: SCROLL holds a strong count on the box, and only the main thread touches it.
+                unsafe { ScrollOffset::new(scroll).reset() };
             }
         }
         drop(open);
@@ -824,19 +849,18 @@ impl Gpui {
                 style.px::<1>(style.layout.max_size + 8, LIST);
                 style.put(style.layout.overflow, [2u8, 3u8]);
             });
-            // SAFETY: an Rc<RefCell<Point<Pixels>>> is the RcBox counts, the RefCell flag and the
-            // Point. A Div without an element_id keeps the scroll_offset we give it, and drops the
-            // strong count we add for it.
+            // SAFETY: SCROLL keeps a strong count on the box, so it stays live. A Div without an
+            // element_id keeps the scroll_offset we give it, and drops the strong count we add for it.
             let offset = unsafe {
                 let mut rc = SCROLL.load(Ordering::Relaxed) as *mut usize;
                 if rc.is_null() {
                     let allocate: extern "C" fn(usize, usize) -> *mut usize =
                         transmute(CONTROLS.get().unwrap().builders.allocate);
                     rc = allocate(size_of::<[usize; 4]>(), align_of::<usize>());
-                    rc.cast::<[usize; 4]>().write([1, 1, 0, 0]);
+                    ScrollOffset::new(rc.cast()).init();
                     SCROLL.store(rc as usize, Ordering::Relaxed);
                 }
-                rc.write(rc.read() + 1);
+                ScrollOffset::new(rc.cast()).retain();
                 let interactivity = list
                     .0
                     .as_mut_ptr()
@@ -844,7 +868,7 @@ impl Gpui {
                     .cast::<*mut u8>()
                     .read_unaligned();
                 interactivity.add(field).cast::<*mut usize>().write_unaligned(rc);
-                rc.cast::<u8>().add(0x1c).cast::<f32>().read()
+                ScrollOffset::new(rc.cast()).y()
             };
             let content = 8.0 + OPTION * choices.len() as f32;
             if content > LIST {
@@ -912,11 +936,11 @@ impl Gpui {
         let &address = handles.get(key)?;
         // SAFETY: the map owns the scroll ref, and the menu callback runs on the GPUI thread.
         unsafe {
-            let data = address as *mut u8;
-            if data.add(0x10).cast::<isize>().read() != 0 {
+            let mut offset = ScrollOffset::new(address as *mut u8);
+            if offset.borrow() != 0 {
                 return None;
             }
-            Some(update(&mut *data.add(0x1c).cast::<f32>()))
+            Some(update(offset.y_mut()))
         }
     }
 
@@ -969,18 +993,18 @@ impl Gpui {
         let Some(controls) = CONTROLS.get() else {
             return content;
         };
-        // SAFETY: `Rc<RefCell<Point<Pixels>>>` is `[strong: usize, weak: usize, borrow: isize, x: f32, y: f32]`.
-        // We retain +1 strong ref in `SCROLL_BOXES` and add +1 for each rendered Div (which GPUI decrements on drop).
+        // SAFETY: we retain +1 strong ref in `SCROLL_BOXES` and add +1 for each rendered Div (which GPUI
+        // decrements on drop).
         unsafe {
             let mut map = SCROLL_BOXES.lock().unwrap_or_else(|e| e.into_inner());
             let rc = *map.entry(id).or_insert_with(|| {
                 let allocate: extern "C" fn(usize, usize) -> *mut usize = transmute(controls.builders.allocate);
                 let ptr = allocate(size_of::<[usize; 4]>(), align_of::<usize>());
-                ptr.cast::<[usize; 4]>().write([1, 1, 0, 0]);
+                ScrollOffset::new(ptr.cast()).init();
                 ptr as usize
             }) as *mut usize;
             if !rc.is_null() {
-                rc.write(rc.read() + 1);
+                ScrollOffset::new(rc.cast()).retain();
                 let interactivity = content
                     .0
                     .as_mut_ptr()
@@ -999,14 +1023,40 @@ impl Gpui {
         for &ptr in map.values() {
             let rc = ptr as *mut u8;
             if !rc.is_null() {
-                // SAFETY: `Point<Pixels>` sits at +0x18 inside `RcBox<RefCell<Point<Pixels>>>`.
-                unsafe { rc.add(0x18).cast::<[f32; 2]>().write([0.0; 2]) };
+                // SAFETY: the map holds a strong count on the box, and only the GPUI thread touches it.
+                unsafe { ScrollOffset::new(rc).reset() };
             }
         }
     }
 
     /// Attach a native GPUI right-click listener to `div` (using `mouse_down_listeners` + AppKit right-click tracking).
-    pub fn attach_right_click(&self, mut div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
+    pub fn attach_right_click(&self, div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
+        self.attach_mouse_down(
+            div,
+            [handler as usize, arg.as_ptr() as usize, arg.len()],
+            &RIGHT_CLICK_CALLBACK,
+        )
+    }
+
+    /// Attach a lightweight native GPUI left-click listener to `div` (no heavy Mana Button allocation).
+    pub fn attach_left_click(&self, div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
+        self.attach_mouse_down(
+            div,
+            [handler as usize, arg.as_ptr() as usize, arg.len()],
+            &LEFT_CLICK_CALLBACK,
+        )
+    }
+
+    /// Attach a left-click listener that hands `handler` two ids.
+    pub fn attach_left_click_ids(&self, div: Div, ids: [u64; 2], handler: fn([u64; 2], *mut c_void)) -> Div {
+        self.attach_mouse_down(
+            div,
+            [handler as usize, ids[0] as usize, ids[1] as usize],
+            &ID_CLICK_CALLBACK,
+        )
+    }
+
+    fn attach_mouse_down(&self, mut div: Div, words: [usize; 3], callback: &'static CallbackVtable) -> Div {
         let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
             return div;
         };
@@ -1016,42 +1066,9 @@ impl Gpui {
             let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
                 transmute(CONTROLS.get().unwrap().builders.allocate);
             let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
-            listener.write([handler as usize, arg.as_ptr() as usize, arg.len()]);
+            listener.write(words);
             let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
-            boxed.write([
-                listener as usize,
-                &RIGHT_CLICK_CALLBACK as *const CallbackVtable as usize,
-            ]);
-            let interactivity = div
-                .0
-                .as_mut_ptr()
-                .add(interactivity_off)
-                .cast::<*mut u8>()
-                .read_unaligned();
-            interactivity
-                .add(mouse_down)
-                .cast::<[usize; 3]>()
-                .write_unaligned([1, boxed as usize, 1]);
-        }
-        div
-    }
-
-    /// Attach a lightweight native GPUI left-click listener to `div` (no heavy Mana Button allocation).
-    pub fn attach_left_click(&self, mut div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
-        let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
-            return div;
-        };
-        // SAFETY: a fresh Div has an empty `mouse_down_listeners` Vec (cap, ptr, len).
-        unsafe {
-            let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
-                transmute(CONTROLS.get().unwrap().builders.allocate);
-            let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
-            listener.write([handler as usize, arg.as_ptr() as usize, arg.len()]);
-            let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
-            boxed.write([
-                listener as usize,
-                &LEFT_CLICK_CALLBACK as *const CallbackVtable as usize,
-            ]);
+            boxed.write([listener as usize, callback as *const CallbackVtable as usize]);
             let interactivity = div
                 .0
                 .as_mut_ptr()
@@ -1067,33 +1084,8 @@ impl Gpui {
     }
 
     /// Attach a pixel-accurate seek bar click listener to `div` (passes normalized `[0.0, 1.0]` X fraction).
-    pub fn attach_seek_bar(&self, mut div: Div, handler: fn(f32, *mut c_void)) -> Div {
-        let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
-            return div;
-        };
-        // SAFETY: a fresh Div has an empty `mouse_down_listeners` Vec (cap, ptr, len).
-        unsafe {
-            let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
-                transmute(CONTROLS.get().unwrap().builders.allocate);
-            let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
-            listener.write([handler as usize, 0, 0]);
-            let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
-            boxed.write([
-                listener as usize,
-                &SEEK_CLICK_CALLBACK as *const CallbackVtable as usize,
-            ]);
-            let interactivity = div
-                .0
-                .as_mut_ptr()
-                .add(interactivity_off)
-                .cast::<*mut u8>()
-                .read_unaligned();
-            interactivity
-                .add(mouse_down)
-                .cast::<[usize; 3]>()
-                .write_unaligned([1, boxed as usize, 1]);
-        }
-        div
+    pub fn attach_seek_bar(&self, div: Div, handler: fn(f32, *mut c_void)) -> Div {
+        self.attach_mouse_down(div, [handler as usize, 0, 0], &SEEK_CLICK_CALLBACK)
     }
 
     /// Track live pointer enter/leave across the full bounds of `div` into `state` via GPUI's

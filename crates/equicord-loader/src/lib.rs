@@ -12,7 +12,7 @@ mod utils;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::utils::image::Image;
 
@@ -24,8 +24,11 @@ const SAVE_ANSWERS_AFTER: [std::time::Duration; 3] = [
     std::time::Duration::from_secs(120),
 ];
 
-fn restore_answers(host: &Image) -> Option<(PathBuf, String)> {
-    let path = home().join("cache").join(format!("locate-{}.bin", host.build()?));
+fn restore_answers(host: &Image) -> Result<(PathBuf, String), String> {
+    let build = host
+        .build()
+        .map_err(|uncached| format!("locate cache: off, {uncached}"))?;
+    let path = home().join("cache").join(format!("locate-{build}.bin"));
     let saved = std::fs::File::open(&path).and_then(|file| {
         let mut saved = Vec::new();
         file.take(SAVED_ANSWERS_MAX + 1).read_to_end(&mut saved)?;
@@ -42,7 +45,7 @@ fn restore_answers(host: &Image) -> Option<(PathBuf, String)> {
         }
         Err(err) => format!("locate cache: could not read {}: {err}", path.display()),
     };
-    Some((path, status))
+    Ok((path, status))
 }
 
 fn save_answers(host: &Image, path: &Path) -> Option<String> {
@@ -74,13 +77,17 @@ fn save_answers(host: &Image, path: &Path) -> Option<String> {
 }
 
 fn on_attach() {
+    let attach_started = Instant::now();
     let host = Image::host();
-    let answers = host.as_ref().and_then(restore_answers);
+    let answers = host.as_ref().map(restore_answers);
     plugins::register_native();
     let mut status = vec![host
         .as_ref()
         .map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open)];
-    status.extend(answers.iter().map(|(_, restored)| restored.clone()));
+    status.extend(answers.iter().map(|answers| match answers {
+        Ok((_, restored)) => restored.clone(),
+        Err(off) => off.clone(),
+    }));
     status.extend(host.as_ref().map(bridge::patch_builtins).unwrap_or_default());
     #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
     if plugins::devtools::PLUGIN.enabled() {
@@ -234,6 +241,7 @@ fn on_attach() {
     if let (Some(host), true) = (&host, plugins::build_expiry::PLUGIN.enabled()) {
         status.push(plugins::build_expiry::disable(host));
     }
+    let mut timings = StartupTimings::new(attach_started.elapsed());
     std::thread::spawn(move || {
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             log(&format!(
@@ -249,12 +257,12 @@ fn on_attach() {
             for line in status {
                 log(&line);
             }
-            run_startup_step("hook::self_test", || log(&utils::hook::self_test()));
-            run_startup_step("repatch", || {
+            timings.run(StartupStep::HookSelfTest, || log(&utils::hook::self_test()));
+            timings.run(StartupStep::Repatch, || {
                 log(&patches::repatch::start(components::settings::tabs::updater::module()))
             });
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-            run_startup_step("settings", || match &settings {
+            timings.run(StartupStep::Settings, || match &settings {
                 Some(Ok(installed)) => {
                     log(&installed.status);
                     crate::plugin_api::badges::recognition::start();
@@ -267,18 +275,18 @@ fn on_attach() {
                 None => {}
             });
             #[cfg(not(target_os = "linux"))]
-            run_startup_step("notrack", || log(&plugins::notrack::install()));
+            timings.run(StartupStep::Notrack, || log(&plugins::notrack::install()));
             #[cfg(target_os = "macos")]
-            run_startup_step("macos_appkit", || log(&patches::macos_appkit::install()));
+            timings.run(StartupStep::MacosAppkit, || log(&patches::macos_appkit::install()));
             #[cfg(windows)]
-            run_startup_step("windows_patches", || {
+            timings.run(StartupStep::WindowsPatches, || {
                 log(&patches::krisp::install());
                 patches::ctrl_q::install();
                 taskbar_icon::start();
             });
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             if let (Some(host), Some(Ok(_))) = (&host, &settings) {
-                run_startup_step("gpui::prepare", || {
+                timings.run(StartupStep::GpuiPrepare, || {
                     if let Err(err) = components::gpui::prepare(host) {
                         log(&format!("settings: GPUI controls unavailable: {err}"));
                     }
@@ -286,19 +294,20 @@ fn on_attach() {
             }
             #[cfg(any(windows, target_os = "macos"))]
             if let Some(host) = &host {
-                run_startup_step("users::prepare", || api::users::prepare(host));
+                timings.run(StartupStep::UsersPrepare, || api::users::prepare(host));
             }
-            run_startup_step("bridge::start", bridge::start);
+            timings.run(StartupStep::BridgeStart, bridge::start);
             if let Some(host) = &host {
-                run_startup_step("release_tables", || {
+                timings.run(StartupStep::ReleaseTables, || {
                     host.release_tables();
                     utils::sys::release_memory_pressure();
                 });
             }
-            if let (Some(host), Some((path, _))) = (&host, &answers) {
+            log(&timings.summary());
+            if let (Some(host), Some(Ok((path, _)))) = (&host, &answers) {
                 for wait in SAVE_ANSWERS_AFTER {
                     std::thread::sleep(wait);
-                    run_startup_step("save_answers", || {
+                    run_startup_step(StartupStep::SaveAnswers, || {
                         if let Some(saved) = save_answers(host, path) {
                             log(&saved);
                         }
@@ -314,10 +323,84 @@ fn on_attach() {
     });
 }
 
-fn run_startup_step(name: &str, f: impl FnOnce()) {
+#[derive(Clone, Copy)]
+enum StartupStep {
+    Attach,
+    HookSelfTest,
+    Repatch,
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    Settings,
+    #[cfg(not(target_os = "linux"))]
+    Notrack,
+    #[cfg(target_os = "macos")]
+    MacosAppkit,
+    #[cfg(windows)]
+    WindowsPatches,
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    GpuiPrepare,
+    #[cfg(any(windows, target_os = "macos"))]
+    UsersPrepare,
+    BridgeStart,
+    ReleaseTables,
+    SaveAnswers,
+}
+
+impl StartupStep {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Attach => "attach",
+            Self::HookSelfTest => "hook::self_test",
+            Self::Repatch => "repatch",
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            Self::Settings => "settings",
+            #[cfg(not(target_os = "linux"))]
+            Self::Notrack => "notrack",
+            #[cfg(target_os = "macos")]
+            Self::MacosAppkit => "macos_appkit",
+            #[cfg(windows)]
+            Self::WindowsPatches => "windows_patches",
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            Self::GpuiPrepare => "gpui::prepare",
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::UsersPrepare => "users::prepare",
+            Self::BridgeStart => "bridge::start",
+            Self::ReleaseTables => "release_tables",
+            Self::SaveAnswers => "save_answers",
+        }
+    }
+}
+
+struct StartupTimings {
+    steps: Vec<(StartupStep, Duration)>,
+}
+
+impl StartupTimings {
+    fn new(attach: Duration) -> Self {
+        Self {
+            steps: vec![(StartupStep::Attach, attach)],
+        }
+    }
+
+    fn run(&mut self, step: StartupStep, f: impl FnOnce()) {
+        let started = Instant::now();
+        run_startup_step(step, f);
+        self.steps.push((step, started.elapsed()));
+    }
+
+    fn summary(&self) -> String {
+        let steps: Vec<String> = self
+            .steps
+            .iter()
+            .map(|(step, took)| format!("{} {:.1} ms", step.name(), took.as_secs_f64() * 1000.0))
+            .collect();
+        format!("startup timings: {}", steps.join(", "))
+    }
+}
+
+fn run_startup_step(step: StartupStep, f: impl FnOnce()) {
     if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         let why = panic_text(panic.as_ref());
-        log(&format!("startup step `{name}` panicked: {why}"));
+        log(&format!("startup step `{}` panicked: {why}", step.name()));
     }
 }
 
@@ -401,15 +484,9 @@ static CTOR: extern "C" fn() = {
             path.file_name().is_some_and(|name| {
                 name == "discord-phoenix"
                     || name == "DiscordDevelopment"
-                    || std::fs::File::open(path.with_file_name("discord-packaging.json"))
-                        .ok()
-                        .and_then(|file| {
-                            serde_json::from_reader::<_, serde_json::Value>(std::io::BufReader::new(file.take(1 << 20)))
-                                .ok()
-                        })
-                        .is_some_and(|packaging| {
-                            packaging["runtime_executable"].as_str().is_some_and(|exe| name == exe)
-                        })
+                    || path.parent().is_some_and(|build| {
+                        patches::repatch::packaging::runtime_executable(build).is_ok_and(|exe| exe == path)
+                    })
             })
         }) {
             return;
@@ -457,6 +534,37 @@ pub(crate) fn home() -> PathBuf {
     if let Some(dir) = std::env::var_os("EQUICORD_HOME") {
         return PathBuf::from(dir);
     }
+    default_home()
+}
+
+#[cfg(test)]
+static TEST_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+fn default_home() -> PathBuf {
+    extern "C" {
+        fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
+    }
+    extern "C" fn remove_test_home() {
+        if let Some(home) = TEST_HOME.get() {
+            let _ = std::fs::remove_dir_all(home);
+        }
+    }
+    TEST_HOME
+        .get_or_init(|| {
+            let started = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            // SAFETY: atexit comes from the C runtime every target links, and the callback takes no arguments.
+            unsafe { atexit(remove_test_home) };
+            std::env::temp_dir().join(format!("eq-test-home-{}-{started}", std::process::id()))
+        })
+        .clone()
+}
+
+#[cfg(not(test))]
+fn default_home() -> PathBuf {
     #[cfg(windows)]
     {
         let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
@@ -565,6 +673,34 @@ pub(crate) fn log(message: &str) {
 }
 
 #[cfg(test)]
+mod startup_timing_tests {
+    use super::{Duration, StartupStep, StartupTimings};
+    use crate::api::settings_model::tests::Home;
+
+    #[test]
+    fn the_summary_names_each_step_with_its_duration_in_milliseconds() {
+        let mut timings = StartupTimings::new(Duration::from_micros(812_449));
+        timings.steps.push((StartupStep::Repatch, Duration::from_micros(1_240)));
+        timings.steps.push((StartupStep::BridgeStart, Duration::ZERO));
+        timings.steps.push((StartupStep::ReleaseTables, Duration::from_secs(2)));
+        assert_eq!(
+            timings.summary(),
+            "startup timings: attach 812.4 ms, repatch 1.2 ms, bridge::start 0.0 ms, release_tables 2000.0 ms"
+        );
+    }
+
+    #[test]
+    fn a_step_that_panics_is_still_timed() {
+        let home = Home::new("startup-timings");
+        let mut timings = StartupTimings::new(Duration::ZERO);
+        timings.run(StartupStep::HookSelfTest, || panic!("self test failed"));
+        assert!(matches!(timings.steps.as_slice(), [_, (StartupStep::HookSelfTest, _)]));
+        let log = std::fs::read_to_string(home.join("equicord.log")).unwrap_or_default();
+        assert!(log.contains("[loader] startup step `hook::self_test` panicked: self test failed (pid "));
+    }
+}
+
+#[cfg(test)]
 mod panic_tests {
     #[test]
     fn a_panic_is_named_by_its_message() {
@@ -574,6 +710,48 @@ mod panic_tests {
         assert_eq!(super::panic_text(formatted.as_ref()), "index 7 of 3");
         let other = std::panic::catch_unwind(|| std::panic::panic_any(5u8)).unwrap_err();
         assert_eq!(super::panic_text(other.as_ref()), "no message");
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use std::path::PathBuf;
+
+    fn home_without_the_variable() -> PathBuf {
+        let _lock = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let set = std::env::var_os("EQUICORD_HOME");
+        std::env::remove_var("EQUICORD_HOME");
+        let home = super::home();
+        if let Some(dir) = set {
+            std::env::set_var("EQUICORD_HOME", dir);
+        }
+        home
+    }
+
+    #[test]
+    fn a_test_without_a_home_set_stays_in_its_own_temp_folder() {
+        let home = home_without_the_variable();
+        assert_eq!(home.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(home
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(&format!("eq-test-home-{}-", std::process::id()))));
+    }
+
+    #[test]
+    fn a_settings_file_left_by_an_earlier_process_with_the_same_pid_is_not_read() {
+        let earlier = std::env::temp_dir().join(format!("eq-test-home-{}", std::process::id()));
+        std::fs::create_dir_all(earlier.join("settings")).unwrap();
+        std::fs::write(earlier.join("settings").join("settings.json"), r#"{ "stale": true }"#).unwrap();
+        let home = home_without_the_variable();
+        std::fs::remove_dir_all(&earlier).unwrap();
+        assert!(
+            !home.starts_with(&earlier),
+            "{} is the folder an earlier process left",
+            home.display()
+        );
     }
 }
 

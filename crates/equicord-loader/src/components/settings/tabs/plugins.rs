@@ -7,6 +7,7 @@ use std::sync::{Mutex, RwLock};
 
 use serde_json::Value;
 
+use super::REPO_URL;
 use crate::api::settings_model::{self, Choices, Literal, Setting};
 use crate::api::SharedString;
 #[cfg(any(windows, target_os = "macos"))]
@@ -45,8 +46,6 @@ const DANGER_SECONDARY: u8 = 3;
 const POSITIVE: u8 = 4;
 const SMALL: u8 = 1;
 const MEDIUM: u8 = 2;
-
-const REPO_URL: &str = "https://github.com/Equicord/Equicord-2";
 
 const SHOW_ALL: &str = "show-all";
 const SHOW_ENABLED: &str = "show-enabled";

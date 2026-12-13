@@ -7,13 +7,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use super::plugins::intern;
+use super::REPO_URL;
 use crate::api::rest;
 use crate::components::gpui::{Ask, Div, Gpui, SharedString};
 use crate::plugin_api::notifications;
 use crate::{home, log, plugins};
 
 const REPO: &str = "Equicord/Equicord-2";
-const REPO_URL: &str = "https://github.com/Equicord/Equicord-2";
 const HASH: &str = env!("EQUICORD_GIT_HASH");
 const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];

@@ -4,6 +4,7 @@ use super::engine::Engine;
 use super::*;
 
 use crate::api::settings_model::tests::LOCK;
+use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
 
 struct Rig {
     engine: Engine,
@@ -408,6 +409,134 @@ fn a_late_request_is_skipped() {
         reply,
     });
     assert!(answer.try_recv().is_err());
+}
+
+fn meta_code(size: u32) -> String {
+    format!(
+        "// @name TestMeta\nequicord.storage.set('runs', equicord.storage.get('runs', 0) + 1);\nequicord.definePlugin({{ settings: equicord.definePluginSettings({{ size: {{ type: equicord.OptionType.NUMBER, default: {size} }} }}) }});"
+    )
+}
+
+fn load_meta_cached(rig: &mut Rig, size: u32, cache: &mut BTreeMap<String, MetaEntry>, dirty: &mut bool) {
+    plugins::unregister("TestMeta");
+    rig.engine
+        .load_with_cache(parse(&meta_code(size), false).unwrap(), cache, dirty);
+}
+
+fn meta_default(name: &str) -> Option<f64> {
+    let plugin = plugins::all().into_iter().find(|plugin| plugin.name == name)?;
+    match plugin.settings.first()?.default {
+        crate::api::settings_model::Literal::Number(value) => Some(value),
+        _ => None,
+    }
+}
+
+#[test]
+fn plugin_meta_is_read_again_only_when_its_own_code_changes() {
+    let mut rig = Rig::new();
+    rig.loaded.push("TestMeta".to_owned());
+    let mut cache = BTreeMap::new();
+    let mut dirty = false;
+
+    load_meta_cached(&mut rig, 4, &mut cache, &mut dirty);
+    assert_eq!((rig.storage("TestMeta")["runs"].clone(), dirty), (json!(1), true));
+    assert_eq!(meta_default("TestMeta"), Some(4.0));
+
+    dirty = false;
+    load_meta_cached(&mut rig, 4, &mut cache, &mut dirty);
+    assert_eq!((rig.storage("TestMeta")["runs"].clone(), dirty), (json!(1), false));
+    assert_eq!(meta_default("TestMeta"), Some(4.0));
+
+    load_meta_cached(&mut rig, 5, &mut cache, &mut dirty);
+    assert_eq!((rig.storage("TestMeta")["runs"].clone(), dirty), (json!(2), true));
+    assert_eq!(meta_default("TestMeta"), Some(5.0));
+
+    let path = rig.home.join("cache").join("plugin-meta.json");
+    save_meta_cache(&path, &cache);
+    let mut reread = load_meta_cache(&path);
+    dirty = false;
+    load_meta_cached(&mut rig, 5, &mut reread, &mut dirty);
+    assert_eq!((rig.storage("TestMeta")["runs"].clone(), dirty), (json!(2), false));
+    assert_eq!(meta_default("TestMeta"), Some(5.0));
+}
+
+#[test]
+fn a_meta_entry_keyed_by_the_plugin_code_alone_is_not_used() {
+    let mut rig = Rig::new();
+    rig.loaded.push("TestMeta".to_owned());
+    let code_only = fnv1a_64(FNV1A_64_OFFSET, meta_code(4).as_bytes());
+    let mut cache = BTreeMap::from([(
+        "TestMeta".to_owned(),
+        MetaEntry {
+            code_hash: code_only,
+            settings: json!([]),
+        },
+    )]);
+    let mut dirty = false;
+    load_meta_cached(&mut rig, 4, &mut cache, &mut dirty);
+    assert_eq!((rig.storage("TestMeta")["runs"].clone(), dirty), (json!(1), true));
+    assert_eq!(meta_default("TestMeta"), Some(4.0));
+}
+
+#[test]
+fn meta_entries_of_plugins_that_are_gone_are_dropped() {
+    let entry = || MetaEntry {
+        code_hash: 1,
+        settings: json!([]),
+    };
+    let mut cache = BTreeMap::from([("TestMeta".to_owned(), entry()), ("TestGone".to_owned(), entry())]);
+    let sources = [parse(&meta_code(4), false).unwrap()];
+    assert!(prune_meta_cache(&mut cache, &sources));
+    assert_eq!(cache.keys().collect::<Vec<_>>(), ["TestMeta"]);
+    assert!(!prune_meta_cache(&mut cache, &sources));
+    assert_eq!(cache.keys().collect::<Vec<_>>(), ["TestMeta"]);
+}
+
+#[test]
+fn a_meta_entry_without_a_numeric_hash_is_dropped_on_read() {
+    let rig = Rig::new();
+    let path = rig.home.join("cache").join("plugin-meta.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"TestMeta":{"settings":[]},"Other":{"hash":1,"settings":[]}}"#,
+    )
+    .unwrap();
+    assert_eq!(load_meta_cache(&path).keys().collect::<Vec<_>>(), ["Other"]);
+}
+
+#[test]
+fn the_meta_cache_reads_back_what_it_saved() {
+    let rig = Rig::new();
+    let path = rig.home.join("cache").join("plugin-meta.json");
+    let cache = BTreeMap::from([
+        (
+            "Test\"Quoted".to_owned(),
+            MetaEntry {
+                code_hash: u64::MAX,
+                settings: json!([{ "key": "a\nb" }]),
+            },
+        ),
+        (
+            "TestPlain".to_owned(),
+            MetaEntry {
+                code_hash: 7,
+                settings: json!([]),
+            },
+        ),
+    ]);
+    save_meta_cache(&path, &cache);
+    let read: Vec<_> = load_meta_cache(&path)
+        .into_iter()
+        .map(|(name, entry)| (name, entry.code_hash, entry.settings))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("Test\"Quoted".to_owned(), u64::MAX, json!([{ "key": "a\nb" }])),
+            ("TestPlain".to_owned(), 7, json!([])),
+        ]
+    );
 }
 
 #[test]
@@ -1056,6 +1185,36 @@ fn fetch_takes_only_https_and_settles_like_the_web() {
         json: json!({ "status": 404, "headers": {}, "text": "gone" }).to_string(),
     });
     assert_eq!(rig.storage("TestFetch")["missing"], json!([false, "gone"]));
+}
+
+#[test]
+fn fetch_takes_plain_http_only_for_loopback_hosts() {
+    let cases = crate::api::local_net::LOOPBACK_HTTP_CASES;
+    let urls: Vec<&str> = cases.iter().map(|&(url, _)| url).collect();
+    let mut rig = Rig::new();
+    rig.load(
+        "TestFetchLoopback",
+        &format!(
+            r#"equicord.definePlugin({{
+            async start() {{
+                const refused = [];
+                for (const url of {urls}) {{
+                    const request = fetch(url);
+                    request.catch(() => {{}});
+                    try {{ await Promise.race([request, Promise.resolve()]) }} catch (e) {{ if (e instanceof TypeError) refused.push(url) }}
+                }}
+                equicord.storage.set("refused", refused);
+            }},
+        }})"#,
+            urls = json!(urls)
+        ),
+    );
+    let expected: Vec<&str> = cases
+        .iter()
+        .filter(|&&(_, allowed)| !allowed)
+        .map(|&(url, _)| url)
+        .collect();
+    assert_eq!(rig.storage("TestFetchLoopback")["refused"], json!(expected));
 }
 
 #[test]
@@ -7263,4 +7422,72 @@ equicord.definePlugin({
     }
     settings_model::put("plugins.FinalFiveSlotsTest.events", json!(""));
     plugins::unregister("FinalFiveSlotsTest");
+}
+
+#[test]
+fn plugins_see_the_outbound_opcode_names_they_always_saw() {
+    const NAMED: [(u8, &str); 23] = [
+        (1, "HEARTBEAT"),
+        (2, "IDENTIFY"),
+        (3, "PRESENCE_UPDATE"),
+        (4, "VOICE_STATE_UPDATE"),
+        (5, "VOICE_SERVER_PING"),
+        (6, "RESUME"),
+        (8, "REQUEST_GUILD_MEMBERS"),
+        (13, "CALL_CONNECT"),
+        (14, "LAZY_REQUEST"),
+        (18, "STREAM_CREATE"),
+        (19, "STREAM_DELETE"),
+        (20, "STREAM_WATCH"),
+        (21, "STREAM_PING"),
+        (22, "STREAM_SET_PAUSED"),
+        (28, "REQUEST_FORUM_UNREADS"),
+        (30, "REMOTE_COMMAND"),
+        (31, "REQUEST_SOUNDBOARD_SOUNDS"),
+        (34, "REQUEST_LAST_MESSAGES"),
+        (35, "SEARCH_RECENT_MEMBERS"),
+        (37, "GUILD_SUBSCRIPTIONS_BULK"),
+        (38, "GUILD_CHANNELS_RESYNC"),
+        (39, "REQUEST_CHANNEL_MEMBER_COUNT"),
+        (41, "UPDATE_TIME_SPENT_SESSION_ID"),
+    ];
+    let mut rig = Rig::new();
+    let _ = crate::api::gateway::drain_queued_sends();
+    rig.load(
+        "TestOpcodeNames",
+        r#"const seen = [];
+        const note = tag => (d, frame) => {
+            seen.push(`${tag}>${frame.op}:${frame.name}`);
+            equicord.storage.set("seen", seen);
+        };
+        equicord.definePlugin({ start() {
+            for (let code = 0; code <= 255; code++) {
+                equicord.gateway.onSend(code, note(code));
+                equicord.gateway.onSend(` ${code} `, note(`'${code}'`));
+            }
+            equicord.gateway.onSend(1.5, note("1.5"));
+            equicord.gateway.onSend(256, note("256"));
+            equicord.gateway.onSend("presence_update", note("lower"));
+        } })"#,
+    );
+    let mut expected = Vec::new();
+    for (code, name) in NAMED {
+        let wire = json!({ "op": code, "d": null }).to_string();
+        crate::api::gateway::outbound(wire.as_bytes()).unwrap().finish();
+        rig.pump();
+        expected.push(format!("{code}>{code}:{name}"));
+        expected.push(format!("'{code}'>{code}:{name}"));
+        if name == "PRESENCE_UPDATE" {
+            expected.push(format!("lower>{code}:{name}"));
+        }
+    }
+    crate::api::gateway::outbound(br#"{"op":7,"d":null}"#).unwrap().finish();
+    rig.pump();
+    for code in (0..=u8::MAX).filter(|code| NAMED.iter().all(|(named, _)| named != code)) {
+        expected.push(format!("{code}>7:UNKNOWN"));
+        expected.push(format!("'{code}'>7:UNKNOWN"));
+    }
+    expected.push("1.5>7:UNKNOWN".to_owned());
+    expected.push("256>7:UNKNOWN".to_owned());
+    assert_eq!(rig.storage("TestOpcodeNames")["seen"], json!(expected));
 }

@@ -8,7 +8,7 @@ use super::locate::{read_u32, x86_code, x86_entry, x86_has_immediate};
 use crate::api::settings_model;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Branch, Image};
 
 static UPLOAD_BTN_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
@@ -18,20 +18,11 @@ pub fn locate_better_upload_button(image: &Image) -> Result<usize, String> {
         return Err("pickers.rs closer not found".to_owned());
     }
     let mut sites: Vec<usize> = closers.iter().flat_map(|&(start, _)| image.call_refs(start)).collect();
-    let slots: Vec<usize> = closers
-        .iter()
-        .filter(|_| !image.arm64)
-        .flat_map(|&(start, _)| image.pointer_refs(start))
-        .collect();
-    if let Some(code) = image.code().filter(|_| !slots.is_empty()) {
-        let bytes = code.read(code.base, code.size).unwrap_or_default();
-        for at in memchr::memchr_iter(0xFF, &bytes[..bytes.len().saturating_sub(6)]) {
-            let rel = i32::from_le_bytes([bytes[at + 2], bytes[at + 3], bytes[at + 4], bytes[at + 5]]) as usize;
-            if matches!(bytes[at + 1], 0x15 | 0x25) && slots.contains(&(code.base + at + 6).wrapping_add(rel)) {
-                sites.push(code.base + at);
-            }
-        }
-    }
+    sites.extend(
+        closers
+            .iter()
+            .flat_map(|&(start, _)| image.through_slots(start, Branch::CallOrJump)),
+    );
     let mut matches: Vec<usize> = sites
         .into_iter()
         .filter_map(|site| image.function_bounds(site))

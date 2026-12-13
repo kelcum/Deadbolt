@@ -251,11 +251,29 @@ pub fn has_visible_slot(slot: &str) -> bool {
 }
 
 pub fn visible_for_slot(slot: &str) -> Vec<ExtensionEntry> {
-    if !has_visible_slot(slot) {
-        return Vec::new();
+    let [found] = visible_matching([slot], |_| true);
+    found
+}
+
+/// The visible entries of each of `slots` that pass `keep`, in registry order, from one registry read.
+/// `keep` runs under the read lock, so it must not call back into the registry or into Phoenix.
+pub fn visible_matching<const N: usize>(
+    slots: [&str; N],
+    keep: impl Fn(&ExtensionEntry) -> bool,
+) -> [Vec<ExtensionEntry>; N] {
+    let mut found = std::array::from_fn(|_| Vec::new());
+    if !slots.iter().any(|slot| has_visible_slot(slot)) {
+        return found;
     }
     let reg = REGISTRY.read().unwrap_or_else(|e| e.into_inner());
-    reg.iter().filter(|e| e.slot == slot && !e.hidden).cloned().collect()
+    for entry in reg.iter().filter(|e| !e.hidden) {
+        if let Some(index) = slots.iter().position(|slot| entry.slot == *slot) {
+            if keep(entry) {
+                found[index].push(entry.clone());
+            }
+        }
+    }
+    found
 }
 
 /// Extract a trailing 17..=20-digit Discord snowflake from an extension `id` such as
@@ -345,11 +363,56 @@ pub fn counts() -> Value {
 mod tests {
     use super::*;
 
+    struct Registered(&'static str);
+
+    impl Drop for Registered {
+        fn drop(&mut self) {
+            set_hidden("chat_button", self.0, "silent-btn", false);
+            clear_owner(self.0);
+        }
+    }
+
     #[test]
-    fn registers_queries_and_cleans_up_ui_extensions() {
+    fn one_read_of_several_slots_finds_the_visible_entries_of_each() {
         let _lock = crate::api::settings_model::tests::LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let owner = "ExtMatchPlugin";
+        for (slot, id) in [
+            ("message_decoration", "keep-a"),
+            ("nickname_icon", "keep-b"),
+            ("message_decoration", "drop-c"),
+            ("message_popover", "keep-d"),
+            ("chat_button", "keep-e"),
+            ("message_decoration", "keep-f"),
+        ] {
+            register(owner, slot, "", id, json!({})).unwrap();
+        }
+        set_hidden("message_decoration", owner, "keep-f", true);
+        let slots = [
+            "message_decoration",
+            "nickname_icon",
+            "message_accessory",
+            "message_popover",
+        ];
+        let keep = |e: &ExtensionEntry| e.owner == owner && e.id.starts_with("keep");
+        let names = |entries: &[ExtensionEntry]| entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+
+        let found = visible_matching(slots, keep);
+        assert_eq!(names(&found[0]), ["keep-a"]);
+        assert_eq!(names(&found[1]), ["keep-b"]);
+        assert!(found[2].is_empty());
+        assert_eq!(names(&found[3]), ["keep-d"]);
+
+        set_hidden("message_decoration", owner, "keep-f", false);
+        clear_owner(owner);
+        assert!(visible_matching(slots, keep).iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn registers_queries_and_cleans_up_ui_extensions() {
+        let _home = crate::api::settings_model::tests::Home::new("extensions");
+        let _registered = Registered("ExtTestPlugin");
         register(
             "ExtTestPlugin",
             "context_menu",

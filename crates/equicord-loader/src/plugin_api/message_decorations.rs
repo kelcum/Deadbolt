@@ -10,6 +10,7 @@
 
 use core::ffi::c_void;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -19,7 +20,9 @@ use serde_json::json;
 use crate::components::gpui::{self, Gpui};
 use crate::utils::arguments::Abi;
 use crate::utils::arm64::{self, Ins};
+use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
 use crate::utils::image::Image;
+use crate::utils::sys::is_plausible_ptr;
 
 static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROW_THEME_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -33,6 +36,12 @@ const MAX_DECORATIONS: usize = 6;
 const MAX_NICKNAME_ICONS: usize = 4;
 const MAX_ACCESSORIES: usize = 4;
 const ROW_ID_SLOTS: usize = 1024;
+const ROW_SLOTS: [&str; 4] = [
+    "message_decoration",
+    "nickname_icon",
+    "message_accessory",
+    "message_popover",
+];
 
 static ROW_MSG_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
 static ROW_CH_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
@@ -566,17 +575,14 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
 const ROW_THEME_RCBOX_SIZE: usize = 0x170;
 
 fn hash_row_theme_non_palette(orig_rc: *const u8, pal_off: usize, sec_off: usize, flag1_off: usize) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h = FNV1A_64_OFFSET;
     let mut feed = |start: usize, end: usize| {
         if end <= start {
             return;
         }
         // SAFETY: `orig_rc` is a live `RcBox<MessageRowTheme>` of size `ROW_THEME_SIZE`.
         let slice = unsafe { core::slice::from_raw_parts(orig_rc.add(start), end - start) };
-        for &b in slice {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
+        h = fnv1a_64(h, slice);
     };
     feed(0x10, pal_off);
     feed(sec_off + 0x10, flag1_off);
@@ -722,28 +728,62 @@ fn on_message_slot_right_click(arg: &'static str, _app: *mut c_void) {
     dispatch_message_slot_event("equicord:extension-context", arg);
 }
 
-fn on_toggle_collapsed_deleted(arg: &'static str, app: *mut c_void) {
-    if let Ok(msg_id) = arg.parse::<u64>() {
-        crate::api::state::toggle_deleted_collapsed(msg_id);
-        Gpui::notify_current_view(app);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MessageId(u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ChannelId(NonZeroU64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RowClick {
+    message: MessageId,
+    channel: Option<ChannelId>,
+}
+
+impl RowClick {
+    fn of_row(message: MessageId, channel: u64) -> RowClick {
+        RowClick {
+            message,
+            channel: NonZeroU64::new(channel).map(ChannelId),
+        }
+    }
+
+    fn words(self) -> [u64; 2] {
+        [self.message.0, self.channel.map_or(0, |channel| channel.0.get())]
+    }
+
+    fn from_words([message, channel]: [u64; 2]) -> RowClick {
+        RowClick::of_row(MessageId(message), channel)
     }
 }
 
-fn on_edit_history_click(arg: &'static str, _app: *mut c_void) {
-    let mut parts = arg.split('\x1f');
-    let (Some(msg_id), Some(ch_id)) = (parts.next(), parts.next()) else {
-        return;
-    };
+fn attach_row_click(g: &Gpui, div: gpui::Div, click: RowClick, handler: fn([u64; 2], *mut c_void)) -> gpui::Div {
+    g.attach_left_click_ids(div, click.words(), handler)
+}
+
+fn on_toggle_collapsed_deleted(words: [u64; 2], app: *mut c_void) {
+    crate::api::state::toggle_deleted_collapsed(RowClick::from_words(words).message.0);
+    Gpui::notify_current_view(app);
+}
+
+fn on_edit_history_click(words: [u64; 2], _app: *mut c_void) {
+    crate::bridge::dispatch_event(
+        "equicord:extension-click",
+        edit_history_payload(RowClick::from_words(words)),
+    );
+}
+
+fn edit_history_payload(click: RowClick) -> serde_json::Value {
     let mut payload = json!({
         "slot": "message_edit_history",
         "owner": "MessageLogger",
         "id": "open-history-modal",
-        "messageId": msg_id,
+        "messageId": click.message.0.to_string(),
     });
-    if !ch_id.is_empty() && ch_id != "0" {
-        payload["channelId"] = json!(ch_id);
+    if let Some(channel) = click.channel {
+        payload["channelId"] = json!(channel.0.to_string());
     }
-    crate::bridge::dispatch_event("equicord:extension-click", payload);
+    payload
 }
 
 /// Split a diff segment's text into word/whitespace runs so GPUI `flex_wrap: Wrap` wraps
@@ -782,13 +822,7 @@ fn split_diff_chunks(text: &str) -> Vec<&str> {
 /// Build native GPUI inline edit history lines with exact Original Equicord `messageLogger.css`
 /// diff colors (`#85e89d` added green, `#f47068` removed red, 80% brightness unchanged gray)
 /// and a clickable `(edited)` marker opening `HistoryModal`.
-fn render_edit_history_lines(
-    g: &Gpui,
-    lines: &[crate::api::state::EditHistoryLine],
-    row_msg_id: u64,
-    row_ch_id: u64,
-) -> gpui::Div {
-    let click_arg = intern(&format!("{row_msg_id}\x1f{row_ch_id}"));
+fn render_edit_history_lines(g: &Gpui, lines: &[crate::api::state::EditHistoryLine], click: RowClick) -> gpui::Div {
     let mut col = g.style(g.flex_col(g.flex(g.div())), |style| {
         style.width(1.0);
         style.px::<1>(style.layout.padding + 24, 72.0); // align with message body column
@@ -833,18 +867,13 @@ fn render_edit_history_lines(
                 style.px::<4>(style.layout.corner_radii, 3.0);
             });
             let marker = g.hover_background(marker, [0.0, 0.0, 1.0, 0.06]);
-            let marker = g.attach_left_click(marker, click_arg, on_edit_history_click);
+            let marker = attach_row_click(g, marker, click, on_edit_history_click);
             let marker = g.child(marker, g.text(suffix_label, 12.0, 400.0, [0.61, 0.06, 0.56, 1.0]));
             row = g.child(row, marker);
         }
         col = g.child(col, row);
     }
     col
-}
-
-#[inline]
-fn is_plausible_ptr(addr: usize) -> bool {
-    (0x10000..0x0001_0000_0000_0000).contains(&addr) && (addr & 7) == 0
 }
 
 /// Wrap an `AnyElement` inside a collapsed 0x0 `overflow: Hidden` / `opacity: 0` `Div`
@@ -975,11 +1004,6 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
     if orig[0] == 0 {
         return;
     }
-    let all_decorations = crate::plugin_api::extensions::visible_for_slot("message_decoration");
-    let all_nickname_icons = crate::plugin_api::extensions::visible_for_slot("nickname_icon");
-    let all_accessories = crate::plugin_api::extensions::visible_for_slot("message_accessory");
-    let all_popovers = crate::plugin_api::extensions::visible_for_slot("message_popover");
-
     // Extract this row's own message & channel snowflakes from `MessageRow` (`self + 0x7d0`).
     let (row_msg_id, row_ch_id) = extract_row_ids(row_self);
 
@@ -993,7 +1017,6 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
         }
         if ov.deleted && ov.collapsed && !ov.collapsed_expanded {
             let g = Gpui;
-            let toggle_arg = intern(&row_msg_id.to_string());
             let mut bar = g.style(g.flex(g.div()), |style| {
                 style.width(1.0);
                 style.px::<1>(style.layout.padding + 24, 72.0);
@@ -1003,7 +1026,12 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
                 style.put(style.layout.align_items, 4u8);
             });
             bar = g.hover_background(bar, [0.0, 0.0, 1.0, 0.04]);
-            bar = g.attach_left_click(bar, toggle_arg, on_toggle_collapsed_deleted);
+            bar = attach_row_click(
+                &g,
+                bar,
+                RowClick::of_row(MessageId(row_msg_id), row_ch_id),
+                on_toggle_collapsed_deleted,
+            );
             bar = g.child(bar, g.text("1 deleted message", 13.0, 500.0, [0.0, 0.85, 0.61, 0.9]));
             bar = g.child(bar, g.text("— Show message", 13.0, 400.0, [0.61, 0.06, 0.62, 1.0]));
             let mut wrap = g.style(g.flex_col(g.flex(g.div())), |style| {
@@ -1025,11 +1053,10 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
             || (ov.deleted && !ov.highlight_hidden && ov.delete_style == "overlay")
     });
 
-    if all_decorations.is_empty()
-        && all_nickname_icons.is_empty()
-        && all_accessories.is_empty()
-        && all_popovers.is_empty()
-        && !has_visual_override
+    if !has_visual_override
+        && !ROW_SLOTS
+            .iter()
+            .any(|slot| crate::plugin_api::extensions::has_visible_slot(slot))
     {
         return;
     }
@@ -1045,32 +1072,17 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
         String::new()
     };
     let row_author_str = if row_msg_id != 0 && row_ch_id != 0 {
-        crate::api::state::query("message", &row_ch_str, &row_msg_str)["author"]["id"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned()
+        crate::api::state::message_author(&row_ch_str, &row_msg_str).unwrap_or_default()
     } else {
         String::new()
     };
     let row_author_id = row_author_str.parse::<u64>().unwrap_or(0);
 
-    let decorations: Vec<_> = all_decorations
-        .into_iter()
-        .filter(|e| entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str))
-        .collect();
-    let nickname_icons: Vec<_> = all_nickname_icons
-        .into_iter()
-        .filter(|e| entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str))
-        .filter(|e| !decorations.iter().any(|d| d.owner == e.owner && d.id == e.id))
-        .collect();
-    let accessories: Vec<_> = all_accessories
-        .into_iter()
-        .filter(|e| entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str))
-        .collect();
-    let popovers: Vec<_> = all_popovers
-        .into_iter()
-        .filter(|e| entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str))
-        .collect();
+    let [decorations, mut nickname_icons, accessories, popovers] =
+        crate::plugin_api::extensions::visible_matching(ROW_SLOTS, |e| {
+            entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str)
+        });
+    nickname_icons.retain(|e| !decorations.iter().any(|d| d.owner == e.owner && d.id == e.id));
     if decorations.is_empty()
         && nickname_icons.is_empty()
         && accessories.is_empty()
@@ -1258,7 +1270,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
             if !ov.edit_lines.is_empty() {
                 outer = g.child(
                     outer,
-                    render_edit_history_lines(&g, &ov.edit_lines, row_msg_id, row_ch_id),
+                    render_edit_history_lines(&g, &ov.edit_lines, RowClick::of_row(MessageId(row_msg_id), row_ch_id)),
                 );
             }
             if ov.content.is_some() || ov.embed_title.is_some() || ov.embed_description.is_some() {
@@ -1628,6 +1640,67 @@ mod tests {
             meta,
             hidden: false,
         }
+    }
+
+    #[test]
+    fn a_row_click_comes_back_from_its_listener_words_unchanged() {
+        let with_channel = RowClick {
+            message: MessageId(1234),
+            channel: NonZeroU64::new(5678).map(ChannelId),
+        };
+        assert_eq!(with_channel.words(), [1234, 5678]);
+        assert_eq!(RowClick::from_words([1234, 5678]), with_channel);
+        let without_channel = RowClick {
+            message: MessageId(1234),
+            channel: None,
+        };
+        assert_eq!(without_channel.words(), [1234, 0]);
+        assert_eq!(RowClick::from_words([1234, 0]), without_channel);
+    }
+
+    #[test]
+    fn edit_history_click_names_the_message_and_its_channel() {
+        assert_eq!(
+            edit_history_payload(RowClick::of_row(MessageId(1234), 5678)),
+            json!({
+                "slot": "message_edit_history",
+                "owner": "MessageLogger",
+                "id": "open-history-modal",
+                "messageId": "1234",
+                "channelId": "5678",
+            })
+        );
+        assert_eq!(
+            edit_history_payload(RowClick::of_row(MessageId(1234), 0)),
+            json!({
+                "slot": "message_edit_history",
+                "owner": "MessageLogger",
+                "id": "open-history-modal",
+                "messageId": "1234",
+            })
+        );
+        assert_eq!(
+            edit_history_payload(RowClick::of_row(MessageId(1_300_000_000_000_000_001), 0)),
+            json!({
+                "slot": "message_edit_history",
+                "owner": "MessageLogger",
+                "id": "open-history-modal",
+                "messageId": "1300000000000000001",
+            })
+        );
+        assert_eq!(
+            edit_history_payload(RowClick::of_row(
+                MessageId(1_300_000_000_000_000_001),
+                1_300_000_000_000_000_003
+            )),
+            json!({
+                "slot": "message_edit_history",
+                "owner": "MessageLogger",
+                "id": "open-history-modal",
+                "messageId": "1300000000000000001",
+                "channelId": "1300000000000000003",
+            })
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
+import { timestampFromSnowflake } from "../shared/snowflake";
+
 const { OptionType, definePlugin, definePluginSettings, stores, ui, native } = equicord;
 
-const DISCORD_EPOCH = 1420070400000n;
 const DISCORD_KT_DELAY = 1471228928;
 const TROLL_LIMIT = 2 * 60 * 1000;
 const MAX_TRACKED = 500;
@@ -20,7 +21,7 @@ const latencyCache = new Map<string, LatencyRecord>();
 function snowflakeToMs(id: unknown): number | null {
     if (typeof id !== "string" || !/^\d{17,20}$/.test(id)) return null;
     try {
-        return Number((BigInt(id) >> 22n) + DISCORD_EPOCH);
+        return timestampFromSnowflake(id);
     } catch {
         return null;
     }

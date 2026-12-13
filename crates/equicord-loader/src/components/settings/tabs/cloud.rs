@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use super::plugins::intern;
 use crate::api::rest::{self, Response};
 use crate::api::settings_model::{self, Literal, TOGGLES};
-use crate::api::{datastore, gateway, styles};
+use crate::api::{datastore, gateway, local_net, styles};
 use crate::components::artwork;
 use crate::components::gpui::{Ask, Choice, Div, Gpui, SharedString};
 use crate::plugin_api::notifications;
@@ -126,7 +126,7 @@ fn url() -> String {
 }
 
 // The scheme and host Equicord keys secrets and API versions by, like URL.origin.
-// Allows https:// for any host, plus http:// for loopback (localhost / 127.0.0.1 / [::1])
+// Allows https:// for any host, plus http:// that local_net::is_loopback_http_url accepts,
 // so self-hosted cloud instances can be tested locally.
 fn origin(url: &str) -> Option<&str> {
     let (rest, is_http) = if let Some(rest) = url.strip_prefix("https://") {
@@ -160,11 +160,8 @@ fn origin(url: &str) -> Option<&str> {
     if hostname.is_empty() {
         return None;
     }
-    if is_http {
-        let loopback = hostname.eq_ignore_ascii_case("localhost") || hostname == "127.0.0.1" || hostname == "::1";
-        if !loopback {
-            return None;
-        }
+    if is_http && !local_net::is_loopback_http_url(url) {
+        return None;
     }
     Some(&url[..url.len() - rest.len() + host.len()])
 }
@@ -1192,7 +1189,7 @@ pub fn render(g: &Gpui) -> Div {
         reauthorize,
     );
     page = g.child(page, row);
-    if INVALID.load(Ordering::Relaxed) {
+    if INVALID.load(Ordering::Relaxed) || current_origin.is_none() {
         page = g.child(page, g.text("Invalid URL", 14.0, 0.0, RED));
     }
 
@@ -1451,6 +1448,13 @@ mod tests {
             "https://a b/",
         ] {
             assert_eq!(super::origin(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn plain_http_origins_are_loopback_only() {
+        for &(url, expected) in crate::api::local_net::LOOPBACK_HTTP_CASES {
+            assert_eq!(super::origin(url).is_some(), expected, "{url}");
         }
     }
 

@@ -428,33 +428,61 @@ pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
     })
 }
 
+macro_rules! gateway_ops {
+    ($($op:ident = $code:literal => $name:literal,)*) => {
+        #[derive(Clone, Copy)]
+        #[repr(u8)]
+        pub enum GatewayOp {
+            $($op = $code,)*
+        }
+
+        impl GatewayOp {
+            pub fn from_code(code: u8) -> Option<GatewayOp> {
+                match code {
+                    $($code => Some(GatewayOp::$op),)*
+                    _ => None,
+                }
+            }
+
+            fn name(self) -> &'static str {
+                match self {
+                    $(GatewayOp::$op => $name,)*
+                }
+            }
+        }
+    };
+}
+
+gateway_ops! {
+    Heartbeat = 1 => "HEARTBEAT",
+    Identify = 2 => "IDENTIFY",
+    PresenceUpdate = 3 => "PRESENCE_UPDATE",
+    VoiceStateUpdate = 4 => "VOICE_STATE_UPDATE",
+    VoiceServerPing = 5 => "VOICE_SERVER_PING",
+    Resume = 6 => "RESUME",
+    RequestGuildMembers = 8 => "REQUEST_GUILD_MEMBERS",
+    CallConnect = 13 => "CALL_CONNECT",
+    LazyRequest = 14 => "LAZY_REQUEST",
+    StreamCreate = 18 => "STREAM_CREATE",
+    StreamDelete = 19 => "STREAM_DELETE",
+    StreamWatch = 20 => "STREAM_WATCH",
+    StreamPing = 21 => "STREAM_PING",
+    StreamSetPaused = 22 => "STREAM_SET_PAUSED",
+    RequestForumUnreads = 28 => "REQUEST_FORUM_UNREADS",
+    RemoteCommand = 30 => "REMOTE_COMMAND",
+    RequestSoundboardSounds = 31 => "REQUEST_SOUNDBOARD_SOUNDS",
+    RequestLastMessages = 34 => "REQUEST_LAST_MESSAGES",
+    SearchRecentMembers = 35 => "SEARCH_RECENT_MEMBERS",
+    GuildSubscriptionsBulk = 37 => "GUILD_SUBSCRIPTIONS_BULK",
+    GuildChannelsResync = 38 => "GUILD_CHANNELS_RESYNC",
+    RequestChannelMemberCount = 39 => "REQUEST_CHANNEL_MEMBER_COUNT",
+    UpdateTimeSpentSessionId = 41 => "UPDATE_TIME_SPENT_SESSION_ID",
+}
+
+pub const UNKNOWN_OP: &str = "UNKNOWN";
+
 pub fn op_name(op: u8) -> &'static str {
-    match op {
-        1 => "HEARTBEAT",
-        2 => "IDENTIFY",
-        3 => "PRESENCE_UPDATE",
-        4 => "VOICE_STATE_UPDATE",
-        5 => "VOICE_SERVER_PING",
-        6 => "RESUME",
-        8 => "REQUEST_GUILD_MEMBERS",
-        13 => "CALL_CONNECT",
-        14 => "LAZY_REQUEST",
-        18 => "STREAM_CREATE",
-        19 => "STREAM_DELETE",
-        20 => "STREAM_WATCH",
-        21 => "STREAM_PING",
-        22 => "STREAM_SET_PAUSED",
-        28 => "REQUEST_FORUM_UNREADS",
-        30 => "REMOTE_COMMAND",
-        31 => "REQUEST_SOUNDBOARD_SOUNDS",
-        34 => "REQUEST_LAST_MESSAGES",
-        35 => "SEARCH_RECENT_MEMBERS",
-        37 => "GUILD_SUBSCRIPTIONS_BULK",
-        38 => "GUILD_CHANNELS_RESYNC",
-        39 => "REQUEST_CHANNEL_MEMBER_COUNT",
-        41 => "UPDATE_TIME_SPENT_SESSION_ID",
-        _ => "UNKNOWN",
-    }
+    GatewayOp::from_code(op).map_or(UNKNOWN_OP, GatewayOp::name)
 }
 
 pub fn has_outbound_listeners() -> bool {

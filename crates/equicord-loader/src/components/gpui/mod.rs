@@ -2,6 +2,7 @@ pub(crate) mod locate;
 #[cfg(windows)]
 pub(crate) mod menu_navigation;
 mod modal;
+mod scroll_offset;
 mod widgets;
 
 use core::ffi::c_void;
@@ -27,6 +28,7 @@ pub use modal::{
     close_view_modal, open_custom_view_modal, open_plugin_confirm, open_plugin_info, prepare_modals, redraw_view,
     remember_workspace, set_view_modal_meta, Ask, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL,
 };
+pub(crate) use scroll_offset::ScrollOffset;
 pub use widgets::Choice;
 #[cfg(windows)]
 pub(crate) use widgets::MenuMark;
