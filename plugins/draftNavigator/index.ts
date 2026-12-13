@@ -121,6 +121,7 @@ definePlugin({
         if (!active) return;
         drafts = normalizeDrafts(saved);
         removeChatButton = ui.chatButtons.add("draft-navigator", {
+            chat: "any",
             icon: "icons/ClipboardList.svg",
             tooltip: "Draft Navigator",
             onClick() {

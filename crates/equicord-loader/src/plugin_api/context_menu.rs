@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
+use iced_x86::{Code, Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use serde_json::json;
 
 use crate::api::SharedString;
@@ -84,6 +84,7 @@ const LEYLINE_ID_PREFIX: &str = "equicord-menu-";
 
 static MENU_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static MENU_EXTEND_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static TEXTAREA_MENU: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
 static GUILD_CLICK_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
@@ -391,6 +392,10 @@ unsafe extern "C-unwind" fn on_menu_click(action: *const MenuAction, _window: *m
         }
         return;
     }
+    if act.owner == crate::plugin_api::chat_buttons::MENU_OWNER {
+        crate::plugin_api::chat_buttons::toggle(act.id);
+        return;
+    }
     let mut payload = json!({
         "slot": "context_menu",
         "target": act.target,
@@ -661,6 +666,7 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
     }
     if has("Spellcheck")
         || has("Add to Dictionary")
+        || has("Send Message Button")
         || (has("Paste") && (has("Cut") || has("Copy") || has("Select All")))
     {
         return Some("textarea-context");
@@ -2398,6 +2404,65 @@ fn locate_extend_iter_x86(image: &Image, message: usize, entry_size: usize) -> R
 }
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn locate_textarea_x86(image: &Image, grow_one: usize) -> Result<(usize, usize), String> {
+    let builder = unique_intersection(image, b"TEXTAREA_ACTIONS_SUBMIT_BUTTON", b"paste-as-plain-text")
+        .ok_or("text area menu builder not unique")?;
+    let (start, end) = image
+        .function_bounds(builder)
+        .ok_or("text area menu builder bounds unavailable")?;
+    let bytes = image
+        .read(start, end - start)
+        .ok_or("text area menu code unavailable")?;
+    let code: Vec<Instruction> = Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+        .into_iter()
+        .collect();
+    let arg = match crate::utils::arguments::abi(image) {
+        Ok(crate::utils::arguments::Abi::Win64) => Register::RCX,
+        _ => Register::RDI,
+    };
+    let call_target = |ins: &Instruction| match ins.code() {
+        Code::Call_rel32_64 => Some(ins.near_branch_target() as usize),
+        Code::Call_rm64 if ins.memory_base() == Register::RIP => {
+            image.read_uint(ins.memory_displacement64() as usize, 8)
+        }
+        _ => None,
+    };
+    let frame = |ins: &Instruction| {
+        matches!(ins.memory_base(), Register::RBP | Register::RSP) && ins.memory_index() == Register::None
+    };
+    // The root menu's rows are the vector the builder grows one row at a time.
+    let rows: HashSet<u64> = code
+        .windows(2)
+        .filter(|pair| {
+            pair[0].mnemonic() == Mnemonic::Lea
+                && pair[0].op0_register() == arg
+                && frame(&pair[0])
+                && call_target(&pair[1]) == Some(grow_one)
+        })
+        .map(|pair| pair[0].memory_displacement64())
+        .collect();
+    let mut sites = code.iter().enumerate().filter_map(|(index, call)| {
+        let target = call_target(call)?;
+        let window = &code[index.checked_sub(8)?..index];
+        let at = window.iter().position(|store| {
+            store.code() == Code::Mov_rm64_r64 && store.memory_base() == arg && store.memory_displacement64() == 16
+        })?;
+        let len = window[..at]
+            .iter()
+            .rev()
+            .find(|load| load.code() == Code::Mov_r64_rm64 && load.op0_register() == window[at].op1_register())?;
+        (frame(len) && rows.contains(&len.memory_displacement64().wrapping_sub(16)))
+            .then_some((call.ip() as usize, target))
+    });
+    let found = sites
+        .next()
+        .filter(|_| sites.next().is_none())
+        .ok_or("text area menu rows not handed to one call")?;
+    crate::utils::arguments::forwards(image, found.1, 1).map_err(|err| err.describe("text area menu"))?;
+    Ok(found)
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn extend_takes_iter(image: &Image, extend: usize, entry_size: usize) -> bool {
     // The wrapper that takes a Vec turns its length into an end pointer, the inner function gets that pointer.
     !image.read(extend, 0x40).is_some_and(|body| {
@@ -3760,6 +3825,15 @@ extern "C-unwind" fn eq_menu_extend_x86(dst: Rows, src: Rows, from: usize) {
 }
 
 #[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn eq_textarea_menu_x86(entries: Rows) -> usize {
+    transform_menu_vec_inner(entries);
+    // SAFETY: set before the call site is patched.
+    let original: extern "C-unwind" fn(Rows) -> usize =
+        unsafe { core::mem::transmute(TEXTAREA_MENU.load(Ordering::Acquire)) };
+    original(entries)
+}
+
+#[cfg(target_arch = "x86_64")]
 extern "C-unwind" fn eq_menu_from_entries_x86(out: Rows, entries: Rows) -> Rows {
     transform_menu_vec_inner(entries);
     // SAFETY: set before the entry is patched.
@@ -3891,6 +3965,18 @@ pub fn install(image: &Image) -> String {
     if let (Ok(found), true) = (header, HEADER_CLICK_TRAMP.load(Ordering::Acquire) != 0) {
         let _ = HEADER.set(found);
     }
+    let textarea = locate_textarea_x86(image, grow_one).and_then(|(site, target)| {
+        let detour = eq_textarea_menu_x86 as *const () as usize;
+        crate::utils::hook::replace_direct_call(image, site, target, detour, || {
+            TEXTAREA_MENU.store(target, Ordering::Release);
+            Ok(())
+        })?;
+        Ok(site)
+    });
+    hooked.push(match textarea {
+        Ok(at) => format!("textarea={:#x}", at - image.base),
+        Err(err) => format!("textarea off: {err}"),
+    });
     format!(
         "context_menu: hooked [{}] (grow={:#x}, item_new={:#x})",
         hooked.join(", "),
@@ -4214,6 +4300,24 @@ mod tests {
             pins.address("header.row_new", header.row_new);
             pins.pin("header.row_size", Size(header.size));
             pins.pin("header.icon_offset", Offset(header.icon));
+        }
+    }
+
+    #[test]
+    fn locates_the_text_area_menu() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            if image.arm64 {
+                continue;
+            }
+            let message = locate_builders_x86(&image)[0].1.clone().unwrap();
+            let (grow_one, _, _) = locate_rows_x86(&image, message).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let (site, menu) = locate_textarea_x86(&image, grow_one).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let mut pins = Pins::open(&image, "text_area_menu");
+            pins.address("site", site);
+            pins.address("menu", menu);
         }
     }
 

@@ -366,7 +366,7 @@ pub fn self_test() -> String {
     }
 }
 
-/// Replace a validated Win64 direct call with a relay to the supplied function.
+/// Replace a validated direct call, or an x86-64 call through a pointer, with a relay to the supplied function.
 pub fn replace_direct_call(
     image: &crate::utils::image::Image,
     site: usize,
@@ -374,22 +374,48 @@ pub fn replace_direct_call(
     detour: usize,
     initialize: impl FnOnce() -> Result<(), &'static str>,
 ) -> Result<(), String> {
-    use iced_x86::{Code, Decoder, DecoderOptions};
-    let bytes = image.read(site, 5).ok_or("call site is outside the image")?;
-    let call = Decoder::with_ip(64, bytes, site as u64, DecoderOptions::NONE).decode();
-    if call.code() != Code::Call_rel32_64 || call.near_branch_target() as usize != original {
-        return Err("direct call changed".into());
-    }
-    let relay = crate::utils::sys::alloc_exec_near(site, 14);
-    if relay == 0 {
-        return Err("call relay allocation failed".into());
-    }
-    let offset = i32::try_from(relay as isize - (site + 5) as isize).map_err(|_| "call relay out of range")?;
-    let mut jump = [0; 14];
-    jump[..2].copy_from_slice(&[0xff, 0x25]);
-    jump[6..].copy_from_slice(&detour.to_le_bytes());
-    let mut patch = [0xe8, 0, 0, 0, 0];
-    patch[1..].copy_from_slice(&offset.to_le_bytes());
+    #[cfg(target_arch = "x86_64")]
+    let (relay, jump, patch) = {
+        use iced_x86::{Code, Decoder, DecoderOptions, Register};
+        let bytes = image.read(site, 6).ok_or("call site is outside the image")?;
+        let call = Decoder::with_ip(64, bytes, site as u64, DecoderOptions::NONE).decode();
+        let direct = call.code() == Code::Call_rel32_64 && call.near_branch_target() as usize == original;
+        let through_pointer = call.code() == Code::Call_rm64
+            && call.memory_base() == Register::RIP
+            && image.read_uint(call.memory_displacement64() as usize, 8) == Some(original);
+        if !direct && !through_pointer {
+            return Err("direct call changed".into());
+        }
+        let relay = crate::utils::sys::alloc_exec_near(site, 14);
+        if relay == 0 {
+            return Err("call relay allocation failed".into());
+        }
+        let offset = i32::try_from(relay as isize - (site + 5) as isize).map_err(|_| "call relay out of range")?;
+        let mut jump = vec![0; 14];
+        jump[..2].copy_from_slice(&[0xff, 0x25]);
+        jump[6..].copy_from_slice(&detour.to_le_bytes());
+        let mut patch = vec![0xe8, 0, 0, 0, 0, 0x90];
+        patch[1..5].copy_from_slice(&offset.to_le_bytes());
+        patch.truncate(call.len());
+        (relay, jump, patch)
+    };
+    #[cfg(target_arch = "aarch64")]
+    let (relay, jump, patch) = {
+        let word = image.read_uint(site, 4).ok_or("call site is outside the image")?;
+        if crate::utils::arm64::decode(word as u32, site) != crate::utils::arm64::Ins::Bl(original) {
+            return Err("direct call changed".into());
+        }
+        let relay = crate::utils::sys::alloc_exec_near(site, 16);
+        if relay == 0 {
+            return Err("call relay allocation failed".into());
+        }
+        let call = crate::utils::arm64::encode_b(site, relay).ok_or("call relay out of range")? | 0x8000_0000;
+        let jump: Vec<u8> = aarch64::abs_jmp(detour as u64)
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        (relay, jump, call.to_le_bytes().to_vec())
+    };
     initialize()?;
     // SAFETY: relay is newly allocated. The caller installs during startup and the original
     // five-byte instruction and destination have been checked above.

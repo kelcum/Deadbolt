@@ -127,6 +127,7 @@ definePlugin({
 
     start() {
         removeBtn = ui.chatButtons.add("send-timestamp", {
+            chat: "any",
             icon: "icons/Calendar.svg",
             label: "Insert Timestamp",
             tooltip: "Insert Timestamp",

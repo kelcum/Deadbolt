@@ -239,6 +239,7 @@ extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
     if ch_tag == 1 {
         crate::plugin_api::extensions::record_active_channel(ch_id);
     }
+    crate::plugin_api::chat_buttons::MAIN_CHANNEL.store(if ch_tag == 1 { ch_id } else { 0 }, Ordering::Relaxed);
     if out.is_null() || !gpui::is_ready() {
         return;
     }

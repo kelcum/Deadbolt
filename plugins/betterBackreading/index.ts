@@ -99,6 +99,7 @@ function syncButton(): void {
     }
     const active = settings.store.channelOpenScrollMode !== "default";
     removeBtn = ui.chatButtons.add(BUTTON_ID, {
+        chat: "any",
         icon: "icons/Clock.svg",
         tooltip: openingPosition(),
         label: "Channel Opening Position",

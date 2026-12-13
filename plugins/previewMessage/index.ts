@@ -27,6 +27,7 @@ definePlugin({
 
     start() {
         removeBtn = ui.chatButtons.add("preview-message", {
+            chat: "any",
             icon: "icons/Eye.svg",
             tooltip: "Preview Message",
             color: "default",

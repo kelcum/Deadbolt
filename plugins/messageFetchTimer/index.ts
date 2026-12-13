@@ -95,6 +95,7 @@ function syncChatButton(): void {
     if (!running) return;
     if (settings.store.showIcon && !removeChatButton) {
         removeChatButton = ui.chatButtons.add("message-fetch-timer", {
+            chat: "main",
             icon: "icons/Clock.svg",
             label: "Fetch Time",
             tooltip: "Measure message fetch latency for this channel",

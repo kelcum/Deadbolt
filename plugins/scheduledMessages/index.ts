@@ -428,6 +428,7 @@ definePlugin({
         running = true;
         cleanups.push(
             ui.chatButtons.add("scheduled-messages-toggle", {
+                chat: "main",
                 icon: "icons/Calendar.svg",
                 label: "Schedule Message",
                 tooltip: scheduleMode

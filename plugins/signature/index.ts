@@ -70,6 +70,7 @@ function syncSlots(override?: { showIcon?: boolean; contextMenu?: boolean; }) {
     const contextMenu = override?.contextMenu ?? settings.store.contextMenu;
     if (showIcon && !removeButton) {
         removeButton = ui.chatButtons.add("signature", {
+            chat: "main",
             ...buttonState(),
             onClick: () => toggle(),
         });

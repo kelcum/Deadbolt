@@ -388,6 +388,7 @@ definePlugin({
         shownDeeplQuotaToast = false;
         removeSlots.push(
             ui.chatButtons.add(BUTTON_ID, {
+                chat: "main",
                 ...buttonState(),
                 onClick() {
                     const active = settings.store.autoTranslate;

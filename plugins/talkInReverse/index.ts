@@ -23,6 +23,7 @@ definePlugin({
     start() {
         enabled = true;
         removeChatButton = ui.chatButtons.add(BUTTON_ID, {
+            chat: "main",
             ...buttonMeta(),
             onClick() {
                 enabled = !enabled;

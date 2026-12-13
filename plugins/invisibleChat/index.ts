@@ -180,6 +180,7 @@ definePlugin({
     start() {
         cleanups.push(
             ui.chatButtons.add("invisible-chat", {
+                chat: "main",
                 icon: "icons/Lock.svg",
                 tooltip: "Encrypt Message",
                 onClick({ channelId }) {

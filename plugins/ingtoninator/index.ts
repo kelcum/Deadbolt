@@ -32,6 +32,7 @@ function syncButton() {
     if (!running) return;
     if (settings.store.showIcon && !removeButton) {
         removeButton = ui.chatButtons.add("ingtoninator", {
+            chat: "main",
             ...buttonState(),
             onClick() {
                 settings.store.isEnabled = !settings.store.isEnabled;

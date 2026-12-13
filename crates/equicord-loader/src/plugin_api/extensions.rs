@@ -175,6 +175,10 @@ pub fn register(owner: &str, slot: &str, target: &str, id: &str, meta: Value) ->
         hidden,
     });
     recompute_active_slots(&reg);
+    drop(reg);
+    if slot == "chat_button" {
+        crate::plugin_api::chat_buttons::sync_menu();
+    }
     Ok(())
 }
 
@@ -185,6 +189,10 @@ pub fn unregister(owner: &str, slot: &str, target: &str, id: &str) -> bool {
     let changed = reg.len() != before;
     if changed {
         recompute_active_slots(&reg);
+    }
+    drop(reg);
+    if changed && slot == "chat_button" {
+        crate::plugin_api::chat_buttons::sync_menu();
     }
     changed
 }
@@ -224,6 +232,8 @@ pub fn clear_owner(owner: &str) {
     reg.retain(|e| e.owner != owner);
     if reg.len() != before {
         recompute_active_slots(&reg);
+        drop(reg);
+        crate::plugin_api::chat_buttons::sync_menu();
     }
 }
 
@@ -244,6 +254,10 @@ pub fn set_hidden(slot: &str, owner: &str, id: &str, hidden: bool) {
         }
     }
     recompute_active_slots(&reg);
+    drop(reg);
+    if slot == "chat_button" {
+        crate::plugin_api::chat_buttons::sync_menu();
+    }
 }
 
 pub fn all_entries() -> Vec<ExtensionEntry> {

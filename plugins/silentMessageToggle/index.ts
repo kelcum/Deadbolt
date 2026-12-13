@@ -79,6 +79,7 @@ definePlugin({
     start() {
         if (settings.store.persistState !== "restarts") settings.store.silent = false;
         removeBtn = ui.chatButtons.add("silent-message", {
+            chat: "main",
             ...buttonState(),
             onClick({ channelId }) {
                 const sameChannel = !armedChannel || armedChannel === channelId;
