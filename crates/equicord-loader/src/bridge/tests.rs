@@ -4,6 +4,7 @@ use super::engine::Engine;
 use super::*;
 
 use crate::api::settings_model::tests::LOCK;
+use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
 
 struct Rig {
     engine: Engine,
@@ -448,9 +449,7 @@ fn plugin_meta_is_read_again_only_when_its_own_code_changes() {
 fn a_meta_entry_keyed_by_the_plugin_code_alone_is_not_used() {
     let mut rig = Rig::new();
     rig.loaded.push("TestMeta".to_owned());
-    let code_only = meta_code(4).bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    });
+    let code_only = fnv1a_64(FNV1A_64_OFFSET, meta_code(4).as_bytes());
     let mut cache = BTreeMap::from([(
         "TestMeta".to_owned(),
         MetaEntry {

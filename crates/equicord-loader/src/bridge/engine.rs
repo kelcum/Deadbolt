@@ -17,11 +17,12 @@ use crate::api::{rest, settings_model};
 use crate::patches::declared;
 use crate::plugin_api::audio_player;
 use crate::plugins::{self, Plugin};
+use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
 use crate::utils::image::Image;
 use crate::{home, log};
 
 const PRELUDE: &str = include_str!(concat!(env!("OUT_DIR"), "/prelude.min.js"));
-static PRELUDE_HASH: LazyLock<u64> = LazyLock::new(|| fnv1a(0xcbf2_9ce4_8422_2325, PRELUDE.as_bytes()));
+static PRELUDE_HASH: LazyLock<u64> = LazyLock::new(|| fnv1a_64(FNV1A_64_OFFSET, PRELUDE.as_bytes()));
 const TASK_LIMIT: Duration = Duration::from_secs(2);
 // How long past a time limit the jobs still queued keep being run.
 const FLUSH_LIMIT: Duration = Duration::from_millis(50);
@@ -202,14 +203,8 @@ fn fits(shared: &Shared, owner: &str, full_key: &str, raw_key: &str, value: &Val
     }
 }
 
-fn fnv1a(state: u64, bytes: &[u8]) -> u64 {
-    bytes.iter().fold(state, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
 fn meta_hash(code: &str) -> u64 {
-    fnv1a(*PRELUDE_HASH, code.as_bytes())
+    fnv1a_64(*PRELUDE_HASH, code.as_bytes())
 }
 
 fn storage_path(name: &str) -> PathBuf {

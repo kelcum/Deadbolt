@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::api::gateway::{self, Verdict};
+use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
 
 pub const PROCESS: &str = "equicord:audio";
 
@@ -205,10 +206,7 @@ pub fn process_bundled(name: &str, volume: f64) -> Option<Sound> {
 fn fetch(audio: &str) -> Result<PathBuf, String> {
     static STAGED: AtomicU64 = AtomicU64::new(1);
     let bundled = bundled(audio);
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bundled.unwrap_or(audio.as_bytes()) {
-        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
-    }
+    let hash = fnv1a_64(FNV1A_64_OFFSET, bundled.unwrap_or(audio.as_bytes()));
     let folder = crate::home().join("cache").join("audio");
     let file = |extension: &str| folder.join(format!("{hash:016x}.{extension}"));
     if let Some(found) = EXTENSIONS.into_iter().map(file).find(|path| path.exists()) {

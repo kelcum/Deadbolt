@@ -20,6 +20,7 @@ use serde_json::json;
 use crate::components::gpui::{self, Gpui};
 use crate::utils::arguments::Abi;
 use crate::utils::arm64::{self, Ins};
+use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
 use crate::utils::image::Image;
 use crate::utils::sys::is_plausible_ptr;
 
@@ -574,17 +575,14 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
 const ROW_THEME_RCBOX_SIZE: usize = 0x170;
 
 fn hash_row_theme_non_palette(orig_rc: *const u8, pal_off: usize, sec_off: usize, flag1_off: usize) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h = FNV1A_64_OFFSET;
     let mut feed = |start: usize, end: usize| {
         if end <= start {
             return;
         }
         // SAFETY: `orig_rc` is a live `RcBox<MessageRowTheme>` of size `ROW_THEME_SIZE`.
         let slice = unsafe { core::slice::from_raw_parts(orig_rc.add(start), end - start) };
-        for &b in slice {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
+        h = fnv1a_64(h, slice);
     };
     feed(0x10, pal_off);
     feed(sec_off + 0x10, flag1_off);

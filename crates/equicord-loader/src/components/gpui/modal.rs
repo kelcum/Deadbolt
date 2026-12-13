@@ -12,6 +12,7 @@ use crate::api::SharedStringRefusal;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
 use crate::utils::arm64::{Addressing, Ins};
+use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
 use crate::utils::image::{choose, Image, Survivors};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,11 +59,7 @@ struct IntlRecord {
 
 impl IntlRecord {
     const fn new(key: &'static str, text: &'static str) -> IntlRecord {
-        let (bytes, mut hash, mut at) = (key.as_bytes(), 0xcbf2_9ce4_8422_2325u64, 0);
-        while at < bytes.len() {
-            hash = (hash ^ bytes[at] as u64).wrapping_mul(0x0100_0000_01b3);
-            at += 1;
-        }
+        let hash = fnv1a_64(FNV1A_64_OFFSET, key.as_bytes());
         IntlRecord {
             key: key.as_ptr(),
             key_len: key.len(),

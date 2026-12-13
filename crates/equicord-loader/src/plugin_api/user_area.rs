@@ -21,6 +21,8 @@ use serde_json::{json, Value};
 
 use crate::api::settings_model;
 use crate::components::gpui::{self, Div, Gpui};
+#[cfg(target_os = "macos")]
+use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
 use crate::utils::image::Image;
 
 static USER_AREA_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -747,11 +749,7 @@ fn resolve_artwork_asset(url: &str) -> Option<&'static str> {
     if bytes.is_empty() {
         return None;
     }
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for b in url.as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
+    let hash = fnv1a_64(FNV1A_64_OFFSET, url.as_bytes());
     let ext = if bytes.starts_with(b"\x89PNG") { "png" } else { "jpg" };
     let path = intern(&format!("equicord/music/art-{hash:016x}.{ext}"));
     crate::components::artwork::add(path, Vec::leak(bytes));

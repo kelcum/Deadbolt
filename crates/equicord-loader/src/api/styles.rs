@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use crate::api::settings_model;
 use crate::home;
+use crate::utils::fnv::{fnv1a_64, FNV1A_64_OFFSET};
 
 const MAX_CSS_BYTES: usize = 2 << 20;
 pub const ENABLED_THEMES_KEY: &str = "enabledThemes";
@@ -138,11 +139,7 @@ fn online_cache_dir() -> PathBuf {
 }
 
 fn url_cache_file(url: &str) -> PathBuf {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in url.as_bytes() {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x100000001b3);
-    }
+    let h = fnv1a_64(FNV1A_64_OFFSET, url.as_bytes());
     online_cache_dir().join(format!("{h:016x}.css"))
 }
 
