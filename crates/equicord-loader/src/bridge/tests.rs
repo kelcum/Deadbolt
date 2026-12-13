@@ -4162,14 +4162,16 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
         "relationships": [{ "id": "300", "type": 3 }, { "id": "200", "type": 1 }],
         "guilds": [{
             "id": "g1",
-            "roles": [{ "id": "r1", "permissions": "0" }],
+            "owner_id": "1",
+            "roles": [{ "id": "r1", "permissions": "0" }, { "id": "g1", "permissions": "0" }],
             "emojis": [{ "id": "e1", "name": "pepe" }],
             "channels": [
                 { "id": "c_hidden", "name": "mods", "type": 0, "permission_overwrites": [{ "id": "g1", "deny": "33555456" }] },
                 { "id": "c_res", "name": "rules", "type": 0, "flags": 128 },
                 { "id": "c_forum", "name": "help", "type": 15, "default_forum_layout": 1, "default_sort_order": 0 }
             ]
-        }]
+        }],
+        "merged_members": [[{ "user_id": "100", "roles": [] }]]
     })
     .to_string();
     let Some(Verdict::Replace(out)) = rig.before("READY", &ready) else {
@@ -4323,6 +4325,245 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
         plugins::unregister(p);
     }
     crate::api::rest::clear_test_mock();
+}
+
+const SHC_SELF: &str = "390884143749136386";
+const SHC_OTHER: &str = "1";
+const SHC_GUILD: &str = "5000";
+const SHC_STAFF: &str = "6000";
+const SHC_VIEW: &str = "1024";
+const SHC_ROLE: u8 = 0;
+const SHC_MEMBER: u8 = 1;
+
+fn shc_overwrite(id: &str, kind: u8, allow: &str, deny: &str) -> Value {
+    json!({ "id": id, "type": kind, "allow": allow, "deny": deny })
+}
+
+fn shc_channel(id: &str, overwrites: Vec<Value>) -> Value {
+    json!({ "id": id, "guild_id": SHC_GUILD, "name": "ticket", "type": 0, "permission_overwrites": overwrites })
+}
+
+fn shc_everyone_denied() -> Value {
+    shc_overwrite(SHC_GUILD, SHC_ROLE, "0", SHC_VIEW)
+}
+
+fn shc_guild(owner: &str, channels: Vec<Value>) -> Value {
+    json!({
+        "id": SHC_GUILD,
+        "properties": { "name": "Tickets", "owner_id": owner },
+        "roles": [{ "id": SHC_GUILD, "permissions": SHC_VIEW }, { "id": SHC_STAFF, "permissions": "0" }],
+        "channels": channels,
+    })
+}
+
+fn shc_ready(guild: Value, self_roles: Option<&[&str]>) -> Value {
+    let mut ready = json!({ "user": { "id": SHC_SELF, "username": "prism" }, "guilds": [guild] });
+    if let Some(roles) = self_roles {
+        ready["merged_members"] = json!([[{ "user_id": SHC_SELF, "roles": roles }]]);
+    }
+    ready
+}
+
+fn shc_dispatch(rig: &mut Rig, event: &str, data: &Value) -> Value {
+    let raw = data.to_string();
+    let delivered = match rig.before(event, &raw) {
+        Some(Verdict::Replace(out)) => out,
+        _ => raw,
+    };
+    crate::api::state::ingest(event, &delivered);
+    serde_json::from_str(&delivered).unwrap()
+}
+
+fn shc_fetch_cancelled(rig: &mut Rig, channel: &str) -> bool {
+    let request = json!({ "method": "GET", "url": format!("/channels/{channel}/messages?limit=50") }).to_string();
+    matches!(rig.before("equicord:rest-before", &request), Some(Verdict::Drop))
+}
+
+fn shc_rig() -> Rig {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    rig.builtin("ShowHiddenChannels");
+    rig
+}
+
+fn shc_done() {
+    plugins::unregister("ShowHiddenChannels");
+    crate::api::state::reset();
+}
+
+#[test]
+fn show_hidden_channels_leaves_a_channel_a_self_role_may_view_from_ready() {
+    let mut rig = shc_rig();
+    let ticket = shc_channel(
+        "7000",
+        vec![shc_everyone_denied(), shc_overwrite(SHC_STAFF, SHC_ROLE, SHC_VIEW, "0")],
+    );
+    let secret = shc_channel("7001", vec![shc_everyone_denied()]);
+    let ready = shc_ready(shc_guild(SHC_OTHER, vec![ticket, secret]), Some(&[SHC_STAFF]));
+    let out = shc_dispatch(&mut rig, "READY", &ready);
+    assert_eq!(out["guilds"][0]["channels"][0]["name"], "ticket");
+    assert_eq!(out["guilds"][0]["channels"][1]["name"], "🔒-ticket");
+    assert!(!shc_fetch_cancelled(&mut rig, "7000"));
+    assert!(shc_fetch_cancelled(&mut rig, "7001"));
+    shc_done();
+}
+
+#[test]
+fn show_hidden_channels_leaves_a_created_ticket_with_a_member_overwrite_for_self() {
+    let mut rig = shc_rig();
+    shc_dispatch(&mut rig, "READY", &shc_ready(shc_guild(SHC_OTHER, vec![]), Some(&[])));
+    let ticket = shc_channel(
+        "7000",
+        vec![
+            shc_everyone_denied(),
+            shc_overwrite(SHC_SELF, SHC_MEMBER, SHC_VIEW, "0"),
+        ],
+    );
+    let out = shc_dispatch(&mut rig, "CHANNEL_CREATE", &ticket);
+    assert_eq!(out["name"], "ticket");
+    assert!(!shc_fetch_cancelled(&mut rig, "7000"));
+    shc_done();
+}
+
+#[test]
+fn show_hidden_channels_unhides_a_ticket_once_an_update_adds_self() {
+    let mut rig = shc_rig();
+    shc_dispatch(&mut rig, "READY", &shc_ready(shc_guild(SHC_OTHER, vec![]), Some(&[])));
+    let created = shc_dispatch(
+        &mut rig,
+        "CHANNEL_CREATE",
+        &shc_channel("7000", vec![shc_everyone_denied()]),
+    );
+    assert_eq!(created["name"], "🔒-ticket");
+    assert!(shc_fetch_cancelled(&mut rig, "7000"));
+    let updated = shc_channel(
+        "7000",
+        vec![
+            shc_everyone_denied(),
+            shc_overwrite(SHC_SELF, SHC_MEMBER, SHC_VIEW, "0"),
+        ],
+    );
+    let out = shc_dispatch(&mut rig, "CHANNEL_UPDATE", &updated);
+    assert_eq!(out["name"], "ticket");
+    assert!(!shc_fetch_cancelled(&mut rig, "7000"));
+    shc_done();
+}
+
+#[test]
+fn show_hidden_channels_counts_the_owner_from_guild_properties() {
+    let mut rig = shc_rig();
+    let ticket = shc_channel("7000", vec![shc_everyone_denied()]);
+    let out = shc_dispatch(
+        &mut rig,
+        "READY",
+        &shc_ready(shc_guild(SHC_SELF, vec![ticket]), Some(&[])),
+    );
+    assert_eq!(out["guilds"][0]["channels"][0]["name"], "ticket");
+    assert!(!shc_fetch_cancelled(&mut rig, "7000"));
+    shc_done();
+}
+
+#[test]
+fn show_hidden_channels_fails_open_when_the_guild_roles_are_unknown() {
+    let mut rig = shc_rig();
+    let partial = json!({ "id": SHC_GUILD, "data_mode": "partial", "partial_updates": {} });
+    shc_dispatch(&mut rig, "READY", &shc_ready(partial, Some(&[SHC_STAFF])));
+    let out = shc_dispatch(
+        &mut rig,
+        "CHANNEL_CREATE",
+        &shc_channel("7000", vec![shc_everyone_denied()]),
+    );
+    assert_eq!(out["name"], "ticket");
+    assert!(!shc_fetch_cancelled(&mut rig, "7000"));
+    shc_done();
+}
+
+#[test]
+fn show_hidden_channels_fails_open_when_the_self_roles_are_unknown() {
+    let mut rig = shc_rig();
+    shc_dispatch(&mut rig, "READY", &shc_ready(shc_guild(SHC_OTHER, vec![]), None));
+    let ticket = shc_channel(
+        "7000",
+        vec![shc_everyone_denied(), shc_overwrite(SHC_STAFF, SHC_ROLE, SHC_VIEW, "0")],
+    );
+    let out = shc_dispatch(&mut rig, "CHANNEL_CREATE", &ticket);
+    assert_eq!(out["name"], "ticket");
+    assert!(!shc_fetch_cancelled(&mut rig, "7000"));
+    shc_done();
+}
+
+fn shc_after(rig: &mut Rig, event: &str, data: &Value) {
+    let raw = data.to_string();
+    crate::api::state::ingest(event, &raw);
+    rig.after(event, &raw);
+}
+
+fn shc_self_roles(roles: &[&str]) -> Value {
+    json!({ "guild_id": SHC_GUILD, "user": { "id": SHC_SELF, "username": "prism" }, "roles": roles })
+}
+
+#[test]
+fn show_hidden_channels_follows_a_self_role_granted_and_taken_after_ready() {
+    let mut rig = shc_rig();
+    let general = shc_channel(
+        "7000",
+        vec![shc_everyone_denied(), shc_overwrite(SHC_STAFF, SHC_ROLE, SHC_VIEW, "0")],
+    );
+    let ready = shc_ready(shc_guild(SHC_OTHER, vec![general]), Some(&[]));
+    assert_eq!(
+        shc_dispatch(&mut rig, "READY", &ready)["guilds"][0]["channels"][0]["name"],
+        "🔒-ticket"
+    );
+    assert!(shc_fetch_cancelled(&mut rig, "7000"));
+    shc_after(&mut rig, "GUILD_MEMBER_UPDATE", &shc_self_roles(&[SHC_STAFF]));
+    assert!(!shc_fetch_cancelled(&mut rig, "7000"));
+    shc_after(&mut rig, "GUILD_MEMBER_UPDATE", &shc_self_roles(&[]));
+    assert!(shc_fetch_cancelled(&mut rig, "7000"));
+    shc_done();
+}
+
+#[test]
+fn show_hidden_channels_follows_a_held_role_gaining_and_losing_administrator() {
+    let mut rig = shc_rig();
+    let ticket = shc_channel("7000", vec![shc_everyone_denied()]);
+    let ready = shc_ready(shc_guild(SHC_OTHER, vec![ticket]), Some(&[SHC_STAFF]));
+    shc_dispatch(&mut rig, "READY", &ready);
+    assert!(shc_fetch_cancelled(&mut rig, "7000"));
+    let role =
+        |permissions: &str| json!({ "guild_id": SHC_GUILD, "role": { "id": SHC_STAFF, "permissions": permissions } });
+    shc_after(&mut rig, "GUILD_ROLE_UPDATE", &role("8"));
+    assert!(!shc_fetch_cancelled(&mut rig, "7000"));
+    shc_after(&mut rig, "GUILD_ROLE_UPDATE", &role("0"));
+    assert!(shc_fetch_cancelled(&mut rig, "7000"));
+    shc_done();
+}
+
+#[test]
+fn show_hidden_channels_forgets_a_voice_channel_the_filter_skips_on_update() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    settings_model::put("plugins.ShowHiddenChannels.channelFilter", json!(2));
+    rig.builtin("ShowHiddenChannels");
+    let mut voice = shc_channel("7000", vec![shc_everyone_denied()]);
+    voice["type"] = json!(2);
+    let mut guild = shc_guild(SHC_OTHER, vec![voice.clone()]);
+    guild["voice_states"] = json!([{ "user_id": SHC_OTHER, "channel_id": "7000" }]);
+    let ready = shc_ready(guild, Some(&[SHC_STAFF]));
+    assert_eq!(
+        shc_dispatch(&mut rig, "READY", &ready)["guilds"][0]["channels"][0]["name"],
+        "🔒-ticket"
+    );
+    assert!(shc_fetch_cancelled(&mut rig, "7000"));
+    shc_after(
+        &mut rig,
+        "VOICE_STATE_UPDATE",
+        &json!({ "guild_id": SHC_GUILD, "user_id": SHC_OTHER, "channel_id": null }),
+    );
+    voice["permission_overwrites"] = json!([shc_everyone_denied(), shc_overwrite(SHC_STAFF, SHC_ROLE, SHC_VIEW, "0")]);
+    assert_eq!(shc_dispatch(&mut rig, "CHANNEL_UPDATE", &voice)["name"], "ticket");
+    assert!(!shc_fetch_cancelled(&mut rig, "7000"));
+    settings_model::put("plugins.ShowHiddenChannels.channelFilter", json!(0));
+    shc_done();
 }
 
 #[test]

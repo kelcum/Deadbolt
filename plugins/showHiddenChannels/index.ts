@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, stores } = equicord;
+const { OptionType, definePlugin, definePluginSettings, log, stores } = equicord;
 
 const VIEW_CHANNEL = 1n << 10n;
 const ADMINISTRATOR = 1n << 3n;
@@ -52,8 +52,14 @@ const settings = definePluginSettings({
     },
 });
 
-const hiddenChannelIds = new Map<string, string>(); // channelId -> guildId
+interface HiddenChannel {
+    guild_id: string;
+    permission_overwrites: Record<string, any>[];
+}
+
+const hiddenChannels = new Map<string, HiddenChannel>();
 const selfRolesByGuild = new Map<string, Set<string>>();
+const unknownAccessGuilds = new Set<string>();
 let cachedSelfId = "";
 
 function toBigInt(val: unknown): bigint {
@@ -89,55 +95,58 @@ function recordGuildSelfRoles(g: Record<string, any>, selfId?: string, mergedMem
     }
 }
 
-function canViewChannel(
+const Access = {
+    Visible: 0,
+    Hidden: 1,
+    Unknown: 2,
+} as const;
+type Access = typeof Access[keyof typeof Access];
+
+function selfRoleIds(gId: string, gObj: Record<string, any>, myId: string): Set<string> | undefined {
+    const known = selfRolesByGuild.get(gId);
+    if (known) return known;
+    const members: any[] = Array.isArray(gObj.members) ? gObj.members : [];
+    const selfMember = members.find(m => String(m?.user?.id ?? m?.user_id ?? "") === myId);
+    if (!Array.isArray(selfMember?.roles)) return undefined;
+    const roleIds = new Set<string>(selfMember.roles.map(String));
+    selfRolesByGuild.set(gId, roleIds);
+    return roleIds;
+}
+
+function channelAccess(
     ch: Record<string, any>,
     guild?: Record<string, any>,
     selfId?: string,
-): boolean {
+): Access {
     const myId = getSelfId(selfId);
     const gId = String(guild?.id ?? ch.guild_id ?? "");
     const gObj = guild ?? (gId ? stores.guild(gId) : undefined);
+    if (!myId || !gId || !gObj) return Access.Unknown;
 
-    if (myId && gObj && String(gObj.owner_id ?? "") === myId) return true;
+    const ownerId = String(gObj.owner_id ?? gObj.properties?.owner_id ?? "");
+    if (!ownerId) return Access.Unknown;
+    if (ownerId === myId) return Access.Visible;
 
-    let memberRoleIds = gId ? selfRolesByGuild.get(gId) : undefined;
-    if (!memberRoleIds && myId && gObj) {
-        const members: any[] = Array.isArray(gObj.members)
-            ? gObj.members
-            : Array.isArray(stores.guild(gId)?.members)
-                ? stores.guild(gId)!.members
-                : [];
-        const selfMember = members.find(m => String(m?.user?.id ?? m?.user_id ?? "") === myId);
-        if (selfMember && Array.isArray(selfMember.roles)) {
-            memberRoleIds = new Set(selfMember.roles.map(String));
-            if (gId) selfRolesByGuild.set(gId, memberRoleIds);
-        }
-    }
-    const rolesSet = memberRoleIds ?? new Set<string>();
+    const guildRoles: any[] = Array.isArray(gObj.roles) ? gObj.roles : [];
+    const everyoneRole = guildRoles.find(r => String(r?.id ?? "") === gId);
+    const rolesSet = selfRoleIds(gId, gObj, myId);
+    if (!everyoneRole || !rolesSet) return Access.Unknown;
 
-    const guildRoles: any[] = Array.isArray(gObj?.roles)
-        ? gObj.roles
-        : (gId && Array.isArray(stores.guild(gId)?.roles) ? stores.guild(gId)!.roles : []);
-    const everyoneRole = gId ? guildRoles.find(r => String(r?.id ?? "") === gId) : undefined;
-    let perms = everyoneRole ? toBigInt(everyoneRole.permissions) : 0n;
+    let perms = toBigInt(everyoneRole.permissions);
     for (const r of guildRoles) {
         if (r?.id && rolesSet.has(String(r.id))) {
             perms |= toBigInt(r.permissions);
         }
     }
-    if ((perms & ADMINISTRATOR) !== 0n) return true;
+    if ((perms & ADMINISTRATOR) !== 0n) return Access.Visible;
 
     const overwrites: any[] = Array.isArray(ch.permission_overwrites) ? ch.permission_overwrites : [];
-    // 1. @everyone overwrite
-    if (gId) {
-        const everyoneOw = overwrites.find(ow => ow && String(ow.id ?? "") === gId);
-        if (everyoneOw) {
-            perms &= ~toBigInt(everyoneOw.deny);
-            perms |= toBigInt(everyoneOw.allow);
-        }
+    const everyoneOw = overwrites.find(ow => ow && String(ow.id ?? "") === gId);
+    if (everyoneOw) {
+        perms &= ~toBigInt(everyoneOw.deny);
+        perms |= toBigInt(everyoneOw.allow);
     }
 
-    // 2. Member role overwrites (combined)
     let roleDeny = 0n;
     let roleAllow = 0n;
     for (const ow of overwrites) {
@@ -151,18 +160,21 @@ function canViewChannel(
     perms &= ~roleDeny;
     perms |= roleAllow;
 
-    // 3. Member/user-specific overwrite
-    if (myId) {
-        const userOw = overwrites.find(
-            ow => ow && String(ow.id ?? "") === myId && (ow.type === 1 || ow.type === "member" || ow.type === undefined),
-        );
-        if (userOw) {
-            perms &= ~toBigInt(userOw.deny);
-            perms |= toBigInt(userOw.allow);
-        }
+    const userOw = overwrites.find(
+        ow => ow && String(ow.id ?? "") === myId && (ow.type === 1 || ow.type === "member" || ow.type === undefined),
+    );
+    if (userOw) {
+        perms &= ~toBigInt(userOw.deny);
+        perms |= toBigInt(userOw.allow);
     }
 
-    return (perms & VIEW_CHANNEL) !== 0n;
+    return (perms & VIEW_CHANNEL) !== 0n ? Access.Visible : Access.Hidden;
+}
+
+function warnUnknownAccess(gId: string): void {
+    if (unknownAccessGuilds.has(gId)) return;
+    unknownAccessGuilds.add(gId);
+    log.warn(`guild ${gId || "(none)"}: own roles, guild roles or owner not known yet, its channels stay as Discord sent them`);
 }
 
 function isVoiceChannel(type: unknown): boolean {
@@ -173,6 +185,21 @@ function isPrivateChannel(type: unknown): boolean {
     return type === 1 || type === 3;
 }
 
+function passesChannelFilter(ch: Record<string, any>, occupiedChannels?: Set<string>): boolean {
+    if (!ch || isPrivateChannel(ch.type) || !Array.isArray(ch.permission_overwrites)) return false;
+    const isVoice = isVoiceChannel(ch.type);
+    const filter = Number(settings.store.channelFilter) || ChannelFilter.All;
+    if (filter === ChannelFilter.VoiceChannels) return isVoice;
+    if (filter === ChannelFilter.VoiceChannelsWithUsers) {
+        if (!isVoice) return false;
+        const chId = String(ch.id ?? "");
+        return occupiedChannels
+            ? occupiedChannels.has(chId)
+            : stores.voiceChannelUsers(chId).length > 0;
+    }
+    return true;
+}
+
 function revealChannel(
     ch: Record<string, any>,
     guildId?: string,
@@ -180,20 +207,12 @@ function revealChannel(
     guild?: Record<string, any>,
     selfId?: string,
 ): boolean {
-    if (!ch || isPrivateChannel(ch.type) || !Array.isArray(ch.permission_overwrites)) return false;
-    const isVoice = isVoiceChannel(ch.type);
-    const filter = Number(settings.store.channelFilter) || ChannelFilter.All;
-    if (filter === ChannelFilter.VoiceChannels && !isVoice) return false;
-    if (filter === ChannelFilter.VoiceChannelsWithUsers) {
-        if (!isVoice) return false;
-        const chId = String(ch.id ?? "");
-        const hasUsers = occupiedChannels
-            ? occupiedChannels.has(chId)
-            : stores.voiceChannelUsers(chId).length > 0;
-        if (!hasUsers) return false;
+    const id = String(ch?.id ?? "");
+    if (!passesChannelFilter(ch, occupiedChannels)) {
+        if (id) hiddenChannels.delete(id);
+        return false;
     }
 
-    const id = String(ch.id ?? "");
     const gId = String(guildId ?? guild?.id ?? ch.guild_id ?? "");
     const gObj = guild ?? (gId ? stores.guild(gId) : undefined);
 
@@ -203,15 +222,23 @@ function revealChannel(
     const baseLacksView = everyoneRole ? (toBigInt(everyoneRole.permissions) & VIEW_CHANNEL) === 0n : false;
 
     if (!hasViewDeny && !baseLacksView) {
-        if (id) hiddenChannelIds.delete(id);
+        if (id) hiddenChannels.delete(id);
         return false;
     }
 
-    if (canViewChannel(ch, gObj, selfId)) {
-        if (id) hiddenChannelIds.delete(id);
-        return false;
+    switch (channelAccess(ch, gObj, selfId)) {
+        case Access.Hidden:
+            break;
+        case Access.Unknown:
+            warnUnknownAccess(gId);
+            if (id) hiddenChannels.delete(id);
+            return false;
+        case Access.Visible:
+            if (id) hiddenChannels.delete(id);
+            return false;
     }
 
+    const originalOverwrites = ch.permission_overwrites.filter(Boolean).map((ow: Record<string, any>) => ({ ...ow }));
     let clearedDeny = false;
     for (const ow of ch.permission_overwrites) {
         if (!ow) continue;
@@ -235,7 +262,7 @@ function revealChannel(
         }
     }
 
-    if (id && gId) hiddenChannelIds.set(id, gId);
+    if (id && gId) hiddenChannels.set(id, { guild_id: gId, permission_overwrites: originalOverwrites });
     if (typeof ch.name === "string" && !ch.name.includes("🔒") && !ch.name.includes("👁")) {
         const mode = Number(settings.store.showMode) || ShowMode.LockIcon;
         ch.name = mode === ShowMode.LockIcon
@@ -280,29 +307,38 @@ definePlugin({
     settings,
 
     stop() {
-        hiddenChannelIds.clear();
+        hiddenChannels.clear();
         selfRolesByGuild.clear();
+        unknownAccessGuilds.clear();
         cachedSelfId = "";
     },
 
     onBeforeRestRequest(request) {
         if (request.method !== "GET") return;
         const match = request.url.match(/\/channels\/(\d+)\/messages\b/);
-        if (match && hiddenChannelIds.has(match[1])) {
-            return { cancel: true };
+        const hidden = match ? hiddenChannels.get(match[1]) : undefined;
+        if (!hidden) return;
+        switch (channelAccess(hidden)) {
+            case Access.Hidden:
+                return { cancel: true };
+            case Access.Unknown:
+                warnUnknownAccess(hidden.guild_id);
+                return;
+            case Access.Visible:
+                return;
         }
     },
 
     gateway: {
         CHANNEL_DELETE(ch: Record<string, any>) {
-            if (ch?.id) hiddenChannelIds.delete(String(ch.id));
+            if (ch?.id) hiddenChannels.delete(String(ch.id));
         },
         GUILD_DELETE(g: Record<string, any>) {
             const guildId = String(g?.id ?? "");
             if (!guildId) return;
             selfRolesByGuild.delete(guildId);
-            for (const [chId, gId] of hiddenChannelIds) {
-                if (gId === guildId) hiddenChannelIds.delete(chId);
+            for (const [chId, hidden] of hiddenChannels) {
+                if (hidden.guild_id === guildId) hiddenChannels.delete(chId);
             }
         },
         GUILD_MEMBER_UPDATE(m: Record<string, any>) {
