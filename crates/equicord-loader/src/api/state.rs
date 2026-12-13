@@ -205,6 +205,7 @@ pub fn interested(event: &str) -> bool {
             | "GUILD_ROLE_UPDATE"
             | "GUILD_ROLE_DELETE"
             | "GUILD_MEMBERS_CHUNK"
+            | "GUILD_MEMBER_UPDATE"
             | "CHANNEL_CREATE"
             | "CHANNEL_UPDATE"
             | "CHANNEL_DELETE"
@@ -305,7 +306,7 @@ fn record_channel(state: &mut ClientState, ch: &Value, guild_id: Option<&str>) {
         .insert(id.to_owned(), (resolved_guild.map(str::to_owned), compact(&entry)));
 }
 
-fn record_guild(state: &mut ClientState, guild: &Value) {
+fn record_guild(state: &mut ClientState, guild: &Value, self_member: Option<Value>) {
     let Some(gid) = guild.get("id").and_then(Value::as_str) else {
         return;
     };
@@ -395,14 +396,16 @@ fn record_guild(state: &mut ClientState, guild: &Value) {
             .and_then(|e| e.get(key).cloned())
             .unwrap_or_else(|| json!([]))
     };
-    let members_capped: Value = match guild.get("members").and_then(Value::as_array) {
-        Some(arr) if arr.len() > MAX_GUILD_MEMBERS => Value::Array(arr[..MAX_GUILD_MEMBERS].to_vec()),
-        Some(arr) if !arr.is_empty() => Value::Array(arr.clone()),
+    let mut members: Vec<Value> = match guild.get("members").and_then(Value::as_array) {
+        Some(arr) if !arr.is_empty() => arr.iter().take(MAX_GUILD_MEMBERS).cloned().collect(),
         _ => existing
             .as_ref()
-            .and_then(|e| e.get("members").cloned())
-            .unwrap_or_else(|| Value::Array(Vec::new())),
+            .and_then(|e| e.get("members").and_then(Value::as_array).cloned())
+            .unwrap_or_default(),
     };
+    if let Some(me) = self_member {
+        put_self_member(&mut members, me);
+    }
     let summary = json!({
         "id": gid,
         "name": field("name").and_then(Value::as_str).unwrap_or_default(),
@@ -412,7 +415,7 @@ fn record_guild(state: &mut ClientState, guild: &Value) {
         "roles": array_field("roles"),
         "emojis": array_field("emojis"),
         "stickers": array_field("stickers"),
-        "members": members_capped,
+        "members": members,
         "member_count": guild.get("member_count").or_else(|| existing.as_ref().and_then(|e| e.get("member_count"))).cloned().unwrap_or(Value::Null),
         "channel_ids": channel_ids,
     });
@@ -420,6 +423,35 @@ fn record_guild(state: &mut ClientState, guild: &Value) {
         state.guild_owners.insert(id, owner);
     }
     state.guilds.insert(gid.to_owned(), compact(&summary));
+}
+
+fn member_user_id(member: &Value) -> Option<&str> {
+    member
+        .get("user")
+        .and_then(|u| u.get("id"))
+        .or_else(|| member.get("user_id"))
+        .and_then(Value::as_str)
+}
+
+fn put_self_member(members: &mut Vec<Value>, me: Value) {
+    let me_id = member_user_id(&me).map(str::to_owned);
+    members.retain(|m| member_user_id(m) != me_id.as_deref());
+    members.insert(0, me);
+    members.truncate(MAX_GUILD_MEMBERS);
+}
+
+fn ready_self_member(ready: &Value, guild_index: usize, me_id: &str) -> Option<Value> {
+    let mut member = ready
+        .get("merged_members")?
+        .get(guild_index)?
+        .as_array()?
+        .iter()
+        .find(|m| m.get("user_id").and_then(Value::as_str) == Some(me_id))?
+        .clone();
+    member
+        .as_object_mut()?
+        .insert("user".to_owned(), json!({ "id": me_id }));
+    Some(member)
 }
 
 fn record_voice_state(state: &mut ClientState, vs: &Value, guild_id: Option<&str>) {
@@ -578,8 +610,12 @@ pub fn ingest(event: &str, data_json: &str) {
                 }
             }
             if let Some(guilds) = data.get("guilds").and_then(Value::as_array) {
-                for g in guilds {
-                    record_guild(state, g);
+                for (index, g) in guilds.iter().enumerate() {
+                    let me = state
+                        .me_id
+                        .as_deref()
+                        .and_then(|me_id| ready_self_member(&data, index, me_id));
+                    record_guild(state, g, me);
                 }
             }
         }
@@ -654,12 +690,8 @@ pub fn ingest(event: &str, data_json: &str) {
                         if existing.len() >= MAX_GUILD_MEMBERS {
                             break;
                         }
-                        let uid = m.get("user").and_then(|u| u.get("id")).and_then(Value::as_str);
-                        if let Some(uid) = uid {
-                            if let Some(slot) = existing
-                                .iter_mut()
-                                .find(|e| e.get("user").and_then(|u| u.get("id")).and_then(Value::as_str) == Some(uid))
-                            {
+                        if let Some(uid) = member_user_id(m) {
+                            if let Some(slot) = existing.iter_mut().find(|e| member_user_id(e) == Some(uid)) {
                                 *slot = m.clone();
                             } else {
                                 existing.push(m.clone());
@@ -668,6 +700,23 @@ pub fn ingest(event: &str, data_json: &str) {
                     }
                     *raw = compact(&g);
                 }
+            }
+        }
+        "GUILD_MEMBER_UPDATE" => {
+            let uid = data.get("user").and_then(|u| u.get("id")).and_then(Value::as_str);
+            if uid.is_some()
+                && uid == state.me_id.as_deref()
+                && let Some(gid) = data.get("guild_id").and_then(Value::as_str)
+                && let Some(raw) = state.guilds.get_mut(gid)
+                && let Ok(mut g) = serde_json::from_str::<Value>(raw)
+                && let Some(members) = g.get_mut("members").and_then(Value::as_array_mut)
+            {
+                let mut me = data.clone();
+                if let Some(fields) = me.as_object_mut() {
+                    fields.remove("guild_id");
+                }
+                put_self_member(members, me);
+                *raw = compact(&g);
             }
         }
         "USER_UPDATE" => {
@@ -687,7 +736,7 @@ pub fn ingest(event: &str, data_json: &str) {
                 }
             }
         }
-        "GUILD_CREATE" | "GUILD_UPDATE" => record_guild(state, &data),
+        "GUILD_CREATE" | "GUILD_UPDATE" => record_guild(state, &data, None),
         "GUILD_DELETE" => {
             if let Some(id) = data.get("id").and_then(Value::as_str) {
                 state.guilds.remove(id);
@@ -989,7 +1038,7 @@ pub fn hydrate_guild_async(guild_id: u64) {
                 && (200..300).contains(&resp.status)
                 && let Ok(guild_val) = serde_json::from_str::<Value>(&resp.text)
             {
-                with_state_mut(|s| record_guild(s, &guild_val));
+                with_state_mut(|s| record_guild(s, &guild_val, None));
             }
         });
         let gid_str2 = guild_id.to_string();
@@ -1465,6 +1514,120 @@ mod tests {
         assert_eq!(message_author("200", "500"), None);
         assert_eq!(message_author("200", "501").as_deref(), Some("390884143749136386"));
         assert_eq!(message_author("200", "600").as_deref(), Some("390884143749136386"));
+    }
+
+    #[test]
+    fn ready_keeps_the_self_member_of_each_guild_from_merged_members() {
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        reset();
+        ingest(
+            "READY",
+            &json!({
+                "user": { "id": "390884143749136386", "username": "prism" },
+                "guilds": [
+                    { "id": "5000", "members": [{ "user": { "id": "1", "username": "nobody" }, "roles": ["6001"] }] },
+                    { "id": "5001" }
+                ],
+                "merged_members": [
+                    [{ "user_id": "390884143749136386", "roles": ["6000"] }],
+                    [{ "user_id": "1", "roles": ["6002"] }]
+                ]
+            })
+            .to_string(),
+        );
+        assert_eq!(
+            query("guild", "5000", "")["members"],
+            json!([
+                { "user_id": "390884143749136386", "user": { "id": "390884143749136386" }, "roles": ["6000"] },
+                { "user": { "id": "1", "username": "nobody" }, "roles": ["6001"] }
+            ])
+        );
+        assert_eq!(query("guild", "5001", "")["members"], json!([]));
+        ingest("GUILD_UPDATE", &json!({ "id": "5000", "name": "Renamed" }).to_string());
+        assert_eq!(query("guild", "5000", "")["members"][0]["roles"], json!(["6000"]));
+        reset();
+    }
+
+    #[test]
+    fn a_self_member_update_replaces_the_self_roles_and_ignores_other_members() {
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        reset();
+        ingest(
+            "READY",
+            &json!({
+                "user": { "id": "390884143749136386", "username": "prism" },
+                "guilds": [{ "id": "5000", "members": [{ "user": { "id": "1", "username": "nobody" }, "roles": [] }] }],
+                "merged_members": [[{ "user_id": "390884143749136386", "roles": [] }]]
+            })
+            .to_string(),
+        );
+        ingest(
+            "GUILD_MEMBER_UPDATE",
+            &json!({ "guild_id": "5000", "user": { "id": "390884143749136386", "username": "prism" }, "roles": ["6000"] })
+                .to_string(),
+        );
+        ingest(
+            "GUILD_MEMBER_UPDATE",
+            &json!({ "guild_id": "5000", "user": { "id": "1", "username": "nobody" }, "roles": ["6001"] }).to_string(),
+        );
+        assert_eq!(
+            query("guild", "5000", "")["members"],
+            json!([
+                { "user": { "id": "390884143749136386", "username": "prism" }, "roles": ["6000"] },
+                { "user": { "id": "1", "username": "nobody" }, "roles": [] }
+            ])
+        );
+        reset();
+    }
+
+    #[test]
+    fn a_self_member_listed_by_user_id_alone_is_not_kept_twice() {
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        reset();
+        ingest(
+            "READY",
+            &json!({
+                "user": { "id": "390884143749136386", "username": "prism" },
+                "guilds": [{ "id": "5000", "members": [
+                    { "user_id": "390884143749136386", "roles": ["6001"] },
+                    { "user_id": "1", "roles": [] }
+                ] }],
+                "merged_members": [[{ "user_id": "390884143749136386", "roles": ["6000"] }]]
+            })
+            .to_string(),
+        );
+        assert_eq!(
+            query("guild", "5000", "")["members"],
+            json!([
+                { "user_id": "390884143749136386", "user": { "id": "390884143749136386" }, "roles": ["6000"] },
+                { "user_id": "1", "roles": [] }
+            ])
+        );
+        reset();
+    }
+
+    #[test]
+    fn a_member_chunk_replaces_a_member_stored_by_user_id_alone() {
+        let _lock = LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        reset();
+        ingest(
+            "READY",
+            &json!({
+                "user": { "id": "390884143749136386", "username": "prism" },
+                "guilds": [{ "id": "5000", "members": [{ "user_id": "1", "roles": [] }] }]
+            })
+            .to_string(),
+        );
+        ingest(
+            "GUILD_MEMBERS_CHUNK",
+            &json!({ "guild_id": "5000", "members": [{ "user": { "id": "1", "username": "nobody" }, "roles": ["6001"] }] })
+                .to_string(),
+        );
+        assert_eq!(
+            query("guild", "5000", "")["members"],
+            json!([{ "user": { "id": "1", "username": "nobody" }, "roles": ["6001"] }])
+        );
+        reset();
     }
 
     #[test]
