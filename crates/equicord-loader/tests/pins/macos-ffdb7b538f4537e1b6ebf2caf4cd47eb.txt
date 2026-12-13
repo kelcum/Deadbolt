@@ -359,6 +359,7 @@ rest.options.flags_offset = 0x290
 rest.options.headers_offset = 0x1f8
 rest.options.parts_content_type_offset = 0x1b0
 rest.options.size = 0x2a0
+server_list.item_renderer = 0x1d11788
 server_list.renderer = 0x1d200cc
 settings.scroll.renderer = 0x56dba18
 settings.sidebar.asset_loader = 0x6ec6518
