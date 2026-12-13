@@ -103,7 +103,8 @@ static OPEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 static SELECT_CALLBACK: CallbackVtable = CallbackVtable::new(on_select as *const c_void);
 static DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_dismiss as *const c_void);
 static TOGGLE_CALLBACK: CallbackVtable = CallbackVtable::new(on_toggle as *const c_void);
-static RIGHT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_right_click_event as *const c_void);
+static RIGHT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_event::<3> as *const c_void);
+static MIDDLE_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_event::<4> as *const c_void);
 static LEFT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_left_click_event as *const c_void);
 static ID_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_id_click_event as *const c_void);
 static SEEK_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_seek_click_event as *const c_void);
@@ -153,7 +154,7 @@ unsafe extern "C-unwind" fn on_dismiss(
     redraw(app);
 }
 
-unsafe extern "C-unwind" fn on_right_click_event(
+unsafe extern "C-unwind" fn on_button_event<const BUTTON: u8>(
     listener: *const [usize; 3],
     event: *const [f32; 2],
     phase: u8,
@@ -166,12 +167,16 @@ unsafe extern "C-unwind" fn on_right_click_event(
         return;
     }
     #[cfg(target_os = "macos")]
-    if !crate::patches::macos_appkit::is_recent_right_click() {
+    if !(if BUTTON == 3 {
+        crate::patches::macos_appkit::is_recent_right_click()
+    } else {
+        crate::patches::macos_appkit::is_recent_middle_click()
+    }) {
         return;
     }
-    // SAFETY: MouseDownEvent keeps its MouseButton at +0x10, and Right is 3 after the two Navigate values.
+    // SAFETY: MouseDownEvent keeps its MouseButton at +0x10. Right is 3 and Middle 4 after the two Navigate values.
     #[cfg(not(target_os = "macos"))]
-    if unsafe { event.cast::<u8>().add(0x10).read() } != 3 {
+    if unsafe { event.cast::<u8>().add(0x10).read() } != BUTTON {
         return;
     }
     // SAFETY: MouseDownEvent starts with its position `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
@@ -1035,6 +1040,14 @@ impl Gpui {
             div,
             [handler as usize, arg.as_ptr() as usize, arg.len()],
             &RIGHT_CLICK_CALLBACK,
+        )
+    }
+
+    pub fn attach_middle_click(&self, div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
+        self.attach_mouse_down(
+            div,
+            [handler as usize, arg.as_ptr() as usize, arg.len()],
+            &MIDDLE_CLICK_CALLBACK,
         )
     }
 

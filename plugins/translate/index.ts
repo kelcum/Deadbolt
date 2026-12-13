@@ -400,6 +400,7 @@ definePlugin({
                         onConfirm: () => setAutoTranslate(!active),
                     });
                 },
+                onContextMenu: () => setAutoTranslate(!settings.store.autoTranslate),
             }),
             ui.messagePopover.add(BUTTON_ID, { icon: ICON, label: "Translate", tooltip: "Translate", onClick: translateMessage }),
             ui.contextMenus.add("message", { id: BUTTON_ID, icon: ICON, label: "Translate", onClick: translateMessage }),

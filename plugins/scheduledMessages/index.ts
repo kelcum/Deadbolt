@@ -280,8 +280,8 @@ function updateChatButton() {
         active: scheduleMode,
         color: scheduleMode ? "brand" : "default",
         tooltip: scheduleMode
-            ? "Schedule Mode ON (click to turn off)"
-            : "Schedule Message (toggle schedule mode)",
+            ? "Schedule Mode ON (click to disable, right-click for list)"
+            : "Schedule Mode OFF (click to enable, right-click for list)",
     });
 }
 
@@ -430,7 +430,9 @@ definePlugin({
             ui.chatButtons.add("scheduled-messages-toggle", {
                 icon: "icons/Calendar.svg",
                 label: "Schedule Message",
-                tooltip: "Schedule Message (toggle schedule mode)",
+                tooltip: scheduleMode
+                    ? "Schedule Mode ON (click to disable, right-click for list)"
+                    : "Schedule Mode OFF (click to enable, right-click for list)",
                 active: scheduleMode,
                 color: scheduleMode ? "brand" : "default",
                 onClick() {
@@ -443,6 +445,7 @@ definePlugin({
                         "info",
                     );
                 },
+                onContextMenu: openViewScheduledModal,
             }),
             ui.headerBar.add("scheduled-messages-view", {
                 icon: "icons/PaperClock.svg",

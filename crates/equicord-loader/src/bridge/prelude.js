@@ -1235,6 +1235,7 @@
                     const itemId = String(id);
                     const tgt = String(target ?? "");
                     const key = `${slot}\0${tgt}\0${itemId}`;
+                    if (typeof meta?.onAuxClick === "function") meta = { ...meta, auxClick: true };
                     const res = JSON.parse(host.extensionOp("register", JSON.stringify({
                         slot,
                         target: tgt,
@@ -1266,6 +1267,16 @@
                             const eventTarget = payload.target || payload.messageId || payload.userId || payload.channelId || payload.guildId;
                             if (tgt && eventTarget && String(eventTarget) !== String(tgt)) return;
                             guard(`ui-ctx:${slot}:${itemId}`, () => handler(enrichClick(payload)));
+                        }));
+                    }
+                    if (typeof meta?.onAuxClick === "function") {
+                        const handler = meta.onAuxClick;
+                        unsubs.push(listen("after")("equicord:extension-aux", payload => {
+                            if (!payload) return;
+                            if (payload.slot !== slot || payload.owner !== manifest.name || payload.id !== itemId) return;
+                            const eventTarget = payload.target || payload.messageId || payload.userId || payload.channelId || payload.guildId;
+                            if (tgt && eventTarget && String(eventTarget) !== String(tgt)) return;
+                            guard(`ui-aux:${slot}:${itemId}`, () => handler(enrichClick(payload)));
                         }));
                     }
                     if (typeof meta?.onAction === "function") {

@@ -649,6 +649,7 @@ declare namespace Equicord {
         disabled?: boolean;
         slash?: boolean;
         contextMenu?: boolean;
+        auxClick?: boolean;
         /** serverList: under Home ("above", the default), at the top of the servers ("in") or over Add a Server ("below"). */
         position?: "above" | "in" | "below";
         /** serverList: higher comes first. */
@@ -667,6 +668,8 @@ declare namespace Equicord {
         node?: UiNode;
         onClick?: (event: UiClickEvent) => void;
         onContextMenu?: (event: UiClickEvent) => void;
+        /** chatBox: a middle click. */
+        onAuxClick?: (event: UiClickEvent) => void;
         onAction?: (event: UiClickEvent & { action?: string }) => void;
         [k: string]: any;
     }

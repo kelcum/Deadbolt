@@ -87,6 +87,10 @@ pub fn is_recent_right_click() -> bool {
     last != 0 && now_ms().saturating_sub(last) <= 400
 }
 
+pub fn is_recent_middle_click() -> bool {
+    LAST_MOUSE_DOWN_BUTTON.load(Ordering::Acquire) == 2 && ms_since_middle_click() <= 400
+}
+
 #[inline]
 unsafe fn msg_send_u64(obj: Id, sel: Sel) -> u64 {
     let f: unsafe extern "C" fn(Id, Sel) -> u64 = std::mem::transmute(objc_msgSend as *const ());

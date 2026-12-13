@@ -270,6 +270,8 @@ function syncSlots() {
         removeButton = ui.chatBox.add("silent-typing", {
             ...buttonState(),
             onClick: ({ channelId, guildId }) => performAction(settings.store.chatIconLeftClickAction, channelId, guildId),
+            onAuxClick: ({ channelId, guildId }) => performAction(settings.store.chatIconMiddleClickAction, channelId, guildId),
+            onContextMenu: ({ channelId, guildId }) => performAction(settings.store.chatIconRightClickAction, channelId, guildId),
         });
     } else if (!settings.store.chatIcon && removeButton) {
         removeButton();

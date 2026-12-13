@@ -7767,6 +7767,31 @@ equicord.definePlugin({
 }
 
 #[test]
+fn a_slot_button_with_on_aux_click_is_registered_as_middle_clickable() {
+    let mut rig = Rig::new();
+    let body = r##"
+equicord.definePlugin({
+    name: "SlotAuxClickTest",
+    description: "Registers a button with a middle-click handler",
+    start() {
+        this._remove = equicord.ui.chatBox.add("aux-btn", { label: "Aux", onAuxClick() {} });
+    },
+    stop() {
+        this._remove?.();
+    },
+});
+"##;
+    rig.load("SlotAuxClickTest", body);
+    let entry = crate::plugin_api::extensions::visible_for_slot("chat_button")
+        .into_iter()
+        .find(|e| e.owner == "SlotAuxClickTest");
+    rig.disable("SlotAuxClickTest");
+    plugins::unregister("SlotAuxClickTest");
+    let meta = entry.map(|e| (e.meta["auxClick"].clone(), e.meta["contextMenu"].clone()));
+    assert_eq!(meta, Some((json!(true), serde_json::Value::Null)));
+}
+
+#[test]
 fn final_five_ui_slots_onclick_dispatch_and_cleanup() {
     let mut rig = Rig::new();
     let body = r##"

@@ -1,5 +1,6 @@
 //! Plugin buttons in the composer. On Windows x64, buttons join the native action row.
 
+use core::ffi::c_void;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Mutex;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -85,6 +86,18 @@ fn entry(image: &Image) -> Result<usize, String> {
 }
 
 fn on_chat_button_click(arg: &'static str) {
+    dispatch_chat_button_event("equicord:extension-click", arg);
+}
+
+fn on_chat_button_right_click(arg: &'static str, _app: *mut c_void) {
+    dispatch_chat_button_event("equicord:extension-context", arg);
+}
+
+fn on_chat_button_middle_click(arg: &'static str, _app: *mut c_void) {
+    dispatch_chat_button_event("equicord:extension-aux", arg);
+}
+
+fn dispatch_chat_button_event(event: &str, arg: &str) {
     let mut parts = arg.splitn(3, '\x1f');
     let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
         return;
@@ -101,7 +114,7 @@ fn on_chat_button_click(arg: &'static str) {
     if ctx.guild_id != 0 {
         payload["guildId"] = json!(ctx.guild_id.to_string());
     }
-    crate::bridge::dispatch_event("equicord:extension-click", payload);
+    crate::bridge::dispatch_event(event, payload);
 }
 
 fn display_label(entry: &ExtensionEntry) -> String {
@@ -141,7 +154,7 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
         let arg = intern(&format!("chat_button\x1f{}\x1f{}", entry.owner, entry.id));
         let icon = g.valid_icon(&entry.meta).map(intern);
         let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
-        if let (Some(icon_path), false) = (icon, show_label) {
+        let btn = if let (Some(icon_path), false) = (icon, show_label) {
             let tooltip = intern(
                 &entry.meta["tooltip"]
                     .as_str()
@@ -149,7 +162,7 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
                     .map_or_else(|| display_label(entry), |text| text.chars().take(160).collect()),
             );
             let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
-            let btn = g.slot_icon_button(
+            g.slot_icon_button(
                 arg,
                 tooltip,
                 icon_path,
@@ -160,13 +173,23 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
                 hover,
                 bg,
                 on_chat_button_click,
-            );
-            strip = g.child(strip, btn);
+            )
         } else {
             let label = intern(&display_label(entry));
             let variant = Gpui::slot_button_variant(&entry.meta);
-            strip = g.button_for_icon(strip, arg, label, variant, 0, icon, on_chat_button_click);
-        }
+            g.button_for_icon(g.div(), arg, label, variant, 0, icon, on_chat_button_click)
+        };
+        let btn = if entry.meta["contextMenu"].as_bool().unwrap_or(false) {
+            g.attach_right_click(btn, arg, on_chat_button_right_click)
+        } else {
+            btn
+        };
+        let btn = if entry.meta["auxClick"].as_bool().unwrap_or(false) {
+            g.attach_middle_click(btn, arg, on_chat_button_middle_click)
+        } else {
+            btn
+        };
+        strip = g.child(strip, btn);
     }
     strip
 }
