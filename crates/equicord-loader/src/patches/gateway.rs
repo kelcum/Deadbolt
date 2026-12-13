@@ -8,13 +8,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 
-use super::locate::{read_u32, read_vtable_fn, x86_code};
+use super::locate::{FEW_CALLERS_SITES_MAX, read_u32, read_vtable_fn, x86_code};
 use crate::api::gateway::{self, GatewayOp, OutboundVerdict};
 use crate::log;
 use crate::utils::arguments::{self, Abi};
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Bounded, Image};
 
 type Handle = extern "C-unwind" fn(*mut u8, *mut u8, *const [usize; 2], *const usize, u64, *mut u8) -> *mut u8;
 #[cfg(not(target_arch = "aarch64"))]
@@ -709,7 +709,10 @@ fn wake(image: &Image, frame: usize) -> Result<Wake, String> {
     pushes.dedup();
     let callers: Vec<Vec<usize>> = pushes
         .into_iter()
-        .map(|push| starts(image, image.call_refs(push)))
+        .filter_map(|push| match image.call_refs_within(push, FEW_CALLERS_SITES_MAX) {
+            Bounded::Within(sites) => Some(starts(image, sites)),
+            Bounded::Over => None,
+        })
         .collect();
     let ticks_with = |count: usize| {
         let mut ticks: Vec<usize> = callers
@@ -869,16 +872,14 @@ fn commands(image: &Image, (cmd_start, cmd_end): (usize, usize)) -> Result<Comma
             builders.len()
         ));
     };
-    let serialize = match image.callers(builder)[..] {
-        [site] => image
-            .function_start(site)
-            .ok_or("gateway: command serializer bounds missing")?,
-        ref sites => {
-            return Err(format!(
-                "gateway: command serializer not unique ({} callers)",
-                sites.len()
-            ));
-        }
+    let serialize = match image.callers_within(builder, 1) {
+        Bounded::Within(sites) => match sites[..] {
+            [site] => image
+                .function_start(site)
+                .ok_or("gateway: command serializer bounds missing")?,
+            _ => return Err("gateway: the command payload builder has no callers".to_owned()),
+        },
+        Bounded::Over => return Err("gateway: command serializer not unique (more than one caller)".to_owned()),
     };
     // The client's send wrapper logs op 3 and hands every command to the gateway handle's sender.
     let mut wrappers: Vec<(usize, usize)> = image
@@ -897,7 +898,7 @@ fn commands(image: &Image, (cmd_start, cmd_end): (usize, usize)) -> Result<Comma
     };
     let mut sends: Vec<usize> = callees(wrapper)
         .into_iter()
-        .filter(|&target| start_of(target).is_some() && image.callers(target).len() == 1)
+        .filter(|&target| start_of(target).is_some() && image.only_caller(target).is_some())
         .collect();
     sends.sort_unstable();
     sends.dedup();

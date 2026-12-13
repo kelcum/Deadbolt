@@ -360,7 +360,7 @@ fn locate(image: &Image) -> Result<Site, String> {
         .calls_in(site, end)
         .into_iter()
         .rev()
-        .find(|&(call, target)| image.function_start(target) == Some(target) && image.callers(target) == [call])
+        .find(|&(call, target)| image.function_start(target) == Some(target) && image.only_caller(target) == Some(call))
         .map(|(_, target)| Site::LastChild(target, render))
         .ok_or_else(|| "no call after the user-panels-host reference has a caller of its own".to_owned())
 }

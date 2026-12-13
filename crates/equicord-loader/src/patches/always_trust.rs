@@ -1,12 +1,12 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::locate::{functions_referencing, read_u32, x86_calls, x86_code};
+use super::locate::{FEW_CALLERS_SITES_MAX, functions_referencing, read_u32, x86_calls, x86_code};
 use crate::api::settings_model;
 use crate::utils::arguments::forwards;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Bounded, Image};
 
 static DOWNLOAD_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static DOMAIN_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -68,8 +68,11 @@ pub fn locate(image: &Image) -> Result<AlwaysTrustTargets, String> {
         if checks.iter().any(|&(check, _)| check == target) {
             continue;
         }
-        let mut others: Vec<usize> = image
-            .callers(target)
+        let sites = match image.callers_within(target, FEW_CALLERS_SITES_MAX) {
+            Bounded::Within(sites) => sites,
+            Bounded::Over => continue,
+        };
+        let mut others: Vec<usize> = sites
             .into_iter()
             .filter_map(|site| image.function_start(site))
             .filter(|&f| f != click)

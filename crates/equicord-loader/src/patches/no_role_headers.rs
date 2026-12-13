@@ -7,7 +7,9 @@ use super::locate::{functions_referencing, x86_calls, x86_code};
 use crate::api::settings_model;
 use crate::components::gpui::{self, Gpui};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Bounded, Image};
+
+const HEIGHT_CALLERS_MAX: u32 = 31;
 
 static ROLE_HEADER_HEIGHT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROLE_HEADER_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -77,7 +79,10 @@ pub fn locate_no_role_headers(image: &Image) -> Result<NoRoleHeadersTargets, Str
     height_fns.sort_unstable();
     height_fns.dedup();
     if height_fns.len() > 1 && image.arm64 {
-        height_fns.retain(|&c| image.call_refs(c).len() < 32);
+        height_fns.retain(|&c| match image.call_refs_within(c, HEIGHT_CALLERS_MAX) {
+            Bounded::Within(_) => true,
+            Bounded::Over => false,
+        });
     } else if height_fns.len() > 1 {
         let code = x86_code(image, ms, me);
         let mut info = InstructionInfoFactory::new();

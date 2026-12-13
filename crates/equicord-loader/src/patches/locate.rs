@@ -5,6 +5,8 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind};
 use crate::utils::arm64::{self, Ins};
 use crate::utils::image::Image;
 
+pub const FEW_CALLERS_SITES_MAX: u32 = 1024;
+
 pub(super) fn read_u32(image: &Image, addr: usize) -> Option<u32> {
     Some(u32::from_le_bytes(image.read(addr, 4)?.try_into().ok()?))
 }

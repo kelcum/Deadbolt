@@ -22,7 +22,7 @@ use crate::log;
 use crate::plugin_api::extensions;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Bounded, Image};
 
 const ENTRY_LIMIT: usize = 0x400;
 const ITEM_OFFSET: usize = 0x20;
@@ -2588,13 +2588,15 @@ fn locate_leyline_x86(image: &Image, guild: usize, entry_size: usize) -> Result<
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn locate_guild_click_x86(image: &Image) -> Result<usize, String> {
     let select = at_column_x86(image, b"discord-desktop-channel-list-view/src/guild_menu.rs", 47)?;
-    match image.callers(select)[..] {
-        [site] => image
-            .function_start(site)
-            .ok_or_else(|| format!("no function around {site:#x}")),
-        ref found => Err(format!(
-            "the server menu choice at {select:#x} has {} callers",
-            found.len()
+    match image.callers_within(select, 1) {
+        Bounded::Within(sites) => match sites[..] {
+            [site] => image
+                .function_start(site)
+                .ok_or_else(|| format!("no function around {site:#x}")),
+            _ => Err(format!("the server menu choice at {select:#x} has no callers")),
+        },
+        Bounded::Over => Err(format!(
+            "the server menu choice at {select:#x} has more than one caller"
         )),
     }
 }

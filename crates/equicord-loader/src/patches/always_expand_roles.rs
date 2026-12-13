@@ -61,7 +61,7 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
         .rev()
         .take(3)
         .map(|&(_, target)| target)
-        .find(|&target| image.callers(target).len() == 1)
+        .find(|&target| image.only_caller(target).is_some())
         .filter(|&at| image.function_bounds(at).is_some_and(|(s, e)| e - s < 0x100))
         .ok_or("AlwaysExpandRoles: no visible role count before the role section")?;
     Ok(Targets { visible, toggle })
