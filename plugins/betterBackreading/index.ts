@@ -1,3 +1,5 @@
+import { timestampFromSnowflake } from "../shared/snowflake";
+
 const { OptionType, definePlugin, definePluginSettings, storage, native, ui, stores, styles } = equicord;
 
 const HISTORY_KEY = "savedPositions";
@@ -23,7 +25,6 @@ const SCROLL_MODES = [
     { label: "Discord Default", value: "default" },
 ] as const;
 
-const DISCORD_EPOCH = 1420070400000n;
 const readAckByChannel = new Map<string, string>();
 const latestMessageByChannel = new Map<string, string>();
 
@@ -39,7 +40,7 @@ function isValidSnowflake(value: unknown): value is string {
 
 function snowflakeTimestamp(id: string): number {
     if (!isValidSnowflake(id)) return NaN;
-    return Number((BigInt(id) >> 22n) + DISCORD_EPOCH);
+    return timestampFromSnowflake(id);
 }
 
 function compareSnowflakes(a: string, b: string): number {

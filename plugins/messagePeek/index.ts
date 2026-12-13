@@ -1,3 +1,5 @@
+import { timestampFromSnowflake } from "../shared/snowflake";
+
 const { OptionType, definePlugin, definePluginSettings, stores, messages, RestAPI } = equicord;
 
 const settings = definePluginSettings({
@@ -8,7 +10,6 @@ const settings = definePluginSettings({
     },
 });
 
-const DISCORD_EPOCH = 1420070400000n;
 const GIF_URL_RE = /https?:\/\/(\S+\.gif|tenor\.com|giphy\.com|klipy\.com)/i;
 const IS_VOICE_MESSAGE = 1 << 13;
 
@@ -36,7 +37,7 @@ let backfillTimer: number | undefined;
 function extractSnowflakeTimestamp(id: string | undefined): number {
     if (!id) return Date.now();
     try {
-        return Number((BigInt(id) >> 22n) + DISCORD_EPOCH);
+        return timestampFromSnowflake(id);
     } catch {
         return Date.now();
     }

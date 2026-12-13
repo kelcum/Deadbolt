@@ -1,3 +1,5 @@
+import { timestampFromSnowflake } from "../shared/snowflake";
+
 const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, RestAPI } = equicord;
 
 const VERIFICATION_LEVELS = ["None", "Low", "Medium", "High", "Highest"] as const;
@@ -79,7 +81,7 @@ async function summarizeGuild(guildId: string): Promise<string> {
     const ownerName = owner?.global_name || owner?.username;
 
     const createdAt = isSnowflake
-        ? new Date(Number((BigInt(guildId) >> 22n) + 1420070400000n))
+        ? new Date(timestampFromSnowflake(guildId))
         : null;
     const joinedAtRaw = cachedGuild?.joined_at ?? guild.joined_at;
     const joinedAt = joinedAtRaw ? new Date(joinedAtRaw) : null;
@@ -182,7 +184,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
     const ownerName = owner?.global_name || owner?.username || ownerId || "Unknown";
 
     const createdAt = isSnowflake
-        ? new Date(Number((BigInt(guildId) >> 22n) + 1420070400000n))
+        ? new Date(timestampFromSnowflake(guildId))
         : null;
     const joinedAtRaw = cachedGuild?.joined_at ?? guild.joined_at;
     const joinedAt = joinedAtRaw ? new Date(joinedAtRaw) : null;

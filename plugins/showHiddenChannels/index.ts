@@ -1,8 +1,9 @@
+import { timestampFromSnowflake } from "../shared/snowflake";
+
 const { OptionType, definePlugin, definePluginSettings, stores, messages, ui, native } = equicord;
 
 const VIEW_CHANNEL = 1n << 10n;
 const ADMINISTRATOR = 1n << 3n;
-const DISCORD_EPOCH = 1420070400000n;
 const CHANNEL_FLAG_REQUIRE_TAG = 1 << 4;
 const CHANNEL_FLAG_IS_SPOILER_CHANNEL = 1 << 16;
 const CHANNEL_FLAG_OBFUSCATED = 1 << 17;
@@ -404,7 +405,7 @@ function patchGuild(g: Record<string, any>, selfId?: string, mergedMembers?: any
 
 function snowflakeDate(id: string): string {
     try {
-        const ms = Number((BigInt(id) >> 22n) + DISCORD_EPOCH);
+        const ms = timestampFromSnowflake(id);
         return new Date(ms).toLocaleDateString();
     } catch {
         return "Unknown";

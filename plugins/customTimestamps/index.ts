@@ -1,8 +1,9 @@
+import { timestampFromSnowflake } from "../shared/snowflake";
+
 const { OptionType, definePlugin, definePluginSettings, storage, messages, native, stores, ui } = equicord;
 
 const FORMATS_KEY = "formats";
 const LEGACY_FORMAT_KEY = "cozyFormat";
-const DISCORD_EPOCH = 1420070400000n;
 
 let previewCompact = false;
 let removeContextMenu: (() => void) | null = null;
@@ -197,7 +198,7 @@ function resolveMessageDate(channelId?: string, messageId?: string): Date | null
     }
     if (messageId && /^\d{17,20}$/.test(messageId)) {
         try {
-            const ms = Number((BigInt(messageId) >> 22n) + DISCORD_EPOCH);
+            const ms = timestampFromSnowflake(messageId);
             if (Number.isFinite(ms) && ms > 0) return new Date(ms);
         } catch {
             // Invalid snowflake

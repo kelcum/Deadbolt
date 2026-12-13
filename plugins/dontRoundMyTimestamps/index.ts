@@ -1,12 +1,13 @@
+import { timestampFromSnowflake } from "../shared/snowflake";
+
 const { definePlugin, ui, stores, messages, native } = equicord;
 
-const DISCORD_EPOCH = 1420070400000n;
 const cleanups: (() => void)[] = [];
 
 function snowflakeToDate(id: string): Date | null {
     if (!/^\d{17,20}$/.test(id)) return null;
     try {
-        const ms = Number((BigInt(id) >> 22n) + DISCORD_EPOCH);
+        const ms = timestampFromSnowflake(id);
         return Number.isFinite(ms) && ms > 0 ? new Date(ms) : null;
     } catch {
         return null;

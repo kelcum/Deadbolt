@@ -1,6 +1,6 @@
-const { OptionType, definePlugin, definePluginSettings, stores, ui, styles, RestAPI, native } = equicord;
+import { timestampFromSnowflake } from "../shared/snowflake";
 
-const DISCORD_EPOCH = 1420070400000n;
+const { OptionType, definePlugin, definePluginSettings, stores, ui, styles, RestAPI, native } = equicord;
 
 const STYLE_CSS = `
 .vc-betterforwards-footer {
@@ -71,7 +71,7 @@ function extractAttachments(list: unknown): CachedAttachment[] {
 
 function extractSnowflakeDate(snowflake: string): string {
     try {
-        const ms = Number((BigInt(snowflake) >> 22n) + DISCORD_EPOCH);
+        const ms = timestampFromSnowflake(snowflake);
         return Number.isFinite(ms) ? new Date(ms).toLocaleString() : "Unknown";
     } catch {
         return "Unknown";

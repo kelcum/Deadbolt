@@ -1,3 +1,5 @@
+import { DISCORD_EPOCH } from "../shared/snowflake";
+
 const { OptionType, definePlugin, definePluginSettings, storage, stores, ui, messages, RestAPI, native } = equicord;
 
 interface ScheduledItem {
@@ -9,7 +11,6 @@ interface ScheduledItem {
 }
 
 const STORAGE_KEY = "scheduledQueue";
-const DISCORD_EPOCH = 1420070400000n;
 
 let running = false;
 let timerId: number | null = null;

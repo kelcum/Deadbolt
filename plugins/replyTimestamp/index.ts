@@ -1,12 +1,11 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { timestampFromSnowflake } from "../shared/snowflake";
 
 const { definePlugin, ui, stores, styles, messages, native } = equicord;
 
-const DISCORD_EPOCH = 1420070400000n;
-
 function snowflakeToDate(id: string): Date | null {
     if (!/^\d{17,20}$/.test(id)) return null;
-    const ms = Number((BigInt(id) >> 22n) + DISCORD_EPOCH);
+    const ms = timestampFromSnowflake(id);
     return new Date(ms);
 }
 
