@@ -1,5 +1,6 @@
 ### Not Parity/Needs Chcked
 
+ChatButtons
 MessageDecorations
 MessagePopover
 Notices
