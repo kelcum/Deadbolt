@@ -16,7 +16,7 @@ use iced_x86::{
 use serde_json::json;
 
 use crate::components::gpui::locate::{abi, branch_target};
-use crate::components::gpui::{self, Gpui};
+use crate::components::gpui::{self, Gpui, SharedString};
 use crate::components::plugin_modal::{RED, parse_color};
 use crate::utils::arguments;
 use crate::utils::arm64::{self, Addressing, Ins};
@@ -34,6 +34,7 @@ const VALUE: usize = 0x18;
 const ITEM: usize = 16;
 const TAG: usize = 8;
 const RAIL_ITEM: usize = 16;
+const BADGE_METRICS: &[u8] = b"components/badge_metrics.rs";
 
 #[derive(Clone, Copy)]
 struct List {
@@ -52,6 +53,7 @@ struct Rail {
 
 static LIST: OnceLock<List> = OnceLock::new();
 static RAIL: OnceLock<Rail> = OnceLock::new();
+static BADGE_TEXT: OnceLock<usize> = OnceLock::new();
 static TAGS: Mutex<[(u32, u32); 3]> = Mutex::new([(0, 0); 3]);
 
 static IMAGES: Mutex<Option<HashMap<String, Option<&'static str>>>> = Mutex::new(None);
@@ -559,6 +561,28 @@ fn rail(image: &Image) -> Result<Rail, String> {
     Ok(Rail { items: ptr, separator })
 }
 
+fn badge_text(image: &Image) -> Result<usize, String> {
+    let [(format, end)] = image.functions_at_column(BADGE_METRICS, 47)[..] else {
+        return Err("badge count format not unique".to_owned());
+    };
+    if !image.arm64 {
+        let (args, _) = abi(image);
+        let code = image
+            .read(format, end - format)
+            .ok_or("badge count format outside image")?;
+        Decoder::with_ip(64, code, format as u64, DecoderOptions::NONE)
+            .into_iter()
+            .find(|ins| {
+                ins.code() == Code::Cmp_rm32_imm32
+                    && ins.op0_kind() == OpKind::Register
+                    && ins.op0_register().full_register() == args[1]
+                    && ins.immediate32() == 1000
+            })
+            .ok_or("badge count format does not compare its count with 1000")?;
+    }
+    Ok(format)
+}
+
 fn fit(state: usize, index: usize, position: &str, tiles: usize) {
     let Some(list) = LIST.get() else {
         return;
@@ -778,25 +802,60 @@ fn wrap(out: *mut [u64; 4], position: &str) -> usize {
 
         let badge = match &entry.meta["badge"] {
             serde_json::Value::Number(count) => count.as_u64().filter(|&count| count > 0).map(|count| {
-                if count > 999 {
-                    format!("{}k+", count / 1000)
-                } else {
-                    count.to_string()
-                }
+                let count = u32::try_from(count).unwrap_or(u32::MAX);
+                let text = match BADGE_TEXT.get() {
+                    Some(&format) => {
+                        let mut text = SharedString::new("");
+                        // SAFETY: `format` is Phoenix's badge count format `fn(out, count, plus)`, which writes
+                        // a SharedString to `text`.
+                        unsafe {
+                            #[cfg(not(target_arch = "aarch64"))]
+                            {
+                                let format: extern "C" fn(*mut SharedString, u32, bool) = std::mem::transmute(format);
+                                format(&mut text, count, false);
+                            }
+                            #[cfg(target_arch = "aarch64")]
+                            arm64::call_sret(
+                                format,
+                                (&mut text as *mut SharedString).cast(),
+                                [count as usize, 0, 0, 0, 0, 0, 0, 0],
+                            );
+                        }
+                        text
+                    }
+                    None if count < 1000 => SharedString::new(intern(&count.to_string())),
+                    None => SharedString::new(intern(&format!("{}k+", (count / 1000).min(9)))),
+                };
+                let width = match count {
+                    ..10 => 16.0,
+                    ..100 => 22.0,
+                    _ => 30.0,
+                };
+                (text, Some(width))
             }),
-            serde_json::Value::String(text) if !text.is_empty() => Some(text.clone()),
+            serde_json::Value::String(text) if !text.is_empty() => Some((SharedString::new(intern(text)), None)),
             _ => None,
         };
-        if let Some(badge) = badge {
+        if let Some((badge, width)) = badge {
             let text = parse_color(entry.meta["badgeTextColor"].as_str(), [0.0, 0.0, 1.0, 1.0]);
-            let badge = g.text(intern(&badge), 11.0, 700.0, text);
+            let badge = g.flex(g.text_shared(&badge, 11.0, 700.0, text));
             let color = parse_color(entry.meta["badgeColor"].as_str(), RED);
             let badge = g.style(badge, |style| {
                 style.put(style.layout.position, 1u8); // Absolute
                 style.px::<1>(style.layout.inset + 8, -4.0);
                 style.px::<1>(style.layout.inset + 16, -4.0);
-                style.px::<1>(style.layout.padding + 8, 4.0);
-                style.px::<1>(style.layout.padding + 24, 4.0);
+                match width {
+                    Some(width) => {
+                        style.px::<1>(style.layout.size, width);
+                        style.px::<1>(style.layout.size + 8, 16.0);
+                        style.put(style.layout.align_items, 4u8); // Center
+                        style.put(style.layout.justify_content, 4u8); // Center
+                    }
+                    None => {
+                        style.px::<1>(style.layout.padding + 8, 4.0);
+                        style.px::<1>(style.layout.padding + 24, 4.0);
+                    }
+                }
                 style.px::<4>(style.layout.corner_radii, 8.0);
                 style.background(color);
             });
@@ -1030,6 +1089,12 @@ pub fn install(image: &Image) -> String {
         }
         Err(err) => status.push(format!("rail separator: {err}")),
     }
+    match badge_text(image) {
+        Ok(found) => {
+            let _ = BADGE_TEXT.set(found);
+        }
+        Err(err) => status.push(format!("badge count: {err}")),
+    }
     for (name, anchor, count, detour, trampoline) in [
         (
             "rail item renderer",
@@ -1094,6 +1159,10 @@ mod tests {
             let rail = super::rail(&image).ok();
             pins.pin("rail_items_offset", rail.map(|rail| Offset(rail.items)));
             pins.pin("separator_kind", rail.map(|rail| Index(rail.separator as usize)));
+            pins.pin(
+                "badge_count_format",
+                super::badge_text(&image).ok().map(|at| Address(at - image.base)),
+            );
         }
     }
 }
