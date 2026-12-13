@@ -279,7 +279,6 @@ pub fn writes_sp(word: u32) -> bool {
 }
 
 /// Conservatively true if `word` may write GPR `reg` (for `reg < 31`, e.g. `x29`).
-#[allow(dead_code)]
 pub fn writes_gpr(word: u32, reg: u8) -> bool {
     if reg >= 31 {
         return false;
