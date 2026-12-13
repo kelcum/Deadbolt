@@ -24,8 +24,11 @@ const SAVE_ANSWERS_AFTER: [std::time::Duration; 3] = [
     std::time::Duration::from_secs(120),
 ];
 
-fn restore_answers(host: &Image) -> Option<(PathBuf, String)> {
-    let path = home().join("cache").join(format!("locate-{}.bin", host.build()?));
+fn restore_answers(host: &Image) -> Result<(PathBuf, String), String> {
+    let build = host
+        .build()
+        .map_err(|uncached| format!("locate cache: off, {uncached}"))?;
+    let path = home().join("cache").join(format!("locate-{build}.bin"));
     let saved = std::fs::File::open(&path).and_then(|file| {
         let mut saved = Vec::new();
         file.take(SAVED_ANSWERS_MAX + 1).read_to_end(&mut saved)?;
@@ -42,7 +45,7 @@ fn restore_answers(host: &Image) -> Option<(PathBuf, String)> {
         }
         Err(err) => format!("locate cache: could not read {}: {err}", path.display()),
     };
-    Some((path, status))
+    Ok((path, status))
 }
 
 fn save_answers(host: &Image, path: &Path) -> Option<String> {
@@ -76,12 +79,15 @@ fn save_answers(host: &Image, path: &Path) -> Option<String> {
 fn on_attach() {
     let attach_started = Instant::now();
     let host = Image::host();
-    let answers = host.as_ref().and_then(restore_answers);
+    let answers = host.as_ref().map(restore_answers);
     plugins::register_native();
     let mut status = vec![host
         .as_ref()
         .map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open)];
-    status.extend(answers.iter().map(|(_, restored)| restored.clone()));
+    status.extend(answers.iter().map(|answers| match answers {
+        Ok((_, restored)) => restored.clone(),
+        Err(off) => off.clone(),
+    }));
     status.extend(host.as_ref().map(bridge::patch_builtins).unwrap_or_default());
     #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
     if plugins::devtools::PLUGIN.enabled() {
@@ -298,7 +304,7 @@ fn on_attach() {
                 });
             }
             log(&timings.summary());
-            if let (Some(host), Some((path, _))) = (&host, &answers) {
+            if let (Some(host), Some(Ok((path, _)))) = (&host, &answers) {
                 for wait in SAVE_ANSWERS_AFTER {
                     std::thread::sleep(wait);
                     run_startup_step(StartupStep::SaveAnswers, || {

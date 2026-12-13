@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use iced_x86::{Code, Decoder, DecoderOptions};
@@ -14,7 +15,7 @@ pub struct Image {
     code: Option<(usize, usize)>,
     unwind: Option<(usize, usize)>,
     pub arm64: bool,
-    build: Option<Build>,
+    build: Result<Build, Uncached>,
     index: Arc<Index>,
 }
 
@@ -22,6 +23,7 @@ pub struct Image {
 struct Index {
     calls: Mutex<Option<Arc<Vec<u64>>>>,
     loads: Mutex<Option<Arc<Vec<u64>>>>,
+    indirect: Mutex<Option<Arc<Vec<u64>>>>,
     functions: Mutex<Option<Arc<Vec<u32>>>>,
     answers: Mutex<Answers>,
 }
@@ -33,6 +35,19 @@ struct Build {
     checksum: u32,
 }
 
+impl Build {
+    fn folded(id: &[u8]) -> Build {
+        let mut words = [0u32; 3];
+        for (i, chunk) in id.chunks(4).enumerate() {
+            let mut word = [0; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
+            words[i % 3] ^= u32::from_le_bytes(word);
+        }
+        let [stamp, size, checksum] = words;
+        Build { stamp, size, checksum }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Query {
     Find(Vec<u8>),
@@ -41,6 +56,20 @@ enum Query {
     Lea(u32),
     Call(u32),
     Column(u32, Vec<u8>),
+    Indirect(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Branch {
+    Call,
+    CallOrJump,
+}
+
+#[derive(Clone, Copy)]
+enum Reference {
+    Load,
+    Call,
+    Indirect,
 }
 
 struct Answer {
@@ -58,6 +87,53 @@ struct Answers {
 #[derive(Debug, PartialEq)]
 pub struct MalformedAnswers;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildIdError {
+    Unreadable,
+    BadProgramHeaders { entry_size: usize },
+    NoBuildId,
+    EmptyBuildId,
+}
+
+impl fmt::Display for BuildIdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BuildIdError::Unreadable => write!(f, "its program headers or notes run past the mapped image"),
+            BuildIdError::BadProgramHeaders { entry_size } => {
+                write!(f, "its program headers are {entry_size} bytes each, too small to read")
+            }
+            BuildIdError::NoBuildId => write!(f, "it has no GNU build-id note"),
+            BuildIdError::EmptyBuildId => write!(f, "its GNU build-id note is empty"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Uncached {
+    NotLoaded,
+    UnknownFormat,
+    PeHeaderUnreadable,
+    PeMachine(usize),
+    Elf(BuildIdError),
+    NoMachoUuid,
+}
+
+impl fmt::Display for Uncached {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Uncached::NotLoaded => write!(f, "the image was not read from a loaded module"),
+            Uncached::UnknownFormat => write!(f, "the image is not PE, ELF or Mach-O"),
+            Uncached::PeHeaderUnreadable => write!(f, "the PE header has no readable timestamp, size and checksum"),
+            Uncached::PeMachine(machine) => write!(
+                f,
+                "PE machine {machine:#06x} is not x86-64, and only x86-64 code is read on Windows"
+            ),
+            Uncached::Elf(error) => write!(f, "the ELF image has no build id, {error}"),
+            Uncached::NoMachoUuid => write!(f, "the Mach-O image has no readable LC_UUID"),
+        }
+    }
+}
+
 const ANSWERS_MAGIC: &[u8; 5] = b"EQLA\x01";
 const ANSWERS_MAX: usize = 4096;
 const ANSWER_NEEDLE_MAX: usize = 4096;
@@ -71,6 +147,17 @@ const SEARCH_RULES: u32 = {
     hash
 };
 const ANSWER_HITS_MAX: usize = 1 << 16;
+
+/// The unsigned little-endian integer in `bytes[at..at + len]`, or None when the range is out of bounds.
+pub fn little_endian(bytes: &[u8], at: usize, len: usize) -> Option<usize> {
+    Some(
+        bytes
+            .get(at..at.checked_add(len)?)?
+            .iter()
+            .rev()
+            .fold(0, |value, &byte| value << 8 | byte as usize),
+    )
+}
 
 static INDEXES: Mutex<Vec<(usize, usize, Weak<Index>)>> = Mutex::new(Vec::new());
 
@@ -120,7 +207,7 @@ impl Image {
             code: None,
             unwind: None,
             arm64: false,
-            build: None,
+            build: Err(Uncached::NotLoaded),
             index: Arc::default(),
         }
     }
@@ -132,17 +219,14 @@ impl Image {
     // `base` must start a loaded module whose headers are mapped.
     pub fn loaded(base: usize, size: usize) -> Image {
         let whole = Image::new(base, size);
-        let int = |offset: usize, len: usize| {
-            whole
-                .read(base.checked_add(offset)?, len)
-                .map(|bytes| bytes.iter().rev().fold(0, |v, &b| v << 8 | b as usize))
-        };
+        let int = |offset: usize, len: usize| whole.read_uint(base.checked_add(offset)?, len);
+        let elf = whole.read(base, 4) == Some(&b"\x7fELF"[..]);
         let mut mapped = vec![(0, size)];
         let mut sections = Vec::new();
         let mut code = None;
         let mut unwind = None;
         let mut arm64 = false;
-        let mut build = None;
+        let mut build = Err(Uncached::UnknownFormat);
         if let Some(pe) = int(0x3c, 4).filter(|&pe| whole.read(base + pe, 4) == Some(&b"PE\0\0"[..])) {
             code = int(pe + 0x2c, 4)
                 .zip(int(pe + 0x1c, 4))
@@ -150,17 +234,19 @@ impl Image {
                 .filter(|&(_, end)| end <= size);
             unwind = int(pe + 0xa0, 4).zip(int(pe + 0xa4, 4));
             const MACHINE_AMD64: usize = 0x8664;
-            if int(pe + 4, 2) == Some(MACHINE_AMD64) {
-                build =
-                    int(pe + 8, 4)
-                        .zip(int(pe + 0x50, 4))
-                        .zip(int(pe + 0x58, 4))
-                        .map(|((stamp, size), checksum)| Build {
-                            stamp: stamp as u32,
-                            size: size as u32,
-                            checksum: checksum as u32,
-                        });
-            }
+            build = match int(pe + 4, 2) {
+                Some(MACHINE_AMD64) => int(pe + 8, 4)
+                    .zip(int(pe + 0x50, 4))
+                    .zip(int(pe + 0x58, 4))
+                    .map(|((stamp, size), checksum)| Build {
+                        stamp: stamp as u32,
+                        size: size as u32,
+                        checksum: checksum as u32,
+                    })
+                    .ok_or(Uncached::PeHeaderUnreadable),
+                Some(machine) => Err(Uncached::PeMachine(machine)),
+                None => Err(Uncached::PeHeaderUnreadable),
+            };
             const MEM_EXECUTE: usize = 0x2000_0000;
             const NEVER_LITERALS: [&[u8; 8]; 4] = [b".pdata\0\0", b".xdata\0\0", b".reloc\0\0", b".rsrc\0\0\0"];
             let table = pe + 0x18 + int(pe + 0x14, 2).unwrap_or(0);
@@ -178,7 +264,7 @@ impl Image {
                     sections.push((start, end));
                 }
             }
-        } else if whole.read(base, 4) == Some(&b"\x7fELF"[..]) {
+        } else if elf {
             const PT_LOAD: usize = 1;
             const PT_GNU_EH_FRAME: usize = 0x6474e550;
             const PF_X: usize = 1;
@@ -236,6 +322,7 @@ impl Image {
             const LC_FUNCTION_STARTS: usize = 0x26;
             mapped.clear();
             arm64 = int(4, 4) == Some(0x0100000c);
+            build = Err(Uncached::NoMachoUuid);
             let ncmds = int(0x10, 4).unwrap_or(0);
             let sizeofcmds = int(0x14, 4).unwrap_or(0);
             let cmds_end = 0x20usize.checked_add(sizeofcmds).map(|e| e.min(size)).unwrap_or(0x20);
@@ -254,14 +341,11 @@ impl Image {
                     break;
                 }
                 if kind == LC_UUID && len >= 24 {
-                    if let Some(uuid) = base.checked_add(header + 8).and_then(|a| whole.read(a, 16)) {
-                        let word = |i: usize| u32::from_le_bytes(uuid[i..i + 4].try_into().unwrap());
-                        build = Some(Build {
-                            stamp: word(0) ^ word(12),
-                            size: word(4),
-                            checksum: word(8),
-                        });
-                    }
+                    build = base
+                        .checked_add(header + 8)
+                        .and_then(|a| whole.read(a, 16))
+                        .map(Build::folded)
+                        .ok_or(Uncached::NoMachoUuid);
                 }
                 if kind == LC_FUNCTION_STARTS && len >= 16 {
                     starts = int(header + 8, 4).zip(int(header + 12, 4));
@@ -349,7 +433,7 @@ impl Image {
                 index
             }
         };
-        Image {
+        let mut image = Image {
             base,
             size,
             mapped,
@@ -359,7 +443,11 @@ impl Image {
             arm64,
             build,
             index,
+        };
+        if elf {
+            image.build = image.elf_build_id().map(Build::folded).map_err(Uncached::Elf);
         }
+        image
     }
 
     /// Drop cached scan tables (`calls`, `loads`, `functions`) to reclaim megabytes of RAM after startup.
@@ -367,6 +455,7 @@ impl Image {
     pub fn release_tables(&self) {
         *self.index.calls.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.index.loads.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.index.indirect.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.index.functions.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
@@ -383,6 +472,10 @@ impl Image {
         self.slices(&self.mapped)
     }
 
+    pub fn read_uint(&self, addr: usize, len: usize) -> Option<usize> {
+        little_endian(self.read(addr, len)?, 0, len)
+    }
+
     pub fn read(&self, addr: usize, len: usize) -> Option<&[u8]> {
         let end = addr.checked_add(len)?;
         self.segments()
@@ -390,13 +483,59 @@ impl Image {
             .map(|(start, bytes)| &bytes[addr - start..end - start])
     }
 
-    pub fn build(&self) -> Option<String> {
+    pub fn build(&self) -> Result<String, Uncached> {
         self.build.map(|build| {
             format!(
                 "{SEARCH_RULES:08x}-{:08x}-{:08x}-{:08x}",
                 build.stamp, build.size, build.checksum
             )
         })
+    }
+
+    pub fn elf_build_id(&self) -> Result<&[u8], BuildIdError> {
+        const PT_NOTE: usize = 4;
+        const NT_GNU_BUILD_ID: usize = 3;
+        const PROGRAM_HEADER: usize = 0x38;
+        let read = |offset: usize, len: usize| {
+            self.base
+                .checked_add(offset)
+                .and_then(|at| self.read(at, len))
+                .ok_or(BuildIdError::Unreadable)
+        };
+        let header = read(0, 0x40)?;
+        let field = |offset, len| little_endian(header, offset, len).ok_or(BuildIdError::Unreadable);
+        let (phoff, phentsize, phnum) = (field(0x20, 8)?, field(0x36, 2)?, field(0x38, 2)?);
+        if phentsize < PROGRAM_HEADER {
+            return Err(BuildIdError::BadProgramHeaders { entry_size: phentsize });
+        }
+        for entry in read(phoff, phentsize * phnum)?.chunks_exact(phentsize) {
+            let field = |offset, len| little_endian(entry, offset, len).ok_or(BuildIdError::Unreadable);
+            if field(0, 4)? != PT_NOTE {
+                continue;
+            }
+            let notes = read(field(0x10, 8)?, field(0x20, 8)?)?;
+            let mut cursor = 0;
+            while let (Some(name_size), Some(desc_size), Some(kind)) = (
+                little_endian(notes, cursor, 4),
+                little_endian(notes, cursor + 4, 4),
+                little_endian(notes, cursor + 8, 4),
+            ) {
+                let name_at = cursor + 12;
+                let desc_at = name_at + name_size.next_multiple_of(4);
+                let desc = desc_at
+                    .checked_add(desc_size)
+                    .and_then(|end| notes.get(desc_at..end))
+                    .ok_or(BuildIdError::Unreadable)?;
+                if kind == NT_GNU_BUILD_ID && notes.get(name_at..name_at + name_size) == Some(&b"GNU\0"[..]) {
+                    return match desc {
+                        [] => Err(BuildIdError::EmptyBuildId),
+                        _ => Ok(desc),
+                    };
+                }
+                cursor = desc_at + desc_size.next_multiple_of(4);
+            }
+        }
+        Err(BuildIdError::NoBuildId)
     }
 
     pub fn restore(&self, saved: &[u8]) -> Result<usize, MalformedAnswers> {
@@ -425,6 +564,7 @@ impl Image {
                 3 => Query::Pointed(int(&mut rest)?, bytes(&mut rest)?),
                 4 => Query::Code(bytes(&mut rest)?),
                 5 => Query::Column(int(&mut rest)?, bytes(&mut rest)?),
+                6 => Query::Indirect(int(&mut rest)?),
                 _ => return Err(MalformedAnswers),
             };
             let count = int(&mut rest)? as usize;
@@ -497,6 +637,10 @@ impl Image {
                     saved.extend(col.to_le_bytes());
                     put(&mut saved, file);
                 }
+                Query::Indirect(slot) => {
+                    saved.push(6);
+                    saved.extend(slot.to_le_bytes());
+                }
             }
             saved.extend((answer.hits.len() as u32).to_le_bytes());
             saved.extend(answer.hits.iter().flat_map(|hit| hit.to_le_bytes()));
@@ -533,6 +677,7 @@ impl Image {
             Query::Lea(_) => within(&code, if self.arm64 { 4 } else { 7 }),
             Query::Call(_) => within(&code, if self.arm64 { 4 } else { 5 }),
             Query::Column(..) => within(&self.literals, 24),
+            Query::Indirect(_) => within(&code, 6),
         } {
             return false;
         }
@@ -587,11 +732,14 @@ impl Image {
                 .read(at, 5)
                 .is_some_and(|code| matches!(code[0], 0xE8 | 0xE9) && reaches(at + 5, &code[1..], *target)),
             Query::Column(col, file) => self.is_location(at, file, *col),
+            Query::Indirect(slot) => self.read(at, 6).is_some_and(|code| {
+                code[0] == 0xFF && matches!(code[1], 0x15 | 0x25) && reaches(at + 6, &code[2..], *slot)
+            }),
         }
     }
 
     fn recall(&self, query: &Query) -> Option<Vec<usize>> {
-        self.build?;
+        self.build.ok()?;
         let saved = {
             let mut answers = self.index.answers.lock().unwrap_or_else(PoisonError::into_inner);
             let answer = answers.known.get_mut(query)?;
@@ -610,9 +758,9 @@ impl Image {
             Query::Find(needle) | Query::Code(needle) | Query::Pointed(_, needle) | Query::Column(_, needle) => {
                 needle.len()
             }
-            Query::Lea(_) | Query::Call(_) => 0,
+            Query::Lea(_) | Query::Call(_) | Query::Indirect(_) => 0,
         };
-        if self.build.is_none()
+        if self.build.is_err()
             || hits.len() > ANSWER_HITS_MAX
             || needle > ANSWER_NEEDLE_MAX
             || !hits.is_sorted_by(|a, b| a < b)
@@ -644,7 +792,7 @@ impl Image {
 
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn find(&self, needle: &[u8]) -> Vec<usize> {
-        if self.build.is_none() || needle.is_empty() {
+        if self.build.is_err() || needle.is_empty() {
             return self.search(needle);
         }
         let pointer = needle
@@ -661,7 +809,7 @@ impl Image {
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn find_code(&self, needle: &[u8]) -> Option<Vec<usize>> {
         let code = self.code()?;
-        Some(if self.build.is_none() || needle.is_empty() {
+        Some(if self.build.is_err() || needle.is_empty() {
             code.search(needle)
         } else {
             self.answered(Query::Code(needle.to_vec()), || code.search(needle))
@@ -739,11 +887,16 @@ impl Image {
         })
     }
 
-    fn scan(&self, calls: bool, mut found: impl FnMut(usize, usize)) {
+    fn scan(&self, kind: Reference, mut found: impl FnMut(usize, usize)) {
         let code = self.code();
         let image = code.as_ref().unwrap_or(self);
         for (base, h) in image.segments() {
             if self.arm64 {
+                let calls = match kind {
+                    Reference::Call => true,
+                    Reference::Load => false,
+                    Reference::Indirect => continue,
+                };
                 let word = |i: usize| u32::from_le_bytes(h[i * 4..i * 4 + 4].try_into().unwrap());
                 for i in 0..h.len() / 4 {
                     let at = base + i * 4;
@@ -768,32 +921,48 @@ impl Image {
                         _ => {}
                     }
                 }
-            } else if calls {
-                let Some(opcodes) = h.get(..h.len().saturating_sub(4)) else {
-                    continue;
-                };
-                for i in memchr::memchr2_iter(0xE8, 0xE9, opcodes) {
-                    let rel = i32::from_le_bytes([h[i + 1], h[i + 2], h[i + 3], h[i + 4]]);
-                    found(base + i, (base + i).wrapping_add(5).wrapping_add(rel as usize));
+                continue;
+            }
+            match kind {
+                Reference::Call => {
+                    let Some(opcodes) = h.get(..h.len().saturating_sub(4)) else {
+                        continue;
+                    };
+                    for i in memchr::memchr2_iter(0xE8, 0xE9, opcodes) {
+                        let rel = i32::from_le_bytes([h[i + 1], h[i + 2], h[i + 3], h[i + 4]]);
+                        found(base + i, (base + i).wrapping_add(5).wrapping_add(rel as usize));
+                    }
                 }
-            } else {
-                let Some(opcodes) = h.get(1..h.len().saturating_sub(6)) else {
-                    continue;
-                };
-                for i in memchr::memchr_iter(0x8D, opcodes) {
-                    if (h[i] == 0x48 || h[i] == 0x4C) && h[i + 2] & 0xC7 == 0x05 {
-                        let rel = i32::from_le_bytes([h[i + 3], h[i + 4], h[i + 5], h[i + 6]]);
-                        found(base + i, (base + i).wrapping_add(7).wrapping_add(rel as usize));
+                Reference::Load => {
+                    let Some(opcodes) = h.get(1..h.len().saturating_sub(6)) else {
+                        continue;
+                    };
+                    for i in memchr::memchr_iter(0x8D, opcodes) {
+                        if (h[i] == 0x48 || h[i] == 0x4C) && h[i + 2] & 0xC7 == 0x05 {
+                            let rel = i32::from_le_bytes([h[i + 3], h[i + 4], h[i + 5], h[i + 6]]);
+                            found(base + i, (base + i).wrapping_add(7).wrapping_add(rel as usize));
+                        }
+                    }
+                }
+                Reference::Indirect => {
+                    let Some(opcodes) = h.get(..h.len().saturating_sub(5)) else {
+                        continue;
+                    };
+                    for i in memchr::memchr_iter(0xFF, opcodes) {
+                        if matches!(h[i + 1], 0x15 | 0x25) {
+                            let rel = i32::from_le_bytes([h[i + 2], h[i + 3], h[i + 4], h[i + 5]]);
+                            found(base + i, (base + i).wrapping_add(6).wrapping_add(rel as usize));
+                        }
                     }
                 }
             }
         }
     }
 
-    fn refs(&self, calls: bool, target: usize) -> Vec<usize> {
+    fn refs(&self, kind: Reference, target: usize) -> Vec<usize> {
         let mut out = Vec::new();
         if self.code.is_none() {
-            self.scan(calls, |site, to| {
+            self.scan(kind, |site, to| {
                 if to == target {
                     out.push(site);
                 }
@@ -803,30 +972,31 @@ impl Image {
         let Some(rva) = target.checked_sub(self.base).filter(|&rva| rva < self.size) else {
             return out;
         };
-        let query = if calls {
-            Query::Call(rva as u32)
-        } else {
-            Query::Lea(rva as u32)
+        let (query, slot) = match kind {
+            Reference::Load => (Query::Lea(rva as u32), &self.index.loads),
+            Reference::Call => (Query::Call(rva as u32), &self.index.calls),
+            Reference::Indirect => (Query::Indirect(rva as u32), &self.index.indirect),
         };
         if let Some(hits) = self.recall(&query) {
             return hits;
         }
-        let slot = if calls { &self.index.calls } else { &self.index.loads };
         let table = {
             let guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(existing) = guard.as_ref() {
                 existing.clone()
             } else {
                 drop(guard);
-                let mut built = Vec::new();
-                self.scan(calls, |site, to| {
-                    if let Some(to) = to.checked_sub(self.base).filter(|&to| to < self.size) {
+                let rva = |to: usize| to.checked_sub(self.base).filter(|&to| to < self.size);
+                let mut entries = 0;
+                self.scan(kind, |_, to| entries += usize::from(rva(to).is_some()));
+                let mut built = Vec::with_capacity(entries);
+                self.scan(kind, |site, to| {
+                    if let Some(to) = rva(to) {
                         built.push((to as u64) << 32 | (site - self.base) as u64);
                     }
                 });
                 built.sort_unstable();
                 built.dedup();
-                built.shrink_to_fit();
                 let arc = Arc::new(built);
                 let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
                 guard.get_or_insert_with(|| arc.clone()).clone()
@@ -846,12 +1016,17 @@ impl Image {
     // Every `lea reg, [rip + disp]` whose effective address is `target`. On arm64 every `adr`, and
     // every `adrp` (the reported site) followed by an `add`/`ldr`/`str` on its register.
     pub fn lea_refs(&self, target: usize) -> Vec<usize> {
-        self.refs(false, target)
+        self.refs(Reference::Load, target)
     }
 
     #[allow(dead_code)]
     pub fn call_refs(&self, target: usize) -> Vec<usize> {
-        self.refs(true, target)
+        self.refs(Reference::Call, target)
+    }
+
+    // Every x86 `call [rip + disp]` and `jmp [rip + disp]` that reads its target from `slot`.
+    fn indirect_refs(&self, slot: usize) -> Vec<usize> {
+        self.refs(Reference::Indirect, slot)
     }
 
     #[allow(dead_code)]
@@ -906,7 +1081,7 @@ impl Image {
             }
             out
         };
-        if self.build.is_none() {
+        if self.build.is_err() {
             return search();
         }
         self.answered(Query::Column(col, file.to_vec()), search)
@@ -1148,10 +1323,7 @@ impl Image {
             return (addr < end).then_some((self.base + starts[i] as usize, end));
         }
         let at = self.base + start;
-        let int = |addr: usize, len: usize| {
-            self.read(addr, len)
-                .map(|bytes| bytes.iter().rev().fold(0, |v, &b| v << 8 | b as usize))
-        };
+        let int = |addr: usize, len: usize| self.read_uint(addr, len);
         let elf = self.read(self.base, 4) == Some(&b"\x7fELF"[..]);
         // .eh_frame_hdr must use the usual pcrel/udata4/datarel sdata4 encodings.
         if elf && self.read(at, 4)? != [1, 0x1b, 0x03, 0x3b] {
@@ -1193,18 +1365,28 @@ impl Image {
 
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn callers(&self, target: usize) -> Vec<usize> {
-        let slots = self.pointer_refs(target);
         let mut callers = self.call_refs(target);
-        if let Some(code) = self.code().filter(|_| !slots.is_empty() && !self.arm64) {
-            let bytes = code.read(code.base, code.size).unwrap_or_default();
-            for at in memchr::memchr_iter(0xFF, &bytes[..bytes.len().saturating_sub(5)]) {
-                let rel = i32::from_le_bytes([bytes[at + 2], bytes[at + 3], bytes[at + 4], bytes[at + 5]]) as usize;
-                if bytes[at + 1] == 0x15 && slots.contains(&(code.base + at + 6).wrapping_add(rel)) {
-                    callers.push(code.base + at);
-                }
-            }
-        }
+        callers.extend(self.through_slots(target, Branch::Call));
         callers
+    }
+
+    // Sorted x86 sites that branch to `target` through a pointer slot holding it, none on arm64.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn through_slots(&self, target: usize, branch: Branch) -> Vec<usize> {
+        if self.arm64 {
+            return Vec::new();
+        }
+        let mut sites: Vec<usize> = self
+            .pointer_refs(target)
+            .into_iter()
+            .flat_map(|slot| self.indirect_refs(slot))
+            .filter(|&site| match branch {
+                Branch::Call => self.read(site, 2) == Some(&[0xFF, 0x15][..]),
+                Branch::CallOrJump => true,
+            })
+            .collect();
+        sites.sort_unstable();
+        sites
     }
 
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -1292,8 +1474,7 @@ pub(crate) mod testing {
         let mut file = std::fs::File::open(path).unwrap();
         let mut head = vec![0u8; 0x10000];
         file.read_exact(&mut head).unwrap();
-        let int =
-            |bytes: &[u8], at: usize, len: usize| bytes[at..at + len].iter().rev().fold(0, |v, &b| v << 8 | b as usize);
+        let int = |bytes: &[u8], at: usize, len: usize| super::little_endian(bytes, at, len).unwrap();
         let (mut pieces, mut dynamic, mut relocs, mut size) = (Vec::new(), None, None, 0);
         let mut fixups = Vec::new();
         if head.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]) {
@@ -1689,6 +1870,169 @@ mod tests {
         assert_eq!(image.restore(&saved), Ok(2));
         assert_eq!(image.locations_at_column(b"x.rs", 7), [image.base + 0x2640]);
         assert!(image.snapshot().is_some());
+    }
+
+    fn elf_image(notes: u16) -> Vec<u8> {
+        let mut memory = vec![0u8; 0x1000];
+        let mut put = |at: usize, bytes: &[u8]| memory[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0, b"\x7fELF");
+        put(0x12, &0x3eu16.to_le_bytes());
+        put(0x20, &0x40u64.to_le_bytes());
+        put(0x36, &0x38u16.to_le_bytes());
+        put(0x38, &(1 + notes).to_le_bytes());
+        put(0x40, &1u32.to_le_bytes());
+        put(0x44, &4u32.to_le_bytes());
+        put(0x68, &0x1000u64.to_le_bytes());
+        put(0x78, &4u32.to_le_bytes());
+        put(0x88, &0x100u64.to_le_bytes());
+        put(0x98, &24u64.to_le_bytes());
+        put(0x100, &[4, 0, 0, 0, 8, 0, 0, 0, 3, 0, 0, 0]);
+        put(0x10c, b"GNU\0");
+        put(0x110, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        put(0x800, b"anchor");
+        memory
+    }
+
+    #[test]
+    fn elf_images_save_answers_under_their_gnu_build_id() {
+        let memory = elf_image(1);
+        let image = super::Image::loaded(memory.as_ptr() as usize, memory.len());
+        assert_eq!(image.elf_build_id(), Ok(&[1, 2, 3, 4, 5, 6, 7, 8][..]));
+        assert!(image.build().unwrap().ends_with("-04030201-08070605-00000000"));
+        assert_eq!(image.find(b"anchor"), [image.base + 0x800]);
+        assert!(image.snapshot().is_some());
+    }
+
+    #[test]
+    fn an_elf_image_without_a_build_id_says_why_it_saves_nothing() {
+        let memory = elf_image(0);
+        let image = super::Image::loaded(memory.as_ptr() as usize, memory.len());
+        let uncached = image.build().unwrap_err();
+        assert_eq!(uncached, super::Uncached::Elf(super::BuildIdError::NoBuildId));
+        assert_eq!(
+            uncached.to_string(),
+            "the ELF image has no build id, it has no GNU build-id note"
+        );
+        assert_eq!(image.find(b"anchor"), [image.base + 0x800]);
+        assert_eq!(image.snapshot(), None);
+    }
+
+    #[test]
+    fn arm64_pe_images_are_refused_a_build_and_save_nothing() {
+        let mut memory = amd64_image(0x2100);
+        memory[..2].copy_from_slice(b"MZ");
+        memory[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
+        let image = loaded(&mut memory);
+        let uncached = image.build().unwrap_err();
+        assert_eq!(uncached, super::Uncached::PeMachine(0xaa64));
+        assert_eq!(
+            uncached.to_string(),
+            "PE machine 0xaa64 is not x86-64, and only x86-64 code is read on Windows"
+        );
+        assert_eq!(image.find(b"anchor"), [image.base + 0x2100]);
+        assert_eq!(image.snapshot(), None);
+        assert_eq!(
+            crate::utils::pins::identity(&image).map(|identity| identity.build),
+            Err(crate::utils::pins::IdentityError::NoPeBuild)
+        );
+    }
+
+    #[test]
+    fn every_platform_image_saves_its_answers() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            assert!(image.build().is_ok(), "{variable} has no build to save answers under");
+            assert!(!image.find(b"typing.rs").is_empty());
+            assert!(image.snapshot().is_some(), "{variable} did not keep its answer");
+        }
+    }
+
+    fn put_indirect(memory: &mut [u8], at: usize, opcode: u8) {
+        let rel = (0x2208 - (at as i32 + 6)).to_le_bytes();
+        memory[at..at + 2].copy_from_slice(&[0xFF, opcode]);
+        memory[at + 2..at + 6].copy_from_slice(&rel);
+    }
+
+    #[test]
+    fn indirect_calls_are_indexed_and_saved_while_the_bytes_still_agree() {
+        let mut first = amd64_image(0x2100);
+        put_indirect(&mut first, 0x1100, 0x15);
+        put_indirect(&mut first, 0x1200, 0x25);
+        let image = loaded(&mut first);
+        let (slot, target) = (image.base + 0x2208, image.base + 0x2100);
+        assert_eq!(image.indirect_refs(slot), [image.base + 0x1100, image.base + 0x1200]);
+        assert_eq!(image.callers(target), [image.base + 0x1100]);
+        let saved = image.snapshot().unwrap();
+
+        let mut same = amd64_image(0x2100);
+        put_indirect(&mut same, 0x1100, 0x15);
+        put_indirect(&mut same, 0x1200, 0x25);
+        let image = loaded(&mut same);
+        assert_eq!(image.restore(&saved), Ok(3));
+        assert_eq!(image.callers(image.base + 0x2100), [image.base + 0x1100]);
+        assert!(image.index.indirect.lock().unwrap().is_none());
+        assert_eq!(image.snapshot(), None);
+
+        let mut moved = amd64_image(0x2100);
+        put_indirect(&mut moved, 0x1180, 0x15);
+        let image = loaded(&mut moved);
+        assert_eq!(image.restore(&saved), Ok(3));
+        assert_eq!(image.callers(image.base + 0x2100), [image.base + 0x1180]);
+        assert!(image.snapshot().is_some());
+    }
+
+    #[test]
+    fn slot_branches_are_found_up_to_the_last_offset_of_the_code() {
+        let mut memory = amd64_image(0x2100);
+        put_indirect(&mut memory, 0x1100, 0x15);
+        put_indirect(&mut memory, 0x1200, 0x25);
+        put_indirect(&mut memory, 0x1ffa, 0x15);
+        memory[0x1300..0x1302].copy_from_slice(&[0xFF, 0x15]);
+        memory[0x1302..0x1306].copy_from_slice(&(0x2300 - 0x1306i32).to_le_bytes());
+        let image = loaded(&mut memory);
+        let target = image.base + 0x2100;
+        let at = |offsets: &[usize]| offsets.iter().map(|&offset| image.base + offset).collect::<Vec<_>>();
+        assert_eq!(
+            image.through_slots(target, super::Branch::CallOrJump),
+            at(&[0x1100, 0x1200, 0x1ffa])
+        );
+        assert_eq!(image.through_slots(target, super::Branch::Call), at(&[0x1100, 0x1ffa]));
+        assert_eq!(image.callers(target), at(&[0x1100, 0x1ffa]));
+    }
+
+    #[test]
+    fn slot_branches_match_a_full_pass_over_the_code() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            let &(sibling, _) = image
+                .functions_at_column(b"build_expiry.rs", 49)
+                .first()
+                .unwrap_or_else(|| panic!("{variable}: no function at build_expiry.rs column 49"));
+            let slots = image.pointer_refs(sibling);
+            let code = image.code().unwrap_or_else(|| panic!("{variable}: no code section"));
+            let bytes = code
+                .read(code.base, code.size)
+                .unwrap_or_else(|| panic!("{variable}: code section unreadable"));
+            let full_pass: Vec<usize> = bytes
+                .windows(6)
+                .enumerate()
+                .filter(|(_, window)| window[0] == 0xFF && matches!(window[1], 0x15 | 0x25))
+                .filter(|&(at, window)| {
+                    let rel = i32::from_le_bytes([window[2], window[3], window[4], window[5]]);
+                    slots.contains(&(code.base + at + 6).wrapping_add(rel as usize))
+                })
+                .map(|(at, _)| code.base + at)
+                .collect();
+            assert_eq!(
+                image.through_slots(sibling, super::Branch::CallOrJump),
+                full_pass,
+                "{variable}"
+            );
+        }
     }
 
     #[test]

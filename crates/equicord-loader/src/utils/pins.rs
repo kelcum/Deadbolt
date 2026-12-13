@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::utils::image::Image;
+use crate::utils::image::{little_endian, BuildIdError, Image};
 
 const ABSENT: &str = "none";
 const BY_HAND: &str = " # by hand";
@@ -396,16 +396,6 @@ fn hex_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn word(bytes: &[u8], at: usize, len: usize) -> Option<usize> {
-    Some(
-        bytes
-            .get(at..at.checked_add(len)?)?
-            .iter()
-            .rev()
-            .fold(0, |value, &byte| value << 8 | byte as usize),
-    )
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum IdentityError {
     UnknownFormat,
@@ -436,62 +426,27 @@ impl fmt::Display for IdentityError {
     }
 }
 
-fn elf_build_id(image: &Image) -> Result<String, IdentityError> {
-    const PT_NOTE: usize = 4;
-    const NT_GNU_BUILD_ID: usize = 3;
-    const PROGRAM_HEADER: usize = 0x38;
-    let at = |offset: usize| image.base.checked_add(offset).ok_or(IdentityError::Unreadable);
-    let header = image.read(image.base, 0x40).ok_or(IdentityError::Unreadable)?;
-    let field = |offset, len| word(header, offset, len).ok_or(IdentityError::Unreadable);
-    let (phoff, phentsize, phnum) = (field(0x20, 8)?, field(0x36, 2)?, field(0x38, 2)?);
-    if phentsize < PROGRAM_HEADER {
-        return Err(IdentityError::BadProgramHeaders { entry_size: phentsize });
-    }
-    let table = image
-        .read(at(phoff)?, phentsize * phnum)
-        .ok_or(IdentityError::Unreadable)?;
-    for entry in table.chunks_exact(phentsize) {
-        let field = |offset, len| word(entry, offset, len).ok_or(IdentityError::Unreadable);
-        if field(0, 4)? != PT_NOTE {
-            continue;
-        }
-        let notes = image
-            .read(at(field(0x10, 8)?)?, field(0x20, 8)?)
-            .ok_or(IdentityError::Unreadable)?;
-        let mut cursor = 0;
-        while let (Some(name_size), Some(desc_size), Some(kind)) = (
-            word(notes, cursor, 4),
-            word(notes, cursor + 4, 4),
-            word(notes, cursor + 8, 4),
-        ) {
-            let name_at = cursor + 12;
-            let desc_at = name_at + name_size.next_multiple_of(4);
-            let desc = desc_at
-                .checked_add(desc_size)
-                .and_then(|end| notes.get(desc_at..end))
-                .ok_or(IdentityError::Unreadable)?;
-            if kind == NT_GNU_BUILD_ID && notes.get(name_at..name_at + name_size) == Some(&b"GNU\0"[..]) {
-                return match desc {
-                    [] => Err(IdentityError::EmptyBuildId),
-                    _ => Ok(hex_bytes(desc)),
-                };
-            }
-            cursor = desc_at + desc_size.next_multiple_of(4);
+impl From<BuildIdError> for IdentityError {
+    fn from(error: BuildIdError) -> Self {
+        match error {
+            BuildIdError::Unreadable => IdentityError::Unreadable,
+            BuildIdError::BadProgramHeaders { entry_size } => IdentityError::BadProgramHeaders { entry_size },
+            BuildIdError::NoBuildId => IdentityError::NoBuildId,
+            BuildIdError::EmptyBuildId => IdentityError::EmptyBuildId,
         }
     }
-    Err(IdentityError::NoBuildId)
 }
 
 fn macho_uuid(image: &Image) -> Result<String, IdentityError> {
     const LC_UUID: usize = 0x1b;
     let header = image.read(image.base, 0x20).ok_or(IdentityError::Unreadable)?;
-    let field = |offset, len| word(header, offset, len).ok_or(IdentityError::Unreadable);
+    let field = |offset, len| little_endian(header, offset, len).ok_or(IdentityError::Unreadable);
     let commands = image
         .read(image.base + 0x20, field(0x14, 4)?)
         .ok_or(IdentityError::Unreadable)?;
     let mut cursor = 0;
     for _ in 0..field(0x10, 4)? {
-        let field = |offset| word(commands, cursor + offset, 4).ok_or(IdentityError::Unreadable);
+        let field = |offset| little_endian(commands, cursor + offset, 4).ok_or(IdentityError::Unreadable);
         let (kind, size) = (field(0)?, field(4)?);
         if kind == LC_UUID {
             return commands
@@ -510,11 +465,11 @@ fn macho_uuid(image: &Image) -> Result<String, IdentityError> {
 pub fn identity(image: &Image) -> Result<Identity, IdentityError> {
     let magic = image.read(image.base, 4).ok_or(IdentityError::Unreadable)?;
     let (platform, build) = if magic.starts_with(b"MZ") {
-        let build = image.build().ok_or(IdentityError::NoPeBuild)?;
+        let build = image.build().map_err(|_| IdentityError::NoPeBuild)?;
         let (_, build) = build.split_once('-').ok_or(IdentityError::NoPeBuild)?;
         (Platform::Windows, build.to_owned())
     } else if magic == b"\x7fELF" {
-        (Platform::Linux, elf_build_id(image)?)
+        (Platform::Linux, hex_bytes(image.elf_build_id()?))
     } else if magic == [0xcf, 0xfa, 0xed, 0xfe] {
         (Platform::Macos, macho_uuid(image)?)
     } else {

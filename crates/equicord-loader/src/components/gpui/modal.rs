@@ -889,19 +889,12 @@ fn profile_drop_in(image: &Image, profile: &Profile) -> Option<usize> {
         return same_size;
     }
     let (args, _) = abi(image);
-    let code = image.code()?;
-    let bytes = code.read(code.base, code.size)?;
-    let slots = image.pointer_refs(profile.wrapper);
     // Other callers pass the view on instead; the drop is the call whose first argument
     // `lea` names the same stack slot the wrapper returned into. Linux calls through the GOT.
-    let mut drops: Vec<(bool, usize)> = memchr::memchr2_iter(0xE8, 0xFF, bytes)
-        .filter(|&at| at + 6 <= bytes.len())
-        .map(|at| code.base + at)
-        .filter(|&at| match image.read(at, 2) {
-            Some([0xE8, _]) => (at + 5).wrapping_add(image.read_i32(at + 1) as usize) == profile.wrapper,
-            Some([0xFF, 0x15]) => slots.contains(&(at + 6).wrapping_add(image.read_i32(at + 2) as usize)),
-            _ => false,
-        })
+    let mut drops: Vec<(bool, usize)> = image
+        .callers(profile.wrapper)
+        .into_iter()
+        .filter(|&at| image.read(at, 1) != Some(&[0xE9][..]))
         .filter_map(|at| {
             let instructions = code_from(image, image.function_start(at)?, at + 0x40)?;
             let call = instructions.iter().position(|ins| ins.ip() as usize == at)?;
@@ -1091,18 +1084,7 @@ pub(super) fn callers(image: &Image, target: usize) -> Vec<usize> {
         out.dedup();
         return out;
     }
-    let mut callers = image.call_refs(target);
-    let slots = image.pointer_refs(target);
-    if let Some(code) = image.code().filter(|_| !slots.is_empty()) {
-        let bytes = code.read(code.base, code.size).unwrap_or_default();
-        for at in memchr::memchr_iter(0xFF, &bytes[..bytes.len().saturating_sub(6)]) {
-            let rel = i32::from_le_bytes([bytes[at + 2], bytes[at + 3], bytes[at + 4], bytes[at + 5]]) as usize;
-            if bytes[at + 1] == 0x15 && slots.contains(&(code.base + at + 6).wrapping_add(rel)) {
-                callers.push(code.base + at);
-            }
-        }
-    }
-    callers
+    image.callers(target)
 }
 
 fn api_slot(app: *mut c_void, slot: usize) -> Option<usize> {
