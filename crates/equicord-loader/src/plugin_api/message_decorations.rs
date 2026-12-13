@@ -33,6 +33,12 @@ const MAX_DECORATIONS: usize = 6;
 const MAX_NICKNAME_ICONS: usize = 4;
 const MAX_ACCESSORIES: usize = 4;
 const ROW_ID_SLOTS: usize = 1024;
+const ROW_SLOTS: [&str; 4] = [
+    "message_decoration",
+    "nickname_icon",
+    "message_accessory",
+    "message_popover",
+];
 
 static ROW_MSG_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
 static ROW_CH_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
@@ -975,11 +981,6 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
     if orig[0] == 0 {
         return;
     }
-    let all_decorations = crate::plugin_api::extensions::visible_for_slot("message_decoration");
-    let all_nickname_icons = crate::plugin_api::extensions::visible_for_slot("nickname_icon");
-    let all_accessories = crate::plugin_api::extensions::visible_for_slot("message_accessory");
-    let all_popovers = crate::plugin_api::extensions::visible_for_slot("message_popover");
-
     // Extract this row's own message & channel snowflakes from `MessageRow` (`self + 0x7d0`).
     let (row_msg_id, row_ch_id) = extract_row_ids(row_self);
 
@@ -1025,11 +1026,10 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
             || (ov.deleted && !ov.highlight_hidden && ov.delete_style == "overlay")
     });
 
-    if all_decorations.is_empty()
-        && all_nickname_icons.is_empty()
-        && all_accessories.is_empty()
-        && all_popovers.is_empty()
-        && !has_visual_override
+    if !has_visual_override
+        && !ROW_SLOTS
+            .iter()
+            .any(|slot| crate::plugin_api::extensions::has_visible_slot(slot))
     {
         return;
     }
@@ -1045,32 +1045,17 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
         String::new()
     };
     let row_author_str = if row_msg_id != 0 && row_ch_id != 0 {
-        crate::api::state::query("message", &row_ch_str, &row_msg_str)["author"]["id"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned()
+        crate::api::state::message_author(&row_ch_str, &row_msg_str).unwrap_or_default()
     } else {
         String::new()
     };
     let row_author_id = row_author_str.parse::<u64>().unwrap_or(0);
 
-    let decorations: Vec<_> = all_decorations
-        .into_iter()
-        .filter(|e| entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str))
-        .collect();
-    let nickname_icons: Vec<_> = all_nickname_icons
-        .into_iter()
-        .filter(|e| entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str))
-        .filter(|e| !decorations.iter().any(|d| d.owner == e.owner && d.id == e.id))
-        .collect();
-    let accessories: Vec<_> = all_accessories
-        .into_iter()
-        .filter(|e| entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str))
-        .collect();
-    let popovers: Vec<_> = all_popovers
-        .into_iter()
-        .filter(|e| entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str))
-        .collect();
+    let [decorations, mut nickname_icons, accessories, popovers] =
+        crate::plugin_api::extensions::visible_matching(ROW_SLOTS, |e| {
+            entry_matches_row(e, &row_msg_str, &row_ch_str, &row_author_str)
+        });
+    nickname_icons.retain(|e| !decorations.iter().any(|d| d.owner == e.owner && d.id == e.id));
     if decorations.is_empty()
         && nickname_icons.is_empty()
         && accessories.is_empty()
