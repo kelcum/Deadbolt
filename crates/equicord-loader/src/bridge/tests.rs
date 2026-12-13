@@ -223,6 +223,23 @@ fn header_fields_are_parsed_and_bad_names_rejected() {
 }
 
 #[test]
+fn a_source_follows_its_header_and_stored_switch() {
+    let _home = crate::api::settings_model::tests::Home::new("source-enabled");
+    let required = parse("// @name TestRequiredSource\n// @required true", false).unwrap();
+    let default_on = parse("// @name TestDefaultOnSource\n// @enabled true", false).unwrap();
+    let default_off = parse("// @name TestDefaultOffSource", false).unwrap();
+    assert!(required.enabled());
+    assert!(default_on.enabled());
+    assert!(!default_off.enabled());
+    settings_model::set("plugins.TestRequiredSource.enabled", false);
+    settings_model::set("plugins.TestDefaultOnSource.enabled", false);
+    settings_model::set("plugins.TestDefaultOffSource.enabled", true);
+    assert!(required.enabled());
+    assert!(!default_on.enabled());
+    assert!(default_off.enabled());
+}
+
+#[test]
 fn before_handlers_chain_across_plugins_and_stop_when_disabled() {
     let mut rig = Rig::new();
     rig.load(

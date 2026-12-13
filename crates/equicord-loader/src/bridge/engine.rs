@@ -1177,8 +1177,7 @@ impl Engine {
         meta_cache: Option<&mut BTreeMap<String, MetaEntry>>,
         cache_dirty: Option<&mut bool>,
     ) -> Result<(), String> {
-        let wanted =
-            source.required || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled);
+        let wanted = source.enabled();
         let code_hash = (!source.userplugin && meta_cache.is_some()).then(|| meta_hash(&source.code));
         let cached = meta_cache
             .as_deref()
@@ -1555,10 +1554,7 @@ impl Engine {
                 }
                 if let Some(host) = Image::host() {
                     let patches = source.as_ref().map_or(&[][..], |source| &source.patches[..]);
-                    let enabled = source.as_ref().is_some_and(|source| {
-                        source.required
-                            || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled)
-                    });
+                    let enabled = source.as_ref().is_some_and(Source::enabled);
                     if let Some(status) = declared::load(&host, &name, patches, enabled) {
                         log(&status);
                     }

@@ -106,6 +106,12 @@ pub struct Source {
     code: Cow<'static, str>,
 }
 
+impl Source {
+    fn enabled(&self) -> bool {
+        plugins::is_enabled(&self.name, self.required, self.enabled)
+    }
+}
+
 static TASKS: Mutex<Option<Sender<Task>>> = Mutex::new(None);
 static HIGH_TASKS: Mutex<Option<Sender<Task>>> = Mutex::new(None);
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
@@ -464,11 +470,7 @@ pub fn patch_builtins(image: &Image) -> Vec<String> {
         .iter()
         .filter_map(|&(_, code)| parse_static(code).ok())
         .filter(|source| !source.patches.is_empty())
-        .filter_map(|source| {
-            let enabled =
-                source.required || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled);
-            declared::load(image, &source.name, &source.patches, enabled)
-        })
+        .filter_map(|source| declared::load(image, &source.name, &source.patches, source.enabled()))
         .collect()
 }
 
@@ -583,12 +585,10 @@ pub fn start() {
             let mut meta_cache = load_meta_cache(&cache_path);
             let mut cache_dirty = prune_meta_cache(&mut meta_cache, &list);
             for source in list {
-                if let (true, Some(host)) = (source.userplugin, &host) {
-                    let enabled = source.required
-                        || settings_model::get_or(&format!("plugins.{}.enabled", source.name), source.enabled);
-                    if let Some(status) = declared::load(host, &source.name, &source.patches, enabled) {
-                        log(&status);
-                    }
+                if let (true, Some(host)) = (source.userplugin, &host)
+                    && let Some(status) = declared::load(host, &source.name, &source.patches, source.enabled())
+                {
+                    log(&status);
                 }
                 engine.load_with_cache(source, &mut meta_cache, &mut cache_dirty);
             }

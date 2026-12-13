@@ -17,7 +17,9 @@ pub mod settings;
 
 use std::sync::RwLock;
 
-use crate::api::settings_model::{Literal, Setting};
+use serde_json::Value;
+
+use crate::api::settings_model::{self, Literal, Setting};
 #[cfg(windows)]
 use crate::plugin_api::header_bar::registry::{self, HeaderBarButtonData};
 
@@ -68,12 +70,32 @@ impl Plugin {
     };
 
     pub fn key(&self) -> String {
-        format!("plugins.{}.enabled", self.name)
+        enabled_key(self.name)
     }
 
     pub fn enabled(&self) -> bool {
-        self.required || crate::api::settings_model::get_or(&self.key(), self.enabled_by_default)
+        is_enabled(self.name, self.required, self.enabled_by_default)
     }
+}
+
+fn enabled_key(name: &str) -> String {
+    format!("plugins.{name}.enabled")
+}
+
+/// Whether a plugin runs. A required plugin always does. Any other follows the bool stored under
+/// its `enabled` key, or its default when that key holds no bool.
+pub fn resolve_enabled(required: bool, enabled_by_default: bool, stored: Option<&Value>) -> bool {
+    required || stored.and_then(Value::as_bool).unwrap_or(enabled_by_default)
+}
+
+/// [`resolve_enabled`] with the value the settings store holds for `name`.
+pub fn is_enabled(name: &str, required: bool, enabled_by_default: bool) -> bool {
+    required
+        || resolve_enabled(
+            false,
+            enabled_by_default,
+            settings_model::value(&enabled_key(name)).as_ref(),
+        )
 }
 
 static PLUGINS: RwLock<Vec<&'static Plugin>> = RwLock::new(Vec::new());
@@ -149,4 +171,56 @@ pub fn register_native() {
     equicord_toolbox::register();
     register(&build_expiry::PLUGIN);
     register(&crate::plugin_api::badges::plugin::PLUGIN);
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::api::settings_model::tests::Home;
+
+    #[test]
+    fn a_required_plugin_runs_whatever_is_stored() {
+        assert!(resolve_enabled(true, false, Some(&json!(false))));
+        assert!(resolve_enabled(true, false, None));
+        assert!(resolve_enabled(true, true, Some(&json!("off"))));
+    }
+
+    #[test]
+    fn a_stored_bool_beats_the_default() {
+        assert!(resolve_enabled(false, false, Some(&json!(true))));
+        assert!(!resolve_enabled(false, true, Some(&json!(false))));
+    }
+
+    #[test]
+    fn the_default_applies_when_no_bool_is_stored() {
+        assert!(resolve_enabled(false, true, None));
+        assert!(!resolve_enabled(false, false, None));
+        assert!(resolve_enabled(false, true, Some(&json!("false"))));
+        assert!(!resolve_enabled(false, false, Some(&json!(1))));
+    }
+
+    #[test]
+    fn plugin_enabled_reads_its_own_key() {
+        static REQUIRED: Plugin = Plugin {
+            name: "TestRequiredRule",
+            required: true,
+            ..Plugin::DEFAULT
+        };
+        static DEFAULT_ON: Plugin = Plugin {
+            name: "TestDefaultOnRule",
+            enabled_by_default: true,
+            ..Plugin::DEFAULT
+        };
+        let _home = Home::new("plugin-enabled");
+        assert_eq!(REQUIRED.key(), "plugins.TestRequiredRule.enabled");
+        settings_model::set(&REQUIRED.key(), false);
+        assert!(REQUIRED.enabled());
+        assert!(DEFAULT_ON.enabled());
+        settings_model::set(&DEFAULT_ON.key(), false);
+        assert!(!DEFAULT_ON.enabled());
+        settings_model::put(&DEFAULT_ON.key(), json!("false"));
+        assert!(DEFAULT_ON.enabled());
+    }
 }

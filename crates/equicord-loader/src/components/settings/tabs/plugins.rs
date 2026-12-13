@@ -698,7 +698,7 @@ fn build_card_meta(plugin: &'static Plugin) -> &'static CardMeta {
         #[cfg(any(windows, target_os = "macos"))]
         source_badge,
         has_settings: plugin.settings.iter().any(|setting| !setting.hidden),
-        enabled_key: intern(format!("plugins.{}.enabled", plugin.name)),
+        enabled_key: intern(plugin.key()),
         name_lower: intern(plugin.name.to_lowercase()),
         acronym_lower: intern(acronym),
         desc_lower: intern(plugin.description.to_lowercase()),
@@ -882,13 +882,7 @@ pub(crate) fn plugin_cards_grid(g: &Gpui, plugins: &[&'static Plugin], header_of
         plugins
             .iter()
             .zip(metas.iter())
-            .map(|(p, m)| {
-                p.required
-                    || store
-                        .get(m.enabled_key)
-                        .and_then(Value::as_bool)
-                        .unwrap_or(p.enabled_by_default)
-            })
+            .map(|(p, m)| plugins::resolve_enabled(p.required, p.enabled_by_default, store.get(m.enabled_key)))
             .collect::<Vec<bool>>()
     });
     let total_rows = plugins.len().div_ceil(2);
@@ -2027,13 +2021,7 @@ pub fn render(g: &Gpui) -> Div {
         let flags: Vec<bool> = plugins
             .iter()
             .zip(metas.iter())
-            .map(|(p, m)| {
-                p.required
-                    || store
-                        .get(m.enabled_key)
-                        .and_then(Value::as_bool)
-                        .unwrap_or(p.enabled_by_default)
-            })
+            .map(|(p, m)| plugins::resolve_enabled(p.required, p.enabled_by_default, store.get(m.enabled_key)))
             .collect();
         let favs: HashSet<String> = store
             .get(FAVORITES_KEY)
