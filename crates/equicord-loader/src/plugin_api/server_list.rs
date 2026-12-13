@@ -5,9 +5,9 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::atomic::AtomicUsize;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Mutex, OnceLock};
 
 use iced_x86::{
@@ -56,6 +56,8 @@ static TAGS: Mutex<[(u32, u32); 3]> = Mutex::new([(0, 0); 3]);
 
 static IMAGES: Mutex<Option<HashMap<String, Option<&'static str>>>> = Mutex::new(None);
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+static HOVERED: AtomicU64 = AtomicU64::new(0);
+static HOVER_ARGS: Mutex<Option<HashMap<u64, &'static str>>> = Mutex::new(None);
 
 fn intern(s: &str) -> &'static str {
     let mut guard = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
@@ -652,6 +654,27 @@ fn on_server_list_right_click(arg: &'static str, _app: *mut c_void) {
     dispatch("equicord:extension-context", arg);
 }
 
+fn on_server_list_mouse_down(arg: &'static str, _app: *mut c_void) {
+    dispatch("equicord:extension-mousedown", arg);
+}
+
+fn on_server_list_hover(key: u64, hovered: bool, _app: *mut c_void) {
+    let arg = HOVER_ARGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|args| args.get(&key).copied());
+    let Some(arg) = arg else {
+        return;
+    };
+    let event = if hovered {
+        "equicord:extension-mouseenter"
+    } else {
+        "equicord:extension-mouseleave"
+    };
+    dispatch(event, arg);
+}
+
 fn wrap(out: *mut [u64; 4], position: &str) -> usize {
     if out.is_null() || !gpui::is_ready() {
         return 0;
@@ -778,6 +801,20 @@ fn wrap(out: *mut [u64; 4], position: &str) -> usize {
                 style.background(color);
             });
             tile = g.child(tile, badge);
+        }
+        if entry.meta["hover"].as_bool().unwrap_or(false) {
+            let mut hasher = DefaultHasher::new();
+            arg.hash(&mut hasher);
+            let key = hasher.finish() | 1;
+            HOVER_ARGS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(HashMap::new)
+                .insert(key, arg);
+            tile = g.attach_hover_id(tile, key, &HOVERED, on_server_list_hover);
+        }
+        if entry.meta["mouseDown"].as_bool().unwrap_or(false) {
+            tile = g.attach_left_click(g.child(g.flex(g.div()), tile), arg, on_server_list_mouse_down);
         }
 
         let mut row = g.style(g.flex(g.div()), |style| {

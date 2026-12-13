@@ -670,6 +670,11 @@ declare namespace Equicord {
         node?: UiNode;
         onClick?: (event: UiClickEvent) => void;
         onContextMenu?: (event: UiClickEvent) => void;
+        /** serverList: the press, before the click. */
+        onMouseDown?: (event: UiClickEvent) => void;
+        /** serverList. */
+        onMouseEnter?: (event: UiClickEvent) => void;
+        onMouseLeave?: (event: UiClickEvent) => void;
         /** chatBox: a middle click. */
         onAuxClick?: (event: UiClickEvent) => void;
         onAction?: (event: UiClickEvent & { action?: string }) => void;

@@ -1236,6 +1236,8 @@
                     const tgt = String(target ?? "");
                     const key = `${slot}\0${tgt}\0${itemId}`;
                     if (typeof meta?.onAuxClick === "function") meta = { ...meta, auxClick: true };
+                    if (typeof meta?.onMouseDown === "function") meta = { ...meta, mouseDown: true };
+                    if (typeof meta?.onMouseEnter === "function" || typeof meta?.onMouseLeave === "function") meta = { ...meta, hover: true };
                     const res = JSON.parse(host.extensionOp("register", JSON.stringify({
                         slot,
                         target: tgt,
@@ -1267,6 +1269,18 @@
                             const eventTarget = payload.target || payload.messageId || payload.userId || payload.channelId || payload.guildId;
                             if (tgt && eventTarget && String(eventTarget) !== String(tgt)) return;
                             guard(`ui-ctx:${slot}:${itemId}`, () => handler(enrichClick(payload)));
+                        }));
+                    }
+                    for (const [event, handler] of [
+                        ["equicord:extension-mousedown", meta?.onMouseDown],
+                        ["equicord:extension-mouseenter", meta?.onMouseEnter],
+                        ["equicord:extension-mouseleave", meta?.onMouseLeave],
+                    ]) {
+                        if (typeof handler !== "function") continue;
+                        unsubs.push(listen("after")(event, payload => {
+                            if (!payload) return;
+                            if (payload.slot !== slot || payload.owner !== manifest.name || payload.id !== itemId) return;
+                            guard(`ui-mouse:${slot}:${itemId}`, () => handler(enrichClick(payload)));
                         }));
                     }
                     if (typeof meta?.onAuxClick === "function") {
