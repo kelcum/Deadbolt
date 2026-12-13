@@ -26,6 +26,7 @@ static PILL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
 static ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ADAPTER_TRAMPS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+static LISTENER_TRAMPS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static CLICK: OnceLock<Click> = OnceLock::new();
 static MEMBER_IDS: Mutex<Option<MemberIds>> = Mutex::new(None);
 static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
@@ -37,6 +38,7 @@ pub struct Targets {
     pub pill: usize,
     pub row: usize,
     pub adapters: [usize; 2],
+    pub listeners: [usize; 2],
     pub click: Click,
 }
 
@@ -78,6 +80,15 @@ static MESSAGE: AnyVtable = AnyVtable {
     size: 16,
     align: 8,
     type_id: message_type,
+};
+
+extern "C" fn decoration_type(_: *const u8) -> TypeId {
+    TypeId(0x4571_7569_636f_7264, 0x4d65_6d62_6572_4465)
+}
+
+static DECORATION: AnyVtable = AnyVtable {
+    type_id: decoration_type,
+    ..MESSAGE
 };
 
 fn unique(found: BTreeSet<usize>, what: &str) -> Result<usize, String> {
@@ -157,6 +168,27 @@ fn locate_click(image: &Image) -> Result<Click, String> {
     }
 }
 
+// The closures of one vtable that take a member list message in a row, past the adapter.
+fn locate_listeners(image: &Image) -> Result<[usize; 2], String> {
+    let downcast = unique(functions_referencing(image, MESSAGE_TYPES[1]), "message downcast")?;
+    let callers: BTreeSet<usize> = image
+        .callers(downcast)
+        .into_iter()
+        .filter_map(|site| image.function_start(site))
+        .filter(|&caller| image.callers(caller).is_empty())
+        .collect();
+    let mut slots: Vec<usize> = callers.iter().flat_map(|&caller| image.pointer_refs(caller)).collect();
+    slots.sort_unstable();
+    match callers.into_iter().collect::<Vec<_>>()[..] {
+        [first, second] if slots.len() == 3 && slots[2] - slots[0] == 16 => Ok([first, second]),
+        ref found => Err(format!(
+            "ClickableRoles: message listeners not one pair ({} functions, {} slots)",
+            found.len(),
+            slots.len()
+        )),
+    }
+}
+
 fn locate_adapter(image: &Image, message: &[u8]) -> Result<usize, String> {
     let downcast = unique(functions_referencing(image, message), "message downcast")?;
     let callers: BTreeSet<usize> = image
@@ -191,11 +223,16 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
             locate_adapter(image, MESSAGE_TYPES[0])?,
             locate_adapter(image, MESSAGE_TYPES[1])?,
         ],
+        listeners: locate_listeners(image)?,
         click: locate_click(image)?,
     })
 }
 
-fn make_clickable(node: &mut usize, guild: u64, role: u64) {
+pub fn make_decoration_clickable(node: &mut usize, click: &'static str) {
+    make_clickable(node, &DECORATION, [click.as_ptr() as u64, click.len() as u64]);
+}
+
+fn make_clickable(node: &mut usize, message: &'static AnyVtable, [first, second]: [u64; 2]) {
     let Some(click) = CLICK.get() else { return };
     // SAFETY: make_mut is leyline's `Rc::make_mut` for an element and returns the element; the click
     // message is an `Option<Rc<dyn Any>>` at `field`, and Phoenix frees our Rc with its own allocator.
@@ -209,8 +246,8 @@ fn make_clickable(node: &mut usize, guild: u64, role: u64) {
         if rc.is_null() {
             return;
         }
-        rc.cast::<[u64; 4]>().write([1, 1, guild, role]);
-        field.write([rc as usize, &MESSAGE as *const AnyVtable as usize]);
+        rc.cast::<[u64; 4]>().write([1, 1, first, second]);
+        field.write([rc as usize, message as *const AnyVtable as usize]);
     }
 }
 
@@ -224,7 +261,7 @@ extern "C-unwind" fn pill_detour(a: usize, b: usize, role: *const u64, d: usize,
         // SAFETY: the pill builder formats "role-{}" from the role it borrows, whose id comes first.
         let role = unsafe { role.read() };
         if crate::plugin_api::extensions::is_snowflake(guild) && crate::plugin_api::extensions::is_snowflake(role) {
-            make_clickable(&mut node, guild, role);
+            make_clickable(&mut node, &MESSAGE, [guild, role]);
         }
     }
     node
@@ -261,22 +298,38 @@ extern "C-unwind" fn row_detour(out: *mut usize, scale: f32, captures: *const *c
         };
         let guild = crate::plugin_api::extensions::live_context().guild_id;
         if crate::plugin_api::extensions::is_snowflake(guild) && *out != 0 {
-            make_clickable(&mut *out, guild, role);
+            make_clickable(&mut *out, &MESSAGE, [guild, role]);
         }
     }
     ret
 }
 
+// Phoenix panics on a message that is not its own, so every place that reads one asks here first.
+fn takes(message: *const [usize; 2]) -> bool {
+    // SAFETY: the callers are handed `&Rc<dyn Any>`, and an Rc of ours holds two words.
+    let ours = |vtable: &'static AnyVtable| unsafe {
+        ((*message)[1] == vtable as *const AnyVtable as usize).then(|| {
+            let data = ((*message)[0] as *const u64).add(2);
+            (data.read(), data.add(1).read())
+        })
+    };
+    if let Some((guild, role)) = ours(&MESSAGE) {
+        open(guild, role);
+        return true;
+    }
+    let Some((click, len)) = ours(&DECORATION) else {
+        return false;
+    };
+    // SAFETY: `make_decoration_clickable` took both from a `&'static str`.
+    let click = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(click as *const u8, len as usize)) };
+    crate::plugin_api::member_list_decorators::clicked(click);
+    true
+}
+
 macro_rules! adapter_detour {
     ($name:ident, $slot:expr) => {
         extern "C-unwind" fn $name(window: usize, app: *mut c_void, handler: usize, message: *const [usize; 2]) {
-            // SAFETY: the adapter is handed `&Rc<dyn Any>`, and an Rc of ours holds the server and the role.
-            let ours = unsafe { (*message)[1] == &MESSAGE as *const AnyVtable as usize }.then(|| unsafe {
-                let data = ((*message)[0] as *const u64).add(2);
-                (data.read(), data.add(1).read())
-            });
-            if let Some((guild, role)) = ours {
-                open(guild, role);
+            if takes(message) {
                 return;
             }
             // SAFETY: set before the entry is patched.
@@ -288,6 +341,22 @@ macro_rules! adapter_detour {
 }
 adapter_detour!(roles_adapter_detour, 0);
 adapter_detour!(members_adapter_detour, 1);
+
+macro_rules! listener_detour {
+    ($name:ident, $slot:expr) => {
+        extern "C-unwind" fn $name(listener: usize, message: *const [usize; 2], window: usize, app: usize) {
+            if takes(message) {
+                return;
+            }
+            // SAFETY: set before the entry is patched.
+            let original: extern "C-unwind" fn(usize, *const [usize; 2], usize, usize) =
+                unsafe { std::mem::transmute(LISTENER_TRAMPS[$slot].load(Ordering::Acquire)) };
+            original(listener, message, window, app)
+        }
+    };
+}
+listener_detour!(first_listener_detour, 0);
+listener_detour!(second_listener_detour, 1);
 
 fn user_name(id: u64) -> Option<String> {
     let user = crate::api::state::query("user", &id.to_string(), "");
@@ -515,6 +584,8 @@ pub fn install(image: &Image) -> String {
         .and(crate::utils::arguments::forwards(image, targets.row, 3))
         .and(crate::utils::arguments::forwards(image, targets.adapters[0], 4))
         .and(crate::utils::arguments::forwards(image, targets.adapters[1], 4))
+        .and(crate::utils::arguments::forwards(image, targets.listeners[0], 4))
+        .and(crate::utils::arguments::forwards(image, targets.listeners[1], 4))
     {
         return refusal.describe("ClickableRoles");
     }
@@ -533,6 +604,16 @@ pub fn install(image: &Image) -> String {
             members_adapter_detour as *const () as usize,
             &ADAPTER_TRAMPS[1],
         ),
+        (
+            targets.listeners[0],
+            first_listener_detour as *const () as usize,
+            &LISTENER_TRAMPS[0],
+        ),
+        (
+            targets.listeners[1],
+            second_listener_detour as *const () as usize,
+            &LISTENER_TRAMPS[1],
+        ),
     ];
     #[cfg(target_arch = "aarch64")]
     let hooks = [
@@ -546,6 +627,16 @@ pub fn install(image: &Image) -> String {
             targets.adapters[1],
             members_adapter_detour as *const () as usize,
             &ADAPTER_TRAMPS[1],
+        ),
+        (
+            targets.listeners[0],
+            first_listener_detour as *const () as usize,
+            &LISTENER_TRAMPS[0],
+        ),
+        (
+            targets.listeners[1],
+            second_listener_detour as *const () as usize,
+            &LISTENER_TRAMPS[1],
         ),
     ];
     // SAFETY: each detour takes the arguments its target reads and calls it through the trampoline.
@@ -587,6 +678,9 @@ mod tests {
                 "members_adapter",
                 Some(at(locate_adapter(&image, MESSAGE_TYPES[1]).unwrap())),
             );
+            for (index, listener) in locate_listeners(&image).expect(variable).into_iter().enumerate() {
+                pins.pin(&format!("listeners.{index}"), Some(at(listener)));
+            }
             pins.pin("make_mut", click.map(|c| at(c.make_mut)));
             pins.pin("click_offset", click.map(|c| Offset(c.field)));
         }

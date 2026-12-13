@@ -611,6 +611,33 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     )?;
     let owner = name.to_owned();
     host.set(
+        "memberDecoratorOp",
+        Function::new(ctx.clone(), move |op: String, payload: String| {
+            use crate::plugin_api::member_list_decorators;
+            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+            match op.as_str() {
+                "add" => match member_list_decorators::register(&owner, &payload) {
+                    Ok(()) => return json!({ "ok": true }).to_string(),
+                    Err(error) => return json!({ "error": error }).to_string(),
+                },
+                "remove" => {
+                    member_list_decorators::unregister(&owner, payload["identifier"].as_str().unwrap_or_default());
+                }
+                "answer" => {
+                    for row in payload.as_array().into_iter().flatten() {
+                        member_list_decorators::answer(&owner, row);
+                    }
+                }
+                "refresh" => {
+                    member_list_decorators::refresh(payload["userId"].as_str().and_then(|id| id.parse().ok()));
+                }
+                _ => {}
+            }
+            Value::Null.to_string()
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
         "badgeOp",
         Function::new(ctx.clone(), move |op: String, payload: String| {
             let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
@@ -1030,6 +1057,7 @@ impl Drop for Engine {
             let name = loaded.plugin.name;
             crate::plugin_api::commands::clear_owner(name);
             crate::plugin_api::badges::clear_owner(name);
+            crate::plugin_api::member_list_decorators::clear_owner(name);
             crate::plugin_api::extensions::clear_owner(name);
             crate::plugin_api::notices::clear_owner(name);
             crate::api::styles::clear_owner(name);
@@ -1370,6 +1398,7 @@ impl Engine {
         self.shared.settings.borrow_mut().remove(name);
         crate::plugin_api::commands::clear_owner(name);
         crate::plugin_api::badges::clear_owner(name);
+        crate::plugin_api::member_list_decorators::clear_owner(name);
         crate::plugin_api::extensions::clear_owner(name);
         crate::plugin_api::notices::clear_owner(name);
         crate::api::styles::clear_owner(name);

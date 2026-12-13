@@ -41,6 +41,32 @@ impl SharedString {
         }
     }
 
+    /// Text that is freed with the `SharedString`, for what changes too often to leak. Hand it to Phoenix once, a
+    /// copy of it is a second owner.
+    pub fn owned(text: &str) -> SharedString {
+        let mut string = SharedString::new("");
+        let at = (&raw mut string).cast::<u8>();
+        // SAFETY: short text goes inline after its length, the rest into an `Arc<str>` from Phoenix's allocator,
+        // which frees it.
+        unsafe {
+            if text.len() < usize::from(STATIC_TAG) {
+                at.write(text.len() as u8);
+                at.add(INLINE_TEXT).copy_from_nonoverlapping(text.as_ptr(), text.len());
+                return string;
+            }
+            let arc = crate::components::gpui::allocate(8, (ARC_DATA + text.len()).next_multiple_of(8));
+            if arc.is_null() {
+                return string;
+            }
+            arc.cast::<[usize; 2]>().write([1, 1]);
+            arc.add(ARC_DATA).copy_from_nonoverlapping(text.as_ptr(), text.len());
+            at.write(ARC_TAG);
+            at.add(TEXT_PTR).cast::<*const u8>().write(arc);
+            at.add(TEXT_LEN).cast::<usize>().write(text.len());
+        }
+        string
+    }
+
     /// The bytes of the `SharedString` at `at`, refused for an unknown tag, a null pointer or text longer than
     /// `max_len`. No slice is built before the length passes.
     ///
@@ -173,5 +199,15 @@ mod tests {
         let bytes = unsafe { SharedString::bytes_at((&raw const string).cast(), 256) };
         assert_eq!(bytes, Ok(&b"Close"[..]));
         assert_eq!(bytes.map(<[u8]>::as_ptr), Ok(text.as_ptr()));
+    }
+
+    #[test]
+    fn short_owned_text_is_stored_inline() {
+        for text in ["", "3m", "twenty-three bytes here"] {
+            let owned = SharedString::owned(text);
+            // SAFETY: `owned` outlives the bytes read from it.
+            let bytes = unsafe { SharedString::bytes_at((&raw const owned).cast(), 64) };
+            assert_eq!(bytes, Ok(text.as_bytes()));
+        }
     }
 }

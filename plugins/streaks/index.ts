@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, storage, stores, styles, ui } = equicord;
+const { OptionType, definePlugin, definePluginSettings, memberListDecorators, storage, stores, styles, ui } = equicord;
 
 const STREAKS_CSS = `
 .vc-streaks-badge {
@@ -106,6 +106,7 @@ function syncMessageDecorationsFor(userId?: string) {
             color: active ? colorFor(rec.count) : "muted",
         }, messageId);
     }
+    memberListDecorators.refresh(userId);
 }
 
 function syncAllMemberBadges() {
@@ -317,6 +318,18 @@ definePlugin({
         selfId = null;
         dmRecipients.clear();
         userNames.clear();
+    },
+
+    renderMemberListDecorator({ user, type }) {
+        if (type !== "dm" || !user) return null;
+        const rec = loadStreaks()[user.id];
+        if (!isStreakValid(rec) || !rec) return null;
+        return {
+            icon: "icons/Fire.svg",
+            text: String(rec.count),
+            tooltip: `${rec.count} day streak`,
+            color: isStreakActiveToday(rec) ? colorFor(rec.count) : "muted",
+        };
     },
 
     gateway: {

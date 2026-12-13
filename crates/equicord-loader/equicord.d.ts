@@ -215,6 +215,8 @@ declare namespace Equicord {
         commands?: readonly Equicord.SlashCommand[];
         /** Profile badges added while the plugin is running. */
         userProfileBadges?: readonly Equicord.ProfileBadge[];
+        /** Shown after names in member lists and the DM list, see equicord.memberListDecorators. */
+        renderMemberListDecorator?: Equicord.MemberListDecoratorFactory;
     }
 
     /** Values of equicord.commands.ApplicationCommandOptionType: SUB_COMMAND 1, STRING 3, INTEGER 4, BOOLEAN 5,
@@ -557,6 +559,34 @@ declare namespace Equicord {
         readonly source?: string;
     }
 
+    interface DecoratorProps {
+        type: "guild" | "dm";
+        /** Missing in a group DM's list item. Only has an id when the user is not known yet. */
+        user?: any;
+        /** only present when this is a DM list item */
+        channel?: any;
+        /** only present when this is a guild list item */
+        isOwner?: boolean;
+        /** The server of a guild list item, missing in a group DM's member list. */
+        guildId?: string;
+    }
+
+    interface MemberListDecoration {
+        /** One of Phoenix's icon paths, e.g. "icons/GameController.svg", or an https URL. */
+        icon?: string;
+        /** Width of the icon, 8 to 24. Default: 16. */
+        size?: number;
+        text?: string;
+        /** A CSS color, or "default", "brand", "danger", "positive" or "muted" (the default). */
+        color?: string;
+        /** Makes it a pill of this color. */
+        background?: string;
+        tooltip?: string;
+        onClick?(): void;
+    }
+
+    type MemberListDecoratorFactory = (props: DecoratorProps) => MemberListDecoration | readonly (MemberListDecoration | null | undefined | false)[] | null | undefined | false;
+
     interface CloudStatus {
         readonly authenticated: boolean;
         readonly settingsSync: boolean;
@@ -697,6 +727,14 @@ declare const equicord: {
         /** The badges a profile shows, in their order. Badges with shouldShow or getBadges are there once their plugin answered. */
         get(userId: string, guildId?: string): Equicord.ProfileBadge[];
         list(): Equicord.ProfileBadge[];
+    };
+    /** Equicord's @api/MemberListDecorators: icons and text after names in member lists and the DM list. */
+    readonly memberListDecorators: {
+        /** render is asked when a row shows, at most once a second for each row, and its answer shows right after. A promise is ignored. */
+        addMemberListDecorator(identifier: string, render: Equicord.MemberListDecoratorFactory, onlyIn?: "guilds" | "dms"): void;
+        removeMemberListDecorator(identifier: string): void;
+        /** Asks again for the rows of a user, or for all of them, when what a decorator reads has changed. */
+        refresh(userId?: string): void;
     };
     /** Cloud sync status and manual triggers. */
     readonly cloud: {

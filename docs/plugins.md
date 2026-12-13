@@ -66,7 +66,7 @@ definePlugin({
 | Add badges, a name suffix or a block with buttons to a message, or show other text or another author name for it | `renderMessage` in the manifest, `equicord.messages.rerender` | |
 | Add sections and badges to user profiles | `renderProfile` in the manifest, `equicord.profiles.rerender` | |
 | Add badges to the badge row of user profiles | `userProfileBadges` in the manifest, or `equicord.badges.addProfileBadge` | `plugins/friendshipRanks` |
-| Add text after names in the member list and the DM list | `renderMember` in the manifest, `equicord.profiles.rerender` | |
+| Add icons and text after names in the member list and the DM list | `renderMemberListDecorator` in the manifest, or `equicord.memberListDecorators.addMemberListDecorator` | `plugins/platformIndicators` |
 | Add text after channel names, rename or hide channels in the channel list | `renderChannel` in the manifest, `equicord.channelList.rerender` | |
 | Call Discord's API as the client does | `equicord.RestAPI` | `plugins/relationshipNotifier` |
 | Fetch an https URL without the token | `fetch` | `plugins/clearURLs` |
@@ -91,7 +91,7 @@ definePlugin({
 | Call into Rust | `equicord.native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 
-Not all of it works everywhere yet. The engine, `equicord.stores`, keybinds and toasts run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar, message popover, header bar, user area and server list additions, `renderMessage`, `renderProfile`, `renderMember`, `renderChannel`, `equicord.actions`, `equicord.composer`, `RestAPI` and so `equicord.messages`, `fetch`, desktop notifications and the typing hook are Windows only for now.
+Not all of it works everywhere yet. The engine, `equicord.stores`, keybinds and toasts run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar, message popover, header bar, user area and server list additions, `renderMessage`, `renderProfile`, `renderChannel`, `equicord.actions`, `equicord.composer`, `RestAPI` and so `equicord.messages`, `fetch`, desktop notifications and the typing hook are Windows only for now.
 
 Three things to keep in mind:
 
@@ -169,6 +169,14 @@ Only one plugin modal shows at a time. Opening one closes the one before, and it
 The API is Equicord's: `userProfileBadges: [badge]` in the manifest, or `equicord.badges.addProfileBadge(badge)` and `removeProfileBadge(badge)` with the same object. A badge has an `id`, `iconSrc` and `description` (the tooltip), and may have a `link` to open on click, `onClick(badge, { userId, guildId })`, `onContextMenu` for a right click, and `position` (`BadgePosition.START` or `END`).
 
 `shouldShow({ userId, guildId })` and `getBadges({ userId, guildId })` are asked on the JS thread when a profile shows, at most once a second for each profile, and their answer shows from the next frame on. Answer at once, a promise is ignored. The row shows donor badges first, then GlobalBadges, the `START` badges with the last added first and the contributor badges, then Phoenix's own and the `END` badges after them. On Phoenix 2.0.101558 and newer they are all in Phoenix's badge grid, with Phoenix's badge tooltip showing `largeIconSrc` (or `iconSrc`), `description` and `infoLabel`. Older builds show ours in a row above Phoenix's. `component` and `props` have no meaning here. `name`, `detail`, `obtainedAt` and `rarity` are kept but not shown.
+
+## Member list decorators
+
+The API is Equicord's: `renderMemberListDecorator(props)` in the manifest, or `equicord.memberListDecorators.addMemberListDecorator(identifier, render, onlyIn)` and `removeMemberListDecorator(identifier)`. `onlyIn` is `"guilds"` or `"dms"`. `props` has the `type` of the list (`"guild"` or `"dm"`), the `user`, the `channel` in the DM list and `isOwner` in a member list, as raw payloads, and `guildId`.
+
+There is no JSX here. `render` returns a decoration, an array of them or nothing. A decoration is `{ icon, text, color, background, size, tooltip, onClick }` with at least an `icon` (one of Phoenix's icon paths or an https URL) or a `text`.
+
+`render` runs on the JS thread when a row shows, at most once a second for each row, and its answer shows right after. Answer at once, a promise is ignored. Call `refresh(userId)` when something other than the row itself changed what it would return.
 
 ## Context menus
 

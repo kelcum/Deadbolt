@@ -6,6 +6,7 @@ use iced_x86::{Code, Mnemonic, OpKind, Register};
 
 use super::locate::{functions_referencing, x86_code};
 use crate::api::{settings_model, state};
+use crate::plugin_api::member_list_decorators;
 use crate::utils::arguments::{self, Abi};
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
@@ -206,6 +207,20 @@ fn entry(image: &Image) -> Result<Targets, String> {
     Ok(targets)
 }
 
+unsafe fn enter(props: *const u8, slot: usize) {
+    if props.is_null() {
+        return;
+    }
+    // SAFETY: the guild option at +0 and +8, the user id and the flag offsets were read out of the row builders.
+    let (guild, user, owner) = unsafe {
+        let [some, guild] = props.cast::<[u64; 2]>().read_unaligned();
+        let user = props.add(USER_ID[slot].load(Ordering::Relaxed)).cast::<u64>();
+        let owner = props.add(IS_OWNER[slot].load(Ordering::Relaxed)).read();
+        (if some == 0 { 0 } else { guild }, user.read_unaligned(), owner != 0)
+    };
+    member_list_decorators::rows::enter(member_list_decorators::Row::Member { guild, user, owner });
+}
+
 unsafe fn force(props: *mut u8, slot: usize) -> *mut u8 {
     if props.is_null() || !settings_model::get_or("plugins.ForceOwnerCrown.enabled", false) {
         return std::ptr::null_mut();
@@ -232,7 +247,8 @@ extern "C-unwind" fn detour<const SLOT: usize>(a: usize, b: usize, c: usize, d: 
     let props = if PROPS_FIRST.load(Ordering::Relaxed) { a } else { b } as *mut u8;
     // SAFETY: `props` is the row builder's props argument.
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
-        super::better_activities::decorate(props, SLOT)
+        super::better_activities::decorate(props, SLOT);
+        enter(props, SLOT);
     }));
     // SAFETY: as above.
     let forced = catch_unwind(AssertUnwindSafe(|| unsafe { force(props, SLOT) })).unwrap_or(std::ptr::null_mut());
@@ -252,7 +268,8 @@ extern "C-unwind" fn detour<const SLOT: usize>(a: usize, b: usize, c: usize, d: 
 extern "C" fn eq_force_owner_crown_pre(props: *mut u8, slot: usize) -> *mut u8 {
     // SAFETY: `props` is the row builder's x0.
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
-        super::better_activities::decorate(props, slot)
+        super::better_activities::decorate(props, slot);
+        enter(props, slot);
     }));
     // SAFETY: as above.
     catch_unwind(AssertUnwindSafe(|| unsafe { force(props, slot) })).unwrap_or(std::ptr::null_mut())

@@ -205,7 +205,7 @@ fn rgba_u32_to_hsl(rgba: u32) -> (f32, f32, f32, u8) {
     (h, s, l, a)
 }
 
-fn hsl_to_rgba_u32(h_deg: f32, s: f32, l: f32, a: u8) -> u32 {
+pub(crate) fn hsl_to_rgba_u32(h_deg: f32, s: f32, l: f32, a: u8) -> u32 {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let h = h_deg.rem_euclid(360.0) / 60.0;
     let x = c * (1.0 - (h % 2.0 - 1.0).abs());

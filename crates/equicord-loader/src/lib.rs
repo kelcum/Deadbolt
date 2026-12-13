@@ -167,7 +167,7 @@ fn on_attach() {
     ));
     status.push(host.as_ref().map_or_else(
         || "member_list: host image not found".to_owned(),
-        crate::plugin_api::member_list_decorators::install,
+        crate::plugin_api::member_list_decorators::header::install,
     ));
     status.push(host.as_ref().map_or_else(
         || "message_row: host image not found".to_owned(),
@@ -205,6 +205,7 @@ fn on_attach() {
         status.push(patches::better_activities::install(host));
         status.push(patches::force_owner_crown::install(host));
         status.push(patches::clickable_roles::install(host));
+        status.push(crate::plugin_api::member_list_decorators::rows::install(host));
         status.push(patches::alt_krisp_switch::install(host));
         status.push(patches::advanced_permissions::install(host));
         status.push(patches::always_expand_profiles::install(host));

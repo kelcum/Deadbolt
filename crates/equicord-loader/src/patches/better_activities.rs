@@ -43,10 +43,70 @@ pub struct Targets {
 
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
-struct Child([u32; 8]);
+pub struct Child([u32; 8]);
+
+impl Child {
+    pub fn text(text: SharedString) -> Child {
+        let mut child = Child([1, 0, 0, 0, 0, 0, 0, 0]);
+        // SAFETY: a text child is its tag, then the string eight bytes in, which ends the 32 bytes.
+        unsafe { child.0.as_mut_ptr().add(2).cast::<SharedString>().write(text) };
+        child
+    }
+}
 
 #[repr(C)]
 struct Picture([MaybeUninit<u64>; IMAGE_LIMIT / 8]);
+
+// Every function, offset and size was read out of the member rows and the activity art, which call them with
+// these arguments. An element is an owned leyline `Rc`, taken and handed back by each builder.
+impl Targets {
+    pub unsafe fn line(&self, gap: f32) -> usize {
+        let element: extern "C-unwind" fn() -> usize = transmute(self.element);
+        let flex: extern "C-unwind" fn(usize) -> usize = transmute(self.flex);
+        self.styled(flex(element()), |style| {
+            style.put(style.layout.align_items, 4u8);
+            style.px::<2>(style.layout.gap, gap);
+        })
+    }
+
+    pub unsafe fn styled(&self, mut element: usize, apply: impl FnOnce(gpui::locate::Style)) -> usize {
+        let style: extern "C-unwind" fn(*mut usize) -> *mut u8 = transmute(self.style);
+        if let Some(style) = Gpui::style_at(style(&mut element)) {
+            apply(style);
+        }
+        element
+    }
+
+    pub unsafe fn push(&self, parent: usize, child: &Child) -> usize {
+        let push: extern "C-unwind" fn(usize, *const Child) -> usize = transmute(self.push);
+        push(parent, child)
+    }
+
+    pub unsafe fn push_element(&self, parent: usize, child: usize) -> usize {
+        let push: extern "C-unwind" fn(usize, usize) -> usize = transmute(self.push_element);
+        push(parent, child)
+    }
+
+    pub unsafe fn push_icon(&self, parent: usize, icon: u16, color: u32, size: f32) -> usize {
+        let push: extern "C-unwind" fn(usize, *const [u32; 7]) -> usize = transmute(self.push_icon);
+        push(
+            parent,
+            &[6, size.to_bits(), color, 0, 0, 0, 0x0100_0000 | u32::from(icon)],
+        )
+    }
+
+    pub unsafe fn push_picture(&self, parent: usize, url: &SharedString, size: f32) -> usize {
+        let image: extern "C-unwind" fn(*const SharedString, f32, u8) -> Picture = transmute(self.image);
+        let radius: extern "C-unwind" fn(*mut Picture, u8) -> Picture = transmute(self.radius);
+        let push: extern "C-unwind" fn(usize, *mut Picture) -> usize = transmute(self.push_image);
+        push(parent, &mut radius(&mut image(url, size, 0), ROUND))
+    }
+
+    pub unsafe fn scale(&self) -> f32 {
+        let scale: extern "C-unwind" fn(usize) -> f32 = transmute(self.scale);
+        scale(self.scale_key)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 enum Icon {
@@ -423,60 +483,38 @@ fn icons(activities: &[Value], gifs: bool, special_first: bool, lookup: impl Fn(
 }
 
 unsafe fn draw(native: &Targets, status: *mut Child, icons: &[Icon], hide_text: bool, size: f32) {
-    // SAFETY: the caller checked that `status` holds a child; every function and size was read out of the
-    // member rows and the activity art, which call them with these arguments.
+    // SAFETY: the caller checked that `status` holds a child, which the new line takes over.
     unsafe {
         let element: extern "C-unwind" fn() -> usize = transmute(native.element);
-        let flex: extern "C-unwind" fn(usize) -> usize = transmute(native.flex);
-        let style: extern "C-unwind" fn(*mut usize) -> *mut u8 = transmute(native.style);
-        let push: extern "C-unwind" fn(usize, *const Child) -> usize = transmute(native.push);
-        let push_element: extern "C-unwind" fn(usize, usize) -> usize = transmute(native.push_element);
-        let push_icon: extern "C-unwind" fn(usize, *const [u32; 7]) -> usize = transmute(native.push_icon);
-        let push_image: extern "C-unwind" fn(usize, *mut Picture) -> usize = transmute(native.push_image);
-        let image: extern "C-unwind" fn(*const SharedString, f32, u8) -> Picture = transmute(native.image);
-        let radius: extern "C-unwind" fn(*mut Picture, u8) -> Picture = transmute(native.radius);
-        let scale: extern "C-unwind" fn(usize) -> f32 = transmute(native.scale);
-        let scale = scale(native.scale_key);
+        let scale = native.scale();
 
-        let mut list = flex(element());
-        let Some(refinement) = Gpui::style_at(style(&mut list)) else {
-            return;
-        };
-        refinement.put(refinement.layout.align_items, 4u8);
-        refinement.px::<2>(refinement.layout.gap, 3.0 * scale);
-        refinement.flex_shrink(0.0);
+        let mut list = native.styled(native.line(3.0 * scale), |style| style.flex_shrink(0.0));
         for icon in icons {
             list = match icon {
                 Icon::Picture(url) => {
                     let url = SharedString::new(gpui::intern(url.clone()));
-                    let mut picture = image(&url, size * scale, 0);
-                    push_image(list, &mut radius(&mut picture, ROUND))
+                    native.push_picture(list, &url, size * scale)
                 }
                 Icon::Native(name, color) => {
                     let Some(id) = Gpui::icon_id(name) else {
                         continue;
                     };
                     let size = if *name == DEFAULT.0 { 16.0 } else { size } * scale;
-                    push_icon(list, &[6, size.to_bits(), *color, 0, 0, 0, 0x0100_0000 | u32::from(id)])
+                    native.push_icon(list, id, *color, size)
                 }
             };
         }
 
-        let mut text = push(element(), status);
-        if let Some(refinement) = Gpui::style_at(style(&mut text)) {
-            refinement.px::<1>(refinement.layout.min_size, 0.0);
-            refinement.put(refinement.layout.overflow, [2u8; 2]);
+        let text = native.styled(native.push(element(), &*status), |style| {
+            style.px::<1>(style.layout.min_size, 0.0);
+            style.put(style.layout.overflow, [2u8; 2]);
             if hide_text {
-                refinement.px::<1>(refinement.layout.max_size, 0.0);
+                style.px::<1>(style.layout.max_size, 0.0);
             }
-        }
-        let mut line = flex(element());
-        if let Some(refinement) = Gpui::style_at(style(&mut line)) {
-            refinement.put(refinement.layout.align_items, 4u8);
-            refinement.px::<1>(refinement.layout.min_size, 0.0);
-            refinement.px::<2>(refinement.layout.gap, if hide_text { 0.0 } else { 5.0 * scale });
-        }
-        let line = push_element(push_element(line, text), list);
+        });
+        let gap = if hide_text { 0.0 } else { 5.0 * scale };
+        let line = native.styled(native.line(gap), |style| style.px::<1>(style.layout.min_size, 0.0));
+        let line = native.push_element(native.push_element(line, text), list);
         status.write(Child([0, 0, line as u32, (line >> 32) as u32, 0, 0, 0, 0]));
     }
 }
@@ -486,7 +524,7 @@ pub(super) unsafe fn decorate(props: *mut u8, row: usize) {
         return;
     };
     let on = |name: &str, default| settings_model::get_or(&format!("plugins.BetterActivities.{name}"), default);
-    if !on("enabled", false) || !on("memberList", true) {
+    if !on("enabled", false) || !on("memberList", true) || !gpui::is_ready() {
         return;
     }
     // SAFETY: the status option and the user id offsets were read out of the row builders.
@@ -517,6 +555,10 @@ pub(super) unsafe fn decorate(props: *mut u8, row: usize) {
         .clamp(1.0, 64.0) as f32;
     // SAFETY: `status` is a live child in the caller's props, which the row builder takes over.
     unsafe { draw(native, status, &icons, hide_text, size) };
+}
+
+pub fn native() -> Option<&'static Targets> {
+    NATIVE.get()?.first()
 }
 
 pub fn install(image: &Image) -> String {

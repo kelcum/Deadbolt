@@ -7417,6 +7417,71 @@ fn a_profile_badge_shows_when_its_plugin_answers_and_gets_its_clicks() {
 }
 
 #[test]
+fn a_member_list_decorator_shows_in_the_lists_it_is_for_and_gets_its_clicks() {
+    use crate::plugin_api::member_list_decorators::{Row, clicked, for_row};
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    crate::api::state::ingest(
+        "READY",
+        &json!({
+            "user": { "id": "1", "username": "nobody" },
+            "users": [{ "id": "848339671629299742", "username": "thororen" }],
+            "private_channels": [{ "id": "77", "type": 1, "recipient_ids": ["848339671629299742"] }],
+            "guilds": [],
+        })
+        .to_string(),
+    );
+    rig.load(
+        "DecoratorTest",
+        r##"equicord.definePlugin({
+            renderMemberListDecorator: ({ type, user, channel, isOwner, guildId }) => [
+                null,
+                {
+                    text: [type, user?.id, channel?.id, isOwner, guildId].join(),
+                    background: "#ffffff",
+                    onClick: () => equicord.storage.set("clicked", user.id),
+                },
+            ],
+            start() {
+                equicord.memberListDecorators.addMemberListDecorator("dms", () => ({ text: "dm only" }), "dms");
+                equicord.memberListDecorators.addMemberListDecorator("guilds", () => ({ text: "guild only" }), "guilds");
+                equicord.memberListDecorators.addMemberListDecorator("nothing", () => ({ tooltip: "no icon or text" }));
+                equicord.memberListDecorators.addMemberListDecorator("broken", () => { throw new Error("broken"); });
+            },
+        })"##,
+    );
+    let member = Row::Member {
+        guild: 55,
+        user: 1,
+        owner: true,
+    };
+    let dm = Row::Dm { channel: 77 };
+    let texts = |row: Row| -> Vec<String> { for_row(row).into_iter().filter_map(|shown| shown.text).collect() };
+    assert!(texts(member).is_empty());
+    assert!(texts(dm).is_empty());
+    let rows = json!({ "rows": [
+        { "type": "guild", "guildId": "55", "userId": "1", "channelId": "", "isOwner": true },
+        { "type": "dm", "guildId": "", "userId": "", "channelId": "77", "isOwner": false },
+        { "type": "guild", "guildId": "55", "userId": "2", "channelId": "", "isOwner": false },
+    ] });
+    rig.after("equicord:member-decorators", &rows.to_string());
+    assert_eq!(texts(member), ["guild,1,,true,55", "guild only"]);
+    assert_eq!(texts(dm), ["dm,848339671629299742,77,,", "dm only"]);
+    assert_eq!(for_row(member)[0].background, Some([0.0, 0.0, 1.0, 1.0]));
+
+    let click = for_row(dm)[0].click.unwrap();
+    assert_eq!(for_row(dm)[1].click, None);
+    clicked(click);
+    rig.after("equicord:member-decorator-click", click);
+    assert_eq!(rig.storage("DecoratorTest")["clicked"], json!("848339671629299742"));
+
+    rig.disable("DecoratorTest");
+    assert!(for_row(member).is_empty());
+    plugins::unregister("DecoratorTest");
+    crate::api::state::reset();
+}
+
+#[test]
 fn plugin_modals_alert_confirm_and_native_badges() {
     let mut rig = Rig::new();
     let body = r##"

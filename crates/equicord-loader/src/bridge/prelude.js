@@ -16,8 +16,11 @@
     const audioRequests = new Map();
     const profileBadges = new Map();
     const badgeAnswers = new Map();
+    const memberDecorators = new Map();
+    const decorationAnswers = new Map();
     let nextBadgeKey = 1;
     let badgesListening = false;
+    let decoratorsListening = false;
     let nextModalId = 1;
     let plugin = null;
 
@@ -107,6 +110,59 @@
             return Boolean(JSON.parse(host.badgeOp("remove", JSON.stringify({ key }))).ok);
         }
         return false;
+    };
+
+    const decorationFields = ["icon", "text", "color", "background", "size", "tooltip"];
+    const decorationKey = (row, identifier) => `${row.type}:${row.guildId}:${row.channelId}:${row.userId}:${identifier}`;
+    const decorate = row => {
+        const dm = row.type === "dm";
+        const channel = dm ? equicord.stores.channel(row.channelId) : undefined;
+        const userId = dm ? (channel?.type === 1 ? channel.recipients?.[0]?.id ?? channel.recipient_ids?.[0] : undefined) : row.userId;
+        const props = {
+            type: row.type,
+            user: userId ? equicord.stores.user(userId) ?? channel?.recipients?.[0] ?? { id: userId } : undefined,
+            channel,
+            isOwner: dm ? undefined : row.isOwner,
+            guildId: row.guildId || undefined,
+        };
+        if (decorationAnswers.size > 4096) decorationAnswers.clear();
+        const decorators = [];
+        for (const [identifier, { render, onlyIn }] of memberDecorators) {
+            if ((onlyIn === "guilds" && dm) || (onlyIn === "dms" && !dm)) continue;
+            const items = [guard(`member list decorator ${identifier}`, () => render(props))].flat().filter(item => item && typeof item === "object" && !(item instanceof Promise));
+            decorationAnswers.set(decorationKey(row, identifier), items);
+            decorators.push({
+                identifier,
+                items: items.map(item => ({
+                    ...Object.fromEntries(decorationFields.filter(field => item[field] != null).map(field => [field, item[field]])),
+                    clickable: typeof item.onClick === "function",
+                })),
+            });
+        }
+        return { ...row, decorators };
+    };
+    const answerDecorators = payload => host.memberDecoratorOp("answer", JSON.stringify(payload.rows.map(decorate)));
+    const clickDecorator = payload => {
+        if (payload?.owner !== manifest.name) return;
+        const item = decorationAnswers.get(decorationKey(payload, payload.identifier))?.[payload.index];
+        if (typeof item?.onClick === "function") guard(`member list decorator ${payload.identifier}`, () => item.onClick());
+    };
+    const addMemberListDecorator = (identifier, render, onlyIn) => {
+        if (typeof render !== "function") throw new TypeError("addMemberListDecorator expects a render function");
+        const key = String(identifier);
+        memberDecorators.set(key, { render, onlyIn });
+        if (!decoratorsListening) {
+            decoratorsListening = true;
+            listen("after")("equicord:member-decorators", answerDecorators);
+            listen("after")("equicord:member-decorator-click", clickDecorator);
+        }
+        const res = JSON.parse(host.memberDecoratorOp("add", JSON.stringify({ identifier: key, onlyIn })));
+        if (res.error === undefined) return;
+        memberDecorators.delete(key);
+        throw new Error(res.error);
+    };
+    const removeMemberListDecorator = identifier => {
+        if (memberDecorators.delete(String(identifier))) host.memberDecoratorOp("remove", JSON.stringify({ identifier: String(identifier) }));
     };
 
     const request = method => options => new Promise((resolve, reject) => {
@@ -1142,6 +1198,13 @@
                 return JSON.parse(host.badgeOp("list", "{}"));
             },
         }),
+        memberListDecorators: Object.freeze({
+            addMemberListDecorator,
+            removeMemberListDecorator,
+            refresh(userId) {
+                host.memberDecoratorOp("refresh", JSON.stringify({ userId }));
+            },
+        }),
         cloud: Object.freeze({
             status() {
                 return JSON.parse(host.cloudOp("status"));
@@ -2006,6 +2069,7 @@
             }
             if (typeof plugin.audioProcessor === "function") equicord.audio.addAudioProcessor(manifest.name, plugin.audioProcessor.bind(plugin));
             for (const badge of plugin.userProfileBadges ?? []) guard("userProfileBadges", () => addProfileBadge(badge));
+            if (plugin.renderMemberListDecorator) addMemberListDecorator(manifest.name, plugin.renderMemberListDecorator.bind(plugin));
             const result = plugin.start?.();
             if (result instanceof Promise) result.catch(error => log.error("start:", error));
         },
@@ -2029,6 +2093,9 @@
             profileBadges.clear();
             badgeAnswers.clear();
             badgesListening = false;
+            memberDecorators.clear();
+            decorationAnswers.clear();
+            decoratorsListening = false;
         },
         before(event, json) {
             let value = JSON.parse(json);

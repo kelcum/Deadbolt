@@ -1,6 +1,5 @@
 ### Not Parity/Needs Chcked
 
-MemberListDecorators
 MessageDecorations
 MessagePopover
 Notices

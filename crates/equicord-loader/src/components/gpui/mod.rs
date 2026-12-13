@@ -2905,6 +2905,32 @@ impl Gpui {
         self.slot_glyph_button(arg, tooltip, glyph, box_size, radius, bg, click)
     }
 
+    /// An invisible button over the whole of the div it is put in, for the tooltip and the click.
+    pub fn cover_button(&self, arg: &'static str, tooltip: &'static str, size: u8, click: fn(&'static str)) -> Div {
+        let button = self.any_button_with(
+            self.div(),
+            arg,
+            tooltip,
+            1,
+            size,
+            true,
+            None,
+            false,
+            true,
+            [click as usize, arg.as_ptr() as usize, arg.len()],
+            &BUTTON_FOR_CALLBACK,
+        );
+        self.style(self.flex(button), |style| {
+            style.put(style.layout.align_items, 4u8); // Center
+            style.put(style.layout.justify_content, 4u8); // Center
+            style.put(style.layout.position, 1u8); // Absolute
+            style.px::<4>(style.layout.inset, 0.0);
+            style.put(style.layout.overflow, [2u8; 2]); // Hidden
+            style.put(style.layout.opacity, 1u32);
+            style.put(style.layout.opacity + 4, 0.0f32);
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn slot_glyph_button(
         &self,
@@ -2923,29 +2949,7 @@ impl Gpui {
         } else {
             0
         };
-        let action = [click as usize, arg.as_ptr() as usize, arg.len()];
-        let button = self.any_button_with(
-            self.div(),
-            arg,
-            tooltip,
-            1,
-            btn_size,
-            true,
-            None,
-            false,
-            true,
-            action,
-            &BUTTON_FOR_CALLBACK,
-        );
-        let button = self.style(self.flex(button), |style| {
-            style.put(style.layout.align_items, 4u8); // Center
-            style.put(style.layout.justify_content, 4u8); // Center
-            style.put(style.layout.position, 1u8); // Absolute
-            style.px::<4>(style.layout.inset, 0.0);
-            style.put(style.layout.overflow, [2u8; 2]); // Hidden
-            style.put(style.layout.opacity, 1u32);
-            style.put(style.layout.opacity + 4, 0.0f32);
-        });
+        let button = self.cover_button(arg, tooltip, btn_size, click);
         let area = self.style(self.flex(self.div()), |style| {
             style.px::<2>(style.layout.size, box_size);
             style.flex_shrink(0.0);
@@ -3005,7 +3009,7 @@ impl Gpui {
         self.text_shared(&SharedString::new(text), size, weight, color)
     }
 
-    fn text_shared(&self, text: &SharedString, size: f32, weight: f32, color: [f32; 4]) -> Div {
+    pub fn text_shared(&self, text: &SharedString, size: f32, weight: f32, color: [f32; 4]) -> Div {
         let mut line = self.style(self.div(), |style| {
             style.px::<1>(style.layout.font_size, size);
             if weight > 0.0 {

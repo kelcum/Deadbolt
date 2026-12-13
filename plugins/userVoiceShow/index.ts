@@ -1,6 +1,6 @@
 import { getContextMessage } from "../viewRaw/messageContext";
 
-const { OptionType, definePlugin, definePluginSettings, ui, stores, gateway, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, memberListDecorators, ui, stores, gateway, native } = equicord;
 
 const settings = definePluginSettings({
     showInUserProfileModal: {
@@ -207,6 +207,18 @@ definePlugin({
         clearAllUserVoice();
     },
 
+    renderMemberListDecorator({ user }) {
+        if (!settings.store.showInMemberList || !user) return null;
+        const vs = stores.voiceState(user.id);
+        const channel = vs?.channel_id ? stores.channel(vs.channel_id) : undefined;
+        if (!vs || !channel) return null;
+        return {
+            icon: vs.deaf || vs.self_deaf ? "icons/HeadphonesSlash.svg" : vs.mute || vs.self_mute ? "icons/MicrophoneSlash.svg" : "icons/VoiceNormal.svg",
+            tooltip: channel.name ? `In voice: #${channel.name}` : "In voice",
+            onClick: () => void native.openChannel?.(channel.id, channel.guild_id),
+        };
+    },
+
     gateway: {
         READY(data: { guilds?: Record<string, any>[] }) {
             clearAllUserVoice();
@@ -227,6 +239,7 @@ definePlugin({
         VOICE_STATE_UPDATE(vs: { user_id?: string; channel_id?: string | null }) {
             if (typeof vs?.user_id !== "string") return;
             syncUserVoice(vs.user_id, typeof vs.channel_id === "string" ? vs.channel_id : null);
+            memberListDecorators.refresh(vs.user_id);
         },
     },
 });

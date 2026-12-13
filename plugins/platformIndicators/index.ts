@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, stores, styles, ui } = equicord;
+const { OptionType, definePlugin, definePluginSettings, memberListDecorators, stores, styles, ui } = equicord;
 
 const STYLE_ID = "platform-indicators";
 const STYLE_CSS = `.vc-platform-indicator {
@@ -194,7 +194,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Show indicators in the member list",
         default: true,
-        onChange: () => syncSlots(),
+        onChange: () => memberListDecorators.refresh(),
     },
     profiles: {
         type: OptionType.BOOLEAN,
@@ -220,7 +220,10 @@ const settings = definePluginSettings({
         description: "Whether to show platform indicators on bots",
         default: false,
         restartNeeded: false,
-        onChange: () => syncSlots(),
+        onChange() {
+            syncSlots();
+            memberListDecorators.refresh();
+        },
     },
     ConsoleIcon: {
         type: OptionType.SELECT,
@@ -325,6 +328,16 @@ definePlugin({
         clearProfileIndicators();
         clearMessageDecos();
         platforms.clear();
+    },
+
+    renderMemberListDecorator({ user }) {
+        if (!settings.store.list || !user || (user.bot && !settings.store.showBots)) return null;
+        return Object.entries(getClientStatus(user.id) ?? {}).map(([platform, status]) => ({
+            icon: PLATFORM_ICONS[platform] ?? PLATFORM_ICONS.desktop,
+            tooltip: PLATFORM_LABELS[platform] ?? platform.charAt(0).toUpperCase() + platform.slice(1),
+            color: statusColor(status),
+            size: 14,
+        }));
     },
 
     gateway: {
