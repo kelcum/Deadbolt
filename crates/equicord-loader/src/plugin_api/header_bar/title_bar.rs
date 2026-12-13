@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use iced_x86::{Mnemonic, OpKind, Register};
 
 use crate::components::gpui::{self, Div, Gpui};
-use crate::plugin_api::header_bar::registry::{self, Placement};
+use crate::plugin_api::header_bar::registry::Placement;
 use crate::utils::arguments;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
@@ -149,16 +149,13 @@ fn install_title_scope(image: &Image) -> String {
 }
 
 extern "C" fn title_post(out: *mut Div) {
-    let buttons = registry::buttons(Placement::HeaderBar);
-    if !gpui::is_ready() || buttons.is_empty() {
+    if !gpui::is_ready() {
         return;
     }
-    let g = Gpui;
-    // SAFETY: the native builder initialized the Div at out.
-    let mut row = unsafe { out.read() };
-    for (id, button) in buttons {
-        row = g.header_bar_button(row, id, button, true);
-    }
+    // SAFETY: the native builder initialized the Div at out, and render reads it only when it adds buttons.
+    let Some(row) = super::render(&Gpui, Placement::HeaderBar, || unsafe { out.read() }) else {
+        return;
+    };
     // SAFETY: the caller owns the rebuilt Div through out.
     unsafe { out.write(row) };
 }

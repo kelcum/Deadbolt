@@ -79,7 +79,7 @@ definePlugin({
 | Add icon buttons to the chat input bar | `chatBarButton` in the manifest, or `equicord.chatBar.add` | `plugins/silentMessageToggle` |
 | Add icon buttons to the bar over a hovered message | `messagePopoverButton` in the manifest, or `equicord.messagePopover.add` | |
 | Add buttons alongside GIF and Emoji in the composer | `equicord.ui.chatBox.add` | Windows x64 |
-| Add icon buttons to the channel header's toolbar | `headerBarButton` in the manifest, or `equicord.headerBar.add` | |
+| Add icon buttons to the title bar, or to the channel header's toolbar with `location: "channeltoolbar"` | `headerBarButton` in the manifest, or `equicord.headerBar.add` | |
 | Add icon buttons to the user area at the bottom of the channel list | `userAreaButton` in the manifest, or `equicord.userArea.add` | |
 | Add items to the server list, or a badge to a guild's icon | `serverListItem` and `renderGuild` in the manifest, or `equicord.serverList.add` | |
 | React to a shortcut or watch keys going down and up while Phoenix is focused | `equicord.keybinds.add`, `equicord.keybinds.onKey` | |

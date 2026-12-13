@@ -2,8 +2,8 @@
 //!
 //! Hooks Phoenix's channel header toolbar renderer (located uniquely via the
 //! intersection of the `"tb-pins"` and `"tb-toolbar"` string
-//! anchors — zero hex byte patterns). When visible `header_bar` extensions are
-//! registered in `crate::plugin_api::extensions`, wraps the returned 32-byte `AnyElement` in
+//! anchors — zero hex byte patterns). When `header_bar` extensions with
+//! `location: "channeltoolbar"` are registered, wraps the returned 32-byte `AnyElement` in
 //! a horizontal `flex` row and prepends compact native Mana buttons whose
 //! clicks dispatch `equicord:extension-click`.
 
@@ -18,7 +18,9 @@ use std::sync::atomic::Ordering;
 
 use serde_json::json;
 
-use crate::components::gpui::{self, Gpui};
+use crate::components::gpui::{self, Div, Gpui};
+use crate::plugin_api::extensions::ExtensionEntry;
+use crate::plugin_api::header_bar::registry::{HeaderBarButton, Placement};
 use crate::utils::arguments;
 use crate::utils::image::Image;
 
@@ -115,6 +117,85 @@ fn short_label(entry: &crate::plugin_api::extensions::ExtensionEntry, max_chars:
     }
 }
 
+enum Button {
+    Js(ExtensionEntry),
+    Native(&'static str, HeaderBarButton),
+}
+
+pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) -> Option<Div> {
+    let channel_toolbar = placement == Placement::ChannelToolbar;
+    let mut buttons: Vec<(f64, Button)> = crate::plugin_api::extensions::visible_for_slot("header_bar")
+        .into_iter()
+        .filter(|entry| (entry.meta["location"].as_str() == Some("channeltoolbar")) == channel_toolbar)
+        .take(MAX_HEADER_BUTTONS)
+        .map(|entry| (entry.meta["priority"].as_f64().unwrap_or(0.0), Button::Js(entry)))
+        .collect();
+    buttons.extend(
+        registry::buttons(placement)
+            .into_iter()
+            .map(|(id, priority, button)| (f64::from(priority), Button::Native(id, button))),
+    );
+    if buttons.is_empty() {
+        return None;
+    }
+    buttons.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut row = row();
+    for (_, button) in buttons {
+        let entry = match button {
+            Button::Native(id, button) => {
+                row = g.header_bar_button(row, id, button, !channel_toolbar);
+                continue;
+            }
+            Button::Js(entry) => entry,
+        };
+        if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
+            let owner = intern(&entry.owner);
+            let id = intern(&entry.id);
+            let rendered = crate::components::settings::tabs::plugins::render_extension_node(
+                g,
+                "header_bar",
+                owner,
+                id,
+                &entry.meta["node"],
+            );
+            row = g.child(row, rendered);
+            continue;
+        }
+        let arg = intern(&format!("header_bar\x1f{}\x1f{}", entry.owner, entry.id));
+        let icon = g.valid_icon(&entry.meta).map(intern);
+        let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
+        let cell = if let (Some(icon_path), false) = (icon, show_label) {
+            let tooltip = intern(&short_label(&entry, 32));
+            let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
+            let (box_size, icon_size, radius) = if channel_toolbar {
+                (32.0, 20.0, 6.0)
+            } else {
+                (20.0, 16.0, 0.0)
+            };
+            g.slot_icon_button(
+                arg,
+                tooltip,
+                icon_path,
+                box_size,
+                icon_size,
+                radius,
+                color,
+                hover,
+                bg,
+                on_header_button_click,
+            )
+        } else {
+            let label = intern(&short_label(&entry, 18));
+            let variant = Gpui::slot_button_variant(&entry.meta);
+            g.button_for_icon(g.div(), arg, label, variant, 0, icon, on_header_button_click)
+        };
+        let cell = if channel_toolbar { cell } else { g.block_mouse(cell) };
+        row = g.child(row, cell);
+    }
+    Some(row)
+}
+
 extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
     // Capture the live active channel snowflake (`Option<ChannelId>::Some(ch_id)` -> tag == 1).
     if ch_tag == 1 {
@@ -128,61 +209,15 @@ extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
     if orig[0] == 0 {
         return;
     }
-    let entries = crate::plugin_api::extensions::visible_by_priority("header_bar");
-    let registered = crate::plugin_api::header_bar::registry::channel_toolbar_buttons();
-    if entries.is_empty() && registered.is_empty() {
-        return;
-    }
-
     let g = Gpui;
-    let mut row = g.style(g.flex(g.div()), |style| {
-        style.px::<2>(style.layout.gap, 4.0);
-        style.put(style.layout.align_items, 4u8); // Center
-    });
-
-    for entry in entries.iter().take(MAX_HEADER_BUTTONS) {
-        if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
-            let owner = intern(&entry.owner);
-            let id = intern(&entry.id);
-            let rendered = crate::components::settings::tabs::plugins::render_extension_node(
-                &g,
-                "header_bar",
-                owner,
-                id,
-                &entry.meta["node"],
-            );
-            row = g.child(row, rendered);
-            continue;
-        }
-        let arg = intern(&format!("header_bar\x1f{}\x1f{}", entry.owner, entry.id));
-        let icon = g.valid_icon(&entry.meta).map(intern);
-        let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
-        if let (Some(icon_path), false) = (icon, show_label) {
-            let tooltip = intern(&short_label(entry, 32));
-            let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
-            let btn = g.slot_icon_button(
-                arg,
-                tooltip,
-                icon_path,
-                32.0,
-                20.0,
-                6.0,
-                color,
-                hover,
-                bg,
-                on_header_button_click,
-            );
-            row = g.child(row, btn);
-        } else {
-            let label = intern(&short_label(entry, 18));
-            let variant = Gpui::slot_button_variant(&entry.meta);
-            row = g.button_for_icon(row, arg, label, variant, 0, icon, on_header_button_click);
-        }
-    }
-
-    for (id, button) in registered {
-        row = g.header_bar_button(row, id, button, false);
-    }
+    let Some(row) = render(&g, Placement::ChannelToolbar, || {
+        g.style(g.flex(g.div()), |style| {
+            style.px::<2>(style.layout.gap, 4.0);
+            style.put(style.layout.align_items, 4u8); // Center
+        })
+    }) else {
+        return;
+    };
     let row = g.push_any(row, orig);
     // SAFETY: `orig` was moved into `row`; `into_any` writes the wrapped `AnyElement` into `out`.
     g.into_any(row, out.cast());

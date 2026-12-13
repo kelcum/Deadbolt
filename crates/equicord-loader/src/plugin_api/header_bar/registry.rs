@@ -31,8 +31,6 @@ pub struct HeaderBarButton {
     pub disabled: bool,
 }
 
-pub type ChannelToolbarButton = HeaderBarButton;
-
 #[derive(Clone, Copy)]
 pub struct HeaderBarButtonData {
     pub id: &'static str,
@@ -111,7 +109,7 @@ pub(crate) fn release(owner: &str) {
     }
 }
 
-pub(crate) fn buttons(placement: Placement) -> Vec<(&'static str, HeaderBarButton)> {
+pub(crate) fn buttons(placement: Placement) -> Vec<(&'static str, i32, HeaderBarButton)> {
     let mut entries: Vec<_> = lock(&BUTTONS)
         .iter()
         .filter(|(_, entry)| entry.data.placement == placement)
@@ -120,12 +118,8 @@ pub(crate) fn buttons(placement: Placement) -> Vec<(&'static str, HeaderBarButto
     entries.sort_unstable_by_key(|(_, entry)| (entry.data.priority, entry.owner, entry.data.id));
     entries
         .into_iter()
-        .filter_map(|(element_id, entry)| Some((element_id, (entry.data.render)()?)))
+        .filter_map(|(element_id, entry)| Some((element_id, entry.data.priority, (entry.data.render)()?)))
         .collect()
-}
-
-pub(crate) fn channel_toolbar_buttons() -> Vec<(&'static str, ChannelToolbarButton)> {
-    buttons(Placement::ChannelToolbar)
 }
 
 fn activate(element_id: &'static str, select: impl FnOnce(HeaderBarButton) -> Option<fn()>) {
@@ -199,12 +193,12 @@ mod tests {
         );
         let entries = buttons(Placement::HeaderBar);
         assert_eq!(entries.len(), 2);
-        assert!(!entries[0].1.disabled);
-        assert!(entries[1].1.disabled);
+        assert!(!entries[0].2.disabled);
+        assert!(entries[1].2.disabled);
         click(entries[0].0);
         click(entries[1].0);
         assert_eq!(CLICKS.load(Ordering::Relaxed), 1);
-        let toolbar = channel_toolbar_buttons();
+        let toolbar = buttons(Placement::ChannelToolbar);
         assert_eq!(toolbar.len(), 1);
         assert_ne!(toolbar[0].0, entries[1].0);
         add_header_bar_button(
@@ -216,11 +210,11 @@ mod tests {
         );
         assert_eq!(buttons(Placement::HeaderBar).len(), 1);
         remove_channel_toolbar_button("second-owner", "button");
-        assert_eq!(channel_toolbar_buttons().len(), 1);
+        assert_eq!(buttons(Placement::ChannelToolbar).len(), 1);
         remove_header_bar_button("first-owner", "button");
         assert_eq!(buttons(Placement::HeaderBar).len(), 1);
         release("first-owner");
-        assert!(channel_toolbar_buttons().is_empty());
+        assert!(buttons(Placement::ChannelToolbar).is_empty());
         release("second-owner");
         assert!(buttons(Placement::HeaderBar).is_empty());
     }
