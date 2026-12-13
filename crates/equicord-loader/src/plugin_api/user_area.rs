@@ -1648,6 +1648,8 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
     let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
     let slashed = entry.meta["slash"].as_bool().unwrap_or(false);
     let has_context_menu = entry.meta["contextMenu"].as_bool().unwrap_or(false);
+    let disabled = entry.meta["disabled"].as_bool().unwrap_or(false);
+    let click: fn(&'static str) = if disabled { |_| {} } else { on_user_area_click };
     let btn = if let (Some(icon_path), false) = (icon, show_label) {
         let tooltip = intern(&short_label(entry, 32));
         let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
@@ -1669,24 +1671,19 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
             _ => (icon_path, slashed),
         };
         g.slot_icon_button_slashed(
-            arg,
-            tooltip,
-            icon_path,
-            slashed,
-            32.0,
-            20.0,
-            6.0,
-            color,
-            hover,
-            bg,
-            on_user_area_click,
+            arg, tooltip, icon_path, slashed, 32.0, 20.0, 6.0, color, hover, bg, click,
         )
     } else {
         let label = intern(&short_label(entry, 16));
         let variant = Gpui::slot_button_variant(&entry.meta);
-        g.button_for_icon(g.div(), arg, label, variant, 0, icon, on_user_area_click)
+        g.button_for_icon(g.div(), arg, label, variant, 0, icon, click)
     };
-    if has_context_menu {
+    if disabled {
+        g.style(btn, |style| {
+            style.put(style.layout.opacity, 1u32);
+            style.put(style.layout.opacity + 4, 0.5f32);
+        })
+    } else if has_context_menu {
         g.attach_right_click(btn, arg, on_user_area_right_click)
     } else {
         btn
