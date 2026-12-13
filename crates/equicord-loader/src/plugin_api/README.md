@@ -2,22 +2,16 @@
 
 - ServerList
   - nudgeOnClick
-  - tile shape and colour on hover and when selected
-  - badge counts over 999 (check Discord's format)
-  - Questify: right click menu and selected state
+  - tile shape and colour on hover and when selected on arm64
+  - Questify: selected state, Queue All Quests in the right click menu
 
 - UserArea
   - orangeGlow (not confirmed)
-  - 4 button cap
-  - Declutter removeButtonTooltips
-  - GameActivityToggle right click popover is hardcoded in the API
+  - Declutter removeButtonTooltips: mute, deafen and settings keep their tooltips
 
 - ChatButtons
-  - chat: "main" | "any" (isMainChat, isAnyChat)
-  - no buttons when the composer is disabled
-  - buttons go after the native ones, Equicord puts them first
-  - Linux and macOS use a strip under the composer, not the action row
-  - Vencord Buttons submenu in the textarea context menu
+  - chat: "any" (isAnyChat) shows in every composer
+  - Vencord Buttons submenu in the textarea context menu (not showing yet)
 
 ### In Progress
 
@@ -25,6 +19,17 @@
 
 ### Needs Chcked
 
+- ServerList
+  - tile shape and colour on hover and when selected
+  - Questify right click menu
+- UserArea
+  - no button cap
+  - GameActivityToggle right click menu
+- ChatButtons
+  - chat: "main"
+  - no buttons when the composer is disabled
+  - buttons before the native ones
+  - action row on Linux and macOS
 - Notices
 - Notifications
 - UserSettings
