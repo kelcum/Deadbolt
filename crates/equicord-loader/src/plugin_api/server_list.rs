@@ -885,7 +885,7 @@ fn wrap(out: *mut [u64; 4], position: &str, app: usize) -> usize {
                 };
                 let width = match count {
                     ..10 => 16.0,
-                    ..100 => 22.0,
+                    10..100 => 22.0,
                     _ => 30.0,
                 };
                 (text, Some(width))
