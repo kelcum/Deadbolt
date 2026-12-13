@@ -389,8 +389,8 @@ mod macos_http {
 mod native {
     use std::collections::BTreeMap;
     use std::ffi::c_void;
-    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, OnceLock};
 
     use iced_x86::{
         Code, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
@@ -683,12 +683,97 @@ mod native {
 
     #[cfg(test)]
     impl StaticBytesVtable {
-        pub(super) const fn new(address: usize) -> StaticBytesVtable {
-            StaticBytesVtable(address)
-        }
-
         pub(super) const fn address(self) -> usize {
             self.0
+        }
+    }
+
+    impl StaticBytesVtable {
+        fn body_vtable(self) -> &'static BodyVtable {
+            BODY_VTABLE.get_or_init(|| {
+                let phoenix = self.0 as *const usize;
+                // SAFETY: the address was resolved as Phoenix's static Bytes vtable, five code pointers in read-only data.
+                body_vtable(unsafe { [*phoenix.add(1), *phoenix.add(2), *phoenix.add(3)] })
+            })
+        }
+    }
+
+    // bytes 1.12 order: clone, into_vec, into_mut, is_unique, drop. Phoenix reads the first five words.
+    // The static into_vec and into_mut copy the bytes and ignore the data word, so ours call them and
+    // then release the reference the consumed Bytes held. is_unique is the static one, always false.
+    #[repr(C)]
+    struct BodyVtable {
+        clone: usize,
+        into_vec: usize,
+        into_mut: usize,
+        is_unique: usize,
+        drop: usize,
+        static_into_vec: usize,
+        static_into_mut: usize,
+    }
+
+    static BODY_VTABLE: OnceLock<BodyVtable> = OnceLock::new();
+
+    fn body_vtable([static_into_vec, static_into_mut, is_unique]: [usize; 3]) -> BodyVtable {
+        BodyVtable {
+            clone: clone_body as *const () as usize,
+            into_vec: into_vec_body as *const () as usize,
+            into_mut: into_mut_body as *const () as usize,
+            is_unique,
+            drop: drop_body as *const () as usize,
+            static_into_vec,
+            static_into_mut,
+        }
+    }
+
+    #[repr(C)]
+    struct HostVec([usize; 3]);
+
+    #[repr(C)]
+    struct HostBytesMut([usize; 4]);
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct RawBytes {
+        pub(crate) vtable: usize,
+        pub(crate) ptr: usize,
+        pub(crate) len: usize,
+        pub(crate) data: usize,
+    }
+
+    impl RawBytes {
+        fn words(self) -> [u64; 4] {
+            [self.vtable, self.ptr, self.len, self.data].map(|word| word as u64)
+        }
+    }
+
+    struct Body {
+        vtable: &'static BodyVtable,
+        bytes: Vec<u8>,
+    }
+
+    struct SharedBody(Arc<Body>);
+
+    impl SharedBody {
+        fn new(bytes: Vec<u8>, vtable: &'static BodyVtable) -> SharedBody {
+            SharedBody(Arc::new(Body { vtable, bytes }))
+        }
+
+        fn lent(&self) -> RawBytes {
+            RawBytes {
+                vtable: self.0.vtable as *const BodyVtable as usize,
+                ptr: self.0.bytes.as_ptr() as usize,
+                len: self.0.bytes.len(),
+                data: Arc::as_ptr(&self.0) as usize,
+            }
+        }
+
+        fn into_bytes(self) -> RawBytes {
+            let lent = self.lent();
+            RawBytes {
+                data: Arc::into_raw(self.0) as usize,
+                ..lent
+            }
         }
     }
 
@@ -805,15 +890,6 @@ mod native {
 
     #[cfg(windows)]
     static EXTERNAL: OnceLock<Result<External, String>> = OnceLock::new();
-    // Our clone and drop, with to_vec, to_mut and is_unique from Phoenix's static vtable, which ignore the data word.
-    #[cfg(windows)]
-    static BODY_VTABLE: OnceLock<[usize; 5]> = OnceLock::new();
-
-    #[cfg(windows)]
-    struct Body {
-        refs: AtomicUsize,
-        _bytes: Vec<u8>,
-    }
 
     #[cfg(windows)]
     struct Fetch {
@@ -876,6 +952,7 @@ mod native {
         _content_type: &'static str,
         _headers: Vec<[usize; 6]>,
         _header_text: Vec<String>,
+        _body: Option<SharedBody>,
         future: Option<[usize; 2]>,
         done: Option<Done>,
     }
@@ -2860,10 +2937,19 @@ mod native {
         body: &'static [u8],
         static_bytes: StaticBytesVtable,
     ) {
+        let bytes = RawBytes {
+            vtable: static_bytes.0,
+            ptr: body.as_ptr() as usize,
+            len: body.len(),
+            data: 0,
+        };
+        put_raw_body(options, layout, content_type, bytes);
+    }
+
+    fn put_raw_body(options: &mut [u64], layout: &Layout, content_type: &'static str, body: RawBytes) {
         let text = [0, content_type.as_ptr() as usize, content_type.len()];
         put_words(options, layout.content_type, &text.map(|word| word as u64));
-        let bytes = [static_bytes.0, body.as_ptr() as usize, body.len(), 0];
-        put_words(options, layout.body, &bytes.map(|word| word as u64));
+        put_words(options, layout.body, &body.words());
     }
 
     pub fn defaults(layout: &Layout) -> Options {
@@ -2874,15 +2960,15 @@ mod native {
         layout: &Layout,
         anonymous: bool,
         content_type: &'static str,
-        body: Option<(&'static [u8], StaticBytesVtable)>,
+        body: Option<RawBytes>,
         headers: &[[usize; 6]],
     ) -> Options {
         let mut options = defaults(layout);
         if anonymous {
             put_bytes(&mut options, layout.flags, &[1, 0, 0, 0, 1, 1]);
         }
-        if let Some((body, static_bytes)) = body {
-            put_body(&mut options, layout, content_type, body, static_bytes);
+        if let Some(body) = body {
+            put_raw_body(&mut options, layout, content_type, body);
         }
         if !headers.is_empty() {
             let list = [headers.len(), headers.as_ptr() as usize, headers.len()];
@@ -2893,11 +2979,10 @@ mod native {
 
     // Bytes is {vtable, ptr, len, data}; its vtable drop is at +0x20.
     pub unsafe fn take_bytes(bytes: *mut u64) -> String {
-        let [vtable, ptr, len] = [*bytes, *bytes.add(1), *bytes.add(2)].map(|word| word as usize);
+        let [vtable, ptr, len, data] = [*bytes, *bytes.add(1), *bytes.add(2), *bytes.add(3)].map(|word| word as usize);
         let text = String::from_utf8_lossy(std::slice::from_raw_parts(ptr as *const u8, len)).into_owned();
-        let drop: extern "C-unwind" fn(*mut u64, usize, usize) =
-            std::mem::transmute(*((vtable + 0x20) as *const usize));
-        drop(bytes.add(3), ptr, len);
+        let drop: extern "C-unwind" fn(usize, usize, usize) = std::mem::transmute(*((vtable + 0x20) as *const usize));
+        drop(data, ptr, len);
         text
     }
 
@@ -3039,25 +3124,36 @@ mod native {
         settle(request.done.take(), Err("the request was cancelled".to_owned()));
     }
 
-    #[cfg(windows)]
-    unsafe extern "C" fn clone_body(
-        out: *mut [usize; 4],
-        data: *const *const Body,
-        ptr: usize,
-        len: usize,
-    ) -> *mut [usize; 4] {
-        (**data).refs.fetch_add(1, Ordering::Relaxed);
-        *out = [BODY_VTABLE.get().unwrap().as_ptr() as usize, ptr, len, *data as usize];
-        out
+    // Clone gets a pointer to the data word, drop, into_vec and into_mut get the word itself.
+    unsafe extern "C" fn clone_body(data: *const *const Body, ptr: usize, len: usize) -> RawBytes {
+        let body = *data;
+        Arc::increment_strong_count(body);
+        RawBytes {
+            vtable: (*body).vtable as *const BodyVtable as usize,
+            ptr,
+            len,
+            data: body as usize,
+        }
     }
 
-    // Clone gets a pointer to the data word, drop gets the word itself.
-    #[cfg(windows)]
-    unsafe extern "C" fn drop_body(data: *mut Body, _: usize, _: usize) {
-        if (*data).refs.fetch_sub(1, Ordering::Release) == 1 {
-            std::sync::atomic::fence(Ordering::Acquire);
-            drop(Box::from_raw(data));
-        }
+    unsafe extern "C" fn drop_body(data: *const Body, _: usize, _: usize) {
+        Arc::decrement_strong_count(data);
+    }
+
+    unsafe extern "C-unwind" fn into_vec_body(data: *const Body, ptr: usize, len: usize) -> HostVec {
+        let copy: unsafe extern "C-unwind" fn(*const Body, usize, usize) -> HostVec =
+            std::mem::transmute((*data).vtable.static_into_vec);
+        let vec = copy(data, ptr, len);
+        drop_body(data, ptr, len);
+        vec
+    }
+
+    unsafe extern "C-unwind" fn into_mut_body(data: *const Body, ptr: usize, len: usize) -> HostBytesMut {
+        let copy: unsafe extern "C-unwind" fn(*const Body, usize, usize) -> HostBytesMut =
+            std::mem::transmute((*data).vtable.static_into_mut);
+        let bytes = copy(data, ptr, len);
+        drop_body(data, ptr, len);
+        bytes
     }
 
     #[cfg(windows)]
@@ -3095,22 +3191,9 @@ mod native {
                 put_words(&mut request, 0x138, &[1 << 16]);
                 put_words(&mut request, 0xd0, &[fetch.method, 0, 0]);
                 if let Some(bytes) = fetch.body.take() {
-                    let vtable = BODY_VTABLE.get_or_init(|| {
-                        let phoenix = native.static_bytes.0 as *const usize;
-                        [
-                            clone_body as *const () as usize,
-                            *phoenix.add(1),
-                            *phoenix.add(2),
-                            *phoenix.add(3),
-                            drop_body as *const () as usize,
-                        ]
-                    });
-                    let (ptr, len) = (bytes.as_ptr() as u64, bytes.len() as u64);
-                    let body = Box::into_raw(Box::new(Body {
-                        refs: AtomicUsize::new(1),
-                        _bytes: bytes,
-                    }));
-                    put_words(&mut request, 0x60, &[1, vtable.as_ptr() as u64, ptr, len, body as u64]);
+                    let body = SharedBody::new(bytes, native.static_bytes.body_vtable()).into_bytes();
+                    put_words(&mut request, 0x60, &[1]);
+                    put_words(&mut request, 0x68, &body.words());
                 }
                 let mut future = [0usize; 2];
                 let request = request.as_mut_ptr() as usize;
@@ -3279,9 +3362,8 @@ mod native {
         let mut body = None;
         if !request["body"].is_null() {
             content_type = "application/json";
-            // Phoenix's static Bytes vtable needs data that lives forever.
-            let bytes: &'static [u8] = Vec::leak(request["body"].to_string().into_bytes());
-            body = Some((bytes, native.static_bytes));
+            let bytes = request["body"].to_string().into_bytes();
+            body = Some(SharedBody::new(bytes, native.static_bytes.body_vtable()));
         }
         let header_text: Vec<String> = request["headers"]
             .as_object()
@@ -3304,7 +3386,13 @@ mod native {
                 ]
             })
             .collect();
-        let options = fill(layout, anonymous, content_type, body, &headers);
+        let options = fill(
+            layout,
+            anonymous,
+            content_type,
+            body.as_ref().map(SharedBody::lent),
+            &headers,
+        );
 
         let request = Box::into_raw(Box::new(Request {
             method: [method, 0, 0],
@@ -3314,6 +3402,7 @@ mod native {
             _content_type: content_type,
             _headers: headers,
             _header_text: header_text,
+            _body: body,
             future: None,
             done: Some(done),
         }));
@@ -3381,6 +3470,265 @@ mod native {
             )
         };
     }
+
+    #[cfg(test)]
+    mod body_tests {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, OnceLock, Weak};
+
+        use super::{
+            Body, BodyVtable, HostBytesMut, HostVec, Layout, RawBytes, Request, SharedBody, body_vtable, drop_request,
+        };
+
+        type CloneFn = unsafe extern "C" fn(*const usize, usize, usize) -> RawBytes;
+        type DropFn = unsafe extern "C" fn(usize, usize, usize);
+        type IntoVecFn = unsafe extern "C-unwind" fn(usize, usize, usize) -> HostVec;
+        type IntoMutFn = unsafe extern "C-unwind" fn(usize, usize, usize) -> HostBytesMut;
+
+        unsafe extern "C-unwind" fn copy_into_vec(_: *const Body, ptr: usize, len: usize) -> HostVec {
+            let source_alive = DROPPED.with(|dropped| dropped.get()) == DROPPED_WHEN_SHARED.with(|shared| shared.get());
+            let source = if source_alive {
+                std::slice::from_raw_parts(ptr as *const u8, len)
+            } else {
+                &[]
+            };
+            let copy = std::mem::ManuallyDrop::new(source.to_vec());
+            HostVec([copy.capacity(), copy.as_ptr() as usize, copy.len()])
+        }
+
+        unsafe extern "C-unwind" fn copy_into_mut(_: *const Body, ptr: usize, len: usize) -> HostBytesMut {
+            let HostVec([capacity, ptr, len]) = copy_into_vec(std::ptr::null(), ptr, len);
+            HostBytesMut([ptr, len, capacity, 0x5150])
+        }
+
+        fn copied(capacity: usize, ptr: usize, len: usize) -> Vec<u8> {
+            // SAFETY: the parts come from a Vec the copy helpers above leaked.
+            unsafe { Vec::from_raw_parts(ptr as *mut u8, len, capacity) }
+        }
+
+        fn vtable() -> &'static BodyVtable {
+            static VTABLE: OnceLock<BodyVtable> = OnceLock::new();
+            VTABLE.get_or_init(|| {
+                body_vtable([
+                    copy_into_vec as *const () as usize,
+                    copy_into_mut as *const () as usize,
+                    0,
+                ])
+            })
+        }
+
+        fn entry(bytes: RawBytes, at: usize) -> usize {
+            // SAFETY: a RawBytes made here points at a BodyVtable, whose first five words are Phoenix's view.
+            unsafe { (*(bytes.vtable as *const [usize; 5]))[at] }
+        }
+
+        thread_local! {
+            static DROPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+            static DROPPED_WHEN_SHARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+
+        impl Drop for Body {
+            fn drop(&mut self) {
+                DROPPED.with(|dropped| dropped.set(dropped.get() + 1));
+            }
+        }
+
+        struct Watch {
+            body: Weak<Body>,
+            dropped_before: usize,
+        }
+
+        impl Watch {
+            fn holds(&self, references: usize, drops: usize) {
+                assert_eq!(self.body.strong_count(), references, "counted references");
+                assert_eq!(
+                    DROPPED.with(|dropped| dropped.get()) - self.dropped_before,
+                    drops,
+                    "payload drops"
+                );
+            }
+        }
+
+        fn shared(text: &[u8]) -> (SharedBody, Watch) {
+            let body = SharedBody::new(text.to_vec(), vtable());
+            let dropped_before = DROPPED.with(|dropped| dropped.get());
+            DROPPED_WHEN_SHARED.with(|shared| shared.set(dropped_before));
+            let watch = Watch {
+                body: Arc::downgrade(&body.0),
+                dropped_before,
+            };
+            (body, watch)
+        }
+
+        fn phoenix_clone(bytes: RawBytes) -> RawBytes {
+            // SAFETY: entry 0 is clone_body and the data word points at a live Body.
+            unsafe {
+                let clone: CloneFn = std::mem::transmute(entry(bytes, 0));
+                clone(&bytes.data, bytes.ptr, bytes.len)
+            }
+        }
+
+        fn phoenix_drop(bytes: RawBytes) {
+            // SAFETY: entry 4 is drop_body and the Bytes holds one counted reference.
+            unsafe {
+                let drop: DropFn = std::mem::transmute(entry(bytes, 4));
+                drop(bytes.data, bytes.ptr, bytes.len);
+            }
+        }
+
+        fn read(bytes: RawBytes) -> Vec<u8> {
+            // SAFETY: the caller checked a counted reference is still held, so the bytes are alive.
+            unsafe { std::slice::from_raw_parts(bytes.ptr as *const u8, bytes.len).to_vec() }
+        }
+
+        #[test]
+        fn a_body_and_its_clone_free_the_payload_once_whichever_is_dropped_last() {
+            let text = br#"{"timestamp":7}"#;
+            for owner_first in [true, false] {
+                let (body, watch) = shared(text);
+                let lent = body.lent();
+                assert_eq!(lent.vtable, vtable() as *const BodyVtable as usize);
+                let clone = phoenix_clone(lent);
+                assert_eq!(clone, lent);
+                watch.holds(2, 0);
+                if owner_first {
+                    drop(body);
+                    watch.holds(1, 0);
+                    assert_eq!(read(clone), text);
+                    phoenix_drop(clone);
+                } else {
+                    phoenix_drop(clone);
+                    watch.holds(1, 0);
+                    assert_eq!(read(lent), text);
+                    drop(body);
+                }
+                watch.holds(0, 1);
+            }
+        }
+
+        #[test]
+        fn a_body_phoenix_turns_into_a_vec_or_bytes_mut_is_copied_and_its_reference_released() {
+            let text = br#"{"timestamp":7}"#;
+            let (body, watch) = shared(text);
+            let into_vec = phoenix_clone(body.lent());
+            let into_mut = phoenix_clone(body.lent());
+            watch.holds(3, 0);
+            // SAFETY: entry 1 is into_vec_body and the Bytes holds one counted reference, which it consumes.
+            let HostVec([capacity, ptr, len]) = unsafe {
+                let into: IntoVecFn = std::mem::transmute(entry(into_vec, 1));
+                into(into_vec.data, into_vec.ptr, into_vec.len)
+            };
+            assert_ne!(ptr, into_vec.ptr);
+            assert_eq!(copied(capacity, ptr, len), text);
+            watch.holds(2, 0);
+            // SAFETY: entry 2 is into_mut_body and the Bytes holds one counted reference, which it consumes.
+            let HostBytesMut([ptr, len, capacity, data]) = unsafe {
+                let into: IntoMutFn = std::mem::transmute(entry(into_mut, 2));
+                into(into_mut.data, into_mut.ptr, into_mut.len)
+            };
+            assert_eq!(data, 0x5150);
+            assert_eq!(copied(capacity, ptr, len), text);
+            watch.holds(1, 0);
+            drop(body);
+            watch.holds(0, 1);
+        }
+
+        #[test]
+        fn turning_the_last_reference_into_a_vec_or_bytes_mut_copies_before_it_frees() {
+            let text = br#"{"id":"390884143749136386","username":"prism"}"#;
+            let (body, watch) = shared(text);
+            let last = body.into_bytes();
+            watch.holds(1, 0);
+            // SAFETY: entry 1 is into_vec_body and the Bytes holds the last counted reference, which it consumes.
+            let HostVec([capacity, ptr, len]) = unsafe {
+                let into: IntoVecFn = std::mem::transmute(entry(last, 1));
+                into(last.data, last.ptr, last.len)
+            };
+            assert_eq!(copied(capacity, ptr, len), text);
+            watch.holds(0, 1);
+
+            let (body, watch) = shared(text);
+            let last = body.into_bytes();
+            // SAFETY: entry 2 is into_mut_body and the Bytes holds the last counted reference, which it consumes.
+            let HostBytesMut([ptr, len, capacity, _]) = unsafe {
+                let into: IntoMutFn = std::mem::transmute(entry(last, 2));
+                into(last.data, last.ptr, last.len)
+            };
+            assert_eq!(copied(capacity, ptr, len), text);
+            watch.holds(0, 1);
+        }
+
+        #[test]
+        fn a_body_with_no_clone_is_freed_with_its_owner() {
+            let (body, watch) = shared(b"{}");
+            watch.holds(1, 0);
+            drop(body);
+            watch.holds(0, 1);
+        }
+
+        #[test]
+        fn a_body_handed_to_phoenix_is_freed_by_phoenixs_last_drop_in_either_order() {
+            for handed_first in [true, false] {
+                let (body, watch) = shared(br#"{"username":"prism"}"#);
+                let owned = body.into_bytes();
+                let clone = phoenix_clone(owned);
+                watch.holds(2, 0);
+                let [first, last] = if handed_first { [owned, clone] } else { [clone, owned] };
+                phoenix_drop(first);
+                watch.holds(1, 0);
+                phoenix_drop(last);
+                watch.holds(0, 1);
+            }
+        }
+
+        #[test]
+        fn a_request_keeps_its_body_until_phoenix_drops_it_and_its_clones_are_gone() {
+            static LAYOUT: OnceLock<Layout> = OnceLock::new();
+            let layout = LAYOUT.get_or_init(|| Layout {
+                size: 0,
+                defaults: Vec::new(),
+                parts_content_type: None,
+                content_type: 0,
+                body: 0,
+                headers: 0,
+                flags: 0,
+            });
+            let text = br#"{"content":"made-up message"}"#;
+            for clones in [0, 2] {
+                let (body, watch) = shared(text);
+                let lent = body.lent();
+                let cloned: Vec<RawBytes> = (0..clones).map(|_| phoenix_clone(lent)).collect();
+                let settled = Arc::new(AtomicBool::new(false));
+                let seen = settled.clone();
+                let request = Box::into_raw(Box::new(Request {
+                    method: [2, 0, 0],
+                    route: "/channels/1/messages".to_owned(),
+                    options: Vec::new(),
+                    layout,
+                    _content_type: "application/json",
+                    _headers: Vec::new(),
+                    _header_text: Vec::new(),
+                    _body: Some(body),
+                    future: None,
+                    done: Some(Box::new(move |result| {
+                        assert_eq!(result.err().as_deref(), Some("the request was cancelled"));
+                        seen.store(true, std::sync::atomic::Ordering::Release);
+                    })),
+                }));
+                watch.holds(1 + clones, 0);
+                assert_eq!(read(lent), text);
+                // SAFETY: the request was boxed here and never handed to Phoenix, so this is its only drop.
+                unsafe { drop_request(request) };
+                assert!(settled.load(std::sync::atomic::Ordering::Acquire));
+                watch.holds(clones, usize::from(clones == 0));
+                for (left, clone) in cloned.into_iter().enumerate().rev() {
+                    phoenix_drop(clone);
+                    watch.holds(left, usize::from(left == 0));
+                }
+                watch.holds(0, 1);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3412,6 +3760,22 @@ mod tests {
         assert!(ran.load(std::sync::atomic::Ordering::Acquire));
         super::native::settle(None, Err("the request failed".to_owned()));
     }
+
+    #[test]
+    fn take_bytes_hands_the_data_word_itself_to_the_vtable_drop() {
+        static DROPPED: std::sync::Mutex<Vec<[usize; 3]>> = std::sync::Mutex::new(Vec::new());
+        extern "C-unwind" fn record(data: usize, ptr: usize, len: usize) {
+            DROPPED.lock().unwrap().push([data, ptr, len]);
+        }
+        let vtable = [0, 0, 0, 0, record as *const () as usize];
+        let text = b"{\"id\":\"390884143749136386\",\"username\":\"prism\"}";
+        let mut bytes = [vtable.as_ptr() as u64, text.as_ptr() as u64, text.len() as u64, 0x5150];
+        // SAFETY: the Bytes points at a live slice and its vtable drop only records its arguments.
+        let taken = unsafe { super::native::take_bytes(bytes.as_mut_ptr()) };
+        assert_eq!(taken.as_bytes(), text);
+        assert_eq!(*DROPPED.lock().unwrap(), [[0x5150, text.as_ptr() as usize, text.len()]]);
+    }
+
     #[cfg(windows)]
     use std::ffi::c_void;
 
@@ -4276,18 +4640,18 @@ mod tests {
         static BODY: &[u8] = b"{}";
         let layout = Layout::new(shape(0x280), located(&FILL)).unwrap();
         let headers = vec![[1, 2, 3, 4, 5, 6]];
-        let options = super::native::fill(
-            &layout,
-            true,
-            CONTENT_TYPE,
-            Some((BODY, super::native::StaticBytesVtable::new(0x5150))),
-            &headers,
-        );
+        let body = super::native::RawBytes {
+            vtable: 0x5150,
+            ptr: BODY.as_ptr() as usize,
+            len: BODY.len(),
+            data: 0x6160,
+        };
+        let options = super::native::fill(&layout, true, CONTENT_TYPE, Some(body), &headers);
         let [text, body, list] = [CONTENT_TYPE.as_ptr(), BODY.as_ptr(), headers.as_ptr().cast()].map(|at| at as u64);
         let mut expected = vec![0u64; 0x52];
         expected[0] = 2;
         expected[0x178 / 8..0x178 / 8 + 3].copy_from_slice(&[0, text, 16]);
-        expected[0x190 / 8..0x190 / 8 + 4].copy_from_slice(&[0x5150, body, 2, 0]);
+        expected[0x190 / 8..0x190 / 8 + 4].copy_from_slice(&[0x5150, body, 2, 0x6160]);
         expected[0x1b0 / 8] = u64::MAX;
         expected[0x1f8 / 8..0x1f8 / 8 + 3].copy_from_slice(&[1, list, 1]);
         expected[0x280 / 8] = 0x0000_0101_0000_0001;
