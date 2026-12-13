@@ -26,7 +26,6 @@ use crate::utils::image::Image;
 
 static HEADER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
-const MAX_HEADER_BUTTONS: usize = 8;
 const ARGUMENTS: usize = 7;
 
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
@@ -135,7 +134,6 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
     let mut buttons: Vec<(f64, Button)> = crate::plugin_api::extensions::visible_for_slot("header_bar")
         .into_iter()
         .filter(|entry| (entry.meta["location"].as_str() == Some("channeltoolbar")) == channel_toolbar)
-        .take(MAX_HEADER_BUTTONS)
         .map(|entry| (entry.meta["priority"].as_f64().unwrap_or(0.0), Button::Js(entry)))
         .collect();
     buttons.extend(
