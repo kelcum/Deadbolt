@@ -21,6 +21,7 @@ use crate::components::gpui::{self, Gpui};
 use crate::utils::arguments::Abi;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::image::Image;
+use crate::utils::sys::is_plausible_ptr;
 
 static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROW_THEME_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -875,11 +876,6 @@ fn render_edit_history_lines(g: &Gpui, lines: &[crate::api::state::EditHistoryLi
         col = g.child(col, row);
     }
     col
-}
-
-#[inline]
-fn is_plausible_ptr(addr: usize) -> bool {
-    (0x10000..0x0001_0000_0000_0000).contains(&addr) && (addr & 7) == 0
 }
 
 /// Wrap an `AnyElement` inside a collapsed 0x0 `overflow: Hidden` / `opacity: 0` `Div`

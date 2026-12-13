@@ -90,7 +90,7 @@ fn open_settings_folder() {
 }
 
 fn open_source() {
-    open(OsStr::new("https://github.com/Equicord/Equicord-2"));
+    open(OsStr::new(super::REPO_URL));
 }
 
 fn donate() {

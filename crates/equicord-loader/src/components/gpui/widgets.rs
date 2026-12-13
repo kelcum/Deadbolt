@@ -6,7 +6,8 @@ use std::sync::{Mutex, OnceLock};
 
 use super::modal::RENDER_WINDOW;
 use super::{
-    CallbackVtable, Div, Gpui, Style, BASICS, BUTTON_FOR_CALLBACK, CONTROLS, DISMISS, DIV_VTABLE, HOVER, OVERLAY,
+    CallbackVtable, Div, Gpui, ScrollOffset, Style, BASICS, BUTTON_FOR_CALLBACK, CONTROLS, DISMISS, DIV_VTABLE, HOVER,
+    OVERLAY,
 };
 
 #[cfg(windows)]
@@ -373,9 +374,8 @@ unsafe extern "C-unwind" fn on_select(
             open.insert(arg);
             let scroll = SCROLL.load(Ordering::Relaxed) as *mut u8;
             if !scroll.is_null() {
-                // SAFETY: the Point follows the RcBox counts and the RefCell flag, and only the
-                // main thread touches it.
-                unsafe { scroll.add(0x18).cast::<[f32; 2]>().write([0.0; 2]) };
+                // SAFETY: SCROLL holds a strong count on the box, and only the main thread touches it.
+                unsafe { ScrollOffset::new(scroll).reset() };
             }
         }
         drop(open);
@@ -849,19 +849,18 @@ impl Gpui {
                 style.px::<1>(style.layout.max_size + 8, LIST);
                 style.put(style.layout.overflow, [2u8, 3u8]);
             });
-            // SAFETY: an Rc<RefCell<Point<Pixels>>> is the RcBox counts, the RefCell flag and the
-            // Point. A Div without an element_id keeps the scroll_offset we give it, and drops the
-            // strong count we add for it.
+            // SAFETY: SCROLL keeps a strong count on the box, so it stays live. A Div without an
+            // element_id keeps the scroll_offset we give it, and drops the strong count we add for it.
             let offset = unsafe {
                 let mut rc = SCROLL.load(Ordering::Relaxed) as *mut usize;
                 if rc.is_null() {
                     let allocate: extern "C" fn(usize, usize) -> *mut usize =
                         transmute(CONTROLS.get().unwrap().builders.allocate);
                     rc = allocate(size_of::<[usize; 4]>(), align_of::<usize>());
-                    rc.cast::<[usize; 4]>().write([1, 1, 0, 0]);
+                    ScrollOffset::new(rc.cast()).init();
                     SCROLL.store(rc as usize, Ordering::Relaxed);
                 }
-                rc.write(rc.read() + 1);
+                ScrollOffset::new(rc.cast()).retain();
                 let interactivity = list
                     .0
                     .as_mut_ptr()
@@ -869,7 +868,7 @@ impl Gpui {
                     .cast::<*mut u8>()
                     .read_unaligned();
                 interactivity.add(field).cast::<*mut usize>().write_unaligned(rc);
-                rc.cast::<u8>().add(0x1c).cast::<f32>().read()
+                ScrollOffset::new(rc.cast()).y()
             };
             let content = 8.0 + OPTION * choices.len() as f32;
             if content > LIST {
@@ -937,11 +936,11 @@ impl Gpui {
         let &address = handles.get(key)?;
         // SAFETY: the map owns the scroll ref, and the menu callback runs on the GPUI thread.
         unsafe {
-            let data = address as *mut u8;
-            if data.add(0x10).cast::<isize>().read() != 0 {
+            let mut offset = ScrollOffset::new(address as *mut u8);
+            if offset.borrow() != 0 {
                 return None;
             }
-            Some(update(&mut *data.add(0x1c).cast::<f32>()))
+            Some(update(offset.y_mut()))
         }
     }
 
@@ -994,18 +993,18 @@ impl Gpui {
         let Some(controls) = CONTROLS.get() else {
             return content;
         };
-        // SAFETY: `Rc<RefCell<Point<Pixels>>>` is `[strong: usize, weak: usize, borrow: isize, x: f32, y: f32]`.
-        // We retain +1 strong ref in `SCROLL_BOXES` and add +1 for each rendered Div (which GPUI decrements on drop).
+        // SAFETY: we retain +1 strong ref in `SCROLL_BOXES` and add +1 for each rendered Div (which GPUI
+        // decrements on drop).
         unsafe {
             let mut map = SCROLL_BOXES.lock().unwrap_or_else(|e| e.into_inner());
             let rc = *map.entry(id).or_insert_with(|| {
                 let allocate: extern "C" fn(usize, usize) -> *mut usize = transmute(controls.builders.allocate);
                 let ptr = allocate(size_of::<[usize; 4]>(), align_of::<usize>());
-                ptr.cast::<[usize; 4]>().write([1, 1, 0, 0]);
+                ScrollOffset::new(ptr.cast()).init();
                 ptr as usize
             }) as *mut usize;
             if !rc.is_null() {
-                rc.write(rc.read() + 1);
+                ScrollOffset::new(rc.cast()).retain();
                 let interactivity = content
                     .0
                     .as_mut_ptr()
@@ -1024,8 +1023,8 @@ impl Gpui {
         for &ptr in map.values() {
             let rc = ptr as *mut u8;
             if !rc.is_null() {
-                // SAFETY: `Point<Pixels>` sits at +0x18 inside `RcBox<RefCell<Point<Pixels>>>`.
-                unsafe { rc.add(0x18).cast::<[f32; 2]>().write([0.0; 2]) };
+                // SAFETY: the map holds a strong count on the box, and only the GPUI thread touches it.
+                unsafe { ScrollOffset::new(rc).reset() };
             }
         }
     }

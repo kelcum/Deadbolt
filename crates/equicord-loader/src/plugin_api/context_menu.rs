@@ -32,6 +32,7 @@ const ITEM_ID_OFFSET: usize = 0xa8;
 const ITEM_ICON_NAME_TAG: u64 = 5;
 const ITEM_LEADING_ICON_OFFSET: usize = 0x8;
 const MAX_INJECTED_ITEMS: usize = 24;
+const MAX_LABEL_BYTES: usize = 256;
 const MAX_SUBMENU_DEPTH: u8 = 4;
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
@@ -734,30 +735,11 @@ fn select_menu_entries(
 }
 
 unsafe fn read_shared_string(at: *const u8) -> Option<String> {
-    // GPUI SharedString: tag < 0x18 => inline bytes at at+1; 0x18 => &'static str; 0x19 => Arc<str>.
-    let tag = unsafe { *at };
-    let (ptr, len) = match tag {
-        0..0x18 => (unsafe { at.add(1) }, usize::from(tag)),
-        0x18 => {
-            let ptr = unsafe { at.add(8).cast::<*const u8>().read_unaligned() };
-            let len = unsafe { at.add(16).cast::<usize>().read_unaligned() };
-            (ptr, len)
-        }
-        0x19 => {
-            let arc = unsafe { at.add(8).cast::<*const u8>().read_unaligned() };
-            let len = unsafe { at.add(16).cast::<usize>().read_unaligned() };
-            if arc.is_null() {
-                return None;
-            }
-            (unsafe { arc.add(16) }, len)
-        }
-        _ => return None,
-    };
-    if ptr.is_null() || len == 0 || len > 256 {
+    let bytes = unsafe { SharedString::bytes_at(at, MAX_LABEL_BYTES) }.ok()?;
+    if bytes.is_empty() {
         return None;
     }
-    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
-    std::str::from_utf8(slice).ok().map(str::to_owned)
+    std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
 
 unsafe fn read_slice_labels(ptr: *const u8, len: usize) -> Vec<String> {
@@ -1605,7 +1587,7 @@ extern "C" fn eq_transform_menu_extend(dst: *mut RawVecMenuEntry, src: *mut RawV
 extern "C" fn record_chat_message_menu_ids(ctx_ptr: *const u8) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let addr = ctx_ptr as usize;
-        if !(0x10000..0x0001_0000_0000_0000).contains(&addr) || (addr & 7) != 0 {
+        if !crate::utils::sys::is_plausible_ptr(addr) {
             return;
         }
         // Verified in `build_chat_message_context_menu` (`0x103ccc65c` ldp, `0x103cce950` Copy Message ID,

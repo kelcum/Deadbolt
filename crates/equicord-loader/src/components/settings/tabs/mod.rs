@@ -8,6 +8,8 @@ pub mod startup_timings;
 pub mod themes;
 pub mod updater;
 
+const REPO_URL: &str = env!("CARGO_PKG_REPOSITORY");
+
 // Writes a tab's own state file under settings/, whole or not at all. The
 // caller holds its file's lock from its read to here.
 fn store(name: &str, state: &serde_json::Value) -> std::io::Result<()> {
@@ -21,6 +23,11 @@ fn store(name: &str, state: &serde_json::Value) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn the_repository_url_is_the_equicord_2_repository() {
+        assert_eq!(super::REPO_URL, "https://github.com/Equicord/Equicord-2");
+    }
 
     #[test]
     fn a_state_file_that_cannot_be_written_keeps_its_old_content() {

@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use super::plugins::intern;
+use super::REPO_URL;
 use crate::api::{rest, settings_model};
 use crate::components::gpui::{Div, Gpui, SharedString};
 use crate::log;
@@ -18,7 +19,6 @@ use crate::patches::relaunch;
 use crate::plugin_api::notifications;
 
 const REPO: &str = "Equicord/Equicord-2";
-const REPO_URL: &str = "https://github.com/Equicord/Equicord-2";
 const HASH: &str = env!("EQUICORD_GIT_HASH");
 const SOURCE: &str = env!("EQUICORD_SOURCE_DIR");
 #[cfg(windows)]

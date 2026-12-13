@@ -470,7 +470,7 @@ extern "C" fn eq_capture_settings_scroll(handle_ptr: *const *mut usize) {
     //   +0x00: strong: Cell<usize>
     //   +0x08: weak: Cell<usize>
     //   +0x10: borrow: Cell<isize>
-    //   +0x40: offset: Rc<RefCell<Point<Pixels>>> (borrow at +0x10, offset.y at +0x1c)
+    //   +0x40: offset: Rc<RefCell<Point<Pixels>>>
     //   +0x50: bounds: Bounds<Pixels> (bounds.size.height at +0x5c)
     unsafe {
         let rc = *handle_ptr;
@@ -487,18 +487,19 @@ extern "C" fn eq_capture_settings_scroll(handle_ptr: *const *mut usize) {
         if offset_rc.is_null() || (offset_rc as usize) < 0x10000 || (offset_rc as usize) & 7 != 0 {
             return;
         }
-        let offset_strong = *(offset_rc as *const usize);
+        let offset = gpui::ScrollOffset::new(offset_rc);
+        let offset_strong = offset.strong();
         if offset_strong == 0 || offset_strong > 100_000 {
             return;
         }
-        let offset_borrow = *(offset_rc.add(0x10) as *const isize);
+        let offset_borrow = offset.borrow();
         if offset_borrow == 0 && OUTER_SCROLL_RESET.swap(false, Ordering::AcqRel) {
-            offset_rc.add(0x18).cast::<[f32; 2]>().write([0.0, 0.0]);
+            offset.reset();
         }
         if offset_borrow < 0 {
             return;
         }
-        let raw_y = offset_rc.add(0x1c).cast::<f32>().read();
+        let raw_y = offset.y();
         if !raw_y.is_finite() {
             return;
         }

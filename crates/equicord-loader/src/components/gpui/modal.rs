@@ -8,6 +8,7 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKin
 
 use super::locate::{abi, branch_target, call_target, decode_arm64, unwrap_arm64_call};
 use super::{anchor, direct_calls, Button, Callback, CallbackVtable, Div, Gpui, SharedString, BASICS, CONTROLS};
+use crate::api::SharedStringRefusal;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
 use crate::utils::arm64::{Addressing, Ins};
@@ -20,6 +21,7 @@ struct EntityLookup {
 }
 
 const ENTITY_MAP_MAX: usize = 0x1000;
+const MAX_FIELD_TEXT_BYTES: usize = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct EntityRead {
@@ -180,6 +182,7 @@ struct Field {
     handle: [u8; 0x20],
     text: String,
     value: Option<String>,
+    oversize_reported: bool,
 }
 static FIELDS: Mutex<BTreeMap<&'static str, Field>> = Mutex::new(BTreeMap::new());
 #[repr(C, align(16))]
@@ -5512,6 +5515,7 @@ fn create_field(inputs: &Inputs, app: usize, window: usize, value: &str, placeho
             handle,
             text: value.to_owned(),
             value: Some(value.to_owned()),
+            oversize_reported: false,
         })
     }
 }
@@ -5692,19 +5696,20 @@ impl Gpui {
                 if state.is_null() {
                     return None;
                 }
-                // SharedString: inline below tag 0x18, then &'static str, then Arc<str>.
-                let at = state.add(inputs.value_at);
-                let (ptr, len) = (
-                    at.add(8).cast::<*const u8>().read_unaligned(),
-                    at.add(0x10).cast::<usize>().read_unaligned(),
-                );
-                let (ptr, len) = match *at {
-                    tag @ 0..0x18 => (at.add(1).cast_const(), usize::from(tag)),
-                    0x18 => (ptr, len),
-                    0x19 => (ptr.add(0x10), len),
-                    _ => return None,
+                let text = match SharedString::bytes_at(state.add(inputs.value_at), MAX_FIELD_TEXT_BYTES) {
+                    Ok(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+                    Err(SharedStringRefusal::TooLong { len }) => {
+                        let first = !std::mem::replace(&mut field.oversize_reported, true);
+                        drop(fields);
+                        if first {
+                            crate::log(&format!(
+                                "settings: text input {id} not drawn, its text is {len} bytes, over the {MAX_FIELD_TEXT_BYTES} byte cap"
+                            ));
+                        }
+                        return None;
+                    }
+                    Err(SharedStringRefusal::UnknownTag | SharedStringRefusal::NullPointer) => return None,
                 };
-                let text = String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned();
                 if text != field.text {
                     field.text = text.clone();
                     field.value = None;

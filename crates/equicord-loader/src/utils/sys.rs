@@ -543,6 +543,29 @@ pub fn release_memory_pressure() {
     }
 }
 
+/// Whether `addr` could be an 8-byte aligned user-space pointer: above the first 64 KiB, below 2^48.
+#[inline]
+pub fn is_plausible_ptr(addr: usize) -> bool {
+    (0x10000..0x0001_0000_0000_0000).contains(&addr) && (addr & 7) == 0
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::is_plausible_ptr;
+
+    #[test]
+    fn takes_aligned_user_space_addresses_and_refuses_the_rest() {
+        assert!(is_plausible_ptr(0x10000));
+        assert!(is_plausible_ptr(0x7ff6_1234_5678));
+        assert!(is_plausible_ptr(0xffff_ffff_fff8));
+        assert!(!is_plausible_ptr(0));
+        assert!(!is_plausible_ptr(0xfff8));
+        assert!(!is_plausible_ptr(0x7ff6_1234_5674));
+        assert!(!is_plausible_ptr(0x0001_0000_0000_0000));
+        assert!(!is_plausible_ptr(0xffff_8000_0000_0000));
+    }
+}
+
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     #[cfg(not(target_os = "macos"))]

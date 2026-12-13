@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use iced_x86::{Mnemonic, OpKind, Register};
 
 use super::locate::{calls, functions_referencing, read_u32, x86_code};
-use crate::api::settings_model;
+use crate::api::{settings_model, SharedString};
 use crate::components::gpui::{self, Gpui};
 #[cfg(any(test, target_arch = "x86_64"))]
 use crate::utils::arguments::forwards;
@@ -68,13 +68,6 @@ enum SimplifiedCard {
     Hide,
     Collapse,
     Show,
-}
-
-#[repr(C)]
-struct SharedString {
-    tag: usize,
-    ptr: *const u8,
-    len: usize,
 }
 
 #[repr(C)]
@@ -494,11 +487,7 @@ extern "C-unwind" fn simple_view_layout_detour(props: *mut SimpleViewProps, them
                         let open = SIMPLIFIED_OPEN.load(Ordering::Acquire);
                         let mut row = gap(items_center(flex(empty_div())), 8.0);
                         row = set_id(row, b"csp-simplified-toggle".as_ptr(), 21);
-                        let title = SharedString {
-                            tag: 0x18,
-                            ptr: b"Simplified permissions".as_ptr(),
-                            len: 22,
-                        };
+                        let title = SharedString::new("Simplified permissions");
                         row = append(row, text(TEXT_STYLE_TITLE, 1, 0, &title, theme));
                         let chevron = IconProps {
                             kind: ICON_KIND,
