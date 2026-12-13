@@ -26,8 +26,6 @@ static COMPOSER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
 const ARGUMENTS: usize = 6;
 
-const MAX_CHAT_BUTTONS: usize = 12;
-
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
 fn intern(s: &str) -> &'static str {
@@ -126,7 +124,7 @@ fn display_label(entry: &ExtensionEntry) -> String {
 }
 
 fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
-    for entry in entries.iter().take(MAX_CHAT_BUTTONS) {
+    for entry in entries {
         if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
             let owner = intern(&entry.owner);
             let id = intern(&entry.id);
