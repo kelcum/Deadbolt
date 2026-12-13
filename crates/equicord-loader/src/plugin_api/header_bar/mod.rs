@@ -173,32 +173,53 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
         let arg = intern(&format!("header_bar\x1f{}\x1f{}", entry.owner, entry.id));
         let icon = g.valid_icon(&entry.meta).map(intern);
         let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
+        let disabled = entry.meta["disabled"].as_bool().unwrap_or(false);
         let cell = if let (Some(icon_path), false) = (icon, show_label) {
-            let tooltip = intern(&short_label(&entry, 32));
             let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
             let (box_size, icon_size, radius) = if channel_toolbar {
                 (32.0, 20.0, 6.0)
             } else {
                 (20.0, 16.0, 0.0)
             };
-            g.slot_icon_button(
-                arg,
-                tooltip,
-                icon_path,
-                box_size,
-                icon_size,
-                radius,
-                color,
-                hover,
-                bg,
-                on_header_button_click,
-            )
+            if disabled {
+                let [h, s, l, a] = color;
+                let area = g.style(g.flex(g.div()), |style| {
+                    style.px::<2>(style.layout.size, box_size);
+                    style.flex_shrink(0.0);
+                    style.put(style.layout.align_items, 4u8); // Center
+                    style.put(style.layout.justify_content, 4u8); // Center
+                });
+                let dim = [h, s, l, a * 0.5];
+                g.child(area, g.hover_icon(icon_path, icon_size, dim, dim))
+            } else {
+                let tooltip = if entry.meta.get("tooltip").is_some_and(serde_json::Value::is_null) {
+                    ""
+                } else {
+                    intern(&short_label(&entry, 32))
+                };
+                g.slot_icon_button(
+                    arg,
+                    tooltip,
+                    icon_path,
+                    box_size,
+                    icon_size,
+                    radius,
+                    color,
+                    hover,
+                    bg,
+                    on_header_button_click,
+                )
+            }
         } else {
             let label = intern(&short_label(&entry, 18));
             let variant = Gpui::slot_button_variant(&entry.meta);
-            g.button_for_icon(g.div(), arg, label, variant, 0, icon, on_header_button_click)
+            if disabled {
+                g.button_for_with(g.div(), arg, label, variant, 0, true, on_header_button_click)
+            } else {
+                g.button_for_icon(g.div(), arg, label, variant, 0, icon, on_header_button_click)
+            }
         };
-        let cell = if entry.meta["contextMenu"].as_bool().unwrap_or(false) {
+        let cell = if !disabled && entry.meta["contextMenu"].as_bool().unwrap_or(false) {
             g.attach_right_click(cell, arg, on_header_button_right_click)
         } else {
             cell

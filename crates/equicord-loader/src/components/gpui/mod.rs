@@ -2932,7 +2932,7 @@ impl Gpui {
             true,
             None,
             false,
-            true,
+            !tooltip.is_empty(),
             [click as usize, arg.as_ptr() as usize, arg.len()],
             &BUTTON_FOR_CALLBACK,
         );
