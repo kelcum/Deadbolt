@@ -768,6 +768,7 @@ mod native {
             }
         }
 
+        #[cfg(any(windows, test))]
         fn into_bytes(self) -> RawBytes {
             let lent = self.lent();
             RawBytes {
