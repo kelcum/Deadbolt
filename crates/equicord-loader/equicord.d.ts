@@ -478,6 +478,8 @@ declare namespace Equicord {
             repeating?: boolean;
         } | null): boolean;
         setGameActivitySpotifyShare?(enabled: boolean): boolean;
+        /** Turns Phoenix's mic test loopback on or off. False where it can't run, as on Linux. */
+        setMicLoopback?(enabled: boolean): boolean;
         getDebugInfo?(): {
             equicordVersion: string;
             gitHash: string;

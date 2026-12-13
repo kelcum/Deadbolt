@@ -49,9 +49,11 @@ function currentSlot() {
 
 function buttonState() {
     return {
-        icon: settings.store.oldIcon ? "icons/Joystick.svg" : "icons/GameController.svg",
+        icon: settings.store.oldIcon
+            ? "icons/Joystick.svg"
+            : showGameActivity ? "equicord/user-area/game-controller.svg" : "equicord/user-area/game-controller-slash.svg",
         tooltip: showGameActivity ? "Disable Game Activity" : "Enable Game Activity",
-        slash: !showGameActivity,
+        slash: settings.store.oldIcon && !showGameActivity,
         contextMenu: true,
         redGlow: !showGameActivity,
     };

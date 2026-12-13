@@ -1,15 +1,13 @@
-const { definePlugin, ui, native } = equicord;
+const { definePlugin, ui, native, log } = equicord;
 
 const SLOT_ID = "mic-loopback-tester";
 let removeButton: (() => void) | undefined;
 let testing = false;
+let unavailableLogged = false;
 
 function syncButton(): void {
     ui.userArea.update(SLOT_ID, {
-        icon: testing ? "icons/Headphones.svg" : "icons/Microphone.svg",
-        tooltip: testing
-            ? "Mic Test Loopback: Active (Click to stop)"
-            : "Mic Test Loopback (Click to test)",
+        slash: !testing,
         redGlow: !testing,
     });
 }
@@ -23,21 +21,24 @@ definePlugin({
     start() {
         testing = false;
         removeButton = ui.userArea.add(SLOT_ID, {
-            icon: "icons/Microphone.svg",
-            tooltip: "Mic Test Loopback (Click to test)",
+            icon: "icons/VoiceNormal.svg",
+            tooltip: "Mic Test Loopback",
+            slash: true,
             redGlow: true,
             onClick() {
+                if (!native.setMicLoopback?.(!testing)) {
+                    if (!unavailableLogged) log.warn("Mic loopback is not available on this build.");
+                    unavailableLogged = true;
+                    return;
+                }
                 testing = !testing;
                 syncButton();
-                native.showToast?.(
-                    testing ? "Mic loopback test started." : "Mic loopback test stopped.",
-                    "info",
-                );
             },
         });
     },
 
     stop() {
+        if (testing) native.setMicLoopback?.(false);
         testing = false;
         removeButton?.();
         removeButton = undefined;

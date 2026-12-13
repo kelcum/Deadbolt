@@ -1571,12 +1571,6 @@ fn on_user_area_click(arg: &'static str) {
     let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
         return;
     };
-    {
-        let app = gpui::click_app();
-        if !app.is_null() && owner == "MicLoopbackTester" {
-            crate::patches::mic_loopback_tester::toggle_mic_loopback(app);
-        }
-    }
     let ctx = crate::plugin_api::extensions::live_context();
     let mut payload = json!({
         "slot": slot,
@@ -1644,7 +1638,14 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
         );
     }
     let arg = intern(&format!("user_area\x1f{}\x1f{}", entry.owner, entry.id));
-    let icon = g.valid_icon(&entry.meta).map(intern);
+    let icon = g
+        .valid_icon(&entry.meta)
+        .or_else(|| {
+            entry.meta["icon"]
+                .as_str()
+                .filter(|path| crate::components::artwork::has(path))
+        })
+        .map(intern);
     let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
     let slashed = entry.meta["slash"].as_bool().unwrap_or(false);
     let has_context_menu = entry.meta["contextMenu"].as_bool().unwrap_or(false);
@@ -1660,15 +1661,6 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
             (red, red)
         } else {
             (color, hover)
-        };
-        let (icon_path, slashed) = match (entry.owner.as_str(), icon_path, slashed) {
-            ("GameActivityToggle", "icons/GameController.svg", true) => {
-                (crate::components::artwork::GAME_CONTROLLER_SLASH, false)
-            }
-            ("GameActivityToggle", "icons/GameController.svg", false) => {
-                (crate::components::artwork::GAME_CONTROLLER, false)
-            }
-            _ => (icon_path, slashed),
         };
         g.slot_icon_button_slashed(
             arg, tooltip, icon_path, slashed, 32.0, 20.0, 6.0, color, hover, bg, click,

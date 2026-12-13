@@ -1,13 +1,15 @@
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::Code;
+use serde_json::Value;
 
 use super::locate::{address_loads, functions_referencing, last_external_b, lea_sites_in, x86_code};
+use crate::plugin_api::notifications;
+use crate::plugins::natives;
 use crate::utils::image::{Callees, Image, Slots};
 
 static SET_MIC_TEST_FN: AtomicUsize = AtomicUsize::new(0);
-static MIC_TEST_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub fn locate_mic_loopback_tester(image: &Image) -> Result<usize, String> {
     let render_fns = functions_referencing(image, b"noise-popout-mic-test");
@@ -71,7 +73,7 @@ pub fn locate_mic_loopback_tester(image: &Image) -> Result<usize, String> {
     }
 }
 
-pub fn toggle_mic_loopback(app: *mut c_void) {
+fn set_mic_loopback(app: *mut c_void, enabled: bool) {
     if app.is_null() {
         return;
     }
@@ -79,10 +81,18 @@ pub fn toggle_mic_loopback(app: *mut c_void) {
     if f_addr == 0 {
         return;
     }
-    let next = !MIC_TEST_ACTIVE.load(Ordering::Relaxed);
-    MIC_TEST_ACTIVE.store(next, Ordering::Relaxed);
+    // SAFETY: `f_addr` is noise_popout::set_mic_test, which takes the new state and the app it runs on.
     let f: extern "C" fn(u8, *mut c_void) = unsafe { std::mem::transmute(f_addr) };
-    f(u8::from(next), app);
+    f(u8::from(enabled), app);
+}
+
+fn register_native() {
+    natives::register("setMicLoopback", |args| {
+        let enabled = args[0].as_bool().ok_or("setMicLoopback expects a boolean")?;
+        Ok(Value::Bool(notifications::run_on_app(move |app| {
+            set_mic_loopback(app, enabled)
+        })))
+    });
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -90,6 +100,7 @@ pub fn install(image: &Image) -> String {
     match locate_mic_loopback_tester(image) {
         Ok(target) => {
             SET_MIC_TEST_FN.store(target, Ordering::Release);
+            register_native();
             format!(
                 "MicLoopbackTester: bound noise_popout::set_mic_test at {:#x}",
                 target - image.base
@@ -110,6 +121,7 @@ pub fn install(image: &Image) -> String {
     }) {
         Ok(target) => {
             SET_MIC_TEST_FN.store(target, Ordering::Release);
+            register_native();
             format!(
                 "MicLoopbackTester: bound noise_popout::set_mic_test at {:#x}",
                 target - image.base
