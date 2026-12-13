@@ -75,7 +75,7 @@ fn entry(image: &Image) -> Result<usize, String> {
     Ok(target)
 }
 
-fn on_header_button_click(arg: &'static str) {
+fn dispatch(event: &str, arg: &str) {
     let mut parts = arg.splitn(3, '\x1f');
     let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
         return;
@@ -95,7 +95,15 @@ fn on_header_button_click(arg: &'static str) {
     if ctx.user_id != 0 {
         payload["userId"] = json!(ctx.user_id.to_string());
     }
-    crate::bridge::dispatch_event("equicord:extension-click", payload);
+    crate::bridge::dispatch_event(event, payload);
+}
+
+fn on_header_button_click(arg: &'static str) {
+    dispatch("equicord:extension-click", arg);
+}
+
+fn on_header_button_right_click(arg: &'static str, _app: *mut core::ffi::c_void) {
+    dispatch("equicord:extension-context", arg);
 }
 
 fn short_label(entry: &crate::plugin_api::extensions::ExtensionEntry, max_chars: usize) -> String {
@@ -189,6 +197,11 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
             let label = intern(&short_label(&entry, 18));
             let variant = Gpui::slot_button_variant(&entry.meta);
             g.button_for_icon(g.div(), arg, label, variant, 0, icon, on_header_button_click)
+        };
+        let cell = if entry.meta["contextMenu"].as_bool().unwrap_or(false) {
+            g.attach_right_click(cell, arg, on_header_button_right_click)
+        } else {
+            cell
         };
         let cell = if channel_toolbar { cell } else { g.block_mouse(cell) };
         row = g.child(row, cell);
