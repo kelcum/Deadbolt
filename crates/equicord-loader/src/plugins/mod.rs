@@ -20,7 +20,6 @@ use std::sync::RwLock;
 use serde_json::Value;
 
 use crate::api::settings_model::{self, Literal, Setting};
-#[cfg(windows)]
 use crate::plugin_api::header_bar::registry::{self, HeaderBarButtonData};
 
 #[cfg(windows)]
@@ -45,7 +44,6 @@ pub struct Plugin {
     pub required: bool,
     pub enabled_by_default: bool,
     pub userplugin: bool,
-    #[cfg(windows)]
     pub header_bar_button: Option<HeaderBarButtonData>,
     #[cfg(windows)]
     pub toolbox_actions: &'static [ToolboxAction],
@@ -63,7 +61,6 @@ impl Plugin {
         enabled_by_default: false,
         userplugin: false,
         settings: &[],
-        #[cfg(windows)]
         header_bar_button: None,
         #[cfg(windows)]
         toolbox_actions: &[],
@@ -107,7 +104,6 @@ pub fn register(plugin: &'static Plugin) {
             None => plugins.push(plugin),
         }
     }
-    #[cfg(windows)]
     sync_header_bar(plugin);
 }
 
@@ -115,11 +111,9 @@ pub fn unregister(name: &str) {
     if let Ok(mut plugins) = PLUGINS.write() {
         plugins.retain(|plugin| plugin.name != name);
     }
-    #[cfg(windows)]
     registry::release(name);
 }
 
-#[cfg(windows)]
 fn sync_header_bar(plugin: &'static Plugin) {
     if !plugin.enabled() {
         registry::release(plugin.name);
@@ -128,7 +122,6 @@ fn sync_header_bar(plugin: &'static Plugin) {
     }
 }
 
-#[cfg(windows)]
 fn header_bar_setting_changed(key: &str) {
     if let Some(plugin) = key
         .strip_prefix("plugins.")
@@ -161,7 +154,6 @@ pub fn setting_keys() -> Vec<(String, Literal)> {
 
 pub fn register_native() {
     natives::register_os();
-    #[cfg(windows)]
     crate::api::settings_model::on_change(header_bar_setting_changed);
     register(&notrack::PLUGIN);
     settings::register();

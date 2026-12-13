@@ -1273,7 +1273,6 @@ impl Engine {
             enabled_by_default: source.enabled,
             userplugin: source.userplugin,
             settings: settings(&source.name, &defined),
-            #[cfg(windows)]
             header_bar_button: None,
             #[cfg(windows)]
             toolbox_actions: &[],

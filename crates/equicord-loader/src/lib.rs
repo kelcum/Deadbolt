@@ -144,9 +144,12 @@ fn on_attach() {
         || "header_bar: host image not found".to_owned(),
         crate::plugin_api::header_bar::install,
     ));
+    status.push(host.as_ref().map_or_else(
+        || "title bar: host image not found".to_owned(),
+        crate::plugin_api::header_bar::title_bar::install,
+    ));
     #[cfg(all(windows, target_arch = "x86_64"))]
     if let Some(image) = host.as_ref() {
-        status.push(crate::plugin_api::header_bar::title_bar::install(image));
         status.push(patches::middle_click_tweaks::install_toolbox_input(image));
     }
     status.push(host.as_ref().map_or_else(

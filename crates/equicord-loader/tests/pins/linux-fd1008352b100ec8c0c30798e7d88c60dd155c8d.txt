@@ -406,6 +406,7 @@ theme_engine.palette_size = 0xbc4
 theme_engine.scopes = 0x1428d950
 theme_engine.static_theme_size = 0xc28
 theme_engine.wrapper = 0x14576200
+title_bar.builder = 0x100ab7e3
 typing.entry = 0x16cfc9d0
 unlimited_accounts.can_add_account = 0x16a77510
 unlocked_avatar_zoom.set_zoom_max = 0x17f45957

@@ -83,7 +83,6 @@ impl CallbackVtable {
 static SWITCH_CALLBACK: CallbackVtable = CallbackVtable::new(on_switch as *const c_void);
 static BUTTON_CALLBACK: CallbackVtable = CallbackVtable::new(on_button as *const c_void);
 static BUTTON_FOR_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_for as *const c_void);
-#[cfg(windows)]
 static HEADER_DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_header_dismiss as *const c_void);
 
 unsafe extern "C-unwind" fn on_switch(
@@ -2091,7 +2090,6 @@ pub fn intern(text: String) -> &'static str {
 
 pub struct Gpui;
 
-#[cfg(windows)]
 pub(crate) fn redraw_workspace() {
     let app = click_app();
     if app.is_null() {
@@ -2101,7 +2099,6 @@ pub(crate) fn redraw_workspace() {
     }
 }
 
-#[cfg(windows)]
 pub(crate) fn with_input_app<R>(app: *mut c_void, run: impl FnOnce() -> R) -> R {
     struct Restore(usize);
     impl Drop for Restore {
@@ -2113,7 +2110,6 @@ pub(crate) fn with_input_app<R>(app: *mut c_void, run: impl FnOnce() -> R) -> R 
     run()
 }
 
-#[cfg(windows)]
 unsafe extern "C-unwind" fn on_header_dismiss(
     action: *const [usize; 3],
     event: *const [f32; 2],
@@ -2139,7 +2135,6 @@ unsafe extern "C-unwind" fn on_header_dismiss(
     }
 }
 
-#[cfg(windows)]
 impl Div {
     // The offset must point to an empty boxed mouse-listener Vec of this Div.
     unsafe fn add_mouse_listener(&mut self, offset: usize, action: [usize; 3], callback: &'static CallbackVtable) {
@@ -2210,7 +2205,6 @@ impl Gpui {
         self.any_button(parent, arg, label, variant, action, &BUTTON_FOR_CALLBACK)
     }
 
-    #[cfg(windows)]
     pub(crate) fn header_bar_button(
         &self,
         parent: Div,

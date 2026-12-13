@@ -1,8 +1,12 @@
 // Phoenix threads each toolbar Div through its button builders.
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 use core::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
+#[cfg(target_arch = "x86_64")]
+use std::sync::atomic::Ordering;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 use iced_x86::{Mnemonic, OpKind, Register};
 
 use crate::components::gpui::{self, Div, Gpui};
@@ -29,31 +33,31 @@ fn unique(mut values: Vec<usize>, name: &str) -> Result<usize, String> {
     }
 }
 
-const TITLE_HELP: &[u8] = b"help-link";
-const HELP_LABEL: &[u8] = b"HelpHELP";
 const ARGUMENTS: usize = 4;
+#[cfg(all(windows, target_arch = "x86_64"))]
 const SCOPE_ARGUMENTS: usize = 5;
 
 static TITLE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(windows, target_arch = "x86_64"))]
 static TITLE_SCOPE: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 type TitleScope = extern "C-unwind" fn(usize, *mut c_void, *const *mut c_void, usize, usize) -> usize;
+#[cfg(target_arch = "x86_64")]
 type Builder = extern "C-unwind" fn(*mut Div, *mut Div, usize, usize) -> *mut Div;
 
-fn locate(image: &Image, first: &[u8], second: &[u8], name: &str) -> Result<usize, String> {
-    let functions = |label| {
-        string_refs(image, label)
+fn locate(image: &Image) -> Result<usize, String> {
+    unique(
+        string_refs(image, b"help-link")
             .filter_map(|site| image.function_start(site))
-            .collect::<Vec<_>>()
-    };
-    let other = functions(second);
-    let mut both = functions(first);
-    both.retain(|start| other.contains(start));
-    unique(both, name)
+            .collect(),
+        "title bar",
+    )
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 fn title_scope(image: &Image) -> Result<usize, String> {
-    let mut entry = locate(image, TITLE_HELP, HELP_LABEL, "title bar")?;
+    let mut entry = locate(image)?;
     let inbox: Vec<usize> = string_refs(image, b"notifications-inbox")
         .filter_map(|site| image.function_start(site))
         .collect();
@@ -109,6 +113,7 @@ fn title_scope(image: &Image) -> Result<usize, String> {
     Ok(entry)
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 extern "C-unwind" fn scope(
     out: usize,
     window: *mut c_void,
@@ -127,6 +132,7 @@ extern "C-unwind" fn scope(
     gpui::with_window(app, window, || original(out, window, cx, owner, state))
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 fn install_title_scope(image: &Image) -> String {
     let at = match title_scope(image) {
         Ok(at) => at,
@@ -142,37 +148,83 @@ fn install_title_scope(image: &Image) -> String {
     }
 }
 
+extern "C" fn title_post(out: *mut Div) {
+    let buttons = registry::buttons(Placement::HeaderBar);
+    if !gpui::is_ready() || buttons.is_empty() {
+        return;
+    }
+    let g = Gpui;
+    // SAFETY: the native builder initialized the Div at out.
+    let mut row = unsafe { out.read() };
+    for (id, button) in buttons {
+        row = g.header_bar_button(row, id, button, true);
+    }
+    // SAFETY: the caller owns the rebuilt Div through out.
+    unsafe { out.write(row) };
+}
+
+#[cfg(target_arch = "x86_64")]
 extern "C-unwind" fn title(out: *mut Div, row: *mut Div, state: usize, closure: usize) -> *mut Div {
     // SAFETY: the trampoline forwards the native Div builder's original arguments.
     let original: Builder = unsafe { std::mem::transmute(TITLE.load(Ordering::Acquire)) };
     original(out, row, state, closure);
-    let buttons = registry::buttons(Placement::HeaderBar);
-    if gpui::is_ready() && !buttons.is_empty() {
-        let g = Gpui;
-        // SAFETY: the native builder initialized the Div at out.
-        let mut row = unsafe { out.read() };
-        for (id, button) in buttons {
-            row = g.header_bar_button(row, id, button, true);
-        }
-        // SAFETY: the caller owns the rebuilt Div through out.
-        unsafe { out.write(row) };
-    }
+    title_post(out);
     out
 }
 
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" {
+    fn eq_title_bar_entry();
+}
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(
+    ".globl _eq_title_bar_entry",
+    ".p2align 2",
+    "_eq_title_bar_entry:",
+    "    stp x29, x30, [sp, #-32]!",
+    "    mov x29, sp",
+    "    str x19, [sp, #16]",
+    "    mov x19, x8",
+    "    adrp x16, {tramp}@PAGE",
+    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    "    blr x16",
+    "    mov x0, x19",
+    "    bl {post}",
+    "    ldr x19, [sp, #16]",
+    "    ldp x29, x30, [sp], #32",
+    "    ret",
+    tramp = sym TITLE,
+    post = sym title_post,
+);
+
 pub fn install(image: &Image) -> String {
-    let at = match locate(image, TITLE_HELP, HELP_LABEL, "title bar") {
+    let at = match locate(image) {
         Ok(at) => at,
         Err(error) => return error,
     };
-    if let Err(refusal) = arguments::forwards(image, at, ARGUMENTS) {
+    if !image.arm64
+        && let Err(refusal) = arguments::forwards(image, at, ARGUMENTS)
+    {
         return refusal.describe("title bar");
     }
-    // SAFETY: the anchors identify the title builder and its four arguments.
-    match unsafe { Hook::install(at, title as *const () as usize, &TITLE) } {
+    #[cfg(target_arch = "aarch64")]
+    let detour = eq_title_bar_entry as *const () as usize;
+    #[cfg(target_arch = "x86_64")]
+    let detour = title as *const () as usize;
+    // SAFETY: the anchor identifies the title builder, which writes a Div to its sret and reads
+    // no stack argument. Both detours pass every argument through.
+    match unsafe { Hook::install(at, detour, &TITLE) } {
         Ok(hook) => {
             std::mem::forget(hook);
-            format!("title bar: hooked; {}", install_title_scope(image))
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            return format!(
+                "title bar: hooked at {:#x}, {}",
+                at - image.base,
+                install_title_scope(image)
+            );
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
+            format!("title bar: hooked at {:#x}", at - image.base)
         }
         Err(error) => format!("title bar: {error}"),
     }
@@ -181,7 +233,9 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use crate::utils::image::testing::load;
+    use crate::utils::pins::{Address, Pins};
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
     fn locates_native_title_bar_input_context() {
         let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
@@ -192,10 +246,17 @@ mod tests {
 
     #[test]
     fn locates_the_title_bar_help_builder() {
-        let Some((_memory, image)) = load("EQUICORD_TEST_PE") else {
-            return;
-        };
-        let at = super::locate(&image, super::TITLE_HELP, super::HELP_LABEL, "title bar").unwrap();
-        assert_eq!(crate::utils::arguments::forwards(&image, at, super::ARGUMENTS), Ok(()));
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            let found = super::locate(&image).ok();
+            if let Some(at) = found
+                && !image.arm64
+            {
+                assert_eq!(crate::utils::arguments::forwards(&image, at, super::ARGUMENTS), Ok(()));
+            }
+            Pins::open(&image, "title_bar").pin("builder", found.map(|at| Address(at - image.base)));
+        }
     }
 }

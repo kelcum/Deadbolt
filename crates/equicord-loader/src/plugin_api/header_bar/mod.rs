@@ -7,9 +7,7 @@
 //! a horizontal `flex` row and prepends compact native Mana buttons whose
 //! clicks dispatch `equicord:extension-click`.
 
-#[cfg(windows)]
 pub mod registry;
-#[cfg(all(windows, target_arch = "x86_64"))]
 pub mod title_bar;
 
 use std::collections::{BTreeSet, HashSet};
@@ -131,10 +129,7 @@ extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
         return;
     }
     let entries = crate::plugin_api::extensions::visible_by_priority("header_bar");
-    #[cfg(windows)]
     let registered = crate::plugin_api::header_bar::registry::channel_toolbar_buttons();
-    #[cfg(not(windows))]
-    let registered: Vec<()> = Vec::new();
     if entries.is_empty() && registered.is_empty() {
         return;
     }
@@ -185,7 +180,6 @@ extern "C" fn eq_header_bar_post(out: *mut [u64; 4], ch_tag: u64, ch_id: u64) {
         }
     }
 
-    #[cfg(windows)]
     for (id, button) in registered {
         row = g.header_bar_button(row, id, button, false);
     }
