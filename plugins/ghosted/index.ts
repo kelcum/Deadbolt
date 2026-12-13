@@ -238,13 +238,9 @@ function refreshGhostedBadge(): void {
     if (!removeIndicator) return;
     const entries = getActiveGhostedEntries();
     const count = entries.length;
-    const hasQuestion = entries.some(([, info]) => info.hasQuestion);
     ui.serverList.update("ghosted-counter", {
-        label: count ? `DMs · ${count}` : "Ghosted DMs",
         tooltip: getTooltipText(entries),
-        showLabel: count > 0,
-        active: count > 0,
-        color: hasQuestion ? "danger" : count > 0 ? "brand" : "default",
+        badge: count,
     });
     ui.setHidden("server_list", "ghosted-counter", count === 0);
 }

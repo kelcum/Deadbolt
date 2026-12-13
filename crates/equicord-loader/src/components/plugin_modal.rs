@@ -16,7 +16,7 @@ use super::gpui::{
 
 const TEXT: [f32; 4] = [0.0, 0.0, 0.96, 1.0];
 const MUTED: [f32; 4] = [0.63, 0.06, 0.65, 1.0];
-const RED: [f32; 4] = [0.996, 0.87, 0.60, 1.0];
+pub(crate) const RED: [f32; 4] = [0.996, 0.87, 0.60, 1.0];
 const GREEN: [f32; 4] = [0.402, 0.65, 0.39, 1.0];
 const BRAND: [f32; 4] = [0.653, 0.86, 0.65, 1.0];
 const LINK: [f32; 4] = [0.556, 0.95, 0.50, 1.0];
@@ -129,7 +129,7 @@ fn hex_to_hsla(hex: &str) -> Option<[f32; 4]> {
     Some([h, sat, l, af])
 }
 
-fn parse_color(raw: Option<&str>, fallback: [f32; 4]) -> [f32; 4] {
+pub(crate) fn parse_color(raw: Option<&str>, fallback: [f32; 4]) -> [f32; 4] {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return fallback;
     };

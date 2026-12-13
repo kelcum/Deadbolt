@@ -294,14 +294,14 @@ function syncQuestButton(unclaimedCount?: number): void {
     }
 
     const indicator = String(settings.store.questButtonIndicator || "both");
-    const showBadge = count > 0 && (indicator === "badge" || indicator === "both");
+    const badgeColor = Number(settings.store.questButtonBadgeColor);
     const meta = {
         icon: "icons/Quests.svg",
-        label: showBadge ? `Quests · ${count}` : "Quests",
-        tooltip: count > 0 ? `Quests (${count} unclaimed)` : "Quests",
-        active: count > 0,
-        color: (count > 0 ? "brand" : "default") as "brand" | "default",
-        showLabel: showBadge,
+        label: "Quests",
+        tooltip: "Quests",
+        badge: indicator === "badge" || indicator === "both" ? count : 0,
+        badgeColor: Number.isFinite(badgeColor) ? `#${badgeColor.toString(16).padStart(6, "0")}` : undefined,
+        unread: count > 0 && (indicator === "pill" || indicator === "both"),
     };
 
     if (!removeBtn) {
