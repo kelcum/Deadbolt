@@ -235,11 +235,14 @@ definePlugin({
         started = true;
         const anyCollapsed = hasAnyCollapsed();
         removeHeaderBtn = ui.headerBar.add("collapsible-ui", {
+            location: "channeltoolbar",
+            priority: 25,
             icon: anyCollapsed ? "icons/PanelClosed.svg" : "icons/PanelOpen.svg",
             tooltip: "Collapsible UI",
             active: anyCollapsed,
             color: anyCollapsed ? "brand" : "default",
             onClick: openCollapsibleOverview,
+            onContextMenu: openCollapsibleOverview,
         });
 
         removeMenuUnsubs = PANEL_ORDER.map(panel => {

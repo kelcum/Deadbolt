@@ -448,6 +448,7 @@ definePlugin({
                 onContextMenu: openViewScheduledModal,
             }),
             ui.headerBar.add("scheduled-messages-view", {
+                location: "channeltoolbar",
                 icon: "icons/PaperClock.svg",
                 label: "View Scheduled Messages",
                 tooltip: "View Scheduled Messages",

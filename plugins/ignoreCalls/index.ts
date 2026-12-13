@@ -54,6 +54,7 @@ function showActiveCallButton(channelId: string) {
     clearActiveCallButton();
     activeRingingChannelId = channelId;
     removeCallButton = ui.headerBar.add(ACTIVE_CALL_BTN_ID, {
+        location: "channeltoolbar",
         icon: "icons/HeadphonesSlash.svg",
         tooltip: "Ignore Incoming Call",
         color: "danger",

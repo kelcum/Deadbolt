@@ -173,6 +173,8 @@ definePlugin({
     start() {
         pluginRunning = true;
         unregHeaderBar = ui.headerBar.add("voice-messages-in-background", {
+            location: "channeltoolbar",
+            priority: 30,
             icon: "icons/Microphone.svg",
             tooltip: "Voice Messages In-Background (idle)",
             active: false,

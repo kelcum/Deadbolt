@@ -56,6 +56,7 @@ definePlugin({
 
     start() {
         removeBtn = ui.headerBar.add("jump-to-top", {
+            location: "channeltoolbar",
             icon: "icons/ChevronLargeUp.svg",
             tooltip: "Jump to Top",
             onClick: ({ channelId, guildId }) => jumpToTop(channelId, guildId).catch(showError),

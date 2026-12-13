@@ -73,6 +73,7 @@ definePlugin({
 
     start() {
         removeHeaderBtn = ui.headerBar.add("friend-codes-panel", {
+            location: "channeltoolbar",
             icon: "icons/UserPlus.svg",
             tooltip: "Your Friend Codes",
             onClick() {

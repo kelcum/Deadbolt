@@ -116,6 +116,7 @@ definePlugin({
     start() {
         const rendered = formatBanner(storage.get<string>(FMT_KEY, DEFAULT_FMT));
         removeSlot = ui.headerBar.add("discord-dev-banner", {
+            location: "channeltoolbar",
             icon: "icons/Bug.svg",
             label: rendered.replace(/\n+/g, " | "),
             tooltip: rendered,

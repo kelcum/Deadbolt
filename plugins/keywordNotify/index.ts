@@ -549,6 +549,7 @@ definePlugin({
         }
         const count = loadLog().length;
         removeHeaderBtn = ui.headerBar.add("keyword-notify-inbox", {
+            location: "channeltoolbar",
             icon: "icons/Bell.svg",
             active: count > 0,
             color: count > 0 ? "brand" : "default",

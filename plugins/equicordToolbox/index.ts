@@ -59,6 +59,7 @@ definePlugin({
 
     start() {
         removeBtn = ui.headerBar.add("equicord-toolbox", {
+            priority: 1337,
             icon: "icons/Wrench.svg",
             label: "Equicord Toolbox",
             tooltip: "Equicord Toolbox",

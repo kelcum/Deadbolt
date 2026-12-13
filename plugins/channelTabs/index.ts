@@ -1025,6 +1025,7 @@ definePlugin({
         const menuTargets = ["channel-context", "channel-mention-context", "gdm-context", "user-context"] as const;
         cleanups.push(
             ui.headerBar.add("channel-tabs-bar", {
+                location: "channeltoolbar",
                 icon: "icons/PanelOpen.svg",
                 label: "Channel Tabs",
                 tooltip: "Channel Tabs",

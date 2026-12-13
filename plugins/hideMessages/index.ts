@@ -31,6 +31,7 @@ function syncDmToggle() {
     if (!active) return;
     if (!removeDmToggle) {
         removeDmToggle = ui.headerBar.add(DM_TOGGLE_ID, {
+            location: "channeltoolbar",
             ...dmToggleMeta(),
             onClick() {
                 if (!hiddenChannels.size) {

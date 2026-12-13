@@ -122,6 +122,7 @@ function syncExportContactsButton(enabled: boolean): void {
     if (!enabled) return;
 
     removeContactsBtn = ui.headerBar.add("export-contacts", {
+        location: "channeltoolbar",
         icon: "icons/Contacts.svg",
         label: "Export Contacts",
         tooltip: "Export Contacts to Clipboard",
