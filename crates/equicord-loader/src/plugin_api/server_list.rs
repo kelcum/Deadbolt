@@ -34,7 +34,9 @@ const VALUE: usize = 0x18;
 const ITEM: usize = 16;
 const TAG: usize = 8;
 const RAIL_ITEM: usize = 16;
+const RAIL_VIEW: &[u8] = b"discord-desktop-guild-rail-view/src/native.rs";
 const BADGE_METRICS: &[u8] = b"components/badge_metrics.rs";
+const FACE_GROUP: &str = "equicord-server-list-face";
 
 #[derive(Clone, Copy)]
 struct List {
@@ -53,6 +55,7 @@ struct Rail {
 
 static LIST: OnceLock<List> = OnceLock::new();
 static RAIL: OnceLock<Rail> = OnceLock::new();
+static FACE: OnceLock<usize> = OnceLock::new();
 static BADGE_TEXT: OnceLock<usize> = OnceLock::new();
 static TAGS: Mutex<[(u32, u32); 3]> = Mutex::new([(0, 0); 3]);
 
@@ -561,6 +564,23 @@ fn rail(image: &Image) -> Result<Rail, String> {
     Ok(Rail { items: ptr, separator })
 }
 
+fn face(image: &Image) -> Result<usize, String> {
+    let [(face, _)] = image.functions_at_column(RAIL_VIEW, 60)[..] else {
+        return Err("rail icon face not unique".to_owned());
+    };
+    if image.arm64 {
+        return Err("rail icon face takes a float, not called on arm64 yet".to_owned());
+    }
+    // The size is a float, which takes an argument slot on Windows and a vector register on System V.
+    let count = if matches!(arguments::abi(image), Ok(arguments::Abi::Win64)) {
+        7
+    } else {
+        6
+    };
+    arguments::forwards(image, face, count).map_err(|refusal| refusal.describe("rail icon face"))?;
+    Ok(face)
+}
+
 fn badge_text(image: &Image) -> Result<usize, String> {
     let [(format, end)] = image.functions_at_column(BADGE_METRICS, 47)[..] else {
         return Err("badge count format not unique".to_owned());
@@ -699,7 +719,7 @@ fn on_server_list_hover(key: u64, hovered: bool, _app: *mut c_void) {
     dispatch(event, arg);
 }
 
-fn wrap(out: *mut [u64; 4], position: &str) -> usize {
+fn wrap(out: *mut [u64; 4], position: &str, app: usize) -> usize {
     if out.is_null() || !gpui::is_ready() {
         return 0;
     }
@@ -777,6 +797,37 @@ fn wrap(out: *mut [u64; 4], position: &str) -> usize {
         } else if let Some(image) = image {
             let image = g.animated_cover_image(image, 40.0, 12.0, 0);
             g.slot_glyph_button(arg, tooltip, image, 40.0, 12.0, bg, on_server_list_click)
+        } else if let (Some(icon), false) = (icon, entry.meta["showLabel"].as_bool().unwrap_or(false))
+            && let (Some(&face), Some(glyph), true) = (FACE.get(), Gpui::icon_id(icon), app != 0)
+        {
+            let face = |id: &'static str, active: bool| {
+                let mut element = [0u64; 4];
+                // SAFETY: `face` is the rail's icon face with its argument count checked, `app` is the App of the
+                // rail render this runs in and `id` is static. It writes an AnyElement to `element`.
+                unsafe {
+                    let build: extern "C" fn(*mut [u64; 4], *const u8, usize, u16, f32, bool, usize) =
+                        std::mem::transmute(face);
+                    build(&mut element, id.as_ptr(), id.len(), glyph, 20.0, active, app);
+                }
+                g.push_any(g.div(), element)
+            };
+            let mut area = g.group(face(arg, selected), FACE_GROUP);
+            if !selected {
+                let hover = g.style(face(intern(&format!("{arg}\x1fhover")), true), |style| {
+                    style.put(style.layout.position, 1u8); // Absolute
+                    style.px::<4>(style.layout.inset, 0.0);
+                    style.put(style.layout.opacity, 1u32);
+                    style.put(style.layout.opacity + 4, 0.0f32);
+                });
+                area = g.child(
+                    area,
+                    g.group_hover(hover, FACE_GROUP, |style| {
+                        style.put(style.layout.opacity, 1u32);
+                        style.put(style.layout.opacity + 4, 1.0f32);
+                    }),
+                );
+            }
+            g.child(area, g.cover_button(arg, tooltip, 2, on_server_list_click))
         } else if let (Some(icon), false) = (icon, entry.meta["showLabel"].as_bool().unwrap_or(false)) {
             g.slot_icon_button(
                 arg,
@@ -917,10 +968,10 @@ fn wrap(out: *mut [u64; 4], position: &str) -> usize {
     entries.len()
 }
 
-extern "C" fn eq_rail_item_post(out: *mut [u64; 4], index: usize, state: usize) {
+extern "C" fn eq_rail_item_post(out: *mut [u64; 4], index: usize, state: usize, app: usize) {
     // Index 0 of the rail is Home.
     if index == 0 {
-        let tiles = wrap(out, "above");
+        let tiles = wrap(out, "above", app);
         fit(state, index, "above", tiles);
         return;
     }
@@ -936,15 +987,15 @@ extern "C" fn eq_rail_item_post(out: *mut [u64; 4], index: usize, state: usize) 
                 == Some(index)
     };
     if first {
-        let tiles = wrap(out, "in");
+        let tiles = wrap(out, "in", app);
         fit(state, index, "in", tiles);
     }
 }
 
-extern "C" fn eq_rail_add_post(out: *mut [u64; 4], kind: u32, state: usize, index: usize) {
+extern "C" fn eq_rail_add_post(out: *mut [u64; 4], kind: u32, state: usize, index: usize, app: usize) {
     // The special item renderer switches on the item's u32 kind: 0xc is Add a Server.
     if kind == 0xc {
-        let tiles = wrap(out, "below");
+        let tiles = wrap(out, "below", app);
         fit(state, index, "below", tiles);
     }
 }
@@ -973,6 +1024,7 @@ core::arch::global_asm!(
     "    mov x0, x19",
     "    mov x1, x20",
     "    mov x2, x21",
+    "    mov x3, xzr",
     "    bl {post}",
     "    ldr x21, [sp, #32]",
     "    ldp x19, x20, [sp, #16]",
@@ -1007,6 +1059,7 @@ core::arch::global_asm!(
     "    mov w1, w20",
     "    mov x2, x21",
     "    mov x3, x22",
+    "    mov x4, xzr",
     "    bl {post}",
     "    ldp x21, x22, [sp, #32]",
     "    ldp x19, x20, [sp, #16]",
@@ -1034,7 +1087,9 @@ extern "C-unwind" fn item_detour(
     // SAFETY: set before the entry is patched.
     let original: Item = unsafe { std::mem::transmute(ITEM_TRAMP.load(Ordering::Acquire)) };
     original(out, state, index, a, b, c, d, e);
-    eq_rail_item_post(out, index, state);
+    // SAFETY: the last argument is the renderer's `&mut Context`, which starts with the App.
+    let app = unsafe { (e as *const usize).read() };
+    eq_rail_item_post(out, index, state, app);
     out
 }
 
@@ -1059,7 +1114,9 @@ extern "C-unwind" fn add_detour(
     // SAFETY: set before the entry is patched.
     let original: Add = unsafe { std::mem::transmute(ADD_TRAMP.load(Ordering::Acquire)) };
     original(out, state, index, item, c, d);
-    eq_rail_add_post(out, kind, state, index);
+    // SAFETY: the last argument is the renderer's `&mut Context`, which starts with the App.
+    let app = unsafe { (d as *const usize).read() };
+    eq_rail_add_post(out, kind, state, index, app);
     out
 }
 
@@ -1088,6 +1145,16 @@ pub fn install(image: &Image) -> String {
             let _ = RAIL.set(found);
         }
         Err(err) => status.push(format!("rail separator: {err}")),
+    }
+    match face(image) {
+        Ok(found) => {
+            status.push(format!(
+                "draws icon tiles with the rail face at {:#x}",
+                found - image.base
+            ));
+            let _ = FACE.set(found);
+        }
+        Err(err) => status.push(format!("icon face: {err}")),
     }
     match badge_text(image) {
         Ok(found) => {
@@ -1159,6 +1226,7 @@ mod tests {
             let rail = super::rail(&image).ok();
             pins.pin("rail_items_offset", rail.map(|rail| Offset(rail.items)));
             pins.pin("separator_kind", rail.map(|rail| Index(rail.separator as usize)));
+            pins.pin("icon_face", super::face(&image).ok().map(|at| Address(at - image.base)));
             pins.pin(
                 "badge_count_format",
                 super::badge_text(&image).ok().map(|at| Address(at - image.base)),

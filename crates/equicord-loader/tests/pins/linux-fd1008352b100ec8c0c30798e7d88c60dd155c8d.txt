@@ -353,6 +353,7 @@ rest.options.headers_offset = 0x1f8
 rest.options.parts_content_type_offset = 0x1b0
 rest.options.size = 0x2a0
 server_list.badge_count_format = 0x145f3020
+server_list.icon_face = 0x10f303f4
 server_list.item_renderer = 0xc6944bb
 server_list.items_kind_offset = 0x220
 server_list.items_offset = 0x230
