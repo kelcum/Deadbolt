@@ -10,8 +10,7 @@ function syncButton(): void {
         tooltip: testing
             ? "Mic Test Loopback: Active (Click to stop)"
             : "Mic Test Loopback (Click to test)",
-        active: testing,
-        color: testing ? "brand" : "default",
+        redGlow: !testing,
     });
 }
 
@@ -26,8 +25,7 @@ definePlugin({
         removeButton = ui.userArea.add(SLOT_ID, {
             icon: "icons/Microphone.svg",
             tooltip: "Mic Test Loopback (Click to test)",
-            active: false,
-            color: "default",
+            redGlow: true,
             onClick() {
                 testing = !testing;
                 syncButton();

@@ -51,10 +51,9 @@ function buttonState() {
     return {
         icon: settings.store.oldIcon ? "icons/Joystick.svg" : "icons/GameController.svg",
         tooltip: showGameActivity ? "Disable Game Activity" : "Enable Game Activity",
-        active: !showGameActivity,
         slash: !showGameActivity,
         contextMenu: true,
-        color: showGameActivity ? "default" : "danger",
+        redGlow: !showGameActivity,
     };
 }
 

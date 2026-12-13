@@ -174,7 +174,7 @@ fn rgb_f32_to_rgba_u32([r, g, b]: [f32; 3], a: u8) -> u32 {
     (rgb_f32_to_u24([r, g, b]) << 8) | u32::from(a)
 }
 
-fn rgba_u32_to_hsl(rgba: u32) -> (f32, f32, f32, u8) {
+pub(crate) fn rgba_u32_to_hsl(rgba: u32) -> (f32, f32, f32, u8) {
     let r = ((rgba >> 24) & 0xff) as f32 / 255.0;
     let g = ((rgba >> 16) & 0xff) as f32 / 255.0;
     let b = ((rgba >> 8) & 0xff) as f32 / 255.0;

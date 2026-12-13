@@ -422,6 +422,7 @@ user_area.account_child = 0x5d12744
 user_area.account_control = 0x5d2d2c4
 user_area.account_make_mut = 0x8aede10
 user_area.account_push = 0x89c2c58
+user_area.danger_color_offset = 0x638
 user_area.last_child = 0x51f96b0
 user_area.render = 0x52cb118
 users.avatar_url.builder = 0x81ab5a8

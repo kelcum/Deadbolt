@@ -461,6 +461,7 @@ user_area.account_child = 0x11da138b
 user_area.account_control = 0x11db26b4
 user_area.account_make_mut = 0x9ab6b70
 user_area.account_push = 0x9f698b0
+user_area.danger_color_offset = 0x638
 user_area.last_child = 0x71e162f
 user_area.render = 0x7509ae7
 user_area.render_window = 5

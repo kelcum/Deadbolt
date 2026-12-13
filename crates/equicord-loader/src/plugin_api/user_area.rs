@@ -11,16 +11,18 @@
 use core::ffi::c_void;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Condvar, OnceLock};
 #[cfg(target_os = "macos")]
 use std::time::Duration;
 use std::time::Instant;
 
+use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 use serde_json::{Value, json};
 
 use crate::api::settings_model;
 use crate::components::gpui::{self, Div, Gpui};
+use crate::utils::arm64::{self, Ins};
 #[cfg(target_os = "macos")]
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 use crate::utils::image::{Callees, Image};
@@ -30,6 +32,8 @@ static CONTROL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CHILD_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static MUTE: AtomicUsize = AtomicUsize::new(0);
 static INLINE: OnceLock<Inline> = OnceLock::new();
+static DANGER_OFFSET: AtomicUsize = AtomicUsize::new(0);
+static DANGER: AtomicU32 = AtomicU32::new(0);
 #[cfg(target_arch = "x86_64")]
 static RENDER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "x86_64")]
@@ -464,6 +468,65 @@ fn locate_inline(image: &Image) -> Result<Inline, String> {
         make_mut,
         push,
     })
+}
+
+// The account control's icon color comes from a small pick that returns the theme's danger, hover or normal field.
+fn locate_danger(image: &Image, control: usize) -> Result<usize, String> {
+    let calls = image.callees(control, Callees::CODE_CALLS);
+    let found: Vec<usize> = calls
+        .iter()
+        .copied()
+        .collect::<BTreeSet<usize>>()
+        .into_iter()
+        .filter(|&target| calls.iter().filter(|&&call| call == target).count() >= 2)
+        .filter_map(|target| {
+            let bytes = image.read(target, 0x80)?;
+            let offsets: Vec<usize> = if image.arm64 {
+                let code: Vec<Ins> = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .enumerate()
+                    .map(|(i, word)| arm64::decode(u32::from_le_bytes(*word), target + i * 4))
+                    .collect();
+                let end = code.iter().position(|ins| matches!(ins, Ins::Ret))?;
+                code[..end]
+                    .iter()
+                    .filter_map(|ins| match *ins {
+                        Ins::Add { rd, rn, imm, .. } if rd != 31 && rn != 31 && imm >= 0x100 => Some(imm as usize),
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                let code: Vec<_> = Decoder::with_ip(64, bytes, target as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .collect();
+                let end = code.iter().position(|ins| ins.mnemonic() == Mnemonic::Ret)?;
+                code[..end]
+                    .iter()
+                    .filter(|ins| {
+                        ins.mnemonic() == Mnemonic::Add
+                            && ins.op0_kind() == OpKind::Register
+                            && ins.op0_register() != Register::RSP
+                            && ins.op1_kind() == OpKind::Immediate32to64
+                            && ins.immediate64() >= 0x100
+                    })
+                    .map(|ins| ins.immediate64() as usize)
+                    .collect()
+            };
+            match offsets[..] {
+                [danger, hover, normal] if danger != hover && hover != normal && danger != normal => Some(danger),
+                _ => None,
+            }
+        })
+        .collect();
+    let [danger] = found[..] else {
+        return Err(format!(
+            "the account control's color pick not unique ({} matches)",
+            found.len()
+        ));
+    };
+    Ok(danger)
 }
 
 // ---------------------------------------------------------------------------
@@ -1588,6 +1651,14 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
     let btn = if let (Some(icon_path), false) = (icon, show_label) {
         let tooltip = intern(&short_label(entry, 32));
         let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
+        let danger = DANGER.load(Ordering::Relaxed);
+        let (color, hover) = if entry.meta["redGlow"].as_bool() == Some(true) && danger != 0 {
+            let (h, s, l, a) = crate::components::theme_engine::rgba_u32_to_hsl(danger);
+            let red = [h / 360.0, s, l, f32::from(a) / 255.0];
+            (red, red)
+        } else {
+            (color, hover)
+        };
         let (icon_path, slashed) = match (entry.owner.as_str(), icon_path, slashed) {
             ("GameActivityToggle", "icons/GameController.svg", true) => {
                 (crate::components::artwork::GAME_CONTROLLER_SLASH, false)
@@ -1790,6 +1861,15 @@ extern "C-unwind" fn control_detour(index: usize, a: usize, b: usize, c: usize) 
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(usize, usize, usize, usize) -> usize =
         unsafe { core::mem::transmute(CONTROL_TRAMP.load(Ordering::Acquire)) };
+    let offset = DANGER_OFFSET.load(Ordering::Relaxed);
+    if offset != 0 && b != 0 {
+        // SAFETY: the account control takes the theme it colors its icons from as its third argument, and
+        // `offset` is the danger color field it reads from that theme.
+        DANGER.store(
+            unsafe { ((b + offset) as *const u32).read_unaligned() },
+            Ordering::Relaxed,
+        );
+    }
     let control = original(index, a, b, c);
     if index as u8 == 0 {
         MUTE.store(control, Ordering::Release);
@@ -1979,10 +2059,19 @@ pub fn install(image: &Image) -> String {
     let inline = match site {
         Site::Controls(_) => String::new(),
         Site::LastChild(..) => match install_inline(image) {
-            Ok(inline) => format!(
-                ", plugin buttons in the account row at {:#x}",
-                inline.child - image.base
-            ),
+            Ok(inline) => {
+                let danger = match locate_danger(image, inline.control) {
+                    Ok(offset) => {
+                        DANGER_OFFSET.store(offset, Ordering::Relaxed);
+                        format!(", danger color at theme {offset:#x}")
+                    }
+                    Err(err) => format!(", {err}"),
+                };
+                format!(
+                    ", plugin buttons in the account row at {:#x}{danger}",
+                    inline.child - image.base
+                )
+            }
             Err(err) => format!(", {err}"),
         },
     };
@@ -2059,7 +2148,7 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::pins::{Address, Count, Index, Pins};
+    use crate::utils::pins::{Address, Count, Index, Offset, Pins};
 
     #[test]
     fn time_labels_are_made_once_per_second_up_to_the_ceiling() {
@@ -2107,6 +2196,9 @@ mod tests {
                     pins.address("account_child", inline.child);
                     pins.address("account_make_mut", inline.make_mut);
                     pins.address("account_push", inline.push);
+                    let danger =
+                        locate_danger(&image, inline.control).unwrap_or_else(|err| panic!("{variable}: {err}"));
+                    pins.pin("danger_color_offset", Offset(danger));
                 }
             }
         }
