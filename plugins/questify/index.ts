@@ -294,6 +294,10 @@ function syncQuestButton(unclaimedCount?: number): void {
         tooltip: "Quests",
         badge: indicator === "badge" || indicator === "both" ? count : 0,
         badgeColor: Number.isFinite(badgeColor) ? `#${badgeColor.toString(16).padStart(6, "0")}` : undefined,
+        badgeTextColor: Number.isFinite(badgeColor)
+            && (0.299 * (badgeColor >> 16 & 255) + 0.587 * (badgeColor >> 8 & 255) + 0.114 * (badgeColor & 255)) / 255 >= 0.5
+            ? "#000000"
+            : "#ffffff",
         unread: count > 0 && (indicator === "pill" || indicator === "both"),
     };
 

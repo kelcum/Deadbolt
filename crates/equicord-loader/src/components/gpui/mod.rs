@@ -153,6 +153,8 @@ static CONTROLS: OnceLock<Controls> = OnceLock::new();
 // StyleRefinement::default and the Interactivity hover_style, hitbox behaviour and
 // scroll_offset offsets. See docs/re/hover.md and docs/re/select.md.
 static HOVER: OnceLock<(usize, usize, usize, Option<usize>, usize)> = OnceLock::new();
+// Interactivity group and group_hover_style offsets.
+static GROUP: OnceLock<(usize, usize)> = OnceLock::new();
 // Deferred's into_any and the Div's Interactivity box offset. See docs/re/select.md.
 static OVERLAY: OnceLock<(usize, usize)> = OnceLock::new();
 // Interactivity mouse_down_listeners and element_id offsets, the Window rendered view stack
@@ -521,11 +523,9 @@ fn prepare_clipboard_arm64(image: &Image) -> Result<(usize, usize, [usize; 2], [
     }
 }
 
-fn prepare_hover(
-    image: &Image,
-    text_block: usize,
-    div_new: usize,
-) -> Result<(usize, usize, usize, Option<usize>, usize), String> {
+type HoverOffsets = (usize, usize, usize, Option<usize>, usize, Option<(usize, usize)>);
+
+fn prepare_hover(image: &Image, text_block: usize, div_new: usize) -> Result<HoverOffsets, String> {
     if image.arm64 {
         return prepare_hover_arm64(image, text_block, div_new);
     }
@@ -590,7 +590,7 @@ fn prepare_hover(
         reached.sort_unstable();
         reached.dedup();
     }
-    let offsets: Vec<(usize, usize, Option<usize>)> = reached
+    let offsets: Vec<_> = reached
         .into_iter()
         .filter_map(|function| {
             let code: Vec<Instruction> =
@@ -619,41 +619,50 @@ fn prepare_hover(
                     && focus.immediate8() == 2)
                     .then(|| scroll.memory_displacement64() as usize)
             });
+            // group.is_some() comes right before scroll_offset.is_some().
+            let group = code.windows(3).find_map(|window| {
+                let [group, jne, next] = window else { return None };
+                (group.mnemonic() == Mnemonic::Cmp
+                    && group.memory_size() == MemorySize::UInt8
+                    && group.op1_kind() == OpKind::Immediate8
+                    && group.immediate8() == 0xff
+                    && jne.mnemonic() == Mnemonic::Jne
+                    && group.memory_base() == next.memory_base()
+                    && Some(next.memory_displacement64() as usize) == scroll)
+                    .then(|| group.memory_displacement64() as usize)
+            });
             code.windows(3).find_map(|window| {
-                let [hover, jne, group] = window else { return None };
+                let [hover, jne, group_hover] = window else { return None };
                 (hover.mnemonic() == Mnemonic::Cmp
                     && hover.memory_size() == MemorySize::UInt64
                     && hover.op1_kind() == OpKind::Immediate8to64
                     && hover.immediate8to64() == 0
                     && jne.mnemonic() == Mnemonic::Jne
-                    && group.mnemonic() == Mnemonic::Cmp
-                    && group.memory_size() == MemorySize::UInt8
-                    && group.op1_kind() == OpKind::Immediate8
-                    && group.immediate8() == 0xff)
+                    && group_hover.mnemonic() == Mnemonic::Cmp
+                    && group_hover.memory_size() == MemorySize::UInt8
+                    && group_hover.op1_kind() == OpKind::Immediate8
+                    && group_hover.immediate8() == 0xff)
                     .then(|| {
                         (
                             hover.memory_displacement64() as usize,
                             behaviour.memory_displacement64() as usize,
                             scroll,
+                            group.map(|group| (group, group_hover.memory_displacement64() as usize)),
                         )
                     })
             })
         })
         .collect();
-    let [(offset, behaviour, scroll)] = offsets[..] else {
+    let [(offset, behaviour, scroll, group)] = offsets[..] else {
         return Err(format!("should_insert_hitbox not unique ({} matches)", offsets.len()));
     };
     if offset + 8 > size_of::<Svg>() {
         return Err("hover style outside the svg".to_owned());
     }
-    Ok((default, offset, behaviour, scroll, size))
+    Ok((default, offset, behaviour, scroll, size, group))
 }
 
-fn prepare_hover_arm64(
-    image: &Image,
-    text_block: usize,
-    div_new: usize,
-) -> Result<(usize, usize, usize, Option<usize>, usize), String> {
+fn prepare_hover_arm64(image: &Image, text_block: usize, div_new: usize) -> Result<HoverOffsets, String> {
     let calls = |function: usize| -> Vec<usize> {
         image.function_bounds(function).map_or_else(Vec::new, |(start, end)| {
             direct_calls(image, start, end - start, false)
@@ -725,7 +734,7 @@ fn prepare_hover_arm64(
         // CCMP (immediate): sf[31] 1 1 1 1010010 imm5[20:16] cond[15:12] 1 0 Rn[9:5] 0 nzcv[3:0]
         ((word & 0x7FE0_0C10) == 0x7A40_0800).then_some((((word >> 5) & 31) as u8, ((word >> 16) & 31) as u8))
     };
-    let offsets: Vec<(usize, usize, Option<usize>)> = reached
+    let offsets: Vec<_> = reached
         .into_iter()
         .filter_map(|function| {
             let bytes = image.read(function, 0x100)?;
@@ -799,23 +808,30 @@ fn prepare_hover_arm64(
                 };
                 Some(*scroll_off)
             });
-            // hover_style (u64 == 0) right before group_hover (u8 == 0xff).
-            let hover = events.windows(2).find_map(|pair| {
-                let [(hover_off, 8, 0), (_, 1, 0xff)] = pair else {
+            // group (u8 == 0xff) right before scroll_offset.
+            let group = events.windows(2).find_map(|pair| {
+                let [(group_off, 1, 0xff), (next, 8, 0)] = pair else {
                     return None;
                 };
-                Some(*hover_off)
+                (Some(*next) == scroll).then_some(*group_off)
+            });
+            // hover_style (u64 == 0) right before group_hover (u8 == 0xff).
+            let (hover, group_hover) = events.windows(2).find_map(|pair| {
+                let [(hover_off, 8, 0), (group_hover_off, 1, 0xff)] = pair else {
+                    return None;
+                };
+                Some((*hover_off, *group_hover_off))
             })?;
-            Some((hover, behaviour, scroll))
+            Some((hover, behaviour, scroll, group.map(|group| (group, group_hover))))
         })
         .collect();
-    let [(offset, behaviour, scroll)] = offsets[..] else {
+    let [(offset, behaviour, scroll, group)] = offsets[..] else {
         return Err(format!("should_insert_hitbox not unique ({} matches)", offsets.len()));
     };
     if offset + 8 > size_of::<Svg>() {
         return Err("hover style outside the svg".to_owned());
     }
-    Ok((default, offset, behaviour, scroll, size))
+    Ok((default, offset, behaviour, scroll, size, group))
 }
 
 fn references_deferred_vtable(image: &Image, function: usize, methods: &[usize]) -> bool {
@@ -1712,8 +1728,14 @@ fn prepare_controls(image: &Image) -> Result<(), String> {
     let controls = controls(image, basics)?;
     artwork::ready(controls.builders.allocate);
     match prepare_hover(image, basics.text_block, basics.div_new) {
-        Ok(hover) => {
-            let _ = HOVER.set(hover);
+        Ok((default, offset, behaviour, scroll, size, group)) => {
+            let _ = HOVER.set((default, offset, behaviour, scroll, size));
+            match group {
+                Some(group) => {
+                    let _ = GROUP.set(group);
+                }
+                None => crate::log("settings: group hover styles unavailable: no group check before scroll_offset"),
+            }
         }
         Err(err) => crate::log(&format!("settings: hover styles unavailable: {err}")),
     }
@@ -3382,14 +3404,17 @@ mod tests {
                 continue;
             };
             let basics = locate::basics(&image).unwrap();
-            let (default, style, behaviour, scroll, size) =
+            let (default, style, behaviour, scroll, size, group) =
                 prepare_hover(&image, basics.text_block, basics.div_new).unwrap();
+            let (group, group_hover) = group.unwrap();
             let mut pins = Pins::open(&image, "gpui.hover");
             pins.address("default_style", default);
             pins.pin("style_offset", Offset(style));
             pins.pin("behaviour_offset", Offset(behaviour));
             pins.pin("scroll_offset", scroll.map(Offset));
             pins.pin("style_size", Size(size));
+            pins.pin("group_offset", Offset(group));
+            pins.pin("group_hover_offset", Offset(group_hover));
         }
     }
 

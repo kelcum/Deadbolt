@@ -642,16 +642,21 @@ declare namespace Equicord {
         disabled?: boolean;
         slash?: boolean;
         contextMenu?: boolean;
-        /** serverList: under Home ("above", the default) or over Add a Server ("below"). */
-        position?: "above" | "below";
+        /** serverList: under Home ("above", the default), at the top of the servers ("in") or over Add a Server ("below"). */
+        position?: "above" | "in" | "below";
         /** serverList: higher comes first. */
         priority?: number;
         /** serverList: a count, or text, in a pill over the icon's corner. */
         badge?: number | string;
         badgeColor?: string;
+        badgeTextColor?: string;
         /** serverList: the pill left of the icon, full height when selected, a dot when unread. */
         selected?: boolean;
         unread?: boolean;
+        /** serverList: defaults to true. */
+        showPill?: boolean;
+        /** serverList: an https image drawn in place of the icon. */
+        imageUrl?: string;
         node?: UiNode;
         onClick?: (event: UiClickEvent) => void;
         onContextMenu?: (event: UiClickEvent) => void;

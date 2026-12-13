@@ -2,14 +2,17 @@
 //! rail's item renderer, the only function that loads `"rail-home"`, and over "Add a Server"
 //! (`position: "below"`) through the only function that loads `"rail-add-menu"`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::AtomicUsize;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
 
-use iced_x86::{Code, Decoder, DecoderOptions, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
+use iced_x86::{
+    Code, Decoder, DecoderOptions, FlowControl, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
+};
 use serde_json::json;
 
 use crate::components::gpui::locate::{abi, branch_target};
@@ -30,6 +33,7 @@ const BORROW: usize = 0x10;
 const VALUE: usize = 0x18;
 const ITEM: usize = 16;
 const TAG: usize = 8;
+const RAIL_ITEM: usize = 16;
 
 #[derive(Clone, Copy)]
 struct List {
@@ -40,9 +44,17 @@ struct List {
     offset_of: usize,
 }
 
-static LIST: OnceLock<List> = OnceLock::new();
-static TAGS: Mutex<[(u32, u32); 2]> = Mutex::new([(0, 0); 2]);
+#[derive(Clone, Copy)]
+struct Rail {
+    items: usize,
+    separator: u32,
+}
 
+static LIST: OnceLock<List> = OnceLock::new();
+static RAIL: OnceLock<Rail> = OnceLock::new();
+static TAGS: Mutex<[(u32, u32); 3]> = Mutex::new([(0, 0); 3]);
+
+static IMAGES: Mutex<Option<HashMap<String, Option<&'static str>>>> = Mutex::new(None);
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
 fn intern(s: &str) -> &'static str {
@@ -375,6 +387,176 @@ fn list(image: &Image) -> Result<List, String> {
     })
 }
 
+fn rail(image: &Image) -> Result<Rail, String> {
+    let renderer = only_loader(image, b"rail-home")?;
+    let (start, end) = image.function_bounds(renderer).ok_or("item renderer bounds unknown")?;
+    let code = image.read(start, end - start).ok_or("item renderer outside image")?;
+    let sites: HashSet<usize> = image
+        .find(b"separator")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .filter(|site| (start..end).contains(site))
+        .collect();
+    if sites.is_empty() {
+        return Err("separator literal not loaded".to_owned());
+    }
+    // The renderer bounds the index by the items' len and reads the item from the ptr just before it.
+    let (loads, cases, next): (Vec<usize>, Vec<usize>, HashMap<usize, Vec<usize>>) = if image.arm64 {
+        let decoded: Vec<(usize, Ins)> = code
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, word)| (start + i * 4, arm64::decode(u32::from_le_bytes(*word), start + i * 4)))
+            .collect();
+        let loads = decoded
+            .iter()
+            .take(40)
+            .filter_map(|&(_, ins)| match ins {
+                Ins::Load {
+                    rn: 0,
+                    offset,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                    ..
+                } => Some(offset as usize),
+                _ => None,
+            })
+            .collect();
+        let Some(at) = decoded.iter().position(|&(_, ins)| {
+            matches!(
+                ins,
+                Ins::LoadIndexed {
+                    size: 1 | 2,
+                    simd: false,
+                    ..
+                }
+            )
+        }) else {
+            return Err("kind switch not found".to_owned());
+        };
+        let Ins::LoadIndexed { rn, size, .. } = decoded[at].1 else {
+            unreachable!()
+        };
+        let mut table = None;
+        let mut base = None;
+        for &(_, ins) in decoded[at.saturating_sub(8)..at].iter() {
+            match ins {
+                Ins::Adrp { rd, page } if rd == rn => table = Some(page),
+                Ins::Add {
+                    rd,
+                    rn: from,
+                    imm,
+                    flags: false,
+                } if rd == rn && from == rn => table = table.map(|page| page + imm as usize),
+                Ins::Adr { target, .. } => base = Some(target),
+                _ => {}
+            }
+        }
+        let (Some(table), Some(base)) = (table, base) else {
+            return Err("kind switch table not read".to_owned());
+        };
+        let size = usize::from(size);
+        let cases = (0..256)
+            .map_while(|kind| image.read_uint(table + kind * size, size))
+            .map(|entry| base + entry * 4)
+            .take_while(|target| (start..end).contains(target))
+            .collect();
+        let next = decoded
+            .iter()
+            .map(|&(pc, ins)| {
+                let to = match ins {
+                    Ins::B(target) => vec![target],
+                    Ins::BCond { target, .. } | Ins::Cbz { target, .. } | Ins::Tbz { target, .. } => {
+                        vec![target, pc + 4]
+                    }
+                    Ins::Ret | Ins::Br(_) | Ins::Brk | Ins::Udf => Vec::new(),
+                    _ => vec![pc + 4],
+                };
+                (pc, to)
+            })
+            .collect();
+        (loads, cases, next)
+    } else {
+        let (registers, _) = abi(image);
+        let decoded: Vec<_> = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
+            .into_iter()
+            .collect();
+        let loads = decoded
+            .iter()
+            .take(40)
+            .filter(|ins| {
+                ins.memory_base() == registers[1]
+                    && ins.memory_index() == Register::None
+                    && ins.memory_size().size() == 8
+            })
+            .map(|ins| ins.memory_displacement64() as usize)
+            .collect();
+        let Some(switch) = decoded.windows(2).find_map(|pair| {
+            let [table, read] = pair else {
+                return None;
+            };
+            (table.code() == Code::Lea_r64_m
+                && table.memory_base() == Register::RIP
+                && read.code() == Code::Movsxd_r64_rm32
+                && read.memory_base() == table.op0_register()
+                && read.memory_index_scale() == 4)
+                .then(|| table.memory_displacement64() as usize)
+        }) else {
+            return Err("kind switch not found".to_owned());
+        };
+        let cases = (0..256)
+            .map_while(|kind| image.try_read_i32(switch + kind * 4))
+            .map(|entry| switch.wrapping_add_signed(entry as isize))
+            .take_while(|target| (start..end).contains(target))
+            .collect();
+        let next = decoded
+            .iter()
+            .map(|ins| {
+                let after = ins.next_ip() as usize;
+                let to = match ins.flow_control() {
+                    FlowControl::UnconditionalBranch => vec![ins.near_branch_target() as usize],
+                    FlowControl::ConditionalBranch => vec![ins.near_branch_target() as usize, after],
+                    FlowControl::Return | FlowControl::IndirectBranch | FlowControl::Interrupt => Vec::new(),
+                    _ => vec![after],
+                };
+                (ins.ip() as usize, to)
+            })
+            .collect();
+        (loads, cases, next)
+    };
+    let [len, ptr, ..] = loads[..] else {
+        return Err("rail items not read".to_owned());
+    };
+    if len != ptr + 8 {
+        return Err("rail items not read".to_owned());
+    }
+    let kinds: Vec<u32> = (0u32..)
+        .zip(&cases)
+        .filter(|&(_, &case)| {
+            let mut seen = HashSet::new();
+            let mut queue = vec![case];
+            while let Some(at) = queue.pop() {
+                if sites.contains(&at) {
+                    return true;
+                }
+                if seen.insert(at)
+                    && let Some(to) = next.get(&at)
+                {
+                    queue.extend(to.iter().filter(|target| (start..end).contains(*target)));
+                }
+            }
+            false
+        })
+        .map(|(kind, _)| kind)
+        .collect();
+    let [separator] = kinds[..] else {
+        return Err(format!("separator kind not unique ({} matches)", kinds.len()));
+    };
+    Ok(Rail { items: ptr, separator })
+}
+
 fn fit(state: usize, index: usize, position: &str, tiles: usize) {
     let Some(list) = LIST.get() else {
         return;
@@ -399,7 +581,11 @@ fn fit(state: usize, index: usize, position: &str, tiles: usize) {
         let current = tag.read_unaligned();
         {
             let mut tags = TAGS.lock().unwrap_or_else(|e| e.into_inner());
-            let (base, written) = &mut tags[usize::from(position == "below")];
+            let (base, written) = &mut tags[match position {
+                "above" => 0,
+                "below" => 1,
+                _ => 2,
+            }];
             if current != *written {
                 *base = current;
             }
@@ -486,7 +672,7 @@ fn wrap(out: *mut [u64; 4], position: &str) -> usize {
 
     let g = Gpui;
     let mut col = g.gap(g.flex_col(g.flex(g.div())), 8.0);
-    if position == "above" {
+    if position != "below" {
         col = g.push_any(col, orig);
     }
 
@@ -503,6 +689,34 @@ fn wrap(out: *mut [u64; 4], position: &str) -> usize {
         let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
         let bg = bg.or(Some([0.65, 0.08, 0.22, 0.72]));
         let icon = g.valid_icon(&entry.meta).map(intern);
+        let image = entry.meta["imageUrl"]
+            .as_str()
+            .filter(|url| url.starts_with("https://"))
+            .and_then(|url| {
+                let mut images = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+                let images = images.get_or_insert_with(HashMap::new);
+                if let Some(&asset) = images.get(url) {
+                    return asset;
+                }
+                images.insert(url.to_owned(), None);
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let Some(bytes) = crate::plugin_api::badges::recognition::download(&url) else {
+                        crate::log(&format!("server_list: could not download {url}"));
+                        return;
+                    };
+                    let mut hasher = DefaultHasher::new();
+                    url.hash(&mut hasher);
+                    let asset = intern(&format!("equicord/server_list/{:x}", hasher.finish()));
+                    crate::components::artwork::add(asset, Vec::leak(bytes));
+                    IMAGES
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_or_insert_with(HashMap::new)
+                        .insert(url, Some(asset));
+                });
+                None
+            });
 
         let tile = if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
             let node = crate::components::settings::tabs::plugins::render_extension_node(
@@ -513,6 +727,9 @@ fn wrap(out: *mut [u64; 4], position: &str) -> usize {
                 &entry.meta["node"],
             );
             g.slot_glyph_button(arg, tooltip, node, 40.0, 12.0, bg, on_server_list_click)
+        } else if let Some(image) = image {
+            let image = g.animated_cover_image(image, 40.0, 12.0, 0);
+            g.slot_glyph_button(arg, tooltip, image, 40.0, 12.0, bg, on_server_list_click)
         } else if let (Some(icon), false) = (icon, entry.meta["showLabel"].as_bool().unwrap_or(false)) {
             g.slot_icon_button(
                 arg,
@@ -548,7 +765,8 @@ fn wrap(out: *mut [u64; 4], position: &str) -> usize {
             _ => None,
         };
         if let Some(badge) = badge {
-            let badge = g.text(intern(&badge), 11.0, 700.0, [0.0, 0.0, 1.0, 1.0]);
+            let text = parse_color(entry.meta["badgeTextColor"].as_str(), [0.0, 0.0, 1.0, 1.0]);
+            let badge = g.text(intern(&badge), 11.0, 700.0, text);
             let color = parse_color(entry.meta["badgeColor"].as_str(), RED);
             let badge = g.style(badge, |style| {
                 style.put(style.layout.position, 1u8); // Absolute
@@ -566,9 +784,15 @@ fn wrap(out: *mut [u64; 4], position: &str) -> usize {
             style.width(1.0);
             style.put(style.layout.justify_content, 4u8); // Center
         });
-        if selected || unread {
-            let height = if selected { 40.0 } else { 8.0 };
-            let pill = g.style(g.div(), |style| {
+        if entry.meta["showPill"].as_bool().unwrap_or(true) {
+            let height = if selected {
+                40.0
+            } else if unread {
+                8.0
+            } else {
+                0.0
+            };
+            let mut pill = g.style(g.div(), |style| {
                 style.put(style.layout.position, 1u8); // Absolute
                 style.px::<1>(style.layout.inset, (40.0 - height) * 0.5);
                 style.px::<1>(style.layout.inset + 24, 0.0);
@@ -577,6 +801,13 @@ fn wrap(out: *mut [u64; 4], position: &str) -> usize {
                 style.px::<4>(style.layout.corner_radii, 2.0);
                 style.background([0.0, 0.0, 1.0, 1.0]);
             });
+            if !selected {
+                pill = g.group_hover(pill, "equicord-server-list", |style| {
+                    style.px::<1>(style.layout.inset, 10.0);
+                    style.px::<1>(style.layout.size + 8, 20.0);
+                });
+                row = g.group(row, "equicord-server-list");
+            }
             row = g.child(row, pill);
         }
         col = g.child(col, g.child(row, tile));
@@ -595,6 +826,22 @@ extern "C" fn eq_rail_item_post(out: *mut [u64; 4], index: usize, state: usize) 
     if index == 0 {
         let tiles = wrap(out, "above");
         fit(state, index, "above", tiles);
+        return;
+    }
+    let Some(rail) = RAIL.get() else {
+        return;
+    };
+    // SAFETY: `state` is the rail state the hooked renderer was given and `rail` was located in its bounds check.
+    let first = unsafe {
+        let ptr = ((state + rail.items) as *const usize).read_unaligned();
+        let len = ((state + rail.items + 8) as *const usize).read_unaligned();
+        index < len
+            && (0..=index).find(|&i| ((ptr + i * RAIL_ITEM) as *const u32).read_unaligned() == rail.separator)
+                == Some(index)
+    };
+    if first {
+        let tiles = wrap(out, "in");
+        fit(state, index, "in", tiles);
     }
 }
 
@@ -740,6 +987,12 @@ pub fn install(image: &Image) -> String {
         }
         Err(err) => status.push(format!("rail list fit: {err}")),
     }
+    match rail(image) {
+        Ok(found) => {
+            let _ = RAIL.set(found);
+        }
+        Err(err) => status.push(format!("rail separator: {err}")),
+    }
     for (name, anchor, count, detour, trampoline) in [
         (
             "rail item renderer",
@@ -779,7 +1032,7 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use crate::utils::image::testing::load;
-    use crate::utils::pins::{Address, Offset, Pins};
+    use crate::utils::pins::{Address, Index, Offset, Pins};
 
     #[test]
     fn locates_server_list_hook() {
@@ -801,6 +1054,9 @@ mod tests {
             pins.pin("items_offset", list.map(|list| Offset(list.items)));
             pins.pin("remeasure", list.map(|list| Address(list.remeasure - image.base)));
             pins.pin("offset_of", list.map(|list| Address(list.offset_of - image.base)));
+            let rail = super::rail(&image).ok();
+            pins.pin("rail_items_offset", rail.map(|rail| Offset(rail.items)));
+            pins.pin("separator_kind", rail.map(|rail| Index(rail.separator as usize)));
         }
     }
 }

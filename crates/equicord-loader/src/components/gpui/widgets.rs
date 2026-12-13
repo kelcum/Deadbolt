@@ -6,8 +6,8 @@ use std::sync::{Mutex, OnceLock};
 
 use super::modal::RENDER_WINDOW;
 use super::{
-    BASICS, BUTTON_FOR_CALLBACK, CONTROLS, CallbackVtable, DISMISS, DIV_VTABLE, Div, Gpui, HOVER, OVERLAY,
-    ScrollOffset, Style,
+    BASICS, BUTTON_FOR_CALLBACK, CONTROLS, CallbackVtable, DISMISS, DIV_VTABLE, Div, GROUP, Gpui, HOVER, OVERLAY,
+    ScrollOffset, SharedString, Style,
 };
 
 #[cfg(windows)]
@@ -1201,6 +1201,70 @@ impl Gpui {
                 .cast::<*mut u8>()
                 .read_unaligned();
             interactivity.add(offset).cast::<*mut u8>().write_unaligned(refinement);
+        }
+        div
+    }
+
+    /// Name `div`'s group, for `group_hover` on its children.
+    pub fn group(&self, mut div: Div, name: &'static str) -> Div {
+        let (Some(&(group, _)), Some(&(_, interactivity_off))) = (GROUP.get(), OVERLAY.get()) else {
+            return div;
+        };
+        // SAFETY: stores a static `SharedString` in `Interactivity.group` (`Option<SharedString>`), which owns
+        // nothing to drop.
+        unsafe {
+            let interactivity = div
+                .0
+                .as_mut_ptr()
+                .add(interactivity_off)
+                .cast::<*mut u8>()
+                .read_unaligned();
+            interactivity
+                .add(group)
+                .cast::<SharedString>()
+                .write_unaligned(SharedString::new(name));
+        }
+        div
+    }
+
+    /// Apply `refine` to `div` while the pointer is over the div named `name` by `group`.
+    pub fn group_hover(&self, mut div: Div, name: &'static str, refine: impl FnOnce(Style)) -> Div {
+        let (Some(&(default, _, _, _, size)), Some(&(_, group_hover)), Some(&(_, interactivity_off))) =
+            (HOVER.get(), GROUP.get(), OVERLAY.get())
+        else {
+            return div;
+        };
+        // SAFETY: allocates a host-owned `Box<StyleRefinement>` initialized via `StyleRefinement::default` and
+        // stores it with a static `SharedString` in `Interactivity.group_hover_style` (`Option<GroupStyle>`).
+        unsafe {
+            let controls = &CONTROLS.get().unwrap().builders;
+            let allocate: extern "C" fn(usize, usize) -> *mut u8 = transmute(controls.allocate);
+            let refinement = allocate(size, 8);
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let default: extern "C" fn(*mut u8) = transmute(default);
+                default(refinement);
+            }
+            #[cfg(target_arch = "aarch64")]
+            crate::utils::arm64::call_sret(default, refinement, [0; 8]);
+            refine(Style {
+                ptr: refinement,
+                layout: &controls.layout,
+            });
+            let group_style = div
+                .0
+                .as_mut_ptr()
+                .add(interactivity_off)
+                .cast::<*mut u8>()
+                .read_unaligned()
+                .add(group_hover);
+            group_style
+                .cast::<SharedString>()
+                .write_unaligned(SharedString::new(name));
+            group_style
+                .add(size_of::<SharedString>())
+                .cast::<*mut u8>()
+                .write_unaligned(refinement);
         }
         div
     }
