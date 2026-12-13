@@ -1,6 +1,5 @@
 ### Not Parity/Needs Chcked
 
-ContextMenu
 MemberListDecorators
 MessageDecorations
 MessagePopover

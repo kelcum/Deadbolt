@@ -28,6 +28,7 @@ const ENTRY_LIMIT: usize = 0x400;
 const ITEM_OFFSET: usize = 0x20;
 const SUBMENU_ITEM_OFFSET: usize = 0x30;
 const ITEM_LABEL_OFFSET: usize = 0x90;
+const ITEM_ID_OFFSET: usize = 0xa8;
 const ITEM_ICON_NAME_TAG: u64 = 5;
 const ITEM_LEADING_ICON_OFFSET: usize = 0x8;
 const MAX_INJECTED_ITEMS: usize = 24;
@@ -112,6 +113,164 @@ static LAST_MENU_CONTEXT: Mutex<Option<extensions::LiveUiContext>> = Mutex::new(
 static CHAT_MSG_AUTHOR_FOR_MSG: AtomicU64 = AtomicU64::new(0);
 static CHAT_MSG_AUTHOR: AtomicU64 = AtomicU64::new(0);
 static LAST_GDM_CHANNEL_ID: AtomicU64 = AtomicU64::new(0);
+
+// Patches run on the UI thread on every frame the menu is open, and can see their own output again.
+pub type NavContextMenuPatchCallback = fn(&mut Vec<Vec<MenuChild>>, &extensions::LiveUiContext);
+pub type GlobalContextMenuPatchCallback = fn(&str, &mut Vec<Vec<MenuChild>>, &extensions::LiveUiContext);
+
+pub type MenuRowCallback = fn(&extensions::LiveUiContext);
+
+static NAV_PATCHES: Mutex<Vec<(String, NavContextMenuPatchCallback)>> = Mutex::new(Vec::new());
+static GLOBAL_PATCHES: Mutex<Vec<GlobalContextMenuPatchCallback>> = Mutex::new(Vec::new());
+static PATCH_ACTIONS: Mutex<Vec<(&'static str, MenuRowCallback)>> = Mutex::new(Vec::new());
+
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct MenuChild {
+    pub id: Option<String>,
+    pub label: Option<String>,
+    entry: MenuEntry,
+}
+
+impl MenuChild {
+    fn read(entry: MenuEntry) -> MenuChild {
+        // SAFETY: a `MenuEntry` starts with its tag and holds a whole item for the tags matched here.
+        let (id, label) = unsafe {
+            let item = match entry.0.as_ptr().cast::<u64>().read_unaligned() {
+                2 => Some(entry.0.as_ptr().add(ITEM_OFFSET)),
+                0 | 1 | 3 => Some(entry.0.as_ptr().add(SUBMENU_ITEM_OFFSET)),
+                _ => None,
+            };
+            (
+                item.and_then(|item| read_shared_string(item.add(ITEM_ID_OFFSET))),
+                item.and_then(|item| read_shared_string(item.add(ITEM_LABEL_OFFSET))),
+            )
+        };
+        MenuChild { id, label, entry }
+    }
+
+    /// A row of your own for a patch. `meta` takes the `danger`, `checked`, `radio` and `icon` keys of TS rows.
+    #[allow(dead_code)]
+    pub fn item(id: &str, label: &str, meta: &serde_json::Value, run: MenuRowCallback) -> Option<MenuChild> {
+        let item_new = MENU_ITEM_NEW.load(Ordering::Relaxed);
+        if item_new == 0 {
+            return None;
+        }
+        let action = intern_str(id);
+        let mut actions = PATCH_ACTIONS.lock().unwrap_or_else(|e| e.into_inner());
+        actions.retain(|(other, _)| *other != action);
+        actions.push((action, run));
+        // SAFETY: `item_new` is the located row constructor.
+        let entry = unsafe { build_action_entry(item_new, "", "", action, intern_str(label), meta) };
+        Some(MenuChild {
+            id: Some(id.to_owned()),
+            label: Some(label.to_owned()),
+            entry,
+        })
+    }
+}
+
+#[allow(dead_code)]
+pub fn add_context_menu_patch(nav_ids: &[&str], patch: NavContextMenuPatchCallback) {
+    let mut patches = NAV_PATCHES.lock().unwrap_or_else(|e| e.into_inner());
+    for nav_id in nav_ids {
+        if !patches
+            .iter()
+            .any(|(other, added)| other == nav_id && std::ptr::fn_addr_eq(*added, patch))
+        {
+            patches.push(((*nav_id).to_owned(), patch));
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn add_global_context_menu_patch(patch: GlobalContextMenuPatchCallback) {
+    let mut patches = GLOBAL_PATCHES.lock().unwrap_or_else(|e| e.into_inner());
+    if !patches.iter().any(|added| std::ptr::fn_addr_eq(*added, patch)) {
+        patches.push(patch);
+    }
+}
+
+#[allow(dead_code)]
+pub fn remove_context_menu_patch(nav_ids: &[&str], patch: NavContextMenuPatchCallback) -> Vec<bool> {
+    let mut patches = NAV_PATCHES.lock().unwrap_or_else(|e| e.into_inner());
+    nav_ids
+        .iter()
+        .map(|nav_id| {
+            let before = patches.len();
+            patches.retain(|(other, added)| other != nav_id || !std::ptr::fn_addr_eq(*added, patch));
+            patches.len() != before
+        })
+        .collect()
+}
+
+#[allow(dead_code)]
+pub fn remove_global_context_menu_patch(patch: GlobalContextMenuPatchCallback) -> bool {
+    let mut patches = GLOBAL_PATCHES.lock().unwrap_or_else(|e| e.into_inner());
+    let before = patches.len();
+    patches.retain(|added| !std::ptr::fn_addr_eq(*added, patch));
+    patches.len() != before
+}
+
+/// The group of rows that holds one of `ids`. Rows inside a submenu are not searched.
+#[allow(dead_code)]
+pub fn find_group_children_by_child_id<'a>(
+    ids: &[&str],
+    children: &'a mut [Vec<MenuChild>],
+    match_substring: bool,
+) -> Option<&'a mut Vec<MenuChild>> {
+    children.iter_mut().find(|group| {
+        group.iter().filter_map(|child| child.id.as_deref()).any(|child| {
+            ids.iter().any(|id| {
+                if match_substring {
+                    child.contains(id)
+                } else {
+                    child == *id
+                }
+            })
+        })
+    })
+}
+
+fn patch_menu(target: &str, entries: &mut Vec<MenuEntry>, ctx: &extensions::LiveUiContext) -> bool {
+    let nav: Vec<_> = NAV_PATCHES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(nav_id, _)| target_matches_menu(target, nav_id))
+        .map(|&(_, patch)| patch)
+        .collect();
+    let global = GLOBAL_PATCHES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if nav.is_empty() && global.is_empty() {
+        return false;
+    }
+    let mut groups = vec![Vec::new()];
+    for entry in entries.drain(..) {
+        // SAFETY: a `MenuEntry` starts with its tag, 4 is a separator.
+        if unsafe { entry.0.as_ptr().cast::<u64>().read_unaligned() } == 4 {
+            groups.push(Vec::new());
+        } else if let Some(group) = groups.last_mut() {
+            group.push(MenuChild::read(entry));
+        }
+    }
+    for patch in nav {
+        if catch_unwind(AssertUnwindSafe(|| patch(&mut groups, ctx))).is_err() {
+            crate::log(&format!("context_menu: a patch for {target} panicked"));
+        }
+    }
+    for patch in global {
+        if catch_unwind(AssertUnwindSafe(|| patch(target, &mut groups, ctx))).is_err() {
+            crate::log(&format!("context_menu: a global patch panicked on {target}"));
+        }
+    }
+    for group in groups.into_iter().filter(|group| !group.is_empty()) {
+        if !entries.is_empty() {
+            entries.push(separator_entry());
+        }
+        entries.extend(group.into_iter().map(|child| child.entry));
+    }
+    true
+}
 
 #[repr(C)]
 struct RawVecMenuEntry {
@@ -220,6 +379,17 @@ unsafe extern "C-unwind" fn on_menu_click(action: *const MenuAction, _window: *m
     // SAFETY: action points inside a leaked RcMenuCallback whose strings are &'static str.
     let act = unsafe { &*action };
     let ctx = snapshotted_menu_context();
+    if act.owner.is_empty() {
+        let run = PATCH_ACTIONS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find_map(|&(id, run)| (id == act.id).then_some(run));
+        if run.is_some_and(|run| catch_unwind(AssertUnwindSafe(|| run(&ctx))).is_err()) {
+            crate::log(&format!("context_menu: the {} row panicked", act.id));
+        }
+        return;
+    }
     let mut payload = json!({
         "slot": "context_menu",
         "target": act.target,
@@ -1276,9 +1446,7 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
                 target != "guild-context" || LEYLINE.get().is_none() || !labels.iter().any(|l| l == entry_label(ext))
             })
             .collect();
-        if items.is_empty() {
-            return is_deleted_message.then_some((target, buf));
-        }
+        let added = !items.is_empty();
         let mut trailing = Vec::new();
         for ext in items {
             let dynamic_label = if msg_ov.as_ref().is_some_and(|ov| ov.diff_disabled) {
@@ -1330,7 +1498,8 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
                 buf.push(entry);
             }
         }
-        Some((target, buf))
+        let patched = patch_menu(target, &mut buf, &ctx);
+        (added || patched || is_deleted_message).then_some((target, buf))
     }))
     .ok()
     .flatten()
@@ -3757,6 +3926,55 @@ mod tests {
     use super::*;
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Address, Offset, Pins, Size};
+
+    #[test]
+    fn patches_edit_groups_of_rows() {
+        fn row(id: &str) -> MenuEntry {
+            let mut entry = MenuEntry([0xff; ENTRY_LIMIT]);
+            entry.0[0..8].copy_from_slice(&2u64.to_le_bytes());
+            let at = ITEM_OFFSET + ITEM_ID_OFFSET;
+            entry.0[at] = id.len() as u8;
+            entry.0[at + 1..at + 1 + id.len()].copy_from_slice(id.as_bytes());
+            entry
+        }
+        fn ids(entries: &[MenuEntry]) -> Vec<String> {
+            entries
+                .iter()
+                .map(|&entry| MenuChild::read(entry).id.unwrap_or_else(|| "-".to_owned()))
+                .collect()
+        }
+        fn patch(children: &mut Vec<Vec<MenuChild>>, _: &extensions::LiveUiContext) {
+            let group = find_group_children_by_child_id(&["copy"], children, true).unwrap();
+            group.retain(|child| child.id.as_deref() != Some("copy-link"));
+            children.retain(|group| group.iter().all(|child| child.id.as_deref() != Some("delete")));
+        }
+        #[allow(clippy::ptr_arg)]
+        fn global(menu: &str, children: &mut Vec<Vec<MenuChild>>, _: &extensions::LiveUiContext) {
+            if menu == "test-menu" {
+                children.reverse();
+            }
+        }
+
+        let menu = [
+            row("reply"),
+            separator_entry(),
+            row("copy-link"),
+            row("copy-id"),
+            separator_entry(),
+            row("delete"),
+        ];
+        let mut entries = menu.to_vec();
+        let ctx = extensions::LiveUiContext::default();
+        add_context_menu_patch(&["test-menu"], patch);
+        add_context_menu_patch(&["test-menu"], patch);
+        add_global_context_menu_patch(global);
+        assert!(patch_menu("test-menu", &mut entries, &ctx));
+        assert_eq!(ids(&entries), ["copy-id", "-", "reply"]);
+        assert_eq!(remove_context_menu_patch(&["test-menu", "other"], patch), [true, false]);
+        assert!(remove_global_context_menu_patch(global));
+        assert!(!remove_global_context_menu_patch(global));
+        assert!(!patch_menu("test-menu", &mut entries, &ctx));
+    }
 
     #[test]
     fn classifies_context_menu_targets() {
