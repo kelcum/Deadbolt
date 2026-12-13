@@ -401,15 +401,9 @@ static CTOR: extern "C" fn() = {
             path.file_name().is_some_and(|name| {
                 name == "discord-phoenix"
                     || name == "DiscordDevelopment"
-                    || std::fs::File::open(path.with_file_name("discord-packaging.json"))
-                        .ok()
-                        .and_then(|file| {
-                            serde_json::from_reader::<_, serde_json::Value>(std::io::BufReader::new(file.take(1 << 20)))
-                                .ok()
-                        })
-                        .is_some_and(|packaging| {
-                            packaging["runtime_executable"].as_str().is_some_and(|exe| name == exe)
-                        })
+                    || path.parent().is_some_and(|build| {
+                        patches::repatch::packaging::runtime_executable(build).is_ok_and(|exe| exe == path)
+                    })
             })
         }) {
             return;

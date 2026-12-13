@@ -17,7 +17,7 @@ extern "system" {
     fn GetFinalPathNameByHandleW(h: *mut c_void, buf: *mut u16, len: u32, flags: u32) -> u32;
 }
 
-use super::repatch::pe::APP_DIR;
+use super::repatch::load_config::{DependentFlags, FileOffset};
 const PAGE_READONLY: u32 = 0x02;
 const PAGE_WRITECOPY: u32 = 0x08;
 
@@ -46,9 +46,12 @@ static EXE_NAME: OnceLock<String> = OnceLock::new();
 
 // DependentLoadFlags file offset in Discord.exe and its value before our patch, or
 // None if the file is not patched (signature intact, nothing to spoof).
-fn original_flags() -> Option<(u64, u16)> {
-    let flags = super::repatch::pe::load_flags(&std::env::current_exe().ok()?)?;
-    (flags.value & APP_DIR != 0).then_some((flags.offset, flags.value & !APP_DIR))
+fn original_flags() -> Option<(FileOffset, DependentFlags)> {
+    let flags = super::repatch::load_config::load_flags(&std::env::current_exe().ok()?)?;
+    flags
+        .value
+        .allows_app_dir()
+        .then_some((flags.offset, flags.value.without_app_dir()))
 }
 
 fn is_discord_exe(handle: *mut c_void) -> bool {
@@ -170,11 +173,11 @@ extern "system" fn map_view_detour(
         };
         if start <= off && off + 2 <= start.saturating_add(size) {
             let addr = unsafe { *base } as usize + (off - start) as usize;
-            let orig_val = ORIGINAL_FLAGS.load(Ordering::Relaxed) as u16;
+            let original = DependentFlags(ORIGINAL_FLAGS.load(Ordering::Relaxed) as u16);
             // Verify the mapped bytes match the patched host flags before modifying copy-on-write memory.
             let current = unsafe { (addr as *const u16).read_unaligned() };
-            if current == (orig_val | APP_DIR) {
-                let bytes = orig_val.to_le_bytes();
+            if current == original.with_app_dir().0 {
+                let bytes = original.0.to_le_bytes();
                 // SAFETY: the view is copy-on-write, so this restores the original flags
                 // in a private page copy; both bytes are inside the view.
                 unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, 2) };
@@ -196,8 +199,8 @@ pub fn install() -> String {
         return "krisp: could not name the host exe".to_owned();
     };
     let _ = EXE_NAME.set(name);
-    FLAGS_OFFSET.store(off, Ordering::Relaxed);
-    ORIGINAL_FLAGS.store(orig as u32, Ordering::Relaxed);
+    FLAGS_OFFSET.store(off.0, Ordering::Relaxed);
+    ORIGINAL_FLAGS.store(u32::from(orig.0), Ordering::Relaxed);
 
     let nt: Vec<u16> = "ntdll.dll".encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: a null-terminated module name; ntdll is always loaded.
@@ -219,7 +222,10 @@ pub fn install() -> String {
         ])
     } {
         Ok(()) => {
-            format!("krisp: section-hash spoof installed (flags {orig:#06x} at {off:#x})")
+            format!(
+                "krisp: section-hash spoof installed (flags {:#06x} at {:#x})",
+                orig.0, off.0
+            )
         }
         Err((idx, err)) => format!("krisp: hook {idx} failed: {err}"),
     }

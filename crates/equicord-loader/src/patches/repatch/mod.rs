@@ -10,10 +10,13 @@ use crate::log;
 
 #[cfg(target_os = "linux")]
 mod elf;
+#[cfg(windows)]
+pub mod load_config;
 #[cfg(target_os = "macos")]
 mod macho;
+pub mod packaging;
 #[cfg(windows)]
-pub mod pe;
+mod pe;
 
 #[cfg(target_os = "linux")]
 use elf::patch;
@@ -25,7 +28,6 @@ use pe::patch;
 const POLL: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(60);
 const RECORD_MAX: u64 = 4 << 10;
-const PACKAGING_MAX: u64 = 1 << 20;
 
 pub enum Patched {
     Now,
@@ -99,16 +101,7 @@ fn repatch(root: &Path, running: &Path, record: &Path, lib: &Path) -> Result<Opt
     if dir == running {
         return Ok(None);
     }
-    let packaging = dir.join("discord-packaging.json");
-    let runtime = serde_json::from_str::<serde_json::Value>(&read_bounded(&packaging, PACKAGING_MAX)?)
-        .ok()
-        .and_then(|packaging| packaging["runtime_executable"].as_str().map(str::to_owned))
-        .filter(|name| !name.is_empty() && name != ".." && !name.contains(['/', '\\']))
-        .ok_or_else(|| format!("{} has no usable runtime_executable", packaging.display()))?;
-    let exe = match runtime.strip_suffix(".app") {
-        Some(name) => dir.join(&runtime).join("Contents/MacOS").join(name),
-        None => dir.join(&runtime),
-    };
+    let exe = packaging::runtime_executable(&dir).map_err(|err| err.to_string())?;
     if !exe.is_file() {
         return Err(format!("{} is missing", exe.display()));
     }
@@ -173,7 +166,10 @@ mod tests {
         );
         assert_eq!(
             outcome,
-            Err(format!("{} has no usable runtime_executable", packaging.display()))
+            Err(format!(
+                "{} names a runtime_executable outside its folder: \"../DiscordCanary.exe\"",
+                packaging.display()
+            ))
         );
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -189,7 +185,11 @@ mod tests {
             r#"{"channel":"canary","runtime_executable":"DiscordCanary.exe"}"#,
         )
         .unwrap();
-        std::fs::write(dir.join("DiscordCanary.exe"), pe::tests::discord_exe(0x0800)).unwrap();
+        std::fs::write(
+            dir.join("DiscordCanary.exe"),
+            load_config::tests::discord_exe(load_config::tests::BUILD, 0x3010, 0x0800),
+        )
+        .unwrap();
         std::fs::write(root.join("lib"), b"loader bytes").unwrap();
         let record = root.join("install-state/phoenix.toml");
         let running = root.join("phoenix-2.0.1");
@@ -203,6 +203,37 @@ mod tests {
         );
         assert_eq!(std::fs::read(dir.join("version.dll")).unwrap(), b"loader bytes");
         assert_eq!(repatch(&root, &running, &record, &root.join("lib")), Ok(None));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_runtime_executable_inside_a_bundle_is_patched() {
+        let root = root_with("bundle", "next = \"2.0.2\"\n");
+        let dir = root.join("phoenix-2.0.2");
+        let exe = dir.join("Discord Canary.app/Contents/MacOS/Discord Canary");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(
+            dir.join("discord-packaging.json"),
+            r#"{"runtime_executable":"Discord Canary.app/Contents/MacOS/Discord Canary"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &exe,
+            load_config::tests::discord_exe(load_config::tests::BUILD, 0x3010, 0x0800),
+        )
+        .unwrap();
+        std::fs::write(root.join("lib"), b"loader bytes").unwrap();
+
+        assert_eq!(
+            repatch(
+                &root,
+                &root.join("phoenix-2.0.1"),
+                &root.join("install-state/phoenix.toml"),
+                &root.join("lib")
+            ),
+            Ok(Some(format!("repatch: patched {}", exe.display())))
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
