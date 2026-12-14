@@ -9,6 +9,7 @@ use super::locate::functions_referencing;
 #[cfg(any(test, target_arch = "x86_64"))]
 use super::locate::x86_entry;
 use crate::api::settings_model;
+use crate::components::settings::tabs::cloud;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
@@ -185,7 +186,24 @@ fn is_media_url(url: &str) -> bool {
     .any(|ext| path.ends_with(ext))
 }
 
-fn should_block_middle_click_url(url_ptr: *const u8, url_len: usize) -> bool {
+// The cloud's authorization waits for its redirect here.
+pub fn catches_urls() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    let tramp = &OPEN_URL_TRAMP;
+    #[cfg(target_arch = "aarch64")]
+    let tramp = &MAC_OPEN_URL_TRAMP;
+    tramp.load(Ordering::Acquire) != 0
+}
+
+fn should_block_url(url_ptr: *const u8, url_len: usize) -> bool {
+    let url = if !url_ptr.is_null() && url_len > 0 && url_len <= 16_384 {
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(url_ptr, url_len) }).unwrap_or("")
+    } else {
+        ""
+    };
+    if cloud::take_redirect(url) {
+        return true;
+    }
     if !settings_model::get_or("plugins.MiddleClickTweaks.enabled", false) {
         return false;
     }
@@ -212,11 +230,6 @@ fn should_block_middle_click_url(url_ptr: *const u8, url_len: usize) -> bool {
         let _ = threshold;
         return false;
     }
-    let url = if !url_ptr.is_null() && url_len > 0 && url_len <= 16_384 {
-        std::str::from_utf8(unsafe { std::slice::from_raw_parts(url_ptr, url_len) }).unwrap_or("")
-    } else {
-        ""
-    };
     match scope.as_str() {
         "both" => true,
         "media" => is_media_url(url),
@@ -227,7 +240,7 @@ fn should_block_middle_click_url(url_ptr: *const u8, url_len: usize) -> bool {
 
 #[cfg(target_arch = "aarch64")]
 extern "C" fn mac_open_url_detour(platform: *const c_void, url_ptr: *const u8, url_len: usize) {
-    if should_block_middle_click_url(url_ptr, url_len) {
+    if should_block_url(url_ptr, url_len) {
         return;
     }
     let orig = MAC_OPEN_URL_TRAMP.load(Ordering::Acquire);
@@ -237,7 +250,7 @@ extern "C" fn mac_open_url_detour(platform: *const c_void, url_ptr: *const u8, u
 
 #[cfg(target_arch = "aarch64")]
 extern "C" fn platform_open_url_detour(this: *const c_void, url_ptr: *const u8, url_len: usize) -> *mut c_void {
-    if should_block_middle_click_url(url_ptr, url_len) {
+    if should_block_url(url_ptr, url_len) {
         return std::ptr::null_mut();
     }
     let orig = PLATFORM_OPEN_URL_TRAMP.load(Ordering::Acquire);
@@ -332,7 +345,7 @@ extern "Rust" fn dispatch_event_detour(window: *mut c_void, event: *const u8, cx
 extern "C-unwind" fn open_target_detour(target: *const usize) -> usize {
     // SAFETY: target is the String open_target opens: capacity, pointer, length.
     let (url_ptr, url_len) = unsafe { (target.add(1).read() as *const u8, target.add(2).read()) };
-    if should_block_middle_click_url(url_ptr, url_len) {
+    if should_block_url(url_ptr, url_len) {
         return 0;
     }
     // SAFETY: set before the entry is patched.
@@ -343,7 +356,7 @@ extern "C-unwind" fn open_target_detour(target: *const usize) -> usize {
 
 #[cfg(target_arch = "x86_64")]
 extern "C-unwind" fn open_url_detour(platform: *const c_void, url_ptr: *const u8, url_len: usize) {
-    if should_block_middle_click_url(url_ptr, url_len) {
+    if should_block_url(url_ptr, url_len) {
         return;
     }
     // SAFETY: set before the entry is patched.

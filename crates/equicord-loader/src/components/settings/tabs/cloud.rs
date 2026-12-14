@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -11,7 +11,8 @@ use crate::api::rest::{self, Response};
 use crate::api::settings_model::{self, CLOUD_KEYS, CORE_KEYS, Literal, TOGGLES};
 use crate::api::{datastore, gateway, local_net, styles};
 use crate::components::artwork;
-use crate::components::gpui::{self, Ask, Choice, Div, Gpui, SharedString};
+use crate::components::gpui::{Ask, Choice, Div, Gpui, SharedString};
+use crate::patches::middle_click_tweaks;
 use crate::plugin_api::notifications::{self, card::Click};
 use crate::plugin_api::settings;
 use crate::{home, log, plugins};
@@ -100,7 +101,9 @@ type Waiter = Box<dyn FnOnce(bool) + Send>;
 static WAITER: Mutex<Option<Waiter>> = Mutex::new(None);
 type Job = (fn(), bool, Waiter);
 static QUEUE: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
-static CONSENT: Mutex<Option<Grant>> = Mutex::new(None);
+// The authorization Phoenix's authorize page is open for, then with the redirect it opened.
+static AWAITED: Mutex<Option<Grant>> = Mutex::new(None);
+static REDIRECTED: Mutex<Option<(Grant, String)>> = Mutex::new(None);
 static APPLIED: AtomicBool = AtomicBool::new(false);
 static QUIET: AtomicBool = AtomicBool::new(false);
 static USER: Mutex<Option<String>> = Mutex::new(None);
@@ -610,24 +613,40 @@ fn authorize_for(setup: usize, id: String) {
             settings_model::set(AUTHENTICATED, false);
             return report("Setup failed, couldn't get the OAuth configuration.".to_owned());
         };
-        let consent = Ask {
-            title: "Cloud Integration",
-            message: Box::leak(format!("Let {base} see your Discord account?").into_boxed_str()),
-            confirm: "Authorize",
-            action: consented,
-        };
+        if origin(redirect) != Some(base.as_str()) {
+            settings_model::set(AUTHENTICATED, false);
+            return report("Authorization redirect did not match the configured cloud backend.".to_owned());
+        }
+        if !middle_click_tweaks::catches_urls() {
+            return report("Setup failed, the authorization redirect cannot be caught on this build.".to_owned());
+        }
+        let link = format!(
+            "discord://-/oauth2/authorize?client_id={}&response_type=code&redirect_uri={}&scope=identify",
+            escape(client),
+            escape(redirect)
+        );
         let grant = Grant {
             setup,
             base,
             id,
-            client: client.to_owned(),
             redirect: redirect.to_owned(),
+            since: Instant::now(),
         };
-        *CONSENT.lock().unwrap_or_else(|err| err.into_inner()) = Some(grant);
-        match gpui::ask(Box::leak(Box::new(consent))) {
-            true => finish(),
-            false => report("Setup failed, the authorization dialog could not be opened.".to_owned()),
-        }
+        *AWAITED.lock().unwrap_or_else(|err| err.into_inner()) = Some(grant);
+        // A second Phoenix hands the link to this one, which opens its own authorize page.
+        std::thread::spawn(move || {
+            let handed = std::env::current_exe().and_then(|exe| {
+                std::process::Command::new(exe)
+                    .env_remove("LD_PRELOAD")
+                    .env_remove("DYLD_INSERT_LIBRARIES")
+                    .args(["--url", "--", &link])
+                    .status()
+            });
+            if let Err(err) = handed {
+                notifications::show(format!("Setup failed: {err}"));
+            }
+        });
+        finish();
     });
 }
 
@@ -635,63 +654,52 @@ struct Grant {
     setup: usize,
     base: String,
     id: String,
-    client: String,
     redirect: String,
+    since: Instant,
 }
 
-fn consented() {
-    submit(authorize_consented, false, Box::new(|_| {}));
+// True for the redirect the authorize page opens, which then stays out of the browser.
+pub fn take_redirect(url: &str) -> bool {
+    let mut awaited = AWAITED.lock().unwrap_or_else(|err| err.into_inner());
+    let Some(grant) = awaited.take_if(|grant| {
+        grant.since.elapsed() < Duration::from_secs(600)
+            && url
+                .strip_prefix(&grant.redirect)
+                .is_some_and(|query| query.starts_with('?'))
+    }) else {
+        return false;
+    };
+    drop(awaited);
+    *REDIRECTED.lock().unwrap_or_else(|err| err.into_inner()) = Some((grant, url.to_owned()));
+    submit(redeem, false, Box::new(|_| {}));
+    true
 }
 
-fn authorize_consented() {
+fn redeem() {
     if !begin() {
         return;
     }
-    let Some(grant) = CONSENT.lock().unwrap_or_else(|err| err.into_inner()).take() else {
+    let Some((grant, location)) = REDIRECTED.lock().unwrap_or_else(|err| err.into_inner()).take() else {
         return finish();
     };
-    let Grant {
-        setup,
-        base,
-        id,
-        client,
-        redirect,
-    } = grant;
+    let Grant { setup, base, id, .. } = grant;
     if SETUP.load(Ordering::Acquire) != setup {
         return finish();
     }
-    let path = format!(
-        "/oauth2/authorize?client_id={}&response_type=code&redirect_uri={}&scope=identify",
-        escape(&client),
-        escape(&redirect)
-    );
-    let body = json!({ "permissions": "0", "authorize": true, "integration_type": 0 });
-    let request = json!({ "method": "POST", "path": path, "body": body });
-    rest::send(&request.to_string(), move |result| {
-        let location = match result {
-            Ok(response) if response.status == 200 => json(&response)["location"].as_str().map(str::to_owned),
-            Ok(response) => return report(format!("Discord refused the authorization ({}).", response.status)),
-            Err(err) => return report(format!("Setup failed: {err}")),
+    if !location.contains("code=") {
+        return settle("Authorization was cancelled.".to_owned());
+    }
+    let request = json!({ "method": "GET", "path": location, "headers": { "Accept": "application/json" } });
+    rest::external(&request, move |result| {
+        let data = result.map(|response| json(&response)).unwrap_or_default();
+        let Some(secret) = data["secret"].as_str() else {
+            let reason = brief(data["error"].as_str().unwrap_or("no secret returned"));
+            return report(format!("Setup failed: {reason}."));
         };
-        let Some(location) = location else {
-            return report("Discord returned no authorization.".to_owned());
-        };
-        if origin(&location) != Some(base.as_str()) {
-            settings_model::set(AUTHENTICATED, false);
-            return report("Authorization redirect did not match the configured cloud backend.".to_owned());
+        if !save(|state| state["secrets"][format!("{base}:{id}")] = Value::from(secret)) {
+            return report("Setup failed, the cloud secret could not be saved.".to_owned());
         }
-        let request = json!({ "method": "GET", "path": location, "headers": { "Accept": "application/json" } });
-        rest::external(&request, move |result| {
-            let data = result.map(|response| json(&response)).unwrap_or_default();
-            let Some(secret) = data["secret"].as_str() else {
-                let reason = brief(data["error"].as_str().unwrap_or("no secret returned"));
-                return report(format!("Setup failed: {reason}."));
-            };
-            if !save(|state| state["secrets"][format!("{base}:{id}")] = Value::from(secret)) {
-                return report("Setup failed, the cloud secret could not be saved.".to_owned());
-            }
-            connect(setup);
-        });
+        connect(setup);
     });
 }
 
@@ -1561,6 +1569,45 @@ pub fn render(g: &Gpui) -> Div {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+
+    #[test]
+    fn the_awaited_redirect_is_redeemed_and_nothing_else_is_taken() {
+        let _home = crate::api::settings_model::tests::Home::new("redirect");
+        crate::api::rest::set_test_mock(Some(|_: &Value| {
+            Ok(crate::api::rest::Response {
+                status: 200,
+                text: r#"{"secret":"made-up-secret"}"#.to_owned(),
+                bytes: Vec::new(),
+                headers: Default::default(),
+            })
+        }));
+        let redirect = "https://cloud.equicord.org/v1/oauth/callback";
+        let awaited = || super::Grant {
+            setup: super::SETUP.load(std::sync::atomic::Ordering::Acquire),
+            base: "https://cloud.equicord.org".to_owned(),
+            id: "1".to_owned(),
+            redirect: redirect.to_owned(),
+            since: std::time::Instant::now(),
+        };
+        let secret = || super::state()["secrets"]["https://cloud.equicord.org:1"].clone();
+
+        *super::AWAITED.lock().unwrap() = Some(awaited());
+        for other in [
+            redirect.to_owned(),
+            format!("{redirect}s?code=1"),
+            "https://example.com/v1/oauth/callback?code=1".to_owned(),
+        ] {
+            assert!(!super::take_redirect(&other), "{other}");
+        }
+        assert!(super::take_redirect(&format!("{redirect}?error=access_denied")));
+        assert!(!super::take_redirect(&format!("{redirect}?code=1")));
+        assert_eq!(secret(), Value::Null);
+
+        *super::AWAITED.lock().unwrap() = Some(awaited());
+        assert!(super::take_redirect(&format!("{redirect}?code=1")));
+        crate::api::rest::clear_test_mock();
+        assert_eq!(secret(), "made-up-secret");
+    }
 
     #[test]
     fn base64_round_trips() {
