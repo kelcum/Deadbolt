@@ -68,7 +68,7 @@ function notify(text: string, userId?: string, iconUrl?: string) {
     const user = userId && users.get(userId);
     const icon = iconUrl ?? (user && user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : undefined);
     notifications.show({ title: "Relationship Notifier", body: text, icon });
-    if (settings.store.notices) notices.show({ type: "warning", message: text });
+    if (settings.store.notices) notices.show({ message: text, color: "WARNING" });
 }
 
 function save() {

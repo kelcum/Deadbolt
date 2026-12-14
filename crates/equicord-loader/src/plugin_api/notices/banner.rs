@@ -1,12 +1,9 @@
 //! Live native top-of-workspace notice banner hook for `crate::plugin_api::notices`.
 //!
 //! Hooks Phoenix's `render_live_global_banner` provider (located via the unique
-//! `"live-global-banner-"` string anchor — zero hex byte patterns). When
-//! Phoenix has no active global banner of its own (`Option<AnyElement>::None`)
-//! and a plugin has queued a notice via `equicord.notices.show(...)`, we render
-//! a native GPUI banner bar with color-coded severity, message text, an action
-//! button (dispatching `equicord:notice-action`), and a Dismiss button. Builds without the
-//! live banner get the same bar as their only frame notice when Phoenix shows none.
+//! `"live-global-banner-"` string anchor). While a plugin has a notice queued it takes the
+//! place of Phoenix's own banner, which stays mounted but hidden. Builds without the live
+//! banner get the same bar as their only frame notice.
 
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -119,11 +116,13 @@ fn on_notice_dismiss(id: &'static str) {
     crate::plugin_api::notices::dismiss(id);
 }
 
-fn banner_bg(kind: &str) -> [f32; 4] {
-    match kind.to_ascii_uppercase().as_str() {
-        "DANGER" | "CRITICAL" | "ERROR" => [0.997, 0.71, 0.45, 1.0],
-        "WARNING" | "WARN" => [0.105, 0.78, 0.40, 1.0],
-        "SUCCESS" => [0.388, 0.58, 0.34, 1.0],
+fn banner_bg(color: &str) -> [f32; 4] {
+    match color {
+        "DANGER" => [0.997, 0.71, 0.45, 1.0],
+        "WARNING" => [0.105, 0.78, 0.40, 1.0],
+        "INFO" => [0.556, 0.90, 0.40, 1.0],
+        "STREAMER_MODE" => [0.728, 0.47, 0.40, 1.0],
+        "SPOTIFY" => [0.392, 0.73, 0.42, 1.0],
         _ => [0.653, 0.76, 0.56, 1.0],
     }
 }
@@ -132,36 +131,36 @@ extern "C" fn eq_global_banner_post(out: *mut [u64; 4], _app: *mut c_void) {
     if out.is_null() || !gpui::is_ready() {
         return;
     }
-    // Respect Phoenix's own live global banner when present (`out[0] != 0` => Some(AnyElement)).
-    // SAFETY: `out` is the caller's valid 32-byte `Option<AnyElement>` sret slot initialized by original.
-    let existing = unsafe { (*out)[0] };
-    if existing != 0 {
-        return;
-    }
     let Some(notice) = crate::plugin_api::notices::current_notice() else {
         return;
     };
-    // SAFETY: `out` is an `Option<AnyElement>` slot currently holding `None`; writing a valid
-    // 32-byte `AnyElement` (non-null first word) populates `Some(AnyElement)`.
-    Gpui.into_any(notice_bar(&notice), out.cast());
+    let mut bar = notice_bar(&notice);
+    // SAFETY: `out` is the caller's `Option<AnyElement>` slot, initialized by the original.
+    // A banner in it (non-null first word) is moved into the bar before the slot is rewritten.
+    unsafe {
+        if (*out)[0] != 0 {
+            bar = hide(bar, &[out.read()]);
+        }
+    }
+    Gpui.into_any(bar, out.cast());
+}
+
+fn hide(bar: Div, elements: &[[u64; 4]]) -> Div {
+    let g = Gpui;
+    let mut hidden = g.style(g.div(), |style| style.put(style.layout.display, 3u8));
+    for &element in elements {
+        hidden = g.push_any(hidden, element);
+    }
+    g.child(bar, hidden)
 }
 
 fn notice_bar(notice: &crate::plugin_api::notices::Notice) -> Div {
     let g = Gpui;
-    let bg = banner_bg(&notice.kind);
-    let trimmed_msg = notice.message.trim();
-    let label = intern(if trimmed_msg.is_empty() {
-        &notice.owner
-    } else {
-        trimmed_msg
-    });
-    let trimmed_btn = notice.button_text.trim();
-    let action_label = if trimmed_btn.is_empty() {
-        "OK"
-    } else {
-        intern(trimmed_btn)
-    };
+    let bg = banner_bg(&notice.color);
+    let label = intern(&notice.message);
+    let action_label = intern(&notice.button_text);
     let action_id = intern(&notice.id);
+    let dismiss_id = intern(&format!("dismiss:{}", notice.id));
 
     let bar = g.style(g.flex(g.div()), |style| {
         style.width(1.0);
@@ -178,17 +177,26 @@ fn notice_bar(notice: &crate::plugin_api::notices::Notice) -> Div {
     });
     let bar = g.child(bar, msg);
 
-    let mut actions = g.style(g.flex(g.div()), |style| {
-        style.flex_shrink(0.0);
-        style.px::<2>(style.layout.gap, 6.0);
-        style.put(style.layout.align_items, 4u8);
+    let bar = g.button_for_with(bar, action_id, action_label, 1, 0, false, on_notice_action);
+
+    let close = g.slot_icon_button(
+        dismiss_id,
+        "Dismiss",
+        "icons/XSmall.svg",
+        24.0,
+        16.0,
+        4.0,
+        [0.0, 0.0, 1.0, 0.7],
+        [0.0, 0.0, 1.0, 1.0],
+        None,
+        on_notice_dismiss_arg,
+    );
+    let corner = g.style(g.div(), |style| {
+        style.put(style.layout.position, 1u8);
+        style.px::<1>(style.layout.inset, 6.0);
+        style.px::<1>(style.layout.inset + 8, 8.0);
     });
-    actions = g.button_for_with(actions, action_id, action_label, 1, 0, false, on_notice_action);
-    if !action_label.eq_ignore_ascii_case("dismiss") {
-        let dismiss_id = intern(&format!("dismiss:{}", notice.id));
-        actions = g.button_for_with(actions, dismiss_id, "Dismiss", 1, 0, false, on_notice_dismiss_arg);
-    }
-    g.child(bar, actions)
+    g.child(bar, g.child(corner, close))
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -198,12 +206,14 @@ fn frame_notices_post(out: *mut FrameNotices) {
     }
     // SAFETY: the original initialized `out`, a `Vec<AnyElement>` followed by its shown flag.
     let notices = unsafe { &mut *out };
-    if notices.len != 0 {
-        return;
-    }
     let Some(notice) = crate::plugin_api::notices::current_notice() else {
         return;
     };
+    let mut bar = notice_bar(&notice);
+    if notices.len != 0 {
+        // SAFETY: the Vec holds `len` initialized elements, moved into the bar before the reset.
+        bar = hide(bar, unsafe { std::slice::from_raw_parts(notices.ptr, notices.len) });
+    }
     if notices.cap == 0 {
         let ptr = gpui::allocate(8, size_of::<[u64; 4]>()).cast::<[u64; 4]>();
         if ptr.is_null() {
@@ -212,7 +222,7 @@ fn frame_notices_post(out: *mut FrameNotices) {
         notices.ptr = ptr;
         notices.cap = 1;
     }
-    Gpui.into_any(notice_bar(&notice), notices.ptr.cast());
+    Gpui.into_any(bar, notices.ptr.cast());
     notices.len = 1;
     notices.shown = true;
 }

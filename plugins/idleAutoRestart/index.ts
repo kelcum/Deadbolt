@@ -36,10 +36,11 @@ function checkIdle(): void {
     if (Date.now() - lastActivity >= idleMs) {
         notifiedForCurrentIdle = true;
         activeNoticeId = notices.show({
-            type: "INFO",
+            color: "INFO",
             message: `IdleAutoRestart: idle for ${settings.store.idleMinutes} minute(s). Please restart Phoenix when ready.`,
             buttonText: "Dismiss",
-            onOkClick() {
+            callback({ dismiss }) {
+                dismiss();
                 activeNoticeId = null;
                 recordActivity();
             },

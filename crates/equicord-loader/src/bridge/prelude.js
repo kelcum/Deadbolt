@@ -1653,16 +1653,14 @@
             });
         })(),
         notices: (() => {
+            const NoticeColors = Object.freeze(Object.fromEntries(["DEFAULT", "NEUTRAL", "BRAND", "WARNING", "DANGER", "INFO", "STREAMER_MODE", "CUSTOM", "SPOTIFY", "PREMIUM_TIER_0", "PREMIUM_TIER_1", "PREMIUM_TIER_2"].map(key => [key, key])));
             return Object.freeze({
-                show(def) {
-                    const raw = typeof def === "string" ? { message: def } : (def ?? {});
-                    const onOkClick = typeof raw.onOkClick === "function"
-                        ? raw.onOkClick
-                        : (typeof raw.onClick === "function" ? raw.onClick : null);
-                    const { onOkClick: _a, onClick: _b, ...payload } = raw;
+                NoticeColors,
+                show(def, buttonText, onOkClick) {
+                    const { callback, ...payload } = typeof def === "string" ? { message: def, buttonText, callback: onOkClick } : (def ?? {});
                     const res = JSON.parse(host.noticeOp("show", JSON.stringify(payload)));
                     if (res.error !== undefined) throw new Error(res.error);
-                    if (onOkClick && res.id) {
+                    if (res.id) {
                         const id = String(res.id);
                         let unsubAction = null;
                         let unsubDismiss = null;
@@ -1673,10 +1671,13 @@
                             unsubDismiss = null;
                             noticeCallbacks.delete(id);
                         };
+                        const dismiss = () => {
+                            host.noticeOp("dismiss", JSON.stringify({ id }));
+                        };
                         unsubAction = listen("after")("equicord:notice-action", event => {
                             if (!event || String(event.id) !== id) return;
-                            cleanup();
-                            guard(`notice:${id}`, () => onOkClick(event));
+                            if (typeof callback !== "function") return dismiss();
+                            guard(`notice:${id}`, () => callback({ event, dismiss }));
                         });
                         unsubDismiss = listen("after")("equicord:notice-dismiss", event => {
                             if (!event || String(event.id) !== id) return;

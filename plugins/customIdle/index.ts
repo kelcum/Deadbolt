@@ -119,10 +119,9 @@ definePlugin({
                         notices.list().some(n => n.message === BACK_ONLINE_MESSAGE);
                     if (!remainNoticeId && !alreadyQueued) {
                         remainNoticeId = notices.show({
-                            type: "GENERIC",
                             message: BACK_ONLINE_MESSAGE,
                             buttonText: "Exit idle",
-                            onOkClick: () => confirmBackOnline(),
+                            callback: () => confirmBackOnline(),
                         });
                     }
                     return d;

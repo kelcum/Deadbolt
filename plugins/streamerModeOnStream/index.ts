@@ -21,10 +21,10 @@ function setStreaming(active: boolean): void {
     if (active) {
         if (noticeId) notices.dismiss(noticeId);
         noticeId = notices.show({
-            type: "STREAMER_MODE",
+            color: "STREAMER_MODE",
             message: "Streamer Mode enabled while you are streaming.",
             buttonText: "Dismiss",
-            onClick() {
+            callback() {
                 if (noticeId) {
                     notices.dismiss(noticeId);
                     noticeId = null;

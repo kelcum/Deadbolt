@@ -55,10 +55,11 @@ async function checkForNewPlugins(): Promise<void> {
             + (newlyDiscovered.length > 5 ? ` (+${newlyDiscovered.length - 5} more)` : "");
         const mergedKnown = Array.from(new Set([...saved, ...current])).sort((a, b) => a.localeCompare(b));
         noticeId = notices.show({
-            type: "INFO",
+            color: "INFO",
             message: `${newlyDiscovered.length} new Equicord plugin${newlyDiscovered.length === 1 ? "" : "s"} detected: ${preview}`,
             buttonText: "View & Continue",
-            onOkClick() {
+            callback({ dismiss }) {
+                dismiss();
                 ui.modals.alert(
                     `New Plugins (${newlyDiscovered.length})`,
                     `New plugins detected since your last visit:\n\n${newlyDiscovered.map(p => `• ${p}`).join("\n")}`,

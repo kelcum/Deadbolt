@@ -5056,7 +5056,7 @@ fn gateway_send_ui_extensions_notices_styles_and_message_updater_work_end_to_end
                 equicord.ui.contextMenus.add("message", { id: "copy-id", label: "Copy ID" });
                 equicord.ui.chatButtons.add("silent-toggle", { label: "Silent" });
                 equicord.ui.userArea.add("fake-deafen", { label: "Fake Deafen" });
-                const noticeId = equicord.notices.show({ type: "INFO", message: "Backend ready", buttonText: "Nice" });
+                const noticeId = equicord.notices.show({ color: "INFO", message: "Backend ready", buttonText: "Nice" });
                 equicord.styles.setQuickCss("/* quick */ .a { color: #fff; }");
                 equicord.styles.writeTheme("neon", "/* neon */");
                 equicord.styles.register("main-css", ".btn { opacity: 1; }");
@@ -7599,7 +7599,7 @@ const settings = equicord.definePluginSettings({
 });
 equicord.definePlugin({
     name: "BannerChatBarTest",
-    description: "Tests live chat bar onClick and global notice banner onOkClick",
+    description: "Tests live chat bar onClick and global notice banner callback",
     settings,
     start() {
         this._rm = equicord.ui.chatButtons.add("quick-ping", {
@@ -7609,11 +7609,11 @@ equicord.definePlugin({
             },
         });
         equicord.notices.show({
-            type: "WARNING",
+            color: "WARNING",
             message: "Banner test message",
             buttonText: "Acknowledge",
-            onOkClick: payload => {
-                settings.store.noticeAck = payload.owner + ":" + payload.type;
+            callback: ({ event }) => {
+                settings.store.noticeAck = event.owner + ":" + event.color;
             },
         });
     },
@@ -7649,7 +7649,7 @@ equicord.definePlugin({
     assert_eq!(notice.button_text, "Acknowledge");
     rig.after(
         "equicord:notice-action",
-        &json!({ "id": notice.id, "owner": notice.owner, "type": notice.kind }).to_string(),
+        &json!({ "id": notice.id, "owner": notice.owner, "color": notice.color }).to_string(),
     );
     assert_eq!(
         settings_model::value("plugins.BannerChatBarTest.noticeAck"),

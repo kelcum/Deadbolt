@@ -85,10 +85,9 @@ function checkWaitingChannel(): void {
             activeNoticeId = null;
         }
         const noticeId = notices.show({
-            type: "INFO",
             message: `Hey, someone just left #${ch.name || targetId} and there's a spot for you now!`,
             buttonText: "Join",
-            onOkClick() {
+            callback() {
                 notices.dismiss(noticeId);
                 if (activeNoticeId === noticeId) activeNoticeId = null;
                 joinVoice(ch);
@@ -116,10 +115,9 @@ function promptIfFull(channelId: string): void {
         activeNoticeId = null;
     }
     const noticeId = notices.show({
-        type: "INFO",
         message: `Voice channel ${ch.name || channelId} is full. Wait for a slot?`,
         buttonText: "Wait",
-        onOkClick() {
+        callback() {
             notices.dismiss(noticeId);
             if (activeNoticeId === noticeId) activeNoticeId = null;
             setWaitingChannel(channelId);

@@ -27,10 +27,9 @@ function showRestoreNotice(): void {
     native.showToast?.(`KeepCurrentChannel: last channel was ${label}`);
     if (activeNoticeId) notices.dismiss(activeNoticeId);
     activeNoticeId = notices.show({
-        type: "GENERIC",
         message: `KeepCurrentChannel: return to your previous channel (${label})`,
         buttonText: "Jump",
-        onOkClick() {
+        callback() {
             native.openExternal?.(jumpUrl);
             if (activeNoticeId) {
                 notices.dismiss(activeNoticeId);

@@ -701,10 +701,17 @@ declare namespace Equicord {
         openMenu(id: string, items: UiMenuItem[] | (() => UiMenuItem[]), target?: string): boolean;
     }
 
+    type NoticeColor = "DEFAULT" | "NEUTRAL" | "BRAND" | "WARNING" | "DANGER" | "INFO" | "STREAMER_MODE" | "CUSTOM" | "SPOTIFY" | "PREMIUM_TIER_0" | "PREMIUM_TIER_1" | "PREMIUM_TIER_2";
+
+    interface NoticeCallbackArgs {
+        readonly event: { readonly id: string; readonly owner: string; readonly color: string; };
+        dismiss(): void;
+    }
+
     interface AppNotice {
         readonly id: string;
         readonly owner: string;
-        readonly type: string;
+        readonly color: string;
         readonly message: string;
         readonly buttonText: string;
     }
@@ -845,13 +852,15 @@ declare const equicord: {
     };
     /** Global app notice banner queue (@api/Notices). */
     readonly notices: {
-        show(notice: string | {
-            type?: string;
+        readonly NoticeColors: { readonly [K in Equicord.NoticeColor]: K; };
+        /** The button calls callback, which has to dismiss the notice itself. Without one the button dismisses it. */
+        show(notice: {
             message: string;
             buttonText?: string;
-            onOkClick?: (event: { id: string; owner: string; type: string; }) => void;
-            onClick?: (event: { id: string; owner: string; type: string; }) => void;
+            color?: Equicord.NoticeColor;
+            callback?(args: Equicord.NoticeCallbackArgs): void;
         }): string;
+        show(message: string, buttonText?: string, callback?: (args: Equicord.NoticeCallbackArgs) => void): string;
         pop(): Equicord.AppNotice | undefined;
         dismiss(id: string): boolean;
         current(): Equicord.AppNotice | undefined;
