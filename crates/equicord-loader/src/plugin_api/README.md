@@ -13,12 +13,10 @@
   - desktop notifications are Windows x64 only, show no image and never call onClose
   - hover pause and the close button of a card do not work on Windows
 
-- Themes
-  - fonts and background images are not applied
-
 ### In Progress
 
-- SurfaceClasses by Benjii
+- Themes by thororen
+  - fonts and background images are not applied
 
 ### Needs Tested
 
