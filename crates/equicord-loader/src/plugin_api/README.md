@@ -14,13 +14,7 @@
   - Vencord Buttons submenu in the textarea context menu (not showing yet)
 
 - Notifications
-  - richBody
   - desktop notifications are Windows x64 only, show no image and never call onClose
-  - timeout is a set of presets, not a slider
-  - the log shows relative times and no images
-  - no permission prompt (requestPermission)
-  - bottom right is Windows only, elsewhere cards sit at the top
-  - a card can take a few seconds to appear while Phoenix is idle
 
 - Themes
   - only the colour variables of a theme are applied
@@ -36,8 +30,8 @@
   - action row on Linux and macOS
 - Notifications
   - hover pause
-  - clicking a desktop notification
-  - Linux and macOS
+  - timeout and log limit sliders
+  - bottom right and a card appearing while Phoenix is idle on Linux and macOS
 - Themes
 
 ### Needs Chcked
