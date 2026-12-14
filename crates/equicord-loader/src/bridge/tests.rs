@@ -8069,9 +8069,54 @@ fn data_store_and_settings_sync_round_trip_like_equicord() {
         rig.storage("TestSync")["out"],
         json!({
             "map": [1], "when": 5, "nothing": null, "missing": true,
-            "keys": [7, ["a", 1], "map", "nothing", "own", "when"],
+            "keys": [7, "map", "nothing", "own", "when", ["a", 1]],
             "typed": ["seven", "pair", "none"], "exported": [7, ["a", 1], "map", "nothing", "when"], "unknown": ["yes", "yes"], "css": "CSS missing",
             "direction": "both", "url": "https://cloud.equicord.org/",
+        })
+    );
+}
+
+#[test]
+fn data_store_behaves_like_indexed_db() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestIdb",
+        r#"
+        const { dataStore } = equicord;
+        equicord.definePlugin({ async start() {
+            const store = dataStore.createStore("TestIdb", "values");
+            await store.clear();
+            await dataStore.set("n", 0, store);
+            await Promise.all([store.update("n", n => n + 1), dataStore.update("n", n => n + 1, store)]);
+            await store.set("undefined", undefined);
+            await store.set("values", [NaN, -Infinity, -0, 5n, /a/g, new Uint8Array([1, 2]), undefined, { gone: undefined }]);
+            const [nan, inf, zero, big, regex, bytes, hole, object] = await store.get("values");
+            const order = dataStore.createStore("TestIdb", "order");
+            await order.clear();
+            await order.setMany([["b", 1], [[2], 2], [10, 3], [new Date(1), 4], [2, 5], [[1, "a"], 6]]);
+            equicord.storage.set("out", {
+                n: await dataStore.get("n", store),
+                undefined: [await store.get("undefined") === undefined, (await store.keys()).includes("undefined")],
+                values: [
+                    Number.isNaN(nan), inf === -Infinity, Object.is(zero, -0), big === 5n, String(regex),
+                    bytes instanceof Uint8Array && [...bytes], hole === undefined,
+                    "gone" in object && object.gone === undefined,
+                ],
+                keys: (await order.keys()).map(key => key instanceof Date ? "date" : key),
+                order: await dataStore.values(order),
+            });
+        } });
+        "#,
+    );
+    rig.pump();
+    assert_eq!(
+        rig.storage("TestIdb")["out"],
+        json!({
+            "n": 2,
+            "undefined": [true, true],
+            "values": [true, true, true, true, "/a/g", [1, 2], true, true],
+            "keys": [2, 10, "date", "b", [1, "a"], [2]],
+            "order": [5, 3, 4, 1, 6, 2],
         })
     );
 }

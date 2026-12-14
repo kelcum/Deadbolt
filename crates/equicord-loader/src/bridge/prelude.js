@@ -1367,13 +1367,37 @@
                 if (raw instanceof Map) return { "equicord:Map": [...raw] };
                 if (raw instanceof Set) return { "equicord:Set": [...raw] };
                 if (raw instanceof Date) return { "equicord:Date": raw.getTime() };
+                if (raw instanceof RegExp) return { "equicord:RegExp": [raw.source, raw.flags] };
+                if (raw === undefined) return { "equicord:undefined": true };
+                if (typeof raw === "bigint") return { "equicord:BigInt": String(raw) };
+                if (typeof raw === "number" && (!Number.isFinite(raw) || Object.is(raw, -0))) {
+                    return { "equicord:Number": Object.is(raw, -0) ? "-0" : String(raw) };
+                }
+                if (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)) {
+                    const bytes = ArrayBuffer.isView(raw)
+                        ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+                        : new Uint8Array(raw);
+                    return { "equicord:Binary": [Object.prototype.toString.call(raw).slice(8, -1), Array.from(bytes)] };
+                }
                 return value;
             };
+            // A reviver that returns undefined deletes the property, so the parent puts it back.
+            const missing = Symbol();
             const unpack = (_, value) => {
                 if (value === null || typeof value !== "object") return value;
+                for (const key in value) if (value[key] === missing) value[key] = undefined;
+                if (value["equicord:undefined"] === true) return missing;
                 if (Array.isArray(value["equicord:Map"])) return new Map(value["equicord:Map"]);
                 if (Array.isArray(value["equicord:Set"])) return new Set(value["equicord:Set"]);
                 if (typeof value["equicord:Date"] === "number") return new Date(value["equicord:Date"]);
+                if (Array.isArray(value["equicord:RegExp"])) return new RegExp(...value["equicord:RegExp"]);
+                if (typeof value["equicord:BigInt"] === "string") return BigInt(value["equicord:BigInt"]);
+                if (typeof value["equicord:Number"] === "string") return Number(value["equicord:Number"]);
+                if (Array.isArray(value["equicord:Binary"])) {
+                    const [type, bytes] = value["equicord:Binary"];
+                    const { buffer } = Uint8Array.from(bytes);
+                    return type === "ArrayBuffer" ? buffer : new globalThis[type](buffer);
+                }
                 return value;
             };
             const callStore = (storeName, op, payload) => {
@@ -1393,24 +1417,40 @@
                 return `\u0001${JSON.stringify(key, pack)}`;
             };
             const keyOf = stored => stored.startsWith("\u0001") ? JSON.parse(stored.slice(1), unpack) : stored;
+            // IndexedDB's key order: numbers, dates, strings, arrays.
+            const rank = key => typeof key === "number" ? 0 : key instanceof Date ? 1 : typeof key === "string" ? 2 : 3;
+            const compare = (a, b) => {
+                if (rank(a) !== rank(b)) return rank(a) - rank(b);
+                if (!Array.isArray(a)) return a < b ? -1 : a > b ? 1 : 0;
+                for (let i = 0; i < Math.min(a.length, b.length); i++) {
+                    const order = compare(a[i], b[i]);
+                    if (order) return order;
+                }
+                return a.length - b.length;
+            };
+            const sorted = storeName => callStore(storeName, "entries", {})
+                .map(([key, value]) => [keyOf(key), value])
+                .sort(([a], [b]) => compare(a, b));
             const makeApi = (storeName = null) => Object.freeze({
                 async get(key) {
                     return read(storeName, key);
                 },
                 async set(key, value) {
-                    callStore(storeName, "set", { key: storeKey(key), value: value === undefined ? null : value });
+                    callStore(storeName, "set", { key: storeKey(key), value });
                 },
                 async getMany(keys) {
                     return Array.from(keys, key => read(storeName, key));
                 },
                 async setMany(entries) {
                     callStore(storeName, "setMany", {
-                        entries: Array.from(entries, ([k, v]) => [storeKey(k), v === undefined ? null : v]),
+                        entries: Array.from(entries, ([k, v]) => [storeKey(k), v]),
                     });
                 },
                 async update(key, updater) {
-                    const next = await updater(read(storeName, key));
-                    callStore(storeName, "set", { key: storeKey(key), value: next === undefined ? null : next });
+                    let next = updater(read(storeName, key));
+                    // Awaiting a plain value would let another update read the old one.
+                    if (typeof next?.then === "function") next = await next;
+                    callStore(storeName, "set", { key: storeKey(key), value: next });
                 },
                 async del(key) {
                     callStore(storeName, "del", { key: storeKey(key) });
@@ -1422,18 +1462,22 @@
                     callStore(storeName, "clear", {});
                 },
                 async keys() {
-                    return callStore(storeName, "keys", {}).map(keyOf);
+                    return callStore(storeName, "keys", {}).map(keyOf).sort(compare);
                 },
                 async values() {
-                    return callStore(storeName, "values", {});
+                    return sorted(storeName).map(([, value]) => value);
                 },
                 async entries() {
-                    return callStore(storeName, "entries", {}).map(([key, value]) => [keyOf(key), value]);
+                    return sorted(storeName);
                 },
             });
-            const def = makeApi(null);
+            // Like Equicord, every method also takes a store as one extra last argument.
+            const withStore = api => Object.fromEntries(Object.entries(api).map(([name, method]) => [
+                name,
+                (...args) => ((args.length > method.length && args.pop()) || api)[name](...args),
+            ]));
             return Object.freeze({
-                ...def,
+                ...withStore(makeApi(null)),
                 createStore(dbName, storeName) {
                     return makeApi(`${String(dbName)}__${String(storeName)}`);
                 },

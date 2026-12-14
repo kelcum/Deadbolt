@@ -535,17 +535,17 @@ declare namespace Equicord {
     type DataStoreKey = string | number | Date | DataStoreKey[];
 
     interface DataStoreHandle {
-        get<T = any>(key: DataStoreKey): Promise<T | undefined>;
-        set(key: DataStoreKey, value: any): Promise<void>;
-        getMany<T = any>(keys: DataStoreKey[]): Promise<(T | undefined)[]>;
-        setMany(entries: [DataStoreKey, any][]): Promise<void>;
-        update<T = any>(key: DataStoreKey, updater: (oldValue: T | undefined) => T | Promise<T>): Promise<void>;
-        del(key: DataStoreKey): Promise<void>;
-        delMany(keys: DataStoreKey[]): Promise<void>;
-        clear(): Promise<void>;
-        keys<K extends DataStoreKey = string>(): Promise<K[]>;
-        values<T = any>(): Promise<T[]>;
-        entries<T = any, K extends DataStoreKey = string>(): Promise<[K, T][]>;
+        get<T = any>(key: DataStoreKey, customStore?: DataStoreHandle): Promise<T | undefined>;
+        set(key: DataStoreKey, value: any, customStore?: DataStoreHandle): Promise<void>;
+        getMany<T = any>(keys: DataStoreKey[], customStore?: DataStoreHandle): Promise<(T | undefined)[]>;
+        setMany(entries: [DataStoreKey, any][], customStore?: DataStoreHandle): Promise<void>;
+        update<T = any>(key: DataStoreKey, updater: (oldValue: T | undefined) => T | Promise<T>, customStore?: DataStoreHandle): Promise<void>;
+        del(key: DataStoreKey, customStore?: DataStoreHandle): Promise<void>;
+        delMany(keys: DataStoreKey[], customStore?: DataStoreHandle): Promise<void>;
+        clear(customStore?: DataStoreHandle): Promise<void>;
+        keys<K extends DataStoreKey = string>(customStore?: DataStoreHandle): Promise<K[]>;
+        values<T = any>(customStore?: DataStoreHandle): Promise<T[]>;
+        entries<T = any, K extends DataStoreKey = string>(customStore?: DataStoreHandle): Promise<[K, T][]>;
     }
 
     interface NotificationData {

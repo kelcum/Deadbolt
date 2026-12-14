@@ -12,6 +12,8 @@ mod utils;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::utils::image::Image;
@@ -423,6 +425,15 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
 }
 
 fn attach() {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
+        }
+        ATTACHED.store(std::process::id(), Ordering::Relaxed);
+        // SAFETY: atexit comes from the C runtime every target links, and the callback takes no arguments.
+        unsafe { atexit(flush_stores) };
+    }
     if let Err(panic) = std::panic::catch_unwind(on_attach) {
         let why = panic_text(panic.as_ref());
         std::thread::spawn(move || {
@@ -433,6 +444,46 @@ fn attach() {
     }
 }
 
+#[cfg(unix)]
+static ATTACHED: AtomicU32 = AtomicU32::new(0);
+
+// A forked child keeps the stores but not the threads, only the process that attached writes them.
+#[cfg(unix)]
+extern "C" fn flush_stores() {
+    if ATTACHED.load(Ordering::Relaxed) == std::process::id() {
+        api::datastore::flush();
+    }
+}
+
+// Phoenix quits with _exit, which skips atexit.
+#[cfg(all(target_os = "linux", not(test)))]
+#[unsafe(no_mangle)]
+pub extern "C" fn _exit(status: std::ffi::c_int) -> ! {
+    unsafe extern "C" {
+        fn syscall(number: std::ffi::c_long, ...) -> std::ffi::c_long;
+    }
+    const EXIT_GROUP: std::ffi::c_long = if cfg!(target_arch = "aarch64") { 94 } else { 231 };
+    flush_stores();
+    // SAFETY: exit_group takes only the status.
+    unsafe { syscall(EXIT_GROUP, status) };
+    std::process::abort()
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+#[used]
+#[unsafe(link_section = "__DATA,__interpose")]
+static EXIT_INTERPOSE: [unsafe extern "C" fn(std::ffi::c_int) -> !; 2] = {
+    unsafe extern "C" {
+        fn _exit(status: std::ffi::c_int) -> !;
+    }
+    unsafe extern "C" fn flush_then_exit(status: std::ffi::c_int) -> ! {
+        flush_stores();
+        // SAFETY: dyld does not interpose the calls of the image that declares the pair.
+        unsafe { _exit(status) }
+    }
+    [flush_then_exit, _exit]
+};
+
 const CRASH_REPORTER_IDLE: &str = "this process is Phoenix's crash reporter, the loader stays idle";
 
 fn is_crash_reporter() -> bool {
@@ -442,8 +493,11 @@ fn is_crash_reporter() -> bool {
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 pub extern "system" fn DllMain(_module: *mut std::ffi::c_void, reason: u32, _reserved: *mut std::ffi::c_void) -> i32 {
+    const DLL_PROCESS_DETACH: u32 = 0;
     const DLL_PROCESS_ATTACH: u32 = 1;
-    if reason == DLL_PROCESS_ATTACH {
+    if reason == DLL_PROCESS_DETACH {
+        api::datastore::flush();
+    } else if reason == DLL_PROCESS_ATTACH {
         if is_crash_reporter() {
             std::thread::spawn(|| log(CRASH_REPORTER_IDLE));
         } else if first_loader_in_this_process() {

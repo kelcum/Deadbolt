@@ -2,18 +2,18 @@
 // Default store lives at home()/settings/datastore.json; custom stores created via
 // createStore(dbName, storeName) live at home()/settings/stores/<sanitized>.json.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::{home, log};
 
-const MAX_STORE_BYTES: usize = 16 << 20;
 // Starts a key that is not a string, its JSON follows.
 const TYPED_KEY: char = '\u{1}';
 
@@ -21,6 +21,7 @@ static CACHE: OnceLock<RwLock<HashMap<PathBuf, BTreeMap<String, Value>>>> = Once
 static KEPT_PATHS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 static WRITER: Mutex<()> = Mutex::new(());
 static DISK_WRITER: Mutex<()> = Mutex::new(());
+static DIRTY: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn unique_tmp_path(target: &Path) -> PathBuf {
@@ -128,9 +129,6 @@ fn save_to_disk(path: &Path, map: &BTreeMap<String, Value>) -> Result<(), String
         ));
     }
     let text = serde_json::to_string(map).map_err(|err| err.to_string())?;
-    if text.len() > MAX_STORE_BYTES {
-        return Err("datastore entry exceeds size limit".to_owned());
-    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
@@ -149,7 +147,7 @@ mod flusher {
     use std::sync::{Arc, Condvar, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    use super::{DISK_WRITER, cache, save_to_disk};
+    use super::{DIRTY, DISK_WRITER, cache, save_to_disk};
     use crate::log;
 
     const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -239,10 +237,14 @@ mod flusher {
                     let guard = cache().read().unwrap_or_else(|e| e.into_inner());
                     guard.get(&path).cloned()
                 };
-                if let Some(map) = snapshot
-                    && let Err(err) = save_to_disk(&path, &map)
-                {
+                let Some(map) = snapshot else { continue };
+                if let Err(err) = save_to_disk(&path, &map) {
                     log(&format!("datastore: async save {} failed: {err}", path.display()));
+                    continue;
+                }
+                let mut dirty = DIRTY.lock().unwrap_or_else(|e| e.into_inner());
+                if cache().read().unwrap_or_else(|e| e.into_inner()).get(&path) == Some(&map) {
+                    dirty.remove(&path);
                 }
             }
         }
@@ -330,6 +332,9 @@ fn mutate_store<R>(
         let map = guard.entry(path.clone()).or_default();
         f(map)
     };
+    if dirty {
+        DIRTY.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone());
+    }
     if dirty && !flusher::schedule(path.clone()) {
         let _disk = DISK_WRITER.lock().unwrap_or_else(|e| e.into_inner());
         let snapshot = cache().read().unwrap_or_else(|e| e.into_inner()).get(&path).cloned();
@@ -338,6 +343,34 @@ fn mutate_store<R>(
         }
     }
     Ok(result)
+}
+
+// Writes what the debounce still holds, for when the process is about to end.
+pub fn flush() {
+    let Some(cache) = CACHE.get() else { return };
+    let deadline = Instant::now() + Duration::from_millis(500);
+    // At exit on Windows the other threads are gone, so a lock one of them held never opens.
+    let (_disk, stores) = loop {
+        let (disk, stores) = (DISK_WRITER.try_lock(), cache.try_read());
+        let late = Instant::now() > deadline;
+        if let Ok(stores) = stores
+            && (late || disk.is_ok())
+        {
+            break (disk, stores);
+        }
+        if late {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let Ok(dirty) = DIRTY.try_lock() else { return };
+    for path in dirty.iter() {
+        if let Some(map) = stores.get(path)
+            && let Err(err) = save_to_disk(path, map)
+        {
+            log(&format!("datastore: save {} at exit failed: {err}", path.display()));
+        }
+    }
 }
 
 pub fn get(store: Option<&str>, key: &str) -> Option<Value> {
@@ -397,10 +430,6 @@ pub fn clear(store: Option<&str>) -> Result<(), String> {
 
 pub fn keys(store: Option<&str>) -> Vec<String> {
     read_store(store, |map| map.keys().cloned().collect())
-}
-
-pub fn values(store: Option<&str>) -> Vec<Value> {
-    read_store(store, |map| map.values().cloned().collect())
 }
 
 pub fn entries(store: Option<&str>) -> Vec<(String, Value)> {
@@ -502,7 +531,6 @@ pub fn dispatch(store: Option<&str>, op: &str, payload: &Value) -> Result<Value,
             Ok(Value::Null)
         }
         "keys" => Ok(Value::Array(keys(store).into_iter().map(Value::String).collect())),
-        "values" => Ok(Value::Array(values(store))),
         "entries" => Ok(Value::Array(
             entries(store).into_iter().map(|(k, v)| json!([k, v])).collect(),
         )),
@@ -547,6 +575,12 @@ mod tests {
         // Re-import exported entries.
         assert_eq!(import_entries(&exported).unwrap(), 3);
         assert_eq!(get(None, "c"), Some(json!("hi")));
+
+        let path = store_path(None);
+        fs::remove_file(&path).unwrap();
+        DIRTY.lock().unwrap().insert(path.clone());
+        flush();
+        assert_eq!(load_from_disk(&path).len(), 3);
 
         let _ = fs::remove_dir_all(&tmp);
     }
