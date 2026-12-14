@@ -1,4 +1,4 @@
-// Mana toasts need &mut App, so show() queues the text for the next App::push_effect.
+// Mana toasts need &mut App, so show() queues the text for the next App::flush_effects.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 pub mod card;
@@ -6,13 +6,12 @@ pub mod desktop;
 
 use core::ffi::c_void;
 use core::mem::transmute;
-use core::ptr::NonNull;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use iced_x86::{Code, Decoder, DecoderOptions};
+use iced_x86::{Decoder, DecoderOptions, Mnemonic, Register};
 use serde_json::{Value, json};
 
 use crate::api::{SharedString, datastore, settings_model};
@@ -21,12 +20,11 @@ use crate::log;
 use crate::plugins::natives;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Callees, Image, Slots, X86Jumps, X86Rule};
 
 type AppTask = Box<dyn FnOnce(*mut c_void) + Send>;
 
 static TOAST: AtomicUsize = AtomicUsize::new(0);
-static DEFER: AtomicUsize = AtomicUsize::new(0);
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static PENDING: AtomicBool = AtomicBool::new(false);
 pub static CARDS: AtomicBool = AtomicBool::new(false);
@@ -34,59 +32,20 @@ static QUEUE: Mutex<Vec<(String, u8)>> = Mutex::new(Vec::new());
 static APP_TASKS: Mutex<Vec<AppTask>> = Mutex::new(Vec::new());
 static TASKS: Mutex<Vec<fn(*mut c_void)>> = Mutex::new(Vec::new());
 
-// Box<dyn FnOnce(&mut App)> of a zero-sized closure.
-#[repr(C)]
-struct Vtable {
-    drop: usize,
-    size: usize,
-    align: usize,
-    call_once: *const c_void,
-}
+type FlushEffects = extern "C-unwind" fn(*mut c_void);
 
-// SAFETY: the vtable contains only immutable function pointers and layout data.
-unsafe impl Sync for Vtable {}
-
-static SHOW: Vtable = Vtable {
-    drop: 0,
-    size: 0,
-    align: 1,
-    call_once: show_queued as *const c_void,
-};
-
-type PushEffect = extern "C-unwind" fn(*mut c_void, *mut c_void);
-
-extern "C-unwind" fn detour(app: *mut c_void, effect: *mut c_void) {
+// App::flush_effects ends every outermost update, the one after each frame included, so queued work runs while
+// Phoenix is idle.
+extern "C-unwind" fn detour(app: *mut c_void) {
     // SAFETY: set before the entry is patched.
-    let original: PushEffect = unsafe { transmute(TRAMPOLINE.load(Ordering::Acquire)) };
+    let original: FlushEffects = unsafe { transmute(TRAMPOLINE.load(Ordering::Acquire)) };
     if PENDING.load(Ordering::Relaxed) && PENDING.swap(false, Ordering::Acquire) {
-        #[cfg(target_arch = "aarch64")]
-        {
-            // On macOS arm64, App::defer is inlined as Effect::Defer (tag 4, 64-byte Effect) -> App::push_effect.
-            let mut deferred: [usize; 8] = [
-                4,
-                NonNull::<u8>::dangling().as_ptr() as usize,
-                &SHOW as *const Vtable as usize,
-                0,
-                0,
-                0,
-                0,
-                0,
-            ];
-            original(app, deferred.as_mut_ptr().cast());
-        }
-        #[cfg(not(target_arch = "aarch64"))]
-        // SAFETY: App::defer takes the app and a boxed FnOnce(&mut App), which runs
-        // when effects flush, after any leased window is back.
-        unsafe {
-            let defer: extern "C-unwind" fn(*mut c_void, *mut u8, *const Vtable) =
-                transmute(DEFER.load(Ordering::Relaxed));
-            defer(app, NonNull::dangling().as_ptr(), &SHOW);
-        }
+        show_queued(app);
     }
-    original(app, effect);
+    original(app);
 }
 
-extern "C-unwind" fn show_queued(_closure: *mut u8, app: *mut c_void) {
+fn show_queued(app: *mut c_void) {
     let items = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|err| err.into_inner()));
     let tasks = std::mem::take(&mut *APP_TASKS.lock().unwrap_or_else(|err| err.into_inner()));
     let fn_tasks = std::mem::take(&mut *TASKS.lock().unwrap_or_else(|err| err.into_inner()));
@@ -107,6 +66,46 @@ extern "C-unwind" fn show_queued(_closure: *mut u8, app: *mut c_void) {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task(app)));
     }
 }
+
+// A mouse leave makes GPUI update its window, which flushes, so queued work does not wait out an idle spell. Not sent
+// to a window under the cursor, whose hover it would drop.
+#[cfg(windows)]
+pub fn wake() {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    unsafe extern "system" {
+        fn EnumWindows(each: extern "system" fn(*mut c_void, isize) -> i32, data: isize) -> i32;
+        fn GetWindowThreadProcessId(window: *mut c_void, process: *mut u32) -> u32;
+        fn IsWindowVisible(window: *mut c_void) -> i32;
+        fn PostMessageW(window: *mut c_void, message: u32, wparam: usize, lparam: isize) -> i32;
+        fn GetCursorPos(point: *mut Point) -> i32;
+        fn WindowFromPoint(point: Point) -> *mut c_void;
+    }
+    const WM_MOUSELEAVE: u32 = 0x02a3;
+    extern "system" fn leave(window: *mut c_void, _: isize) -> i32 {
+        let mut process = 0;
+        let mut cursor = Point { x: 0, y: 0 };
+        // SAFETY: EnumWindows passes a live window, the rest only fill the locals.
+        unsafe {
+            GetWindowThreadProcessId(window, &mut process);
+            if process == std::process::id()
+                && IsWindowVisible(window) != 0
+                && (GetCursorPos(&mut cursor) == 0 || WindowFromPoint(cursor) != window)
+            {
+                PostMessageW(window, WM_MOUSELEAVE, 0, 0);
+            }
+        }
+        1
+    }
+    // SAFETY: the callback keeps nothing past the call.
+    unsafe { EnumWindows(leave, 0) };
+}
+
+#[cfg(not(windows))]
+pub fn wake() {}
 
 // Main thread tasks waiting at once, past which on_app refuses.
 const MOST_TASKS: usize = 32;
@@ -222,6 +221,7 @@ pub fn show_with_kind(text: impl Into<String>, kind: u8) {
         .unwrap_or_else(|err| err.into_inner())
         .push((text, kind.min(3)));
     PENDING.store(true, Ordering::Release);
+    wake();
 }
 
 pub fn show(text: impl Into<String>) {
@@ -293,8 +293,9 @@ pub fn image_asset(url: &str) -> Option<(&'static str, f32)> {
     Some(asset)
 }
 
-pub fn loaded_image(url: &str) -> Option<&'static str> {
-    static REQUESTED: Mutex<Option<HashMap<String, Option<&'static str>>>> = Mutex::new(None);
+pub fn loaded_image(url: &str) -> Option<(&'static str, f32)> {
+    type Loaded = Option<(&'static str, f32)>;
+    static REQUESTED: Mutex<Option<HashMap<String, Loaded>>> = Mutex::new(None);
     let mut requested = REQUESTED.lock().unwrap_or_else(|err| err.into_inner());
     let requested = requested.get_or_insert_default();
     if let Some(&asset) = requested.get(url) {
@@ -303,7 +304,7 @@ pub fn loaded_image(url: &str) -> Option<&'static str> {
     requested.insert(url.to_owned(), None);
     let url = url.to_owned();
     std::thread::spawn(move || {
-        let Some((asset, _)) = image_asset(&url) else {
+        let Some(asset) = image_asset(&url) else {
             return;
         };
         REQUESTED
@@ -405,55 +406,9 @@ pub fn clear_log() {
     let _ = datastore::set(None, LOG_KEY.to_owned(), Value::Array(Vec::new()));
 }
 
-// Boot warning -> toast helper -> push -> boxed closure -> App::defer -> App::push_effect.
-fn locate(image: &Image) -> Result<[usize; 3], String> {
-    if image.arm64 {
-        return locate_arm64(image);
-    }
-    let calls = |at: usize| -> Vec<usize> {
-        let (start, end) = image.function_bounds(at).unwrap_or((at, at));
-        image
-            .calls_in(at, end)
-            .into_iter()
-            .map(|(_, target)| target)
-            .filter(|target| !(start..end).contains(target))
-            .collect()
-    };
-    let sites: Vec<usize> = image
-        .find(b"DESKTOP_SECRETS_SESSION_ONLY_WARNING")
-        .into_iter()
-        .flat_map(|at| image.lea_refs(at))
-        .collect();
-    let [site] = sites[..] else {
-        return Err(format!("boot warning not unique ({} matches)", sites.len()));
-    };
-    let [_, toast, ..] = calls(site)[..] else {
-        return Err("toast helper not found".to_owned());
-    };
-    let [_, push] = calls(toast)[..] else {
-        return Err("toast push not found".to_owned());
-    };
-    let [_, .., boxed] = calls(push)[..] else {
-        return Err("toast defer not found".to_owned());
-    };
-    // The boxing helper tail-jumps to App::defer.
-    let defer = image
-        .function_bounds(boxed)
-        .and_then(|(start, end)| {
-            Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE)
-                .into_iter()
-                .map(|ins| (ins.code(), ins.near_branch_target() as usize))
-                .find(|&(code, target)| code == Code::Jmp_rel32_64 && !(start..end).contains(&target))
-        })
-        .map(|(_, target)| target)
-        .ok_or("App::defer not found")?;
-    let [push_effect, ..] = calls(defer)[..] else {
-        return Err("App::push_effect not found".to_owned());
-    };
-    Ok([toast, defer, push_effect])
-}
-
-fn locate_arm64(image: &Image) -> Result<[usize; 3], String> {
+// The boot warning shows a warning toast, kind 2 in the fourth argument. flush_effects owns one of app.rs's
+// panic Locations.
+fn locate(image: &Image) -> Result<[usize; 2], String> {
     let sites: Vec<usize> = image
         .find(b"DESKTOP_SECRETS_SESSION_ONLY_WARNING")
         .into_iter()
@@ -463,154 +418,63 @@ fn locate_arm64(image: &Image) -> Result<[usize; 3], String> {
         return Err(format!("boot warning not unique ({} matches)", sites.len()));
     };
     let (_, end) = image.function_bounds(site).ok_or("boot warning has no bounds")?;
-    // The toast call takes toast kind `2` (warning) in w3 shortly before `bl toast`.
+    // Linux calls through GOT slots.
+    let rule = Callees {
+        x86: X86Rule {
+            jumps: X86Jumps::Skipped,
+            slots: Slots::InImage,
+        },
+        ..Callees::DIRECT
+    };
+    let mut from = site;
     let toast = image
-        .calls_in(site, end)
+        .branches(site, end, rule)
         .into_iter()
         .find_map(|(call_at, target)| {
-            let back = call_at.saturating_sub(24).max(site);
+            let back = if image.arm64 {
+                call_at.saturating_sub(24).max(site)
+            } else {
+                std::mem::replace(&mut from, call_at)
+            };
             let bytes = image.read(back, call_at - back)?;
-            let sets_warning = bytes.as_chunks::<4>().0.iter().enumerate().any(|(i, chunk)| {
-                let word = u32::from_le_bytes(*chunk);
-                matches!(arm64::decode(word, back + i * 4), Ins::Mov { rd: 3, imm: 2 })
-            });
-            sets_warning.then_some(target)
+            let warns = if image.arm64 {
+                bytes.as_chunks::<4>().0.iter().enumerate().any(|(i, chunk)| {
+                    let word = u32::from_le_bytes(*chunk);
+                    matches!(arm64::decode(word, back + i * 4), Ins::Mov { rd: 3, imm: 2 })
+                })
+            } else {
+                // The walk starts inside the previous call, so try each alignment.
+                (0..bytes.len().min(16)).any(|skew| {
+                    Decoder::with_ip(64, &bytes[skew..], (back + skew) as u64, DecoderOptions::NONE)
+                        .into_iter()
+                        .any(|ins| {
+                            ins.mnemonic() == Mnemonic::Mov
+                                && matches!(
+                                    ins.op0_register(),
+                                    Register::R9D | Register::R9L | Register::ECX | Register::CL
+                                )
+                                && matches!(ins.try_immediate(1), Ok(2))
+                        })
+                })
+            };
+            warns.then_some(target)
         })
         .ok_or("toast helper not found")?;
-
-    // Walk callees from `toast` (handling LLVM AArch64 outlined epilogue/tail-call helpers) to
-    // find App::defer, which constructs Effect::Defer (discriminant 4 on the stack) and passes it
-    // to App::push_effect.
-    let code_range = image.code().map(|c| c.base..c.base + c.size);
-    let unwrap_tail = |mut target: usize| -> usize {
-        for _ in 0..3 {
-            let Some(range) = code_range.as_ref().filter(|r| r.contains(&target)) else {
-                break;
-            };
-            if image.function_bounds(target).is_some_and(|(from, _)| from == target) {
-                // Still follow a 1-instruction branch island.
-                let Some(bytes) = image.read(target, 4) else { break };
-                let word = u32::from_le_bytes(bytes.try_into().unwrap());
-                if let Ins::B(dest) = arm64::decode(word, target) {
-                    target = dest;
-                    continue;
-                }
-                break;
-            }
-            let len = (range.end - target).min(40);
-            let Some(bytes) = image.read(target, len) else { break };
-            let mut jumped = None;
-            for (i, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
-                let pc = target + i * 4;
-                let word = u32::from_le_bytes(*chunk);
-                match arm64::decode(word, pc) {
-                    Ins::B(dest) => {
-                        jumped = Some(dest);
-                        break;
-                    }
-                    Ins::Ret | Ins::Bl(_) | Ins::Blr(_) | Ins::Br(_) => break,
-                    _ => {}
-                }
-            }
-            match jumped {
-                Some(dest) => target = dest,
-                None => break,
-            }
-        }
-        target
+    let flushes = image.functions_at_column(b"gpui-pre/src/app.rs", 61);
+    let [(flush, _)] = flushes[..] else {
+        return Err(format!("App::flush_effects not unique ({} matches)", flushes.len()));
     };
-    let mut visited = std::collections::HashSet::new();
-    let mut queue = std::collections::VecDeque::from([(toast, 0usize)]);
-    let mut found: Vec<(usize, usize)> = Vec::new();
-    while let Some((func, depth)) = queue.pop_front() {
-        if depth > 4 || !visited.insert(func) {
-            continue;
-        }
-        let Some((from, to)) = image.function_bounds(func).filter(|&(from, _)| from == func) else {
-            continue;
-        };
-        let Some(bytes) = image.read(from, to - from) else {
-            continue;
-        };
-        let words: Vec<(usize, Ins)> = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .map(|(i, chunk)| {
-                let at = from + i * 4;
-                (at, arm64::decode(u32::from_le_bytes(*chunk), at))
-            })
-            .collect();
-        // App::defer writes discriminant 4 into Effect on the stack, sets x1 = sp (+ imm), and
-        // calls or tail-branches to App::push_effect.
-        let mut matched = false;
-        if words.len() <= 16
-            && words.iter().any(|&(_, ins)| matches!(ins, Ins::Mov { rd: 8, imm: 4 }))
-            && let Some(&(_, Ins::B(push_effect))) = words.last()
-            && !(from..to).contains(&push_effect)
-        {
-            found.push((func, unwrap_tail(push_effect)));
-            matched = true;
-        }
-        if !matched {
-            for (i, &(_, ins)) in words.iter().enumerate() {
-                if !matches!(ins, Ins::Mov { rd: 8, imm: 4 }) {
-                    continue;
-                }
-                let window = &words[i + 1..words.len().min(i + 7)];
-                let passes_sp = window.iter().any(|&(_, w)| {
-                    matches!(
-                        w,
-                        Ins::Add {
-                            rd: 1,
-                            rn: 31,
-                            flags: false,
-                            ..
-                        }
-                    )
-                });
-                if !passes_sp {
-                    continue;
-                }
-                if let Some(push_effect) = window.iter().find_map(|&(_, w)| match w {
-                    Ins::Bl(t) | Ins::B(t) if !(from..to).contains(&t) => Some(unwrap_tail(t)),
-                    _ => None,
-                }) {
-                    found.push((func, push_effect));
-                    matched = true;
-                    break;
-                }
-            }
-        }
-        if matched {
-            continue;
-        }
-        for (_, target) in image.calls_in(from, to) {
-            let target = unwrap_tail(target);
-            if !(from..to).contains(&target) {
-                queue.push_back((target, depth + 1));
-            }
-        }
-    }
-    found.sort_unstable();
-    found.dedup();
-    let [(defer, push_effect)] = found[..] else {
-        return Err(format!("App::push_effect not unique ({} matches)", found.len()));
-    };
-    Ok([toast, defer, push_effect])
+    Ok([toast, flush])
 }
 
 pub fn install(image: &Image) -> String {
-    let [toast, defer, push_effect] = match locate(image) {
+    let [toast, flush] = match locate(image) {
         Ok(found) => found,
         Err(err) => return format!("notifications: {err}"),
     };
     TOAST.store(toast, Ordering::Relaxed);
-    DEFER.store(defer, Ordering::Relaxed);
-    // SAFETY: the target starts App::push_effect(&mut App, Effect), and the detour
-    // matches its ABI.
-    match unsafe { Hook::install(push_effect, detour as *const () as usize, &TRAMPOLINE) } {
+    // SAFETY: the target starts App::flush_effects(&mut App), and the detour matches its ABI.
+    match unsafe { Hook::install(flush, detour as *const () as usize, &TRAMPOLINE) } {
         Ok(_) => {
             natives::register("showToast", |args| {
                 let text = args[0].as_str().ok_or("expected a string")?;
@@ -618,7 +482,11 @@ pub fn install(image: &Image) -> String {
                 show_with_kind(text, kind);
                 Ok(Value::Null)
             });
-            format!("notifications: hooked at {push_effect:#x}, {}", desktop::install(image))
+            format!(
+                "notifications: hooked at {flush:#x}, {}, {}",
+                card::install(image),
+                desktop::install(image)
+            )
         }
         Err(err) => format!("notifications: hook failed: {err}"),
     }
@@ -670,7 +538,7 @@ mod tests {
 
     #[test]
     fn locates_the_toast_path() {
-        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_MACHO"] {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
             let Some((_memory, image)) = load(variable) else {
                 continue;
             };

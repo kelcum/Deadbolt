@@ -176,6 +176,7 @@ pub fn show(id: u64, title: &str, body: &str, icon: Option<String>, click: Click
                 "notifications: a desktop notification was dropped: {refusal:?}"
             ));
         }
+        super::wake();
     });
 }
 

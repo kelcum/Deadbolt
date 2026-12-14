@@ -1,14 +1,17 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
 use serde_json::json;
 
 use crate::api::settings_model;
 use crate::components::gpui::{self, Gpui};
 use crate::components::plugin_modal::parse_color;
+use crate::utils::arm64::{self, Ins};
+use crate::utils::image::Image;
 
 pub const CLICK_EVENT: &str = "equicord:notification-click";
 pub const CLOSE_EVENT: &str = "equicord:notification-close";
@@ -107,6 +110,7 @@ pub fn push(card: Card) {
         emit(CLOSE_EVENT, card.id);
     }
     redraw();
+    super::wake();
 }
 
 pub fn miss() {
@@ -242,39 +246,67 @@ fn on_hover(_hovered: bool, _app: *mut c_void) {
     redraw();
 }
 
-#[cfg(windows)]
-fn window_height() -> Option<f32> {
-    unsafe extern "system" {
-        fn GetCurrentThreadId() -> u32;
-        fn EnumThreadWindows(
-            thread: u32,
-            each: unsafe extern "system" fn(*mut c_void, *mut i32) -> i32,
-            height: *mut i32,
-        ) -> i32;
-        fn IsWindowVisible(window: *mut c_void) -> i32;
-        fn GetClientRect(window: *mut c_void, rect: *mut [i32; 4]) -> i32;
-        fn GetDpiForWindow(window: *mut c_void) -> u32;
-    }
-    unsafe extern "system" fn tallest(window: *mut c_void, height: *mut i32) -> i32 {
-        let mut rect = [0; 4];
-        // SAFETY: EnumThreadWindows passes a live window and the caller's i32.
-        unsafe {
-            if IsWindowVisible(window) != 0 && GetClientRect(window, &mut rect) != 0 {
-                let dpi = GetDpiForWindow(window).max(96) as i32;
-                *height = (*height).max(rect[3] * 96 / dpi);
-            }
-        }
-        1
-    }
-    let mut height = 0;
-    // SAFETY: the callback only writes the i32 for the length of this call.
-    unsafe { EnumThreadWindows(GetCurrentThreadId(), tallest, &mut height) };
-    (height > 0).then_some(height as f32)
+static VIEWPORT: AtomicUsize = AtomicUsize::new(0);
+
+// Window::viewport_size, the first width and height pair the window overlays read.
+pub fn locate_viewport(image: &Image) -> Result<usize, String> {
+    let found = image.functions_at_column(b"components/window_overlays.rs", 20);
+    let [(function, _)] = found[..] else {
+        return Err(format!("window overlays not unique ({} matches)", found.len()));
+    };
+    let (start, end) = image
+        .function_bounds(function)
+        .ok_or("window overlays have no bounds")?;
+    let bytes = image.read(start, end - start).ok_or("window overlays are not mapped")?;
+    let loads: Vec<(usize, usize)> = if image.arm64 {
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter_map(|&word| match arm64::decode(u32::from_le_bytes(word), 0) {
+                Ins::Load {
+                    rn,
+                    offset,
+                    size: 4,
+                    simd: true,
+                    ..
+                } => Some((rn.into(), offset as usize)),
+                _ => None,
+            })
+            .collect()
+    } else {
+        Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
+            .into_iter()
+            .filter(|ins| ins.mnemonic() == Mnemonic::Movss && ins.op1_kind() == OpKind::Memory)
+            .map(|ins| (ins.memory_base() as usize, ins.memory_displacement64() as usize))
+            .collect()
+    };
+    loads
+        .windows(2)
+        .find(|pair| pair[0].0 == pair[1].0 && pair[0].1 > 0x1000 && pair[1].1 == pair[0].1 + 4)
+        .map(|pair| pair[0].1)
+        .ok_or_else(|| "window size loads not found".to_owned())
 }
 
-#[cfg(not(windows))]
+pub fn install(image: &Image) -> String {
+    match locate_viewport(image) {
+        Ok(at) => {
+            VIEWPORT.store(at, Ordering::Relaxed);
+            format!("window size at {at:#x}")
+        }
+        Err(err) => format!("notification position: {err}"),
+    }
+}
+
 fn window_height() -> Option<f32> {
-    None
+    let window = Gpui::main_window() as *const u8;
+    let at = VIEWPORT.load(Ordering::Relaxed);
+    if window.is_null() || at == 0 {
+        return None;
+    }
+    // SAFETY: the main window is live on this thread and holds its viewport size at the located offset.
+    let height = unsafe { window.add(at + 4).cast::<f32>().read_unaligned() };
+    (100.0..100_000.0).contains(&height).then_some(height)
 }
 
 pub fn overlay() -> Option<[u64; 4]> {
@@ -374,4 +406,21 @@ pub fn overlay() -> Option<[u64; 4]> {
 #[cfg(test)]
 pub fn drain() -> Vec<Card> {
     state().cards.drain(..).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::utils::image::testing::load;
+    use crate::utils::pins::{Offset, Pins};
+
+    #[test]
+    fn locates_the_window_size() {
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
+            let Some((_memory, image)) = load(variable) else {
+                continue;
+            };
+            let at = super::locate_viewport(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            Pins::open(&image, "notification_card").pin("viewport_offset", Some(Offset(at)));
+        }
+    }
 }

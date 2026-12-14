@@ -147,6 +147,40 @@ fn delete_notification(id: &str, _: *mut c_void) {
     let _ = redraw_view();
 }
 
+// Year, month, day, hour and minute of a Unix time in the local zone.
+#[cfg(windows)]
+fn local_time(seconds: u64) -> [u16; 5] {
+    unsafe extern "system" {
+        fn FileTimeToSystemTime(file: *const u64, system: *mut [u16; 8]) -> i32;
+        fn SystemTimeToTzSpecificLocalTime(zone: *const c_void, utc: *const [u16; 8], local: *mut [u16; 8]) -> i32;
+    }
+    // A FILETIME counts 100ns from 1601.
+    let file = (seconds + 11_644_473_600) * 10_000_000;
+    let (mut utc, mut local) = ([0; 8], [0; 8]);
+    // SAFETY: both calls only fill the SYSTEMTIME they are given.
+    unsafe {
+        FileTimeToSystemTime(&file, &mut utc);
+        SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local);
+    }
+    let [year, month, _, day, hour, minute, ..] = local;
+    [year, month, day, hour, minute]
+}
+
+#[cfg(not(windows))]
+fn local_time(seconds: u64) -> [u16; 5] {
+    unsafe extern "C" {
+        fn localtime_r(time: *const i64, out: *mut [i64; 8]) -> *mut c_void;
+    }
+    let time = seconds as i64;
+    let mut out = [0i64; 8];
+    // SAFETY: a struct tm is at most 56 bytes and starts with the ints read below.
+    let [_, minute, hour, day, month, year, ..] = unsafe {
+        localtime_r(&time, &mut out);
+        out.as_ptr().cast::<[i32; 6]>().read()
+    };
+    [year + 1900, month + 1, day, hour, minute].map(|value| value as u16)
+}
+
 fn notification_log_modal(g: &Gpui, _: &str) -> Div {
     let entries = notifications::log_entries();
     let list = entries.as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -170,7 +204,9 @@ fn notification_log_modal(g: &Gpui, _: &str) -> Div {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_millis() as u64;
+        .as_secs();
+    let today = local_time(now);
+    let yesterday = local_time(now.saturating_sub(86400));
     let mut log = g.stack(8.0);
     for entry in list {
         let title = entry["title"].as_str().unwrap_or("Equicord").to_uppercase();
@@ -183,16 +219,23 @@ fn notification_log_modal(g: &Gpui, _: &str) -> Div {
         if let Some(message) = entry["body"].as_str().filter(|text| !text.is_empty()) {
             text = g.child(text, g.text(message, 13.0, 0.0, MUTED));
         }
-        let seconds = now.saturating_sub(entry["timestamp"].as_u64().unwrap_or(now)) / 1000;
-        let age = match seconds {
-            0..60 => "Just now".to_owned(),
-            60..3600 => format!("{}m ago", seconds / 60),
-            3600..86400 => format!("{}h ago", seconds / 3600),
-            _ => format!("{}d ago", seconds / 86400),
+        let [year, month, day, hour, minute] = local_time(entry["timestamp"].as_u64().unwrap_or_default() / 1000);
+        let clock = format!(
+            "{}:{minute:02} {}",
+            (hour + 11) % 12 + 1,
+            if hour < 12 { "AM" } else { "PM" }
+        );
+        let date = if [year, month, day] == today[..3] {
+            format!("Today at {clock}")
+        } else if [year, month, day] == yesterday[..3] {
+            format!("Yesterday at {clock}")
+        } else {
+            format!("{month:02}/{day:02}/{year} {clock}")
         };
-        text = g.child(text, g.text(&age, 11.0, 0.0, MUTED));
+        let stamp = g.style(g.flex(g.div()), |style| style.put(style.layout.justify_content, 3u8));
+        text = g.child(text, g.child(stamp, g.text(&date, 11.0, 0.0, MUTED)));
         let mut row = g.style(g.flex(g.div()), |style| style.px::<2>(style.layout.gap, 12.0));
-        if let Some(icon) = entry["icon"].as_str().and_then(notifications::loaded_image) {
+        if let Some((icon, _)) = entry["icon"].as_str().and_then(notifications::loaded_image) {
             row = g.child(row, g.raster_image(icon, 40.0, 6.0));
         }
         row = g.child(row, text);
@@ -201,7 +244,13 @@ fn notification_log_modal(g: &Gpui, _: &str) -> Div {
             row,
             g.attach_left_click_owned(cross, entry["id"].as_str().unwrap_or_default(), delete_notification),
         );
-        log = g.child(log, g.child(g.card(0.0, 12.0, SURFACE, true), row));
+        let mut card = g.child(g.card(8.0, 12.0, SURFACE, true), row);
+        if let Some((image, aspect)) = entry["image"].as_str().and_then(notifications::loaded_image) {
+            let height = (360.0 * aspect).min(180.0);
+            card = g.child(card, g.wide_image(image, height / aspect, height));
+        }
+        let id = entry["id"].as_str().unwrap_or_default();
+        log = g.child(log, g.attach_right_click_owned(card, id, delete_notification));
     }
     #[cfg(windows)]
     {
@@ -253,7 +302,7 @@ fn slider(
     disabled: bool,
     drag: fn(f32, *mut c_void),
 ) -> Div {
-    const WIDTH: f32 = 440.0;
+    const WIDTH: f32 = 380.0;
     let max = markers[markers.len() - 1];
     let at = |value: f32| (value / max).clamp(0.0, 1.0) * WIDTH;
     let bar = |left: f32, top: f32, width: f32, height: f32, color: [f32; 4]| {
@@ -275,7 +324,10 @@ fn slider(
     track = g.child(track, bar(0.0, 7.0, WIDTH, 6.0, [0.0, 0.0, 0.35, 1.0]));
     track = g.child(track, bar(0.0, 7.0, at(value), 6.0, fill));
     for marker in markers {
-        track = g.child(track, bar(at(marker).min(WIDTH - 2.0), 5.0, 2.0, 10.0, [0.0, 0.0, 0.55, 1.0]));
+        track = g.child(
+            track,
+            bar(at(marker).min(WIDTH - 2.0), 5.0, 2.0, 10.0, [0.0, 0.0, 0.55, 1.0]),
+        );
     }
     let knob = if disabled { MUTED } else { TEXT };
     track = g.child(track, bar(at(value).min(WIDTH - 8.0), 0.0, 8.0, 20.0, knob));
@@ -356,7 +408,10 @@ fn notification_settings(g: &Gpui) -> Div {
             TEXT,
         ),
     );
-    notif = g.child(notif, g.text("Set to 0s to never automatically time out", 13.0, 0.0, MUTED));
+    notif = g.child(
+        notif,
+        g.text("Set to 0s to never automatically time out", 13.0, 0.0, MUTED),
+    );
     notif = g.child(
         notif,
         slider(
@@ -379,10 +434,7 @@ fn notification_settings(g: &Gpui) -> Div {
         notif,
         g.text(&format!("Notification Log Limit: {}", shown(limit)), 14.0, 600.0, TEXT),
     );
-    g.child(
-        notif,
-        slider(g, limit, LOG_LIMIT_MARKERS, shown, false, drag_log_limit),
-    )
+    g.child(notif, slider(g, limit, LOG_LIMIT_MARKERS, shown, false, drag_log_limit))
 }
 
 fn notification_settings_modal(g: &Gpui, _: &str) -> Div {
