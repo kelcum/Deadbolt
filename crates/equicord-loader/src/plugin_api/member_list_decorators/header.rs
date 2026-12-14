@@ -184,16 +184,17 @@ extern "C" fn eq_member_list_post(out: *mut [u64; 4]) {
                     style.px::<1>(style.layout.padding, 6.0);
                     style.px::<1>(style.layout.padding + 8, 12.0);
                     style.px::<1>(style.layout.padding + 16, 4.0);
-                    style.px::<1>(style.layout.padding + 24, 16.0);
+                    style.px::<1>(style.layout.padding + 24, 12.0);
                     style.px::<2>(style.layout.gap, 6.0);
                     style.put(style.layout.align_items, 4u8);
+                    style.put(style.layout.justify_content, 4u8);
                 })
             });
             let mut row = g.style(g.flex(g.div()), |style| {
                 style.px::<1>(style.layout.padding, 2.0);
                 style.px::<1>(style.layout.padding + 8, 6.0);
                 style.px::<1>(style.layout.padding + 16, 2.0);
-                style.px::<1>(style.layout.padding + 24, 4.0);
+                style.px::<1>(style.layout.padding + 24, 6.0);
                 style.px::<2>(style.layout.gap, 6.0);
                 style.put(style.layout.align_items, 4u8);
                 style.px::<4>(style.layout.corner_radii, 4.0);
