@@ -48,6 +48,7 @@ impl ScrollOffset {
         unsafe { self.0.add(Y).cast::<f32>().read() }
     }
 
+    #[cfg(windows)]
     pub(crate) fn y_mut(&mut self) -> &mut f32 {
         // SAFETY: `new`'s contract keeps the box live on this thread, and the borrow is tied to this handle.
         unsafe { &mut *self.0.add(Y).cast::<f32>() }

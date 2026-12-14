@@ -1024,6 +1024,7 @@ impl Gpui {
         self.menu_offset(key, |offset| *offset = 0.0);
     }
 
+    #[cfg(windows)]
     fn menu_offset<R>(&self, key: &'static str, update: impl FnOnce(&mut f32) -> R) -> Option<R> {
         let handles = SCROLL_BOXES.lock().unwrap_or_else(|error| error.into_inner());
         let &address = handles.get(key)?;
@@ -1042,6 +1043,7 @@ impl Gpui {
         self.menu_offset(key, |offset| *offset).unwrap_or(0.0)
     }
 
+    #[cfg(windows)]
     pub(crate) fn reveal_menu_row(&self, key: &'static str, height: f32, row: f32, index: usize) {
         self.menu_offset(key, |offset| {
             let top = row * index as f32;

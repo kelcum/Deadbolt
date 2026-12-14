@@ -1,7 +1,10 @@
+#[cfg(windows)]
 use core::ffi::c_void;
 use std::sync::Mutex;
 
-use super::{CallbackVtable, Gpui, redraw_workspace};
+#[cfg(windows)]
+use super::redraw_workspace;
+use super::{CallbackVtable, Gpui};
 fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     value.lock().unwrap_or_else(|error| error.into_inner())
 }
@@ -10,6 +13,7 @@ type Click = ([usize; 3], &'static CallbackVtable);
 type Enter = (fn(&'static str), &'static str);
 
 #[derive(Clone, Copy)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) struct Item {
     pub id: &'static str,
     pub click: Option<Click>,
@@ -45,6 +49,7 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
 });
 
 impl Gpui {
+    #[cfg(windows)]
     pub(crate) fn reset_menu_navigation(&self) {
         *lock(&MENU) = Menu::default();
     }
@@ -58,6 +63,7 @@ impl Gpui {
         menu.building = 0;
     }
 
+    #[cfg(windows)]
     pub(crate) fn menu_navigation_panel(&self, level: usize, scroll: Option<(&'static str, f32, f32)>) {
         let mut menu = lock(&MENU);
         menu.building = level;
@@ -84,7 +90,7 @@ pub(super) fn mouse_navigation() {
     menu.focus_first = false;
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) fn key(key: &str, window: *mut c_void, app: *mut c_void, back: fn(usize)) -> bool {
     enum Action {
         Noop,
