@@ -121,6 +121,8 @@ static HOVER_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_move_e
 static SLIDE_DOWN_CALLBACK: CallbackVtable = CallbackVtable::new(on_slide_down as *const c_void);
 static SLIDE_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_slide_move as *const c_void);
 static SLIDE_UP_CALLBACK: CallbackVtable = CallbackVtable::new(on_slide_up as *const c_void);
+static DIALOG_CALLBACK: CallbackVtable = CallbackVtable::new(on_dialog_press as *const c_void);
+static DIALOG_TOOK: AtomicBool = AtomicBool::new(false);
 // The handler of the slider being dragged.
 static SLIDING: AtomicUsize = AtomicUsize::new(0);
 static HOVER_ID_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_id_event as *const c_void);
@@ -178,7 +180,7 @@ unsafe extern "C-unwind" fn on_button_event<const BUTTON: u8>(
     app: *mut c_void,
 ) {
     // Only handle bubble phase (0) so we don't fire twice.
-    if phase != 0 {
+    if under_dialog(phase) {
         return;
     }
     #[cfg(target_os = "macos")]
@@ -213,8 +215,31 @@ unsafe extern "C-unwind" fn on_button_event<const BUTTON: u8>(
     handler(arg, app);
 }
 
-unsafe fn is_left_press_inside(event: *const [f32; 2], phase: u8, hitbox: *const u8) -> bool {
+// A dialog's listener runs after those of its children and before those of everything painted under it, and marks
+// the press. Each listener underneath clears the mark while the press is captured, so none is left from an earlier one.
+fn under_dialog(phase: u8) -> bool {
     if phase != 0 {
+        DIALOG_TOOK.store(false, Ordering::Relaxed);
+        return true;
+    }
+    DIALOG_TOOK.load(Ordering::Relaxed)
+}
+
+unsafe extern "C-unwind" fn on_dialog_press(
+    _listener: *const [usize; 3],
+    _event: *const [f32; 2],
+    phase: u8,
+    _hitbox: *const u8,
+    _window: *mut c_void,
+    _app: *mut c_void,
+) {
+    if phase == 0 {
+        DIALOG_TOOK.store(true, Ordering::Relaxed);
+    }
+}
+
+unsafe fn is_left_press_inside(event: *const [f32; 2], phase: u8, hitbox: *const u8) -> bool {
+    if under_dialog(phase) {
         return false;
     }
     #[cfg(target_os = "macos")]
@@ -1124,6 +1149,11 @@ impl Gpui {
         )
     }
 
+    /// Wraps a dialog's content so a press on the dialog, or beside it, does not reach what is painted under it.
+    pub fn block_presses_behind(&self, body: Div) -> Div {
+        self.attach_mouse_down(self.child(self.stack(0.0), body), || [0; 3], &DIALOG_CALLBACK)
+    }
+
     /// Attach a lightweight native GPUI left-click listener to `div` (no heavy Mana Button allocation).
     pub fn attach_left_click(&self, div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
         self.attach_mouse_down(
@@ -1773,5 +1803,44 @@ mod tests {
             "message_accessory\x1fmessageTranslate\x1fmessage-translate-1\x1f3"
         );
         assert_eq!(leaked_text::take_freed(), [[text, len]]);
+    }
+
+    #[test]
+    fn a_press_a_dialog_took_does_not_reach_what_is_under_it() {
+        let listener = [record as fn(&str, *mut c_void) as usize, "card".as_ptr() as usize, 4];
+        // A left press at (10, 10), inside the card.
+        let event = [10.0f32, 10.0, 0.0, 0.0, f32::from_le_bytes([2, 0, 0, 0]), 0.0];
+        let mut hitbox = [0u8; 24];
+        hitbox[8..].copy_from_slice(&[0.0f32, 0.0, 20.0, 20.0].map(f32::to_ne_bytes).concat());
+        let dispatch = |vtable: &CallbackVtable, phase: u8| {
+            // SAFETY: both callbacks have this signature, and the listener and event outlive the call.
+            unsafe {
+                let call: unsafe extern "C-unwind" fn(
+                    *const [usize; 3],
+                    *const [f32; 2],
+                    u8,
+                    *const u8,
+                    *mut c_void,
+                    *mut c_void,
+                ) = transmute(vtable.call);
+                call(
+                    &listener,
+                    event.as_ptr().cast(),
+                    phase,
+                    hitbox.as_ptr(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                );
+            }
+        };
+        for (dialog, heard) in [(true, ""), (false, "card")] {
+            CLICKED.lock().unwrap().clear();
+            dispatch(&LEFT_CLICK_CALLBACK, 1);
+            if dialog {
+                dispatch(&DIALOG_CALLBACK, 0);
+            }
+            dispatch(&LEFT_CLICK_CALLBACK, 0);
+            assert_eq!(*CLICKED.lock().unwrap(), heard);
+        }
     }
 }

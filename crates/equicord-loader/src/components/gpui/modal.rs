@@ -1468,7 +1468,7 @@ unsafe extern "C-unwind" fn render_view(
     RENDER_APP.store(_app as usize, Ordering::Relaxed);
     RENDER_WINDOW.store(window as usize, Ordering::Relaxed);
     let _render_guard = RenderCtxGuard;
-    let mut body = super::render_with_app(_app, || content(&Gpui, &name));
+    let mut body = super::render_with_app(_app, || Gpui.block_presses_behind(content(&Gpui, &name)));
     drop(_render_guard);
     // SAFETY: the Modal builders move their inputs; both buffers fit the Modal.
     unsafe {
