@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use super::locate::functions_referencing;
 use crate::api::settings_model;
 use crate::components::gpui::{self, Gpui};
+use crate::plugin_api::server_list;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
@@ -147,14 +148,16 @@ extern "C" fn eq_try_collapse_div(out: *mut u8, panel_kind: u32) -> u32 {
 }
 
 #[cfg(target_arch = "x86_64")]
-extern "C-unwind" fn collapse_guild_bar_detour(out: *mut u8, a: usize, b: usize, c: usize) -> *mut u8 {
+extern "C-unwind" fn collapse_guild_bar_detour(out: *mut u8, rail: usize, window: usize, cx: usize) -> *mut u8 {
     if eq_try_collapse_div(out, 0) != 0 {
         return out;
     }
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(*mut u8, usize, usize, usize) -> *mut u8 =
         unsafe { std::mem::transmute(GUILD_BAR_TRAMP.load(Ordering::Acquire)) };
-    original(out, a, b, c)
+    let rendered = original(out, rail, window, cx);
+    server_list::fit_rail(rail);
+    rendered
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -260,10 +263,11 @@ core::arch::global_asm!(
     "    cbnz w0, 1f",
     "    ldp x2, x8, [sp, #32]",
     "    ldp x0, x1, [sp, #16]",
-    "    ldp x29, x30, [sp], #64",
     "    adrp x16, {guild_bar_tramp}@PAGE",
     "    ldr x16, [x16, {guild_bar_tramp}@PAGEOFF]",
-    "    br x16",
+    "    blr x16",
+    "    ldr x0, [sp, #16]",
+    "    bl {fit_rail}",
     "1:",
     "    ldp x29, x30, [sp], #64",
     "    ret",
@@ -332,6 +336,7 @@ core::arch::global_asm!(
     "    ldp x29, x30, [sp], #48",
     "    ret",
     guild_bar_tramp = sym GUILD_BAR_TRAMP,
+    fit_rail = sym server_list::fit_rail,
     channel_list_tramp = sym CHANNEL_LIST_TRAMP,
     header_bar_tramp = sym HEADER_BAR_TRAMP,
     user_area_tramp = sym USER_AREA_PANEL_TRAMP,
@@ -384,6 +389,8 @@ pub fn install(image: &Image) -> Vec<String> {
                         targets.header_bar - image.base,
                         targets.user_area - image.base,
                     ));
+                    lines.push(server_list::rail_render_hooked(Some(targets.guild_bar - image.base)));
+                    return lines;
                 }
                 (r1, r2, r3, r4) => lines.push(format!(
                     "CollapsibleUI: hook failed (guild={:?}, ch={:?}, hdr={:?}, user={:?})",
@@ -396,13 +403,14 @@ pub fn install(image: &Image) -> Vec<String> {
         }
         Err(e) => lines.push(format!("CollapsibleUI: {e}")),
     }
-
+    lines.push(server_list::rail_render_hooked(None));
     lines
 }
 
 #[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> Vec<String> {
     let mut lines = Vec::new();
+    let mut rail_render = None;
 
     match locate_collapsible_ui(image) {
         Ok(t) => {
@@ -439,6 +447,9 @@ pub fn install(image: &Image) -> Vec<String> {
                     Ok(h) => {
                         std::mem::forget(h);
                         lines.push(format!("CollapsibleUI: hooked {name} at {:#x}", target - image.base));
+                        if name == "guild" {
+                            rail_render = Some(target - image.base);
+                        }
                     }
                     Err(e) => lines.push(format!("CollapsibleUI: {name} hook failed: {e}")),
                 }
@@ -450,7 +461,7 @@ pub fn install(image: &Image) -> Vec<String> {
         }
         Err(e) => lines.push(format!("CollapsibleUI: {e}")),
     }
-
+    lines.push(server_list::rail_render_hooked(rail_render));
     lines
 }
 

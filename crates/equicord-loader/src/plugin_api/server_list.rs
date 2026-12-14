@@ -5,9 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
-#[cfg(target_arch = "x86_64")]
-use std::sync::atomic::Ordering;
-use std::sync::atomic::{AtomicU64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -38,6 +36,28 @@ const RAIL_ITEM: usize = 16;
 const RAIL_VIEW: &[u8] = b"discord-desktop-guild-rail-view/src/native.rs";
 const BADGE_METRICS: &[u8] = b"components/badge_metrics.rs";
 const FACE_GROUP: &str = "equicord-server-list-face";
+const SLOT: &str = "server_list";
+const ADD_SERVER_KIND: u32 = 0xc;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Position {
+    Above,
+    In,
+    Below,
+}
+
+impl Position {
+    const ALL: [Position; 3] = [Position::Above, Position::In, Position::Below];
+
+    fn of(entry: &crate::plugin_api::extensions::ExtensionEntry) -> Option<Position> {
+        match entry.meta["position"].as_str() {
+            None | Some("above") => Some(Position::Above),
+            Some("in") => Some(Position::In),
+            Some("below") => Some(Position::Below),
+            Some(_) => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct List {
@@ -59,6 +79,7 @@ static RAIL: OnceLock<Rail> = OnceLock::new();
 static FACE: OnceLock<usize> = OnceLock::new();
 static BADGE_TEXT: OnceLock<usize> = OnceLock::new();
 static TAGS: Mutex<[(u32, u32, f64, u8); 3]> = Mutex::new([(0, 0, 0.0, 0); 3]);
+static FITS_BEFORE_LAYOUT: AtomicBool = AtomicBool::new(false);
 
 static IMAGES: Mutex<Option<HashMap<String, Option<&'static str>>>> = Mutex::new(None);
 static HOVERED: AtomicU64 = AtomicU64::new(0);
@@ -592,7 +613,7 @@ fn badge_text(image: &Image) -> Result<usize, String> {
     Ok(format)
 }
 
-fn fit(state: usize, index: usize, position: &str, tiles: usize) {
+fn fit(state: usize, index: usize, position: Position, tiles: usize) {
     let Some(list) = LIST.get() else {
         return;
     };
@@ -614,11 +635,7 @@ fn fit(state: usize, index: usize, position: &str, tiles: usize) {
         }
         let tag = (ptr + index * ITEM + TAG) as *mut u32;
         let current = tag.read_unaligned();
-        let slot = match position {
-            "above" => 0,
-            "below" => 1,
-            _ => 2,
-        };
+        let slot = position as usize;
         let offset_of: extern "C-unwind" fn(usize, usize) -> f64 = std::mem::transmute(list.offset_of);
         let height = || offset_of(state + list.field, index + 1) - offset_of(state + list.field, index);
         {
@@ -652,6 +669,51 @@ fn fit(state: usize, index: usize, position: &str, tiles: usize) {
             let _ = crate::plugin_api::notifications::on_app(Gpui::notify_current_view);
         });
     }
+}
+
+fn first_of_kind(state: usize, kind: u32) -> Option<usize> {
+    let rail = RAIL.get()?;
+    // SAFETY: `state` is the rail state Phoenix handed the hooked renderer, and `rail` was located in its bounds check.
+    unsafe {
+        let ptr = ((state + rail.items) as *const usize).read_unaligned();
+        let len = ((state + rail.items + 8) as *const usize).read_unaligned();
+        (0..len).find(|&i| ((ptr + i * RAIL_ITEM) as *const u32).read_unaligned() == kind)
+    }
+}
+
+fn placed(position: Position) -> Vec<crate::plugin_api::extensions::ExtensionEntry> {
+    let [entries] =
+        crate::plugin_api::extensions::visible_matching([SLOT], |entry| Position::of(entry) == Some(position));
+    entries
+}
+
+pub extern "C" fn fit_rail(rail: usize) {
+    if gpui::is_ready() {
+        fit_tiles(rail);
+    }
+}
+
+fn fit_tiles(rail: usize) {
+    for position in Position::ALL {
+        let index = match position {
+            Position::Above => Some(0),
+            Position::In => RAIL.get().and_then(|found| first_of_kind(rail, found.separator)),
+            Position::Below => first_of_kind(rail, ADD_SERVER_KIND),
+        };
+        if let Some(index) = index {
+            fit(rail, index, position, placed(position).len());
+        }
+    }
+}
+
+pub fn rail_render_hooked(at: Option<usize>) -> String {
+    let Some(at) = at else {
+        return "server_list: GuildRail::render is not hooked, so the rail is fitted from its rows and an added \
+                tile can sit under the next icon until the rail redraws"
+            .to_owned();
+    };
+    FITS_BEFORE_LAYOUT.store(true, Ordering::Release);
+    format!("server_list: fits the rail before layout from GuildRail::render at {at:#x}")
 }
 
 fn on_server_list_click(arg: &'static str) {
@@ -722,7 +784,7 @@ fn on_server_list_hover(key: u64, hovered: bool, _app: *mut c_void) {
     dispatch(event, arg);
 }
 
-fn wrap(out: *mut [u64; 4], position: &str, app: usize) -> usize {
+fn wrap(out: *mut [u64; 4], position: Position, app: usize) -> usize {
     if out.is_null() || !gpui::is_ready() {
         return 0;
     }
@@ -731,8 +793,7 @@ fn wrap(out: *mut [u64; 4], position: &str, app: usize) -> usize {
     if orig[0] == 0 {
         return 0;
     }
-    let mut entries = crate::plugin_api::extensions::visible_for_slot("server_list");
-    entries.retain(|entry| entry.meta["position"].as_str().unwrap_or("above") == position);
+    let mut entries = placed(position);
     if entries.is_empty() {
         return 0;
     }
@@ -742,7 +803,7 @@ fn wrap(out: *mut [u64; 4], position: &str, app: usize) -> usize {
 
     let g = Gpui;
     let mut col = g.gap(g.flex_col(g.flex(g.div())), 8.0);
-    if position != "below" {
+    if position != Position::Below {
         col = g.push_any(col, orig);
     }
 
@@ -971,7 +1032,7 @@ fn wrap(out: *mut [u64; 4], position: &str, app: usize) -> usize {
         }
         col = g.child(col, g.child(row, tile));
     }
-    if position == "below" {
+    if position == Position::Below {
         col = g.push_any(col, orig);
     }
 
@@ -980,38 +1041,33 @@ fn wrap(out: *mut [u64; 4], position: &str, app: usize) -> usize {
     entries.len()
 }
 
+fn place(out: *mut [u64; 4], state: usize, index: usize, position: Position, app: usize) {
+    let tiles = wrap(out, position, app);
+    if !FITS_BEFORE_LAYOUT.load(Ordering::Acquire) {
+        fit(state, index, position, tiles);
+    }
+}
+
 extern "C" fn eq_rail_item_post(out: *mut [u64; 4], index: usize, state: usize, app: usize, window: usize) {
     if gpui::is_ready() {
         Gpui::capture_rail_view(window as *mut c_void);
     }
     // Index 0 of the rail is Home.
     if index == 0 {
-        let tiles = wrap(out, "above", app);
-        fit(state, index, "above", tiles);
+        place(out, state, index, Position::Above, app);
         return;
     }
     let Some(rail) = RAIL.get() else {
         return;
     };
-    // SAFETY: `state` is the rail state the hooked renderer was given and `rail` was located in its bounds check.
-    let first = unsafe {
-        let ptr = ((state + rail.items) as *const usize).read_unaligned();
-        let len = ((state + rail.items + 8) as *const usize).read_unaligned();
-        index < len
-            && (0..=index).find(|&i| ((ptr + i * RAIL_ITEM) as *const u32).read_unaligned() == rail.separator)
-                == Some(index)
-    };
-    if first {
-        let tiles = wrap(out, "in", app);
-        fit(state, index, "in", tiles);
+    if first_of_kind(state, rail.separator) == Some(index) {
+        place(out, state, index, Position::In, app);
     }
 }
 
 extern "C" fn eq_rail_add_post(out: *mut [u64; 4], kind: u32, state: usize, index: usize, app: usize) {
-    // The special item renderer switches on the item's u32 kind: 0xc is Add a Server.
-    if kind == 0xc {
-        let tiles = wrap(out, "below", app);
-        fit(state, index, "below", tiles);
+    if kind == ADD_SERVER_KIND {
+        place(out, state, index, Position::Below, app);
     }
 }
 
@@ -1217,8 +1273,72 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use serde_json::json;
+
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Address, Index, Offset, Pins};
+
+    const HOME_KIND: u32 = 1;
+    const HOME_TAG: u32 = 160;
+    const SEPARATOR_TAG: u32 = 40;
+    const ADD_SERVER_TAG: u32 = 200;
+    const ONE_TILE_IN_QUARTER_PIXELS: u32 = 192;
+
+    static REMEASURED: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C-unwind" fn remeasure(_: usize) {
+        REMEASURED.fetch_add(1, Ordering::Relaxed);
+    }
+
+    extern "C-unwind" fn offset_of(_: usize, _: usize) -> f64 {
+        0.0
+    }
+
+    #[test]
+    fn fitting_the_rail_raises_home_by_one_above_tile_and_leaves_the_others() {
+        let _home = crate::api::settings_model::tests::Home::new("server-list-fit");
+        let list = *super::LIST.get_or_init(|| super::List {
+            field: 0x348,
+            kind: 0x220,
+            items: 0x230,
+            remeasure: remeasure as *const () as usize,
+            offset_of: offset_of as *const () as usize,
+        });
+        let rail = *super::RAIL.get_or_init(|| super::Rail {
+            items: 0x358,
+            separator: 8,
+        });
+
+        let kinds = [HOME_KIND, rail.separator, super::ADD_SERVER_KIND];
+        let rail_items: Vec<[u32; 4]> = kinds.iter().map(|&kind| [kind, 0, 0, 0]).collect();
+        let mut list_items: Vec<[u32; 4]> = [HOME_TAG, SEPARATOR_TAG, ADD_SERVER_TAG]
+            .iter()
+            .map(|&tag| [0, 0, tag, 0])
+            .collect();
+        let mut cell = vec![0u64; (super::VALUE + list.items + 16).div_ceil(8)];
+        let mut state = vec![0u64; (list.field.max(rail.items) + 16).div_ceil(8)];
+        let write = |memory: &mut Vec<u64>, offset: usize, value: u64| memory[offset / 8] = value;
+        write(&mut cell, super::VALUE + list.kind, u64::MAX);
+        write(&mut cell, super::VALUE + list.items, list_items.as_mut_ptr() as u64);
+        write(&mut cell, super::VALUE + list.items + 8, list_items.len() as u64);
+        write(&mut state, list.field, cell.as_ptr() as u64);
+        write(&mut state, rail.items, rail_items.as_ptr() as u64);
+        write(&mut state, rail.items + 8, rail_items.len() as u64);
+
+        crate::plugin_api::extensions::register("ServerListFitPlugin", "server_list", "", "quest", json!({}))
+            .expect("registers the tile");
+        super::fit_tiles(state.as_ptr() as usize);
+        crate::plugin_api::extensions::clear_owner("ServerListFitPlugin");
+
+        let tags: Vec<u32> = list_items.iter().map(|item| item[2]).collect();
+        assert_eq!(
+            tags,
+            [HOME_TAG + ONE_TILE_IN_QUARTER_PIXELS, SEPARATOR_TAG, ADD_SERVER_TAG]
+        );
+        assert_eq!(REMEASURED.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn locates_server_list_hook() {
