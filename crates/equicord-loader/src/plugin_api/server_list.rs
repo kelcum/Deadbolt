@@ -9,6 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::Ordering;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use iced_x86::{
     Code, Decoder, DecoderOptions, FlowControl, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
@@ -57,7 +58,7 @@ static LIST: OnceLock<List> = OnceLock::new();
 static RAIL: OnceLock<Rail> = OnceLock::new();
 static FACE: OnceLock<usize> = OnceLock::new();
 static BADGE_TEXT: OnceLock<usize> = OnceLock::new();
-static TAGS: Mutex<[(u32, u32); 3]> = Mutex::new([(0, 0); 3]);
+static TAGS: Mutex<[(u32, u32, f64, u8); 3]> = Mutex::new([(0, 0, 0.0, 0); 3]);
 
 static IMAGES: Mutex<Option<HashMap<String, Option<&'static str>>>> = Mutex::new(None);
 static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
@@ -625,29 +626,43 @@ fn fit(state: usize, index: usize, position: &str, tiles: usize) {
         }
         let tag = (ptr + index * ITEM + TAG) as *mut u32;
         let current = tag.read_unaligned();
+        let slot = match position {
+            "above" => 0,
+            "below" => 1,
+            _ => 2,
+        };
+        let offset_of: extern "C-unwind" fn(usize, usize) -> f64 = std::mem::transmute(list.offset_of);
+        let height = || offset_of(state + list.field, index + 1) - offset_of(state + list.field, index);
         {
             let mut tags = TAGS.lock().unwrap_or_else(|e| e.into_inner());
-            let (base, written) = &mut tags[match position {
-                "above" => 0,
-                "below" => 1,
-                _ => 2,
-            }];
+            let (base, written, applied, retries) = &mut tags[slot];
             if current != *written {
                 *base = current;
             }
             // The tag is the item's height in quarter pixels, a tile and its gap are 48.
             let want = base.saturating_add(tiles as u32 * 48 * 4);
-            if current == want {
+            // The list can record the old height after this render, so check it on later ones. Tiles are
+            // further apart than 16.
+            if current != want {
+                tag.write_unaligned(want);
+                *written = want;
+                *retries = 16;
+            } else if *retries == 0 || (height() - *applied).abs() < 16.0 {
                 return;
+            } else {
+                *retries -= 1;
             }
-            tag.write_unaligned(want);
-            *written = want;
         }
         let remeasure: extern "C-unwind" fn(usize) = std::mem::transmute(list.remeasure);
         remeasure(state + list.field);
         // Reading an offset makes the list apply the rebuilt heights to the positions it draws.
-        let offset_of: extern "C-unwind" fn(usize, usize) -> f64 = std::mem::transmute(list.offset_of);
-        offset_of(state + list.field, index + 1);
+        let now = height();
+        TAGS.lock().unwrap_or_else(|e| e.into_inner())[slot].2 = now;
+        // A notify during a frame is lost, so ask for the next render once this one is out.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = crate::plugin_api::notifications::on_app(Gpui::notify_current_view);
+        });
     }
 }
 
@@ -974,7 +989,10 @@ fn wrap(out: *mut [u64; 4], position: &str, app: usize) -> usize {
     entries.len()
 }
 
-extern "C" fn eq_rail_item_post(out: *mut [u64; 4], index: usize, state: usize, app: usize) {
+extern "C" fn eq_rail_item_post(out: *mut [u64; 4], index: usize, state: usize, app: usize, window: usize) {
+    if gpui::is_ready() {
+        Gpui::capture_rail_view(window as *mut c_void);
+    }
     // Index 0 of the rail is Home.
     if index == 0 {
         let tiles = wrap(out, "above", app);
@@ -1020,10 +1038,11 @@ core::arch::global_asm!(
     "    stp x29, x30, [sp, #-48]!",
     "    mov x29, sp",
     "    stp x19, x20, [sp, #16]",
-    "    str x21, [sp, #32]",
+    "    stp x21, x22, [sp, #32]",
     "    mov x19, x8",
     "    mov x20, x1",
     "    mov x21, x0",
+    "    mov x22, x5",
     "    adrp x16, {tramp}@PAGE",
     "    ldr x16, [x16, {tramp}@PAGEOFF]",
     "    blr x16",
@@ -1031,8 +1050,9 @@ core::arch::global_asm!(
     "    mov x1, x20",
     "    mov x2, x21",
     "    mov x3, xzr",
+    "    mov x4, x22",
     "    bl {post}",
-    "    ldr x21, [sp, #32]",
+    "    ldp x21, x22, [sp, #32]",
     "    ldp x19, x20, [sp, #16]",
     "    ldp x29, x30, [sp], #48",
     "    ret",
@@ -1095,7 +1115,7 @@ extern "C-unwind" fn item_detour(
     original(out, state, index, a, b, c, d, e);
     // SAFETY: the last argument is the renderer's `&mut Context`, which starts with the App.
     let app = unsafe { (e as *const usize).read() };
-    eq_rail_item_post(out, index, state, app);
+    eq_rail_item_post(out, index, state, app, d);
     out
 }
 

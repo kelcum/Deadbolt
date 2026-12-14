@@ -119,6 +119,7 @@ static JOINED: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 static VIEW: AtomicU64 = AtomicU64::new(0);
 // The EntityId of the view that rendered `UserPanels` (bottom-left account bar).
 static USER_PANELS_VIEW: AtomicU64 = AtomicU64::new(0);
+static RAIL_VIEW: AtomicU64 = AtomicU64::new(0);
 
 fn redraw(app: *mut c_void) {
     let (Some(&(_, _, _, notify)), view) = (DISMISS.get(), VIEW.load(Ordering::Relaxed)) else {
@@ -935,7 +936,6 @@ impl Gpui {
         self.menu_offset(key, |offset| *offset = 0.0);
     }
 
-    #[cfg(windows)]
     fn menu_offset<R>(&self, key: &'static str, update: impl FnOnce(&mut f32) -> R) -> Option<R> {
         let handles = SCROLL_BOXES.lock().unwrap_or_else(|error| error.into_inner());
         let &address = handles.get(key)?;
@@ -954,7 +954,6 @@ impl Gpui {
         self.menu_offset(key, |offset| *offset).unwrap_or(0.0)
     }
 
-    #[cfg(windows)]
     pub(crate) fn reveal_menu_row(&self, key: &'static str, height: f32, row: f32, index: usize) {
         self.menu_offset(key, |offset| {
             let top = row * index as f32;
@@ -1489,6 +1488,13 @@ impl Gpui {
         super::modal::trigger_user_panels_redraw(app);
     }
 
+    pub fn capture_rail_view(window: *mut c_void) {
+        let view = Self::rendered_view_id(window);
+        if view != 0 {
+            RAIL_VIEW.store(view, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn rendered_view_id(window: *mut c_void) -> u64 {
         let Some(&(_, _, [views, depth], _)) = DISMISS.get() else {
             return 0;
@@ -1523,7 +1529,7 @@ impl Gpui {
         }
     }
 
-    /// Trigger a GPUI redraw on the active rendered view (if available), `UserPanels`, and workspace.
+    /// Trigger a GPUI redraw on the active rendered view (if available), `UserPanels`, the guild rail and workspace.
     pub fn notify_current_view(app: *mut c_void) {
         if app.is_null() {
             return;
@@ -1548,6 +1554,7 @@ impl Gpui {
         };
         let panels = USER_PANELS_VIEW.load(Ordering::Relaxed);
         let ws = super::modal::workspace_id();
+        let rail = RAIL_VIEW.load(Ordering::Relaxed);
         // SAFETY: App::notify takes (app, entity_id_lo, entity_id_hi).
         unsafe {
             let notify: extern "C" fn(*mut c_void, u32, u32) = transmute(notify);
@@ -1557,7 +1564,10 @@ impl Gpui {
             if ws != 0 && ws != panels {
                 notify(app, ws as u32, (ws >> 32) as u32);
             }
-            if view != 0 && view != panels && view != ws {
+            if rail != 0 {
+                notify(app, rail as u32, (rail >> 32) as u32);
+            }
+            if view != 0 && view != panels && view != ws && view != rail {
                 notify(app, view as u32, (view >> 32) as u32);
             }
         }
