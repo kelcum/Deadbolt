@@ -10,7 +10,6 @@ pub mod users;
 /// GPUI's `SharedString`. A tag below `STATIC_TAG` is the length of text stored inline, `STATIC_TAG` marks a
 /// `&'static str` and `ARC_TAG` an `Arc<str>`.
 #[repr(C)]
-#[derive(Clone, Copy)]
 pub struct SharedString {
     tag: u64,
     ptr: *const u8,
@@ -42,8 +41,15 @@ impl SharedString {
     }
 
     /// Text that is freed with the `SharedString`, for what changes too often to leak. Hand it to Phoenix once, a
-    /// copy of it is a second owner.
+    /// copy of it is a second owner. Empty when Phoenix's allocator gives no memory.
+    #[must_use]
     pub fn owned(text: &str) -> SharedString {
+        SharedString::try_owned(text).unwrap_or_else(|| SharedString::new(""))
+    }
+
+    /// `owned`, or `None` when text too long to keep inline finds no memory in Phoenix's allocator.
+    #[must_use]
+    pub fn try_owned(text: &str) -> Option<SharedString> {
         let mut string = SharedString::new("");
         let at = (&raw mut string).cast::<u8>();
         // SAFETY: short text goes inline after its length, the rest into an `Arc<str>` from Phoenix's allocator,
@@ -52,11 +58,11 @@ impl SharedString {
             if text.len() < usize::from(STATIC_TAG) {
                 at.write(text.len() as u8);
                 at.add(INLINE_TEXT).copy_from_nonoverlapping(text.as_ptr(), text.len());
-                return string;
+                return Some(string);
             }
             let arc = crate::components::gpui::allocate(8, (ARC_DATA + text.len()).next_multiple_of(8));
             if arc.is_null() {
-                return string;
+                return None;
             }
             arc.cast::<[usize; 2]>().write([1, 1]);
             arc.add(ARC_DATA).copy_from_nonoverlapping(text.as_ptr(), text.len());
@@ -64,7 +70,26 @@ impl SharedString {
             at.add(TEXT_PTR).cast::<*const u8>().write(arc);
             at.add(TEXT_LEN).cast::<usize>().write(text.len());
         }
-        string
+        Some(string)
+    }
+
+    /// The words of a second owner of the `SharedString` whose words are `words`, for a field Phoenix drops on its
+    /// own. Inline and static text is copied as is, an `Arc<str>` gets one more strong count. `None` for an unknown
+    /// tag, and then nothing changes.
+    ///
+    /// # Safety
+    /// `words` are the words of a live `SharedString`.
+    pub unsafe fn second_owner(words: [usize; 3]) -> Option<[usize; 3]> {
+        match words[0] as u8 {
+            0..=STATIC_TAG => Some(words),
+            ARC_TAG => {
+                // SAFETY: a live `Arc<str>` starts with its strong count, and the caller keeps it alive while we add one.
+                unsafe { core::sync::atomic::AtomicUsize::from_ptr(words[1] as *mut usize) }
+                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                Some(words)
+            }
+            _ => None,
+        }
     }
 
     /// The bytes of the `SharedString` at `at`, refused for an unknown tag, a null pointer or text longer than
@@ -163,6 +188,22 @@ mod tests {
             unsafe { SharedString::bytes_at(memory.as_ptr(), 256) },
             Ok(&b"Copy"[..])
         );
+    }
+
+    #[test]
+    fn a_second_owner_of_an_arc_str_counts_once_more() {
+        let mut arc = [1usize, 1, 0];
+        let words = [0x19, arc.as_mut_ptr() as usize, 6];
+        // SAFETY: `arc` is laid out as a live ArcInner with one strong count.
+        assert_eq!(unsafe { SharedString::second_owner(words) }, Some(words));
+        assert_eq!(arc[..2], [2, 1]);
+        let fixed = [0x18, 0x1000, 6];
+        // SAFETY: static and inline text holds no count, an unknown tag is refused before it is read.
+        unsafe {
+            assert_eq!(SharedString::second_owner(fixed), Some(fixed));
+            assert_eq!(SharedString::second_owner([6, 0, 0]), Some([6, 0, 0]));
+            assert_eq!(SharedString::second_owner([0xff, 0, 0]), None);
+        }
     }
 
     #[test]

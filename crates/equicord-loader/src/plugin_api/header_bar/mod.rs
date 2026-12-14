@@ -10,8 +10,7 @@
 pub mod registry;
 pub mod title_bar;
 
-use std::collections::{BTreeSet, HashSet};
-use std::sync::Mutex;
+use std::collections::BTreeSet;
 use std::sync::atomic::AtomicUsize;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::Ordering;
@@ -27,19 +26,6 @@ use crate::utils::image::Image;
 static HEADER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 const ARGUMENTS: usize = 7;
-
-static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
-
-fn intern(s: &str) -> &'static str {
-    let mut guard = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
-    let set = guard.get_or_insert_with(HashSet::new);
-    if let Some(&existing) = set.get(s) {
-        return existing;
-    }
-    let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
-    set.insert(leaked);
-    leaked
-}
 
 fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
     image
@@ -156,8 +142,7 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
             Button::Js(entry) => entry,
         };
         if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
-            let owner = intern(&entry.owner);
-            let id = intern(&entry.id);
+            let (owner, id) = (entry.owner.as_str(), entry.id.as_str());
             let rendered = crate::components::settings::tabs::plugins::render_extension_node(
                 g,
                 "header_bar",
@@ -168,8 +153,10 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
             row = g.child(row, rendered);
             continue;
         }
-        let arg = intern(&format!("header_bar\x1f{}\x1f{}", entry.owner, entry.id));
-        let icon = g.valid_icon(&entry.meta).map(intern);
+        let Ok(arg) = gpui::interned(&format!("header_bar\x1f{}\x1f{}", entry.owner, entry.id)) else {
+            continue;
+        };
+        let icon = g.valid_icon(&entry.meta);
         let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
         let disabled = entry.meta["disabled"].as_bool().unwrap_or(false);
         let cell = if let (Some(icon_path), false) = (icon, show_label) {
@@ -191,13 +178,13 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
                 g.child(area, g.hover_icon(icon_path, icon_size, dim, dim))
             } else {
                 let tooltip = if entry.meta.get("tooltip").is_some_and(serde_json::Value::is_null) {
-                    ""
+                    String::new()
                 } else {
-                    intern(&short_label(&entry, 32))
+                    short_label(&entry, 32)
                 };
                 g.slot_icon_button(
                     arg,
-                    tooltip,
+                    &tooltip,
                     icon_path,
                     box_size,
                     icon_size,
@@ -209,7 +196,7 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
                 )
             }
         } else {
-            let label = intern(&short_label(&entry, 18));
+            let label = &short_label(&entry, 18);
             let variant = Gpui::slot_button_variant(&entry.meta);
             if disabled {
                 g.button_for_with(g.div(), arg, label, variant, 0, true, on_header_button_click)

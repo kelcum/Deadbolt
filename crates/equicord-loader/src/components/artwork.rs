@@ -1,5 +1,6 @@
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::RwLock;
+use std::borrow::Cow;
+use std::sync::{Arc, RwLock};
 
 use crate::api::settings_model;
 use crate::components::gpui;
@@ -45,7 +46,8 @@ static ASSETS: [(&str, &[u8]); 16] = [
     ),
 ];
 // Images fetched at run time, such as plugin author avatars.
-static RUNTIME: RwLock<Vec<(&str, &[u8])>> = RwLock::new(Vec::new());
+type RuntimeAsset = (Cow<'static, str>, Arc<[u8]>);
+static RUNTIME: RwLock<Vec<RuntimeAsset>> = RwLock::new(Vec::new());
 static LOAD: AtomicUsize = AtomicUsize::new(0);
 static MANA_LOAD: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATE: AtomicUsize = AtomicUsize::new(0);
@@ -78,6 +80,43 @@ fn remap_color_sighted_asset(req: &[u8]) -> Option<&'static [u8]> {
     }
 }
 
+/// Writes our copy of the asset at `req` into `sret`, or returns false when it is not ours.
+///
+/// # Safety
+/// `sret` is writable for one `Loaded` and `allocate` is the host allocator the host frees it with.
+unsafe fn serve(req: &[u8], allocate: usize, sret: *mut Loaded) -> bool {
+    if !req.starts_with(b"equicord/") {
+        return false;
+    }
+    let fetched;
+    let asset: &[u8] = match ASSETS.iter().find(|&&(name, _)| name.as_bytes() == req) {
+        Some(&(_, asset)) => asset,
+        None => {
+            let runtime = RUNTIME.read().unwrap_or_else(|err| err.into_inner());
+            let Some((_, bytes)) = runtime.iter().find(|(name, _)| name.as_bytes() == req) else {
+                return false;
+            };
+            fetched = bytes.clone();
+            &fetched
+        }
+    };
+    if req == DONATIONS.as_bytes() && !LOADED.swap(true, Ordering::Relaxed) {
+        crate::log("settings: donation artwork loaded");
+    }
+    // SAFETY: the caller hands the host allocator, and the host owns and frees the returned Vec with it.
+    unsafe {
+        let allocate: extern "C" fn(usize, usize) -> *mut u8 = core::mem::transmute(allocate);
+        let bytes = allocate(asset.len(), 1);
+        core::ptr::copy_nonoverlapping(asset.as_ptr(), bytes, asset.len());
+        sret.write(Loaded {
+            capacity: asset.len(),
+            bytes,
+            len: asset.len(),
+        });
+    }
+    true
+}
+
 #[cfg(not(target_arch = "aarch64"))]
 unsafe extern "C-unwind" fn load(sret: *mut Loaded, path: *const u8, len: usize) -> *mut Loaded {
     let allocate = ALLOCATE.load(Ordering::Acquire);
@@ -88,36 +127,9 @@ unsafe extern "C-unwind" fn load(sret: *mut Loaded, path: *const u8, len: usize)
             unsafe { core::mem::transmute(LOAD.load(Ordering::Acquire)) };
         return unsafe { original(sret, remapped.as_ptr(), remapped.len()) };
     }
-    if allocate != 0 && req.starts_with(b"equicord/") {
-        let mut found: Option<&[u8]> = ASSETS
-            .iter()
-            .find(|&&(name, _)| name.as_bytes() == req)
-            .map(|&(_, asset)| asset);
-        if found.is_none()
-            && let Ok(runtime) = RUNTIME.read()
-        {
-            found = runtime
-                .iter()
-                .find(|&&(name, _)| name.as_bytes() == req)
-                .map(|&(_, asset)| asset);
-        }
-        if let Some(asset) = found {
-            if req == DONATIONS.as_bytes() && !LOADED.swap(true, Ordering::Relaxed) {
-                crate::log("settings: donation artwork loaded");
-            }
-            // SAFETY: the host owns the returned Vec and frees it with this allocator.
-            unsafe {
-                let allocate: extern "C" fn(usize, usize) -> *mut u8 = core::mem::transmute(allocate);
-                let bytes = allocate(asset.len(), 1);
-                core::ptr::copy_nonoverlapping(asset.as_ptr(), bytes, asset.len());
-                sret.write(Loaded {
-                    capacity: asset.len(),
-                    bytes,
-                    len: asset.len(),
-                });
-            }
-            return sret;
-        }
+    // SAFETY: sret is the host's return slot and allocate its allocator.
+    if allocate != 0 && unsafe { serve(req, allocate, sret) } {
+        return sret;
     }
     // SAFETY: the hook trampoline shares the asset loader's ABI.
     let original: unsafe extern "C-unwind" fn(*mut Loaded, *const u8, usize) -> *mut Loaded =
@@ -158,36 +170,9 @@ unsafe extern "C-unwind" fn eq_artwork_load(
             )
         };
     }
-    if allocate != 0 && req.starts_with(b"equicord/") {
-        let mut found: Option<&[u8]> = ASSETS
-            .iter()
-            .find(|&&(name, _)| name.as_bytes() == req)
-            .map(|&(_, asset)| asset);
-        if found.is_none()
-            && let Ok(runtime) = RUNTIME.read()
-        {
-            found = runtime
-                .iter()
-                .find(|&&(name, _)| name.as_bytes() == req)
-                .map(|&(_, asset)| asset);
-        }
-        if let Some(asset) = found {
-            if req == DONATIONS.as_bytes() && !LOADED.swap(true, Ordering::Relaxed) {
-                crate::log("settings: donation artwork loaded");
-            }
-            // SAFETY: the host owns the returned Vec and frees it with this allocator.
-            unsafe {
-                let allocate: extern "C" fn(usize, usize) -> *mut u8 = core::mem::transmute(allocate);
-                let bytes = allocate(asset.len(), 1);
-                core::ptr::copy_nonoverlapping(asset.as_ptr(), bytes, asset.len());
-                sret.write(Loaded {
-                    capacity: asset.len(),
-                    bytes,
-                    len: asset.len(),
-                });
-            }
-            return crate::utils::arm64::Pair(0, 0);
-        }
+    // SAFETY: sret is the host's return slot and allocate its allocator.
+    if allocate != 0 && unsafe { serve(req, allocate, sret) } {
+        return crate::utils::arm64::Pair(0, 0);
     }
     let tramp = LOAD.load(Ordering::Acquire);
     // SAFETY: the hook trampoline shares the asset loader's ABI (sret in x8, path/len in x0/x1).
@@ -247,10 +232,23 @@ pub fn has(path: &str) -> bool {
 }
 
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
-pub fn add(path: &'static str, bytes: &'static [u8]) {
-    if let Ok(mut runtime) = RUNTIME.write() {
-        runtime.push((path, bytes));
+/// Serves `bytes` at `path`, in place of what was there before.
+pub fn add(path: impl Into<Cow<'static, str>>, bytes: impl Into<Arc<[u8]>>) {
+    let (path, bytes) = (path.into(), bytes.into());
+    let mut runtime = RUNTIME.write().unwrap_or_else(|err| err.into_inner());
+    match runtime.iter_mut().find(|(name, _)| *name == path) {
+        Some(entry) => entry.1 = bytes,
+        None => runtime.push((path, bytes)),
     }
+}
+
+/// Stops serving `path` and frees its bytes.
+#[cfg(any(target_os = "macos", test))]
+pub fn remove(path: &str) {
+    RUNTIME
+        .write()
+        .unwrap_or_else(|err| err.into_inner())
+        .retain(|(name, _)| name != path);
 }
 
 pub fn install(image: &Image) -> String {
@@ -290,4 +288,28 @@ pub fn install(image: &Image) -> String {
 
 pub fn ready(allocator: usize) {
     ALLOCATE.store(allocator, Ordering::Release);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn served(path: &str) -> Vec<Vec<u8>> {
+        let runtime = RUNTIME.read().unwrap_or_else(|err| err.into_inner());
+        runtime
+            .iter()
+            .filter(|(name, _)| name == path)
+            .map(|(_, bytes)| bytes.to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn adding_a_path_again_replaces_its_bytes_and_removing_frees_them() {
+        let path = "equicord/nobody/art.png";
+        add(path, vec![1u8, 2]);
+        add(path, vec![3u8]);
+        assert_eq!(served(path), [vec![3u8]]);
+        remove(path);
+        assert!(served(path).is_empty());
+    }
 }

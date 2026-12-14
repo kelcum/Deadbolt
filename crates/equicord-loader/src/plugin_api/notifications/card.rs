@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use crate::api::settings_model;
-use crate::components::gpui::{self, Gpui, intern};
+use crate::components::gpui::{self, Gpui};
 use crate::components::plugin_modal::parse_color;
 
 pub const CLICK_EVENT: &str = "equicord:notification-click";
@@ -37,11 +37,11 @@ pub enum Click {
 #[derive(Clone)]
 pub struct Card {
     pub id: u64,
-    pub title: &'static str,
-    pub body: &'static str,
+    pub title: String,
+    pub body: String,
     pub icon: Option<&'static str>,
     pub image: Option<(&'static str, f32)>,
-    pub color: Option<&'static str>,
+    pub color: Option<String>,
     pub permanent: bool,
     pub dismiss_on_click: bool,
     pub click: Click,
@@ -181,8 +181,8 @@ fn tick(state: &mut State) {
                 {
                     push(Card {
                         id: super::next_id(),
-                        title: "WHILE YOU WERE AWAY",
-                        body: intern(format!("{missed} notifications received")),
+                        title: "WHILE YOU WERE AWAY".to_owned(),
+                        body: format!("{missed} notifications received"),
                         icon: None,
                         image: None,
                         color: None,
@@ -232,7 +232,7 @@ fn on_click(id: [u64; 2], _app: *mut c_void) {
     }
 }
 
-fn on_dismiss(id: &'static str, _app: *mut c_void) {
+fn on_dismiss(id: &str, _app: *mut c_void) {
     if let Ok(id) = id.parse() {
         close(id);
     }
@@ -294,7 +294,7 @@ pub fn overlay() -> Option<[u64; 4]> {
         style.px::<2>(style.layout.gap, 8.0);
         style.put(style.layout.justify_content, 6u8);
     });
-    let title = g.style(g.text(card.title, 16.0, 600.0, TEXT), |style| {
+    let title = g.style(g.text(&card.title, 16.0, 600.0, TEXT), |style| {
         style.flex_shrink(1.0);
         style.px::<1>(style.layout.min_size, 0.0);
     });
@@ -305,7 +305,7 @@ pub fn overlay() -> Option<[u64; 4]> {
     });
     content = g.child(content, g.child(header, cross));
     if !card.body.is_empty() {
-        content = g.child(content, g.text(card.body, 14.0, 0.0, BODY));
+        content = g.child(content, g.text(&card.body, 14.0, 0.0, BODY));
     }
     let content = g.style(content, |style| {
         style.flex_grow(1.0);
@@ -327,7 +327,7 @@ pub fn overlay() -> Option<[u64; 4]> {
     let limit = timeout();
     if !card.permanent && !limit.is_zero() {
         let left = 1.0 - (elapsed.as_secs_f32() / limit.as_secs_f32()).min(1.0);
-        let color = parse_color(card.color, BRAND);
+        let color = parse_color(card.color.as_deref(), BRAND);
         let bar = g.style(g.div(), |style| {
             style.width(left);
             style.px::<1>(style.layout.size + 8, 4.0);
@@ -348,7 +348,7 @@ pub fn overlay() -> Option<[u64; 4]> {
     });
     let frame = g.block_mouse(g.child(g.child(frame, body), frames));
     let frame = g.attach_hover_state(frame, &HOVERED, on_hover);
-    let frame = g.attach_right_click(frame, intern(card.id.to_string()), on_dismiss);
+    let frame = g.attach_right_click_owned(frame, &card.id.to_string(), on_dismiss);
 
     let bottom =
         settings_model::value("notifications.position").is_none_or(|position| position.as_str() != Some("top-right"));

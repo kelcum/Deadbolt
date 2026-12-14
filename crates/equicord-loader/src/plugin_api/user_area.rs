@@ -9,7 +9,9 @@
 //! with compact native Mana buttons placed directly beside Mute/Deafen/Settings.
 
 use core::ffi::c_void;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+#[cfg(target_os = "macos")]
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Condvar, OnceLock};
@@ -53,7 +55,6 @@ const CONTROLS_ARGUMENTS: usize = 8;
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const RENDER_ARGUMENTS: usize = 7;
 
-static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 static MUSIC_CARD_HOVERED: AtomicBool = AtomicBool::new(false);
 static MUSIC_ANIMATING: AtomicBool = AtomicBool::new(false);
 static MUSIC_PLAYING: AtomicBool = AtomicBool::new(false);
@@ -70,9 +71,10 @@ static SPOTIFY_POLLER_STARTED: AtomicBool = AtomicBool::new(false);
 static SPOTIFY_STATE: Mutex<Option<MusicPlayerState>> = Mutex::new(None);
 static EXTERNAL_MUSIC_STATE: Mutex<Option<MusicPlayerState>> = Mutex::new(None);
 static LYRICS_STATE: Mutex<Option<MusicLyricsState>> = Mutex::new(None);
-static MM_SS_CACHE: Mutex<Option<HashMap<u64, &'static str>>> = Mutex::new(None);
 #[cfg(target_os = "macos")]
-static ARTWORK_CACHE: Mutex<Option<HashMap<String, &'static str>>> = Mutex::new(None);
+const MOST_CACHED_ARTWORK: usize = 64;
+#[cfg(target_os = "macos")]
+static ARTWORK_CACHE: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 const HOVER_ANIM_SECS: f32 = 0.20;
 const MAX_TIME_LABEL_SECS: u64 = 10 * 60 * 60 - 1;
@@ -236,12 +238,12 @@ struct MusicPlayerState {
     title: String,
     artist: String,
     album: String,
-    title_label: &'static str,
-    artist_label: &'static str,
-    album_label: &'static str,
-    dur_label: &'static str,
+    title_label: String,
+    artist_label: String,
+    album_label: String,
+    dur_label: String,
     link: String,
-    artwork_asset: Option<&'static str>,
+    artwork_asset: Option<String>,
     playing: bool,
     position_ms: u64,
     duration_ms: u64,
@@ -255,18 +257,7 @@ type ActiveTrack = (MusicPlayerState, bool, bool);
 #[derive(Clone, Debug)]
 struct MusicLyricsState {
     track_id: String,
-    line_label: &'static str,
-}
-
-fn intern(s: &str) -> &'static str {
-    let mut guard = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
-    let set = guard.get_or_insert_with(HashSet::new);
-    if let Some(&existing) = set.get(s) {
-        return existing;
-    }
-    let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
-    set.insert(leaked);
-    leaked
+    line_label: String,
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -280,18 +271,9 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn mm_ss_label(ms: u64) -> &'static str {
+fn mm_ss_label(ms: u64) -> String {
     let total_secs = (ms / 1000).min(MAX_TIME_LABEL_SECS);
-    let mut guard = MM_SS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let map = guard.get_or_insert_with(HashMap::new);
-    if let Some(&cached) = map.get(&total_secs) {
-        return cached;
-    }
-    let mins = total_secs / 60;
-    let secs = total_secs % 60;
-    let leaked: &'static str = Box::leak(format!("{mins:02}:{secs:02}").into_boxed_str());
-    map.insert(total_secs, leaked);
-    leaked
+    format!("{:02}:{:02}", total_secs / 60, total_secs % 60)
 }
 
 fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
@@ -587,7 +569,7 @@ pub fn set_music_lyrics(val: &Value) {
     if line.is_empty() {
         *guard = None;
     } else {
-        let line_label = intern(&truncate_chars(&line, 38));
+        let line_label = truncate_chars(&line, 38);
         *guard = Some(MusicLyricsState { track_id, line_label });
     }
     drop(guard);
@@ -621,17 +603,9 @@ pub fn set_external_music_state(val: &Value) {
     let duration_ms = val["durationMs"].as_u64().unwrap_or(0);
     let shuffling = val["shuffling"].as_bool().unwrap_or(false);
     let repeating = val["repeating"].as_bool().unwrap_or(false);
-    let title_label = intern(&truncate_chars(&title, 26));
-    let artist_label = if artist.is_empty() {
-        ""
-    } else {
-        intern(&truncate_chars(&artist, 30))
-    };
-    let album_label = if album.is_empty() {
-        ""
-    } else {
-        intern(&truncate_chars(&album, 30))
-    };
+    let title_label = truncate_chars(&title, 26);
+    let artist_label = truncate_chars(&artist, 30);
+    let album_label = truncate_chars(&album, 30);
     let dur_label = mm_ss_label(duration_ms);
     MUSIC_PLAYING.store(playing, Ordering::Release);
     *guard = Some(MusicPlayerState {
@@ -746,17 +720,9 @@ end if"#;
             artwork_asset.is_some()
         ));
     }
-    let title_label = intern(&truncate_chars(&title, 26));
-    let artist_label = if artist.is_empty() {
-        ""
-    } else {
-        intern(&truncate_chars(&artist, 30))
-    };
-    let album_label = if album.is_empty() {
-        ""
-    } else {
-        intern(&truncate_chars(&album, 30))
-    };
+    let title_label = truncate_chars(&title, 26);
+    let artist_label = truncate_chars(&artist, 30);
+    let album_label = truncate_chars(&album, 30);
     let dur_label = mm_ss_label(duration_ms);
     Some(MusicPlayerState {
         service: "Spotify".to_owned(),
@@ -780,13 +746,13 @@ end if"#;
 }
 
 #[cfg(target_os = "macos")]
-fn resolve_artwork_asset(url: &str) -> Option<&'static str> {
+fn resolve_artwork_asset(url: &str) -> Option<String> {
     if !url.starts_with("https://") {
         return None;
     }
     {
         let guard = ARTWORK_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = guard.as_ref().and_then(|m| m.get(url).copied()) {
+        if let Some(cached) = guard.as_ref().and_then(|m| m.get(url).cloned()) {
             return Some(cached);
         }
     }
@@ -796,14 +762,16 @@ fn resolve_artwork_asset(url: &str) -> Option<&'static str> {
     }
     let hash = fnv1a_64(FNV1A_64_OFFSET, url.as_bytes());
     let ext = if bytes.starts_with(b"\x89PNG") { "png" } else { "jpg" };
-    let path = intern(&format!("equicord/music/art-{hash:016x}.{ext}"));
-    crate::components::artwork::add(path, Vec::leak(bytes));
+    let path = format!("equicord/music/art-{hash:016x}.{ext}");
+    crate::components::artwork::add(path.clone(), bytes);
     let mut guard = ARTWORK_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
-    if map.len() >= 64 {
-        map.clear();
+    if map.len() >= MOST_CACHED_ARTWORK {
+        for (_, cached) in map.drain() {
+            crate::components::artwork::remove(&cached);
+        }
     }
-    map.insert(url.to_owned(), path);
+    map.insert(url.to_owned(), path.clone());
     Some(path)
 }
 
@@ -1042,7 +1010,7 @@ fn render_music_control_btn(
     g.child(btn, glyph)
 }
 
-fn render_lyrics_strip(g: &Gpui, line: &'static str) -> Div {
+fn render_lyrics_strip(g: &Gpui, line: &str) -> Div {
     let strip = g.style(g.flex(g.div()), |style| {
         style.width(1.0);
         style.px::<1>(style.layout.padding, 6.0);
@@ -1149,14 +1117,14 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
     };
     MUSIC_ANIMATING.store(is_animating, Ordering::Release);
 
-    let lyric_line: Option<&'static str> = if show_lyrics {
+    let lyric_line: Option<String> = if show_lyrics {
         let l = LYRICS_STATE.lock().ok().and_then(|guard| {
             guard
                 .as_ref()
                 .filter(|s| s.track_id.is_empty() || s.track_id == track.track_id)
-                .map(|s| s.line_label)
+                .map(|s| s.line_label.clone())
         });
-        l.or_else(|| show_note.then_some("♪"))
+        l.or_else(|| show_note.then(|| "♪".to_owned()))
     } else {
         None
     };
@@ -1174,7 +1142,7 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
     });
     wrapper = g.block_mouse(wrapper);
 
-    if lyrics_above && let Some(line) = lyric_line {
+    if lyrics_above && let Some(line) = &lyric_line {
         wrapper = g.child(wrapper, render_lyrics_strip(g, line));
     }
 
@@ -1217,7 +1185,7 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
         }
 
         // Row 1: 44x44 rounded Album Art + Title / Artist / Album
-        let art_box = if let Some(asset) = track.artwork_asset {
+        let art_box = if let Some(asset) = &track.artwork_asset {
             g.rounded_image_with_radius(asset, 44.0, 4.0)
         } else {
             let fallback_icon = g.hover_icon(
@@ -1260,12 +1228,12 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
             style.px::<2>(style.layout.gap, 1.0);
             style.put(style.layout.overflow, [2u8; 2]);
         });
-        info = g.child(info, g.text(track.title_label, 13.5, 700.0, [0.0, 0.0, 1.0, 1.0]));
+        info = g.child(info, g.text(&track.title_label, 13.5, 700.0, [0.0, 0.0, 1.0, 1.0]));
         if !track.artist_label.is_empty() {
-            info = g.child(info, g.text(track.artist_label, 12.0, 400.0, [0.0, 0.0, 0.80, 1.0]));
+            info = g.child(info, g.text(&track.artist_label, 12.0, 400.0, [0.0, 0.0, 0.80, 1.0]));
         }
         if !track.album_label.is_empty() {
-            info = g.child(info, g.text(track.album_label, 12.0, 400.0, [0.0, 0.0, 0.72, 1.0]));
+            info = g.child(info, g.text(&track.album_label, 12.0, 400.0, [0.0, 0.0, 0.72, 1.0]));
         }
 
         let top_row = g.style(g.flex(g.div()), |style| {
@@ -1333,8 +1301,8 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
             style.put(style.layout.align_items, 4u8);
         });
         let times = g.child(
-            g.child(times, g.text(mm_ss_label(pos_ms), 11.0, 500.0, [0.0, 0.0, 0.85, 1.0])),
-            g.text(track.dur_label, 11.0, 500.0, [0.0, 0.0, 0.85, 1.0]),
+            g.child(times, g.text(&mm_ss_label(pos_ms), 11.0, 500.0, [0.0, 0.0, 0.85, 1.0])),
+            g.text(&track.dur_label, 11.0, 500.0, [0.0, 0.0, 0.85, 1.0]),
         );
         let progress_col = g.child(g.child(g.stack(2.0), bar_wrap), times);
         card = g.child(card, progress_col);
@@ -1412,7 +1380,7 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
         wrapper = g.child(wrapper, card);
     }
 
-    if !lyrics_above && let Some(line) = lyric_line {
+    if !lyrics_above && let Some(line) = &lyric_line {
         wrapper = g.child(wrapper, render_lyrics_strip(g, line));
     }
 
@@ -1517,8 +1485,7 @@ fn user_area_row(g: &Gpui) -> Option<Div> {
 
 fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEntry) -> Div {
     if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
-        let owner = intern(&entry.owner);
-        let id = intern(&entry.id);
+        let (owner, id) = (entry.owner.as_str(), entry.id.as_str());
         return crate::components::settings::tabs::plugins::render_extension_node(
             g,
             "user_area",
@@ -1527,15 +1494,15 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
             &entry.meta["node"],
         );
     }
-    let arg = intern(&format!("user_area\x1f{}\x1f{}", entry.owner, entry.id));
-    let icon = g
-        .valid_icon(&entry.meta)
-        .or_else(|| {
-            entry.meta["icon"]
-                .as_str()
-                .filter(|path| crate::components::artwork::has(path))
-        })
-        .map(intern);
+    let Ok(arg) = gpui::interned(&format!("user_area\x1f{}\x1f{}", entry.owner, entry.id)) else {
+        return g.div();
+    };
+    let icon = g.valid_icon(&entry.meta).or_else(|| {
+        entry.meta["icon"]
+            .as_str()
+            .filter(|path| crate::components::artwork::has(path))
+            .and_then(|path| gpui::interned_asset(path).ok())
+    });
     let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
     let slashed = entry.meta["slash"].as_bool().unwrap_or(false);
     let has_context_menu = entry.meta["contextMenu"].as_bool().unwrap_or(false);
@@ -1545,9 +1512,9 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
         let tooltip = if settings_model::get_or("plugins.Declutter.enabled", false)
             && settings_model::get_or("plugins.Declutter.removeButtonTooltips", false)
         {
-            ""
+            String::new()
         } else {
-            intern(&short_label(entry, 32))
+            short_label(entry, 32)
         };
         let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
         let danger = DANGER.load(Ordering::Relaxed);
@@ -1559,10 +1526,10 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
             (color, hover)
         };
         g.slot_icon_button_slashed(
-            arg, tooltip, icon_path, slashed, 32.0, 20.0, 6.0, color, hover, bg, click,
+            arg, &tooltip, icon_path, slashed, 32.0, 20.0, 6.0, color, hover, bg, click,
         )
     } else {
-        let label = intern(&short_label(entry, 16));
+        let label = &short_label(entry, 16);
         let variant = Gpui::slot_button_variant(&entry.meta);
         g.button_for_icon(g.div(), arg, label, variant, 0, icon, click)
     };
@@ -2030,20 +1997,12 @@ mod tests {
     use crate::utils::pins::{Address, Count, Index, Offset, Pins};
 
     #[test]
-    fn time_labels_are_made_once_per_second_up_to_the_ceiling() {
-        for second in 0..5000 {
-            mm_ss_label(second * 1000);
-        }
-        let first = mm_ss_label(4_999_000);
-        let again = mm_ss_label(4_999_400);
-        assert_eq!(first, "83:19");
-        assert!(core::ptr::eq(first, again));
-        let ceiling = mm_ss_label(35_999_000);
-        assert_eq!(ceiling, "599:59");
-        assert!(core::ptr::eq(ceiling, mm_ss_label(36_000_000)));
-        assert!(core::ptr::eq(ceiling, mm_ss_label(u64::MAX)));
-        let cache = MM_SS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(cache.as_ref().map(HashMap::len), Some(5001));
+    fn time_labels_round_down_to_the_second_and_stop_at_the_ceiling() {
+        assert_eq!(mm_ss_label(0), "00:00");
+        assert_eq!(mm_ss_label(4_999_400), "83:19");
+        assert_eq!(mm_ss_label(35_999_000), "599:59");
+        assert_eq!(mm_ss_label(36_000_000), "599:59");
+        assert_eq!(mm_ss_label(u64::MAX), "599:59");
     }
 
     #[test]

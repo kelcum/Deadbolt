@@ -1,3 +1,4 @@
+mod intern;
 pub(crate) mod locate;
 pub(crate) mod menu_navigation;
 mod modal;
@@ -12,7 +13,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::components::artwork;
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::image::{Image, Survivors, choose};
+pub use crate::utils::intern::PoolFull;
+use crate::utils::leaked_text;
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
+#[cfg(test)]
+pub use intern::interned_count;
+pub use intern::{Places, interned, interned_asset, interned_placeholder};
 use locate::{BASICS, Basics, Builders, PREPARED, RasterArg, Style};
 #[cfg(target_arch = "x86_64")]
 pub use locate::{SectionView, abi};
@@ -24,10 +30,12 @@ use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
 #[cfg(any(windows, target_os = "macos"))]
 pub use modal::ViewRefusal;
 pub use modal::{
-    Ask, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, close_view_modal, open_custom_view_modal,
-    open_plugin_confirm, open_plugin_info, prepare_modals, redraw_view, remember_workspace, render_app,
-    set_view_modal_meta,
+    Ask, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, close_view_modal, forget_text_inputs,
+    open_custom_view_modal, open_plugin_confirm, open_plugin_info, prepare_modals, redraw_view, remember_workspace,
+    render_app, set_view_modal_meta,
 };
+#[cfg(test)]
+pub use modal::{has_text_input, remember_text_input};
 pub(crate) use scroll_offset::ScrollOffset;
 pub use widgets::Choice;
 #[cfg(windows)]
@@ -84,7 +92,64 @@ impl CallbackVtable {
 static SWITCH_CALLBACK: CallbackVtable = CallbackVtable::new(on_switch as *const c_void);
 static BUTTON_CALLBACK: CallbackVtable = CallbackVtable::new(on_button as *const c_void);
 static BUTTON_FOR_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_for as *const c_void);
+static OWNED_BUTTON_FOR_CALLBACK: CallbackVtable = CallbackVtable {
+    drop: drop_owned_arg,
+    ..BUTTON_FOR_CALLBACK
+};
+static OWNED_SWITCH_CALLBACK: CallbackVtable = CallbackVtable {
+    drop: drop_owned_arg,
+    ..SWITCH_CALLBACK
+};
+/// What a switch calls when it changes: a handler and the text it hands the handler.
+pub struct SwitchAction {
+    action: [usize; 3],
+    vtable: &'static CallbackVtable,
+}
+
+impl SwitchAction {
+    /// Calls `change` with `id` itself.
+    pub fn fixed(id: &'static str, change: fn(&'static str, bool)) -> SwitchAction {
+        SwitchAction {
+            action: [change as usize, id.as_ptr() as usize, id.len()],
+            vtable: &SWITCH_CALLBACK,
+        }
+    }
+
+    /// Calls `change` with a copy of `arg` that the switch owns and frees with itself.
+    pub fn owned(arg: &str, change: fn(&str, bool)) -> SwitchAction {
+        let [arg, len] = leaked_text::leak(arg);
+        SwitchAction {
+            action: [change as usize, arg, len],
+            vtable: &OWNED_SWITCH_CALLBACK,
+        }
+    }
+
+    /// The text the handler gets.
+    #[cfg(test)]
+    pub fn text(&self) -> &str {
+        let [_, text, len] = self.action;
+        // SAFETY: the action holds a 'static text or a copy it owns until release.
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(text as *const u8, len)) }
+    }
+
+    /// Drops the action the way Phoenix does when it drops the switch.
+    #[cfg(test)]
+    pub fn release(mut self) {
+        // SAFETY: the action was never handed to a switch, so this is its only drop.
+        unsafe { (self.vtable.drop)((&raw mut self.action).cast()) }
+    }
+}
+
 static HEADER_DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_header_dismiss as *const c_void);
+
+unsafe extern "C" fn drop_owned_arg(action: *mut c_void) {
+    // SAFETY: the action of an owning callback is its handler and a text `leaked_text::leak` made, and Phoenix drops
+    // the action once.
+    unsafe {
+        let [_, text, len] = action.cast::<[usize; 3]>().read();
+        leaked_text::free([text, len]);
+    }
+}
 
 unsafe extern "C-unwind" fn on_switch(
     action: *const [usize; 3],
@@ -92,7 +157,8 @@ unsafe extern "C-unwind" fn on_switch(
     _window: *mut c_void,
     _app: *mut c_void,
 ) {
-    // SAFETY: our GPUI closure captures a change handler and the &'static str id it is called with.
+    // SAFETY: our GPUI closure captures a change handler and the text it is called with, which is either 'static or
+    // owned by the closure and handed to a handler that takes any lifetime, so it outlives the call.
     unsafe {
         let [change, id, len] = *action;
         let change: fn(&'static str, bool) = transmute(change);
@@ -128,10 +194,11 @@ unsafe extern "C-unwind" fn on_button_for(
     }
     CLICK_APP.store(app as usize, Ordering::Relaxed);
     let _guard = ClickAppGuard;
-    // SAFETY: our GPUI closure captures a click handler and the &'static str it is called with.
+    // SAFETY: our GPUI closure captures a click handler and the text it is called with, which lives as long as the
+    // closure. A handler that takes a `&'static str` only gets one from `BUTTON_FOR_CALLBACK`.
     unsafe {
         let [click, arg, len] = *action;
-        let click: fn(&'static str) = transmute(click);
+        let click: fn(&str) = transmute(click);
         let arg = std::str::from_utf8_unchecked(std::slice::from_raw_parts(arg as *const u8, len));
         #[cfg(windows)]
         if arg.starts_with("equicord-header-") {
@@ -2074,20 +2141,6 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
     })
 }
 
-pub fn intern(text: String) -> &'static str {
-    static TEXTS: std::sync::Mutex<Option<std::collections::HashSet<&'static str>>> = std::sync::Mutex::new(None);
-    let mut texts = TEXTS.lock().unwrap_or_else(|error| error.into_inner());
-    let texts = texts.get_or_insert_default();
-    match texts.get(text.as_str()) {
-        Some(text) => text,
-        None => {
-            let text: &'static str = Box::leak(text.into_boxed_str());
-            texts.insert(text);
-            text
-        }
-    }
-}
-
 pub struct Gpui;
 
 pub(crate) fn redraw_workspace() {
@@ -2193,14 +2246,7 @@ impl Gpui {
     }
 
     // arg doubles as the element ID, so it must be unique on the page.
-    pub fn button_for(
-        &self,
-        parent: Div,
-        arg: &'static str,
-        label: &'static str,
-        variant: u8,
-        click: fn(&'static str),
-    ) -> Div {
+    pub fn button_for(&self, parent: Div, arg: &'static str, label: &str, variant: u8, click: fn(&'static str)) -> Div {
         let action = [click as usize, arg.as_ptr() as usize, arg.len()];
         self.any_button(parent, arg, label, variant, action, &BUTTON_FOR_CALLBACK)
     }
@@ -2346,7 +2392,7 @@ impl Gpui {
         &self,
         parent: Div,
         arg: &'static str,
-        label: &'static str,
+        label: &str,
         variant: u8,
         size: u8,
         icon: Option<&'static str>,
@@ -2369,11 +2415,39 @@ impl Gpui {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn button_for_icon_owned(
+        &self,
+        parent: Div,
+        id: &'static str,
+        arg: &str,
+        label: &str,
+        variant: u8,
+        size: u8,
+        icon: Option<&'static str>,
+        click: fn(&str),
+    ) -> Div {
+        let [arg, len] = leaked_text::leak(arg);
+        self.any_button_with(
+            parent,
+            id,
+            label,
+            variant,
+            size,
+            false,
+            icon,
+            false,
+            false,
+            [click as usize, arg, len],
+            &OWNED_BUTTON_FOR_CALLBACK,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn button_for_with(
         &self,
         parent: Div,
         arg: &'static str,
-        label: &'static str,
+        label: &str,
         variant: u8,
         size: u8,
         disabled: bool,
@@ -2399,7 +2473,7 @@ impl Gpui {
         &self,
         parent: Div,
         id: &'static str,
-        label: &'static str,
+        label: &str,
         variant: u8,
         action: [usize; 3],
         vtable: &'static CallbackVtable,
@@ -2412,7 +2486,7 @@ impl Gpui {
         &self,
         mut parent: Div,
         id: &'static str,
-        label: &'static str,
+        label: &str,
         variant: u8,
         size: u8,
         wide: bool,
@@ -2426,7 +2500,7 @@ impl Gpui {
         let builders = &controls.builders;
         let mut button = Button([0; 0x400]);
         let mut out = Div([0; 0x88]);
-        let text = SharedString::new(label);
+        let text = SharedString::owned(label);
         let icon = icon.and_then(|path| ICONS.get()?.iter().find(|(name, _)| name == path).map(|&(_, id)| id));
         // SAFETY: prepared builders consume native button and div buffers. The icon,
         // disabled and full width offsets were checked against the button size.
@@ -2720,33 +2794,33 @@ impl Gpui {
         self.child(card, mascot)
     }
 
-    pub fn image(&self, asset: &'static str, size: f32) -> Div {
+    pub fn image(&self, asset: &str, size: f32) -> Div {
         self.raster(asset, [size; 2], 0.0, false, None)
     }
 
-    pub fn rounded_image(&self, asset: &'static str, size: f32) -> Div {
+    pub fn rounded_image(&self, asset: &str, size: f32) -> Div {
         self.raster(asset, [size; 2], size / 2.0, false, None)
     }
 
-    pub fn rounded_image_with_radius(&self, asset: &'static str, size: f32, radius: f32) -> Div {
+    pub fn rounded_image_with_radius(&self, asset: &str, size: f32, radius: f32) -> Div {
         self.raster(asset, [size; 2], radius, false, None)
     }
 
-    pub fn raster_image(&self, asset: &'static str, size: f32, radius: f32) -> Div {
+    pub fn raster_image(&self, asset: &str, size: f32, radius: f32) -> Div {
         self.raster(asset, [size; 2], radius, false, None)
     }
 
-    pub fn animated_cover_image(&self, asset: &'static str, size: f32, radius: f32, id: u64) -> Div {
+    pub fn animated_cover_image(&self, asset: &str, size: f32, radius: f32, id: u64) -> Div {
         self.raster(asset, [size; 2], radius, true, Some(id))
     }
 
-    pub fn wide_image(&self, asset: &'static str, width: f32, height: f32) -> Div {
+    pub fn wide_image(&self, asset: &str, width: f32, height: f32) -> Div {
         self.raster(asset, [width, height], 0.0, false, None)
     }
 
     fn raster(
         &self,
-        asset: &'static str,
+        asset: &str,
         [width, height]: [f32; 2],
         radius: f32,
         cover: bool,
@@ -2772,8 +2846,9 @@ impl Gpui {
         }
         let mut img = Svg([0; 0x600]);
         let mut out = Div([0; 0x88]);
-        // SAFETY: the decoded builders construct and consume the host Img. The last
-        // argument is what the balance card passes there: its Location, or the App.
+        // SAFETY: the decoded builders construct and consume the host Img. The constructor copies the path into the
+        // Img's own image source, so the path only has to live for the call. The last argument is what the balance
+        // card passes there: its Location, or the App.
         unsafe {
             #[cfg(not(target_arch = "aarch64"))]
             {
@@ -2868,8 +2943,10 @@ impl Gpui {
         })
     }
 
-    pub fn valid_icon<'a>(&self, meta: &'a serde_json::Value) -> Option<&'a str> {
-        meta["icon"].as_str().filter(|path| self.has_icon(path))
+    pub fn valid_icon(&self, meta: &serde_json::Value) -> Option<&'static str> {
+        let path = meta["icon"].as_str().filter(|path| self.has_icon(path))?;
+        let known = ICON_SET.get().and_then(|set| set.get(path));
+        known.map(String::as_str).or_else(|| interned_asset(path).ok())
     }
 
     /// Resolve Discord-native HSLA `(base, hover, optional_bg)` colors from plugin slot metadata
@@ -2922,7 +2999,7 @@ impl Gpui {
     pub fn slot_icon_button(
         &self,
         arg: &'static str,
-        tooltip: &'static str,
+        tooltip: &str,
         icon: &'static str,
         box_size: f32,
         icon_size: f32,
@@ -2937,10 +3014,33 @@ impl Gpui {
     }
 
     /// An invisible button over the whole of the div it is put in, for the tooltip and the click.
-    pub fn cover_button(&self, arg: &'static str, tooltip: &'static str, size: u8, click: fn(&'static str)) -> Div {
+    pub fn cover_button(&self, arg: &'static str, tooltip: &str, size: u8, click: fn(&'static str)) -> Div {
+        let action = [click as usize, arg.as_ptr() as usize, arg.len()];
+        self.cover(arg, tooltip, size, action, &BUTTON_FOR_CALLBACK)
+    }
+
+    pub fn cover_button_owned(&self, id: &'static str, arg: &str, tooltip: &str, size: u8, click: fn(&str)) -> Div {
+        let [arg, len] = leaked_text::leak(arg);
+        self.cover(
+            id,
+            tooltip,
+            size,
+            [click as usize, arg, len],
+            &OWNED_BUTTON_FOR_CALLBACK,
+        )
+    }
+
+    fn cover(
+        &self,
+        id: &'static str,
+        tooltip: &str,
+        size: u8,
+        action: [usize; 3],
+        vtable: &'static CallbackVtable,
+    ) -> Div {
         let button = self.any_button_with(
             self.div(),
-            arg,
+            id,
             tooltip,
             1,
             size,
@@ -2948,8 +3048,8 @@ impl Gpui {
             None,
             false,
             !tooltip.is_empty(),
-            [click as usize, arg.as_ptr() as usize, arg.len()],
-            &BUTTON_FOR_CALLBACK,
+            action,
+            vtable,
         );
         self.style(self.flex(button), |style| {
             style.put(style.layout.align_items, 4u8); // Center
@@ -2966,21 +3066,44 @@ impl Gpui {
     pub fn slot_glyph_button(
         &self,
         arg: &'static str,
-        tooltip: &'static str,
+        tooltip: &str,
         glyph: Div,
         box_size: f32,
         radius: f32,
         bg: Option<[f32; 4]>,
         click: fn(&'static str),
     ) -> Div {
-        let btn_size = if box_size >= 36.0 {
+        let button = self.cover_button(arg, tooltip, Self::cover_size(box_size), click);
+        self.glyph_area(button, glyph, box_size, radius, bg)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn slot_glyph_button_owned(
+        &self,
+        id: &'static str,
+        arg: &str,
+        tooltip: &str,
+        glyph: Div,
+        box_size: f32,
+        radius: f32,
+        bg: Option<[f32; 4]>,
+        click: fn(&str),
+    ) -> Div {
+        let button = self.cover_button_owned(id, arg, tooltip, Self::cover_size(box_size), click);
+        self.glyph_area(button, glyph, box_size, radius, bg)
+    }
+
+    fn cover_size(box_size: f32) -> u8 {
+        if box_size >= 36.0 {
             2
         } else if box_size >= 28.0 {
             1
         } else {
             0
-        };
-        let button = self.cover_button(arg, tooltip, btn_size, click);
+        }
+    }
+
+    fn glyph_area(&self, button: Div, glyph: Div, box_size: f32, radius: f32, bg: Option<[f32; 4]>) -> Div {
         let area = self.style(self.flex(self.div()), |style| {
             style.px::<2>(style.layout.size, box_size);
             style.flex_shrink(0.0);
@@ -3003,7 +3126,7 @@ impl Gpui {
     pub fn slot_icon_button_slashed(
         &self,
         arg: &'static str,
-        tooltip: &'static str,
+        tooltip: &str,
         icon: &'static str,
         slashed: bool,
         box_size: f32,
@@ -3025,7 +3148,7 @@ impl Gpui {
         area
     }
 
-    pub fn card_text(&self, text: &'static str, size: f32, bold: bool, dark: bool) -> Div {
+    pub fn card_text(&self, text: &str, size: f32, bold: bool, dark: bool) -> Div {
         let color = [0.0, 0.0, if dark { 0.10 } else { 1.0 }, 1.0];
         let line = self.text(
             text,
@@ -3036,11 +3159,11 @@ impl Gpui {
         self.style(line, |style| style.width(0.80))
     }
 
-    pub fn text(&self, text: &'static str, size: f32, weight: f32, color: [f32; 4]) -> Div {
-        self.text_shared(&SharedString::new(text), size, weight, color)
+    pub fn text(&self, text: &str, size: f32, weight: f32, color: [f32; 4]) -> Div {
+        self.text_shared(SharedString::owned(text), size, weight, color)
     }
 
-    pub fn text_shared(&self, text: &SharedString, size: f32, weight: f32, color: [f32; 4]) -> Div {
+    pub fn text_shared(&self, mut text: SharedString, size: f32, weight: f32, color: [f32; 4]) -> Div {
         let mut line = self.style(self.div(), |style| {
             style.px::<1>(style.layout.font_size, size);
             if weight > 0.0 {
@@ -3051,14 +3174,13 @@ impl Gpui {
             style.put(style.layout.text_color + 4, color);
         });
         let mut out = Div([0; 0x88]);
-        let mut child = *text;
         // SAFETY: the native builder appends the borrowed string element and moves the Div to out.
         unsafe {
             #[cfg(not(target_arch = "aarch64"))]
             {
                 let add: extern "C" fn(*mut u8, *mut u8, *mut SharedString) =
                     transmute(BASICS.get().unwrap().div_child_text);
-                add(out.0.as_mut_ptr(), line.0.as_mut_ptr(), &mut child);
+                add(out.0.as_mut_ptr(), line.0.as_mut_ptr(), &mut text);
             }
             #[cfg(target_arch = "aarch64")]
             arm64::call_sret(
@@ -3066,7 +3188,7 @@ impl Gpui {
                 out.0.as_mut_ptr(),
                 [
                     line.0.as_mut_ptr() as usize,
-                    &mut child as *mut SharedString as usize,
+                    &mut text as *mut SharedString as usize,
                     0,
                     0,
                     0,
@@ -3171,8 +3293,8 @@ impl Gpui {
     pub fn switch_row(
         &self,
         id: &'static str,
-        title: &'static str,
-        description: &'static str,
+        title: &str,
+        description: &str,
         checked: bool,
         change: fn(&'static str, bool),
     ) -> Div {
@@ -3183,13 +3305,48 @@ impl Gpui {
     pub fn switch_with(
         &self,
         id: &'static str,
-        title: &'static str,
-        description: &'static str,
+        title: &str,
+        description: &str,
         checked: bool,
         disabled: bool,
         change: fn(&'static str, bool),
     ) -> Div {
-        let change: fn(&'static str, bool) = if disabled { |_, _| {} } else { change };
+        self.switch_with_action(
+            id,
+            title,
+            description,
+            checked,
+            disabled,
+            SwitchAction::fixed(id, change),
+        )
+    }
+
+    /// A switch that calls `change` when it is not disabled. A disabled switch never calls it.
+    pub fn switch_with_action(
+        &self,
+        id: &'static str,
+        title: &str,
+        description: &str,
+        checked: bool,
+        disabled: bool,
+        mut change: SwitchAction,
+    ) -> Div {
+        if disabled {
+            change.action[0] = (|_, _| {}) as fn(&str, bool) as usize;
+        }
+        self.any_switch(id, title, description, checked, disabled, change)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn any_switch(
+        &self,
+        id: &'static str,
+        title: &str,
+        description: &str,
+        checked: bool,
+        disabled: bool,
+        change: SwitchAction,
+    ) -> Div {
         let controls = CONTROLS.get().unwrap();
         let mut switch = Switch([0; 0x258]);
         let mut out = Div([0; 0x88]);
@@ -3211,19 +3368,15 @@ impl Gpui {
             if !title.is_empty() {
                 ptr.add(controls.switch_label)
                     .cast::<SharedString>()
-                    .write_unaligned(SharedString::new(title));
+                    .write_unaligned(SharedString::owned(title));
                 ptr.add(controls.switch_description)
                     .cast::<SharedString>()
-                    .write_unaligned(SharedString::new(description));
+                    .write_unaligned(SharedString::owned(description));
             }
             if let (true, Some(&at)) = (disabled, SWITCH_DISABLED.get()) {
                 *ptr.add(at) = 1;
             }
-            self.callback(
-                ptr.add(controls.builders.switch_change),
-                [change as usize, id.as_ptr() as usize, id.len()],
-                &SWITCH_CALLBACK,
-            );
+            self.callback(ptr.add(controls.builders.switch_change), change.action, change.vtable);
             #[cfg(not(target_arch = "aarch64"))]
             {
                 let into_div: extern "C" fn(*mut u8, *mut u8) -> *mut u8 = transmute(controls.builders.switch_into_div);
@@ -3280,7 +3433,7 @@ impl Gpui {
         out
     }
 
-    pub fn text_block(&self, title: &SharedString, subtitle: &SharedString) -> Div {
+    pub fn text_block(&self, title: SharedString, subtitle: SharedString) -> Div {
         if !cfg!(windows) {
             let mut block = self.stack(4.0);
             block = self.child(block, self.text_shared(title, 16.0, 700.0, [0.0, 0.0, 1.0, 1.0]));
@@ -3294,15 +3447,15 @@ impl Gpui {
             {
                 let f: extern "C" fn(*mut u8, *const SharedString, *const SharedString) -> *mut u8 =
                     transmute(BASICS.get().unwrap().text_block);
-                f(out.0.as_mut_ptr(), title, subtitle);
+                f(out.0.as_mut_ptr(), &title, &subtitle);
             }
             #[cfg(target_arch = "aarch64")]
             arm64::call_sret(
                 BASICS.get().unwrap().text_block,
                 out.0.as_mut_ptr(),
                 [
-                    title as *const SharedString as usize,
-                    subtitle as *const SharedString as usize,
+                    &title as *const SharedString as usize,
+                    &subtitle as *const SharedString as usize,
                     0,
                     0,
                     0,
@@ -3390,6 +3543,31 @@ mod tests {
 
     fn change(id: &'static str, checked: bool) {
         SWITCH.store(id.len() * 2 + usize::from(checked), Ordering::Relaxed);
+    }
+
+    static PRESSED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+    fn press(arg: &str) {
+        *PRESSED.lock().unwrap() = arg.to_owned();
+    }
+
+    #[test]
+    fn an_owned_button_hands_its_copy_to_the_handler_and_frees_it() {
+        let arg = String::from("remove:390884143749136386");
+        let [text, len] = leaked_text::leak(&arg);
+        let mut action = [press as fn(&str) as usize, text, len];
+        drop(arg);
+        leaked_text::take_freed();
+        // SAFETY: the vtable's call and drop take this action, which `leaked_text::leak` filled. The drop runs once,
+        // as Phoenix does when it drops the button.
+        unsafe {
+            let call: unsafe extern "C-unwind" fn(*const [usize; 3], *const c_void, *mut c_void, *mut c_void) =
+                transmute(OWNED_BUTTON_FOR_CALLBACK.call);
+            call(&action, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+            (OWNED_BUTTON_FOR_CALLBACK.drop)((&raw mut action).cast());
+        }
+        assert_eq!(*PRESSED.lock().unwrap(), "remove:390884143749136386");
+        assert_eq!(leaked_text::take_freed(), [[text, len]]);
     }
 
     #[test]

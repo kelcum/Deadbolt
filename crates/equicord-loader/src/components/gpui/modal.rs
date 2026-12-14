@@ -1,5 +1,6 @@
 use core::ffi::c_void;
 use core::mem::transmute;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -99,7 +100,7 @@ static CURRENT_MODAL_SIZE: AtomicU8 = AtomicU8::new(MODAL_SIZE_LG);
 #[repr(C, align(16))]
 struct ModalBuffer([u8; 0x400]);
 
-pub(super) type Content = fn(&Gpui, &'static str) -> Div;
+pub(super) type Content = fn(&Gpui, &str) -> Div;
 
 static MODALS: OnceLock<Modals> = OnceLock::new();
 static CONFIRM: OnceLock<Confirm> = OnceLock::new();
@@ -182,6 +183,32 @@ struct Field {
     oversize_reported: bool,
 }
 static FIELDS: Mutex<BTreeMap<&'static str, Field>> = Mutex::new(BTreeMap::new());
+
+/// Forget the text inputs whose id starts with `prefix`, so the next view that shows one starts it afresh.
+pub fn forget_text_inputs(prefix: &str) {
+    FIELDS
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .retain(|id, _| !id.starts_with(prefix));
+}
+
+#[cfg(test)]
+pub fn remember_text_input(id: &'static str) {
+    FIELDS.lock().unwrap_or_else(|err| err.into_inner()).insert(
+        id,
+        Field {
+            handle: [0; 0x20],
+            text: String::new(),
+            value: None,
+            oversize_reported: false,
+        },
+    );
+}
+
+#[cfg(test)]
+pub fn has_text_input(id: &str) -> bool {
+    FIELDS.lock().unwrap_or_else(|err| err.into_inner()).contains_key(id)
+}
 #[repr(C, align(16))]
 struct InputBuffer([u8; 0x400]);
 #[repr(C, align(16))]
@@ -233,7 +260,7 @@ pub(super) fn trigger_user_panels_redraw(app: *mut c_void) {
 static UPDATE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 // Byte copy of the settings view's api Workspace handle, refreshed on every settings render.
 static WEAK: Mutex<[u8; 0x20]> = Mutex::new([0; 0x20]);
-static SHOWN: Mutex<Option<(&'static str, Content)>> = Mutex::new(None);
+static SHOWN: Mutex<Option<(Cow<'static, str>, Content)>> = Mutex::new(None);
 const WORKSPACE_TYPE: &str = "discord_desktop_app_api::workspace::Workspace";
 
 static INFO_CALLBACK: CallbackVtable = CallbackVtable::new(on_info as *const c_void);
@@ -1166,31 +1193,31 @@ pub fn open_view_modal(app: *mut c_void, name: &'static str, content: Content) -
         return false;
     }
     CURRENT_MODAL_SIZE.store(MODAL_SIZE_LG, Ordering::Relaxed);
-    *SHOWN.lock().unwrap_or_else(|err| err.into_inner()) = Some((name, content));
+    *SHOWN.lock().unwrap_or_else(|err| err.into_inner()) = Some((Cow::Borrowed(name), content));
     update_workspace(app, std::ptr::null_mut(), &OPEN_VIEW_CALLBACK);
     true
 }
 
 /// Opens a GPUI View Modal from any thread (via `notifications::run_on_app`), using `size`
 /// (`MODAL_SIZE_SM`..`MODAL_SIZE_XL`). Works even before Settings has been opened.
-pub fn open_custom_view_modal(name: &'static str, size: u8, content: Content) -> bool {
+pub fn open_custom_view_modal(name: impl Into<Cow<'static, str>>, size: u8, content: Content) -> bool {
     if VIEWS.get().is_none() || entity_read().is_none() || WORKSPACE.load(Ordering::Relaxed) == 0 {
         return false;
     }
     CURRENT_MODAL_SIZE.store(size.min(MODAL_SIZE_XL), Ordering::Relaxed);
-    *SHOWN.lock().unwrap_or_else(|err| err.into_inner()) = Some((name, content));
+    *SHOWN.lock().unwrap_or_else(|err| err.into_inner()) = Some((name.into(), content));
     crate::plugin_api::notifications::run_on_app(move |app| {
         update_workspace(app, std::ptr::null_mut(), &OPEN_VIEW_CALLBACK);
     })
 }
 
-pub fn set_view_modal_meta(name: &'static str, size: Option<u8>) {
+pub fn set_view_modal_meta(name: impl Into<Cow<'static, str>>, size: Option<u8>) {
     if let Some(s) = size {
         CURRENT_MODAL_SIZE.store(s.min(MODAL_SIZE_XL), Ordering::Relaxed);
     }
     let mut guard = SHOWN.lock().unwrap_or_else(|err| err.into_inner());
-    if let Some((_, content)) = *guard {
-        *guard = Some((name, content));
+    if let Some((shown, _)) = guard.as_mut() {
+        *shown = name.into();
     }
 }
 
@@ -1317,7 +1344,8 @@ unsafe extern "C-unwind" fn on_view(
         let [content, name, len] = *action;
         let name = std::str::from_utf8_unchecked(std::slice::from_raw_parts(name as *const u8, len));
         CURRENT_MODAL_SIZE.store(MODAL_SIZE_LG, Ordering::Relaxed);
-        *SHOWN.lock().unwrap_or_else(|err| err.into_inner()) = Some((name, transmute::<usize, Content>(content)));
+        *SHOWN.lock().unwrap_or_else(|err| err.into_inner()) =
+            Some((Cow::Borrowed(name), transmute::<usize, Content>(content)));
     }
     update_workspace(app, std::ptr::null_mut(), &OPEN_VIEW_CALLBACK);
 }
@@ -1432,17 +1460,18 @@ unsafe extern "C-unwind" fn render_view(
     let (name, content) = SHOWN
         .lock()
         .unwrap_or_else(|err| err.into_inner())
-        .unwrap_or(("", |g, _| g.div()));
+        .clone()
+        .unwrap_or((Cow::Borrowed(""), |g, _| g.div()));
     let mut modal = ModalBuffer([0; 0x400]);
     let mut built = ModalBuffer([0; 0x400]);
     RENDER_APP.store(_app as usize, Ordering::Relaxed);
     RENDER_WINDOW.store(window as usize, Ordering::Relaxed);
     let _render_guard = RenderCtxGuard;
-    let mut body = super::render_with_app(_app, || content(&Gpui, name));
+    let mut body = super::render_with_app(_app, || content(&Gpui, &name));
     drop(_render_guard);
     // SAFETY: the Modal builders move their inputs; both buffers fit the Modal.
     unsafe {
-        let title = SharedString::new(name);
+        let title = SharedString::owned(&name);
         #[cfg(not(target_arch = "aarch64"))]
         {
             let new: extern "C" fn(*mut u8, *const SharedString) = transmute(views.modal_new);
@@ -5489,8 +5518,9 @@ pub fn remember_workspace(view: *const u8, app: *mut c_void) {
     }
 }
 
-fn create_field(inputs: &Inputs, app: usize, window: usize, value: &str, placeholder: &str) -> Option<Field> {
-    // SAFETY: the native FieldState is created with the current App and Window and the located setters consume its verified buffer.
+fn create_field(inputs: &Inputs, app: usize, window: usize, value: &str, placeholder: &'static str) -> Option<Field> {
+    // SAFETY: the native FieldState is created with the current App and Window and the located setters consume its
+    // verified buffer. The value setter copies the value, the placeholder setter keeps a pointer, so it is 'static.
     unsafe {
         let mut handle = [0u8; 0x20];
         #[cfg(not(target_arch = "aarch64"))]
@@ -5554,7 +5584,7 @@ fn create_field(inputs: &Inputs, app: usize, window: usize, value: &str, placeho
 impl Gpui {
     // Phoenix's own avatar for a user it has cached, at a Mana size index (1 = 20px).
     // Only inside our modal's render, which provides the app.
-    pub fn native_avatar(&self, user: u64, name: &'static str, size: u8) -> Option<Div> {
+    pub fn native_avatar(&self, user: u64, name: &str, size: u8) -> Option<Div> {
         let built = self.build_native_avatar(user, name, size);
         let outcome = built.as_ref().map_or_else(|&outcome| outcome, |_| AvatarOutcome::Built);
         let bit = 1u8 << outcome as u8;
@@ -5564,7 +5594,7 @@ impl Gpui {
         built.ok()
     }
 
-    fn build_native_avatar(&self, user: u64, name: &'static str, size: u8) -> Result<Div, AvatarOutcome> {
+    fn build_native_avatar(&self, user: u64, name: &str, size: u8) -> Result<Div, AvatarOutcome> {
         #[repr(C)]
         struct Options {
             px: u32,
@@ -5579,7 +5609,8 @@ impl Gpui {
         }
         let basics = BASICS.get().unwrap();
         // SAFETY: the same calls Phoenix's user avatar helper makes, on our buffers. The
-        // URL String comes from Phoenix and image_from_string consumes it.
+        // URL String comes from Phoenix and image_from_string consumes it. The avatar
+        // constructor copies the name, so it only has to live for the call.
         unsafe {
             let mut key = [0u64; 2];
             eq_call_pair(&[app as u64, id], scope, &mut key);
@@ -5665,7 +5696,7 @@ impl Gpui {
     // after each change the user makes. Only inside our modal's render, which provides
     // the app and window.
     #[cfg(windows)]
-    pub(crate) fn prepare_text_input(&self, id: &'static str, value: &str, placeholder: &str) {
+    pub(crate) fn prepare_text_input(&self, id: &'static str, value: &str, placeholder: &'static str) {
         let (app, window) = (
             RENDER_APP.load(Ordering::Relaxed),
             RENDER_WINDOW.load(Ordering::Relaxed),
@@ -5698,7 +5729,7 @@ impl Gpui {
         parent: impl FnOnce() -> Div,
         id: &'static str,
         value: &str,
-        placeholder: &str,
+        placeholder: &'static str,
         edited: fn(&'static str, &str),
     ) -> Option<Div> {
         let inputs = INPUTS.get()?;
@@ -5794,13 +5825,7 @@ impl Gpui {
     }
 
     // Shows the user's name as a tooltip and opens their profile on click.
-    pub fn profile_button(
-        &self,
-        parent: impl FnOnce() -> Div,
-        id: &'static str,
-        text: &'static str,
-        user: u64,
-    ) -> Option<Div> {
+    pub fn profile_button(&self, parent: impl FnOnce() -> Div, id: &'static str, text: &str, user: u64) -> Option<Div> {
         let &(tooltip, position) = TOOLTIP.get()?;
         let controls = CONTROLS.get().unwrap();
         let builders = &controls.builders;
@@ -5811,7 +5836,8 @@ impl Gpui {
         let mut out = Div([0; 0x88]);
         let label = SharedString::new("\u{2003}");
         // SAFETY: prepared builders consume native button and div buffers. On a fresh
-        // button both tooltip fields are None, so writing them drops nothing.
+        // button both tooltip fields are None, so writing them drops nothing. The tooltip
+        // text field is an owned Option<SharedString> the button drops, so it takes ours.
         unsafe {
             #[cfg(not(target_arch = "aarch64"))]
             {
@@ -5838,7 +5864,7 @@ impl Gpui {
                 .as_mut_ptr()
                 .add(tooltip)
                 .cast::<SharedString>()
-                .write_unaligned(SharedString::new(text));
+                .write_unaligned(SharedString::owned(text));
             button.0[position] = 0;
             button.0[builders.button_variant] = 3;
             button.0[controls.button_scale] = 1;
@@ -6046,6 +6072,24 @@ mod tests {
     use super::*;
     use crate::utils::pins::{Offset, Pins, Size};
 
+    #[test]
+    fn forgetting_modal_inputs_keeps_the_others() {
+        let field = || Field {
+            handle: [0; 0x20],
+            text: String::new(),
+            value: None,
+            oversize_reported: false,
+        };
+        let mut fields = FIELDS.lock().unwrap();
+        fields.insert("modal\x1fnobody\x1fname\x1finput", field());
+        fields.insert("settings nobody", field());
+        drop(fields);
+        forget_text_inputs("modal\x1f");
+        let fields = FIELDS.lock().unwrap();
+        assert!(!fields.contains_key("modal\x1fnobody\x1fname\x1finput"));
+        assert!(fields.contains_key("settings nobody"));
+    }
+
     fn locates(variable: &str) {
         let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
             return;
@@ -6146,7 +6190,7 @@ mod tests {
 
     #[test]
     fn hides_the_settings_button_without_an_entity_read() {
-        fn content(_: &Gpui, _: &'static str) -> Div {
+        fn content(_: &Gpui, _: &str) -> Div {
             Div([0; 0x88])
         }
         VIEWS.get_or_init(|| Views {

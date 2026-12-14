@@ -95,11 +95,11 @@ impl Targets {
         )
     }
 
-    pub unsafe fn push_picture(&self, parent: usize, url: &SharedString, size: f32) -> usize {
+    pub unsafe fn push_picture(&self, parent: usize, url: SharedString, size: f32) -> usize {
         let image: extern "C-unwind" fn(*const SharedString, f32, u8) -> Picture = transmute(self.image);
         let radius: extern "C-unwind" fn(*mut Picture, u8) -> Picture = transmute(self.radius);
         let push: extern "C-unwind" fn(usize, *mut Picture) -> usize = transmute(self.push_image);
-        push(parent, &mut radius(&mut image(url, size, 0), ROUND))
+        push(parent, &mut radius(&mut image(&url, size, 0), ROUND))
     }
 
     pub unsafe fn scale(&self) -> f32 {
@@ -491,10 +491,7 @@ unsafe fn draw(native: &Targets, status: *mut Child, icons: &[Icon], hide_text: 
         let mut list = native.styled(native.line(3.0 * scale), |style| style.flex_shrink(0.0));
         for icon in icons {
             list = match icon {
-                Icon::Picture(url) => {
-                    let url = SharedString::new(gpui::intern(url.clone()));
-                    native.push_picture(list, &url, size * scale)
-                }
+                Icon::Picture(url) => native.push_picture(list, SharedString::owned(url), size * scale),
                 Icon::Native(name, color) => {
                     let Some(id) = Gpui::icon_id(name) else {
                         continue;

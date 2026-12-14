@@ -956,10 +956,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                         } else {
                             format!("{title}: {body}")
                         };
-                        crate::plugin_api::notifications::show_with_kind(
-                            crate::plugin_api::notifications::intern_toast(toast),
-                            0,
-                        );
+                        crate::plugin_api::notifications::show_with_kind(toast, 0);
                     }
                     json!({ "ok": true, "native": opened })
                 }
@@ -986,10 +983,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                         } else {
                             format!("{title}: {body}")
                         };
-                        crate::plugin_api::notifications::show_with_kind(
-                            crate::plugin_api::notifications::intern_toast(toast),
-                            0,
-                        );
+                        crate::plugin_api::notifications::show_with_kind(toast, 0);
                     }
                     json!({ "ok": true, "native": opened, "id": id })
                 }
@@ -1174,8 +1168,8 @@ impl Engine {
             context,
             #[cfg(windows)]
             toolbox_labels: _toolbox_labels
-                .into_iter()
-                .map(crate::components::gpui::intern)
+                .iter()
+                .filter_map(|label| crate::components::gpui::interned(label).ok())
                 .collect(),
         })
     }

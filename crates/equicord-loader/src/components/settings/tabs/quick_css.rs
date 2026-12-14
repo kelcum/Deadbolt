@@ -9,7 +9,6 @@ use serde_json::json;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 use super::equicord::open as open_target;
-use super::plugins::intern;
 use crate::api::{settings_model, styles};
 use crate::plugin_api::notifications;
 
@@ -27,7 +26,7 @@ macro_rules! asset {
 pub(super) fn open() {
     match editor_url() {
         Ok(url) => open_target(OsStr::new(&url)),
-        Err(error) => notifications::show_with_kind(intern(format!("Could not open QuickCSS: {error}")), 3),
+        Err(error) => notifications::show_with_kind(format!("Could not open QuickCSS: {error}"), 3),
     }
 }
 

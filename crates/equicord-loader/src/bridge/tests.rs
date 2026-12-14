@@ -7471,10 +7471,10 @@ fn a_member_list_decorator_shows_in_the_lists_it_is_for_and_gets_its_clicks() {
     assert_eq!(texts(dm), ["dm,848339671629299742,77,,", "dm only"]);
     assert_eq!(for_row(member)[0].background, Some([0.0, 0.0, 1.0, 1.0]));
 
-    let click = for_row(dm)[0].click.unwrap();
+    let click = for_row(dm)[0].click.clone().unwrap();
     assert_eq!(for_row(dm)[1].click, None);
-    clicked(click);
-    rig.after("equicord:member-decorator-click", click);
+    clicked(&click);
+    rig.after("equicord:member-decorator-click", &click);
     assert_eq!(rig.storage("DecoratorTest")["clicked"], json!("848339671629299742"));
 
     rig.disable("DecoratorTest");
@@ -7965,7 +7965,7 @@ equicord.definePlugin({
     let [card] = &card::drain()[..] else {
         panic!("one card queued");
     };
-    assert_eq!((card.title, card.body), ("TITLE", "Body"));
+    assert_eq!((card.title.as_str(), card.body.as_str()), ("TITLE", "Body"));
     assert!(card.permanent && !card.dismiss_on_click);
     let id = json!({ "id": card.id }).to_string();
     rig.after(card::CLICK_EVENT, &id);

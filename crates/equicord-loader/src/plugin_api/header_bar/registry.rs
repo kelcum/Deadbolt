@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use crate::components::gpui::{Div, Gpui, intern};
+use crate::components::gpui::{Div, Gpui, interned};
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
@@ -86,7 +86,9 @@ pub fn remove_channel_toolbar_button(owner: &str, id: &str) {
 }
 
 pub(crate) fn add(owner: &'static str, data: HeaderBarButtonData) {
-    let key = intern(key(data.placement, owner, data.id));
+    let Ok(key) = interned(&key(data.placement, owner, data.id)) else {
+        return;
+    };
     lock(&BUTTONS).insert(key, Entry { owner, data });
     crate::components::gpui::redraw_workspace();
 }

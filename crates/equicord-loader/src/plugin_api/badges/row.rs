@@ -13,6 +13,7 @@ use crate::plugin_api::badges::{self, ProfileBadge, Source};
 use crate::plugins::{self, natives};
 use crate::utils::arm64::{self, Ins};
 use crate::utils::image::{Callees, Image};
+use crate::utils::leaked_text;
 
 #[cfg(target_arch = "x86_64")]
 const ROW_ARGUMENTS: usize = 7;
@@ -49,20 +50,75 @@ const DONOR_EMOJIS: [&str; 2] = [
 const TRANSLATOR: &str = "Equicord Translator";
 // The settings card grid virtualizes against the settings scroll past 24 rows of two.
 const CARDS_PER_GRID: usize = 48;
+const MOST_PROFILES: usize = 64;
+const MOST_SHOWN_BADGES: usize = 32;
 
 static ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ITEMS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static IMAGE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static RESERVE: AtomicUsize = AtomicUsize::new(0);
 static USER_OFFSET: AtomicUsize = AtomicUsize::new(0);
-static MENU: Mutex<Option<&'static str>> = Mutex::new(None);
+static MENU: Mutex<Option<String>> = Mutex::new(None);
+static PROFILES: Mutex<Profiles> = Mutex::new(Profiles::new());
 static MODAL_USER: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     // The profile whose row is being built, taken by the items hook once our badges are in Phoenix's list.
     static PROFILE: RefCell<Option<(u64, String)>> = const { RefCell::new(None) };
     static INJECTED: Cell<bool> = const { Cell::new(false) };
-    static HOVERED: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static HOVERED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+struct Profiles {
+    slots: Vec<(u64, String, u64)>,
+    builds: u64,
+}
+
+impl Profiles {
+    const fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            builds: 0,
+        }
+    }
+
+    fn slot(&mut self, user: u64, guild: &str) -> usize {
+        self.builds += 1;
+        let builds = self.builds;
+        if let Some(slot) = self
+            .slots
+            .iter()
+            .position(|(owner, at, _)| *owner == user && at == guild)
+        {
+            self.slots[slot].2 = builds;
+            return slot;
+        }
+        let profile = (user, guild.to_owned(), builds);
+        if self.slots.len() < MOST_PROFILES {
+            self.slots.push(profile);
+            return self.slots.len() - 1;
+        }
+        let oldest = (0..self.slots.len())
+            .min_by_key(|&slot| self.slots[slot].2)
+            .unwrap_or(0);
+        self.slots[oldest] = profile;
+        oldest
+    }
+}
+
+fn element_id(user: u64, guild: &str, index: usize) -> Option<&'static str> {
+    static IDS: gpui::Places<{ MOST_PROFILES * MOST_SHOWN_BADGES }> = gpui::Places::new();
+    if index >= MOST_SHOWN_BADGES {
+        return None;
+    }
+    let slot = PROFILES.lock().unwrap_or_else(|err| err.into_inner()).slot(user, guild);
+    IDS.get(slot * MOST_SHOWN_BADGES + index, || {
+        format!("badge\x1f{slot}\x1f{index}")
+    })
+}
+
+fn badge_arg(user: u64, guild: &str, index: usize) -> String {
+    format!("{user}\x1f{guild}\x1f{index}")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,21 +455,21 @@ extern "C-unwind" fn image_detour(
     let source = unsafe { url.cast::<[usize; 3]>().read() };
     let node = original(group, group_len, index, url, disabled, tinted, tint);
     // SAFETY: the node was just built and has one owner. Its only child is an image box when the kind matches, and
-    // the box holds the URL we passed at the offset we know before we write the fields next to it.
+    // the box holds the URL we passed at the offset we know before we write the fields next to it. The box keeps the
+    // URL alive while the id becomes its second owner, which Phoenix drops with the box.
     unsafe {
         let child = node.add(NODE_CHILD);
-        if source[0] as u8 == 0x18
-            && node.add(NODE_CHILDREN).cast::<usize>().read() == 1
-            && child.cast::<u32>().read() == IMAGE_NODE
-        {
+        if node.add(NODE_CHILDREN).cast::<usize>().read() == 1 && child.cast::<u32>().read() == IMAGE_NODE {
             let image = child.add(0x10).cast::<*mut u8>().read();
             if image as usize > 0x10000
-                && image.add(IMAGE_URL).cast::<[usize; 3]>().read()[1..] == source[1..]
+                && let url = image.add(IMAGE_URL).cast::<[usize; 3]>().read()
+                && (url[0] as u8, &url[1..]) == (source[0] as u8, &source[1..])
                 && image.add(IMAGE_ID).read() == 0xff
                 && image.add(IMAGE_HAS_ID).read() == 0
                 && image.add(IMAGE_ANIMATED).read() == 0
+                && let Some(id) = SharedString::second_owner(source)
             {
-                image.add(IMAGE_ID).cast::<[usize; 3]>().write(source);
+                image.add(IMAGE_ID).cast::<[usize; 3]>().write(id);
                 image.add(IMAGE_HAS_ID).write(1);
                 image.add(IMAGE_ANIMATED).write(1);
             }
@@ -434,7 +490,7 @@ type Call = fn(*const [usize; 2], usize, usize, usize);
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct ItemVtable {
-    drop: Option<fn(*mut u8)>,
+    drop: Option<unsafe fn(*mut u8)>,
     size: usize,
     align: usize,
     call_once: Call,
@@ -442,20 +498,45 @@ struct ItemVtable {
     call: Call,
 }
 
-// SAFETY: the closure data of our items is the interned token stored when the item was built.
-unsafe fn item_token(data: *const [usize; 2]) -> &'static str {
-    let [text, len] = *data;
-    std::str::from_utf8_unchecked(std::slice::from_raw_parts(text as *const u8, len))
+/// # Safety
+/// `data` is the closure data of one of our items, the badge argument `leaked_text::leak` made for it.
+unsafe fn item_arg<'a>(data: *const [usize; 2]) -> &'a str {
+    // SAFETY: the caller hands the closure data of a live item.
+    unsafe {
+        let [text, len] = *data;
+        std::str::from_utf8_unchecked(std::slice::from_raw_parts(text as *const u8, len))
+    }
+}
+
+/// # Safety
+/// `data` is the closure data of one of our items and Phoenix drops it once.
+unsafe fn drop_item_arg(data: *mut u8) {
+    // SAFETY: the caller hands the closure data of one of our items, its words are the leaked argument.
+    unsafe { leaked_text::free(data.cast::<[usize; 2]>().read()) };
+}
+
+/// An `Rc` of one item closure holding its own copy of `arg`, or null when `memory` is.
+///
+/// # Safety
+/// `memory` is null or 32 writable bytes aligned to 8.
+unsafe fn item_closure(memory: *mut u8, arg: &str) -> *mut [usize; 4] {
+    let closure = memory.cast::<[usize; 4]>();
+    if !closure.is_null() {
+        let [text, len] = leaked_text::leak(arg);
+        // SAFETY: the caller hands 32 writable bytes aligned to 8.
+        unsafe { closure.write([1, 1, text, len]) };
+    }
+    closure
 }
 
 fn item_clicked(data: *const [usize; 2], _: usize, _: usize, _: usize) {
     // SAFETY: only our items carry this vtable.
-    let _ = catch_unwind(|| on_click(unsafe { item_token(data) }));
+    let _ = catch_unwind(|| on_click(unsafe { item_arg(data) }));
 }
 
 fn item_hovered(data: *const [usize; 2], _: usize, _: usize, _: usize) {
     // SAFETY: only our items carry this vtable.
-    HOVERED.set(Some(unsafe { item_token(data) }));
+    HOVERED.set(Some(unsafe { item_arg(data) }.to_owned()));
 }
 
 fn native_hovered(data: *const [usize; 2], a: usize, b: usize, c: usize) {
@@ -467,7 +548,7 @@ fn native_hovered(data: *const [usize; 2], a: usize, b: usize, c: usize) {
 
 const fn item_vtable(call: Call) -> ItemVtable {
     ItemVtable {
-        drop: None,
+        drop: Some(drop_item_arg),
         size: 16,
         align: 8,
         call_once: call,
@@ -504,7 +585,6 @@ extern "C" fn eq_badge_items_pre(items: *mut RawVec, images: *mut RawVec) {
             return;
         }
         let native = items.len;
-        let text = |text: &str| SharedString::new(gpui::intern(text.to_owned()));
         // SAFETY: Phoenix's own growth for a Vec of these sizes, its allocator frees both Vecs later.
         unsafe {
             let reserve: extern "C-unwind" fn(*mut RawVec, usize, usize, usize, usize) =
@@ -545,32 +625,34 @@ extern "C" fn eq_badge_items_pre(items: *mut RawVec, images: *mut RawVec) {
             }
             for (slot, &(index, badge, url)) in shown.iter().enumerate() {
                 let slot = if slot < start { slot } else { slot + native };
-                let token = gpui::intern(format!("badge\x1f{user}\x1f{guild}\x1f{index}"));
-                let name = text(badge.text("description").unwrap_or_default());
+                let arg = badge_arg(user, &guild, index);
+                let name = || SharedString::owned(badge.text("description").unwrap_or_default());
                 let item = items.data.add(slot * ITEM_SIZE);
                 item.write_bytes(0, ITEM_SIZE);
                 // Phoenix's badge tooltip starts the item. Its first word, zero, says the image is a URL.
                 item.add(TOOLTIP_IMAGE)
                     .cast::<SharedString>()
-                    .write(text(badge.text("largeIconSrc").unwrap_or(url)));
+                    .write(SharedString::owned(badge.text("largeIconSrc").unwrap_or(url)));
                 item.add(0x44).write(2);
-                item.add(TOOLTIP_TITLE).cast::<SharedString>().write(name);
+                item.add(TOOLTIP_TITLE).cast::<SharedString>().write(name());
                 item.add(0x60).write(0xff);
                 match badge.text("infoLabel") {
-                    Some(info) => item.add(TOOLTIP_INFO).cast::<SharedString>().write(text(info)),
+                    Some(info) => item
+                        .add(TOOLTIP_INFO)
+                        .cast::<SharedString>()
+                        .write(SharedString::owned(info)),
                     None => item.add(TOOLTIP_INFO).write(0xff),
                 }
-                item.add(0x90).cast::<SharedString>().write(name);
+                item.add(0x90).cast::<SharedString>().write(name());
                 item.add(0xa8).write(0xff);
                 item.add(0xc8).cast::<f32>().write(1.5);
                 item.add(0xd2).write(0xff);
-                item.add(ITEM_NAME).cast::<SharedString>().write(name);
+                item.add(ITEM_NAME).cast::<SharedString>().write(name());
                 item.add(ITEM_LINK).write(0xff);
-                item.add(ITEM_LABEL).cast::<SharedString>().write(name);
+                item.add(ITEM_LABEL).cast::<SharedString>().write(name());
                 for (field, vtable) in [(ITEM_CLICK, &CLICK), (ITEM_HOVER, &HOVER)] {
-                    let closure = gpui::allocate(8, 32).cast::<[usize; 4]>();
+                    let closure = item_closure(gpui::allocate(8, 32), &arg);
                     if !closure.is_null() {
-                        closure.write([1, 1, token.as_ptr() as usize, token.len()]);
                         item.add(field)
                             .cast::<[usize; 2]>()
                             .write([closure as usize, vtable as *const ItemVtable as usize]);
@@ -580,7 +662,7 @@ extern "C" fn eq_badge_items_pre(items: *mut RawVec, images: *mut RawVec) {
                     .data
                     .add(slot * IMAGE_SIZE)
                     .cast::<SharedString>()
-                    .write(text(url));
+                    .write(SharedString::owned(url));
             }
         }
         items.len += shown.len();
@@ -638,13 +720,13 @@ extern "C" fn eq_badge_row_post(out: *mut [u64; 4], profile: *const u8, app: *mu
         if injected && native[0] != 0 {
             let row = gpui::render_with_app(app, || {
                 let row = g.attach_right_click(g.push_any(g.div(), native), "", |_, app| {
-                    if let Some(token) = HOVERED.get() {
-                        on_context(token, app);
+                    if let Some(arg) = HOVERED.with_borrow(Clone::clone) {
+                        on_context(&arg, app);
                     }
                 });
-                let open = *MENU.lock().unwrap_or_else(|err| err.into_inner());
-                match open.and_then(|token| Some((token, find(token)?))) {
-                    Some((token, (owner, _, badge))) if owner == user => menu(&g, row, token, &badge),
+                let open = MENU.lock().unwrap_or_else(|err| err.into_inner()).clone();
+                match open.and_then(|arg| Some((find(&arg)?, arg))) {
+                    Some(((owner, _, badge), arg)) if owner == user => menu(&g, row, &arg, &badge),
                     _ => row,
                 }
             });
@@ -670,27 +752,30 @@ extern "C" fn eq_badge_row_post(out: *mut [u64; 4], profile: *const u8, app: *mu
 }
 
 fn icon(g: &Gpui, user: u64, guild: &str, index: usize, badge: &ProfileBadge) -> Div {
-    let token = gpui::intern(format!("badge\x1f{user}\x1f{guild}\x1f{index}"));
+    let Some(id) = element_id(user, guild, index) else {
+        return g.div();
+    };
+    let arg = badge_arg(user, guild, index);
     let round = match &badge.source {
         Source::EquicordDonor | Source::VencordDonor => true,
         Source::Contributor => badge.text("id") != Some("vencord_contributor_badge"),
         Source::Plugin { owner, .. } => owner == "GlobalBadges",
     };
     let image = match badge.text("iconSrc") {
-        Some(url) if round => g.raster_image(gpui::intern(url.to_owned()), 18.0, 9.0),
-        Some(url) => g.raster_image(gpui::intern(url.to_owned()), 20.0, 0.0),
+        Some(url) if round => g.raster_image(url, 18.0, 9.0),
+        Some(url) => g.raster_image(url, 20.0, 0.0),
         None => g.div(),
     };
-    let tooltip = gpui::intern(badge.text("description").unwrap_or_default().to_owned());
-    let cell = g.slot_glyph_button(token, tooltip, image, 22.0, 4.0, None, on_click);
-    let cell = g.attach_right_click(cell, token, on_context);
-    if *MENU.lock().unwrap_or_else(|err| err.into_inner()) != Some(token) {
+    let tooltip = badge.text("description").unwrap_or_default();
+    let cell = g.slot_glyph_button_owned(id, &arg, tooltip, image, 22.0, 4.0, None, on_click);
+    let cell = g.attach_right_click_owned(cell, &arg, on_context);
+    if MENU.lock().unwrap_or_else(|err| err.into_inner()).as_deref() != Some(arg.as_str()) {
         return cell;
     }
-    menu(g, cell, token, badge)
+    menu(g, cell, &arg, badge)
 }
 
-fn menu(g: &Gpui, cell: Div, token: &'static str, badge: &ProfileBadge) -> Div {
+fn menu(g: &Gpui, cell: Div, arg: &str, badge: &ProfileBadge) -> Div {
     let mut menu = g.style(g.flex_col(g.flex(g.div())), |style| {
         style.put(style.layout.position, 1u8);
         style.px::<1>(style.layout.inset, 26.0);
@@ -715,18 +800,24 @@ fn menu(g: &Gpui, cell: Div, token: &'static str, badge: &ProfileBadge) -> Div {
             style.px::<4>(style.layout.corner_radii, 4.0);
         });
         let item = g.hover_background(item, MENU_HOVER);
-        let item = g.attach_left_click(item, gpui::intern(format!("{token}\x1f{copy}")), on_copy);
+        let item = g.attach_left_click_owned(item, &format!("{arg}\x1f{copy}"), on_copy);
         let item = g.child(item, g.hover_icon(icon, 16.0, TEXT, TEXT));
         menu = g.child(menu, g.child(item, g.text(label, 14.0, 500.0, TEXT)));
     }
     g.deferred_overlay(cell, menu, Some(close_menu))
 }
 
-fn find(token: &str) -> Option<(u64, String, ProfileBadge)> {
-    let mut parts = token.split('\x1f').skip(1);
-    let user: u64 = parts.next()?.parse().ok()?;
-    let guild = parts.next()?.to_owned();
-    let index: usize = parts.next()?.parse().ok()?;
+fn parse_arg(arg: &str) -> Option<(u64, &str, usize)> {
+    let mut parts = arg.split('\x1f');
+    let user = parts.next()?.parse().ok()?;
+    let guild = parts.next()?;
+    let index = parts.next()?.parse().ok()?;
+    parts.next().is_none().then_some((user, guild, index))
+}
+
+fn find(arg: &str) -> Option<(u64, String, ProfileBadge)> {
+    let (user, guild, index) = parse_arg(arg)?;
+    let guild = guild.to_owned();
     let badge = badges::for_profile(&user.to_string(), &guild).into_iter().nth(index)?;
     Some((user, guild, badge))
 }
@@ -747,8 +838,8 @@ fn dispatch(user: u64, guild: String, badge: &ProfileBadge, context: bool) {
     }
 }
 
-fn on_click(token: &'static str) {
-    let Some((user, guild, badge)) = find(token) else {
+fn on_click(arg: &str) {
+    let Some((user, guild, badge)) = find(arg) else {
         return;
     };
     if let Some(link) = badge.text("link") {
@@ -779,15 +870,15 @@ fn on_click(token: &'static str) {
     }
 }
 
-fn on_context(token: &'static str, app: *mut c_void) {
-    let Some((user, guild, badge)) = find(token) else {
+fn on_context(arg: &str, app: *mut c_void) {
+    let Some((user, guild, badge)) = find(arg) else {
         return;
     };
     match &badge.source {
         Source::Plugin { owner, .. } if owner != "GlobalBadges" => dispatch(user, guild, &badge, true),
         Source::Contributor => {}
         _ => {
-            *MENU.lock().unwrap_or_else(|err| err.into_inner()) = Some(token);
+            *MENU.lock().unwrap_or_else(|err| err.into_inner()) = Some(arg.to_owned());
             Gpui::notify_current_view(app);
         }
     }
@@ -799,12 +890,12 @@ fn close_menu(app: *mut c_void) {
     }
 }
 
-fn on_copy(arg: &'static str, app: *mut c_void) {
-    let Some((token, copy)) = arg.rsplit_once('\x1f') else {
+fn on_copy(arg: &str, app: *mut c_void) {
+    let Some((badge_arg, copy)) = arg.rsplit_once('\x1f') else {
         return;
     };
     let field = if copy == "name" { "description" } else { "iconSrc" };
-    if let Some(text) = find(token).and_then(|(_, _, badge)| badge.text(field).map(str::to_owned))
+    if let Some(text) = find(badge_arg).and_then(|(_, _, badge)| badge.text(field).map(str::to_owned))
         && natives::call("copyToClipboard", &json!([text])).is_ok()
     {
         let _ = natives::call("showToast", &json!(["Copied to clipboard!", "success"]));
@@ -812,21 +903,21 @@ fn on_copy(arg: &'static str, app: *mut c_void) {
     close_menu(app);
 }
 
-fn display_name(user: u64) -> &'static str {
+fn display_name(user: u64) -> String {
     #[cfg(any(windows, target_os = "macos"))]
     if let Some(name) = crate::api::users::get(user)
         .as_ref()
         .and_then(|found| found["username"].as_str())
         .filter(|name| !name.is_empty())
     {
-        return gpui::intern(name.to_owned());
+        return name.to_owned();
     }
     let author = plugins::all()
         .into_iter()
         .flat_map(|plugin| plugin.authors)
         .find(|author| author.id == user)
         .map(|author| author.name);
-    author.unwrap_or_else(|| gpui::intern(user.to_string()))
+    author.map_or_else(|| user.to_string(), str::to_owned)
 }
 
 fn open_link(url: &'static str) {
@@ -859,7 +950,7 @@ fn special_modal(
     g.child(body, g.button(centered(g, 0.0), button, 0, click))
 }
 
-fn donor_modal(g: &Gpui, title: &'static str) -> Div {
+fn donor_modal(g: &Gpui, title: &str) -> Div {
     let images = [(DONOR_EMOJIS[0], 64.0), (DONOR_EMOJIS[1], 64.0)];
     if title == "Equicord Donor" {
         special_modal(
@@ -886,7 +977,7 @@ fn donor_modal(g: &Gpui, title: &'static str) -> Div {
     }
 }
 
-fn translator_modal(g: &Gpui, _: &'static str) -> Div {
+fn translator_modal(g: &Gpui, _: &str) -> Div {
     special_modal(
         g,
         &[("https://badge.equicord.org/translator.png", 96.0)],
@@ -896,7 +987,7 @@ fn translator_modal(g: &Gpui, _: &'static str) -> Div {
     )
 }
 
-fn contributor_modal(g: &Gpui, name: &'static str) -> Div {
+fn contributor_modal(g: &Gpui, name: &str) -> Div {
     let user = MODAL_USER.load(Ordering::Relaxed);
     let mut authored: Vec<_> = plugins::all()
         .into_iter()
@@ -911,24 +1002,21 @@ fn contributor_modal(g: &Gpui, name: &'static str) -> Div {
         header = g.child(header, avatar);
     }
     header = g.child(header, g.text(name, 20.0, 700.0, TEXT));
-    let summary = match authored.len() {
-        0 => vec![
-            (
-                gpui::intern(format!("{name} has not made any plugins. They likely")),
-                None,
-            ),
-            ("contributed", Some("https://github.com/Equicord/Equicord")),
-            ("in other ways!", None),
-        ],
-        count => vec![
-            (gpui::intern(format!("{name} has")), None),
-            ("contributed", Some("https://github.com/Equicord/Equicord")),
-            (
-                gpui::intern(format!("to {count} {}!", if count == 1 { "plugin" } else { "plugins" })),
-                None,
-            ),
-        ],
+    let (before, after) = match authored.len() {
+        0 => (
+            format!("{name} has not made any plugins. They likely"),
+            "in other ways!".to_owned(),
+        ),
+        count => (
+            format!("{name} has"),
+            format!("to {count} {}!", if count == 1 { "plugin" } else { "plugins" }),
+        ),
     };
+    let summary = [
+        (before.as_str(), None),
+        ("contributed", Some("https://github.com/Equicord/Equicord")),
+        (after.as_str(), None),
+    ];
     let body = g.child(
         g.child(g.stack(16.0), header),
         g.rich_text(&summary, 14.0, LINK, open_link),
@@ -1003,6 +1091,80 @@ mod tests {
     use super::*;
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Address, Offset, Pins};
+
+    const PRISM: u64 = 390_884_143_749_136_386;
+    const NOBODY: u64 = 1;
+
+    #[test]
+    fn a_profile_keeps_its_slot_while_it_is_shown() {
+        let mut profiles = Profiles::new();
+        let prism = profiles.slot(PRISM, "");
+        for user in 2..100_000 {
+            profiles.slot(user, "");
+            assert_eq!(profiles.slot(PRISM, ""), prism);
+        }
+        assert_eq!(profiles.slots.len(), MOST_PROFILES);
+        assert_eq!((profiles.slots[prism].0, profiles.slots[prism].1.as_str()), (PRISM, ""));
+    }
+
+    #[test]
+    fn the_profile_built_longest_ago_gives_up_its_slot() {
+        let mut profiles = Profiles::new();
+        let nobody = profiles.slot(NOBODY, "");
+        let prism = profiles.slot(PRISM, "");
+        let in_guild = profiles.slot(PRISM, "1");
+        assert_ne!(prism, in_guild);
+        for user in 2..MOST_PROFILES as u64 - 1 {
+            profiles.slot(user, "");
+        }
+        profiles.slot(NOBODY, "");
+        let newcomer = profiles.slot(u64::MAX, "");
+        assert_eq!(newcomer, prism);
+        assert_eq!(
+            (profiles.slots[nobody].0, profiles.slots[nobody].1.as_str()),
+            (NOBODY, "")
+        );
+        assert_eq!(
+            (profiles.slots[newcomer].0, profiles.slots[newcomer].1.as_str()),
+            (u64::MAX, "")
+        );
+    }
+
+    #[test]
+    fn a_badge_item_frees_its_own_argument_when_phoenix_drops_it() {
+        let [text, len] = leaked_text::leak(&badge_arg(PRISM, "", 0));
+        let mut data = [text, len];
+        // SAFETY: the data is a live leaked argument, as in the items we build.
+        assert_eq!(unsafe { item_arg(&data) }, "390884143749136386\x1f\x1f0");
+        leaked_text::take_freed();
+        let drop = CLICK.drop.unwrap();
+        // SAFETY: Phoenix drops the closure data of an item once, as here.
+        unsafe { drop((&raw mut data).cast()) };
+        assert_eq!(leaked_text::take_freed(), [[text, len]]);
+    }
+
+    #[test]
+    fn a_badge_click_names_its_own_profile_after_the_slot_is_reused() {
+        let mut profiles = Profiles::new();
+        let slot = profiles.slot(PRISM, "1");
+        let mut memory = [0usize; 4];
+        // SAFETY: `memory` is 32 bytes aligned to 8.
+        let closure = unsafe { item_closure(memory.as_mut_ptr().cast(), &badge_arg(PRISM, "1", 2)) };
+        for user in 2..=MOST_PROFILES as u64 + 1 {
+            profiles.slot(user, "");
+        }
+        assert_eq!(profiles.builds, MOST_PROFILES as u64 + 1);
+        assert_ne!(profiles.slots[slot].0, PRISM);
+        // SAFETY: the closure data is the badge argument `item_closure` leaked.
+        let data = unsafe { closure.cast::<[usize; 2]>().add(1) };
+        // SAFETY: the data holds a live leaked argument.
+        assert_eq!(parse_arg(unsafe { item_arg(data) }), Some((PRISM, "1", 2)));
+        // SAFETY: freed once, as Phoenix drops the closure.
+        unsafe { drop_item_arg(data.cast()) };
+        assert_eq!(parse_arg(&badge_arg(NOBODY, "", 0)), Some((NOBODY, "", 0)));
+        assert_eq!(parse_arg(&format!("{}\x1fname", badge_arg(PRISM, "1", 2))), None);
+        assert_eq!(parse_arg("badge\x1f3\x1f0"), None);
+    }
 
     #[test]
     fn locates_the_badge_row_and_its_profile_user() {

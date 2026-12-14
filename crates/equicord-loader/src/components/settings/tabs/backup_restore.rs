@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::plugins::intern;
 use crate::api::settings_model::{self, Literal, TOGGLES};
 use crate::api::{datastore, styles};
 use crate::components::gpui::{Div, Gpui, SharedString};
@@ -86,7 +85,7 @@ const YELLOW: [f32; 4] = [0.11, 0.9, 0.55, 1.0];
 const PRIMARY: u8 = 0;
 const SECONDARY: u8 = 1;
 
-static STATUS: Mutex<Option<&'static str>> = Mutex::new(None);
+static STATUS: Mutex<Option<String>> = Mutex::new(None);
 static RESTART: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
@@ -289,11 +288,10 @@ fn pick(save: Option<&str>) -> Option<PathBuf> {
     (output.status.success() && !path.is_empty()).then(|| PathBuf::from(OsString::from_vec(path.to_vec())))
 }
 
-fn report(status: String) -> &'static str {
+fn report(status: String) -> String {
     log(&format!("settings: {status}"));
-    let status = intern(status);
     if let Ok(mut slot) = STATUS.lock() {
-        *slot = Some(status);
+        *slot = Some(status.clone());
     }
     status
 }
@@ -495,8 +493,8 @@ fn export_settings(scope: Scope) {
 }
 
 pub fn render(g: &Gpui) -> Div {
-    let status = STATUS.lock().ok().and_then(|status| *status);
-    let heading = |title, text| g.heading(&SharedString::new(title), &SharedString::new(text));
+    let status = STATUS.lock().ok().and_then(|status| status.clone());
+    let heading = |title, text| g.heading(SharedString::new(title), SharedString::new(text));
     let row = || {
         g.style(g.flex(g.div()), |style| {
             style.px::<2>(style.layout.gap, 8.0);
@@ -584,7 +582,7 @@ pub fn render(g: &Gpui) -> Div {
     );
     page = g.child(page, export);
     if let Some(status) = status {
-        page = g.child(page, g.text(status, 14.0, 0.0, MUTED));
+        page = g.child(page, g.text(&status, 14.0, 0.0, MUTED));
     }
     g.center(page)
 }

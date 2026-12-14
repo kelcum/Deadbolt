@@ -7,7 +7,6 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::plugins::intern;
 use crate::api::settings_model;
 use crate::components::artwork;
 use crate::components::gpui::{
@@ -150,12 +149,12 @@ const CLEAR_LOG: Ask = Ask {
     action: clear_notification_log,
 };
 
-fn delete_notification(id: &'static str, _: *mut c_void) {
+fn delete_notification(id: &str, _: *mut c_void) {
     notifications::delete_entry(id);
     let _ = redraw_view();
 }
 
-fn notification_log_modal(g: &Gpui, _: &'static str) -> Div {
+fn notification_log_modal(g: &Gpui, _: &str) -> Div {
     let entries = notifications::log_entries();
     let list = entries.as_array().map(Vec::as_slice).unwrap_or(&[]);
     let actions = g.style(g.flex(g.div()), |style| style.px::<2>(style.layout.gap, 8.0));
@@ -182,15 +181,14 @@ fn notification_log_modal(g: &Gpui, _: &'static str) -> Div {
     let mut log = g.stack(8.0);
     for entry in list {
         let title = entry["title"].as_str().unwrap_or("Equicord").to_uppercase();
-        let id = intern(entry["id"].as_str().unwrap_or_default().to_owned());
         let mut text = g.style(g.stack(4.0), |style| {
             style.flex_grow(1.0);
             style.flex_shrink(1.0);
             style.px::<1>(style.layout.min_size, 0.0);
         });
-        text = g.child(text, g.text(intern(title), 14.0, 600.0, TEXT));
+        text = g.child(text, g.text(&title, 14.0, 600.0, TEXT));
         if let Some(message) = entry["body"].as_str().filter(|text| !text.is_empty()) {
-            text = g.child(text, g.text(intern(message.to_owned()), 13.0, 0.0, MUTED));
+            text = g.child(text, g.text(message, 13.0, 0.0, MUTED));
         }
         let seconds = now.saturating_sub(entry["timestamp"].as_u64().unwrap_or(now)) / 1000;
         let age = match seconds {
@@ -199,14 +197,17 @@ fn notification_log_modal(g: &Gpui, _: &'static str) -> Div {
             3600..86400 => format!("{}h ago", seconds / 3600),
             _ => format!("{}d ago", seconds / 86400),
         };
-        text = g.child(text, g.text(intern(age), 11.0, 0.0, MUTED));
+        text = g.child(text, g.text(&age, 11.0, 0.0, MUTED));
         let mut row = g.style(g.flex(g.div()), |style| style.px::<2>(style.layout.gap, 12.0));
         if let Some(icon) = entry["icon"].as_str().and_then(notifications::loaded_image) {
             row = g.child(row, g.raster_image(icon, 40.0, 6.0));
         }
         row = g.child(row, text);
         let cross = g.hover_icon("icons/XSmall.svg", 20.0, MUTED, TEXT);
-        row = g.child(row, g.attach_left_click(cross, id, delete_notification));
+        row = g.child(
+            row,
+            g.attach_left_click_owned(cross, entry["id"].as_str().unwrap_or_default(), delete_notification),
+        );
         log = g.child(log, g.child(g.card(0.0, 12.0, SURFACE, true), row));
     }
     #[cfg(windows)]
@@ -242,13 +243,10 @@ fn set_missed(key: &'static str, enabled: bool) {
 }
 
 fn notification_settings(g: &Gpui) -> Div {
-    let current = |key: &str, default: &str| {
-        let value = match settings_model::value(key) {
-            Some(serde_json::Value::String(value)) => value,
-            Some(value) => value.to_string(),
-            None => default.to_owned(),
-        };
-        intern(value)
+    let current = |key: &str, default: &str| match settings_model::value(key) {
+        Some(serde_json::Value::String(value)) => value,
+        Some(value) => value.to_string(),
+        None => default.to_owned(),
     };
     let mut notif = g.stack(12.0);
     for (label, id, choices, value, choose) in [
@@ -282,7 +280,7 @@ fn notification_settings(g: &Gpui) -> Div {
         ),
     ] {
         notif = g.child(notif, g.text(label, 14.0, 600.0, TEXT));
-        notif = g.child(notif, g.select(id, choices, value, false, choose));
+        notif = g.child(notif, g.select(id, choices, &value, false, choose));
     }
     g.child(
         notif,
@@ -296,7 +294,7 @@ fn notification_settings(g: &Gpui) -> Div {
     )
 }
 
-fn notification_settings_modal(g: &Gpui, _: &'static str) -> Div {
+fn notification_settings_modal(g: &Gpui, _: &str) -> Div {
     notification_settings(g)
 }
 
@@ -402,7 +400,7 @@ const LOG_LIMIT_CHOICES: [Choice; 6] = [
 ];
 
 pub fn render(g: &Gpui) -> Div {
-    let text = |title, description| g.heading(&SharedString::new(title), &SharedString::new(description));
+    let text = |title, description| g.heading(SharedString::new(title), SharedString::new(description));
     let flags = recognition::flags();
     let equicord_donor = flags & recognition::EQUICORD_DONOR != 0;
     let vencord_donor = flags & recognition::VENCORD_DONOR != 0;
@@ -606,13 +604,13 @@ pub fn render(g: &Gpui) -> Div {
         let notice_card = g.child(
             g.child(
                 g.card(6.0, 12.0, SURFACE, true),
-                g.text(intern(format!("Active Notice ({kind})")), 16.0, 600.0, TEXT),
+                g.text(&format!("Active Notice ({kind})"), 16.0, 600.0, TEXT),
             ),
-            g.text(intern(msg), 14.0, 0.0, MUTED),
+            g.text(&msg, 14.0, 0.0, MUTED),
         );
         let notice_card = g.child(
             notice_card,
-            g.button_for(g.div(), "eq-dismiss-notice", intern(btn), 1, dismiss_top_notice),
+            g.button_for(g.div(), "eq-dismiss-notice", &btn, 1, dismiss_top_notice),
         );
         content = g.child(content, notice_card);
     }

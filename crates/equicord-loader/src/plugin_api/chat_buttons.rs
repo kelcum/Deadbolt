@@ -1,8 +1,7 @@
 //! Plugin buttons in the composer's native action row, before Phoenix's own.
 
 use core::ffi::c_void;
-use std::collections::{BTreeSet, HashSet};
-use std::sync::Mutex;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use serde_json::json;
@@ -19,19 +18,6 @@ static APPEND: AtomicUsize = AtomicUsize::new(0);
 static COMPOSER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static COMPOSER_CHANNEL: AtomicU64 = AtomicU64::new(0);
 pub static MAIN_CHANNEL: AtomicU64 = AtomicU64::new(0);
-
-static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
-
-fn intern(s: &str) -> &'static str {
-    let mut guard = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
-    let set = guard.get_or_insert_with(HashSet::new);
-    if let Some(&existing) = set.get(s) {
-        return existing;
-    }
-    let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
-    set.insert(leaked);
-    leaked
-}
 
 fn on_chat_button_click(arg: &'static str) {
     dispatch_chat_button_event("equicord:extension-click", arg);
@@ -87,8 +73,7 @@ fn display_label(entry: &ExtensionEntry) -> String {
 fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
     for entry in entries {
         if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
-            let owner = intern(&entry.owner);
-            let id = intern(&entry.id);
+            let (owner, id) = (entry.owner.as_str(), entry.id.as_str());
             let rendered = crate::components::settings::tabs::plugins::render_extension_node(
                 g,
                 "chat_button",
@@ -99,17 +84,17 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
             strip = g.child(strip, rendered);
             continue;
         }
-        let arg = intern(&format!("chat_button\x1f{}\x1f{}", entry.owner, entry.id));
-        let icon = g.valid_icon(&entry.meta).map(intern);
+        let Ok(arg) = gpui::interned(&format!("chat_button\x1f{}\x1f{}", entry.owner, entry.id)) else {
+            continue;
+        };
+        let icon = g.valid_icon(&entry.meta);
         let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
         let disabled = entry.meta["disabled"].as_bool().unwrap_or(false);
         let btn = if let (Some(icon_path), false) = (icon, show_label) {
-            let tooltip = intern(
-                &entry.meta["tooltip"]
-                    .as_str()
-                    .filter(|text| !text.trim().is_empty())
-                    .map_or_else(|| display_label(entry), |text| text.chars().take(160).collect()),
-            );
+            let tooltip: String = entry.meta["tooltip"]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+                .map_or_else(|| display_label(entry), |text| text.chars().take(160).collect());
             let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
             if disabled {
                 let glyph = g.hover_icon(icon_path, 16.0, color, color);
@@ -126,7 +111,7 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
             }
             g.slot_icon_button(
                 arg,
-                tooltip,
+                &tooltip,
                 icon_path,
                 24.0,
                 16.0,
@@ -137,7 +122,7 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
                 on_chat_button_click,
             )
         } else {
-            let label = intern(&display_label(entry));
+            let label = &display_label(entry);
             let variant = Gpui::slot_button_variant(&entry.meta);
             if disabled {
                 strip = g.button_for_with(strip, arg, label, variant, 0, true, on_chat_button_click);

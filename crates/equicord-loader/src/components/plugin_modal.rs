@@ -3,17 +3,56 @@
 // sidebars, TextInputs, Avatars, colored role dots, permission checkmark rows, tooltips, and
 // pinned footer action bars.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
 use super::gpui::{
-    Div, Gpui, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, close_view_modal, open_custom_view_modal,
-    redraw_view, set_view_modal_meta,
+    Div, Gpui, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, Places, close_view_modal,
+    forget_text_inputs, interned_placeholder, open_custom_view_modal, redraw_view, set_view_modal_meta,
 };
 
+const MODAL_PLACE_PREFIX: &str = "modal\x1f";
+const MOST_PLACES: usize = 256;
+const CLOSE_ACTION: &str = "__eq_close__";
+const CONFIRM_ACTION: &str = "__eq_confirm__";
+const CLOSE_PLACE: &str = "modal\x1fclose";
+const CONFIRM_PLACE: &str = "modal\x1fconfirm";
+
+static PLACE_IDS: Places<MOST_PLACES> = Places::new();
+/// The place each node of the open modal holds, by its kind, its id (or action) and which occurrence of that it is.
+static PLACE_KEYS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+static PLACES_FULL_LOGGED: AtomicBool = AtomicBool::new(false);
+static INPUT_ACTIONS: Mutex<BTreeMap<&'static str, String>> = Mutex::new(BTreeMap::new());
+
+thread_local! {
+    static SEEN_THIS_RENDER: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
+}
+
+#[derive(Clone, Copy)]
+enum PlaceKind {
+    Scroll,
+    Info,
+    Input,
+    Button,
+    Footer,
+}
+
+impl PlaceKind {
+    fn name(self) -> &'static str {
+        match self {
+            PlaceKind::Scroll => "scroll",
+            PlaceKind::Info => "info",
+            PlaceKind::Input => "input",
+            PlaceKind::Button => "button",
+            PlaceKind::Footer => "footer",
+        }
+    }
+}
 const TEXT: [f32; 4] = [0.0, 0.0, 0.96, 1.0];
 const MUTED: [f32; 4] = [0.63, 0.06, 0.65, 1.0];
 pub(crate) const RED: [f32; 4] = [0.996, 0.87, 0.60, 1.0];
@@ -61,18 +100,6 @@ struct ActivePluginModal {
 }
 
 static ACTIVE_MODAL: Mutex<Option<ActivePluginModal>> = Mutex::new(None);
-
-fn intern(s: String) -> &'static str {
-    static STRINGS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
-    let mut guard = STRINGS.lock().unwrap_or_else(|e| e.into_inner());
-    let set = guard.get_or_insert_with(HashSet::new);
-    if let Some(&existing) = set.get(s.as_str()) {
-        return existing;
-    }
-    let leaked: &'static str = Box::leak(s.into_boxed_str());
-    set.insert(leaked);
-    leaked
-}
 
 fn parse_size(raw: Option<&str>) -> u8 {
     match raw.unwrap_or("lg") {
@@ -168,7 +195,7 @@ fn dispatch_modal_action(action: &str, value: Option<&str>) {
     };
     match modal.mode {
         ModalMode::Custom { id, owner } => {
-            if action == "__eq_close__" {
+            if action == CLOSE_ACTION {
                 let _ = close_view_modal();
                 return;
             }
@@ -183,33 +210,121 @@ fn dispatch_modal_action(action: &str, value: Option<&str>) {
             crate::bridge::dispatch_event("equicord:modal-action", payload);
         }
         ModalMode::ScrollableAlert => {
-            if action == "__eq_close__" {
+            if action == CLOSE_ACTION {
                 let _ = close_view_modal();
             }
         }
         ModalMode::ScrollableConfirm { id, owner } => {
-            if action == "__eq_confirm__" {
+            if action == CONFIRM_ACTION {
                 crate::bridge::dispatch_event("equicord:modal-confirm", json!({ "id": id, "owner": owner }));
                 let _ = close_view_modal();
-            } else if action == "__eq_close__" {
+            } else if action == CLOSE_ACTION {
                 let _ = close_view_modal();
             }
         }
     }
 }
 
-fn on_modal_button(token: &'static str) {
+fn on_modal_button(action: &str) {
+    dispatch_modal_action(action, None);
+}
+
+fn on_modal_click(token: &str, _app: *mut c_void) {
     dispatch_modal_action(token, None);
 }
 
-fn on_modal_click(token: &'static str, _app: *mut c_void) {
-    dispatch_modal_action(token, None);
+fn on_modal_input(place: &'static str, value: &str) {
+    if let Some(action) = input_action(place) {
+        dispatch_modal_action(&action, Some(value));
+    }
 }
 
-fn on_modal_input(token: &'static str, value: &str) {
-    // token format: "modal:<id>:<action>"
-    let action = token.rsplit_once('\x1f').map(|(_, a)| a).unwrap_or(token);
-    dispatch_modal_action(action, Some(value));
+fn input_action(place: &str) -> Option<String> {
+    INPUT_ACTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(place)
+        .cloned()
+}
+
+/// Start counting the nodes of a new render, so a repeated key gets the same occurrence as last time.
+fn begin_render() {
+    SEEN_THIS_RENDER.with_borrow_mut(HashMap::clear);
+}
+
+/// The place of the node of `kind` named `name`: the same place on every render of this modal, whatever is added
+/// or removed around it. `None` once the modal has used up its places.
+fn place(kind: PlaceKind, name: &str) -> Option<&'static str> {
+    let base = format!("{}\x1f{name}", kind.name());
+    let occurrence = SEEN_THIS_RENDER.with_borrow_mut(|seen| {
+        let count = seen.entry(base.clone()).or_insert(0);
+        *count += 1;
+        *count - 1
+    });
+    let key = format!("{base}\x1f{occurrence}");
+    let mut keys = PLACE_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+    let keys = keys.get_or_insert_with(HashMap::new);
+    let index = match keys.get(&key) {
+        Some(&index) => index,
+        None if keys.len() < MOST_PLACES => {
+            let index = keys.len();
+            keys.insert(key, index);
+            index
+        }
+        None => {
+            if !PLACES_FULL_LOGGED.swap(true, Ordering::Relaxed) {
+                crate::log(&format!(
+                    "plugin modal: all {MOST_PLACES} places are taken, the {} {name:?} is left out",
+                    kind.name()
+                ));
+            }
+            return None;
+        }
+    };
+    PLACE_IDS.get(index, || format!("{MODAL_PLACE_PREFIX}{index}"))
+}
+
+/// The place of a button, where Close and Confirm always have one of their own.
+fn button_place(kind: PlaceKind, name: &str, action: &str) -> Option<&'static str> {
+    match action {
+        CLOSE_ACTION => Some(CLOSE_PLACE),
+        CONFIRM_ACTION => Some(CONFIRM_PLACE),
+        _ => place(kind, name),
+    }
+}
+
+fn input_place(id: &str, action: &str) -> Option<&'static str> {
+    let place = place(PlaceKind::Input, id)?;
+    INPUT_ACTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(place, action.to_owned());
+    Some(place)
+}
+
+/// Forget the places, typed text and input actions of the modal that was open, so the next one starts afresh.
+fn forget_places() {
+    *PLACE_KEYS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    forget_text_inputs(MODAL_PLACE_PREFIX);
+    INPUT_ACTIONS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn modal_button(
+    g: &Gpui,
+    place: &'static str,
+    action: &str,
+    label: &str,
+    variant: u8,
+    size: u8,
+    disabled: bool,
+    icon: Option<&'static str>,
+) -> Div {
+    if disabled {
+        g.button_for_with(g.div(), place, label, variant, size, true, on_noop_button)
+    } else {
+        g.button_for_icon_owned(g.div(), place, action, label, variant, size, icon, on_modal_button)
+    }
 }
 
 fn on_noop_button(_: &'static str) {}
@@ -226,7 +341,7 @@ fn emit_modal_close(closed: Option<ActivePluginModal>) {
 
 pub fn open_custom(id: u64, owner: String, title: String, size: Option<&str>, body: Value, footer: Vec<Value>) -> bool {
     let modal_size = parse_size(size);
-    let title_static = intern(title.clone());
+    let shown_title = title.clone();
     let prev = ACTIVE_MODAL
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -239,7 +354,8 @@ pub fn open_custom(id: u64, owner: String, title: String, size: Option<&str>, bo
         });
     emit_modal_close(prev);
     Gpui::reset_scroll_boxes();
-    if !open_custom_view_modal(title_static, modal_size, render_active_modal) {
+    forget_places();
+    if !open_custom_view_modal(shown_title, modal_size, render_active_modal) {
         *ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return false;
     }
@@ -274,7 +390,7 @@ pub fn update_custom(
     if let Some(f) = footer {
         active.footer = f;
     }
-    let next_title = intern(active.title.clone());
+    let next_title = active.title.clone();
     let next_size = active.size;
     drop(guard);
     set_view_modal_meta(next_title, Some(next_size));
@@ -338,9 +454,9 @@ pub fn open_scrollable_alert(title: String, message: String) -> bool {
         "id": "eq-alert-close",
         "label": "Close",
         "variant": "primary",
-        "action": "__eq_close__",
+        "action": CLOSE_ACTION,
     })];
-    let title_static = intern(title.clone());
+    let shown_title = title.clone();
     let prev = ACTIVE_MODAL
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -353,7 +469,8 @@ pub fn open_scrollable_alert(title: String, message: String) -> bool {
         });
     emit_modal_close(prev);
     Gpui::reset_scroll_boxes();
-    if !open_custom_view_modal(title_static, MODAL_SIZE_LG, render_active_modal) {
+    forget_places();
+    if !open_custom_view_modal(shown_title, MODAL_SIZE_LG, render_active_modal) {
         *ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return false;
     }
@@ -385,16 +502,16 @@ pub fn open_scrollable_confirm(id: u64, owner: String, title: String, message: S
             "id": "eq-confirm-cancel",
             "label": "Cancel",
             "variant": "secondary",
-            "action": "__eq_close__",
+            "action": CLOSE_ACTION,
         }),
         json!({
             "id": "eq-confirm-ok",
             "label": confirm_text,
             "variant": "primary",
-            "action": "__eq_confirm__",
+            "action": CONFIRM_ACTION,
         }),
     ];
-    let title_static = intern(title.clone());
+    let shown_title = title.clone();
     let prev = ACTIVE_MODAL
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -407,7 +524,8 @@ pub fn open_scrollable_confirm(id: u64, owner: String, title: String, message: S
         });
     emit_modal_close(prev);
     Gpui::reset_scroll_boxes();
-    if !open_custom_view_modal(title_static, MODAL_SIZE_LG, render_active_modal) {
+    forget_places();
+    if !open_custom_view_modal(shown_title, MODAL_SIZE_LG, render_active_modal) {
         *ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return false;
     }
@@ -415,6 +533,7 @@ pub fn open_scrollable_confirm(id: u64, owner: String, title: String, message: S
 }
 
 pub fn on_closed() {
+    forget_places();
     let closed = ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner()).take();
     emit_modal_close(closed);
 }
@@ -507,12 +626,12 @@ fn apply_box_style(g: &Gpui, mut div: Div, node: &Value) -> Div {
         div = g.hover_background(div, HOVER_PILL);
     }
     if let Some(action) = node["action"].as_str().filter(|s| !s.is_empty()) {
-        div = g.attach_left_click(div, intern(action.to_owned()), on_modal_click);
+        div = g.attach_left_click_owned(div, action, on_modal_click);
     }
     div
 }
 
-fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
+fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
     if depth >= MAX_NODE_DEPTH {
         return g.div();
     }
@@ -541,7 +660,7 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
             }
             stack = apply_box_style(g, stack, node);
             for child in node["children"].as_array().into_iter().flatten() {
-                stack = g.child(stack, render_node(g, modal_id, child, depth + 1));
+                stack = g.child(stack, render_node(g, child, depth + 1));
             }
             stack
         }
@@ -571,15 +690,14 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
             });
             container = apply_box_style(g, container, node);
             for child in node["children"].as_array().into_iter().flatten() {
-                container = g.child(container, render_node(g, modal_id, child, depth + 1));
+                container = g.child(container, render_node(g, child, depth + 1));
             }
             container
         }
         "scroll" => {
-            let id = intern(format!(
-                "modal-scroll-{modal_id}-{}",
-                node["id"].as_str().unwrap_or("main")
-            ));
+            let Some(id) = place(PlaceKind::Scroll, node["id"].as_str().unwrap_or("main")) else {
+                return g.div();
+            };
             let gap = node["gap"].as_f64().unwrap_or(4.0) as f32;
             let mut inner = g.stack(gap);
             inner = g.style(inner, |style| {
@@ -596,7 +714,7 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
                 }
             });
             for child in node["children"].as_array().into_iter().flatten() {
-                inner = g.child(inner, render_node(g, modal_id, child, depth + 1));
+                inner = g.child(inner, render_node(g, child, depth + 1));
             }
             let height = node["height"].as_f64().map(|v| v as f32);
             let max_height = node["maxHeight"].as_f64().map(|v| v as f32);
@@ -617,7 +735,7 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
             });
             for item in node["items"].as_array().into_iter().flatten() {
                 let item_id = item["id"].as_str().unwrap_or_default();
-                let label = intern(item["label"].as_str().unwrap_or(item_id).to_owned());
+                let label = item["label"].as_str().unwrap_or(item_id);
                 let is_active = item_id == active_id;
                 let text_color = if is_active { BRAND } else { MUTED };
                 let tab_text = g.text(label, 14.0, if is_active { 600.0 } else { 500.0 }, text_color);
@@ -639,8 +757,7 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
                 if !is_active {
                     tab = g.hover_background(tab, HOVER_PILL);
                 }
-                let tok = intern(format!("{action_prefix}:{item_id}"));
-                tab = g.attach_left_click(tab, tok, on_modal_click);
+                tab = g.attach_left_click_owned(tab, &format!("{action_prefix}:{item_id}"), on_modal_click);
                 bar = g.child(bar, tab);
             }
             bar
@@ -652,7 +769,7 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
             let mut container = g.card(gap, padding, SURFACE, bordered);
             container = apply_box_style(g, container, node);
             for child in node["children"].as_array().into_iter().flatten() {
-                container = g.child(container, render_node(g, modal_id, child, depth + 1));
+                container = g.child(container, render_node(g, child, depth + 1));
             }
             container
         }
@@ -671,15 +788,15 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
             }
         }
         "heading" => {
-            let title = intern(node["title"].as_str().unwrap_or_default().to_owned());
+            let title = node["title"].as_str().unwrap_or_default();
             let mut box_div = g.child(g.stack(4.0), g.text(title, 15.0, 700.0, TEXT));
             if let Some(desc) = node["description"].as_str().filter(|s| !s.is_empty()) {
-                box_div = g.child(box_div, g.text(intern(desc.to_owned()), 13.0, 0.0, MUTED));
+                box_div = g.child(box_div, g.text(desc, 13.0, 0.0, MUTED));
             }
             box_div
         }
         "text" => {
-            let text = intern(node["text"].as_str().unwrap_or_default().to_owned());
+            let text = node["text"].as_str().unwrap_or_default();
             let size = node["size"].as_f64().unwrap_or(14.0) as f32;
             let weight = node["weight"].as_f64().unwrap_or(0.0) as f32;
             let color = parse_color(node["color"].as_str(), TEXT);
@@ -714,7 +831,7 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
             })
         }
         "badge" => {
-            let text = intern(node["text"].as_str().unwrap_or_default().to_owned());
+            let text = node["text"].as_str().unwrap_or_default();
             let fg = parse_color(node["color"].as_str(), TEXT);
             let bg = parse_color(node["bg"].as_str(), ACTIVE_PILL);
             let pill = g.style(g.flex(g.div()), |style| {
@@ -731,7 +848,7 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
         }
         "avatar" => {
             let uid: u64 = node["userId"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-            let name = intern(node["name"].as_str().unwrap_or("?").to_owned());
+            let name = node["name"].as_str().unwrap_or("?");
             let px = node["size"].as_f64().unwrap_or(36.0) as f32;
             let mana_size: u8 = if px <= 18.0 {
                 0
@@ -750,12 +867,11 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
                 return g.style(av, |style| style.flex_shrink(0.0));
             }
             // Fallback circular initial badge when user is not cached in Phoenix's user store.
-            let initial = intern(
-                name.chars()
-                    .next()
-                    .map(|c| c.to_uppercase().to_string())
-                    .unwrap_or_else(|| "?".to_owned()),
-            );
+            let initial = name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "?".to_owned());
             let bg = parse_color(node["fallbackColor"].as_str(), BRAND);
             let circle = g.style(g.flex(g.div()), |style| {
                 style.put(style.layout.align_items, CENTER);
@@ -765,7 +881,7 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
                 style.flex_shrink(0.0);
                 style.background(bg);
             });
-            g.child(circle, g.text(initial, (px * 0.44).max(10.0), 700.0, TEXT))
+            g.child(circle, g.text(&initial, (px * 0.44).max(10.0), 700.0, TEXT))
         }
         "perm_icon" => {
             let allowed = node["state"].as_str() != Some("denied");
@@ -788,11 +904,9 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
             g.child(box_div, g.hover_icon(icon_path, 14.0, color, color))
         }
         "info_icon" => {
-            let tooltip = intern(node["tooltip"].as_str().unwrap_or_default().to_owned());
-            let id = intern(format!("info-{modal_id}-{}", node["id"].as_str().unwrap_or(tooltip)));
-            if tooltip.is_empty() {
-                g.hover_icon("icons/CircleInformation.svg", 16.0, MUTED, TEXT)
-            } else {
+            let tooltip = node["tooltip"].as_str().unwrap_or_default();
+            let name = node["id"].as_str().unwrap_or(tooltip);
+            if let (false, Some(id)) = (tooltip.is_empty(), place(PlaceKind::Info, name)) {
                 g.slot_icon_button(
                     id,
                     tooltip,
@@ -805,11 +919,12 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
                     None,
                     on_noop_button,
                 )
+            } else {
+                g.hover_icon("icons/CircleInformation.svg", 16.0, MUTED, TEXT)
             }
         }
         "icon" => {
             if let Some(icon_path) = g.valid_icon(node) {
-                let icon_path = intern(icon_path.to_owned());
                 let size = node["size"].as_f64().unwrap_or(16.0) as f32;
                 let color = parse_color(node["color"].as_str(), MUTED);
                 g.hover_icon(icon_path, size, color, color)
@@ -818,7 +933,7 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
             }
         }
         "image" => {
-            let src = intern(node["src"].as_str().unwrap_or_default().to_owned());
+            let src = node["src"].as_str().unwrap_or_default();
             let size = node["size"].as_f64().unwrap_or(48.0) as f32;
             let radius = node["radius"].as_f64().unwrap_or(8.0) as f32;
             if src.is_empty() {
@@ -828,60 +943,58 @@ fn render_node(g: &Gpui, modal_id: u64, node: &Value, depth: usize) -> Div {
             }
         }
         "notice" => {
-            let text = intern(node["text"].as_str().unwrap_or_default().to_owned());
+            let text = node["text"].as_str().unwrap_or_default();
             let (icon, color) = match node["color"].as_str() {
                 Some("danger") => ("icons/Warning.svg", RED),
                 Some("warn") => ("icons/Warning.svg", YELLOW),
                 _ => ("icons/CircleInformation.svg", LINK),
             };
-            let icon = node["icon"].as_str().map(|s| intern(s.to_owned())).unwrap_or(icon);
+            let icon = g.valid_icon(node).unwrap_or(icon);
             let content = g.rich_text(&[(text, None)], 13.0, color, |_| {});
             g.notice(icon, color, content)
         }
         "input" => {
             let action = node["action"].as_str().unwrap_or("input");
             let value = node["value"].as_str().unwrap_or_default();
-            let placeholder = intern(node["placeholder"].as_str().unwrap_or_default().to_owned());
-            let field_id = node["id"].as_str().filter(|s| !s.is_empty()).unwrap_or(action);
-            let token = intern(format!("modal-{modal_id}-{field_id}\x1f{action}"));
+            let placeholder =
+                interned_placeholder(node["placeholder"].as_str().unwrap_or_default()).unwrap_or_default();
+            let id = node["id"].as_str().filter(|id| !id.is_empty()).unwrap_or(action);
+            let Some(place) = input_place(id, action) else {
+                return g.text(value, 13.0, 0.0, MUTED);
+            };
             let holder = || {
                 g.style(g.div(), |style| {
                     style.flex_grow(1.0);
                 })
             };
-            g.text_input(holder, token, value, placeholder, on_modal_input)
-                .unwrap_or_else(|| g.text(intern(value.to_owned()), 13.0, 0.0, MUTED))
+            g.text_input(holder, place, value, placeholder, on_modal_input)
+                .unwrap_or_else(|| g.text(value, 13.0, 0.0, MUTED))
         }
         "button" => {
-            let action = intern(node["action"].as_str().unwrap_or("click").to_owned());
-            let label = intern(node["label"].as_str().unwrap_or_default().to_owned());
+            let action = node["action"].as_str().unwrap_or("click");
+            let name = node["id"].as_str().unwrap_or(action);
+            let Some(place) = button_place(PlaceKind::Button, name, action) else {
+                return g.div();
+            };
+            let label = node["label"].as_str().unwrap_or_default();
             let variant = parse_variant(node["variant"].as_str());
             let size = match node["size"].as_str() {
                 Some("small") => SMALL,
                 _ => MEDIUM,
             };
             let disabled = node["disabled"].as_bool().unwrap_or(false);
-            let icon = g.valid_icon(node).map(|s| intern(s.to_owned()));
-            if !disabled && icon.is_some() {
-                g.button_for_icon(g.div(), action, label, variant, size, icon, on_modal_button)
-            } else {
-                g.button_for_with(g.div(), action, label, variant, size, disabled, on_modal_button)
-            }
+            modal_button(g, place, action, label, variant, size, disabled, g.valid_icon(node))
         }
         _ => g.div(),
     }
 }
 
-fn render_active_modal(g: &Gpui, _title: &'static str) -> Div {
+fn render_active_modal(g: &Gpui, _title: &str) -> Div {
     let snapshot = ACTIVE_MODAL.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let Some(modal) = snapshot else {
         return g.div();
     };
-    let modal_id = match modal.mode {
-        ModalMode::Custom { id, .. } | ModalMode::ScrollableConfirm { id, .. } => id,
-        ModalMode::ScrollableAlert => 0,
-    };
-
+    begin_render();
     let min_width: Option<f32> = match modal.size {
         MODAL_SIZE_XL => Some(740.0),
         MODAL_SIZE_LG => Some(620.0),
@@ -896,7 +1009,7 @@ fn render_active_modal(g: &Gpui, _title: &'static str) -> Div {
         });
     }
 
-    let body_div = render_node(g, modal_id, &modal.body, 0);
+    let body_div = render_node(g, &modal.body, 0);
     root = g.child(root, body_div);
 
     if !modal.footer.is_empty() {
@@ -910,20 +1023,73 @@ fn render_active_modal(g: &Gpui, _title: &'static str) -> Div {
             style.put(style.layout.border_color + 4, DIVIDER);
         });
         for btn in &modal.footer {
-            let action = intern(btn["action"].as_str().unwrap_or("click").to_owned());
-            let label = intern(btn["label"].as_str().unwrap_or_default().to_owned());
+            let action = btn["action"].as_str().unwrap_or("click");
+            let name = btn["id"].as_str().unwrap_or(action);
+            let Some(place) = button_place(PlaceKind::Footer, name, action) else {
+                continue;
+            };
+            let label = btn["label"].as_str().unwrap_or_default();
             let variant = parse_variant(btn["variant"].as_str());
             let disabled = btn["disabled"].as_bool().unwrap_or(false);
-            let icon = g.valid_icon(btn).map(|s| intern(s.to_owned()));
-            let el = if !disabled && icon.is_some() {
-                g.button_for_icon(g.div(), action, label, variant, MEDIUM, icon, on_modal_button)
-            } else {
-                g.button_for_with(g.div(), action, label, variant, MEDIUM, disabled, on_modal_button)
-            };
+            let el = modal_button(g, place, action, label, variant, MEDIUM, disabled, g.valid_icon(btn));
             footer = g.child(footer, el);
         }
         root = g.child(root, footer);
     }
 
     root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static MODAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn an_input_keeps_its_place_and_action_when_a_node_is_added_before_it() {
+        let _modal = MODAL.lock().unwrap_or_else(|e| e.into_inner());
+        forget_places();
+        begin_render();
+        let a = input_place("a", "save a").unwrap();
+        let b = input_place("b", "save b").unwrap();
+        begin_render();
+        let button = button_place(PlaceKind::Button, "nobody", "click").unwrap();
+        assert_eq!(input_place("a", "save a"), Some(a));
+        assert_eq!(input_place("b", "save b"), Some(b));
+        assert!(![a, b].contains(&button));
+        assert_eq!(input_action(a).as_deref(), Some("save a"));
+    }
+
+    #[test]
+    fn close_and_confirm_keep_a_place_after_the_places_run_out() {
+        let _modal = MODAL.lock().unwrap_or_else(|e| e.into_inner());
+        forget_places();
+        begin_render();
+        for index in 0..MOST_PLACES {
+            assert!(place(PlaceKind::Button, &index.to_string()).is_some());
+        }
+        assert_eq!(place(PlaceKind::Button, "nobody"), None);
+        assert_eq!(
+            button_place(PlaceKind::Footer, "cancel", CLOSE_ACTION),
+            Some(CLOSE_PLACE)
+        );
+        assert_eq!(
+            button_place(PlaceKind::Footer, "ok", CONFIRM_ACTION),
+            Some(CONFIRM_PLACE)
+        );
+        forget_places();
+    }
+
+    #[test]
+    fn opening_a_second_modal_forgets_the_first_modals_fields() {
+        let _modal = MODAL.lock().unwrap_or_else(|e| e.into_inner());
+        forget_places();
+        begin_render();
+        let a = input_place("a", "save a").unwrap();
+        super::super::gpui::remember_text_input(a);
+        open_custom(2, "nobody".to_owned(), "Second".to_owned(), None, json!({}), Vec::new());
+        assert!(!super::super::gpui::has_text_input(a));
+        assert_eq!(input_action(a), None);
+    }
 }

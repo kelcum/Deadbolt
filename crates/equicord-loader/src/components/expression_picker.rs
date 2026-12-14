@@ -13,7 +13,7 @@ use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, Register};
 use serde_json::{Value, json};
 
 use crate::{
-    components::gpui::{self, Div, Gpui, intern},
+    components::gpui::{self, Div, Gpui, Places},
     plugin_api::extensions::{self, ExtensionEntry},
     utils::{
         arguments,
@@ -34,6 +34,7 @@ const TILE_GAP: f32 = 6.0;
 const SECTION_GAP: f32 = 12.0;
 const LABEL_HEIGHT: f32 = 16.0;
 const GROUPS: [(&str, &str); 3] = [("emoji", "Emoji"), ("sticker", "Stickers"), ("gif", "GIFs")];
+static FILTER_IDS: Places<{ GROUPS.len() }> = Places::new();
 const TEXT: [f32; 4] = [0.0, 0.0, 0.96, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.75, 1.0];
 const SURFACE: [f32; 4] = [0.0, 0.0, 1.0, 0.08];
@@ -690,7 +691,7 @@ fn on_hover(_: u64, _: bool, app: *mut c_void) {
     redraw_on_app(app);
 }
 
-fn on_click(action: &'static str) {
+fn on_click(action: &str) {
     let app = gpui::click_app();
     if let Some(index) = action
         .strip_prefix("filter:")
@@ -718,7 +719,7 @@ fn on_click(action: &'static str) {
     redraw_on_app(app);
 }
 
-fn on_tile_click(action: &'static str, app: *mut c_void) {
+fn on_tile_click(action: &str, app: *mut c_void) {
     #[cfg(windows)]
     {
         #[link(name = "user32")]
@@ -753,7 +754,7 @@ fn tile_gap(kind: &str) -> f32 {
 fn tile(g: &Gpui, entry: &Value, kind: &str, index: usize) -> Div {
     let size = tile_size(kind);
     let Some(id) = entry["id"].as_str() else { return g.div() };
-    let name = intern(entry["label"].as_str().unwrap_or("Saved item").to_owned());
+    let name = entry["label"].as_str().unwrap_or("Saved item");
     let media_size = if kind == "emoji" { 32.0 } else { size };
     let key = index as u64 + 1;
     let row = g.style(g.flex(g.div()), |s| {
@@ -786,16 +787,16 @@ fn tile(g: &Gpui, entry: &Value, kind: &str, index: usize) -> Div {
                 if path.ends_with(".gif") || path.ends_with(".webp") {
                     refresh_gallery();
                 }
-                g.animated_cover_image(intern(src.to_owned()), size, 5.0, hasher.finish())
+                g.animated_cover_image(src, size, 5.0, hasher.finish())
             }
-            Some(src) => g.image(intern(src.to_owned()), media_size),
+            Some(src) => g.image(src, media_size),
             None => g.text(name, if kind == "emoji" { media_size } else { 11.0 }, 500.0, TEXT),
         }
     });
     let row = g.child(row, preview);
     let hovered = HOVERED.load(Relaxed) == key;
     let remove_size = if kind == "emoji" { 14.0 } else { 22.0 };
-    let pick = intern(format!("pick:{id}"));
+    let pick = format!("pick:{id}");
     let pick_area = |top: f32, width: f32, height: f32| {
         let target = g.style(g.div(), |s| {
             s.put(s.layout.position, 1u8);
@@ -804,22 +805,21 @@ fn tile(g: &Gpui, entry: &Value, kind: &str, index: usize) -> Div {
             s.px::<1>(s.layout.size, width);
             s.px::<1>(s.layout.size + 8, height);
         });
-        g.attach_left_click(target, pick, on_tile_click)
+        g.attach_left_click_owned(target, &pick, on_tile_click)
     };
     if !hovered {
         return g.child(row, pick_area(0.0, size, size));
     }
     let row = g.child(row, pick_area(0.0, size - remove_size - 3.0, remove_size + 3.0));
     let row = g.child(row, pick_area(remove_size + 3.0, size, size - remove_size - 3.0));
-    let remove = g.slot_icon_button(
-        intern(format!("remove:{id}")),
+    let glyph = g.hover_icon("icons/XSmall.svg", if kind == "emoji" { 8.0 } else { 12.0 }, TEXT, TEXT);
+    let remove = g.slot_glyph_button_owned(
+        "expression-remove-favourite",
+        &format!("remove:{id}"),
         "Remove favourite",
-        "icons/XSmall.svg",
+        glyph,
         remove_size,
-        if kind == "emoji" { 8.0 } else { 12.0 },
         4.0,
-        TEXT,
-        TEXT,
         Some([0.0, 0.0, 0.10, 0.94]),
         on_click,
     );
@@ -842,7 +842,9 @@ fn content(g: &Gpui, extension: &ExtensionEntry) -> Div {
     let mut toggles = g.style(g.flex(g.div()), |s| s.px::<2>(s.layout.gap, 6.0));
     for (index, (_, label)) in GROUPS.iter().enumerate() {
         let selected = filters & (1 << index) != 0;
-        let action = intern(format!("filter:{index}"));
+        let Some(action) = FILTER_IDS.get(index, || format!("filter:{index}")) else {
+            continue;
+        };
         let color = if selected { [0.65, 0.72, 0.61, 1.0] } else { MUTED };
         let mut box_view = g.style(g.flex(g.div()), |s| {
             s.px::<2>(s.layout.size, 14.0);
@@ -1000,7 +1002,7 @@ unsafe extern "C-unwind" fn render_tabs(out: *mut [u64; 4], row: *mut Div) -> *m
         .then(|| extensions::visible_for_slot(SLOT).into_iter().next())
         .flatten();
     if let Some(entry) = extension {
-        let label = intern(entry.meta["label"].as_str().unwrap_or("Favourite Anything").to_owned());
+        let label = entry.meta["label"].as_str().unwrap_or("Favourite Anything");
         // SAFETY: this conversion consumes the caller's completed navigation Div.
         let parent = unsafe { row.read() };
         let g = Gpui;

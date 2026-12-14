@@ -34,6 +34,7 @@ const ITEM_LEADING_ICON_OFFSET: usize = 0x8;
 const MAX_INJECTED_ITEMS: usize = 24;
 const MAX_LABEL_BYTES: usize = 256;
 const MAX_SUBMENU_DEPTH: u8 = 4;
+const MOST_LABELS_PER_ROW: usize = 8;
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +125,7 @@ pub type MenuRowCallback = fn(&extensions::LiveUiContext);
 
 static NAV_PATCHES: Mutex<Vec<(String, NavContextMenuPatchCallback)>> = Mutex::new(Vec::new());
 static GLOBAL_PATCHES: Mutex<Vec<GlobalContextMenuPatchCallback>> = Mutex::new(Vec::new());
-static PATCH_ACTIONS: Mutex<Vec<(&'static str, MenuRowCallback)>> = Mutex::new(Vec::new());
+static PATCH_ACTIONS: Mutex<Vec<(String, MenuRowCallback)>> = Mutex::new(Vec::new());
 
 #[derive(Clone)]
 #[allow(dead_code)]
@@ -158,12 +159,11 @@ impl MenuChild {
         if item_new == 0 {
             return None;
         }
-        let action = intern_str(id);
         let mut actions = PATCH_ACTIONS.lock().unwrap_or_else(|e| e.into_inner());
-        actions.retain(|(other, _)| *other != action);
-        actions.push((action, run));
+        actions.retain(|(other, _)| other != id);
+        actions.push((id.to_owned(), run));
         // SAFETY: `item_new` is the located row constructor.
-        let entry = unsafe { build_action_entry(item_new, "", "", action, intern_str(label), meta) };
+        let entry = unsafe { build_action_entry(item_new, "", "", id, label, meta) };
         Some(MenuChild {
             id: Some(id.to_owned()),
             label: Some(label.to_owned()),
@@ -289,12 +289,11 @@ unsafe extern "C" fn noop_drop(_: *mut c_void) {}
 
 #[repr(C)]
 struct MenuAction {
-    target: &'static str,
-    owner: &'static str,
-    id: &'static str,
-    label: &'static str,
-    value: &'static str,
-    has_value: bool,
+    target: String,
+    owner: String,
+    id: String,
+    label: String,
+    value: Option<String>,
 }
 
 #[repr(C)]
@@ -319,10 +318,10 @@ unsafe impl Sync for MenuCallbackVtable {}
 
 #[repr(C)]
 struct SubmenuAction {
-    target: &'static str,
-    owner: &'static str,
-    id: &'static str,
-    path: &'static str,
+    target: String,
+    owner: String,
+    id: String,
+    path: String,
     depth: u8,
 }
 
@@ -378,7 +377,7 @@ unsafe extern "C-unwind" fn on_menu_click(action: *const MenuAction, _window: *m
     if action.is_null() {
         return;
     }
-    // SAFETY: action points inside a leaked RcMenuCallback whose strings are &'static str.
+    // SAFETY: action points inside a leaked RcMenuCallback.
     let act = unsafe { &*action };
     let ctx = snapshotted_menu_context();
     if act.owner.is_empty() {
@@ -386,14 +385,14 @@ unsafe extern "C-unwind" fn on_menu_click(action: *const MenuAction, _window: *m
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .find_map(|&(id, run)| (id == act.id).then_some(run));
+            .find_map(|(id, run)| (*id == act.id).then_some(*run));
         if run.is_some_and(|run| catch_unwind(AssertUnwindSafe(|| run(&ctx))).is_err()) {
             crate::log(&format!("context_menu: the {} row panicked", act.id));
         }
         return;
     }
     if act.owner == crate::plugin_api::chat_buttons::MENU_OWNER {
-        crate::plugin_api::chat_buttons::toggle(act.id);
+        crate::plugin_api::chat_buttons::toggle(&act.id);
         return;
     }
     let mut payload = json!({
@@ -403,8 +402,8 @@ unsafe extern "C-unwind" fn on_menu_click(action: *const MenuAction, _window: *m
         "id": act.id,
         "label": act.label,
     });
-    if act.has_value {
-        payload["value"] = json!(act.value);
+    if let Some(value) = &act.value {
+        payload["value"] = json!(value);
     }
     if ctx.message_id != 0 {
         payload["messageId"] = json!(ctx.message_id.to_string());
@@ -421,74 +420,68 @@ unsafe extern "C-unwind" fn on_menu_click(action: *const MenuAction, _window: *m
     bridge::dispatch_event("equicord:context-menu-click", payload);
 }
 
-fn intern_str(s: &str) -> &'static str {
-    static STRINGS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
-    let mut guard = STRINGS.lock().unwrap_or_else(|e| e.into_inner());
-    let set = guard.get_or_insert_with(HashSet::new);
-    if let Some(&existing) = set.get(s) {
-        return existing;
-    }
-    let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
-    set.insert(leaked);
-    leaked
-}
-
-fn callback_for(
-    target: &'static str,
-    owner: &str,
-    id: &str,
-    label: &str,
-    value: Option<&str>,
-) -> *const RcMenuCallback {
+/// The click callback of one row, one per label the row has shown, so rows that differ only in their label report
+/// their own. A row keeps its newest `MOST_LABELS_PER_ROW` labels, the oldest callback is relabeled past that.
+fn callback_for(target: &str, owner: &str, id: &str, label: &str, value: Option<&str>) -> *const RcMenuCallback {
     #[allow(clippy::type_complexity)]
-    static CACHE: Mutex<Option<HashMap<(&'static str, String, String, String, Option<String>), usize>>> =
-        Mutex::new(None);
+    static CACHE: Mutex<Option<HashMap<(String, String, String, Option<String>), Vec<usize>>>> = Mutex::new(None);
     let key = (
-        target,
+        target.to_owned(),
         owner.to_owned(),
         id.to_owned(),
-        label.to_owned(),
         value.map(str::to_owned),
     );
     let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let map = guard.get_or_insert_with(HashMap::new);
-    if let Some(&ptr) = map.get(&key) {
-        let cb = ptr as *mut RcMenuCallback;
-        // SAFETY: cb is a leaked RcMenuCallback owned for process lifetime.
-        unsafe {
+    let callbacks = guard.get_or_insert_with(HashMap::new).entry(key).or_default();
+    // SAFETY: every cached pointer is a leaked RcMenuCallback owned for process lifetime, and menus are built and
+    // clicked on the one UI thread, so nothing reads an action while its label is replaced.
+    unsafe {
+        let known = callbacks
+            .iter()
+            .position(|&ptr| (*(ptr as *const RcMenuCallback)).action.label == label);
+        let reused = match known {
+            Some(at) => Some(callbacks.remove(at)),
+            None if callbacks.len() >= MOST_LABELS_PER_ROW => Some(callbacks.remove(0)),
+            None => None,
+        };
+        if let Some(ptr) = reused {
+            let cb = ptr as *mut RcMenuCallback;
             if (*cb).strong < (1usize << 30) {
                 (*cb).strong = 1usize << 40;
             }
+            if (*cb).action.label != label {
+                (*cb).action.label = label.to_owned();
+            }
+            callbacks.push(ptr);
+            return cb;
         }
-        return ptr as *const RcMenuCallback;
     }
     let boxed = Box::new(RcMenuCallback {
         strong: 1usize << 40,
         weak: 1,
         action: MenuAction {
-            target,
-            owner: intern_str(owner),
-            id: intern_str(id),
-            label: intern_str(label),
-            value: value.map(intern_str).unwrap_or(""),
-            has_value: value.is_some(),
+            target: target.to_owned(),
+            owner: owner.to_owned(),
+            id: id.to_owned(),
+            label: label.to_owned(),
+            value: value.map(str::to_owned),
         },
     });
-    let ptr = Box::into_raw(boxed) as usize;
-    map.insert(key, ptr);
-    ptr as *const RcMenuCallback
+    let ptr = Box::into_raw(boxed);
+    callbacks.push(ptr as usize);
+    ptr
 }
 
-fn submenu_callback_for(
-    target: &'static str,
-    owner: &str,
-    id: &str,
-    path: &str,
-    depth: u8,
-) -> *const RcSubmenuCallback {
+fn submenu_callback_for(target: &str, owner: &str, id: &str, path: &str, depth: u8) -> *const RcSubmenuCallback {
     #[allow(clippy::type_complexity)]
-    static CACHE: Mutex<Option<HashMap<(&'static str, String, String, String, u8), usize>>> = Mutex::new(None);
-    let key = (target, owner.to_owned(), id.to_owned(), path.to_owned(), depth);
+    static CACHE: Mutex<Option<HashMap<(String, String, String, String, u8), usize>>> = Mutex::new(None);
+    let key = (
+        target.to_owned(),
+        owner.to_owned(),
+        id.to_owned(),
+        path.to_owned(),
+        depth,
+    );
     let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
     if let Some(&ptr) = map.get(&key) {
@@ -505,10 +498,10 @@ fn submenu_callback_for(
         strong: 1usize << 40,
         weak: 1,
         action: SubmenuAction {
-            target,
-            owner: intern_str(owner),
-            id: intern_str(id),
-            path: if path.is_empty() { "" } else { intern_str(path) },
+            target: target.to_owned(),
+            owner: owner.to_owned(),
+            id: id.to_owned(),
+            path: path.to_owned(),
             depth,
         },
     });
@@ -915,7 +908,7 @@ fn entry_matches_context(
     }
 }
 
-unsafe fn build_menu_item(item_new: usize, label_static: &'static str, meta: &serde_json::Value, item_buf: *mut u8) {
+unsafe fn build_menu_item(item_new: usize, label: &str, meta: &serde_json::Value, item_buf: *mut u8) {
     // MenuItem::new(&label, kind, checked) where kind: 0 = plain action, 1 = checkbox, 2 = radio.
     let (kind, checked): (u8, u8) = if let Some(b) = meta["checked"].as_bool() {
         let k = if meta["radio"].as_bool() == Some(true) { 2 } else { 1 };
@@ -923,7 +916,7 @@ unsafe fn build_menu_item(item_new: usize, label_static: &'static str, meta: &se
     } else {
         (0, 0)
     };
-    let shared = SharedString::new(label_static);
+    let shared = SharedString::owned(label);
     // SAFETY: item_new initializes a MenuItem of `ENTRY_STRIDE - SUBMENU_ITEM_OFFSET` bytes at `item_buf`.
     #[cfg(target_arch = "aarch64")]
     unsafe {
@@ -983,13 +976,13 @@ fn action_value(meta: &serde_json::Value) -> Option<String> {
 
 unsafe fn build_action_entry(
     item_new: usize,
-    cb_target: &'static str,
+    cb_target: &str,
     owner: &str,
     id: &str,
-    label_static: &'static str,
+    label: &str,
     meta: &serde_json::Value,
 ) -> MenuEntry {
-    let cb_ptr = callback_for(cb_target, owner, id, label_static, action_value(meta).as_deref());
+    let cb_ptr = callback_for(cb_target, owner, id, label, action_value(meta).as_deref());
     let mut entry = MenuEntry([0u8; ENTRY_LIMIT]);
     entry.0[0..8].copy_from_slice(&2u64.to_le_bytes()); // MenuEntry::Action
     entry.0[8..16].copy_from_slice(&0u64.to_le_bytes()); // Rc callback variant
@@ -998,19 +991,19 @@ unsafe fn build_action_entry(
         .copy_from_slice(&(&MENU_CALLBACK_VTABLE as *const MenuCallbackVtable as usize as u64).to_le_bytes());
     let item_buf = entry.0[ITEM_OFFSET..].as_mut_ptr();
     // SAFETY: `item_buf` is aligned inside `MenuEntry`, which holds the `ENTRY_STRIDE` bytes the item needs.
-    unsafe { build_menu_item(item_new, label_static, meta, item_buf) };
+    unsafe { build_menu_item(item_new, label, meta, item_buf) };
     entry
 }
 
 #[allow(clippy::too_many_arguments)]
 unsafe fn build_submenu_entry(
     item_new: usize,
-    cb_target: &'static str,
+    cb_target: &str,
     owner: &str,
     id: &str,
     path: &str,
     depth: u8,
-    label_static: &'static str,
+    label: &str,
     meta: &serde_json::Value,
 ) -> MenuEntry {
     let sub_ptr = submenu_callback_for(cb_target, owner, id, path, depth);
@@ -1022,7 +1015,7 @@ unsafe fn build_submenu_entry(
     entry.0[24..32].copy_from_slice(&2u64.to_le_bytes()); // Option<ActionCallback>::None
     let item_buf = entry.0[SUBMENU_ITEM_OFFSET..].as_mut_ptr();
     // SAFETY: `item_buf` is aligned inside `MenuEntry` at +0x30, and the item ends at `ENTRY_STRIDE`.
-    unsafe { build_menu_item(item_new, label_static, meta, item_buf) };
+    unsafe { build_menu_item(item_new, label, meta, item_buf) };
     entry
 }
 
@@ -1062,9 +1055,9 @@ extern "C" fn eq_submenu_call_detour(action: *const SubmenuAction, out: *mut Raw
                 }) => unsafe {
                     build_submenu_entry(
                         item_new,
-                        act.target,
-                        act.owner,
-                        act.id,
+                        &act.target,
+                        &act.owner,
+                        &act.id,
                         &path,
                         act.depth + 1,
                         label,
@@ -1076,7 +1069,7 @@ extern "C" fn eq_submenu_call_detour(action: *const SubmenuAction, out: *mut Raw
                     label,
                     meta,
                     path: None,
-                }) => unsafe { build_action_entry(item_new, act.target, act.owner, id, label, meta) },
+                }) => unsafe { build_action_entry(item_new, &act.target, &act.owner, id, label, meta) },
             };
             unsafe { push_entry(out, &entry) };
         });
@@ -1085,7 +1078,7 @@ extern "C" fn eq_submenu_call_detour(action: *const SubmenuAction, out: *mut Raw
 
 struct SubmenuRow<'a> {
     id: &'a str,
-    label: &'static str,
+    label: &'a str,
     meta: &'a serde_json::Value,
     path: Option<String>,
 }
@@ -1150,7 +1143,7 @@ fn submenu_rows(act: &SubmenuAction, mut push: impl FnMut(Option<SubmenuRow>)) {
         });
         push(Some(SubmenuRow {
             id: child_id,
-            label: intern_str(label),
+            label,
             meta: child,
             path,
         }));
@@ -1443,17 +1436,12 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
                 None
             };
             let label = dynamic_label.unwrap_or_else(|| entry_label(&ext));
-            let label_static = intern_str(label);
-            let cb_target = if ext.target.is_empty() {
-                target
-            } else {
-                intern_str(&ext.target)
-            };
+            let cb_target = if ext.target.is_empty() { target } else { &ext.target };
             let is_submenu = ext.meta["children"].as_array().is_some_and(|c| !c.is_empty());
             let entry = if is_submenu {
-                unsafe { build_submenu_entry(item_new, cb_target, &ext.owner, &ext.id, "", 0, label_static, &ext.meta) }
+                unsafe { build_submenu_entry(item_new, cb_target, &ext.owner, &ext.id, "", 0, label, &ext.meta) }
             } else {
-                unsafe { build_action_entry(item_new, cb_target, &ext.owner, &ext.id, label_static, &ext.meta) }
+                unsafe { build_action_entry(item_new, cb_target, &ext.owner, &ext.id, label, &ext.meta) }
             };
 
             let after = anchor_labels(&ext.meta["after"]);
@@ -3472,7 +3460,7 @@ fn click_leyline_row(id: &str, guild: u64) -> bool {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn push_leyline_row(leyline: &Leyline, out: usize, row: Option<(LeylineAction, &'static str, &serde_json::Value)>) {
+fn push_leyline_row(leyline: &Leyline, out: usize, row: Option<(LeylineAction, &str, &serde_json::Value)>) {
     let push = |row: *const u8| {
         // SAFETY: out is the server menu's Vec of rows and grow is the grow_one its staff report row push calls.
         unsafe {
@@ -3537,11 +3525,11 @@ extern "C-unwind" fn eq_guild_menu_x86(out: usize, a1: usize, guild_id: u64, a3:
             if i > 0 && ext.meta["separatorBefore"].as_bool() == Some(true) {
                 push_leyline_row(leyline, out, None);
             }
-            let label = intern_str(entry_label(&ext));
+            let label = entry_label(&ext);
             let target = if ext.target.is_empty() {
                 "guild-context"
             } else {
-                intern_str(&ext.target)
+                &ext.target
             };
             let action =
                 if leyline.submenu_flag.is_some() && ext.meta["children"].as_array().is_some_and(|c| !c.is_empty()) {
@@ -3595,14 +3583,16 @@ extern "C-unwind" fn eq_guild_submenu_x86(
         submenu_rows(act, |row| {
             let row = row.map(|row| {
                 let action = match row.path {
-                    Some(path) => {
-                        LeylineAction::Submenu(
-                            submenu_callback_for(act.target, act.owner, act.id, &path, act.depth + 1) as usize,
-                        )
-                    }
+                    Some(path) => LeylineAction::Submenu(submenu_callback_for(
+                        &act.target,
+                        &act.owner,
+                        &act.id,
+                        &path,
+                        act.depth + 1,
+                    ) as usize),
                     None => LeylineAction::Click(callback_for(
-                        act.target,
-                        act.owner,
+                        &act.target,
+                        &act.owner,
                         row.id,
                         row.label,
                         action_value(row.meta).as_deref(),
@@ -3672,15 +3662,16 @@ extern "C" fn guild_header_rows(out: Rows, guild: u64) {
         }
         *LAST_MENU_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
         // SAFETY: reserve is `Vec<row>::reserve(&mut rows, additional)` and row_new is the row constructor
-        // `(sret, id ptr, id len, &label)` the rows are collected with. Both were read from the rows collector.
+        // `(sret, id ptr, id len, &label)` the rows are collected with. Both were read from the rows collector. The
+        // constructor copies the id and moves the label out, so each owned label is handed over once.
         let reserve = unsafe { core::mem::transmute::<usize, extern "C-unwind" fn(Rows, usize)>(header.reserve) };
         reserve(out, entries.len());
         for ext in entries {
-            let label = intern_str(entry_label(&ext));
+            let label = entry_label(&ext);
             let target = if ext.target.is_empty() {
                 "guild-header-popout"
             } else {
-                intern_str(&ext.target)
+                &ext.target
             };
             let id = leyline_id(LeylineAction::Click(callback_for(
                 target,
@@ -3695,7 +3686,7 @@ extern "C" fn guild_header_rows(out: Rows, guild: u64) {
             unsafe {
                 let row_new: extern "C-unwind" fn(*mut u8, *const u8, usize, *const SharedString) =
                     core::mem::transmute(header.row_new);
-                row_new(row.0.as_mut_ptr(), id.as_ptr(), id.len(), &SharedString::new(label));
+                row_new(row.0.as_mut_ptr(), id.as_ptr(), id.len(), &SharedString::owned(label));
             }
             // SAFETY: as above.
             #[cfg(target_arch = "aarch64")]
@@ -3705,7 +3696,7 @@ extern "C" fn guild_header_rows(out: Rows, guild: u64) {
                     row.0.as_mut_ptr(),
                     id.as_ptr(),
                     id.len(),
-                    &SharedString::new(label),
+                    &SharedString::owned(label),
                 )
             };
             if let Some(icon) = icon_id(&ext.meta) {
@@ -3987,6 +3978,23 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rows_that_differ_only_in_their_label_report_their_own() {
+        // SAFETY: callback_for hands out leaked callbacks that live for the whole process.
+        let label_of = |cb: *const super::RcMenuCallback| unsafe { (*cb).action.label.clone() };
+        let pin = super::callback_for("message", "nobody", "pin", "Pin", None);
+        let unpin = super::callback_for("message", "nobody", "pin", "Unpin", None);
+        assert_ne!(pin, unpin);
+        assert_eq!(label_of(pin), "Pin");
+        assert_eq!(label_of(unpin), "Unpin");
+        assert_eq!(super::callback_for("message", "nobody", "pin", "Pin", None), pin);
+        for count in 0..100 {
+            super::callback_for("message", "nobody", "count", &count.to_string(), None);
+        }
+        let shown = super::callback_for("message", "nobody", "count", "99", None);
+        assert_eq!(label_of(shown), "99");
+    }
+
     use super::*;
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Address, Offset, Pins, Size};

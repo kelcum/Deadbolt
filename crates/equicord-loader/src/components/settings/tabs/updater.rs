@@ -1,18 +1,19 @@
+use std::borrow::Cow;
 #[cfg(windows)]
 use std::ffi::c_void;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
 use super::REPO_URL;
-use super::plugins::intern;
 use crate::api::{rest, settings_model};
+use crate::components::gpui::interned;
 use crate::components::gpui::{Div, Gpui, SharedString};
 use crate::log;
 use crate::patches::relaunch;
@@ -20,6 +21,10 @@ use crate::plugin_api::notifications;
 
 const REPO: &str = "Equicord/Equicord-2";
 const HASH: &str = env!("EQUICORD_GIT_HASH");
+const BUILD_URL: &str = concat!(
+    "https://github.com/Equicord/Equicord-2/commit/",
+    env!("EQUICORD_GIT_HASH")
+);
 const SOURCE: &str = env!("EQUICORD_SOURCE_DIR");
 #[cfg(windows)]
 const ASSET: &str = "equicord.dll";
@@ -41,12 +46,12 @@ const PRIMARY: u8 = 0;
 const SECONDARY: u8 = 1;
 const SMALL: u8 = 1;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Commit {
-    short: &'static str,
-    url: &'static str,
-    by: &'static str,
-    message: &'static str,
+    short: String,
+    url: String,
+    by: String,
+    message: String,
 }
 
 type Commits = Vec<Commit>;
@@ -58,10 +63,10 @@ enum State {
     UpToDate,
     Newer(Commits),
     // The download URL and size of a release asset. None in dev builds, which rebuild instead.
-    Outdated(&'static str, Commits, Option<(String, usize)>),
+    Outdated(String, Commits, Option<(String, usize)>),
     Updating(&'static str),
     Updated,
-    Failed(&'static str),
+    Failed(Cow<'static, str>),
 }
 
 static STATE: Mutex<State> = Mutex::new(State::Idle);
@@ -175,7 +180,7 @@ fn replace(live: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
-fn run(dir: &Path, argv: &[&str]) -> Result<String, &'static str> {
+fn run(dir: &Path, argv: &[&str]) -> Result<String, Cow<'static, str>> {
     let name = argv
         .iter()
         .filter(|arg| !matches!(**arg, "cmd" | "/C"))
@@ -193,9 +198,7 @@ fn run(dir: &Path, argv: &[&str]) -> Result<String, &'static str> {
         .stdin(Stdio::null());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-    let output = command
-        .output()
-        .map_err(|err| intern(format!("Could not run {name}: {err}")))?;
+    let output = command.output().map_err(|err| format!("Could not run {name}: {err}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if output.status.success() {
         return Ok(stdout);
@@ -208,15 +211,15 @@ fn run(dir: &Path, argv: &[&str]) -> Result<String, &'static str> {
         .map(str::trim)
         .rfind(|line| !line.is_empty())
         .unwrap_or("no output");
-    Err(intern(format!("{name} failed: {reason}")))
+    Err(format!("{name} failed: {reason}").into())
 }
 
 fn failure(result: Result<rest::Response, String>) -> State {
     State::Failed(match result {
-        Ok(response) => intern(format!("GitHub returned status {}.", response.status)),
+        Ok(response) => format!("GitHub returned status {}.", response.status).into(),
         Err(err) => {
             log(&format!("updater: {err}"));
-            intern(format!("Could not reach GitHub: {err}"))
+            format!("Could not reach GitHub: {err}").into()
         }
     })
 }
@@ -226,7 +229,7 @@ fn outdated(commits: Commits, download: Option<(String, usize)>) -> State {
         1 => "There is 1 update available.".to_owned(),
         count => format!("There are {count} updates available."),
     };
-    State::Outdated(intern(text), commits, download)
+    State::Outdated(text, commits, download)
 }
 
 fn finish(state: State) {
@@ -269,10 +272,10 @@ fn check() {
                             let (sha, author, message) = (fields.next()?, fields.next()?, fields.next()?);
                             let short = sha.get(..7).unwrap_or(sha);
                             Some(Commit {
-                                short: intern(short.to_owned()),
-                                url: intern(format!("https://github.com/{REPO}/commit/{sha}")),
-                                by: intern(format!("by {author}")),
-                                message: intern(message.to_owned()),
+                                short: short.to_owned(),
+                                url: format!("https://github.com/{REPO}/commit/{sha}"),
+                                by: format!("by {author}"),
+                                message: message.to_owned(),
                             })
                         })
                         .collect::<Commits>()
@@ -289,7 +292,7 @@ fn check() {
         return;
     }
     if HASH.is_empty() {
-        return finish(State::Failed("This build has no commit hash."));
+        return finish(State::Failed("This build has no commit hash.".into()));
     }
     let request = serde_json::json!({
         "method": "GET",
@@ -303,13 +306,15 @@ fn check() {
         let release: Value = match result {
             Ok(response) if response.status == 200 => match serde_json::from_str(&response.text) {
                 Ok(val) => val,
-                Err(_) => return finish(State::Failed("GitHub returned unreadable release data.")),
+                Err(_) => return finish(State::Failed("GitHub returned unreadable release data.".into())),
             },
-            Ok(response) if response.status == 404 => return finish(State::Failed("No release found on GitHub.")),
+            Ok(response) if response.status == 404 => {
+                return finish(State::Failed("No release found on GitHub.".into()));
+            }
             other => return finish(failure(other)),
         };
         let Some(tag) = release["tag_name"].as_str().filter(|s| !s.is_empty()) else {
-            return finish(State::Failed("GitHub release is missing a tag name."));
+            return finish(State::Failed("GitHub release is missing a tag name.".into()));
         };
         let download = release["assets"]
             .as_array()
@@ -342,23 +347,23 @@ fn check() {
                                 .or(commit["commit"]["author"]["name"].as_str())
                                 .unwrap_or("Unknown");
                             Commit {
-                                short: intern(sha.get(..7).unwrap_or(sha).to_owned()),
-                                url: intern(format!("https://github.com/{REPO}/commit/{sha}")),
-                                by: intern(format!("by {author}")),
-                                message: intern(message.lines().next().unwrap_or_default().to_owned()),
+                                short: sha.get(..7).unwrap_or(sha).to_owned(),
+                                url: format!("https://github.com/{REPO}/commit/{sha}"),
+                                by: format!("by {author}"),
+                                message: message.lines().next().unwrap_or_default().to_owned(),
                             }
                         });
                         let list: Vec<Commit> = commits.collect();
                         match (json["ahead_by"].as_u64(), download) {
                             (Some(0), _) => State::UpToDate,
-                            (None, _) => State::Failed("GitHub returned incomplete comparison data."),
-                            (_, None) => State::Failed(intern(format!("The latest release has no {ASSET}."))),
+                            (None, _) => State::Failed("GitHub returned incomplete comparison data.".into()),
+                            (_, None) => State::Failed(format!("The latest release has no {ASSET}.").into()),
                             (_, download) => outdated(list, download),
                         }
                     }
-                    Err(_) => State::Failed("GitHub returned unreadable comparison data."),
+                    Err(_) => State::Failed("GitHub returned unreadable comparison data.".into()),
                 },
-                Ok(response) if response.status == 404 => State::Failed("This build's commit is not on GitHub."),
+                Ok(response) if response.status == 404 => State::Failed("This build's commit is not on GitHub.".into()),
                 other => failure(other),
             });
         });
@@ -395,14 +400,13 @@ fn download_update(url: String, size: usize, redirects_left: u8) {
                 Some(next) if redirects_left > 0 && next.starts_with("https://") => {
                     download_update(next, size, redirects_left - 1);
                 }
-                _ => set(State::Failed("Could not download the update (redirect).")),
+                _ => set(State::Failed("Could not download the update (redirect).".into())),
             }
         }
         Ok(response) if response.status == 200 && response.bytes.len() == size && is_valid_binary(&response.bytes) => {
             std::thread::spawn(move || {
-                let installed = module().and_then(|live| {
-                    replace(&live, &response.bytes)
-                        .map_err(|err| intern(format!("Could not install the update: {err}")))
+                let installed = module().map_err(Cow::from).and_then(|live| {
+                    replace(&live, &response.bytes).map_err(|err| format!("Could not install the update: {err}").into())
                 });
                 set(match installed {
                     Ok(()) => State::Updated,
@@ -411,7 +415,7 @@ fn download_update(url: String, size: usize, redirects_left: u8) {
             });
         }
         Ok(response) if response.status == 200 => {
-            set(State::Failed(intern(format!("The download is not a valid {ASSET}."))))
+            set(State::Failed(format!("The download is not a valid {ASSET}.").into()))
         }
         other => set(failure(other)),
     });
@@ -438,7 +442,7 @@ fn rebuild() {
     let output = root.join("target").join("release").join(ASSET);
     let live = match module() {
         Ok(live) => live,
-        Err(err) => return set(State::Failed(err)),
+        Err(err) => return set(State::Failed(err.into())),
     };
     // Loaded straight from the build output. Windows locks it, and cargo hard-links it to deps.
     let moved: Vec<(PathBuf, PathBuf)> = match fs::canonicalize(&live).ok() == fs::canonicalize(&output).ok() {
@@ -489,7 +493,7 @@ fn rebuild() {
     let installed = built.and_then(|()| match moved.is_empty() {
         true => fs::read(&output)
             .and_then(|bytes| replace(&live, &bytes))
-            .map_err(|err| intern(format!("Could not install the build: {err}"))),
+            .map_err(|err| format!("Could not install the build: {err}").into()),
         false => Ok(()),
     });
     if installed.is_err() {
@@ -541,8 +545,8 @@ pub fn render(g: &Gpui) -> Div {
     let page = g.child(
         g.stack(16.0),
         g.heading(
-            &SharedString::new("Update Preferences"),
-            &SharedString::new("Control how Equicord keeps itself up to date. You can choose to update automatically in the background or be notified when new updates are available."),
+            SharedString::new("Update Preferences"),
+            SharedString::new("Control how Equicord keeps itself up to date. You can choose to update automatically in the background or be notified when new updates are available."),
         ),
     );
     let page = g.child(
@@ -570,22 +574,13 @@ pub fn render(g: &Gpui) -> Div {
             settings_model::set,
         ),
     );
-    static COMMIT: OnceLock<[&'static str; 2]> = OnceLock::new();
-    let [hash, commit] = *COMMIT.get_or_init(|| {
-        if HASH.is_empty() {
-            [
-                format!("(v{})", env!("CARGO_PKG_VERSION")),
-                format!("commit\x1f{REPO_URL}"),
-            ]
-            .map(intern)
-        } else {
-            [
-                format!("({})", HASH.get(..7).unwrap_or(HASH)),
-                format!("https://github.com/{REPO}/commit/{HASH}"),
-            ]
-            .map(intern)
-        }
-    });
+    let (hash, commit) = match HASH {
+        "" => (
+            format!("(v{})", env!("CARGO_PKG_VERSION")),
+            interned(&format!("commit\x1f{REPO_URL}")).ok(),
+        ),
+        hash => (format!("({})", hash.get(..7).unwrap_or(hash)), Some(BUILD_URL)),
+    };
     let source = match cfg!(feature = "dev") {
         true => (SOURCE, None),
         false => (REPO, Some(REPO_URL)),
@@ -594,8 +589,8 @@ pub fn render(g: &Gpui) -> Div {
     let page = g.child(
         page,
         g.heading(
-            &SharedString::new("Repository"),
-            &SharedString::new(if cfg!(feature = "dev") {
+            SharedString::new("Repository"),
+            SharedString::new(if cfg!(feature = "dev") {
                 "This is the source checkout Equicord rebuilds from."
             } else {
                 "This is the GitHub repository where Equicord fetches updates from."
@@ -606,7 +601,7 @@ pub fn render(g: &Gpui) -> Div {
         let url = arg.split_once('\x1f').map_or(arg, |(_, url)| url);
         super::equicord::open(OsStr::new(url));
     };
-    let page = g.child(page, g.rich_text(&[source, (hash, Some(commit))], 14.0, LINK, open_url));
+    let page = g.child(page, g.rich_text(&[source, (&hash, commit)], 14.0, LINK, open_url));
     let page = g.child(page, g.divider());
     let state = STATE.lock().unwrap_or_else(|err| err.into_inner()).clone();
     let status = match &state {
@@ -622,7 +617,7 @@ pub fn render(g: &Gpui) -> Div {
     };
     let page = g.child(
         page,
-        g.heading(&SharedString::new("Updates"), &SharedString::new(status)),
+        g.heading(SharedString::new("Updates"), SharedString::owned(status)),
     );
     let page = if let State::Failed(message) = &state {
         let notice = g.rich_text(&[(message, None)], 14.0, RED, open_url);
@@ -662,10 +657,10 @@ pub fn render(g: &Gpui) -> Div {
     let page = match &state {
         State::Newer(commits) | State::Outdated(_, commits, _) => {
             let list = commits.iter().fold(g.stack(8.0), |list, entry| {
-                let target = intern(format!("commit\x1f{}", entry.url));
-                let header = g.rich_text(&[(entry.short, Some(target)), (entry.by, None)], 12.0, LINK, open_url);
+                let target = super::LOG_IDS.get(&format!("commit\x1f{}", entry.url)).ok();
+                let header = g.rich_text(&[(&entry.short, target), (&entry.by, None)], 12.0, LINK, open_url);
                 let card = g.child(g.card(4.0, 12.0, SURFACE, true), header);
-                g.child(list, g.child(card, g.text(entry.message, 14.0, 0.0, TEXT)))
+                g.child(list, g.child(card, g.text(&entry.message, 14.0, 0.0, TEXT)))
             });
             g.child(page, list)
         }
@@ -727,8 +722,8 @@ mod tests {
             State::Idle,
             State::UpToDate,
             State::Newer(Vec::new()),
-            State::Outdated("1 update available", Vec::new(), None),
-            State::Failed("made-up failure"),
+            State::Outdated("1 update available".to_owned(), Vec::new(), None),
+            State::Failed("made-up failure".into()),
         ] {
             assert!(may_check(&state));
         }

@@ -1,13 +1,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
 use super::REPO_URL;
-use super::plugins::intern;
 use crate::api::rest;
 use crate::components::gpui::{Ask, Div, Gpui, SharedString};
 use crate::plugin_api::notifications;
@@ -15,6 +14,10 @@ use crate::{home, log, plugins};
 
 const REPO: &str = "Equicord/Equicord-2";
 const HASH: &str = env!("EQUICORD_GIT_HASH");
+const BUILD_URL: &str = concat!(
+    "https://github.com/Equicord/Equicord-2/commit/",
+    env!("EQUICORD_GIT_HASH")
+);
 const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
 const TEXT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.86, 1.0];
@@ -40,21 +43,21 @@ const CLEAR: Ask = Ask {
     action: clear_all,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Commit {
-    short: &'static str,
-    url: &'static str,
-    by: &'static str,
-    message: &'static str,
+    short: String,
+    url: String,
+    by: String,
+    message: String,
 }
 
 #[derive(Clone)]
 struct Log {
-    id: &'static str,
+    id: String,
     timestamp: u64,
-    title: &'static str,
+    title: String,
     commits: Vec<Commit>,
-    plugins: Vec<&'static str>,
+    plugins: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -62,12 +65,12 @@ struct Changes {
     started: bool,
     loading: bool,
     checked: bool,
-    error: Option<&'static str>,
+    error: Option<String>,
     commits: Vec<Commit>,
     plugins: Vec<&'static str>,
     history: Vec<Log>,
     logs: bool,
-    expanded: BTreeSet<&'static str>,
+    expanded: BTreeSet<String>,
 }
 
 static CHANGES: Mutex<Changes> = Mutex::new(Changes {
@@ -82,7 +85,7 @@ static CHANGES: Mutex<Changes> = Mutex::new(Changes {
     expanded: BTreeSet::new(),
 });
 static ARMED: AtomicBool = AtomicBool::new(false);
-static ARMED_LOG: Mutex<Option<&'static str>> = Mutex::new(None);
+static ARMED_LOG: Mutex<Option<String>> = Mutex::new(None);
 
 fn lock() -> MutexGuard<'static, Changes> {
     CHANGES.lock().unwrap_or_else(|err| err.into_inner())
@@ -127,10 +130,10 @@ fn entries(list: &Value) -> Vec<Commit> {
         .map(|entry| {
             let hash = entry["hash"].as_str().unwrap_or_default();
             Commit {
-                short: intern(short(hash).to_owned()),
-                url: intern(format!("https://github.com/{REPO}/commit/{hash}")),
-                by: intern(format!("by {}", entry["author"].as_str().unwrap_or("Unknown"))),
-                message: intern(entry["message"].as_str().unwrap_or_default().to_owned()),
+                short: short(hash).to_owned(),
+                url: format!("https://github.com/{REPO}/commit/{hash}"),
+                by: format!("by {}", entry["author"].as_str().unwrap_or("Unknown")),
+                message: entry["message"].as_str().unwrap_or_default().to_owned(),
             }
         })
         .collect()
@@ -150,15 +153,15 @@ fn history(state: &Value) -> Vec<Log> {
                 (false, false) => format!("Repository check: {from} → {to}"),
             };
             Log {
-                id: intern(log["id"].as_str().unwrap_or_default().to_owned()),
+                id: log["id"].as_str().unwrap_or_default().to_owned(),
                 timestamp: log["timestamp"].as_u64().unwrap_or_default(),
-                title: intern(title),
+                title,
                 commits: entries(&log["commits"]),
                 plugins: log["newPlugins"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(|name| Some(intern(name.as_str()?.to_owned())))
+                    .filter_map(|name| Some(name.as_str()?.to_owned()))
                     .collect(),
             }
         })
@@ -285,7 +288,7 @@ fn check() {
     if HASH.is_empty() {
         let mut changes = lock();
         changes.loading = false;
-        changes.error = Some("This build has no commit hash.");
+        changes.error = Some("This build has no commit hash.".to_owned());
         return;
     }
     compare(HASH, "main", |result| {
@@ -295,7 +298,7 @@ fn check() {
                 log(&format!("changelog: {err}"));
                 let mut changes = lock();
                 changes.loading = false;
-                changes.error = Some(intern(err));
+                changes.error = Some(err);
                 drop(changes);
                 return notifications::show("Could not fetch commits from repository");
             }
@@ -314,7 +317,7 @@ fn check() {
             changes.loading = false;
             drop(changes);
             let plural = if count == 1 { "" } else { "s" };
-            return notifications::show(intern(format!("Found {count} commit{plural} from repository")));
+            return notifications::show(format!("Found {count} commit{plural} from repository"));
         }
         log_update(move |logged| {
             lock().loading = false;
@@ -395,8 +398,8 @@ fn clear_log(arg: &'static str) {
     let Some(id) = arg.strip_suffix(" clear") else { return };
     {
         let mut armed = ARMED_LOG.lock().unwrap_or_else(|err| err.into_inner());
-        if *armed != Some(id) {
-            *armed = Some(id);
+        if armed.as_deref() != Some(id) {
+            *armed = Some(id.to_owned());
             return;
         }
         *armed = None;
@@ -418,7 +421,7 @@ fn expand(token: &'static str) {
     *ARMED_LOG.lock().unwrap_or_else(|err| err.into_inner()) = None;
     let mut changes = lock();
     if !changes.expanded.remove(id) {
-        changes.expanded.insert(id);
+        changes.expanded.insert(id.to_owned());
     }
 }
 
@@ -432,7 +435,7 @@ pub fn render(g: &Gpui) -> Div {
         start();
     }
     let changes = lock().clone();
-    let heading = |title, text| g.heading(&SharedString::new(title), &SharedString::new(text));
+    let heading = |title, text| g.heading(SharedString::new(title), SharedString::new(text));
     let row = |justify: u8| {
         g.style(g.flex(g.div()), |style| {
             style.px::<2>(style.layout.gap, 8.0);
@@ -441,13 +444,12 @@ pub fn render(g: &Gpui) -> Div {
         })
     };
     let commit = |commit: &Commit, scope: Option<&str>| {
-        let target = match scope {
-            Some(id) => intern(format!("{id}\x1f{}", commit.url)),
-            None => intern(format!("recent\x1f{}", commit.url)),
-        };
-        let header = g.rich_text(&[(commit.short, Some(target)), (commit.by, None)], 12.0, LINK, link);
+        let target = super::LOG_IDS
+            .get(&format!("{}\x1f{}", scope.unwrap_or("recent"), commit.url))
+            .ok();
+        let header = g.rich_text(&[(&commit.short, target), (&commit.by, None)], 12.0, LINK, link);
         let card = g.child(g.card(4.0, 12.0, SURFACE, true), header);
-        g.child(card, g.text(commit.message, 14.0, 0.0, TEXT))
+        g.child(card, g.text(&commit.message, 14.0, 0.0, TEXT))
     };
 
     let mut page = g.child(
@@ -482,7 +484,7 @@ pub fn render(g: &Gpui) -> Div {
         controls = g.child(controls, clear);
     }
     page = g.child(page, controls);
-    if let Some(error) = changes.error {
+    if let Some(error) = &changes.error {
         let content = g.rich_text(
             &[
                 (error, None),
@@ -506,17 +508,10 @@ pub fn render(g: &Gpui) -> Div {
     if HASH.is_empty() {
         page = g.child(page, g.rich_text(&[(REPO, Some(REPO_URL))], 14.0, LINK, link));
     } else {
-        static BUILD: OnceLock<[&'static str; 2]> = OnceLock::new();
-        let [hash, url] = *BUILD.get_or_init(|| {
-            [
-                format!("({})", short(HASH)),
-                format!("https://github.com/{REPO}/commit/{HASH}"),
-            ]
-            .map(intern)
-        });
+        let hash = format!("({})", short(HASH));
         page = g.child(
             page,
-            g.rich_text(&[(REPO, Some(REPO_URL)), (hash, Some(url))], 14.0, LINK, link),
+            g.rich_text(&[(REPO, Some(REPO_URL)), (&hash, Some(BUILD_URL))], 14.0, LINK, link),
         );
     }
 
@@ -536,8 +531,8 @@ pub fn render(g: &Gpui) -> Div {
             .collect();
         found.sort_unstable_by_key(|plugin| plugin.name);
         if !found.is_empty() {
-            let title = intern(format!("New Plugins ({})", found.len()));
-            let mut section = g.child(g.card(8.0, 16.0, SURFACE, true), g.text(title, 16.0, 600.0, TEXT));
+            let title = format!("New Plugins ({})", found.len());
+            let mut section = g.child(g.card(8.0, 16.0, SURFACE, true), g.text(&title, 16.0, 600.0, TEXT));
             section = g.child(
                 section,
                 g.text(
@@ -553,9 +548,9 @@ pub fn render(g: &Gpui) -> Div {
         if !changes.commits.is_empty() {
             let count = changes.commits.len();
             let unit = if count == 1 { "commit" } else { "commits" };
-            let title = intern(format!("Code Changes ({count} {unit})"));
+            let title = format!("Code Changes ({count} {unit})");
             let list = changes.commits.iter().fold(
-                g.child(g.stack(8.0), g.text(title, 16.0, 600.0, TEXT)),
+                g.child(g.stack(8.0), g.text(&title, 16.0, 600.0, TEXT)),
                 |list, entry| g.child(list, commit(entry, None)),
             );
             page = g.child(page, list);
@@ -577,17 +572,19 @@ pub fn render(g: &Gpui) -> Div {
         page = g.child(page, g.divider());
         page = g.child(
             page,
-            heading(
-                intern(format!("Update Logs ({count} {unit})")),
-                "A history of your previous update sessions with their commit history and plugin changes. Click on a log to expand it and see the details.",
+            g.heading(
+                SharedString::owned(&format!("Update Logs ({count} {unit})")),
+                SharedString::new(
+                    "A history of your previous update sessions with their commit history and plugin changes. Click on a log to expand it and see the details.",
+                ),
             ),
         );
         let now = now();
         let plugin_by_name: HashMap<&'static str, &'static plugins::Plugin> =
             plugins::all().into_iter().map(|plugin| (plugin.name, plugin)).collect();
-        let armed_log = *ARMED_LOG.lock().unwrap_or_else(|err| err.into_inner());
+        let armed_log = ARMED_LOG.lock().unwrap_or_else(|err| err.into_inner()).clone();
         for log in &changes.history {
-            let expanded = changes.expanded.contains(log.id);
+            let expanded = changes.expanded.contains(&log.id);
             let minutes = now.saturating_sub(log.timestamp) / 60_000;
             let (amount, unit) = match minutes {
                 0..60 => (minutes, "minute"),
@@ -604,24 +601,29 @@ pub fn render(g: &Gpui) -> Div {
                 let unit = if log.plugins.len() == 1 { "plugin" } else { "plugins" };
                 meta.push_str(&format!(" • {} new {unit}", log.plugins.len()));
             }
-            let title_id = intern(format!("title\x1f{}", log.id));
-            let toggle_id = intern(format!("toggle\x1f{}", log.id));
+            let (Ok(title_id), Ok(toggle_id), Ok(clear_id)) = (
+                super::LOG_IDS.get(&format!("title\x1f{}", log.id)),
+                super::LOG_IDS.get(&format!("toggle\x1f{}", log.id)),
+                super::LOG_IDS.get(&format!("{} clear", log.id)),
+            ) else {
+                continue;
+            };
             let info = g.child(
                 g.child(
                     g.stack(2.0),
-                    g.rich_text(&[(log.title, Some(title_id))], 14.0, TEXT, expand),
+                    g.rich_text(&[(&log.title, Some(title_id))], 14.0, TEXT, expand),
                 ),
-                g.text(intern(meta), 12.0, 0.0, MUTED),
+                g.text(&meta, 12.0, 0.0, MUTED),
             );
             let toggle_label = match expanded {
                 true => "Hide",
                 false => "Details",
             };
             let actions = g.button_for(row(0), toggle_id, toggle_label, SECONDARY, expand);
-            let is_armed = armed_log == Some(log.id);
+            let is_armed = armed_log.as_ref() == Some(&log.id);
             let actions = g.button_for(
                 actions,
-                intern(format!("{} clear", log.id)),
+                clear_id,
                 if is_armed { "Confirm Clear" } else { "Clear Log" },
                 if is_armed { DANGER } else { DANGER_SECONDARY },
                 clear_log,
@@ -631,8 +633,8 @@ pub fn render(g: &Gpui) -> Div {
                 g.child(g.child(row(SPACE_BETWEEN), info), actions),
             );
             if expanded {
-                for &name in &log.plugins {
-                    let plugin = plugin_by_name.get(name).copied();
+                for name in &log.plugins {
+                    let plugin = plugin_by_name.get(name.as_str()).copied();
                     let author = plugin
                         .and_then(|plugin| plugin.authors.first())
                         .map_or("Unknown", |dev| dev.name);
@@ -645,7 +647,7 @@ pub fn render(g: &Gpui) -> Div {
                     card = g.child(card, entry);
                 }
                 for entry in &log.commits {
-                    card = g.child(card, commit(entry, Some(log.id)));
+                    card = g.child(card, commit(entry, Some(&log.id)));
                 }
             }
             page = g.child(page, card);

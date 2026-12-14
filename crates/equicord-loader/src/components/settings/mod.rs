@@ -409,8 +409,8 @@ fn render_section(sret: *mut u8, view: *mut u8, window: *mut core::ffi::c_void, 
                     render_when_ready(&g, name, tabs::startup_timings::render)
                 }
                 Some(&(name, ..)) => g.text_block(
-                    &gpui::SharedString::new(name),
-                    &gpui::SharedString::new("Not available yet."),
+                    gpui::SharedString::new(name),
+                    gpui::SharedString::new("Not available yet."),
                 ),
                 _ => g.div(),
             }
@@ -422,7 +422,7 @@ fn render_section(sret: *mut u8, view: *mut u8, window: *mut core::ffi::c_void, 
 fn render_when_ready(g: &gpui::Gpui, title: &'static str, render: fn(&gpui::Gpui) -> gpui::Div) -> gpui::Div {
     match gpui::readiness() {
         Ok(()) => render(g),
-        Err(message) => g.text_block(&gpui::SharedString::new(title), &gpui::SharedString::new(message)),
+        Err(message) => g.text_block(gpui::SharedString::new(title), gpui::SharedString::new(message)),
     }
 }
 

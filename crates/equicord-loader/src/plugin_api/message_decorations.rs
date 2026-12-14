@@ -9,7 +9,8 @@
 //! below the message row, both dispatching `equicord:extension-click` on click.
 
 use core::ffi::c_void;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroU64;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -17,7 +18,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use serde_json::json;
 
-use crate::components::gpui::{self, Gpui};
+use crate::components::gpui::{self, Div, Gpui, Places};
+use crate::components::settings::tabs::plugins::MOST_NODE_CONTROLS;
+use crate::plugin_api::extensions::ExtensionEntry;
 use crate::utils::arguments::Abi;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
@@ -35,17 +38,71 @@ static ROW_SEQ: AtomicUsize = AtomicUsize::new(0);
 const MAX_DECORATIONS: usize = 6;
 const MAX_NICKNAME_ICONS: usize = 4;
 const MAX_ACCESSORIES: usize = 4;
+const MAX_POPOVERS: usize = 6;
 const ROW_ID_SLOTS: usize = 1024;
-const ROW_SLOTS: [&str; 4] = [
-    "message_decoration",
-    "nickname_icon",
-    "message_accessory",
-    "message_popover",
+/// Every row kind, in the order their buttons take places in a row.
+const ROW_KINDS: [RowKind; 4] = [
+    RowKind::Decoration,
+    RowKind::NicknameIcon,
+    RowKind::Accessory,
+    RowKind::Popover,
 ];
+const ROW_SLOTS: [&str; ROW_KINDS.len()] = {
+    let mut slots = [""; ROW_KINDS.len()];
+    let mut at = 0;
+    while at < ROW_KINDS.len() {
+        slots[at] = ROW_KINDS[at].slot();
+        at += 1;
+    }
+    slots
+};
+const MOST_ROW_BUTTONS: usize = buttons_before(ROW_KINDS.len());
+
+/// How many buttons the first `count` kinds of `ROW_KINDS` take in a row.
+const fn buttons_before(count: usize) -> usize {
+    let mut buttons = 0;
+    let mut at = 0;
+    while at < count {
+        buttons += ROW_KINDS[at].most();
+        at += 1;
+    }
+    buttons
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowKind {
+    Decoration,
+    NicknameIcon,
+    Accessory,
+    Popover,
+}
+
+impl RowKind {
+    const fn slot(self) -> &'static str {
+        match self {
+            RowKind::Decoration => "message_decoration",
+            RowKind::NicknameIcon => "nickname_icon",
+            RowKind::Accessory => "message_accessory",
+            RowKind::Popover => "message_popover",
+        }
+    }
+
+    const fn most(self) -> usize {
+        match self {
+            RowKind::Decoration => MAX_DECORATIONS,
+            RowKind::NicknameIcon => MAX_NICKNAME_ICONS,
+            RowKind::Accessory => MAX_ACCESSORIES,
+            RowKind::Popover => MAX_POPOVERS,
+        }
+    }
+
+    const fn first_button(self) -> usize {
+        buttons_before(self as usize)
+    }
+}
 
 static ROW_MSG_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
 static ROW_CH_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
-static ROW_AUTHOR_IDS: [AtomicU64; ROW_ID_SLOTS] = [const { AtomicU64::new(0) }; ROW_ID_SLOTS];
 static HOVERED_ROW_MSG_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Returns the snowflake of the `MessageRow` currently under the pointer, or `0` when none.
@@ -75,19 +132,6 @@ fn on_row_hover_change(msg_id: u64, entered: bool, app: *mut c_void) {
 
 static ROW_MSG_ARC_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static MSG_ID_OFFSET: AtomicUsize = AtomicUsize::new(0);
-
-static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
-
-fn intern(s: &str) -> &'static str {
-    let mut guard = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
-    let set = guard.get_or_insert_with(HashSet::new);
-    if let Some(&existing) = set.get(s) {
-        return existing;
-    }
-    let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
-    set.insert(leaked);
-    leaked
-}
 
 pub fn locate_message_row_render(image: &Image) -> Result<usize, String> {
     match image.functions_at_column(b"chat/message_row.rs", 32)[..] {
@@ -674,25 +718,39 @@ extern "C-unwind" fn eq_message_row_theme_detour(theme_rc_ptr: *const *mut u8, f
     .unwrap_or_else(|_| orig(theme_rc_ptr, flag1, flag2))
 }
 
-fn dispatch_message_slot_event(event: &str, arg: &'static str) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RowIds {
+    message: u64,
+    channel: u64,
+    author: u64,
+}
+
+fn slot_arg(kind: RowKind, entry: &ExtensionEntry, row: RowIds) -> String {
+    format!(
+        "{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}",
+        kind.slot(),
+        entry.owner,
+        entry.id,
+        row.message,
+        row.channel,
+        row.author
+    )
+}
+
+fn slot_payload(arg: &str, ctx: &crate::plugin_api::extensions::LiveUiContext) -> Option<serde_json::Value> {
     let mut parts = arg.split('\x1f');
-    let (Some(slot), Some(owner), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
-        return;
+    let (slot, owner, id) = (parts.next()?, parts.next()?, parts.next()?);
+    let mut row_id = || parts.next()?.parse::<u64>().ok();
+    let row = RowIds {
+        message: row_id()?,
+        channel: row_id()?,
+        author: row_id()?,
     };
-    let row_slot = parts.next().and_then(|s| s.parse::<usize>().ok());
     let target = parts.next().unwrap_or("");
-    let ctx = crate::plugin_api::extensions::live_context();
-    let (row_msg_id, row_ch_id, row_author_id) = match row_slot {
-        Some(idx) if idx < ROW_ID_SLOTS => (
-            ROW_MSG_IDS[idx].load(Ordering::Relaxed),
-            ROW_CH_IDS[idx].load(Ordering::Relaxed),
-            ROW_AUTHOR_IDS[idx].load(Ordering::Relaxed),
-        ),
-        _ => (0, 0, 0),
-    };
-    let msg_id = if row_msg_id != 0 { row_msg_id } else { ctx.message_id };
-    let ch_id = if row_ch_id != 0 { row_ch_id } else { ctx.channel_id };
-    let user_id = if row_author_id != 0 { row_author_id } else { ctx.user_id };
+    let or_live = |row: u64, live: u64| if row != 0 { row } else { live };
+    let msg_id = or_live(row.message, ctx.message_id);
+    let ch_id = or_live(row.channel, ctx.channel_id);
+    let user_id = or_live(row.author, ctx.user_id);
     let mut payload = json!({
         "slot": slot,
         "owner": owner,
@@ -713,18 +771,24 @@ fn dispatch_message_slot_event(event: &str, arg: &'static str) {
     if user_id != 0 {
         payload["userId"] = json!(user_id.to_string());
     }
-    crate::bridge::dispatch_event(event, payload);
+    Some(payload)
 }
 
-fn on_message_slot_click(arg: &'static str) {
+fn dispatch_message_slot_event(event: &str, arg: &str) {
+    if let Some(payload) = slot_payload(arg, &crate::plugin_api::extensions::live_context()) {
+        crate::bridge::dispatch_event(event, payload);
+    }
+}
+
+fn on_message_slot_click(arg: &str) {
     dispatch_message_slot_event("equicord:extension-click", arg);
 }
 
-fn on_message_slot_left_click(arg: &'static str, _app: *mut c_void) {
+fn on_message_slot_left_click(arg: &str, _app: *mut c_void) {
     dispatch_message_slot_event("equicord:extension-click", arg);
 }
 
-fn on_message_slot_right_click(arg: &'static str, _app: *mut c_void) {
+fn on_message_slot_right_click(arg: &str, _app: *mut c_void) {
     dispatch_message_slot_event("equicord:extension-context", arg);
 }
 
@@ -856,19 +920,19 @@ fn render_edit_history_lines(g: &Gpui, lines: &[crate::api::state::EditHistoryLi
                     row = g.child(row, br);
                     continue;
                 }
-                let span = g.text(intern(chunk), 15.0, 400.0, color);
+                let span = g.text(chunk, 15.0, 400.0, color);
                 row = g.child(row, span);
             }
         }
         if !line.suffix.is_empty() {
-            let suffix_label = intern(&format!(" {}", line.suffix));
+            let suffix_label = format!(" {}", line.suffix);
             let marker = g.style(g.flex(g.div()), |style| {
                 style.px::<1>(style.layout.padding + 24, 2.0);
                 style.px::<4>(style.layout.corner_radii, 3.0);
             });
             let marker = g.hover_background(marker, [0.0, 0.0, 1.0, 0.06]);
             let marker = attach_row_click(g, marker, click, on_edit_history_click);
-            let marker = g.child(marker, g.text(suffix_label, 12.0, 400.0, [0.61, 0.06, 0.56, 1.0]));
+            let marker = g.child(marker, g.text(&suffix_label, 12.0, 400.0, [0.61, 0.06, 0.56, 1.0]));
             row = g.child(row, marker);
         }
         col = g.child(col, row);
@@ -939,7 +1003,88 @@ fn truncate_text(raw: &str, max_chars: usize) -> String {
     }
 }
 
-fn short_label(entry: &crate::plugin_api::extensions::ExtensionEntry, max_chars: usize) -> String {
+static ROW_BUTTON_IDS: Places<{ ROW_ID_SLOTS * MOST_ROW_BUTTONS }> = Places::new();
+
+#[derive(Clone, Copy)]
+struct SlotSize {
+    box_size: f32,
+    icon_size: f32,
+    label_chars: usize,
+}
+
+const NICKNAME_ICON_SIZE: SlotSize = SlotSize {
+    box_size: 20.0,
+    icon_size: 14.0,
+    label_chars: 18,
+};
+const DECORATION_SIZE: SlotSize = SlotSize {
+    box_size: 22.0,
+    icon_size: 14.0,
+    label_chars: 18,
+};
+const ACCESSORY_SIZE: SlotSize = SlotSize {
+    box_size: 24.0,
+    icon_size: 16.0,
+    label_chars: 24,
+};
+
+/// The id of the `control`-th button or switch across the extension nodes of row `row_slot`.
+fn node_control_id(row_slot: usize, control: usize) -> Option<&'static str> {
+    static IDS: Places<{ ROW_ID_SLOTS * MOST_NODE_CONTROLS }> = Places::new();
+    if row_slot >= ROW_ID_SLOTS || control >= MOST_NODE_CONTROLS {
+        return None;
+    }
+    IDS.get(row_slot * MOST_NODE_CONTROLS + control, || {
+        format!("message_row\x1fnode\x1f{control}\x1f{row_slot}")
+    })
+}
+
+fn row_button_id(kind: RowKind, index: usize, row_slot: usize) -> Option<&'static str> {
+    if index >= kind.most() {
+        return None;
+    }
+    if row_slot >= ROW_ID_SLOTS {
+        return None;
+    }
+    ROW_BUTTON_IDS.get(row_slot * MOST_ROW_BUTTONS + kind.first_button() + index, || {
+        format!("{}\x1f{index}\x1f{row_slot}", kind.slot())
+    })
+}
+
+fn slot_button(
+    g: &Gpui,
+    parent: Div,
+    kind: RowKind,
+    index: usize,
+    row: (usize, RowIds),
+    entry: &ExtensionEntry,
+    size: SlotSize,
+) -> Div {
+    let (row_slot, row) = row;
+    let Some(id) = row_button_id(kind, index, row_slot) else {
+        return parent;
+    };
+    let arg = slot_arg(kind, entry, row);
+    let icon = g.valid_icon(&entry.meta);
+    let has_label = entry.meta["label"]
+        .as_str()
+        .or_else(|| entry.meta["text"].as_str())
+        .is_some_and(|s| !s.trim().is_empty());
+    let icon_only =
+        entry.meta["iconOnly"].as_bool().unwrap_or(!has_label) && entry.meta["showLabel"].as_bool() != Some(true);
+    if let (Some(icon_path), true) = (icon, icon_only) {
+        let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
+        let glyph = g.hover_icon(icon_path, size.icon_size, color, hover);
+        let tooltip = short_label(entry, 32);
+        let btn = g.slot_glyph_button_owned(id, &arg, &tooltip, glyph, size.box_size, 4.0, bg, on_message_slot_click);
+        return g.child(parent, btn);
+    }
+    let label = short_label(entry, size.label_chars);
+    let variant = Gpui::slot_button_variant(&entry.meta);
+    g.button_for_icon_owned(parent, id, &arg, &label, variant, 0, icon, on_message_slot_click)
+}
+
+fn short_label(entry: &ExtensionEntry, max_chars: usize) -> String {
     let raw = entry.meta["label"]
         .as_str()
         .or_else(|| entry.meta["text"].as_str())
@@ -1101,7 +1246,13 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
     };
     ROW_MSG_IDS[row_slot].store(row_msg_id, Ordering::Relaxed);
     ROW_CH_IDS[row_slot].store(row_ch_id, Ordering::Relaxed);
-    ROW_AUTHOR_IDS[row_slot].store(row_author_id, Ordering::Relaxed);
+    let row_controls = Cell::new(0);
+    let next_control = || node_control_id(row_slot, row_controls.replace(row_controls.get() + 1));
+    let row = RowIds {
+        message: row_msg_id,
+        channel: row_ch_id,
+        author: row_author_id,
+    };
 
     let g = Gpui;
     let is_overlay_deleted = msg_override
@@ -1142,99 +1293,53 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
             }
             style.put(style.layout.align_items, 4u8);
         });
-        for entry in nickname_icons.iter().take(MAX_NICKNAME_ICONS) {
+        for (index, entry) in nickname_icons.iter().take(RowKind::NicknameIcon.most()).enumerate() {
             if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
-                let owner = intern(&entry.owner);
-                let id = intern(&entry.id);
-                let rendered = crate::components::settings::tabs::plugins::render_extension_node(
+                let (owner, id) = (entry.owner.as_str(), entry.id.as_str());
+                let rendered = crate::components::settings::tabs::plugins::render_placed_extension_node(
                     &g,
-                    "nickname_icon",
+                    RowKind::NicknameIcon.slot(),
                     owner,
                     id,
                     &entry.meta["node"],
+                    &next_control,
                 );
                 strip = g.child(strip, rendered);
                 continue;
             }
-            let arg = intern(&format!(
-                "nickname_icon\x1f{}\x1f{}\x1f{row_slot}",
-                entry.owner, entry.id
-            ));
-            let icon = g.valid_icon(&entry.meta).map(intern);
-            let has_label = entry.meta["label"]
-                .as_str()
-                .or_else(|| entry.meta["text"].as_str())
-                .is_some_and(|s| !s.trim().is_empty());
-            let icon_only = entry.meta["iconOnly"].as_bool().unwrap_or(!has_label)
-                && entry.meta["showLabel"].as_bool() != Some(true);
-            if let (Some(icon_path), true) = (icon, icon_only) {
-                let tooltip = intern(&short_label(entry, 32));
-                let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
-                let btn = g.slot_icon_button(
-                    arg,
-                    tooltip,
-                    icon_path,
-                    20.0,
-                    14.0,
-                    4.0,
-                    color,
-                    hover,
-                    bg,
-                    on_message_slot_click,
-                );
-                strip = g.child(strip, btn);
-            } else {
-                let label = intern(&short_label(entry, 18));
-                let variant = Gpui::slot_button_variant(&entry.meta);
-                strip = g.button_for_icon(strip, arg, label, variant, 0, icon, on_message_slot_click);
-            }
+            strip = slot_button(
+                &g,
+                strip,
+                RowKind::NicknameIcon,
+                index,
+                (row_slot, row),
+                entry,
+                NICKNAME_ICON_SIZE,
+            );
         }
-        for entry in decorations.iter().take(MAX_DECORATIONS) {
+        for (index, entry) in decorations.iter().take(RowKind::Decoration.most()).enumerate() {
             if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
-                let owner = intern(&entry.owner);
-                let id = intern(&entry.id);
-                let rendered = crate::components::settings::tabs::plugins::render_extension_node(
+                let (owner, id) = (entry.owner.as_str(), entry.id.as_str());
+                let rendered = crate::components::settings::tabs::plugins::render_placed_extension_node(
                     &g,
-                    "message_decoration",
+                    RowKind::Decoration.slot(),
                     owner,
                     id,
                     &entry.meta["node"],
+                    &next_control,
                 );
                 strip = g.child(strip, rendered);
                 continue;
             }
-            let arg = intern(&format!(
-                "message_decoration\x1f{}\x1f{}\x1f{row_slot}",
-                entry.owner, entry.id
-            ));
-            let icon = g.valid_icon(&entry.meta).map(intern);
-            let has_label = entry.meta["label"]
-                .as_str()
-                .or_else(|| entry.meta["text"].as_str())
-                .is_some_and(|s| !s.trim().is_empty());
-            let icon_only = entry.meta["iconOnly"].as_bool().unwrap_or(!has_label)
-                && entry.meta["showLabel"].as_bool() != Some(true);
-            if let (Some(icon_path), true) = (icon, icon_only) {
-                let tooltip = intern(&short_label(entry, 32));
-                let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
-                let btn = g.slot_icon_button(
-                    arg,
-                    tooltip,
-                    icon_path,
-                    22.0,
-                    14.0,
-                    4.0,
-                    color,
-                    hover,
-                    bg,
-                    on_message_slot_click,
-                );
-                strip = g.child(strip, btn);
-            } else {
-                let label = intern(&short_label(entry, 18));
-                let variant = Gpui::slot_button_variant(&entry.meta);
-                strip = g.button_for_icon(strip, arg, label, variant, 0, icon, on_message_slot_click);
-            }
+            strip = slot_button(
+                &g,
+                strip,
+                RowKind::Decoration,
+                index,
+                (row_slot, row),
+                entry,
+                DECORATION_SIZE,
+            );
         }
         outer = g.child(outer, strip);
     }
@@ -1253,13 +1358,10 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
             let text_card = g.child(
                 text_card,
                 g.text_block(
-                    &gpui::SharedString::new("Media Hidden"),
-                    &gpui::SharedString::new(
-                        ov.content
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .map(intern)
-                            .unwrap_or("Attachments and embeds hidden locally by HideMedia."),
+                    gpui::SharedString::new("Media Hidden"),
+                    ov.content.as_deref().filter(|s| !s.is_empty()).map_or_else(
+                        || gpui::SharedString::new("Attachments and embeds hidden locally by HideMedia."),
+                        gpui::SharedString::owned,
                     ),
                 ),
             );
@@ -1290,10 +1392,7 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
                 let card = g.card(2.0, 8.0, [0.64, 0.08, 0.16, 0.72], true);
                 let card = g.child(
                     card,
-                    g.text_block(
-                        &gpui::SharedString::new(intern(title)),
-                        &gpui::SharedString::new(intern(body)),
-                    ),
+                    g.text_block(gpui::SharedString::owned(title), gpui::SharedString::owned(body)),
                 );
                 wrap = g.child(wrap, card);
                 outer = g.child(outer, wrap);
@@ -1312,25 +1411,20 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
             style.px::<1>(style.layout.padding + 16, 2.0);
             style.put(style.layout.align_items, 4u8);
         });
-        for entry in accessories.iter().take(MAX_ACCESSORIES) {
+        for (index, entry) in accessories.iter().take(RowKind::Accessory.most()).enumerate() {
             if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
-                let owner = intern(&entry.owner);
-                let id = intern(&entry.id);
-                let rendered = crate::components::settings::tabs::plugins::render_extension_node(
+                let (owner, id) = (entry.owner.as_str(), entry.id.as_str());
+                let rendered = crate::components::settings::tabs::plugins::render_placed_extension_node(
                     &g,
-                    "message_accessory",
+                    RowKind::Accessory.slot(),
                     owner,
                     id,
                     &entry.meta["node"],
+                    &next_control,
                 );
                 strip = g.child(strip, rendered);
                 continue;
             }
-            let arg = intern(&format!(
-                "message_accessory\x1f{}\x1f{}\x1f{row_slot}",
-                entry.owner, entry.id
-            ));
-            let icon = g.valid_icon(&entry.meta).map(intern);
             let body_text = entry.meta["text"].as_str().map(str::trim).filter(|s| !s.is_empty());
             if let Some(raw_text) = body_text {
                 // Render text-bearing accessories (Translate, Translate+, VoiceMessageTranscriber,
@@ -1356,47 +1450,33 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
                     style.px::<4>(style.layout.corner_radii, 4.0);
                 });
                 sub = g.hover_background(sub, [0.0, 0.0, 1.0, 0.06]);
-                sub = g.attach_left_click(sub, arg, on_message_slot_left_click);
-                if let Some(icon_path) = icon {
+                sub = g.attach_left_click_owned(
+                    sub,
+                    &slot_arg(RowKind::Accessory, entry, row),
+                    on_message_slot_left_click,
+                );
+                if let Some(icon_path) = g.valid_icon(&entry.meta) {
                     let (color, hover, _) = Gpui::slot_icon_colors(&entry.meta);
                     let glyph = g.hover_icon(icon_path, 14.0, color, hover);
                     sub = g.child(sub, glyph);
                 }
-                let txt = g.style(
-                    g.text(intern(&display), 12.5, 400.0, [0.65, 0.06, 0.72, 1.0]),
-                    |style| {
-                        style.flex_shrink(1.0);
-                        style.px::<1>(style.layout.min_size, 0.0);
-                    },
-                );
+                let txt = g.style(g.text(&display, 12.5, 400.0, [0.65, 0.06, 0.72, 1.0]), |style| {
+                    style.flex_shrink(1.0);
+                    style.px::<1>(style.layout.min_size, 0.0);
+                });
                 sub = g.child(sub, txt);
                 strip = g.child(strip, sub);
                 continue;
             }
-            let has_label = entry.meta["label"].as_str().is_some_and(|s| !s.trim().is_empty());
-            let icon_only = entry.meta["iconOnly"].as_bool().unwrap_or(!has_label)
-                && entry.meta["showLabel"].as_bool() != Some(true);
-            if let (Some(icon_path), true) = (icon, icon_only) {
-                let tooltip = intern(&short_label(entry, 32));
-                let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
-                let btn = g.slot_icon_button(
-                    arg,
-                    tooltip,
-                    icon_path,
-                    24.0,
-                    16.0,
-                    4.0,
-                    color,
-                    hover,
-                    bg,
-                    on_message_slot_click,
-                );
-                strip = g.child(strip, btn);
-            } else {
-                let label = intern(&short_label(entry, 24));
-                let variant = Gpui::slot_button_variant(&entry.meta);
-                strip = g.button_for_icon(strip, arg, label, variant, 0, icon, on_message_slot_click);
-            }
+            strip = slot_button(
+                &g,
+                strip,
+                RowKind::Accessory,
+                index,
+                (row_slot, row),
+                entry,
+                ACCESSORY_SIZE,
+            );
         }
         outer = g.child(outer, strip);
     }
@@ -1420,32 +1500,26 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
             style.border();
         });
         bar = g.block_mouse(bar);
-        for entry in popovers.iter().take(6) {
+        for (index, entry) in popovers.iter().take(RowKind::Popover.most()).enumerate() {
             if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
-                let owner = intern(&entry.owner);
-                let id = intern(&entry.id);
-                let rendered = crate::components::settings::tabs::plugins::render_extension_node(
+                let (owner, id) = (entry.owner.as_str(), entry.id.as_str());
+                let rendered = crate::components::settings::tabs::plugins::render_placed_extension_node(
                     &g,
-                    "message_popover",
+                    RowKind::Popover.slot(),
                     owner,
                     id,
                     &entry.meta["node"],
+                    &next_control,
                 );
                 bar = g.child(bar, rendered);
                 continue;
             }
-            let arg = if entry.target.is_empty() {
-                intern(&format!(
-                    "message_popover\x1f{}\x1f{}\x1f{row_slot}",
-                    entry.owner, entry.id
-                ))
-            } else {
-                intern(&format!(
-                    "message_popover\x1f{}\x1f{}\x1f{row_slot}\x1f{}",
-                    entry.owner, entry.id, entry.target
-                ))
-            };
-            let icon = g.valid_icon(&entry.meta).map(intern);
+            let mut arg = slot_arg(RowKind::Popover, entry, row);
+            if !entry.target.is_empty() {
+                arg.push('\x1f');
+                arg.push_str(&entry.target);
+            }
+            let icon = g.valid_icon(&entry.meta);
             let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
             if let (Some(icon_path), false) = (icon, show_label) {
                 let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
@@ -1461,17 +1535,23 @@ fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8) {
                     }
                 });
                 let btn = g.hover_background(btn, [0.0, 0.0, 1.0, 0.10]);
-                let btn = g.attach_left_click(btn, arg, on_message_slot_left_click);
+                let btn = g.attach_left_click_owned(btn, &arg, on_message_slot_left_click);
                 // Put right-click on a separate tight wrapper so `mouse_down_listeners`
                 // on `btn` (left-click) is not overwritten.
-                let wrap =
-                    g.attach_right_click(g.child(g.div(), g.child(btn, glyph)), arg, on_message_slot_right_click);
+                let wrap = g.attach_right_click_owned(
+                    g.child(g.div(), g.child(btn, glyph)),
+                    &arg,
+                    on_message_slot_right_click,
+                );
                 bar = g.child(bar, wrap);
             } else {
-                let label = intern(&short_label(entry, 16));
+                let Some(id) = row_button_id(RowKind::Popover, index, row_slot) else {
+                    continue;
+                };
+                let label = short_label(entry, 16);
                 let variant = Gpui::slot_button_variant(&entry.meta);
-                let btn = g.button_for_icon(g.div(), arg, label, variant, 0, icon, on_message_slot_click);
-                let btn = g.attach_right_click(btn, arg, on_message_slot_right_click);
+                let btn = g.button_for_icon_owned(g.div(), id, &arg, &label, variant, 0, icon, on_message_slot_click);
+                let btn = g.attach_right_click_owned(btn, &arg, on_message_slot_right_click);
                 bar = g.child(bar, btn);
             }
         }
@@ -1630,8 +1710,82 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugin_api::extensions::ExtensionEntry;
     use crate::utils::pins::{Address, Offset, Pins, Size};
+
+    #[test]
+    fn a_slot_click_names_its_own_message_when_two_rows_share_a_slot() {
+        let row = |message| RowIds {
+            message,
+            channel: 7,
+            author: 390_884_143_749_136_386,
+        };
+        let entry = entry("message_decoration", "", "pin", serde_json::Value::Null);
+        let first = slot_arg(RowKind::Decoration, &entry, row(5));
+        assert_eq!(5 % ROW_ID_SLOTS, 1029 % ROW_ID_SLOTS);
+        ROW_MSG_IDS[5].store(1029, Ordering::Relaxed);
+        let live = crate::plugin_api::extensions::LiveUiContext::default();
+        let payload = slot_payload(&first, &live).unwrap();
+        assert_eq!(payload["messageId"], "5");
+        assert_eq!(payload["channelId"], "7");
+        assert_eq!(payload["userId"], "390884143749136386");
+        assert_eq!(payload["owner"], "TestPlugin");
+        assert!(payload.get("target").is_none());
+        let mut popover = slot_arg(RowKind::Popover, &entry, row(5));
+        popover.push_str("\x1fnobody");
+        assert_eq!(slot_payload(&popover, &live).unwrap()["target"], "nobody");
+        assert_eq!(
+            slot_payload("message_decoration\x1fTestPlugin\x1fpin\x1f5", &live),
+            None
+        );
+    }
+
+    #[test]
+    fn a_message_row_has_a_place_for_every_control_below_the_cap() {
+        assert!((0..MOST_NODE_CONTROLS).all(|control| node_control_id(0, control).is_some()));
+        assert!((0..MOST_NODE_CONTROLS).all(|control| node_control_id(ROW_ID_SLOTS - 1, control).is_some()));
+        assert_eq!(node_control_id(0, MOST_NODE_CONTROLS), None);
+        assert_eq!(node_control_id(ROW_ID_SLOTS, 0), None);
+    }
+
+    #[test]
+    fn a_songlink_node_with_21_buttons_per_song_for_three_songs_fits_one_row() {
+        let button = serde_json::json!({ "type": "button", "label": "nobody", "action": "open" });
+        let card = serde_json::json!({ "type": "card", "children": [{ "type": "row", "children": vec![button; 21] }] });
+        let node = serde_json::json!({ "type": "stack", "children": [card.clone(), card.clone(), card] });
+        fn controls(node: &serde_json::Value) -> usize {
+            let own = usize::from(matches!(node["type"].as_str(), Some("button" | "switch")));
+            own + node["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(controls)
+                .sum::<usize>()
+        }
+        let count = controls(&node);
+        assert_eq!(count, 63);
+        assert!((0..count).all(|control| node_control_id(5, control).is_some()));
+    }
+
+    #[test]
+    fn every_row_button_has_one_id_of_its_own() {
+        let mut seen = std::collections::HashSet::new();
+        for (at, kind) in ROW_KINDS.into_iter().enumerate() {
+            assert_eq!(kind as usize, at, "ROW_KINDS follows the declaration order");
+            for index in 0..kind.most() {
+                for row_slot in [0, 5, ROW_ID_SLOTS - 1] {
+                    let id = row_button_id(kind, index, row_slot).unwrap();
+                    assert!(core::ptr::eq(id, row_button_id(kind, index, row_slot).unwrap()));
+                    assert!(seen.insert(id), "{id} was given twice");
+                }
+            }
+            assert_eq!(row_button_id(kind, kind.most(), 0), None);
+        }
+        assert_eq!(row_button_id(RowKind::Popover, 0, ROW_ID_SLOTS), None);
+        assert_eq!(
+            row_button_id(RowKind::NicknameIcon, 3, 5),
+            Some("nickname_icon\x1f3\x1f5")
+        );
+    }
 
     fn entry(slot: &str, target: &str, id: &str, meta: serde_json::Value) -> ExtensionEntry {
         ExtensionEntry {

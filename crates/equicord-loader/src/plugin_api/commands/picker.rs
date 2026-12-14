@@ -3,9 +3,10 @@
 // call-graph anchors (no hex byte signatures) to locate the static `BUILT_IN_COMMANDS`
 // table and `collect_built_in_commands`.
 
+use crate::utils::intern::Interner;
 use std::collections::{BTreeSet, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, Register};
@@ -93,20 +94,16 @@ struct CachedTable {
 
 static CACHED: Mutex<Option<CachedTable>> = Mutex::new(None);
 
-fn intern_str(s: &str) -> &'static str {
-    static STRINGS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
-    let mut guard = STRINGS.lock().unwrap_or_else(|e| e.into_inner());
-    let set = guard.get_or_insert_with(HashSet::new);
-    if let Some(&existing) = set.get(s) {
-        return existing;
-    }
-    let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
-    set.insert(leaked);
-    leaked
-}
+const MOST_COMMAND_TEXTS: usize = 2048;
+const MOST_COMMAND_TEXT_BYTES: usize = 256 << 10;
+const MOST_OPTION_SETS: usize = 256;
+/// Names and descriptions Phoenix reads from the command table for as long as it runs.
+static COMMAND_TEXTS: Interner = Interner::new("command names", MOST_COMMAND_TEXTS, MOST_COMMAND_TEXT_BYTES);
 
 // Every option is offered as STRING: other kinds carry ranges and choice sets Phoenix reads from its own tables.
-fn options_of(entry: &commands::CommandEntry) -> &'static [BuiltInOption] {
+/// The options Phoenix shows for `entry`, or `None` when they do not all fit, so a command never loses one.
+fn options_of(entry: &commands::CommandEntry) -> Option<&'static [BuiltInOption]> {
+    static SETS_FULL_LOGGED: AtomicBool = AtomicBool::new(false);
     static OPTIONS: Mutex<Option<std::collections::HashMap<String, &'static [BuiltInOption]>>> = Mutex::new(None);
     let mut shown: Vec<(&str, String, bool)> = match entry.options.first() {
         Some(first) if first.kind == commands::SUB_COMMAND => {
@@ -128,18 +125,25 @@ fn options_of(entry: &commands::CommandEntry) -> &'static [BuiltInOption] {
     let mut guard = OPTIONS.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(std::collections::HashMap::new);
     if let Some(&slice) = map.get(&key) {
-        return slice;
+        return Some(slice);
+    }
+    if map.len() >= MOST_OPTION_SETS {
+        if !SETS_FULL_LOGGED.swap(true, Ordering::Relaxed) {
+            log(&format!(
+                "commands: all {MOST_OPTION_SETS} option sets are taken, commands with new options are left out"
+            ));
+        }
+        return None;
     }
     let built: Vec<BuiltInOption> = shown
         .into_iter()
         .map(|(name, description, required)| {
-            let name = intern_str(name);
-            let desc = intern_str(if description.trim().is_empty() {
-                name
-            } else {
-                description.trim()
-            });
-            BuiltInOption {
+            let name = COMMAND_TEXTS.get(name).ok()?;
+            let desc = match description.trim() {
+                "" => name,
+                text => COMMAND_TEXTS.get(text).unwrap_or(name),
+            };
+            Some(BuiltInOption {
                 _reserved: [0; 4],
                 name_ptr: name.as_ptr(),
                 name_len: name.len(),
@@ -148,12 +152,12 @@ fn options_of(entry: &commands::CommandEntry) -> &'static [BuiltInOption] {
                 desc_ptr: desc.as_ptr(),
                 desc_len: desc.len(),
                 flags: 0x0000_0003_0000_0000 | if required { 0x101 } else { 0 },
-            }
+            })
         })
-        .collect();
+        .collect::<Option<_>>()?;
     let leaked: &'static [BuiltInOption] = Box::leak(built.into_boxed_slice());
     map.insert(key, leaked);
-    leaked
+    Some(leaked)
 }
 
 fn is_valid_command_name(name: &str) -> bool {
@@ -200,15 +204,17 @@ fn combined_table(orig_start: usize, orig_end: usize) -> Option<Arc<Vec<BuiltInC
         if !is_valid_command_name(&cmd.name) || existing_names.contains(&cmd.name) {
             continue;
         }
+        let (Ok(name), Some(opts)) = (COMMAND_TEXTS.get(&cmd.name), options_of(&cmd)) else {
+            log(&format!("commands: /{} is left out, its texts do not fit", cmd.name));
+            continue;
+        };
         existing_names.insert(cmd.name.clone());
-        let name = intern_str(&cmd.name);
         let desc_text = if cmd.description.trim().is_empty() {
             format!("[Equicord: {}]", cmd.owner)
         } else {
             format!("{} ({})", cmd.description.trim(), cmd.owner)
         };
-        let desc = intern_str(&desc_text);
-        let opts = options_of(&cmd);
+        let desc = COMMAND_TEXTS.get(&desc_text).unwrap_or(name);
         let cmd_id = FIRST_EQUICORD_ID + (added % MAX_EQUICORD_COMMANDS) as u8;
         combined.push(BuiltInCommand {
             gate_lo: 0,

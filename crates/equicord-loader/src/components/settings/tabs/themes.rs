@@ -1,10 +1,10 @@
 use std::ffi::OsStr;
 use std::sync::{Arc, Mutex};
 
-use super::plugins::{halves, intern};
+use super::plugins::halves;
 use crate::api::{settings_model, styles};
 use crate::components::artwork;
-use crate::components::gpui::{Div, Gpui, SharedString};
+use crate::components::gpui::{self, Div, Gpui, SharedString};
 use crate::plugin_api::notifications;
 
 const CARD_SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
@@ -36,7 +36,7 @@ fn cached_themes(revision: u64) -> ThemeCards {
 
 fn reload_themes(_: &'static str) {
     if let Err(error) = styles::prepare_themes_folder() {
-        notifications::show_with_kind(intern(format!("Could not prepare themes: {error}")), 3);
+        notifications::show_with_kind(format!("Could not prepare themes: {error}"), 3);
         return;
     }
     styles::reload_themes();
@@ -47,7 +47,7 @@ fn reload_themes(_: &'static str) {
 fn open_themes_folder(_: &'static str) {
     match styles::prepare_themes_folder() {
         Ok(dir) => super::equicord::open(dir.as_os_str()),
-        Err(error) => notifications::show_with_kind(intern(format!("Could not open themes folder: {error}")), 3),
+        Err(error) => notifications::show_with_kind(format!("Could not open themes folder: {error}"), 3),
     }
 }
 
@@ -85,8 +85,8 @@ fn delete_theme(token: &'static str) {
             return;
         }
         match styles::delete_theme(file) {
-            Ok(()) => notifications::show_with_kind(intern(format!("Deleted theme {file}")), 1),
-            Err(e) => notifications::show_with_kind(intern(format!("Delete failed: {e}")), 3),
+            Ok(()) => notifications::show_with_kind(format!("Deleted theme {file}"), 1),
+            Err(e) => notifications::show_with_kind(format!("Delete failed: {e}"), 3),
         }
     } else {
         *armed = Some(file.to_owned());
@@ -110,7 +110,7 @@ fn open_add_theme_url() {
     }
 }
 
-fn url_modal(g: &Gpui, _: &'static str) -> Div {
+fn url_modal(g: &Gpui, _: &str) -> Div {
     let draft = NEW_LINK.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let panel = g.child(g.stack(10.0), g.text("Theme URL", 14.0, 600.0, CARD_TEXT));
     let Some(input) = g.text_input(
@@ -140,7 +140,7 @@ fn url_modal(g: &Gpui, _: &'static str) -> Div {
                 Ok(()) => {
                     crate::components::gpui::close_view_modal();
                 }
-                Err(error) => notifications::show_with_kind(intern(error), 3),
+                Err(error) => notifications::show_with_kind(error, 3),
             }
         },
     )
@@ -155,12 +155,11 @@ fn row(g: &Gpui, gap: f32, justify: u8) -> Div {
 }
 
 fn heading(g: &Gpui, title: &'static str, description: &'static str) -> Div {
-    g.text_block(&SharedString::new(title), &SharedString::new(description))
+    g.text_block(SharedString::new(title), SharedString::new(description))
 }
 
 fn theme_card(g: &Gpui, meta: &styles::ThemeMeta) -> Div {
-    let toggle_id = intern(format!("th-toggle\x1f{}", meta.file));
-    let title = g.style(g.text(intern(meta.name.clone()), 16.0, 700.0, CARD_TEXT), |style| {
+    let title = g.style(g.text(&meta.name, 16.0, 700.0, CARD_TEXT), |style| {
         style.flex_grow(1.0);
         style.px::<1>(style.layout.min_size, 0.0);
         style.put(style.layout.overflow, [2u8; 2]);
@@ -172,10 +171,14 @@ fn theme_card(g: &Gpui, meta: &styles::ThemeMeta) -> Div {
         style.px::<1>(style.layout.size, 56.0);
         style.flex_shrink(0.0);
     });
-    let switch = g.child(controls, g.switch_row(toggle_id, "", "", meta.enabled, toggle_theme));
+    let switch = match gpui::interned(&format!("th-toggle\x1f{}", meta.file)) {
+        Ok(id) => g.child(controls, g.switch_row(id, "", "", meta.enabled, toggle_theme)),
+        Err(_) => controls,
+    };
     let mut controls = row(g, 0.0, START);
-    if meta.source.starts_with("https://") {
-        let id = intern(format!("th-src\x1f{}\x1f{}", meta.file, meta.source));
+    if meta.source.starts_with("https://")
+        && let Ok(id) = gpui::interned(&format!("th-src\x1f{}\x1f{}", meta.file, meta.source))
+    {
         controls = g.child(
             controls,
             g.slot_icon_button(
@@ -198,23 +201,24 @@ fn theme_card(g: &Gpui, meta: &styles::ThemeMeta) -> Div {
     } else {
         ("Remove theme", CARD_MUTED)
     };
-    let id = intern(format!("th-del\x1f{}", meta.file));
-    let trash = g.slot_icon_button(
-        id,
-        label,
-        "icons/Trash.svg",
-        24.0,
-        16.0,
-        4.0,
-        color,
-        DELETE_RED,
-        None,
-        delete_theme,
-    );
-    let trash = g.style(trash, |style| {
-        style.px::<1>(style.layout.inset + 24, 9.0);
-    });
-    controls = g.child(controls, trash);
+    if let Ok(id) = gpui::interned(&format!("th-del\x1f{}", meta.file)) {
+        let trash = g.slot_icon_button(
+            id,
+            label,
+            "icons/Trash.svg",
+            24.0,
+            16.0,
+            4.0,
+            color,
+            DELETE_RED,
+            None,
+            delete_theme,
+        );
+        let trash = g.style(trash, |style| {
+            style.px::<1>(style.layout.inset + 24, 9.0);
+        });
+        controls = g.child(controls, trash);
+    }
     let controls = g.child(controls, switch);
     let header = g.style(row(g, 8.0, SPACE_BETWEEN), |style| {
         style.px::<1>(style.layout.size + 8, 24.0);
@@ -223,26 +227,20 @@ fn theme_card(g: &Gpui, meta: &styles::ThemeMeta) -> Div {
 
     let mut details = g.stack(0.0);
     if meta.author != "Unknown" {
-        let byline = g.style(
-            g.text(intern(format!("By {}", meta.author)), 13.0, 0.0, CARD_MUTED),
-            |style| {
-                style.put(style.layout.white_space, 1u8);
-                style.px::<1>(style.layout.line_height, 16.25);
-            },
-        );
+        let byline = g.style(g.text(&format!("By {}", meta.author), 13.0, 0.0, CARD_MUTED), |style| {
+            style.put(style.layout.white_space, 1u8);
+            style.px::<1>(style.layout.line_height, 16.25);
+        });
         details = g.child(details, byline);
     }
-    let description = g.style(
-        g.text(intern(meta.description.clone()), 13.0, 0.0, CARD_MUTED),
-        |style| {
-            style.px::<1>(style.layout.line_height, 16.25);
-            style.px::<1>(style.layout.size + 8, 34.0);
-            style.put(style.layout.overflow, [2u8; 2]);
-            style.put(style.layout.line_clamp, [1u64, 2]);
-            style.put(style.layout.text_overflow, 0u64);
-            style.put(style.layout.text_overflow + 8, SharedString::new("\u{2026}"));
-        },
-    );
+    let description = g.style(g.text(&meta.description, 13.0, 0.0, CARD_MUTED), |style| {
+        style.px::<1>(style.layout.line_height, 16.25);
+        style.px::<1>(style.layout.size + 8, 34.0);
+        style.put(style.layout.overflow, [2u8; 2]);
+        style.put(style.layout.line_clamp, [1u64, 2]);
+        style.put(style.layout.text_overflow, 0u64);
+        style.put(style.layout.text_overflow + 8, SharedString::new("\u{2026}"));
+    });
     let details = g.child(details, description);
     g.child(g.child(g.card(6.0, 12.0, CARD_SURFACE, true), header), details)
 }

@@ -7,8 +7,9 @@ use std::sync::{Mutex, OnceLock};
 use super::modal::RENDER_WINDOW;
 use super::{
     BASICS, BUTTON_FOR_CALLBACK, CONTROLS, CallbackVtable, DISMISS, DIV_VTABLE, Div, GROUP, Gpui, HOVER, OVERLAY,
-    ScrollOffset, SharedString, Style,
+    ScrollOffset, SharedString, Style, drop_owned_arg,
 };
+use crate::utils::leaked_text;
 
 use super::menu_navigation::{self, Item};
 
@@ -102,10 +103,18 @@ static SELECT_CALLBACK: CallbackVtable = CallbackVtable::new(on_select as *const
 static DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_dismiss as *const c_void);
 static TOGGLE_CALLBACK: CallbackVtable = CallbackVtable::new(on_toggle as *const c_void);
 static RIGHT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_event::<3> as *const c_void);
+static OWNED_RIGHT_CLICK_CALLBACK: CallbackVtable = CallbackVtable {
+    drop: drop_owned_arg,
+    ..RIGHT_CLICK_CALLBACK
+};
 static MIDDLE_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_event::<4> as *const c_void);
 static ANY_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_event::<ANY_BUTTON> as *const c_void);
 const ANY_BUTTON: u8 = u8::MAX;
 static LEFT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_left_click_event as *const c_void);
+static OWNED_LEFT_CLICK_CALLBACK: CallbackVtable = CallbackVtable {
+    drop: drop_owned_arg,
+    ..LEFT_CLICK_CALLBACK
+};
 static ID_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_id_click_event as *const c_void);
 static SEEK_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_seek_click_event as *const c_void);
 static HOVER_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_move_event as *const c_void);
@@ -116,7 +125,6 @@ static OVERLAY_DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_overlay
 static SCROLL: AtomicUsize = AtomicUsize::new(0);
 // Independent per-id Rc<RefCell<Point<Pixels>>> scroll handles for scrollable modal panes.
 static SCROLL_BOXES: Mutex<BTreeMap<&'static str, usize>> = Mutex::new(BTreeMap::new());
-static JOINED: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 // The EntityId of the view that rendered the last open select.
 static VIEW: AtomicU64 = AtomicU64::new(0);
 // The EntityId of the view that rendered `UserPanels` (bottom-left account bar).
@@ -188,11 +196,12 @@ unsafe extern "C-unwind" fn on_button_event<const BUTTON: u8>(
     if !(left..=left + width).contains(&x) || !(top..=top + height).contains(&y) {
         return;
     }
-    // SAFETY: `listener` holds `[handler_fn, arg_ptr, arg_len]`.
+    // SAFETY: `listener` holds `[handler_fn, arg_ptr, arg_len]` and the arg lives as long as the listener. A
+    // handler that takes a `&'static str` only gets one from `RIGHT_CLICK_CALLBACK` or `MIDDLE_CLICK_CALLBACK`.
     let (handler, arg) = unsafe {
         let [handler, ptr, len] = *listener;
         (
-            transmute::<usize, fn(&'static str, *mut c_void)>(handler),
+            transmute::<usize, fn(&str, *mut c_void)>(handler),
             std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr as *const u8, len)),
         )
     };
@@ -229,11 +238,12 @@ unsafe extern "C-unwind" fn on_left_click_event(
     if !unsafe { is_left_press_inside(event, phase, hitbox) } {
         return;
     }
-    // SAFETY: `listener` holds `[handler_fn, arg_ptr, arg_len]`.
+    // SAFETY: `listener` holds `[handler_fn, arg_ptr, arg_len]` and the arg lives as long as the listener. A
+    // handler that takes a `&'static str` only gets one from `LEFT_CLICK_CALLBACK`.
     let (handler, arg) = unsafe {
         let [handler, ptr, len] = *listener;
         (
-            transmute::<usize, fn(&'static str, *mut c_void)>(handler),
+            transmute::<usize, fn(&str, *mut c_void)>(handler),
             std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr as *const u8, len)),
         )
     };
@@ -419,8 +429,8 @@ unsafe extern "C-unwind" fn on_toggle(
     redraw(app);
 }
 
-pub struct Choice {
-    pub label: &'static str,
+pub struct Choice<'a> {
+    pub label: &'a str,
     pub value: &'static str,
     pub icon: Option<&'static str>,
 }
@@ -431,7 +441,7 @@ impl Gpui {
     pub(crate) fn menu_row(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: &str,
         mark: MenuMark,
         selected: bool,
         click: MenuAction,
@@ -481,7 +491,7 @@ impl Gpui {
         }
     }
 
-    pub(crate) fn disabled_menu_row(&self, label: &'static str, mark: MenuMark) -> Div {
+    pub(crate) fn disabled_menu_row(&self, label: &str, mark: MenuMark) -> Div {
         self.style(self.menu_surface(label, &mark, false), |style| {
             style.put(style.layout.opacity, 1u32);
             style.put(style.layout.opacity + 4, 0.5f32);
@@ -502,7 +512,7 @@ impl Gpui {
         }
     }
 
-    fn menu_surface(&self, label: &'static str, mark: &MenuMark, selected: bool) -> Div {
+    fn menu_surface(&self, label: &str, mark: &MenuMark, selected: bool) -> Div {
         // The original menu's selected fill is #35353b at full opacity.
         const SELECTED: [f32; 4] = [2.0 / 3.0, 0.05357, 56.0 / 255.0, 1.0];
         const MARK_BORDER: [f32; 4] = [2.0 / 3.0, 0.02, 113.0 / 255.0, 1.0];
@@ -579,7 +589,7 @@ impl Gpui {
     // and it doubles as the element ID.
     pub fn rich_text(
         &self,
-        parts: &[(&'static str, Option<&'static str>)],
+        parts: &[(&str, Option<&'static str>)],
         size: f32,
         link: [f32; 4],
         click: fn(&'static str),
@@ -624,7 +634,7 @@ impl Gpui {
         self.child(self.child(notice, icon), content)
     }
 
-    pub fn heading(&self, title: &super::SharedString, text: &super::SharedString) -> Div {
+    pub fn heading(&self, title: super::SharedString, text: super::SharedString) -> Div {
         let block = self.child(self.stack(4.0), self.text_shared(title, 16.0, 500.0, TEXT));
         self.child(block, self.text_shared(text, 14.0, 0.0, MUTED))
     }
@@ -699,16 +709,7 @@ impl Gpui {
             (Some(placeholder), []) => self.text(placeholder, 14.0, 0.0, PLACEHOLDER),
             (Some(_), picked) => {
                 let joined = picked.iter().map(|choice| choice.label).collect::<Vec<_>>().join(", ");
-                let mut texts = JOINED.lock().unwrap_or_else(|err| err.into_inner());
-                let joined = match texts.get(joined.as_str()) {
-                    Some(&text) => text,
-                    None => {
-                        let text: &'static str = String::leak(joined);
-                        texts.insert(text);
-                        text
-                    }
-                };
-                self.text(joined, 14.0, 0.0, TEXT)
+                self.text(&joined, 14.0, 0.0, TEXT)
             }
             (None, picked) => self.text(picked.first().map_or("None", |choice| choice.label), 14.0, 0.0, TEXT),
         };
@@ -1044,15 +1045,26 @@ impl Gpui {
     pub fn attach_right_click(&self, div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
         self.attach_mouse_down(
             div,
-            [handler as usize, arg.as_ptr() as usize, arg.len()],
+            || [handler as usize, arg.as_ptr() as usize, arg.len()],
             &RIGHT_CLICK_CALLBACK,
+        )
+    }
+
+    pub fn attach_right_click_owned(&self, div: Div, arg: &str, handler: fn(&str, *mut c_void)) -> Div {
+        self.attach_mouse_down(
+            div,
+            || {
+                let [arg, len] = leaked_text::leak(arg);
+                [handler as usize, arg, len]
+            },
+            &OWNED_RIGHT_CLICK_CALLBACK,
         )
     }
 
     pub fn attach_middle_click(&self, div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
         self.attach_mouse_down(
             div,
-            [handler as usize, arg.as_ptr() as usize, arg.len()],
+            || [handler as usize, arg.as_ptr() as usize, arg.len()],
             &MIDDLE_CLICK_CALLBACK,
         )
     }
@@ -1061,7 +1073,7 @@ impl Gpui {
     pub fn attach_left_click(&self, div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
         self.attach_mouse_down(
             div,
-            [handler as usize, arg.as_ptr() as usize, arg.len()],
+            || [handler as usize, arg.as_ptr() as usize, arg.len()],
             &LEFT_CLICK_CALLBACK,
         )
     }
@@ -1070,8 +1082,19 @@ impl Gpui {
     pub fn attach_any_click(&self, div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
         self.attach_mouse_down(
             div,
-            [handler as usize, arg.as_ptr() as usize, arg.len()],
+            || [handler as usize, arg.as_ptr() as usize, arg.len()],
             &ANY_CLICK_CALLBACK,
+        )
+    }
+
+    pub fn attach_left_click_owned(&self, div: Div, arg: &str, handler: fn(&str, *mut c_void)) -> Div {
+        self.attach_mouse_down(
+            div,
+            || {
+                let [arg, len] = leaked_text::leak(arg);
+                [handler as usize, arg, len]
+            },
+            &OWNED_LEFT_CLICK_CALLBACK,
         )
     }
 
@@ -1079,12 +1102,17 @@ impl Gpui {
     pub fn attach_left_click_ids(&self, div: Div, ids: [u64; 2], handler: fn([u64; 2], *mut c_void)) -> Div {
         self.attach_mouse_down(
             div,
-            [handler as usize, ids[0] as usize, ids[1] as usize],
+            || [handler as usize, ids[0] as usize, ids[1] as usize],
             &ID_CLICK_CALLBACK,
         )
     }
 
-    fn attach_mouse_down(&self, mut div: Div, words: [usize; 3], callback: &'static CallbackVtable) -> Div {
+    fn attach_mouse_down(
+        &self,
+        mut div: Div,
+        words: impl FnOnce() -> [usize; 3],
+        callback: &'static CallbackVtable,
+    ) -> Div {
         let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
             return div;
         };
@@ -1094,7 +1122,7 @@ impl Gpui {
             let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
                 transmute(CONTROLS.get().unwrap().builders.allocate);
             let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
-            listener.write(words);
+            listener.write(words());
             let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
             boxed.write([listener as usize, callback as *const CallbackVtable as usize]);
             let interactivity = div
@@ -1113,7 +1141,7 @@ impl Gpui {
 
     /// Attach a pixel-accurate seek bar click listener to `div` (passes normalized `[0.0, 1.0]` X fraction).
     pub fn attach_seek_bar(&self, div: Div, handler: fn(f32, *mut c_void)) -> Div {
-        self.attach_mouse_down(div, [handler as usize, 0, 0], &SEEK_CLICK_CALLBACK)
+        self.attach_mouse_down(div, || [handler as usize, 0, 0], &SEEK_CLICK_CALLBACK)
     }
 
     /// Track live pointer enter/leave across the full bounds of `div` into `state` via GPUI's
@@ -1608,5 +1636,55 @@ impl Gpui {
             let notify: extern "C" fn(*mut c_void, u32, u32) = transmute(notify);
             notify(app, entity as u32, (entity >> 32) as u32);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static CLICKED: Mutex<String> = Mutex::new(String::new());
+
+    fn record(arg: &str, _: *mut c_void) {
+        *CLICKED.lock().unwrap() = arg.to_owned();
+    }
+
+    #[test]
+    fn owned_left_click_hands_its_copy_to_the_handler_and_frees_it() {
+        let arg = String::from("message_accessory\x1fmessageTranslate\x1fmessage-translate-1\x1f3");
+        let [text, len] = leaked_text::leak(&arg);
+        leaked_text::take_freed();
+        let mut listener = [record as fn(&str, *mut c_void) as usize, text, len];
+        drop(arg);
+        // A MouseDownEvent at (10, 10) whose MouseButton, in the byte at +0x10, is Left (2).
+        let event = [10.0f32, 10.0, 0.0, 0.0, f32::from_le_bytes([2, 0, 0, 0]), 0.0];
+        let mut hitbox = [0u8; 24];
+        hitbox[8..].copy_from_slice(&[0.0f32, 0.0, 20.0, 20.0].map(f32::to_ne_bytes).concat());
+        // SAFETY: the vtable's call and drop take this listener, which `leaked_text::leak` filled, and an event inside the
+        // hitbox. The drop runs once, as Phoenix does when it drops the listener.
+        unsafe {
+            let call: unsafe extern "C-unwind" fn(
+                *const [usize; 3],
+                *const [f32; 2],
+                u8,
+                *const u8,
+                *mut c_void,
+                *mut c_void,
+            ) = transmute(OWNED_LEFT_CLICK_CALLBACK.call);
+            call(
+                &listener,
+                event.as_ptr().cast(),
+                0,
+                hitbox.as_ptr(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            );
+            (OWNED_LEFT_CLICK_CALLBACK.drop)((&raw mut listener).cast());
+        }
+        assert_eq!(
+            *CLICKED.lock().unwrap(),
+            "message_accessory\x1fmessageTranslate\x1fmessage-translate-1\x1f3"
+        );
+        assert_eq!(leaked_text::take_freed(), [[text, len]]);
     }
 }

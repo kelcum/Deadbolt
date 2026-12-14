@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::json;
 
 use super::card::{CLICK_EVENT, Click};
+use crate::api::SharedString;
 use crate::components::gpui;
 use crate::log;
 use crate::utils::hook::Hook;
@@ -81,23 +82,16 @@ extern "C-unwind" fn toast_clicked(launch: *const u8, len: usize, reply: *mut c_
     original(launch, len, reply);
 }
 
-// SmolStr: up to 23 bytes inline after their length, or 0x18 and a &'static str.
-fn smol(text: &str) -> [u8; 24] {
-    let mut out = [0; 24];
-    if text.len() < 24 {
-        out[0] = text.len() as u8;
-        out[1..=text.len()].copy_from_slice(text.as_bytes());
-    } else {
-        let text = gpui::intern(text.to_owned());
-        out[0] = 0x18;
-        out[8..16].copy_from_slice(&(text.as_ptr() as usize).to_le_bytes());
-        out[16..].copy_from_slice(&text.len().to_le_bytes());
-    }
-    out
+// A SmolStr has the layout of a SharedString, and Phoenix frees the one it moves in with the notification. `None`
+// when Phoenix's allocator has no memory for a long text.
+fn smol(text: &str) -> Option<[u8; 24]> {
+    let text = SharedString::try_owned(text)?;
+    // SAFETY: SharedString is three words with no Drop, so its bytes carry the one owner it holds.
+    Some(unsafe { core::mem::transmute::<SharedString, [u8; 24]>(text) })
 }
 
 // What Phoenix's own restricted hours warning passes: no header, actions, reply or deep link.
-fn notification(desktop: &Desktop) -> [u8; NOTIFICATION] {
+fn notification(desktop: &Desktop) -> Option<[u8; NOTIFICATION]> {
     let mut out = [0; NOTIFICATION];
     for vec in [0x10, 0x28] {
         out[vec + 8] = 8;
@@ -108,10 +102,10 @@ fn notification(desktop: &Desktop) -> [u8; NOTIFICATION] {
     for none in [0xd8, 0xf0, 0x108, 0x120, 0x138, 0x150, 0x198] {
         out[none] = 0xff;
     }
-    out[TAG..TAG + 24].copy_from_slice(&smol(&format!("equicord-{}", desktop.id)));
-    out[TITLE..TITLE + 24].copy_from_slice(&smol(&desktop.title));
-    out[BODY..BODY + 24].copy_from_slice(&smol(&desktop.body));
-    out
+    out[TAG..TAG + 24].copy_from_slice(&smol(&format!("equicord-{}", desktop.id))?);
+    out[TITLE..TITLE + 24].copy_from_slice(&smol(&desktop.title)?);
+    out[BODY..BODY + 24].copy_from_slice(&smol(&desktop.body)?);
+    Some(out)
 }
 
 fn show_queued(app: *mut c_void) {
@@ -125,7 +119,13 @@ fn show_queued(app: *mut c_void) {
     // SAFETY: located as os_notifications::show, whose arguments Show spells out.
     let show: Show = unsafe { transmute(SHOW.load(Ordering::Relaxed)) };
     for desktop in queued {
-        let mut notification = notification(&desktop);
+        let Some(mut notification) = notification(&desktop) else {
+            log(&format!(
+                "notifications: Phoenix's allocator had no memory for the text of desktop notification {}, it was dropped",
+                desktop.id
+            ));
+            continue;
+        };
         if let Some(icon) = &desktop.icon {
             let path = icon.to_string_lossy();
             let bytes = gpui::allocate(1, path.len());
@@ -285,8 +285,28 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{Desktop, notification, smol};
     use crate::utils::image::testing::load;
     use crate::utils::pins::Pins;
+
+    #[test]
+    fn short_text_goes_inline_after_its_length() {
+        let inline = smol("nobody").unwrap();
+        assert_eq!(&inline[..7], b"\x06nobody");
+    }
+
+    #[test]
+    fn a_long_text_without_memory_from_phoenix_refuses_the_notification() {
+        let long = "nobody sent a message long enough to need its own allocation";
+        assert_eq!(smol(long), None);
+        let desktop = Desktop {
+            id: 1,
+            title: "nobody".to_owned(),
+            body: long.to_owned(),
+            icon: None,
+        };
+        assert!(notification(&desktop).is_none());
+    }
 
     #[test]
     fn locates_the_desktop_notification() {

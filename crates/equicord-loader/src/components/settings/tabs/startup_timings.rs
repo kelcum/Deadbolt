@@ -1,11 +1,10 @@
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
-use super::plugins::intern;
 use crate::components::gpui::{Div, Gpui, SharedString};
 use crate::plugin_api::notifications;
 use crate::plugins;
@@ -19,17 +18,18 @@ const SECONDARY: u8 = 1;
 const SMALL: u8 = 1;
 const CENTER: u8 = 4;
 
-#[derive(Clone, Copy)]
 struct Row {
-    start: &'static str,
-    interval: &'static str,
-    delta: &'static str,
-    name: &'static str,
+    start: String,
+    interval: String,
+    delta: String,
+    name: String,
     offset: f32,
     fraction: f32,
 }
 
-static REPORT: Mutex<Option<(&'static str, Vec<Row>)>> = Mutex::new(None);
+type Report = Arc<(String, Vec<Row>)>;
+
+static REPORT: Mutex<Option<Report>> = Mutex::new(None);
 
 #[cfg(windows)]
 pub(crate) fn enable_capture() {
@@ -57,10 +57,11 @@ fn refresh() {
 
 fn copy_timings() {
     let snapshot = REPORT.lock().unwrap_or_else(|err| err.into_inner()).clone();
-    let Some((summary, rows)) = snapshot else {
+    let Some(report) = snapshot else {
         notifications::show("No startup timings available to copy.");
         return;
     };
+    let (summary, rows) = &*report;
     if rows.is_empty() {
         notifications::show("No startup timings available to copy.");
         return;
@@ -68,7 +69,7 @@ fn copy_timings() {
     let mut out = String::new();
     let _ = writeln!(out, "Equicord Startup Timings — {summary}");
     let _ = writeln!(out, "{:<10} {:<11} {:<9} Event", "Start", "Interval", "Delta");
-    for row in &rows {
+    for row in rows {
         let _ = writeln!(
             out,
             "{:<10} {:<11} {:<9} {}",
@@ -332,10 +333,10 @@ fn build_rows(trace: &Trace, first: u64) -> Vec<Row> {
         let offset = (prev_ms as f32 / total).clamp(0.0, 0.98);
         let fraction = (interval_ms as f32 / total).clamp(0.0, 1.0 - offset);
         out.push(Row {
-            start: intern(format!("{:.3}s", start_ms as f64 / 1000.0)),
-            interval: intern(format!("+{interval_ms}ms")),
-            delta: intern(delta),
-            name: intern(name.to_owned()),
+            start: format!("{:.3}s", start_ms as f64 / 1000.0),
+            interval: format!("+{interval_ms}ms"),
+            delta,
+            name: name.to_owned(),
             offset,
             fraction,
         });
@@ -345,25 +346,24 @@ fn build_rows(trace: &Trace, first: u64) -> Vec<Row> {
 }
 
 pub fn render(g: &Gpui) -> Div {
-    let (summary, rows) = {
+    let report = {
         let mut guard = REPORT.lock().unwrap_or_else(|err| err.into_inner());
-        guard
-            .get_or_insert_with(|| match load() {
+        let report = guard.get_or_insert_with(|| {
+            Arc::new(match load() {
                 Ok(trace) => match trace.events.first() {
                     Some(first) => (
-                        intern(format!("Trace ended at {} ({} events)", trace.end, trace.events.len())),
+                        format!("Trace ended at {} ({} events)", trace.end, trace.events.len()),
                         build_rows(&trace, first.uptime),
                     ),
-                    None => ("Phoenix has not recorded any startup timings.", Vec::new()),
+                    None => ("Phoenix has not recorded any startup timings.".to_owned(), Vec::new()),
                 },
-                Err(err) => (
-                    intern(format!("Unable to read Phoenix startup timings: {err}")),
-                    Vec::new(),
-                ),
+                Err(err) => (format!("Unable to read Phoenix startup timings: {err}"), Vec::new()),
             })
-            .clone()
+        });
+        Arc::clone(report)
     };
-    let heading = g.heading(&SharedString::new("Startup Timings"), &SharedString::new(summary));
+    let (summary, rows) = &*report;
+    let heading = g.heading(SharedString::new("Startup Timings"), SharedString::owned(summary));
     let mut actions = g.style(g.flex(g.div()), |style| {
         style.px::<2>(style.layout.gap, 8.0);
         style.put(style.layout.align_items, CENTER);
@@ -384,14 +384,20 @@ pub fn render(g: &Gpui) -> Div {
         return g.center(page);
     }
 
-    let cell = |text: &'static str, width: f32, bold: bool, color: [f32; 4]| {
+    let cell = |text: &str, width: f32, bold: bool, color: [f32; 4]| {
         let box_div = g.style(g.div(), |style| {
             style.px::<1>(style.layout.size, width);
             style.put(style.layout.flex_shrink, 1u64);
         });
         g.child(box_div, g.text(text, 14.0, if bold { 700.0 } else { 0.0 }, color))
     };
-    let make_row = |start, interval, delta, name, waterfall: Option<(f32, f32)>, bold: bool, color: [f32; 4]| {
+    let make_row = |start: &str,
+                    interval: &str,
+                    delta: &str,
+                    name: &str,
+                    waterfall: Option<(f32, f32)>,
+                    bold: bool,
+                    color: [f32; 4]| {
         let mut r = g.style(g.flex(g.div()), |style| {
             style.px::<2>(style.layout.gap, 12.0);
             style.put(style.layout.align_items, CENTER);
@@ -434,14 +440,14 @@ pub fn render(g: &Gpui) -> Div {
     let mut table = g.card(8.0, 12.0, SURFACE, true);
     table = g.child(table, make_row("Start", "Interval", "Delta", "Event", None, true, TEXT));
     table = g.child(table, g.divider());
-    for row in &rows {
+    for row in rows {
         table = g.child(
             table,
             make_row(
-                row.start,
-                row.interval,
-                row.delta,
-                row.name,
+                &row.start,
+                &row.interval,
+                &row.delta,
+                &row.name,
                 Some((row.offset, row.fraction)),
                 false,
                 MUTED,

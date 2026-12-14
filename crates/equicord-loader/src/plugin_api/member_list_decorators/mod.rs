@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::api::styles;
-use crate::components::gpui::{Gpui, intern};
+use crate::components::gpui::Gpui;
 use crate::components::plugin_modal::parse_color;
 
 const ASK_AGAIN: Duration = Duration::from_secs(1);
@@ -75,7 +75,7 @@ pub struct Decoration {
     pub background: Option<[f32; 4]>,
     pub size: f32,
     // The payload of the click event, None when the plugin does not listen.
-    pub click: Option<&'static str>,
+    pub click: Option<String>,
 }
 
 impl Decoration {
@@ -260,7 +260,7 @@ pub fn answer(owner: &str, payload: &Value) {
                         click["owner"] = json!(owner);
                         click["identifier"] = json!(identifier);
                         click["index"] = json!(index);
-                        intern(click.to_string())
+                        click.to_string()
                     });
                     Some(Decoration {
                         click,
@@ -318,7 +318,7 @@ pub fn for_row(row: Row) -> Vec<Decoration> {
     shown
 }
 
-pub fn clicked(click: &'static str) {
+pub fn clicked(click: &str) {
     if let Ok(payload) = serde_json::from_str(click) {
         crate::bridge::dispatch_event("equicord:member-decorator-click", payload);
     }

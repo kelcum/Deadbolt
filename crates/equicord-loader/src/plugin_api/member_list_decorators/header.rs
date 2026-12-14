@@ -8,8 +8,6 @@
 //! `equicord:extension-click`.
 
 use core::ffi::c_void;
-use std::collections::HashSet;
-use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::Ordering;
@@ -24,19 +22,6 @@ static MEMBER_LIST_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_MEMBER_LIST_ITEMS: usize = 6;
 const ARGUMENTS: usize = 4;
-
-static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
-
-fn intern(s: &str) -> &'static str {
-    let mut guard = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
-    let set = guard.get_or_insert_with(HashSet::new);
-    if let Some(&existing) = set.get(s) {
-        return existing;
-    }
-    let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
-    set.insert(leaked);
-    leaked
-}
 
 /// Locate Phoenix's `MemberList::render` via `"member-list-heading"`.
 pub fn locate_member_list_render(image: &Image) -> Result<usize, String> {
@@ -182,7 +167,9 @@ extern "C" fn eq_member_list_post(out: *mut [u64; 4]) {
     let mut strip: Option<Div> = None;
     let mut rendered_any = false;
     for entry in entries.iter().take(MAX_MEMBER_LIST_ITEMS) {
-        let arg = intern(&format!("member_list\x1f{}\x1f{}", entry.owner, entry.id));
+        let Ok(arg) = gpui::interned(&format!("member_list\x1f{}\x1f{}", entry.owner, entry.id)) else {
+            continue;
+        };
 
         // Render `MemberCount` as compact muted inline text (never a giant gray Mana button).
         if entry.owner == "MemberCount" {
@@ -219,7 +206,7 @@ extern "C" fn eq_member_list_post(out: *mut [u64; 4]) {
                 style.px::<4>(style.layout.corner_radii, 3.5);
                 style.background([0.388, 0.62, 0.45, 1.0]); // Discord online green dot
             });
-            let label = g.text(intern(&count_text), 11.5, 600.0, [0.65, 0.06, 0.66, 1.0]);
+            let label = g.text(&count_text, 11.5, 600.0, [0.65, 0.06, 0.66, 1.0]);
             row = g.child(g.child(row, dot), label);
             s = g.child(s, row);
             strip = Some(s);
@@ -228,8 +215,7 @@ extern "C" fn eq_member_list_post(out: *mut [u64; 4]) {
         }
 
         if entry.meta.get("node").is_some_and(serde_json::Value::is_object) {
-            let owner = intern(&entry.owner);
-            let id = intern(&entry.id);
+            let (owner, id) = (entry.owner.as_str(), entry.id.as_str());
             let rendered = crate::components::settings::tabs::plugins::render_extension_node(
                 &g,
                 "member_list",
@@ -252,7 +238,7 @@ extern "C" fn eq_member_list_post(out: *mut [u64; 4]) {
                 style.put(style.layout.align_items, 4u8);
             })
         });
-        let icon = g.valid_icon(&entry.meta).map(intern);
+        let icon = g.valid_icon(&entry.meta);
         let has_label = entry.meta["label"]
             .as_str()
             .or_else(|| entry.meta["text"].as_str())
@@ -260,7 +246,7 @@ extern "C" fn eq_member_list_post(out: *mut [u64; 4]) {
         let icon_only =
             entry.meta["iconOnly"].as_bool().unwrap_or(!has_label) && entry.meta["showLabel"].as_bool() != Some(true);
         if let (Some(icon_path), true) = (icon, icon_only) {
-            let tooltip = intern(&short_label(entry, 32));
+            let tooltip = &short_label(entry, 32);
             let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
             let btn = g.slot_icon_button(
                 arg,
@@ -276,7 +262,7 @@ extern "C" fn eq_member_list_post(out: *mut [u64; 4]) {
             );
             s = g.child(s, btn);
         } else {
-            let label = intern(&short_label(entry, 22));
+            let label = &short_label(entry, 22);
             let variant = Gpui::slot_button_variant(&entry.meta);
             s = g.button_for_icon(s, arg, label, variant, 0, icon, on_member_list_click);
         }

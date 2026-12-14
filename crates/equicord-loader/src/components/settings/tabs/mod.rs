@@ -9,6 +9,11 @@ pub mod themes;
 pub mod updater;
 
 const REPO_URL: &str = env!("CARGO_PKG_REPOSITORY");
+const MOST_LOG_IDS: usize = 2048;
+const MOST_LOG_ID_BYTES: usize = 256 << 10;
+/// Ids and link targets of commits and changelog entries, kept apart from the shared gpui ids.
+static LOG_IDS: crate::utils::intern::Interner =
+    crate::utils::intern::Interner::new("changelog and updater ids", MOST_LOG_IDS, MOST_LOG_ID_BYTES);
 
 // Writes a tab's own state file under settings/, whole or not at all. The
 // caller holds its file's lock from its read to here.

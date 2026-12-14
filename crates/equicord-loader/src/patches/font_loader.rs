@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
@@ -10,12 +10,21 @@ use crate::api::settings_model;
 use crate::components::gpui;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
+use crate::utils::intern::{Interner, PoolFull};
+
+const MOST_FONT_FAMILIES: usize = 32;
+const MOST_FONT_FAMILY_BYTES: usize = 128;
 
 static RESOLVE_FONT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static FONT_LOADER_ENABLED: AtomicBool = AtomicBool::new(false);
 static FONT_LOADER_CODE: AtomicBool = AtomicBool::new(false);
 static FONT_LOADER_FAMILY: AtomicPtr<&'static str> = AtomicPtr::new(std::ptr::null_mut());
-static FONT_INTERNED: Mutex<Option<HashMap<String, &'static &'static str>>> = Mutex::new(None);
+static FAMILY_NAMES: Interner = Interner::new(
+    "font families",
+    MOST_FONT_FAMILIES,
+    MOST_FONT_FAMILIES * MOST_FONT_FAMILY_BYTES,
+);
+static FONT_FAMILIES: Mutex<Vec<&'static &'static str>> = Mutex::new(Vec::new());
 static FONT_REGISTERED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static FONT_ADD_FONTS: AtomicUsize = AtomicUsize::new(0);
 static FONT_ALLOC: AtomicUsize = AtomicUsize::new(0);
@@ -155,16 +164,33 @@ mod coretext_fonts {
     }
 }
 
-fn intern_font_family(family: &str) -> &'static &'static str {
-    let mut guard = FONT_INTERNED.lock().unwrap_or_else(|e| e.into_inner());
-    let map = guard.get_or_insert_with(HashMap::new);
-    if let Some(&s) = map.get(family) {
-        return s;
+/// Why a font family is not handed to Phoenix.
+#[derive(Debug, PartialEq)]
+enum FamilyRefused {
+    TooLong,
+    Full(PoolFull),
+}
+
+fn publish_font_family(family: &str) -> Result<(), FamilyRefused> {
+    if family.len() > MOST_FONT_FAMILY_BYTES {
+        crate::log(&format!(
+            "font_loader: the family name is {} bytes, longer than the {MOST_FONT_FAMILY_BYTES} kept, pick a shorter one",
+            family.len()
+        ));
+        return Err(FamilyRefused::TooLong);
     }
-    let leaked_str: &'static str = Box::leak(family.to_owned().into_boxed_str());
-    let leaked_ref: &'static &'static str = Box::leak(Box::new(leaked_str));
-    map.insert(family.to_owned(), leaked_ref);
-    leaked_ref
+    let name = FAMILY_NAMES.get(family).map_err(FamilyRefused::Full)?;
+    let mut families = FONT_FAMILIES.lock().unwrap_or_else(|e| e.into_inner());
+    let cell = match families.iter().find(|&&&known| std::ptr::eq(known, name)) {
+        Some(&cell) => cell,
+        None => {
+            let cell: &'static &'static str = Box::leak(Box::new(name));
+            families.push(cell);
+            cell
+        }
+    };
+    FONT_LOADER_FAMILY.store((cell as *const &'static str).cast_mut(), Ordering::Release);
+    Ok(())
 }
 
 fn ensure_google_font_registered(family: String) {
@@ -285,14 +311,11 @@ fn sync_font_loader_state() {
         .and_then(|v| v.as_str().map(str::trim).map(str::to_owned))
         .unwrap_or_default();
     FONT_LOADER_CODE.store(code, Ordering::Relaxed);
-    if enabled && !family.is_empty() {
-        let interned = intern_font_family(&family);
-        FONT_LOADER_FAMILY.store((interned as *const &'static str).cast_mut(), Ordering::Release);
+    if enabled && !family.is_empty() && publish_font_family(&family).is_ok() {
         FONT_LOADER_ENABLED.store(true, Ordering::Release);
         ensure_google_font_registered(family);
     } else {
         FONT_LOADER_ENABLED.store(false, Ordering::Release);
-        FONT_LOADER_FAMILY.store(std::ptr::null_mut(), Ordering::Release);
     }
 }
 
@@ -452,6 +475,25 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_the_font_reuses_one_cell_per_family_up_to_the_cap() {
+        assert_eq!(publish_font_family("nobody sans"), Ok(()));
+        let first = FONT_LOADER_FAMILY.load(Ordering::Acquire);
+        for index in 0..1000 {
+            let _ = publish_font_family(&format!("nobody sans {index}"));
+        }
+        assert_eq!(publish_font_family("nobody sans"), Ok(()));
+        assert_eq!(FONT_LOADER_FAMILY.load(Ordering::Acquire), first);
+        assert_eq!(publish_font_family("nobody serif"), Err(FamilyRefused::Full(PoolFull)));
+        assert_eq!(FONT_FAMILIES.lock().unwrap().len(), MOST_FONT_FAMILIES);
+    }
+
+    #[test]
+    fn a_family_name_that_is_too_long_is_refused_as_too_long() {
+        let name = "n".repeat(MOST_FONT_FAMILY_BYTES + 1);
+        assert_eq!(publish_font_family(&name), Err(FamilyRefused::TooLong));
+    }
 
     #[test]
     fn locates_the_x86_sites() {

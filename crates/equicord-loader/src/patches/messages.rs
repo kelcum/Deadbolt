@@ -3,7 +3,6 @@
 // See docs/re/messages.md.
 
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -18,6 +17,7 @@ use crate::log;
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Image, Survivors, choose};
+use crate::utils::intern::Interner;
 
 static POLL: AtomicUsize = AtomicUsize::new(0);
 static CREATE: AtomicUsize = AtomicUsize::new(0);
@@ -34,21 +34,10 @@ static STATIC_BYTES: OnceLock<rest::StaticBytesVtable> = OnceLock::new();
 static LAYOUT: OnceLock<&'static rest::Layout> = OnceLock::new();
 static CANCELLED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 static FLAGGED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
-static INTERNED_ROUTES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+const MOST_ROUTES: usize = 4096;
+const MOST_ROUTE_BYTES: usize = 1 << 20;
 
-fn intern_route(route: &str) -> Option<&'static str> {
-    let mut guard = INTERNED_ROUTES.lock().unwrap_or_else(|e| e.into_inner());
-    let set = guard.get_or_insert_with(HashSet::new);
-    if let Some(&existing) = set.get(route) {
-        return Some(existing);
-    }
-    if set.len() >= 4096 {
-        return None;
-    }
-    let leaked: &'static str = Box::leak(route.to_owned().into_boxed_str());
-    set.insert(leaked);
-    Some(leaked)
-}
+static ROUTES: Interner = Interner::new("rewritten message routes", MOST_ROUTES, MOST_ROUTE_BYTES);
 
 thread_local! {
     static FUTURE: Cell<usize> = const { Cell::new(0) };
@@ -478,7 +467,7 @@ extern "C" fn edit(
                         && let Some(new_url) = next["url"]
                             .as_str()
                             .filter(|u| u.starts_with('/') && u.len() <= 4096 && *u != route)
-                        && let Some(interned) = intern_route(new_url)
+                        && let Ok(interned) = ROUTES.get(new_url)
                     {
                         route_slot.write([interned.as_ptr() as usize, interned.len()]);
                     }
