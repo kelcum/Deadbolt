@@ -1,32 +1,7 @@
-const { definePlugin, native, ui } = equicord;
+const { definePlugin, native } = equicord;
 
 const DOUBLE_PICK_WINDOW_MS = 10_000;
 const stagedByChannel = new Map<string, { stickerIds: string[]; stagedAt: number }>();
-let removeButton: (() => void) | null = null;
-
-function syncChatButton(): void {
-    const count = stagedByChannel.size;
-    if (count > 0 && !removeButton) {
-        removeButton = ui.chatButtons.add("sticker-paste", {
-            icon: "icons/Sticker.svg",
-            active: true,
-            color: "brand",
-            tooltip: "Staged sticker ready — send a message to attach it, or click to clear",
-            onClick(ev) {
-                if (ev.channelId && stagedByChannel.has(ev.channelId)) {
-                    stagedByChannel.delete(ev.channelId);
-                } else {
-                    stagedByChannel.clear();
-                }
-                syncChatButton();
-                native.showToast?.("Cleared staged sticker.", "info");
-            },
-        });
-    } else if (count === 0 && removeButton) {
-        removeButton();
-        removeButton = null;
-    }
-}
 
 definePlugin({
     name: "StickerPaste",
@@ -36,8 +11,6 @@ definePlugin({
 
     stop() {
         stagedByChannel.clear();
-        removeButton?.();
-        removeButton = null;
     },
 
     onBeforeRestRequest(req) {
@@ -59,11 +32,9 @@ definePlugin({
                 && existing.stickerIds.every((id, i) => id === stickerIds[i]);
             if (sameSticker && Date.now() - existing.stagedAt <= DOUBLE_PICK_WINDOW_MS) {
                 stagedByChannel.delete(channelId);
-                syncChatButton();
                 return;
             }
             stagedByChannel.set(channelId, { stickerIds, stagedAt: Date.now() });
-            syncChatButton();
             native.showToast?.(
                 "Sticker staged — send a message to include it, or pick it again to send immediately.",
                 "info",
@@ -76,7 +47,6 @@ definePlugin({
         if (staged && stickerIds.length === 0) {
             req.body.sticker_ids = staged.stickerIds;
             stagedByChannel.delete(channelId);
-            syncChatButton();
         }
     },
 });

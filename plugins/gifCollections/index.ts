@@ -35,7 +35,6 @@ interface GifCollection {
 
 let collections: GifCollection[] = [];
 const menuCleanups: (() => void)[] = [];
-let removeChatBtn: (() => void) | null = null;
 let started = false;
 
 function getUrlExtension(url: string): string {
@@ -632,42 +631,11 @@ definePlugin({
         if (!started) return;
         collections = normalizeCollections(saved);
         syncContextMenus();
-        removeChatBtn = ui.chatButtons.add("gif-collections-picker", {
-            icon: "icons/Collection.svg",
-            tooltip: "GIF Collections",
-            onClick() {
-                void refreshExpiredUrls();
-                const sorted = sortedCollections();
-                if (!sorted.length) {
-                    ui.modals.alert("GIF Collections", "No GIF collections yet.\nRight-click any GIF to add it.");
-                    return;
-                }
-                const lines = sorted.map(c => {
-                    const latest = c.gifs[c.gifs.length - 1]?.url;
-                    return `• ${stripPrefix(c.name)} (${c.gifs.length} GIFs)${latest ? ` — ${latest}` : ""}`;
-                });
-                const firstGif = sorted.flatMap(c => [...c.gifs].reverse())[0];
-                if (firstGif) {
-                    ui.modals.confirm({
-                        title: `GIF Collections (${sorted.length})`,
-                        body: lines.join("\n"),
-                        confirmText: "Copy Latest GIF URL",
-                        onConfirm() {
-                            native.copyToClipboard?.(firstGif.url);
-                            native.showToast?.("Copied latest GIF URL to clipboard", "success");
-                        },
-                    });
-                } else {
-                    ui.modals.alert(`GIF Collections (${sorted.length})`, lines.join("\n"));
-                }
-            },
-        });
+        void refreshExpiredUrls();
     },
 
     stop() {
         started = false;
-        removeChatBtn?.();
-        removeChatBtn = null;
         while (menuCleanups.length) menuCleanups.pop()?.();
     },
 });

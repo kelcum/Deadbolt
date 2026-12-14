@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, storage, stores, native, notifications, ui } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, stores, native, notifications } = equicord;
 
 type ListType = "BlackList" | "Whitelist";
 
@@ -33,18 +33,6 @@ let selfId: string | null = null;
 const channelGuilds = new Map<string, string>();
 const expanded = new Set<string>();
 let nextId = 1;
-let removeHeaderBtn: (() => void) | null = null;
-let running = false;
-
-function refreshHeaderButton(): void {
-    if (!running || !removeHeaderBtn) return;
-    const count = loadLog().length;
-    ui.headerBar.update("keyword-notify-inbox", {
-        active: count > 0,
-        color: count > 0 ? "brand" : "default",
-        tooltip: count > 0 ? `Keyword Matches (${count})` : "Keyword Matches (0)",
-    });
-}
 
 function getSelfId(): string | null {
     return selfId ?? (stores.me()?.id ? String(stores.me()!.id) : null);
@@ -107,7 +95,6 @@ function loadLog(): LoggedMessage[] {
 
 function saveLog(entries: LoggedMessage[]): void {
     storage.set(LOG_KEY, entries as unknown as Equicord.Json);
-    refreshHeaderButton();
 }
 
 function safeMatchesRegex(str: unknown, regex: string, flags: string): boolean {
@@ -538,7 +525,6 @@ definePlugin({
     settings,
 
     start() {
-        running = true;
         const me = stores.me();
         if (me?.id) selfId = String(me.id);
         for (const ch of stores.channels()) {
@@ -546,37 +532,9 @@ definePlugin({
                 channelGuilds.set(ch.id, ch.guild_id);
             }
         }
-        const count = loadLog().length;
-        removeHeaderBtn = ui.headerBar.add("keyword-notify-inbox", {
-            location: "channeltoolbar",
-            icon: "icons/Bell.svg",
-            active: count > 0,
-            color: count > 0 ? "brand" : "default",
-            tooltip: count > 0 ? `Keyword Matches (${count})` : "Keyword Matches (0)",
-            onClick() {
-                const logs = loadLog();
-                if (!logs.length) {
-                    ui.modals.alert("KeywordNotify — Recent Matches", "No keyword matches recorded yet.");
-                    return;
-                }
-                const body = logs.slice(0, 15).map(l => `• ${l.author}: ${l.content.slice(0, 120) || "(embed match)"}`).join("\n");
-                ui.modals.confirm({
-                    title: `KeywordNotify — Recent Matches (${logs.length})`,
-                    body,
-                    confirmText: "Clear All",
-                    onConfirm() {
-                        saveLog([]);
-                        native.showToast?.("KeywordNotify: cleared match log", "info");
-                    },
-                });
-            },
-        });
     },
 
     stop() {
-        running = false;
-        removeHeaderBtn?.();
-        removeHeaderBtn = null;
         selfId = null;
         channelGuilds.clear();
         expanded.clear();

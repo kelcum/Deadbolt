@@ -2,56 +2,11 @@ import { getContextMessage } from "../viewRaw/messageContext";
 
 const { OptionType, definePlugin, definePluginSettings, ui, messages, native, stores } = equicord;
 
-const DM_TOGGLE_ID = "vc-hidemessages-dm-toggle";
-
 const hiddenMessages = new Map<string, { channelId: string; original: Record<string, unknown>; }>();
 const hiddenChannels = new Set<string>();
 const cleanups: (() => void)[] = [];
 let removePopover: (() => void) | null = null;
-let removeDmToggle: (() => void) | null = null;
-let showHiddenDms = false;
 let active = false;
-
-function dmToggleMeta() {
-    const hasHiddenDms = hiddenChannels.size > 0;
-    const label = !hasHiddenDms
-        ? "No Hidden DMs"
-        : showHiddenDms
-            ? `Hide Hidden DMs (${hiddenChannels.size})`
-            : `Show Hidden DMs (${hiddenChannels.size})`;
-    return {
-        icon: showHiddenDms ? "icons/Eye.svg" : "icons/EyeSlash.svg",
-        tooltip: label,
-        active: hasHiddenDms && !showHiddenDms,
-        color: hasHiddenDms ? (showHiddenDms ? "default" : "brand") : "muted",
-    };
-}
-
-function syncDmToggle() {
-    if (!active) return;
-    if (!removeDmToggle) {
-        removeDmToggle = ui.headerBar.add(DM_TOGGLE_ID, {
-            location: "channeltoolbar",
-            ...dmToggleMeta(),
-            onClick() {
-                if (!hiddenChannels.size) {
-                    native.showToast?.("No hidden DMs.", "info");
-                    return;
-                }
-                showHiddenDms = !showHiddenDms;
-                syncDmToggle();
-                native.showToast?.(
-                    showHiddenDms
-                        ? `Showing ${hiddenChannels.size} hidden DM(s).`
-                        : `Hiding ${hiddenChannels.size} hidden DM(s).`,
-                    "info",
-                );
-            },
-        });
-    } else {
-        ui.headerBar.update(DM_TOGGLE_ID, dmToggleMeta());
-    }
-}
 
 async function hideMessage(event: { channelId?: string; messageId?: string; }): Promise<string> {
     const { channelId, messageId } = event;
@@ -82,12 +37,9 @@ function handleHideClick(event: Equicord.UiClickEvent) {
 function toggleDmChannel(channelId: string): boolean {
     if (hiddenChannels.has(channelId)) {
         hiddenChannels.delete(channelId);
-        if (!hiddenChannels.size) showHiddenDms = false;
-        syncDmToggle();
         return false;
     }
     hiddenChannels.add(channelId);
-    syncDmToggle();
     return true;
 }
 
@@ -118,8 +70,6 @@ function clearHiddenMessages() {
     }
     hiddenMessages.clear();
     hiddenChannels.clear();
-    showHiddenDms = false;
-    syncDmToggle();
 }
 
 definePlugin({
@@ -165,15 +115,12 @@ definePlugin({
             }),
         );
         syncPopoverButton();
-        syncDmToggle();
     },
 
     stop() {
         active = false;
         removePopover?.();
         removePopover = null;
-        removeDmToggle?.();
-        removeDmToggle = null;
         while (cleanups.length) cleanups.pop()?.();
         clearHiddenMessages();
     },
@@ -182,7 +129,7 @@ definePlugin({
         MESSAGE_CREATE(data: Record<string, any>) {
             if (!data) return;
             if (typeof data.id === "string" && hiddenMessages.has(data.id)) return false;
-            if (!showHiddenDms && typeof data.channel_id === "string" && hiddenChannels.has(data.channel_id)) return false;
+            if (typeof data.channel_id === "string" && hiddenChannels.has(data.channel_id)) return false;
         },
         MESSAGE_UPDATE(data: Record<string, any>) {
             const hidden = typeof data?.id === "string" ? hiddenMessages.get(data.id) : undefined;
@@ -191,7 +138,7 @@ definePlugin({
             return false;
         },
         TYPING_START(data: Record<string, any>) {
-            if (!showHiddenDms && typeof data?.channel_id === "string" && hiddenChannels.has(data.channel_id)) return false;
+            if (typeof data?.channel_id === "string" && hiddenChannels.has(data.channel_id)) return false;
         },
     },
 });

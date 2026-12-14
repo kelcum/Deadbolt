@@ -3387,7 +3387,7 @@ fn moyai_vc_narrator_exit_sounds_and_hop_on_drive_os_natives() {
 }
 
 #[test]
-fn voice_channel_log_voice_rejoin_auto_dnd_streamer_mode_and_call_timer() {
+fn voice_channel_log_voice_rejoin_auto_dnd_and_streamer_mode() {
     let mut rig = Rig::new();
     static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     TOASTS.lock().unwrap().clear();
@@ -3458,24 +3458,19 @@ fn voice_channel_log_voice_rejoin_auto_dnd_streamer_mode_and_call_timer() {
     }
     plugins::unregister("AutoDNDWhilePlaying");
 
-    // StreamerModeOn + CallTimer
+    // StreamerModeOn
     TOASTS.lock().unwrap().clear();
     rig.builtin("StreamerModeOn");
-    rig.builtin("CallTimer");
     rig.after("READY", r#"{"user":{"id":"100"}}"#);
     rig.after("STREAM_CREATE", r#"{"stream_key":"guild:g1:vc1:100"}"#);
     rig.after("STREAM_DELETE", r#"{"stream_key":"guild:g1:vc1:100"}"#);
-    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":"vc1"}"#);
-    rig.after("VOICE_STATE_UPDATE", r#"{"user_id":"100","channel_id":null}"#);
     let toasts = TOASTS.lock().unwrap().clone();
     assert!(toasts.iter().any(|t| t.contains("Streamer Mode enabled")), "{toasts:?}");
     assert!(
         toasts.iter().any(|t| t.contains("Streamer Mode disabled")),
         "{toasts:?}"
     );
-    assert!(toasts.iter().any(|t| t.contains("Call ended")), "{toasts:?}");
     plugins::unregister("StreamerModeOn");
-    plugins::unregister("CallTimer");
 }
 
 #[test]
@@ -6315,7 +6310,6 @@ fn batch11_tabs_rpc_spoilers_voicebuttons_and_friendcodes_plugins() {
     let mut rig = Rig::new();
     crate::api::state::reset();
     let _ = crate::api::gateway::drain_queued_sends();
-    let rest_log = rig.record_rest();
 
     crate::api::state::ingest("READY", &json!({
         "user": { "id": "100", "username": "me" },
@@ -6387,27 +6381,19 @@ fn batch11_tabs_rpc_spoilers_voicebuttons_and_friendcodes_plugins() {
     assert_eq!(rv["d"]["activities"][0]["name"], "CustomApp");
     assert_eq!(rv["d"]["activities"][0]["type"], 3);
 
-    // VoiceButtons queues a real gateway frame; FriendCodes lists the codes
+    // VoiceButtons queues a real gateway frame
     rig.click(
         "member_list",
         "VoiceButtons",
         "voice-buttons",
         json!({ "userId": "100", "action": "mute" }),
     );
-    rig.click("header_bar", "FriendCodes", "friend-codes-panel", json!({}));
 
     let sent = crate::api::gateway::drain_queued_sends();
     assert!(
         sent.iter()
             .any(|s| serde_json::from_str::<Value>(s).unwrap()["op"] == 4),
         "VoiceButtons should queue op 4"
-    );
-    let calls = rest_log.lock().unwrap();
-    assert!(
-        calls
-            .iter()
-            .any(|r| r["method"] == "GET" && r["path"] == "/users/@me/invites"),
-        "{calls:?}"
     );
     crate::api::state::reset();
 }
@@ -6549,7 +6535,7 @@ fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
     }
     rig.pump();
 
-    // DiscordDevBanner UiNode + headerBar slot
+    // DiscordDevBanner UiNode
     let dev_ui = rig
         .render_ui("DiscordDevBanner", "format")
         .expect("DiscordDevBanner.format");
@@ -6559,14 +6545,6 @@ fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
         "format",
         "set-format",
         Some("Phoenix {equicordVersion}"),
-    );
-    assert!(
-        crate::plugin_api::extensions::list(Some("header_bar"), None)
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["owner"] == "DiscordDevBanner"),
-        "DiscordDevBanner should register header_bar extension"
     );
 
     crate::api::state::reset();
@@ -6865,7 +6843,6 @@ fn batch16_mle_dragify_xsoverlay_music_controls_and_final_desktop_parity() {
         ("chat_button", "BetterBackreading"),
         ("header_bar", "CollapsibleUI"),
         ("header_bar", "SidebarChat"),
-        ("user_area", "MusicControls"),
         ("profile_section", "SongSpotlight"),
         ("context_menu", "GifMaker"),
         ("context_menu", "RemixRevived"),

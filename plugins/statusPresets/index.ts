@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, storage, stores, styles, RestAPI, native, ui } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, stores, styles, RestAPI, native } = equicord;
 
 const STATUS_PRESETS_CSS = `
 .vc-sp-disabled {
@@ -37,7 +37,6 @@ let draftText = "";
 let draftEmoji = "";
 let draftStatus = "online";
 let draftClearAfter: StatusPreset["clearAfter"] = "NEVER";
-let removeUserArea: (() => void) | null = null;
 let disposeStyle: (() => void) | null = null;
 
 function parseEmojiInput(raw: string): { emojiName?: string; emojiId?: string } {
@@ -227,34 +226,11 @@ definePlugin({
 
     start() {
         disposeStyle = styles.register("status-presets", STATUS_PRESETS_CSS);
-        removeUserArea = ui.userArea.add("status-presets", {
-            icon: "icons/UserStatus.svg",
-            tooltip: "Status Presets",
-            onClick() {
-                const entries = Object.entries(loadPresets());
-                if (!entries.length) {
-                    native.showToast?.("No status presets saved yet. Add presets in StatusPresets settings.", "info");
-                    return;
-                }
-                const lines = entries.map(([k, p]) => `• ${k}: [${p.status}] ${p.emojiName ? `${p.emojiName} ` : ""}${p.text || "(no text)"}`);
-                const [firstName, firstPreset] = entries[0];
-                ui.modals.confirm({
-                    title: "Status Presets",
-                    body: lines.join("\n"),
-                    confirmText: `Apply "${firstName}"`,
-                    onConfirm() {
-                        applyPreset(firstName, firstPreset);
-                    },
-                });
-            },
-        });
     },
 
     stop() {
         disposeStyle?.();
         disposeStyle = null;
-        removeUserArea?.();
-        removeUserArea = null;
         draftName = "";
         draftText = "";
         draftEmoji = "";

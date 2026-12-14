@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, native, storage, ui, files } = equicord;
+const { OptionType, definePlugin, definePluginSettings, native, storage, files } = equicord;
 
 type PackKind = "sticker" | "emoji";
 
@@ -24,7 +24,6 @@ let htmlInput = "";
 let selectedPack = "";
 let busy = false;
 let running = false;
-let removeChatButton: (() => void) | null = null;
 
 function packs(): Pack[] {
     const raw = storage.get<Pack[]>(packsKey, []);
@@ -378,29 +377,9 @@ definePlugin({
 
     start() {
         running = true;
-        removeChatButton = ui.chatButtons.add("more-stickers", {
-            icon: "icons/StickerPlus.svg",
-            tooltip: "MoreStickers (LINE Packs)",
-            active: false,
-            color: "default",
-            onClick() {
-                const installed = packs();
-                if (!installed.length) {
-                    ui.modals.alert(
-                        "MoreStickers",
-                        "No LINE sticker or emoji packs installed yet.\nOpen Plugin Settings → MoreStickers to import a store.line.me pack URL, ID, HTML, or JSON file.",
-                    );
-                    return;
-                }
-                const lines = installed.map(p => `• ${p.name} (ID: ${p.id}) — ${p.stickers.length} items`);
-                ui.modals.alert(`Installed LINE Packs (${installed.length})`, lines.join("\n"));
-            },
-        });
     },
 
     stop() {
         running = false;
-        removeChatButton?.();
-        removeChatButton = null;
     },
 });

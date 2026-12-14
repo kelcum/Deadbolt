@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, storage, dataStore, native, ui, stores, localSocket, styles } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, dataStore, native, stores, localSocket, styles } = equicord;
 
 const CACHE_KEY = "lyricsCache";
 const DATASTORE_LYRICS_KEY = "MusicControlsLyricsCache";
@@ -195,8 +195,6 @@ let tidalReconnectDelay = 5000;
 let tidalTrack: ActiveTrack | null = null;
 let tidalRepeat: 0 | 1 | 2 = 0;
 let tidalShuffle = false;
-let tidalVolume = 100;
-let removeSlot: (() => void) | null = null;
 let removeHoverStyle: (() => void) | null = null;
 let overrideProvider: ProviderKey | null = null;
 let lyricsSyncTimer: number | undefined;
@@ -234,7 +232,7 @@ function disconnectTidalWs(): void {
     tidalWs?.close();
     tidalWs = null;
     tidalTrack = null;
-    refreshMusicSlot();
+    syncExternalPlayerState();
 }
 
 function connectTidalWs(): void {
@@ -277,8 +275,7 @@ function connectTidalWs(): void {
                         }
                         if (f.repeatMode !== undefined) tidalRepeat = f.repeatMode;
                         if (f.shuffle !== undefined) tidalShuffle = Boolean(f.shuffle);
-                        if (f.volume !== undefined) tidalVolume = Number(f.volume);
-                        refreshMusicSlot();
+                        syncExternalPlayerState();
                     } else if (msg?.type === "update" && !msg.all && typeof msg.field === "string") {
                         if (msg.field === "currentTime" && tidalTrack) {
                             tidalTrack.positionMs = Math.round(Number(msg.value || 0) * 1000);
@@ -291,10 +288,8 @@ function connectTidalWs(): void {
                             tidalRepeat = msg.value;
                         } else if (msg.field === "shuffle") {
                             tidalShuffle = Boolean(msg.value);
-                        } else if (msg.field === "volume") {
-                            tidalVolume = Number(msg.value);
                         }
-                        refreshMusicSlot();
+                        syncExternalPlayerState();
                     }
                 } catch {
                     // Ignore malformed Tidal frames.
@@ -304,7 +299,7 @@ function connectTidalWs(): void {
                 tidalConnected = false;
                 tidalWs = null;
                 tidalTrack = null;
-                refreshMusicSlot();
+                syncExternalPlayerState();
                 if (!tidalDestroyed && (settings.store.showTidalControls || settings.store.showTidalLyrics)) {
                     tidalReconnectTimer = setTimeout(() => {
                         tidalReconnectTimer = undefined;
@@ -423,13 +418,12 @@ const settings = definePluginSettings({
         description: "Show Spotify Controls",
         type: OptionType.BOOLEAN,
         default: false,
-        onChange() { syncFallbackSlot(); },
     },
     showSpotifyLyrics: {
         description: "Show Spotify Lyrics",
         type: OptionType.BOOLEAN,
         default: false,
-        onChange() { syncLyricsLoop(); syncFallbackSlot(); },
+        onChange() { syncLyricsLoop(); },
     },
     useSpotifyUris: {
         type: OptionType.BOOLEAN,
@@ -464,13 +458,13 @@ const settings = definePluginSettings({
         description: "Show Tidal Player",
         type: OptionType.BOOLEAN,
         default: false,
-        onChange() { syncTidalConnection(); syncFallbackSlot(); },
+        onChange() { syncTidalConnection(); },
     },
     showTidalLyrics: {
         description: "Show Tidal Lyrics",
         type: OptionType.BOOLEAN,
         default: false,
-        onChange() { syncTidalConnection(); syncLyricsLoop(); syncFallbackSlot(); },
+        onChange() { syncTidalConnection(); syncLyricsLoop(); },
     },
     websocketURL: {
         type: OptionType.STRING,
@@ -727,80 +721,6 @@ function syncLyricsLoop(): void {
     }
 }
 
-function syncFallbackSlot(): void {
-    const hasCard = Boolean(
-        settings.store.showSpotifyControls
-        || settings.store.showTidalControls
-        || settings.store.showSpotifyLyrics
-        || settings.store.showTidalLyrics,
-    );
-    if (hasCard) {
-        removeSlot?.();
-        removeSlot = null;
-        return;
-    }
-    if (removeSlot || tidalDestroyed) return;
-    removeSlot = ui.userArea.add("music-controls", {
-        icon: "icons/RecordPlayer.svg",
-        tooltip: "Music Controls",
-        active: false,
-        color: "default",
-        async onClick() {
-            const track = getActiveTrack();
-            const dsCache = (await dataStore.get<Record<string, any>>(DATASTORE_LYRICS_KEY)) ?? {};
-            const cacheCount = Object.keys(dsCache).length;
-
-            if (track) {
-                const album = track.album ? `\nAlbum: ${track.album}` : "";
-                const trackLink = track.link ?? "";
-                const body = `Service: ${track.service}\nTrack: ${track.name}\nArtist: ${track.artist}${album}`
-                    + (trackLink ? `\nLink: ${trackLink}` : "")
-                    + (track.service === "Tidal" ? `\nState: ${track.isPlaying ? "Playing" : "Paused"} | Vol: ${tidalVolume}% | Shuffle: ${tidalShuffle ? "On" : "Off"}` : "")
-                    + `\nCached lyrics entries: ${cacheCount}`;
-                ui.modals.confirm({
-                    title: "Now Playing — Music Controls",
-                    body,
-                    confirmText: trackLink ? "Copy & Open Track" : "Copy Track Info",
-                    onConfirm() {
-                        const copyVal = trackLink || `${track.name} — ${track.artist}`;
-                        native.copyToClipboard?.(copyVal);
-                        if (trackLink) {
-                            const openTarget = track.service === "Tidal"
-                                ? trackLink.replace("http://www.tidal.com", "tidal://")
-                                : trackLink;
-                            native.openExternal?.(openTarget);
-                        }
-                        native.showToast?.(`Copied: ${copyVal}`, "success");
-                    },
-                });
-                return;
-            }
-
-            const lines = [
-                "No active listening presence detected.",
-                `Spotify controls: ${settings.store.showSpotifyControls ? "On" : "Off"} | Lyrics: ${settings.store.showSpotifyLyrics ? "On" : "Off"}`,
-                `Tidal controls: ${settings.store.showTidalControls ? "On" : "Off"} | Connected: ${tidalConnected ? "Yes" : "No"} (${settings.store.websocketURL})`,
-                `Lyrics cache entries: ${cacheCount}`,
-            ];
-            ui.modals.alert("Music Controls", lines.join("\n"));
-        },
-    });
-}
-
-function refreshMusicSlot(): void {
-    syncExternalPlayerState();
-    if (!removeSlot) return;
-    const track = getActiveTrack();
-    const tooltip = track
-        ? `${track.service}: ${track.name} — ${track.artist}`
-        : "Music Controls";
-    ui.userArea.update("music-controls", {
-        tooltip,
-        active: Boolean(track),
-        color: track ? "brand" : "default",
-    });
-}
-
 definePlugin({
     name: "MusicControls",
     description: "Music Controls and Lyrics for multiple services ",
@@ -823,10 +743,9 @@ definePlugin({
         styles.setEnabled(HOVER_STYLE_ID, Boolean(settings.store.hoverControls));
         await dataStore.delMany(["SpotifyLyricsCache", "SpotifyLyricsCacheNew"]);
         if (tidalDestroyed) return;
-        syncFallbackSlot();
         syncTidalConnection();
         syncLyricsLoop();
-        refreshMusicSlot();
+        syncExternalPlayerState();
     },
 
     stop() {
@@ -842,8 +761,6 @@ definePlugin({
         disconnectTidalWs();
         native.setMusicLyrics?.(null);
         native.setExternalMusicState?.(null);
-        removeSlot?.();
-        removeSlot = null;
         removeHoverStyle?.();
         removeHoverStyle = null;
         overrideProvider = null;
@@ -851,9 +768,9 @@ definePlugin({
     },
 
     gateway: {
-        READY() { refreshMusicSlot(); },
-        SESSIONS_REPLACE() { refreshMusicSlot(); },
-        PRESENCE_UPDATE() { refreshMusicSlot(); },
+        READY() { syncExternalPlayerState(); },
+        SESSIONS_REPLACE() { syncExternalPlayerState(); },
+        PRESENCE_UPDATE() { syncExternalPlayerState(); },
         "equicord:music-action"(payload: { action?: string }) {
             const act = String(payload?.action || "");
             if (!act || !tidalConnected) return;
@@ -869,11 +786,11 @@ definePlugin({
             } else if (act === "shuffle") {
                 tidalShuffle = !tidalShuffle;
                 sendTidalAction({ action: "setShuffleMode", shuffle: tidalShuffle });
-                refreshMusicSlot();
+                syncExternalPlayerState();
             } else if (act === "repeat") {
                 tidalRepeat = ((tidalRepeat + 1) % 3) as 0 | 1 | 2;
                 sendTidalAction({ action: "setRepeatMode", mode: tidalRepeat });
-                refreshMusicSlot();
+                syncExternalPlayerState();
             } else if (act.startsWith("seek:")) {
                 const pct = Number(act.slice("seek:".length));
                 if (Number.isFinite(pct) && tidalTrack?.durationMs) {

@@ -1,7 +1,5 @@
 const { OptionType, definePlugin, definePluginSettings, native, stores, ui } = equicord;
 
-const ACTIVE_CALL_BTN_ID = "vc-ignore-calls-active";
-
 const settings = definePluginSettings({
     permanentlyIgnoredUsers: {
         type: OptionType.STRING,
@@ -13,8 +11,6 @@ const settings = definePluginSettings({
 type Call = { channel_id: string; ringing?: string[]; ongoing_rings?: string[]; };
 const temporary = new Set<string>();
 const removers: (() => void)[] = [];
-let removeCallButton: (() => void) | null = null;
-let activeRingingChannelId: string | null = null;
 let self: string | undefined;
 
 function permanent(): Set<string> {
@@ -41,29 +37,6 @@ function isChannelIgnored(channelId: string): boolean {
         }
     }
     return false;
-}
-
-function clearActiveCallButton() {
-    removeCallButton?.();
-    removeCallButton = null;
-    activeRingingChannelId = null;
-}
-
-function showActiveCallButton(channelId: string) {
-    if (activeRingingChannelId === channelId && removeCallButton) return;
-    clearActiveCallButton();
-    activeRingingChannelId = channelId;
-    removeCallButton = ui.headerBar.add(ACTIVE_CALL_BTN_ID, {
-        location: "channeltoolbar",
-        icon: "icons/HeadphonesSlash.svg",
-        tooltip: "Ignore Incoming Call",
-        color: "danger",
-        onClick() {
-            temporary.add(channelId);
-            clearActiveCallButton();
-            native.showToast?.("Ignored incoming call for this channel until restart.", "info");
-        },
-    });
 }
 
 function intercept(call: Call) {
@@ -150,9 +123,6 @@ definePlugin({
                         if (item.duration === "permanent") {
                             settings.store.permanentlyIgnoredUsers = [...list].join(", ");
                         }
-                        if (ignored && activeRingingChannelId === id) {
-                            clearActiveCallButton();
-                        }
                         native.showToast?.(
                             ignored
                                 ? `${item.duration === "permanent" ? "Permanently" : "Temporarily"} ignoring calls for this channel.`
@@ -166,7 +136,6 @@ definePlugin({
     },
 
     stop() {
-        clearActiveCallButton();
         for (const remove of removers.splice(0)) remove();
         temporary.clear();
         self = undefined;
@@ -175,29 +144,6 @@ definePlugin({
     gateway: {
         READY(data: { user?: { id?: string; }; }) {
             if (data?.user?.id) self = String(data.user.id);
-            clearActiveCallButton();
-        },
-        CALL_CREATE(call: Call) {
-            const selfId = self || (stores.me()?.id ? String(stores.me()?.id) : undefined);
-            const id = call?.channel_id ? String(call.channel_id) : "";
-            if (selfId && id && Array.isArray(call.ringing) && call.ringing.includes(selfId) && !isChannelIgnored(id)) {
-                showActiveCallButton(id);
-            }
-        },
-        CALL_UPDATE(call: Call) {
-            const selfId = self || (stores.me()?.id ? String(stores.me()?.id) : undefined);
-            const id = call?.channel_id ? String(call.channel_id) : "";
-            if (!id) return;
-            const ringingMe = Boolean(selfId && Array.isArray(call.ringing) && call.ringing.includes(selfId));
-            if (ringingMe && !isChannelIgnored(id)) {
-                showActiveCallButton(id);
-            } else if (activeRingingChannelId === id) {
-                clearActiveCallButton();
-            }
-        },
-        CALL_DELETE(call: { channel_id?: string; }) {
-            const id = call?.channel_id ? String(call.channel_id) : "";
-            if (id && activeRingingChannelId === id) clearActiveCallButton();
         },
     },
 

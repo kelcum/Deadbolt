@@ -1,10 +1,9 @@
-const { OptionType, definePlugin, definePluginSettings, storage, ui, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, storage, native } = equicord;
 
 const FMT_KEY = "format";
 const DEFAULT_FMT = "{equicordIcon} Equicord {equicordVersion} ({equicordHash})";
 
 let formatError: string | null = null;
-let removeSlot: (() => void) | null = null;
 
 function formatBanner(template: string): string {
     const info = native.getDebugInfo?.();
@@ -32,15 +31,6 @@ function formatBanner(template: string): string {
         .replace(/\{os\}/g, info?.os || "unknown")
         .replace(/\{arch\}/g, info?.arch || "unknown")
         .replace(/\\n|\{newline\}/g, "\n");
-}
-
-function updateBannerSlot(): void {
-    if (!removeSlot) return;
-    const rendered = formatBanner(storage.get<string>(FMT_KEY, DEFAULT_FMT));
-    ui.headerBar.update("discord-dev-banner", {
-        label: rendered.replace(/\n+/g, " | "),
-        tooltip: rendered,
-    });
 }
 
 const settings = definePluginSettings({
@@ -97,7 +87,6 @@ const settings = definePluginSettings({
                 }
                 formatError = null;
                 storage.set(FMT_KEY, next);
-                updateBannerSlot();
             }
         },
     },
@@ -113,20 +102,7 @@ definePlugin({
     ],
     settings,
 
-    start() {
-        const rendered = formatBanner(storage.get<string>(FMT_KEY, DEFAULT_FMT));
-        removeSlot = ui.headerBar.add("discord-dev-banner", {
-            location: "channeltoolbar",
-            icon: "icons/Bug.svg",
-            label: rendered.replace(/\n+/g, " | "),
-            tooltip: rendered,
-            color: "muted",
-        });
-    },
-
     stop() {
-        removeSlot?.();
-        removeSlot = null;
         formatError = null;
     },
 });

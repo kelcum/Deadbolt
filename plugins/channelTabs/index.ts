@@ -81,16 +81,13 @@ const ANIMATION_KEYS = [
 
 let highestTabId = 1;
 let openTabs: TabEntry[] = [];
-let closedTabs: TabEntry[] = [];
 let openTabHistory: number[] = [];
 let selectedTabId: number | undefined;
 let presetTabsByAccount: Record<string, TabEntry[]> = {};
 let unreadStates = new Map<string, ChannelUnreadState>();
 let unreadFallbacks: Record<string, Record<string, number>> = {};
 let expandedFolders = new Set<number>();
-let bookmarkSearchQuery = "";
 let keybindError: string | null = null;
-let tabBarOpen = false;
 let isViewingViaBookmark = false;
 let runId = 0;
 
@@ -138,16 +135,6 @@ function getBookmarks(): BookmarkItem[] {
     return Array.isArray(list) ? list : [];
 }
 
-function setAccountBookmarks(items: BookmarkItem[]): void {
-    const key = accountKey();
-    const all = (settings.store.bookmarks && typeof settings.store.bookmarks === "object")
-        ? { ...settings.store.bookmarks }
-        : {};
-    all[key] = items;
-    settings.store.bookmarks = all;
-    updateBar();
-}
-
 function getNotificationBadge(channelIds: string[]): { text: string | null; hasMention: boolean; } {
     let mentionCount = 0;
     let unreadCount = 0;
@@ -190,41 +177,6 @@ function persistUnreadFallbacks(): void {
     void dataStore.set(UNREAD_FALLBACKS_KEY, unreadFallbacks).catch(() => {});
 }
 
-function toggleBookmark(cid: string): { entry: BookmarkEntry; added: boolean; } {
-    const ch = stores.channel(cid);
-    const guildId = ch?.guild_id ? String(ch.guild_id) : null;
-    const name = resolveChannelName(cid);
-    const current = getBookmarks().slice();
-    const entry: BookmarkEntry = { channelId: cid, guildId, name };
-
-    const flatIdx = current.findIndex(item => !isBookmarkFolder(item) && item.channelId === cid);
-    if (flatIdx !== -1) {
-        current.splice(flatIdx, 1);
-        setAccountBookmarks(current);
-        return { entry, added: false };
-    }
-
-    for (let i = 0; i < current.length; i++) {
-        const item = current[i];
-        if (isBookmarkFolder(item)) {
-            const childIdx = item.bookmarks.findIndex(b => b.channelId === cid);
-            if (childIdx !== -1) {
-                const updatedFolder: BookmarkFolderEntry = {
-                    ...item,
-                    bookmarks: item.bookmarks.filter((_, idx) => idx !== childIdx),
-                };
-                current[i] = updatedFolder;
-                setAccountBookmarks(current);
-                return { entry, added: false };
-            }
-        }
-    }
-
-    current.push(entry);
-    setAccountBookmarks(current);
-    return { entry, added: true };
-}
-
 function selectTabById(id: number): void {
     const tab = openTabs.find(t => t.id === id);
     if (!tab) return;
@@ -244,7 +196,6 @@ function persistTabs(): void {
         ...(old ?? {}),
         [key]: snapshot,
     })).catch(error => equicord.log.warn("Could not save channel tabs", error));
-    updateBar();
 }
 
 function savePresetTabs(): void {
@@ -255,7 +206,6 @@ function savePresetTabs(): void {
         equicord.log.warn("Could not save preset tabs", error);
     });
     native.showToast?.(`Saved ${snapshot.length} startup preset tab(s).`, "success");
-    updateBar();
 }
 
 function openChannelTab(
@@ -283,7 +233,6 @@ function openChannelTab(
             existingServerTab.compact = compact;
             if (opts?.switchToTab) selectTabById(existingServerTab.id);
             if (save) persistTabs();
-            else updateBar();
             return { entry: existingServerTab, added: false };
         }
     }
@@ -291,7 +240,6 @@ function openChannelTab(
     const existing = openTabs.find(t => t.channelId === cid && (t.guildId || "@me") === (guildId || "@me"));
     if (existing && !opts?.bypassOneTabPerServer) {
         if (opts?.switchToTab) selectTabById(existing.id);
-        updateBar();
         return { entry: existing, added: false };
     }
 
@@ -306,7 +254,6 @@ function openChannelTab(
             current.compact = compact;
             if (opts?.switchToTab) selectTabById(current.id);
             if (save) persistTabs();
-            else updateBar();
             return { entry: current, added: false };
         }
     }
@@ -324,7 +271,6 @@ function openChannelTab(
         selectTabById(entry.id);
     }
     if (save) persistTabs();
-    else updateBar();
     return { entry, added: true };
 }
 
@@ -348,14 +294,12 @@ function visitTab(tab: TabEntry | BookmarkEntry, updateSelection = true, isBookm
     } else if (updateSelection && "id" in tab) {
         selectTabById(tab.id);
     }
-    updateBar();
 }
 
 function closeTabById(id: number): boolean {
     const idx = openTabs.findIndex(t => t.id === id);
     if (idx === -1) return false;
-    const [removed] = openTabs.splice(idx, 1);
-    if (removed) closedTabs.push(removed);
+    openTabs.splice(idx, 1);
 
     if (selectedTabId === id) {
         let nextId: number | undefined;
@@ -374,25 +318,6 @@ function closeTabById(id: number): boolean {
     }
     persistTabs();
     return true;
-}
-
-function reopenClosedTab(): TabEntry | undefined {
-    const last = closedTabs.pop();
-    if (!last) return undefined;
-    const { entry } = openChannelTab(last.channelId, {
-        switchToTab: true,
-        compact: last.compact,
-        bypassOneTabPerServer: true,
-    });
-    return entry;
-}
-
-function toggleCompactTab(id: number): TabEntry | undefined {
-    const tab = openTabs.find(t => t.id === id);
-    if (!tab) return undefined;
-    tab.compact = !tab.compact;
-    persistTabs();
-    return tab;
 }
 
 function formatTabLabel(tab: TabEntry, index: number): string {
@@ -430,8 +355,8 @@ const settings = definePluginSettings({
         hidden: true,
     },
     showStatusIndicators: { description: "Show status indicators for DM's", type: OptionType.BOOLEAN, default: true },
-    showBookmarkBar: { description: "", type: OptionType.BOOLEAN, default: true, onChange: () => updateBar() },
-    bookmarkNotificationDot: { description: "Show notification dot for bookmarks", type: OptionType.BOOLEAN, default: true, onChange: () => updateBar() },
+    showBookmarkBar: { description: "", type: OptionType.BOOLEAN, default: true },
+    bookmarkNotificationDot: { description: "Show notification dot for bookmarks", type: OptionType.BOOLEAN, default: true },
     persistUnreadCountFallback: { description: "Persist unread badge fallbacks across reloads for tabs and bookmarks", type: OptionType.BOOLEAN, default: true, restartNeeded: false },
     widerTabsAndBookmarks: { description: "Extend the length of tabs and bookmarks for larger monitors", type: OptionType.BOOLEAN, default: false, restartNeeded: false },
     tabWidthScale: { type: OptionType.NUMBER, description: "Tab width scale (percentage) - adjustable by dragging tab edges", default: 100, hidden: true, restartNeeded: false },
@@ -467,7 +392,7 @@ const settings = definePluginSettings({
     newTabKeybind: { type: OptionType.STRING, description: "Keyboard shortcut to open a new tab", default: "CTRL+T", hidden: true },
     cycleTabForwardKeybind: { type: OptionType.STRING, description: "Keyboard shortcut to cycle to the next tab", default: "CTRL+TAB", hidden: true },
     cycleTabBackwardKeybind: { type: OptionType.STRING, description: "Keyboard shortcut to cycle to the previous tab", default: "CTRL+SHIFT+TAB", hidden: true },
-    showTabNumbers: { type: OptionType.BOOLEAN, description: "Show numbered badges on tabs to indicate keyboard shortcuts", default: false, restartNeeded: false, onChange: () => updateBar() },
+    showTabNumbers: { type: OptionType.BOOLEAN, description: "Show numbered badges on tabs to indicate keyboard shortcuts", default: false, restartNeeded: false },
     tabNumberPosition: {
         type: OptionType.SELECT,
         description: "Where to display the numbered badge on tabs",
@@ -476,7 +401,6 @@ const settings = definePluginSettings({
             { label: "Right side (after content)", value: "right" },
         ],
         restartNeeded: false,
-        onChange: () => updateBar(),
     },
     animations: {
         type: OptionType.COMPONENT,
@@ -716,7 +640,7 @@ function renderTabSetPreview(): Equicord.UiNode {
                 ],
             },
             { type: "divider" },
-            tabBarNode(false),
+            tabBarNode(),
         ],
     };
 }
@@ -724,13 +648,11 @@ function renderTabSetPreview(): Equicord.UiNode {
 function renderBookmarkRow(): Equicord.UiNode | null {
     if (!settings.store.showBookmarkBar) return null;
     const bookmarks = getBookmarks();
-    const q = bookmarkSearchQuery.trim().toLowerCase();
     const showDots = Boolean(settings.store.bookmarkNotificationDot);
     const items: Equicord.UiNode[] = [];
 
     bookmarks.forEach((item, index) => {
         if (!isBookmarkFolder(item)) {
-            if (q && !item.name.toLowerCase().includes(q)) return;
             const badge = showDots ? getNotificationBadge([item.channelId]) : { text: null, hasMention: false };
             items.push({
                 type: "button",
@@ -745,11 +667,7 @@ function renderBookmarkRow(): Equicord.UiNode | null {
             return;
         }
 
-        const folderMatches = q ? item.name.toLowerCase().includes(q) : false;
-        const visibleChildren = item.bookmarks.filter(b => !q || folderMatches || b.name.toLowerCase().includes(q));
-        if (q && !folderMatches && visibleChildren.length === 0) return;
-
-        const isOpen = q ? visibleChildren.length > 0 : expandedFolders.has(index);
+        const isOpen = expandedFolders.has(index);
         const folderBadge = showDots
             ? getNotificationBadge(item.bookmarks.map(b => b.channelId))
             : { text: null, hasMention: false };
@@ -767,7 +685,7 @@ function renderBookmarkRow(): Equicord.UiNode | null {
         });
 
         if (isOpen) {
-            visibleChildren.forEach((child, childIdx) => {
+            item.bookmarks.forEach((child, childIdx) => {
                 const badge = showDots ? getNotificationBadge([child.channelId]) : { text: null, hasMention: false };
                 items.push({
                     type: "button",
@@ -783,14 +701,11 @@ function renderBookmarkRow(): Equicord.UiNode | null {
         }
     });
 
-    if (items.length === 0 && !q) return null;
-    if (items.length === 0) {
-        return { type: "text", text: `No bookmarks matching "${bookmarkSearchQuery}".`, color: "muted", size: 12 };
-    }
+    if (items.length === 0) return null;
     return { type: "row", gap: 4, wrap: true, children: items };
 }
 
-function tabBarNode(includeControls: boolean): Equicord.UiNode {
+function tabBarNode(): Equicord.UiNode {
     const selected = getSelectedTab();
     const tabButtons: Equicord.UiNode[] = openTabs.length
         ? openTabs.map((tab, index) => {
@@ -808,52 +723,17 @@ function tabBarNode(includeControls: boolean): Equicord.UiNode {
         })
         : [{ type: "text", text: "No open channel tabs.", color: "muted", size: 12 }];
 
-    if (includeControls) {
-        tabButtons.push(
-            { type: "button", id: "add-tab", label: "Add Current", icon: "icons/PlusSmall.svg", action: "add", size: "small" },
-        );
-        if (selected) {
-            tabButtons.push(
-                { type: "button", id: "compact-tab", label: selected.compact ? "Expand" : "Compact", icon: "icons/WindowTopOutline.svg", action: "compact", size: "small" },
-                { type: "button", id: "close-tab", label: "Close", icon: "icons/XSmall.svg", action: "close", variant: "danger_secondary", size: "small" },
-            );
-        }
-        if (closedTabs.length > 0) {
-            tabButtons.push(
-                { type: "button", id: "reopen-tab", label: "Reopen", icon: "icons/Undo.svg", action: "reopen", size: "small" },
-            );
-        }
-        tabButtons.push(
-            { type: "button", id: "bookmark-tab", label: "Bookmark", icon: "icons/Star.svg", action: "bookmark", size: "small" },
-            { type: "button", id: "hide-tab-bar", label: "Hide", action: "hide", size: "small" },
-        );
-    } else if (selected) {
+    if (selected) {
         tabButtons.push(
             { type: "button", id: "close-tab", label: "Close Selected Tab", icon: "icons/XSmall.svg", action: "close", variant: "danger_secondary", size: "small" },
         );
     }
 
     const rows: Equicord.UiNode[] = [{ type: "row", gap: 4, wrap: true, children: tabButtons }];
-    if (includeControls && settings.store.showBookmarkBar && getBookmarks().length > 0) {
-        rows.push({
-            type: "input",
-            id: "bookmark-search",
-            value: bookmarkSearchQuery,
-            placeholder: "Search bookmarks",
-            action: "bmsearch",
-        });
-    }
     const bookmarkRow = renderBookmarkRow();
     if (bookmarkRow) rows.push(bookmarkRow);
 
     return rows.length === 1 ? rows[0] : { type: "stack", gap: 4, children: rows };
-}
-
-function updateBar(): void {
-    ui.headerBar.update("channel-tabs-bar", {
-        active: tabBarOpen,
-        node: tabBarOpen ? tabBarNode(true) : undefined,
-    });
 }
 
 function findBookmarkByChannelId(channelId: string): BookmarkEntry | undefined {
@@ -869,35 +749,17 @@ function findBookmarkByChannelId(channelId: string): BookmarkEntry | undefined {
 }
 
 function handleTabAction(action: string, valueOrChannelId?: string): void {
-    if (action === "hide") {
-        tabBarOpen = false;
-    } else if (action === "save-preset") {
+    if (action === "save-preset") {
         savePresetTabs();
         return;
-    } else if (action === "add" && valueOrChannelId) {
-        openChannelTab(valueOrChannelId, { switchToTab: true });
     } else if (action === "close" && selectedTabId !== undefined) {
         closeTabById(selectedTabId);
         return;
-    } else if (action === "reopen") {
-        reopenClosedTab();
-        return;
-    } else if (action === "compact" && selectedTabId !== undefined) {
-        toggleCompactTab(selectedTabId);
-        return;
-    } else if (action === "bmsearch") {
-        bookmarkSearchQuery = valueOrChannelId ?? "";
     } else if (action.startsWith("togglefolder:")) {
         const idx = Number(action.slice(13));
         if (Number.isInteger(idx) && idx >= 0) {
             if (expandedFolders.has(idx)) expandedFolders.delete(idx);
             else expandedFolders.add(idx);
-        }
-    } else if (action === "bookmark") {
-        const target = valueOrChannelId || getSelectedTab()?.channelId;
-        if (target) {
-            const { entry, added } = toggleBookmark(target);
-            native.showToast?.(`${added ? "Bookmarked" : "Removed bookmark for"} #${entry.name}.`, "info");
         }
     } else if (action.startsWith("visit:")) {
         const key = action.slice(6);
@@ -909,7 +771,6 @@ function handleTabAction(action: string, valueOrChannelId?: string): void {
         if (bm) visitTab(bm, !settings.store.bookmarksIndependentFromTabs, true);
         return;
     }
-    updateBar();
 }
 
 function openFromContext(event: Equicord.UiClickEvent): void {
@@ -1002,7 +863,6 @@ async function hydrateFromStorage(expectedRun: number): Promise<void> {
     }
 
     if (selectedTabId !== undefined) openTabHistory = [selectedTabId];
-    updateBar();
 }
 
 definePlugin({
@@ -1024,25 +884,6 @@ definePlugin({
         const myRun = ++runId;
         const menuTargets = ["channel-context", "channel-mention-context", "gdm-context", "user-context"] as const;
         cleanups.push(
-            ui.headerBar.add("channel-tabs-bar", {
-                location: "channeltoolbar",
-                icon: "icons/PanelOpen.svg",
-                label: "Channel Tabs",
-                tooltip: "Channel Tabs",
-                active: tabBarOpen,
-                onClick({ action, value, channelId }) {
-                    if (action) {
-                        handleTabAction(action, value ?? channelId);
-                    } else {
-                        if (channelId) {
-                            const existing = openTabs.find(tab => tab.channelId === channelId);
-                            if (existing) selectedTabId = existing.id;
-                        }
-                        tabBarOpen = !tabBarOpen;
-                        updateBar();
-                    }
-                },
-            }),
             ...menuTargets.map(navId =>
                 ui.contextMenus.add(navId, {
                     icon: "icons/ChannelListPlus.svg",
@@ -1059,15 +900,12 @@ definePlugin({
     stop() {
         runId++;
         while (cleanups.length) cleanups.pop()?.();
-        tabBarOpen = false;
         isViewingViaBookmark = false;
         selectedTabId = undefined;
         openTabs = [];
-        closedTabs = [];
         openTabHistory = [];
         unreadStates.clear();
         expandedFolders.clear();
-        bookmarkSearchQuery = "";
         keybindError = null;
     },
 
@@ -1088,7 +926,6 @@ definePlugin({
                     }
                 }
                 persistUnreadFallbacks();
-                if (tabBarOpen) updateBar();
             }
         },
         MESSAGE_CREATE(msg: Record<string, any>) {
@@ -1109,14 +946,12 @@ definePlugin({
                 unreadCount: prev.unreadCount + 1,
             });
             persistUnreadFallbacks();
-            if (tabBarOpen) updateBar();
         },
         MESSAGE_ACK(data: { channel_id?: string; }) {
             const cid = typeof data?.channel_id === "string" ? data.channel_id : "";
             if (!cid || !unreadStates.has(cid)) return;
             unreadStates.set(cid, { channelId: cid, hasUnread: false, mentionCount: 0, unreadCount: 0 });
             persistUnreadFallbacks();
-            if (tabBarOpen) updateBar();
         },
     },
 });

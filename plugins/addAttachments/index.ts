@@ -38,23 +38,9 @@ async function resolveTargetMessage(event: Equicord.UiClickEvent): Promise<{ cha
     const channelId = event.channelId;
     if (!channelId) return null;
 
-    const meId = stores.me()?.id;
-    let messageId = event.messageId;
-    let msg = messageId ? await getContextMessage({ channelId, messageId }) : undefined;
-
-    if (!msg && !messageId && meId) {
-        const recent = stores.messages(channelId, 25);
-        for (let i = recent.length - 1; i >= 0; i--) {
-            if (String(recent[i]?.author?.id ?? "") === String(meId)) {
-                msg = recent[i];
-                messageId = String(msg.id ?? "");
-                break;
-            }
-        }
-    }
-
+    const { messageId } = event;
     if (!messageId) return null;
-    return { channelId, messageId, msg };
+    return { channelId, messageId, msg: await getContextMessage({ channelId, messageId }) };
 }
 
 async function handleAddAttachments(event: Equicord.UiClickEvent): Promise<void> {
@@ -128,15 +114,6 @@ definePlugin({
     start() {
         cleanups.push(
             ui.messagePopover.add("add-attachments", {
-                icon: "icons/Upload.svg",
-                tooltip: "Add Attachments",
-                label: "Add Attachments",
-                color: "default",
-                onClick(event) {
-                    void handleAddAttachments(event);
-                },
-            }),
-            ui.chatButtons.add("add-attachments", {
                 icon: "icons/Upload.svg",
                 tooltip: "Add Attachments",
                 label: "Add Attachments",
