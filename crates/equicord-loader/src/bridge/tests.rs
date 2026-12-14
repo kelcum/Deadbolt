@@ -8139,3 +8139,100 @@ fn cloud_calls_answer_the_plugin_when_they_end() {
         json!({ "secret": "hush", "auth": "aHVzaDo0Mg==", "pulled": false, "after": "none" })
     );
 }
+
+#[test]
+fn a_pull_without_force_takes_only_what_is_new() {
+    let mut rig = Rig::new();
+    crate::api::rest::set_test_mock(Some(|request: &Value| {
+        let sync = request["path"] != "/users/@me";
+        let new = request["body"]["client_manifest"].as_array().is_some_and(Vec::is_empty);
+        let text = if sync {
+            let downloads = if new {
+                json!([{ "key": "settings", "value": "e30=" }])
+            } else {
+                json!([])
+            };
+            json!({ "downloads": downloads, "server_manifest": [{ "key": "settings", "version": 1 }] }).to_string()
+        } else {
+            r#"{"id":"43"}"#.to_owned()
+        };
+        Ok(crate::api::rest::Response {
+            status: 200,
+            text,
+            bytes: Vec::new(),
+            headers: Default::default(),
+        })
+    }));
+    std::fs::create_dir_all(rig.home.join("settings")).unwrap();
+    std::fs::write(
+        rig.home.join("settings").join("cloud.json"),
+        r#"{"secrets":{"https://cloud.equicord.org:43":"hush"}}"#,
+    )
+    .unwrap();
+    rig.load(
+        "TestPull",
+        r#"
+        const { settingsSync } = equicord;
+        equicord.definePlugin({ async start() {
+            const first = await settingsSync.getCloudSettings(false);
+            const again = await settingsSync.getCloudSettings();
+            const forced = await settingsSync.getCloudSettings(false, true);
+            equicord.storage.set("out", { first, again, forced });
+        } });
+        "#,
+    );
+    for _ in 0..8 {
+        rig.pump();
+    }
+    crate::api::rest::clear_test_mock();
+    assert_eq!(
+        rig.storage("TestPull")["out"],
+        json!({ "first": true, "again": false, "forced": true })
+    );
+    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap();
+    let toasts: Vec<&str> = log.lines().filter(|line| line.contains("notification[")).collect();
+    assert_eq!(toasts.len(), 1, "{toasts:?}");
+    assert!(toasts[0].contains("up to date"), "{toasts:?}");
+}
+
+#[test]
+fn an_old_backend_keeps_newer_local_settings_without_force() {
+    let mut rig = Rig::new();
+    crate::api::rest::set_test_mock(Some(|request: &Value| {
+        Ok(crate::api::rest::Response {
+            status: 200,
+            text: r#"{"id":"44"}"#.to_owned(),
+            bytes: miniz_oxide::deflate::compress_to_vec(br#"{"settings":{}}"#, 6),
+            headers: [("etag".to_owned(), "1".to_owned())]
+                .into_iter()
+                .filter(|_| request["path"] != "/users/@me")
+                .collect(),
+        })
+    }));
+    settings_model::put("plugins.TestOldPull.touched", json!(true));
+    std::fs::create_dir_all(rig.home.join("settings")).unwrap();
+    std::fs::write(
+        rig.home.join("settings").join("cloud.json"),
+        r#"{"secrets":{"https://cloud.equicord.org:44":"hush"},"versions":{"https://cloud.equicord.org":"v1"}}"#,
+    )
+    .unwrap();
+    rig.load(
+        "TestOldPull",
+        r#"
+        const { settingsSync } = equicord;
+        equicord.definePlugin({ async start() {
+            const kept = await settingsSync.getCloudSettings(false);
+            const forced = await settingsSync.getCloudSettings(false, true);
+            equicord.storage.set("out", { kept, forced });
+        } });
+        "#,
+    );
+    for _ in 0..8 {
+        rig.pump();
+    }
+    crate::api::rest::clear_test_mock();
+    assert_eq!(
+        rig.storage("TestOldPull")["out"],
+        json!({ "kept": false, "forced": true })
+    );
+}

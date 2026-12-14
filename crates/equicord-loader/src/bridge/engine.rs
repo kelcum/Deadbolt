@@ -680,9 +680,9 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     let owner = name.to_owned();
     host.set(
         "cloudRequest",
-        Function::new(ctx.clone(), move |op: String, id: u32| {
+        Function::new(ctx.clone(), move |op: String, id: u32, quiet: bool, force: bool| {
             let plugin = owner.clone();
-            crate::plugin_api::settings_sync::request(&op, move |value| {
+            crate::plugin_api::settings_sync::request(&op, quiet, force, move |value| {
                 super::send(Task::Settled {
                     plugin,
                     id,

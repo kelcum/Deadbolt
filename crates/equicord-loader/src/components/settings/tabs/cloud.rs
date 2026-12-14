@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -94,6 +94,7 @@ static ENABLING: AtomicBool = AtomicBool::new(false);
 type Waiter = Box<dyn FnOnce(bool) + Send>;
 static WAITER: Mutex<Option<Waiter>> = Mutex::new(None);
 static APPLIED: AtomicBool = AtomicBool::new(false);
+static QUIET: AtomicBool = AtomicBool::new(false);
 static USER: Mutex<Option<String>> = Mutex::new(None);
 // Counts every click that turns integration off or changes the backend, so a
 // setup started before it cannot turn integration on afterwards.
@@ -102,15 +103,28 @@ static SETUP: AtomicUsize = AtomicUsize::new(0);
 static FILE: Mutex<()> = Mutex::new(());
 
 fn report(status: String) {
+    notifications::show(status.clone());
+    settle(status);
+}
+
+// A success or nothing new, which a caller that asked for quiet is not notified of.
+fn inform(status: String) {
+    if !QUIET.load(Ordering::Acquire) {
+        notifications::show(status.clone());
+    }
+    settle(status);
+}
+
+fn settle(status: String) {
     log(&format!("cloud: {status}"));
     if let Ok(mut slot) = STATUS.lock() {
-        *slot = Some(status.clone());
+        *slot = Some(status);
     }
-    notifications::show(status);
     finish();
 }
 
 fn finish() {
+    QUIET.store(false, Ordering::Release);
     ENABLING.store(false, Ordering::Release);
     BUSY.store(false, Ordering::Release);
     let waiter = WAITER.lock().unwrap_or_else(|err| err.into_inner()).take();
@@ -191,7 +205,7 @@ fn state() -> Value {
 // the writes into it always find an object.
 fn usable(read: Option<Value>) -> Value {
     let mut state = read.filter(Value::is_object).unwrap_or_else(|| json!({}));
-    for key in ["secrets", "versions"] {
+    for key in ["secrets", "versions", "manifests"] {
         if !state[key].is_object() {
             state[key] = json!({});
         }
@@ -221,8 +235,11 @@ fn brief(text: &str) -> &str {
 
 fn forget(id: &str) {
     save(|state| {
-        if let Some(secrets) = state["secrets"].as_object_mut() {
-            secrets.remove(&format!("{}:{id}", base()));
+        let account = format!("{}:{id}", base());
+        for key in ["secrets", "manifests"] {
+            if let Some(entries) = state[key].as_object_mut() {
+                entries.remove(&account);
+            }
         }
     });
 }
@@ -474,7 +491,7 @@ fn sync_v2(
     base: String,
     auth: String,
     body: Value,
-    fallback: fn(String, String),
+    fallback: impl FnOnce(String, String) + Send + 'static,
     done: impl FnOnce(Value) + Send + 'static,
 ) {
     let request = json!({
@@ -689,14 +706,15 @@ fn push() {
         if let Err(unknown) = settings_model::known() {
             return report(unknown.to_owned());
         }
-        authorized(|base, _, auth| match v1(&base) {
+        authorized(|base, id, auth| match v1(&base) {
             true => push_v1(base, auth),
-            false => push_v2(base, auth),
+            false => push_v2(base, id, auth),
         });
     }
 }
 
-fn push_v2(base: String, auth: String) {
+fn push_v2(base: String, id: String, auth: String) {
+    let account = format!("{base}:{id}");
     let body = json!({ "client_manifest": [], "uploads": [] });
     sync_v2(base.clone(), auth.clone(), body, push_v1, move |response| {
         let mut settings = match downloaded(&response) {
@@ -723,12 +741,30 @@ fn push_v2(base: String, auth: String) {
                 "value": encode(quick_css.as_bytes()),
             }));
         }
+        let sent: Vec<Value> = uploads.iter().map(|upload| upload["key"].clone()).collect();
         let body = json!({
             "client_manifest": response["server_manifest"],
             "uploads": uploads,
         });
-        call("POST", format!("{base}/v2/sync"), auth, Some(body), |response| {
-            report(failure(&response).unwrap_or_else(|| "Synchronized settings to the cloud.".to_owned()));
+        call("POST", format!("{base}/v2/sync"), auth, Some(body), move |response| {
+            if let Some(failure) = failure(&response) {
+                return report(failure);
+            }
+            save(|state| {
+                let seen = &mut state["manifests"][&account];
+                let mut entries = seen.as_array().cloned().unwrap_or_default();
+                entries.retain(|entry| !sent.contains(&entry["key"]));
+                entries.extend(
+                    response["server_manifest"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|entry| sent.contains(&entry["key"]))
+                        .cloned(),
+                );
+                *seen = Value::from(entries);
+            });
+            inform("Synchronized settings to the cloud.".to_owned());
         });
     });
 }
@@ -781,71 +817,102 @@ fn push_v1(base: String, auth: String) {
                 if let Some(written) = json(&response)["written"].as_u64() {
                     save(|state| state["written"] = Value::from(written));
                 }
-                report("Synchronized settings to the cloud.".to_owned());
+                inform("Synchronized settings to the cloud.".to_owned());
             })
         });
     });
 }
 
 fn pull() {
+    pull_since(true);
+}
+
+// Without force, what this device already synced stays, and so do settings changed after the cloud's.
+fn pull_since(force: bool) {
     if begin() {
-        authorized(|base, _, auth| match v1(&base) {
-            true => pull_v1(base, auth),
-            false => pull_v2(base, auth),
+        authorized(move |base, id, auth| match v1(&base) {
+            true => pull_v1(base, auth, force),
+            false => pull_v2(base, id, auth, force),
         });
     }
 }
 
-fn pull_v2(base: String, auth: String) {
-    let body = json!({ "client_manifest": [], "uploads": [] });
-    sync_v2(base, auth, body, pull_v1, |response| {
+fn pull_v2(base: String, id: String, auth: String, force: bool) {
+    let account = format!("{base}:{id}");
+    let seen = match force {
+        true => Vec::new(),
+        false => state()["manifests"][&account].as_array().cloned().unwrap_or_default(),
+    };
+    let body = json!({ "client_manifest": seen, "uploads": [] });
+    let fallback = move |base, auth| pull_v1(base, auth, force);
+    sync_v2(base, auth, body, fallback, move |response| {
         if let Some(failure) = failure(&response) {
             return report(failure);
         }
         APPLYING_PULL.store(true, Ordering::Release);
-        let message = match downloaded(&response) {
-            Download::Unreadable => "The cloud sent settings that could not be read.".to_owned(),
+        let outcome = match downloaded(&response) {
+            Download::Unreadable => Err("The cloud sent settings that could not be read.".to_owned()),
             Download::Missing => {
                 let ds_count = apply_datastore_downloads(&response);
+                let in_cloud = response["server_manifest"]
+                    .as_array()
+                    .is_some_and(|entries| entries.iter().any(|entry| entry["key"] == "settings"));
                 if ds_count > 0 {
                     APPLIED.store(true, Ordering::Release);
-                    format!("Imported {ds_count} DataStore entries from the cloud.")
+                    Ok(format!("Imported {ds_count} DataStore entries from the cloud."))
+                } else if in_cloud {
+                    Ok("Your settings are up to date.".to_owned())
                 } else {
-                    "There are no settings in the cloud.".to_owned()
+                    Ok("There are no settings in the cloud.".to_owned())
                 }
             }
             Download::Settings(settings) => match settings_model::import(&settings, keys(Some(&settings))) {
                 Ok(count) => {
                     APPLIED.store(true, Ordering::Release);
                     let ds_count = apply_datastore_downloads(&response);
-                    match ds_count {
+                    Ok(match ds_count {
                         0 => format!("Imported {count} settings from the cloud."),
                         ds => format!("Imported {count} settings and {ds} DataStore entries from the cloud."),
-                    }
+                    })
                 }
-                Err(err) => format!("Import failed: {err}."),
+                Err(err) => Err(format!("Import failed: {err}.")),
             },
         };
         APPLYING_PULL.store(false, Ordering::Release);
-        report(message);
+        match outcome {
+            Ok(message) => {
+                save(|state| state["manifests"][&account] = response["server_manifest"].clone());
+                inform(message);
+            }
+            Err(message) => report(message),
+        }
     });
 }
 
-fn pull_v1(base: String, auth: String) {
+fn pull_v1(base: String, auth: String, force: bool) {
     let written = state()["written"].as_u64().unwrap_or(0).to_string();
     let request = json!({
         "method": "GET",
         "path": format!("{base}/v1/settings"),
         "headers": { "Authorization": auth, "Accept": "application/octet-stream", "If-None-Match": written },
     });
-    rest::external(&request, |result| match result {
-        Ok(response) if response.status == 404 => report("There are no settings in the cloud.".to_owned()),
-        Ok(response) if response.status == 304 => report("Your settings are up to date.".to_owned()),
+    rest::external(&request, move |result| match result {
+        Ok(response) if response.status == 404 => inform("There are no settings in the cloud.".to_owned()),
+        Ok(response) if response.status == 304 => inform("Your settings are up to date.".to_owned()),
         result => answer(result, |response| {
             let Some(settings) = inflated(&response.bytes) else {
                 return report("The cloud sent settings that could not be read.".to_owned());
             };
-            if let Some(written) = response.headers.get("etag").and_then(|etag| etag.parse::<u64>().ok()) {
+            let written = response.headers.get("etag").and_then(|etag| etag.parse::<u64>().ok());
+            let changed = std::fs::metadata(home().join("settings").join("settings.json"))
+                .and_then(|file| file.modified())
+                .ok()
+                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |since| since.as_millis() as u64);
+            if !force && written.is_some_and(|written| written < changed) {
+                return inform("Your local settings are newer than the cloud ones.".to_owned());
+            }
+            if let Some(written) = written {
                 save(|state| state["written"] = Value::from(written));
             }
             APPLYING_PULL.store(true, Ordering::Release);
@@ -860,10 +927,10 @@ fn pull_v1(base: String, auth: String) {
             }
             APPLYING_PULL.store(false, Ordering::Release);
             APPLIED.store(res.is_ok(), Ordering::Release);
-            report(match res {
-                Ok(count) => format!("Imported {count} settings from the cloud."),
-                Err(err) => format!("Import failed: {err}."),
-            });
+            match res {
+                Ok(count) => inform(format!("Imported {count} settings from the cloud.")),
+                Err(err) => report(format!("Import failed: {err}.")),
+            }
         }),
     });
 }
@@ -921,10 +988,11 @@ pub fn status() -> Value {
 }
 
 // done hears whether a pull applied anything, once the operation has ended. Another one running answers false at once.
-pub fn run(op: &str, done: impl FnOnce(bool) + Send + 'static) {
+pub fn run(op: &str, quiet: bool, force: bool, done: impl FnOnce(bool) + Send + 'static) {
     let start: fn() = match op {
         "push" => push,
-        "pull" => pull,
+        "pull" if force => pull,
+        "pull" => || pull_since(false),
         "delete" => delete_settings,
         "erase" => erase,
         "authorize" => || enable(AUTHENTICATED, true),
@@ -943,6 +1011,7 @@ pub fn run(op: &str, done: impl FnOnce(bool) + Send + 'static) {
         return done(false);
     }
     APPLIED.store(false, Ordering::Release);
+    QUIET.store(quiet, Ordering::Release);
     *WAITER.lock().unwrap_or_else(|err| err.into_inner()) = Some(Box::new(done));
     start();
     if !BUSY.load(Ordering::Acquire) {
@@ -977,7 +1046,8 @@ fn delete_settings() {
     if !begin() {
         return;
     }
-    authorized(|base, _, auth| {
+    authorized(|base, id, auth| {
+        save(|state| state["manifests"][format!("{base}:{id}")] = Value::Null);
         if v1(&base) {
             return call("DELETE", format!("{base}/v1/settings"), auth, None, |_| {
                 save(|state| state["written"] = Value::from(0));
@@ -1417,17 +1487,16 @@ mod tests {
 
     #[test]
     fn a_state_file_of_another_shape_reads_as_empty_where_it_is_wrong() {
-        let empty = json!({ "secrets": {}, "versions": {} });
+        let empty = json!({ "secrets": {}, "versions": {}, "manifests": {} });
         for read in [
             None,
             Some(json!([])),
             Some(json!("text")),
-            Some(json!({ "secrets": 0, "versions": [] })),
+            Some(json!({ "secrets": 0, "versions": [], "manifests": 5 })),
         ] {
             assert_eq!(super::usable(read), empty);
         }
-        let kept =
-            json!({ "secrets": { "https://cloud.equicord.org:1": "made-up-secret" }, "versions": {}, "written": 5 });
+        let kept = json!({ "secrets": { "https://cloud.equicord.org:1": "made-up-secret" }, "versions": {}, "manifests": {}, "written": 5 });
         assert_eq!(super::usable(Some(kept.clone())), kept);
     }
 

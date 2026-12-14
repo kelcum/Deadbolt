@@ -901,10 +901,10 @@
         if (res.error !== undefined) throw new Error(res.error);
         return res.value;
     };
-    const cloudRequest = op => new Promise((resolve, reject) => {
+    const cloudRequest = (op, quiet = false, force = false) => new Promise((resolve, reject) => {
         const id = host.requestId();
         requests.set(id, { resolve, reject, cloud: true });
-        host.cloudRequest(op, id);
+        host.cloudRequest(op, id, quiet, force);
     });
     const settingsSync = Object.freeze({
         async importSettings(data, type = "all") {
@@ -927,10 +927,10 @@
         async deauthorizeCloud() {
             await cloudRequest("deauthorize");
         },
-        async putCloudSettings() {
-            await cloudRequest("push");
+        async putCloudSettings(manual) {
+            await cloudRequest("push", !manual);
         },
-        getCloudSettings: () => cloudRequest("pull"),
+        getCloudSettings: (shouldNotify = true, force = false) => cloudRequest("pull", !shouldNotify, !!force),
         async deleteCloudSettings() {
             await cloudRequest("delete");
         },

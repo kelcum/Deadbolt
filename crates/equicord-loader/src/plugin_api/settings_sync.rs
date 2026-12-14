@@ -4,7 +4,7 @@ use crate::api::settings_model;
 use crate::components::settings::tabs::backup_restore::{self, Scope};
 use crate::components::settings::tabs::cloud;
 
-pub fn request(op: &str, done: impl FnOnce(Value) + Send + 'static) {
+pub fn request(op: &str, quiet: bool, force: bool, done: impl FnOnce(Value) + Send + 'static) {
     match op {
         "authorization" => cloud::authorization(move |found| done(json!(found.map(|(secret, _)| secret)))),
         "cloudAuth" => cloud::authorization(move |found| {
@@ -12,7 +12,7 @@ pub fn request(op: &str, done: impl FnOnce(Value) + Send + 'static) {
                 found.map(|(secret, id)| cloud::encode(format!("{secret}:{id}").as_bytes()))
             ));
         }),
-        _ => cloud::run(op, move |applied| done(json!(applied))),
+        _ => cloud::run(op, quiet, force, move |applied| done(json!(applied))),
     }
 }
 

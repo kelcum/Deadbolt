@@ -789,9 +789,10 @@ declare const equicord: {
         getCloudUrl(): string;
         authorizeCloud(): Promise<void>;
         deauthorizeCloud(): Promise<void>;
-        putCloudSettings(): Promise<void>;
-        /** True when it applied something. */
-        getCloudSettings(): Promise<boolean>;
+        /** Only a manual push notifies that it worked. */
+        putCloudSettings(manual?: boolean): Promise<void>;
+        /** True when it applied something. Without force, only what is newer in the cloud is applied. */
+        getCloudSettings(shouldNotify?: boolean, force?: boolean): Promise<boolean>;
         deleteCloudSettings(): Promise<void>;
         eraseAllCloudData(): Promise<void>;
         /** This account's cloud secret. */
