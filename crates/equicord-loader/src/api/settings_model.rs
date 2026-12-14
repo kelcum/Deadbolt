@@ -389,13 +389,14 @@ pub fn import<K: AsRef<str>>(json: &Value, keys: impl IntoIterator<Item = (K, Li
         .read()
         .map_err(|_| std::io::Error::other("the settings store is unusable"))?
         .clone();
-    for (key, default) in keys {
+    // A value of another type is kept like any other, readers fall back to their default.
+    for (key, _) in keys {
         let Some(found) = key.as_ref().split('.').try_fold(settings, |node, part| node.get(part)) else {
             continue;
         };
-        if !default.accepts(found) {
+        if found.as_str().map_or_else(|| found.to_string().len(), str::len) > TEXT_LIMIT {
             crate::log(&format!(
-                "settings: {} in the import is left out, its value does not fit the setting",
+                "settings: {} in the import is left out, its value is too large",
                 key.as_ref()
             ));
             continue;

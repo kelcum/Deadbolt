@@ -318,6 +318,10 @@ pub fn loaded_image(url: &str) -> Option<(&'static str, f32)> {
 }
 
 pub fn show_rich(data: &Value) -> Option<u64> {
+    show_clicking(data, card::Click::Plugin)
+}
+
+pub fn show_clicking(data: &Value, click: card::Click) -> Option<u64> {
     let (title, body) = match data.as_str() {
         Some(text) => ("Equicord", text),
         None => (
@@ -341,7 +345,7 @@ pub fn show_rich(data: &Value) -> Option<u64> {
             _ => !card::focused(),
         };
     if native {
-        desktop::show(id, title, body, icon.map(str::to_owned), card::Click::Plugin);
+        desktop::show(id, title, body, icon.map(str::to_owned), click);
         if !card::focused() {
             card::miss();
         }
@@ -365,7 +369,7 @@ pub fn show_rich(data: &Value) -> Option<u64> {
         color: color.map(str::to_owned),
         permanent: data["permanent"].as_bool().unwrap_or(false),
         dismiss_on_click: data["dismissOnClick"].as_bool().unwrap_or(true),
-        click: card::Click::Plugin,
+        click,
     };
     if icon.is_none() && image.is_none() {
         card::push(card);

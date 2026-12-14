@@ -296,11 +296,9 @@ fn report(status: String) -> String {
     status
 }
 
-fn finish_import(imported: Result<(usize, usize), String>) {
-    match imported {
-        Ok((0, 0)) => notifications::show(report(
-            "Failed to import settings: That backup has no Equicord settings.".to_owned(),
-        )),
+fn finish_import(imported: Result<(usize, usize), String>, notify: bool) {
+    let toast = match imported {
+        Ok((0, 0)) => report("Failed to import settings: That backup has no Equicord settings.".to_owned()),
         Ok((count, extra)) => {
             RESTART.store(true, Ordering::Relaxed);
             let msg = match (count, extra) {
@@ -309,9 +307,12 @@ fn finish_import(imported: Result<(usize, usize), String>) {
                 (c, e) => format!("Imported {c} settings and {e} backup items."),
             };
             report(msg);
-            notifications::show("Settings successfully imported. Restart to apply changes!");
+            "Settings successfully imported. Restart to apply changes!".to_owned()
         }
-        Err(err) => notifications::show(report(format!("Failed to import settings: {err}"))),
+        Err(err) => report(format!("Failed to import settings: {err}")),
+    };
+    if notify {
+        notifications::show(toast);
     }
 }
 
@@ -325,12 +326,10 @@ pub(crate) enum Scope {
 
 fn keys(scope: Scope, import: Option<&serde_json::Value>) -> Vec<(String, Literal)> {
     let mut keys = Vec::new();
-    if matches!(scope, Scope::All) {
+    if matches!(scope, Scope::All | Scope::Plugins) {
         keys.extend(TOGGLES.iter().map(|t| (t.key.to_owned(), Literal::Bool(t.default))));
         keys.extend(CORE_KEYS.map(|(key, default)| (key.to_owned(), default)));
         keys.extend(CLOUD_KEYS.map(|(key, default)| (key.to_owned(), default)));
-    }
-    if matches!(scope, Scope::All | Scope::Plugins) {
         keys.extend(settings::plugin_keys(import));
     }
     keys
@@ -344,7 +343,7 @@ pub(crate) fn import_json(json: serde_json::Value, scope: Scope) -> Result<(usiz
         return Err("dataStore backup must be an array of [key, value] pairs".to_owned());
     }
     match scope {
-        Scope::Css if json["quickCss"].as_str().is_none() => return Err("CSS missing".to_owned()),
+        Scope::Css if json["quickCss"].as_str().is_none_or(str::is_empty) => return Err("CSS missing".to_owned()),
         Scope::DataStore if json.get("dataStore").is_none() => return Err("DataStore data missing".to_owned()),
         _ => {}
     }
@@ -357,6 +356,7 @@ pub(crate) fn import_json(json: serde_json::Value, scope: Scope) -> Result<(usiz
     }
     if matches!(scope, Scope::All | Scope::Css)
         && let Some(css) = json.get("quickCss").and_then(|v| v.as_str())
+        && !css.is_empty()
     {
         styles::set_quick_css(css)?;
         extra += 1;
@@ -364,7 +364,7 @@ pub(crate) fn import_json(json: serde_json::Value, scope: Scope) -> Result<(usiz
     Ok((count, extra))
 }
 
-pub(crate) fn build_export(scope: Scope) -> String {
+pub(crate) fn build_export(scope: Scope, minify: bool) -> String {
     let mut exported = match scope {
         Scope::All | Scope::Plugins => settings_model::export(keys(scope, None)),
         Scope::Css | Scope::DataStore => serde_json::json!({}),
@@ -381,7 +381,11 @@ pub(crate) fn build_export(scope: Scope) -> String {
             exported["quickCss"] = serde_json::Value::from(css);
         }
     }
-    serde_json::to_string_pretty(&exported).unwrap_or_default()
+    match minify {
+        true => serde_json::to_string(&exported),
+        false => serde_json::to_string_pretty(&exported),
+    }
+    .unwrap_or_default()
 }
 
 fn import_clipboard(_: &'static str) {
@@ -398,13 +402,16 @@ fn import_clipboard(_: &'static str) {
             return;
         };
         if text.len() as u64 > IMPORT_LIMIT {
-            finish_import(Err("clipboard content is too large to be a settings backup".to_owned()));
+            finish_import(
+                Err("clipboard content is too large to be a settings backup".to_owned()),
+                true,
+            );
             return;
         }
         let imported = serde_json::from_str::<serde_json::Value>(&text)
             .map_err(|err| err.to_string())
             .and_then(|json| import_json(json, Scope::All));
-        finish_import(imported);
+        finish_import(imported, true);
     });
 }
 
@@ -414,7 +421,7 @@ fn copy_backup_clipboard(_: &'static str) {
             notifications::show_with_kind(report(unknown.to_owned()), 3);
             return;
         }
-        let text = build_export(Scope::All);
+        let text = build_export(Scope::All, false);
         let ok = plugins::natives::call("copyToClipboard", &serde_json::json!([text]))
             .ok()
             .and_then(|v| v.as_bool())
@@ -431,26 +438,26 @@ fn copy_backup_clipboard(_: &'static str) {
 pub(crate) const IMPORT_LIMIT: u64 = 8 << 20;
 
 // The dialogs pump messages, so they run off the GPUI thread.
-// Plugins covers the plugin settings, All adds the top-level toggles.
+// Plugins is every setting, All adds the CSS and plugin data.
 fn import_all(_: &'static str) {
-    import_settings(Scope::All);
+    import_settings(Scope::All, true, || {});
 }
 
 fn import_plugins(_: &'static str) {
-    import_settings(Scope::Plugins);
+    import_settings(Scope::Plugins, true, || {});
 }
 
 fn export_all(_: &'static str) {
-    export_settings(Scope::All);
+    export_settings(Scope::All, false, |_| {});
 }
 
 fn export_plugins(_: &'static str) {
-    export_settings(Scope::Plugins);
+    export_settings(Scope::Plugins, false, |_| {});
 }
 
-pub(crate) fn import_settings(scope: Scope) {
+pub(crate) fn import_settings(scope: Scope, notify: bool, done: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || {
-        let Some(path) = pick(None) else { return };
+        let Some(path) = pick(None) else { return done() };
         let mut bytes = Vec::new();
         let json = std::fs::File::open(&path)
             .and_then(|file| file.take(IMPORT_LIMIT + 1).read_to_end(&mut bytes))
@@ -460,15 +467,16 @@ pub(crate) fn import_settings(scope: Scope) {
                 false => serde_json::from_slice(&bytes).map_err(|err| err.to_string()),
             });
         let imported = json.and_then(|json| import_json(json, scope));
-        finish_import(imported);
+        finish_import(imported, notify);
+        done();
     });
 }
 
-pub(crate) fn export_settings(scope: Scope) {
+pub(crate) fn export_settings(scope: Scope, minify: bool, done: impl FnOnce(Result<(), String>) + Send + 'static) {
     std::thread::spawn(move || {
         if let Err(unknown) = settings_model::known() {
             notifications::show_with_kind(report(unknown.to_owned()), 3);
-            return;
+            return done(Err(unknown.to_owned()));
         }
         let name = match scope {
             Scope::All => "all",
@@ -477,16 +485,18 @@ pub(crate) fn export_settings(scope: Scope) {
             Scope::DataStore => "datastore",
         };
         let Some(path) = pick(Some(name)) else {
-            return;
+            return done(Ok(()));
         };
-        let text = build_export(scope);
+        let text = build_export(scope, minify);
         match std::fs::write(&path, text) {
             Ok(()) => {
                 report(format!("Exported to {}.", path.display()));
+                done(Ok(()));
             }
             Err(err) => {
                 report(format!("Export failed: {err}"));
                 notifications::show("Failed to export settings, check console");
+                done(Err(format!("Export failed: {err}")));
             }
         }
     });
@@ -592,14 +602,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_all_scope_holds_the_top_level_toggles() {
+    fn the_plugins_scope_holds_every_setting_like_equicord() {
         let all: Vec<String> = keys(Scope::All, None).into_iter().map(|(key, _)| key).collect();
         let plugins: Vec<String> = keys(Scope::Plugins, None).into_iter().map(|(key, _)| key).collect();
         for toggle in &TOGGLES {
             assert!(all.iter().any(|key| key == toggle.key), "{}", toggle.key);
         }
-        let extra = CORE_KEYS.len() + CLOUD_KEYS.len();
-        assert_eq!(all.len(), plugins.len() + TOGGLES.len() + extra);
-        assert_eq!(all[TOGGLES.len() + extra..], plugins[..]);
+        assert_eq!(all, plugins);
     }
 }

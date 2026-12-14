@@ -919,10 +919,10 @@
         if (res.error !== undefined) throw new Error(res.error);
         return res.value;
     };
-    const cloudRequest = (op, quiet = false, force = false) => new Promise((resolve, reject) => {
+    const cloudRequest = (op, payload) => new Promise((resolve, reject) => {
         const id = host.requestId();
         requests.set(id, { resolve, reject, cloud: true });
-        host.cloudRequest(op, id, quiet, force);
+        host.cloudRequest(op, id, JSON.stringify(payload ?? {}));
     });
     const settingsSync = Object.freeze({
         async importSettings(data, type = "all") {
@@ -931,14 +931,21 @@
         async exportSettings({ syncDataStore = true, type = "all", minify = false } = {}) {
             return syncOp("export", { syncDataStore, type, minify });
         },
-        async downloadSettingsBackup(type = "all") {
-            syncOp("download", { type });
+        async downloadSettingsBackup(type = "all", { minify = false } = {}) {
+            await cloudRequest("download", { type, minify });
         },
-        async uploadSettingsBackup(type = "all") {
-            syncOp("upload", { type });
+        async uploadSettingsBackup(type = "all", showToast = true) {
+            await cloudRequest("upload", { type, quiet: !showToast });
         },
         status: () => syncOp("status"),
-        getCloudUrl: () => syncOp("status").url,
+        getCloudUrl: () => new (getUrlApis().URL)(syncOp("status").url),
+        areLocalSettingsDirty: () => syncOp("dirty"),
+        markLocalSettingsDirty() {
+            syncOp("setDirty", { dirty: true });
+        },
+        markLocalSettingsClean() {
+            syncOp("setDirty", { dirty: false });
+        },
         async authorizeCloud() {
             await cloudRequest("authorize");
         },
@@ -946,9 +953,9 @@
             await cloudRequest("deauthorize");
         },
         async putCloudSettings(manual) {
-            await cloudRequest("push", !manual);
+            await cloudRequest("push", { quiet: !manual });
         },
-        getCloudSettings: (shouldNotify = true, force = false) => cloudRequest("pull", !shouldNotify, !!force),
+        getCloudSettings: (shouldNotify = true, force = false) => cloudRequest("pull", { quiet: !shouldNotify, force: !!force }),
         async deleteCloudSettings() {
             await cloudRequest("delete");
         },
@@ -2492,7 +2499,7 @@
             if (!resolve) return;
             const parsed = JSON.parse(json);
             const { error, status, headers, text } = parsed;
-            if (cloud) return resolve(parsed.value ?? undefined);
+            if (cloud) return error === undefined ? resolve(parsed.value ?? undefined) : reject(new Error(error));
             if (file) {
                 if (error !== undefined) return reject(new Error(error));
                 if (file === "pick") return resolve(parsed.cancelled ? null : (text ?? null));

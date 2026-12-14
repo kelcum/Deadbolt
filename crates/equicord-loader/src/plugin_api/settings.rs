@@ -17,62 +17,44 @@ fn core_keys() -> impl Iterator<Item = (&'static str, Literal)> {
 
 const UI_ELEMENTS: [&str; 2] = ["chatBarButtons", "messagePopoverButtons"];
 
-// The declared plugin settings, every other `plugins.<name>.<key>` of the import, or of the store, so both carry what
-// this build does not declare, and the `uiElements` switches.
+// An object at such a path holds more settings, anywhere else it is one value.
+fn is_node(path: &str) -> bool {
+    matches!(path, "plugins" | "notifications" | "cloud" | "uiElements")
+        || path.starts_with("uiElements.") && !path.ends_with(".enabled")
+        || path.starts_with("plugins.") && path.matches('.').count() == 1 && path != "plugins.favorites"
+}
+
+// The declared plugin settings and every other setting of the import, or of the store, so both carry what this build
+// does not declare.
 pub fn plugin_keys(import: Option<&Value>) -> Vec<(String, Literal)> {
     let mut keys = plugins::setting_keys();
     let found: Vec<String> = match import {
-        Some(json) => json.get("settings").unwrap_or(json)["plugins"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(name, _)| !name.contains('.'))
-            .flat_map(|(name, settings)| {
-                settings
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter(|(key, _)| !key.contains('.'))
-                    .map(move |(key, _)| format!("plugins.{name}.{key}"))
-            })
-            .collect(),
-        None => settings_model::with_read(|values| {
-            values
-                .keys()
-                .filter(|key| key.starts_with("plugins.") && key.matches('.').count() == 2)
-                .cloned()
-                .collect()
-        }),
-    };
-    let switches: Vec<String> = match import {
         Some(json) => {
-            let elements = &json.get("settings").unwrap_or(json)["uiElements"];
-            UI_ELEMENTS
-                .iter()
-                .flat_map(|kind| {
-                    elements[*kind]
-                        .as_object()
-                        .into_iter()
-                        .flatten()
-                        .filter(|(name, _)| !name.contains('.'))
-                        .map(move |(name, _)| format!("uiElements.{kind}.{name}.enabled"))
-                })
-                .collect()
+            let mut found = Vec::new();
+            // A raw settings.json has no "settings" around it.
+            let root = json.get("settings").or_else(|| json.get("plugins").map(|_| json));
+            let mut nodes: Vec<(String, &Value)> = root.map(|root| (String::new(), root)).into_iter().collect();
+            while let Some((path, node)) = nodes.pop() {
+                let children = node.as_object().into_iter().flatten();
+                for (name, value) in children.filter(|(name, _)| !name.contains('.')) {
+                    let path = match path.is_empty() {
+                        true => name.clone(),
+                        false => format!("{path}.{name}"),
+                    };
+                    match is_node(&path) {
+                        true => nodes.push((path, value)),
+                        false => found.push(path),
+                    }
+                }
+            }
+            found
         }
-        None => settings_model::with_read(|values| {
-            values
-                .keys()
-                .filter(|key| {
-                    UI_ELEMENTS
-                        .iter()
-                        .any(|kind| key.starts_with(&format!("uiElements.{kind}.")))
-                })
-                .cloned()
-                .collect()
-        }),
+        None => settings_model::with_read(|values| values.keys().cloned().collect()),
     };
-    keys.extend(switches.into_iter().map(|key| (key, Literal::Bool(true))));
-    let known: HashSet<String> = keys.iter().map(|(key, _)| key.clone()).collect();
+    let known: HashSet<String> = core_keys()
+        .map(|(key, _)| key.to_owned())
+        .chain(keys.iter().map(|(key, _)| key.clone()))
+        .collect();
     keys.extend(
         found
             .into_iter()
@@ -173,11 +155,9 @@ fn delete(path: &str, quiet: bool) {
 
 fn set(path: &str, value: &Value, quiet: bool) -> Result<(), String> {
     let plugin_path = path.strip_prefix("plugins.").and_then(|rest| rest.split_once('.'));
-    let is_node = matches!(path, "plugins" | "notifications" | "cloud")
-        || path == "uiElements"
-        || path.starts_with("uiElements.") && !path.ends_with(".enabled")
-        || path.starts_with("plugins.") && plugin_path.is_none() && path != "plugins.favorites";
-    if is_node && let Some(object) = value.as_object() {
+    if is_node(path)
+        && let Some(object) = value.as_object()
+    {
         // An assigned object replaces what was there.
         for child in stored_children(path)
             .into_iter()

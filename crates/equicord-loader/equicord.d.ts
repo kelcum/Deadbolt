@@ -796,11 +796,15 @@ declare const equicord: {
         importSettings(data: string, type?: Equicord.BackupType): Promise<void>;
         exportSettings(options?: { syncDataStore?: boolean; type?: Equicord.BackupType; minify?: boolean; }): Promise<string>;
         /** Asks where to save it. */
-        downloadSettingsBackup(type?: Equicord.BackupType): Promise<void>;
+        downloadSettingsBackup(type?: Equicord.BackupType, options?: { minify?: boolean; }): Promise<void>;
         /** Asks for the file to import. */
-        uploadSettingsBackup(type?: Equicord.BackupType): Promise<void>;
+        uploadSettingsBackup(type?: Equicord.BackupType, showToast?: boolean): Promise<void>;
         status(): Equicord.CloudStatus;
-        getCloudUrl(): string;
+        getCloudUrl(): URL;
+        /** Changes not yet pushed go up at the next start. */
+        areLocalSettingsDirty(): boolean;
+        markLocalSettingsDirty(): void;
+        markLocalSettingsClean(): void;
         authorizeCloud(): Promise<void>;
         deauthorizeCloud(): Promise<void>;
         /** Only a manual push notifies that it worked. */

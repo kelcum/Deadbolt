@@ -685,13 +685,18 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     let owner = name.to_owned();
     host.set(
         "cloudRequest",
-        Function::new(ctx.clone(), move |op: String, id: u32, quiet: bool, force: bool| {
+        Function::new(ctx.clone(), move |op: String, id: u32, payload: String| {
             let plugin = owner.clone();
-            crate::plugin_api::settings_sync::request(&op, quiet, force, move |value| {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+            crate::plugin_api::settings_sync::request(&op, &payload, move |result| {
+                let json = match result {
+                    Ok(value) => json!({ "value": value }),
+                    Err(error) => json!({ "error": error }),
+                };
                 super::send(Task::Settled {
                     plugin,
                     id,
-                    json: json!({ "value": value }).to_string(),
+                    json: json.to_string(),
                 });
             });
         })?,

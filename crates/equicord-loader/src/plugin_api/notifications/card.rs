@@ -35,6 +35,7 @@ const BRAND: [f32; 4] = [0.653, 0.85, 0.65, 1.0];
 pub enum Click {
     Plugin,
     Log,
+    Restart,
 }
 
 #[derive(Clone)]
@@ -230,6 +231,7 @@ fn on_click(id: [u64; 2], _app: *mut c_void) {
     match card.click {
         Click::Plugin => emit(CLICK_EVENT, card.id),
         Click::Log => crate::components::settings::tabs::equicord::open_notification_log(),
+        Click::Restart => crate::patches::relaunch::request(),
     }
     if card.dismiss_on_click {
         close(card.id);

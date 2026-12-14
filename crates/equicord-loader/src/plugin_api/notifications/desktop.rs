@@ -75,6 +75,7 @@ extern "C-unwind" fn toast_clicked(launch: *const u8, len: usize, reply: *mut c_
     match click {
         Some((id, Click::Plugin)) => crate::bridge::dispatch_event(CLICK_EVENT, json!({ "id": id })),
         Some((_, Click::Log)) => crate::components::settings::tabs::equicord::open_notification_log(),
+        Some((_, Click::Restart)) => crate::patches::relaunch::request(),
         None => {}
     }
     // SAFETY: set before the entry is patched.

@@ -531,6 +531,18 @@ unsafe extern "C-unwind" fn on_ask_workspace(
     }
 }
 
+// Opens the dialog without a click. False when there is nothing to open it with.
+pub fn ask(ask: &'static Ask) -> bool {
+    if MODALS.get().is_none() || CONFIRM.get().is_none() || WORKSPACE.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
+    let queued = crate::plugin_api::notifications::run_on_app(move |app| {
+        update_workspace(app, std::ptr::from_ref(ask).cast_mut().cast(), &ASK_OPEN_CALLBACK);
+    });
+    crate::plugin_api::notifications::wake();
+    queued
+}
+
 unsafe extern "C-unwind" fn on_asked(action: *const usize, _window: *mut c_void, _app: *mut c_void) {
     // SAFETY: our confirm callback captures one function pointer of this type.
     let action: fn() = unsafe { transmute(*action) };

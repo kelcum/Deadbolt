@@ -1,4 +1,6 @@
+use std::collections::VecDeque;
 use std::ffi::OsStr;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
@@ -9,8 +11,9 @@ use crate::api::rest::{self, Response};
 use crate::api::settings_model::{self, CORE_KEYS, Literal, TOGGLES};
 use crate::api::{datastore, gateway, local_net, styles};
 use crate::components::artwork;
-use crate::components::gpui::{Ask, Choice, Div, Gpui, SharedString};
-use crate::plugin_api::{notifications, settings};
+use crate::components::gpui::{self, Ask, Choice, Div, Gpui, SharedString};
+use crate::plugin_api::notifications::{self, card::Click};
+use crate::plugin_api::settings;
 use crate::{home, log, plugins};
 
 const AUTHENTICATED: &str = "cloud.authenticated";
@@ -88,11 +91,16 @@ static INVALID: AtomicBool = AtomicBool::new(false);
 static CUSTOM: AtomicBool = AtomicBool::new(false);
 static APPLYING_PULL: AtomicBool = AtomicBool::new(false);
 static AUTO_STARTED: AtomicBool = AtomicBool::new(false);
+// Counts local changes, so a push does not mark one made while it ran as sent.
 static PUSH_GEN: AtomicU64 = AtomicU64::new(0);
+static PUSH_PENDING: AtomicBool = AtomicBool::new(false);
 // Set from the click that turns integration on until its check of the account ends.
 static ENABLING: AtomicBool = AtomicBool::new(false);
 type Waiter = Box<dyn FnOnce(bool) + Send>;
 static WAITER: Mutex<Option<Waiter>> = Mutex::new(None);
+type Job = (fn(), bool, Waiter);
+static QUEUE: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
+static CONSENT: Mutex<Option<Grant>> = Mutex::new(None);
 static APPLIED: AtomicBool = AtomicBool::new(false);
 static QUIET: AtomicBool = AtomicBool::new(false);
 static USER: Mutex<Option<String>> = Mutex::new(None);
@@ -126,11 +134,41 @@ fn settle(status: String) {
 fn finish() {
     QUIET.store(false, Ordering::Release);
     ENABLING.store(false, Ordering::Release);
-    BUSY.store(false, Ordering::Release);
     let waiter = WAITER.lock().unwrap_or_else(|err| err.into_inner()).take();
+    let applied = waiter.is_some() && APPLIED.swap(false, Ordering::AcqRel);
+    BUSY.store(false, Ordering::Release);
     if let Some(done) = waiter {
-        done(APPLIED.swap(false, Ordering::AcqRel));
+        done(applied);
     }
+    let next = {
+        let mut queue = QUEUE.lock().unwrap_or_else(|err| err.into_inner());
+        match BUSY.load(Ordering::Acquire) {
+            true => None,
+            false => queue.pop_front(),
+        }
+    };
+    if let Some((start, quiet, done)) = next {
+        launch(start, quiet, done);
+    }
+}
+
+fn launch(start: fn(), quiet: bool, done: Waiter) {
+    APPLIED.store(false, Ordering::Release);
+    QUIET.store(quiet, Ordering::Release);
+    *WAITER.lock().unwrap_or_else(|err| err.into_inner()) = Some(done);
+    start();
+    if !BUSY.load(Ordering::Acquire) {
+        finish();
+    }
+}
+
+fn submit(start: fn(), quiet: bool, done: Waiter) {
+    let mut queue = QUEUE.lock().unwrap_or_else(|err| err.into_inner());
+    if BUSY.load(Ordering::Acquire) {
+        return queue.push_back((start, quiet, done));
+    }
+    drop(queue);
+    launch(start, quiet, done);
 }
 
 fn begin() -> bool {
@@ -205,7 +243,7 @@ fn state() -> Value {
 // the writes into it always find an object.
 fn usable(read: Option<Value>) -> Value {
     let mut state = read.filter(Value::is_object).unwrap_or_else(|| json!({}));
-    for key in ["secrets", "versions", "manifests"] {
+    for key in ["secrets", "versions", "manifests", "hashes"] {
         if !state[key].is_object() {
             state[key] = json!({});
         }
@@ -225,6 +263,16 @@ fn save(update: impl FnOnce(&mut Value)) -> bool {
     written.is_ok()
 }
 
+pub fn dirty() -> bool {
+    state()["dirty"] == true
+}
+
+pub fn set_dirty(dirty: bool) {
+    if self::dirty() != dirty {
+        save(|state| state["dirty"] = Value::from(dirty));
+    }
+}
+
 // Text a backend sent, cut to what a status line can show.
 fn brief(text: &str) -> &str {
     match text.char_indices().nth(200) {
@@ -236,7 +284,7 @@ fn brief(text: &str) -> &str {
 fn forget(id: &str) {
     save(|state| {
         let account = format!("{}:{id}", base());
-        for key in ["secrets", "manifests"] {
+        for key in ["secrets", "manifests", "hashes"] {
             if let Some(entries) = state[key].as_object_mut() {
                 entries.remove(&account);
             }
@@ -539,38 +587,92 @@ fn authorize_for(setup: usize, id: String) {
             settings_model::set(AUTHENTICATED, false);
             return report("Setup failed, couldn't get the OAuth configuration.".to_owned());
         };
-        let path = format!(
-            "/oauth2/authorize?client_id={}&response_type=code&redirect_uri={}&scope=identify",
-            escape(client),
-            escape(redirect)
-        );
-        let body = json!({ "permissions": "0", "authorize": true, "integration_type": 0 });
-        let request = json!({ "method": "POST", "path": path, "body": body });
-        rest::send(&request.to_string(), move |result| {
-            let location = match result {
-                Ok(response) if response.status == 200 => json(&response)["location"].as_str().map(str::to_owned),
-                Ok(response) => return report(format!("Discord refused the authorization ({}).", response.status)),
-                Err(err) => return report(format!("Setup failed: {err}")),
-            };
-            let Some(location) = location else {
-                return report("Discord returned no authorization.".to_owned());
-            };
-            if origin(&location) != Some(base.as_str()) {
-                settings_model::set(AUTHENTICATED, false);
-                return report("Authorization redirect did not match the configured cloud backend.".to_owned());
+        let consent = Ask {
+            title: "Cloud Integration",
+            message: Box::leak(format!("Let {base} see your Discord account?").into_boxed_str()),
+            confirm: "Authorize",
+            action: consented,
+        };
+        let grant = Grant {
+            setup,
+            base,
+            id,
+            client: client.to_owned(),
+            redirect: redirect.to_owned(),
+        };
+        *CONSENT.lock().unwrap_or_else(|err| err.into_inner()) = Some(grant);
+        match gpui::ask(Box::leak(Box::new(consent))) {
+            true => finish(),
+            false => authorize_consented(),
+        }
+    });
+}
+
+struct Grant {
+    setup: usize,
+    base: String,
+    id: String,
+    client: String,
+    redirect: String,
+}
+
+fn consented() {
+    submit(
+        || {
+            if begin() {
+                authorize_consented();
             }
-            let request = json!({ "method": "GET", "path": location, "headers": { "Accept": "application/json" } });
-            rest::external(&request, move |result| {
-                let data = result.map(|response| json(&response)).unwrap_or_default();
-                let Some(secret) = data["secret"].as_str() else {
-                    let reason = brief(data["error"].as_str().unwrap_or("no secret returned"));
-                    return report(format!("Setup failed: {reason}."));
-                };
-                if !save(|state| state["secrets"][format!("{base}:{id}")] = Value::from(secret)) {
-                    return report("Setup failed, the cloud secret could not be saved.".to_owned());
-                }
-                connect(setup);
-            });
+        },
+        false,
+        Box::new(|_| {}),
+    );
+}
+
+fn authorize_consented() {
+    let Some(grant) = CONSENT.lock().unwrap_or_else(|err| err.into_inner()).take() else {
+        return finish();
+    };
+    let Grant {
+        setup,
+        base,
+        id,
+        client,
+        redirect,
+    } = grant;
+    if SETUP.load(Ordering::Acquire) != setup {
+        return finish();
+    }
+    let path = format!(
+        "/oauth2/authorize?client_id={}&response_type=code&redirect_uri={}&scope=identify",
+        escape(&client),
+        escape(&redirect)
+    );
+    let body = json!({ "permissions": "0", "authorize": true, "integration_type": 0 });
+    let request = json!({ "method": "POST", "path": path, "body": body });
+    rest::send(&request.to_string(), move |result| {
+        let location = match result {
+            Ok(response) if response.status == 200 => json(&response)["location"].as_str().map(str::to_owned),
+            Ok(response) => return report(format!("Discord refused the authorization ({}).", response.status)),
+            Err(err) => return report(format!("Setup failed: {err}")),
+        };
+        let Some(location) = location else {
+            return report("Discord returned no authorization.".to_owned());
+        };
+        if origin(&location) != Some(base.as_str()) {
+            settings_model::set(AUTHENTICATED, false);
+            return report("Authorization redirect did not match the configured cloud backend.".to_owned());
+        }
+        let request = json!({ "method": "GET", "path": location, "headers": { "Accept": "application/json" } });
+        rest::external(&request, move |result| {
+            let data = result.map(|response| json(&response)).unwrap_or_default();
+            let Some(secret) = data["secret"].as_str() else {
+                let reason = brief(data["error"].as_str().unwrap_or("no secret returned"));
+                return report(format!("Setup failed: {reason}."));
+            };
+            if !save(|state| state["secrets"][format!("{base}:{id}")] = Value::from(secret)) {
+                return report("Setup failed, the cloud secret could not be saved.".to_owned());
+            }
+            connect(setup);
         });
     });
 }
@@ -699,8 +801,104 @@ fn link(arg: &'static str) {
     super::equicord::open(OsStr::new(url));
 }
 
-// Writes this device's settings over the cloud's copy, so settings only
-// desktop Equicord has stay as they are.
+fn local_data() -> Vec<(&'static str, Vec<u8>)> {
+    let settings = settings_model::export(keys(None))["settings"].take();
+    let mut data = vec![("settings", settings.to_string().into_bytes())];
+    let entries = datastore::export_entries();
+    if entries.as_array().is_some_and(|arr| !arr.is_empty()) {
+        data.push(("dataStore", entries.to_string().into_bytes()));
+    }
+    let css = styles::get_quick_css();
+    if !css.is_empty() {
+        data.push(("quickCss", css.into_bytes()));
+    }
+    data
+}
+
+fn hash(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn changed(account: &str) -> Vec<(&'static str, Vec<u8>)> {
+    let hashes = state()["hashes"][account].take();
+    let mut data = local_data();
+    data.retain(|(key, bytes)| hashes[*key] != hash(bytes));
+    data
+}
+
+// keys now match the cloud. Without data they are compared again on the next push.
+fn synced(account: &str, manifest: &Value, keys: &[Value], data: &[(&str, Vec<u8>)]) {
+    save(|state| {
+        let mut entries = state["manifests"][account].as_array().cloned().unwrap_or_default();
+        entries.retain(|entry| !keys.contains(&entry["key"]));
+        entries.extend(
+            manifest
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|entry| keys.contains(&entry["key"]))
+                .cloned(),
+        );
+        state["manifests"][account] = Value::from(entries);
+        let mut hashes = state["hashes"][account].as_object().cloned().unwrap_or_default();
+        for key in keys.iter().filter_map(Value::as_str) {
+            match data.iter().find(|(name, _)| *name == key) {
+                Some((_, bytes)) => hashes.insert(key.to_owned(), Value::from(hash(bytes))),
+                None => hashes.remove(key),
+            };
+        }
+        state["hashes"][account] = Value::Object(hashes);
+    });
+}
+
+fn apply(response: &Value) -> Result<(Option<usize>, usize), String> {
+    APPLYING_PULL.store(true, Ordering::Release);
+    let applied = match downloaded(response) {
+        Download::Unreadable => Err("The cloud sent settings that could not be read.".to_owned()),
+        Download::Missing => Ok((None, apply_datastore_downloads(response))),
+        Download::Settings(settings) => {
+            let wrapped = json!({ "settings": settings });
+            match settings_model::import(&wrapped, keys(Some(&wrapped))) {
+                Ok(count) => Ok((Some(count), apply_datastore_downloads(response))),
+                Err(err) => Err(format!("Import failed: {err}.")),
+            }
+        }
+    };
+    APPLYING_PULL.store(false, Ordering::Release);
+    applied
+}
+
+fn restart_notice() {
+    let notice = json!({
+        "title": "Cloud Settings",
+        "body": "Your settings have been updated! Click here to restart to fully apply changes!",
+        "noPersist": true,
+    });
+    notifications::show_clicking(&notice, Click::Restart);
+}
+
+fn took(status: String) {
+    APPLIED.store(true, Ordering::Release);
+    if !QUIET.load(Ordering::Acquire) {
+        restart_notice();
+    }
+    settle(status);
+}
+
+fn pushed(generation: u64, applied: bool) {
+    if PUSH_GEN.load(Ordering::Acquire) == generation {
+        set_dirty(false);
+    }
+    let status = "Synchronized settings to the cloud.".to_owned();
+    match applied {
+        true => took(status),
+        false => inform(status),
+    }
+}
+
+// Uploaded settings are merged over the cloud's, so those only desktop Equicord has stay.
 fn push() {
     if begin() {
         if let Err(unknown) = settings_model::known() {
@@ -715,6 +913,10 @@ fn push() {
 
 fn push_v2(base: String, id: String, auth: String) {
     let account = format!("{base}:{id}");
+    let generation = PUSH_GEN.load(Ordering::Acquire);
+    if QUIET.load(Ordering::Acquire) && changed(&account).is_empty() {
+        return pushed(generation, false);
+    }
     let body = json!({ "client_manifest": [], "uploads": [] });
     sync_v2(base.clone(), auth.clone(), body, push_v1, move |response| {
         let mut settings = match downloaded(&response) {
@@ -722,25 +924,44 @@ fn push_v2(base: String, id: String, auth: String) {
             Download::Missing => json!({}),
             Download::Unreadable => return report("The cloud sent settings that could not be read.".to_owned()),
         };
-        merge(&mut settings, settings_model::export(keys(None))["settings"].take());
-        let mut uploads = vec![json!({
-            "key": "settings",
-            "value": encode(settings.to_string().as_bytes()),
-        })];
-        let ds_entries = datastore::export_entries();
-        if ds_entries.as_array().is_some_and(|arr| !arr.is_empty()) {
-            uploads.push(json!({
-                "key": "dataStore",
-                "value": encode(ds_entries.to_string().as_bytes()),
-            }));
+        let seen = state()["manifests"][&account].take();
+        let newer: Vec<Value> = response["downloads"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|entry| {
+                !seen.as_array().into_iter().flatten().any(|old| {
+                    old["key"] == entry["key"]
+                        && old["version"].as_i64() >= entry["version"].as_i64()
+                        && old["checksum"] == entry["checksum"]
+                })
+            })
+            .cloned()
+            .collect();
+        let taken: Vec<Value> = newer.iter().map(|entry| entry["key"].clone()).collect();
+        let applied = match apply(&json!({ "downloads": newer })) {
+            Ok((count, other)) => count.is_some() || other > 0,
+            Err(err) => return report(err),
+        };
+        synced(&account, &response["server_manifest"], &taken, &[]);
+        let mut data = changed(&account);
+        data.retain(|(key, _)| !taken.iter().any(|taken| taken == key));
+        if data.is_empty() {
+            return pushed(generation, applied);
         }
-        let quick_css = styles::get_quick_css();
-        if !quick_css.is_empty() {
-            uploads.push(json!({
-                "key": "quickCss",
-                "value": encode(quick_css.as_bytes()),
-            }));
-        }
+        let uploads: Vec<Value> = data
+            .iter()
+            .map(|(key, bytes)| {
+                let value = match *key {
+                    "settings" => {
+                        merge(&mut settings, serde_json::from_slice(bytes).unwrap_or_default());
+                        encode(settings.to_string().as_bytes())
+                    }
+                    _ => encode(bytes),
+                };
+                json!({ "key": key, "value": value })
+            })
+            .collect();
         let sent: Vec<Value> = uploads.iter().map(|upload| upload["key"].clone()).collect();
         let body = json!({
             "client_manifest": response["server_manifest"],
@@ -750,21 +971,8 @@ fn push_v2(base: String, id: String, auth: String) {
             if let Some(failure) = failure(&response) {
                 return report(failure);
             }
-            save(|state| {
-                let seen = &mut state["manifests"][&account];
-                let mut entries = seen.as_array().cloned().unwrap_or_default();
-                entries.retain(|entry| !sent.contains(&entry["key"]));
-                entries.extend(
-                    response["server_manifest"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|entry| sent.contains(&entry["key"]))
-                        .cloned(),
-                );
-                *seen = Value::from(entries);
-            });
-            inform("Synchronized settings to the cloud.".to_owned());
+            synced(&account, &response["server_manifest"], &sent, &data);
+            pushed(generation, applied);
         });
     });
 }
@@ -782,6 +990,7 @@ fn merge(into: &mut Value, from: Value) {
 
 // Desktop Equicord refuses a v1 blob without quickCss, so the cloud's is kept.
 fn push_v1(base: String, auth: String) {
+    let generation = PUSH_GEN.load(Ordering::Acquire);
     let request = json!({
         "method": "GET",
         "path": format!("{base}/v1/settings"),
@@ -812,12 +1021,12 @@ fn push_v1(base: String, auth: String) {
             "path": format!("{base}/v1/settings"),
             "headers": { "Authorization": auth, "Content-Type": "application/octet-stream" },
         });
-        rest::external_raw(&request, body, |result| {
+        rest::external_raw(&request, body, move |result| {
             answer(result, |response| {
                 if let Some(written) = json(&response)["written"].as_u64() {
                     save(|state| state["written"] = Value::from(written));
                 }
-                inform("Synchronized settings to the cloud.".to_owned());
+                pushed(generation, false);
             })
         });
     });
@@ -849,43 +1058,30 @@ fn pull_v2(base: String, id: String, auth: String, force: bool) {
         if let Some(failure) = failure(&response) {
             return report(failure);
         }
-        APPLYING_PULL.store(true, Ordering::Release);
-        let outcome = match downloaded(&response) {
-            Download::Unreadable => Err("The cloud sent settings that could not be read.".to_owned()),
-            Download::Missing => {
-                let ds_count = apply_datastore_downloads(&response);
-                let in_cloud = response["server_manifest"]
-                    .as_array()
-                    .is_some_and(|entries| entries.iter().any(|entry| entry["key"] == "settings"));
-                if ds_count > 0 {
-                    APPLIED.store(true, Ordering::Release);
-                    Ok(format!("Imported {ds_count} DataStore entries from the cloud."))
-                } else if in_cloud {
-                    Ok("Your settings are up to date.".to_owned())
-                } else {
-                    Ok("There are no settings in the cloud.".to_owned())
-                }
-            }
-            Download::Settings(settings) => match settings_model::import(&settings, keys(Some(&settings))) {
-                Ok(count) => {
-                    APPLIED.store(true, Ordering::Release);
-                    let ds_count = apply_datastore_downloads(&response);
-                    Ok(match ds_count {
-                        0 => format!("Imported {count} settings from the cloud."),
-                        ds => format!("Imported {count} settings and {ds} DataStore entries from the cloud."),
-                    })
-                }
-                Err(err) => Err(format!("Import failed: {err}.")),
-            },
+        let (count, ds_count) = match apply(&response) {
+            Ok(applied) => applied,
+            Err(err) => return report(err),
         };
-        APPLYING_PULL.store(false, Ordering::Release);
-        match outcome {
-            Ok(message) => {
-                save(|state| state["manifests"][&account] = response["server_manifest"].clone());
-                inform(message);
-            }
-            Err(message) => report(message),
-        }
+        save(|state| state["manifests"][&account] = response["server_manifest"].clone());
+        let keys: Vec<Value> = response["downloads"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|entry| entry["key"].clone())
+            .collect();
+        synced(&account, &response["server_manifest"], &keys, &[]);
+        let in_cloud = response["server_manifest"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(|entry| entry["key"] == "settings"));
+        let message = match count {
+            Some(count) if ds_count == 0 => format!("Imported {count} settings from the cloud."),
+            Some(count) => format!("Imported {count} settings and {ds_count} DataStore entries from the cloud."),
+            None if ds_count > 0 => format!("Imported {ds_count} DataStore entries from the cloud."),
+            None if in_cloud => return inform("Your settings are up to date.".to_owned()),
+            None => return inform("There are no settings in the cloud.".to_owned()),
+        };
+        set_dirty(false);
+        took(message);
     });
 }
 
@@ -921,14 +1117,18 @@ fn pull_v1(base: String, auth: String, force: bool) {
                 if let Some(ds) = settings.get("dataStore") {
                     let _ = datastore::import_entries(ds);
                 }
-                if let Some(css) = settings.get("quickCss").and_then(Value::as_str) {
+                if let Some(css) = settings.get("quickCss").and_then(Value::as_str)
+                    && !css.is_empty()
+                {
                     let _ = styles::set_quick_css(css);
                 }
             }
             APPLYING_PULL.store(false, Ordering::Release);
-            APPLIED.store(res.is_ok(), Ordering::Release);
             match res {
-                Ok(count) => inform(format!("Imported {count} settings from the cloud.")),
+                Ok(count) => {
+                    set_dirty(false);
+                    took(format!("Imported {count} settings from the cloud."));
+                }
                 Err(err) => report(format!("Import failed: {err}.")),
             }
         }),
@@ -952,27 +1152,41 @@ pub fn start() {
         if key.starts_with("cloud.") || APPLYING_PULL.load(Ordering::Acquire) {
             return;
         }
-        if !should_auto_sync("push") {
+        set_dirty(true);
+        PUSH_GEN.fetch_add(1, Ordering::AcqRel);
+        if !should_auto_sync("push") || PUSH_PENDING.swap(true, Ordering::AcqRel) {
             return;
         }
-        let generation = PUSH_GEN.fetch_add(1, Ordering::AcqRel) + 1;
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(5));
-            if PUSH_GEN.load(Ordering::Acquire) == generation && should_auto_sync("push") {
+        std::thread::spawn(|| {
+            let mut generation = 0;
+            while generation != PUSH_GEN.load(Ordering::Acquire) {
+                generation = PUSH_GEN.load(Ordering::Acquire);
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            PUSH_PENDING.store(false, Ordering::Release);
+            if should_auto_sync("push") {
                 log("cloud: auto-pushing changed settings");
-                push();
+                run("push", true, false, |_| {});
             }
         });
     });
-    // Auto-pull once READY arrives (client authenticated with Discord).
-    static PULLED: AtomicBool = AtomicBool::new(false);
+    // Sync once READY arrives (client authenticated with Discord).
+    static SYNCED: AtomicBool = AtomicBool::new(false);
     gateway::after(gateway::Owner::new(), "READY", |_, _| {
-        if PULLED.swap(true, Ordering::AcqRel) {
+        if SYNCED.swap(true, Ordering::AcqRel) {
             return;
         }
-        if should_auto_sync("pull") {
+        // Unsent changes go up first, otherwise the cloud's newer settings come down.
+        if should_auto_sync("push") && dirty() {
+            log("cloud: pushing unsent changes on READY");
+            run("push", true, false, |_| {});
+        } else if should_auto_sync("pull") {
             log("cloud: auto-pulling settings on READY");
-            pull();
+            run("pull", true, false, |applied| {
+                if applied {
+                    restart_notice();
+                }
+            });
         }
     });
 }
@@ -987,7 +1201,7 @@ pub fn status() -> Value {
     })
 }
 
-// done hears whether a pull applied anything, once the operation has ended. Another one running answers false at once.
+// done hears whether the cloud's settings were applied, once the operation has ended.
 pub fn run(op: &str, quiet: bool, force: bool, done: impl FnOnce(bool) + Send + 'static) {
     let start: fn() = match op {
         "push" => push,
@@ -1007,16 +1221,7 @@ pub fn run(op: &str, quiet: bool, force: bool, done: impl FnOnce(bool) + Send + 
         },
         _ => return done(false),
     };
-    if BUSY.load(Ordering::Acquire) {
-        return done(false);
-    }
-    APPLIED.store(false, Ordering::Release);
-    QUIET.store(quiet, Ordering::Release);
-    *WAITER.lock().unwrap_or_else(|err| err.into_inner()) = Some(Box::new(done));
-    start();
-    if !BUSY.load(Ordering::Acquire) {
-        finish();
-    }
+    submit(start, quiet, Box::new(done));
 }
 
 pub fn set_direction(direction: &str) -> Result<(), String> {
@@ -1047,7 +1252,11 @@ fn delete_settings() {
         return;
     }
     authorized(|base, id, auth| {
-        save(|state| state["manifests"][format!("{base}:{id}")] = Value::Null);
+        save(|state| {
+            let account = format!("{base}:{id}");
+            state["manifests"][&account] = Value::Null;
+            state["hashes"][&account] = Value::Null;
+        });
         if v1(&base) {
             return call("DELETE", format!("{base}/v1/settings"), auth, None, |_| {
                 save(|state| state["written"] = Value::from(0));
@@ -1487,7 +1696,7 @@ mod tests {
 
     #[test]
     fn a_state_file_of_another_shape_reads_as_empty_where_it_is_wrong() {
-        let empty = json!({ "secrets": {}, "versions": {}, "manifests": {} });
+        let empty = json!({ "secrets": {}, "versions": {}, "manifests": {}, "hashes": {} });
         for read in [
             None,
             Some(json!([])),
@@ -1496,7 +1705,7 @@ mod tests {
         ] {
             assert_eq!(super::usable(read), empty);
         }
-        let kept = json!({ "secrets": { "https://cloud.equicord.org:1": "made-up-secret" }, "versions": {}, "manifests": {}, "written": 5 });
+        let kept = json!({ "secrets": { "https://cloud.equicord.org:1": "made-up-secret" }, "versions": {}, "manifests": {}, "hashes": {}, "written": 5 });
         assert_eq!(super::usable(Some(kept.clone())), kept);
     }
 
