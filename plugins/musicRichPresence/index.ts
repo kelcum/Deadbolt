@@ -88,12 +88,14 @@ const settings = definePluginSettings({
         type: OptionType.STRING,
         default: "",
         onChange: invalidateListenBrainzCache,
+        placeholder: "https://example.org",
     },
     instanceAPIBaseUrl: {
         description: "The base url of your ListenBrainz API.",
         type: OptionType.STRING,
         default: "",
         onChange: invalidateListenBrainzCache,
+        placeholder: "https://api.example.org",
     },
     apiKey: {
         displayName: "API Key",

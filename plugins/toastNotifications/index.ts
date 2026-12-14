@@ -71,6 +71,7 @@ const settings = definePluginSettings({
         onChange: () => {
             ignoredUsers = parseIdList(settings.store.ignoreUsers);
         },
+        placeholder: "000000000000000000,111111111111111111,222222222222222222",
     },
     notifyFor: {
         type: OptionType.STRING,
@@ -79,6 +80,7 @@ const settings = definePluginSettings({
         onChange: () => {
             notifyFor = parseIdList(settings.store.notifyFor);
         },
+        placeholder: "000000000000000000,111111111111111111,222222222222222222",
     },
     exampleButton: {
         type: OptionType.COMPONENT,

@@ -89,12 +89,14 @@ const settings = definePluginSettings({
         type: OptionType.STRING,
         default: "",
         onChange: updateMenuLabel,
+        placeholder: "Google",
     },
     customEngineURL: {
         description: "The URL of your Engine",
         type: OptionType.STRING,
         default: "",
         onChange: updateMenuLabel,
+        placeholder: "https://google.com/search?q=",
     },
     replacementEngine: {
         description: "Replace with a specific search engine instead of adding a menu",

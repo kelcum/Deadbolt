@@ -28,6 +28,7 @@ const settings = definePluginSettings({
             const normalized = processIds(value);
             if (normalized !== value) settings.store.guilds = normalized;
         },
+        placeholder: "Separate with commas",
     },
     channels: {
         type: OptionType.STRING,
@@ -37,6 +38,7 @@ const settings = definePluginSettings({
             const normalized = processIds(value);
             if (normalized !== value) settings.store.channels = normalized;
         },
+        placeholder: "Separate with commas",
     },
     users: {
         type: OptionType.STRING,
@@ -46,6 +48,7 @@ const settings = definePluginSettings({
             const normalized = processIds(value);
             if (normalized !== value) settings.store.users = normalized;
         },
+        placeholder: "Separate with commas",
     },
     allowOutsideOfDms: {
         type: OptionType.BOOLEAN,

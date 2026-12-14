@@ -207,6 +207,7 @@ const settings = definePluginSettings({
         isValid(value: string) {
             return isValidThemeUrl(value.trim()) || "Must be an https:// URL of a json file";
         },
+        placeholder: themes.MaterialCandy,
     },
     tryDiscordHighlighter: {
         displayName: "Try Discord's highlighter",
