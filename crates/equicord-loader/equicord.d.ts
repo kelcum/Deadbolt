@@ -951,6 +951,8 @@ declare const equicord: {
         setEnabled(id: string, enabled: boolean): boolean;
         unregister(id: string): boolean;
         list(): Equicord.PluginStylesheet[];
+        /** Fires when the applied themes may have changed. Returns an unsubscribe function. */
+        onThemeChange(handler: () => void): () => void;
     };
     /** Shared live Discord client state hydrated once in Rust from Gateway events. */
     readonly stores: {

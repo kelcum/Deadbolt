@@ -1,7 +1,7 @@
 // QuickCSS, local Themes, online Theme links, built-in Theme presets, CSS variable
 // parser, and plugin stylesheet registry matching Equicord's @api/Styles & @api/Themes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::RwLock;
@@ -15,7 +15,9 @@ use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 
 const MAX_CSS_BYTES: usize = 2 << 20;
 pub const ENABLED_THEMES_KEY: &str = "enabledThemes";
+pub const ENABLED_THEME_LINKS_KEY: &str = "enabledThemeLinks";
 pub const THEME_LINKS_KEY: &str = "themeLinks";
+const ACTIVATION_MODES_KEY: &str = "themeActivationModes";
 
 #[derive(Clone, Debug)]
 struct PluginStyle {
@@ -94,9 +96,17 @@ static SETTINGS_LISTENER_REGISTERED: AtomicBool = AtomicBool::new(false);
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn on_style_setting_change(key: &str) {
-    if key == "useQuickCss" || key == ENABLED_THEMES_KEY || key == THEME_LINKS_KEY {
-        bump_theme_revision();
+    if matches!(
+        key,
+        "useQuickCss" | ENABLED_THEMES_KEY | ENABLED_THEME_LINKS_KEY | THEME_LINKS_KEY | ACTIVATION_MODES_KEY
+    ) {
+        themes_changed();
     }
+}
+
+fn themes_changed() {
+    bump_theme_revision();
+    crate::bridge::dispatch_event("equicord:themes-change", Value::Null);
 }
 
 fn ensure_settings_listener() {
@@ -113,7 +123,7 @@ pub fn host_light_mode() -> bool {
 
 pub fn set_host_light_mode(is_light: bool) {
     if HOST_LIGHT_MODE.swap(is_light, Ordering::AcqRel) != is_light {
-        bump_theme_revision();
+        themes_changed();
     }
 }
 
@@ -247,38 +257,65 @@ pub fn delete_theme(name: &str) -> Result<(), String> {
     let file = sanitize_theme_name(name)?;
     fs::remove_file(themes_dir_path().join(&file)).map_err(|e| e.to_string())?;
     set_theme_enabled(&file, false);
+    forget_activation_mode(&file);
     bump_theme_revision();
     Ok(())
 }
 
-fn selected_theme(value: Option<&Value>) -> Option<&str> {
-    value?
-        .as_array()?
-        .iter()
-        .filter_map(Value::as_str)
-        .find(|name| !name.is_empty())
+fn string_list(key: &str) -> Vec<String> {
+    settings_model::with_read(|values| {
+        values
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    })
 }
 
-fn active_theme() -> Option<String> {
-    settings_model::with_read(|values| selected_theme(values.get(ENABLED_THEMES_KEY)).map(str::to_owned))
+// Links always hold a slash and local file names never do.
+fn enabled_key(theme: &str) -> &'static str {
+    if theme.contains('/') {
+        ENABLED_THEME_LINKS_KEY
+    } else {
+        ENABLED_THEMES_KEY
+    }
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn is_theme_enabled(file: &str) -> bool {
-    settings_model::with_read(|values| selected_theme(values.get(ENABLED_THEMES_KEY)) == Some(file))
+pub fn is_theme_enabled(theme: &str) -> bool {
+    string_list(enabled_key(theme)).iter().any(|t| t == theme)
 }
 
-pub fn set_theme_enabled(file: &str, enabled: bool) {
+pub fn set_theme_enabled(theme: &str, enabled: bool) {
     ensure_settings_listener();
-    settings_model::update(ENABLED_THEMES_KEY, |saved| {
-        if enabled {
-            Some(json!([file]))
-        } else if selected_theme(saved) == Some(file) {
-            Some(json!([]))
-        } else {
-            None
+    settings_model::update(enabled_key(theme), |saved| {
+        let mut list = saved.and_then(Value::as_array).cloned().unwrap_or_default();
+        if list.iter().any(|t| t == theme) == enabled {
+            return None;
         }
+        if enabled {
+            list.push(theme.into());
+        } else {
+            list.retain(|t| t != theme);
+        }
+        Some(Value::Array(list))
     });
+}
+
+fn forget_activation_mode(theme: &str) {
+    settings_model::update(ACTIVATION_MODES_KEY, |saved| {
+        let mut modes = saved?.as_object()?.clone();
+        modes.remove(theme)?;
+        Some(Value::Object(modes))
+    });
+}
+
+fn link_url(link: &str) -> &str {
+    link.strip_prefix("@light ")
+        .or_else(|| link.strip_prefix("@dark "))
+        .unwrap_or(link)
+        .trim()
 }
 
 /// Parse BetterDiscord / Vencord / Equicord `/** @name ... @author ... */` header metadata.
@@ -326,7 +363,6 @@ pub fn parse_theme_meta(file: &str, css: &str) -> ThemeMeta {
 }
 
 pub fn list_theme_metas() -> Vec<ThemeMeta> {
-    let selected = active_theme();
     let mut metas: Vec<_> = list_themes()
         .into_iter()
         .map(|file| {
@@ -335,33 +371,29 @@ pub fn list_theme_metas() -> Vec<ThemeMeta> {
         })
         .collect();
 
-    for url in theme_links() {
-        let path = url.split(['?', '#']).next().unwrap_or(&url);
+    for link in theme_links() {
+        let url = link_url(&link);
+        let path = url.split(['?', '#']).next().unwrap_or(url);
         let name = path.rsplit('/').find(|part| !part.is_empty()).unwrap_or(path);
-        let css = cached_online_theme(&url);
+        let css = cached_online_theme(url);
         let mut meta = parse_theme_meta(name, css.as_deref().unwrap_or(""));
         if css.is_none() {
             meta.description = "Waiting for the theme to download.".to_owned();
         }
         if !meta.source.starts_with("https://") {
-            meta.source = url.clone();
+            meta.source = url.to_owned();
         }
-        meta.file = url;
+        meta.file = link;
         metas.push(meta);
     }
     for meta in &mut metas {
-        meta.enabled = selected.as_deref() == Some(&meta.file);
+        meta.enabled = is_theme_enabled(&meta.file);
     }
     metas
 }
 
 pub fn theme_links() -> Vec<String> {
-    settings_model::value(THEME_LINKS_KEY)
-        .and_then(|v| v.as_array().cloned())
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(str::to_owned))
-        .collect()
+    string_list(THEME_LINKS_KEY)
 }
 
 pub fn add_theme_link(raw: &str) -> Result<String, String> {
@@ -392,13 +424,15 @@ pub fn remove_theme_link(url: &str) {
         Value::Array(links.into_iter().map(Value::String).collect()),
     );
     set_theme_enabled(url, false);
+    forget_activation_mode(url);
     if let Ok(mut cache) = ONLINE_CACHE.write() {
-        cache.remove(url);
+        cache.remove(link_url(url));
     }
     bump_theme_revision();
 }
 
-pub fn cached_online_theme(url: &str) -> Option<String> {
+pub fn cached_online_theme(link: &str) -> Option<String> {
+    let url = link_url(link);
     if let Ok(cache) = ONLINE_CACHE.read()
         && let Some(css) = cache.get(url)
     {
@@ -426,9 +460,17 @@ fn write_atomic(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Download all configured HTTPS `themeLinks` in a background thread and cache them on disk.
+fn synced_urls() -> BTreeSet<String> {
+    theme_links()
+        .iter()
+        .chain(&string_list(ENABLED_THEME_LINKS_KEY))
+        .map(|link| link_url(link).to_owned())
+        .collect()
+}
+
+/// Download all configured HTTPS theme links in a background thread and cache them on disk.
 pub fn sync_online_themes_async() {
-    if theme_links().is_empty() {
+    if synced_urls().is_empty() {
         return;
     }
     ONLINE_SYNC_PENDING.store(true, Ordering::SeqCst);
@@ -446,30 +488,25 @@ pub fn sync_online_themes_async() {
         let _ = fs::create_dir_all(online_cache_dir());
         loop {
             ONLINE_SYNC_PENDING.store(false, Ordering::SeqCst);
-            let links = theme_links();
-            for url in links {
+            for url in synced_urls() {
                 if !url.starts_with("https://") {
                     continue;
                 }
-                #[cfg(any(windows, target_os = "macos"))]
-                let bytes = crate::api::rest::download_https(&url);
-                #[cfg(not(any(windows, target_os = "macos")))]
-                let bytes: Option<Vec<u8>> = None;
-                if let Some(bytes) = bytes
+                if let Some(bytes) = crate::api::rest::download_https(&url)
                     && bytes.len() <= MAX_CSS_BYTES
                     && let Ok(css) = String::from_utf8(bytes)
                 {
-                    if !theme_links().iter().any(|l| l == &url) {
+                    if !synced_urls().contains(&url) {
                         continue;
                     }
                     let _ = write_atomic(&url_cache_file(&url), &css);
-                    if !theme_links().iter().any(|l| l == &url) {
+                    if !synced_urls().contains(&url) {
                         continue;
                     }
                     if let Ok(mut cache) = ONLINE_CACHE.write() {
                         cache.insert(url, css);
                     }
-                    bump_theme_revision();
+                    themes_changed();
                 }
             }
             if ONLINE_SYNC_PENDING.load(Ordering::SeqCst) {
@@ -485,19 +522,35 @@ pub fn sync_online_themes_async() {
     });
 }
 
-/// Apply the selected theme, then QuickCSS and enabled plugin styles.
-pub fn active_css() -> String {
+/// Enabled plugin styles, online themes, local themes, then QuickCSS, so later ones win.
+pub fn active_css(is_light: bool) -> String {
+    let modes = settings_model::value(ACTIVATION_MODES_KEY).unwrap_or_default();
+    let applies = |theme: &str| match modes[theme].as_str() {
+        Some("light") => is_light,
+        Some("dark") => !is_light,
+        _ => true,
+    };
     let mut combined = String::new();
-    if let Some(theme) = active_theme() {
-        let css = if theme.starts_with("https://") {
-            theme_links()
-                .contains(&theme)
-                .then(|| cached_online_theme(&theme))
-                .flatten()
-        } else {
-            read_theme(&theme).ok()
-        };
-        if let Some(css) = css {
+    if let Ok(list) = PLUGIN_STYLES.read() {
+        for s in list.iter().filter(|s| s.enabled) {
+            combined.push_str(&s.css);
+            combined.push('\n');
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for link in string_list(ENABLED_THEME_LINKS_KEY) {
+        if applies(&link)
+            && seen.insert(link_url(&link).to_owned())
+            && let Some(css) = cached_online_theme(&link)
+        {
+            combined.push_str(&css);
+            combined.push('\n');
+        }
+    }
+    for file in string_list(ENABLED_THEMES_KEY) {
+        if applies(&file)
+            && let Ok(css) = read_theme(&file)
+        {
             combined.push_str(&css);
             combined.push('\n');
         }
@@ -506,12 +559,6 @@ pub fn active_css() -> String {
         let q = get_quick_css();
         if !q.is_empty() {
             combined.push_str(&q);
-            combined.push('\n');
-        }
-    }
-    if let Ok(list) = PLUGIN_STYLES.read() {
-        for s in list.iter().filter(|s| s.enabled) {
-            combined.push_str(&s.css);
             combined.push('\n');
         }
     }
@@ -914,7 +961,7 @@ pub fn active_palette() -> ThemePalette {
 }
 
 pub fn active_palette_for_mode(is_light: bool) -> ThemePalette {
-    let css = active_css();
+    let css = active_css(is_light);
     if css.is_empty() {
         return ThemePalette::default();
     }
@@ -1045,7 +1092,7 @@ fn palette_from_vars(vars: BTreeMap<String, String>) -> ThemePalette {
 }
 
 pub fn reload_themes() {
-    bump_theme_revision();
+    themes_changed();
 }
 
 static WATCHER_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1216,7 +1263,7 @@ mod tests {
         assert!(pal.bg_secondary_rgb.is_some());
         assert!(pal.accent_rgb.is_some());
         assert!(pal.bg_rgb.is_some());
-        assert!(active_css().contains("--background-primary: #1e1e2e"));
+        assert!(active_css(false).contains("--background-primary: #1e1e2e"));
 
         let url = "https://example.com/theme.css";
         assert!(add_theme_link("http://insecure.example/a.css").is_err());
@@ -1226,36 +1273,57 @@ mod tests {
             .unwrap()
             .insert(url.to_owned(), ":root { --online: 1; }".to_owned());
         assert_eq!(theme_links(), vec![url]);
-        assert!(!active_css().contains("--online"));
+        assert!(!active_css(false).contains("--online"));
 
         assert!(write_theme("../escape", "bad").is_err());
         write_theme("local", ":root { --local: 1; }").unwrap();
         let local = "local.theme.css";
-        settings_model::put(ENABLED_THEMES_KEY, json!([local, preset_file]));
-        assert_eq!(list_theme_metas().iter().filter(|meta| meta.enabled).count(), 1);
-        assert!(active_css().contains("--local"));
-        assert!(!active_css().contains("--background-primary"));
+        set_theme_enabled(local, true);
+        set_theme_enabled(url, true);
+        set_quick_css(":root { --quick: 1; }").unwrap();
+        settings_model::set("useQuickCss", true);
+        register_style("StyleTest", "order", ":root { --plugin: 1; }").unwrap();
+        assert_eq!(list_theme_metas().iter().filter(|meta| meta.enabled).count(), 3);
+        assert_eq!(
+            settings_model::value(ENABLED_THEMES_KEY),
+            Some(json!([preset_file, local]))
+        );
+        assert_eq!(settings_model::value(ENABLED_THEME_LINKS_KEY), Some(json!([url])));
+        let css = active_css(false);
+        let at = |needle: &str| css.find(needle).unwrap();
+        assert!(at("--plugin") < at("--online"));
+        assert!(at("--online") < at("--background-primary"));
+        assert!(at("--background-primary") < at("--local"));
+        assert!(at("--local") < at("--quick"));
+        clear_owner("StyleTest");
+
+        let prefixed = format!("@light {url}");
+        settings_model::put(ENABLED_THEME_LINKS_KEY, json!([prefixed]));
+        assert!(active_css(false).contains("--online"));
+        settings_model::put(
+            ACTIVATION_MODES_KEY,
+            json!({ prefixed.as_str(): "light", local: "dark" }),
+        );
+        assert!(active_css(true).contains("--online"));
+        assert!(!active_css(true).contains("--local"));
+        assert!(!active_css(false).contains("--online"));
+        assert!(active_css(false).contains("--local"));
 
         set_theme_enabled(url, true);
-        set_theme_enabled(local, false);
-        assert!(is_theme_enabled(url));
-        assert!(!is_theme_enabled(local));
-        assert!(!is_theme_enabled(preset_file));
-        assert!(active_css().contains("--online"));
-        assert!(!active_css().contains("--local"));
-
         remove_theme_link(url);
         assert!(theme_links().is_empty());
         assert!(!is_theme_enabled(url));
-        assert!(!active_css().contains("--online"));
         delete_theme(local).unwrap();
-        set_theme_enabled(preset_file, true);
+        assert_eq!(
+            settings_model::value(ACTIVATION_MODES_KEY),
+            Some(json!({ prefixed.as_str(): "light" }))
+        );
         delete_theme(preset_file).unwrap();
         let before_reload = theme_revision();
         reload_themes();
         assert!(theme_revision() > before_reload);
         assert!(!is_theme_enabled(preset_file));
-        assert!(!active_css().contains("--background-primary"));
+        assert!(!active_css(false).contains("--background-primary"));
         assert_eq!(list_theme_metas().len(), PRESETS.len() - 1);
         assert!(!themes_dir_path().join(preset_file).exists());
 

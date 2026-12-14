@@ -79,7 +79,7 @@ fn delete_theme(token: &'static str) {
     if armed.as_deref() == Some(file) {
         *armed = None;
         drop(armed);
-        if file.starts_with("https://") {
+        if file.contains('/') {
             styles::remove_theme_link(file);
             notifications::show_with_kind("Removed online theme link.", 1);
             return;

@@ -2038,6 +2038,9 @@
             list() {
                 return JSON.parse(host.styleOp("list", "{}")).value ?? [];
             },
+            onThemeChange(handler) {
+                return listen("after")("equicord:themes-change", () => handler());
+            },
         }),
         userSettings: Object.freeze({
             get(key, fallback) {

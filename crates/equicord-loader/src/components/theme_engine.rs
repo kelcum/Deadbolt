@@ -1103,8 +1103,8 @@ fn themed(orig: *const ManaTheme) -> *const ManaTheme {
 }
 
 fn on_setting_change(key: &str) {
-    if key == "useQuickCss" || key == styles::ENABLED_THEMES_KEY || key == styles::THEME_LINKS_KEY {
-        styles::bump_theme_revision();
+    if key == styles::ENABLED_THEME_LINKS_KEY || key == styles::THEME_LINKS_KEY {
+        styles::sync_online_themes_async();
     }
 }
 

@@ -22,6 +22,10 @@
   - bottom right is Windows only, elsewhere cards sit at the top
   - a card can take a few seconds to appear while Phoenix is idle
 
+- Themes
+  - only the colour variables of a theme are applied
+  - the Themes tab has no activation menu, so modes come from synced or imported settings
+
 ### In Progress
 
 - SurfaceClasses by Benjii
@@ -34,6 +38,7 @@
   - hover pause
   - clicking a desktop notification
   - Linux and macOS
+- Themes
 
 ### Needs Chcked
 
@@ -44,7 +49,6 @@
 
 ### Not Ported
 
-- Themes
 - MessageUpdater
 - MessageEvents
 - UserSettingDefinitions
