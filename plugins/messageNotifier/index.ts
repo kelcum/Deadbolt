@@ -54,6 +54,7 @@ definePlugin({
                 title: `${username} sent a message`,
                 body: `Click to jump to ${locationName}`,
                 ...(icon ? { icon } : {}),
+                onClick: () => native.openChannel?.(message.channel_id!, guildId ?? null, message.id),
             });
         },
     },

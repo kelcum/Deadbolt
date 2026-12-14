@@ -120,6 +120,7 @@ static VIEW: AtomicU64 = AtomicU64::new(0);
 // The EntityId of the view that rendered `UserPanels` (bottom-left account bar).
 static USER_PANELS_VIEW: AtomicU64 = AtomicU64::new(0);
 static RAIL_VIEW: AtomicU64 = AtomicU64::new(0);
+static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
 
 fn redraw(app: *mut c_void) {
     let (Some(&(_, _, _, notify)), view) = (DISMISS.get(), VIEW.load(Ordering::Relaxed)) else {
@@ -1392,9 +1393,8 @@ impl Gpui {
     /// Attach `layer` as a top-priority `Deferred` floating overlay child of `parent` with
     /// `HitboxBehavior::BlockMouse` and an optional outside-click dismiss callback.
     #[allow(dead_code)]
-    pub fn deferred_overlay(&self, mut parent: Div, mut layer: Div, dismiss: Option<fn(*mut c_void)>) -> Div {
-        let (Some(&(_, _, behaviour, _, _)), Some(&(deferred, interactivity_off))) = (HOVER.get(), OVERLAY.get())
-        else {
+    pub fn deferred_overlay(&self, parent: Div, mut layer: Div, dismiss: Option<fn(*mut c_void)>) -> Div {
+        let (Some(&(_, _, behaviour, _, _)), Some(&(_, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
             return self.child(parent, layer);
         };
         // SAFETY: `Interactivity` sits at `interactivity_off`, and `1` is `HitboxBehavior::BlockMouse`.
@@ -1422,6 +1422,14 @@ impl Gpui {
                     .write_unaligned([1, boxed as usize, 1]);
             }
         }
+        let Some(element) = self.deferred(layer) else {
+            return parent;
+        };
+        self.push_any(parent, element)
+    }
+
+    pub fn deferred(&self, layer: Div) -> Option<[u64; 4]> {
+        let &(deferred, _) = OVERLAY.get()?;
         let mut child = [0u64; 5];
         let mut element = [0u64; 4];
         self.into_any(layer, child.as_mut_ptr().cast());
@@ -1439,13 +1447,8 @@ impl Gpui {
                 element.as_mut_ptr().cast(),
                 [child.as_mut_ptr() as usize, 0, 0, 0, 0, 0, 0, 0],
             );
-            let push: extern "C" fn(*mut u8, *mut u64) = transmute(BASICS.get().unwrap().push);
-            push(
-                parent.0.as_mut_ptr().add(BASICS.get().unwrap().children),
-                element.as_mut_ptr(),
-            );
         }
-        parent
+        Some(element)
     }
 
     /// Record the active GPUI view `EntityId` while `UserPanels` is rendering so clicks on
@@ -1488,7 +1491,12 @@ impl Gpui {
         super::modal::trigger_user_panels_redraw(app);
     }
 
+    pub fn main_window() -> usize {
+        MAIN_WINDOW.load(Ordering::Relaxed)
+    }
+
     pub fn capture_rail_view(window: *mut c_void) {
+        MAIN_WINDOW.store(window as usize, Ordering::Relaxed);
         let view = Self::rendered_view_id(window);
         if view != 0 {
             RAIL_VIEW.store(view, Ordering::Relaxed);

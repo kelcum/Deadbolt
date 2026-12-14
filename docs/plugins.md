@@ -84,7 +84,7 @@ definePlugin({
 | Add items to the server list, or a badge to a guild's icon | `serverListItem` and `renderGuild` in the manifest, or `equicord.serverList.add` | |
 | React to a shortcut or watch keys going down and up while Phoenix is focused | `equicord.keybinds.add`, `equicord.keybinds.onKey` | |
 | Check whether shift or ctrl was held at the last key or click | `equicord.keybinds.modifiers` | |
-| Show a notification from the operating system, with a click handler | `equicord.notifications.show` | |
+| Show a notification, in the app or from the operating system, with a click handler | `equicord.notifications.show` | |
 | Show a toast at the top of the window | `equicord.notifications.toast` | |
 | Play a URL, a data URI or one of Discord's sounds, with pause, seek, speed and volume | `equicord.audio.createAudioPlayer`, `equicord.audio.playAudio` | `plugins/keyboardSounds` |
 | Change or replace any sound before it plays, Discord's own too | `audioProcessor` in the manifest, or `equicord.audio.addAudioProcessor` | `plugins/customSounds` |

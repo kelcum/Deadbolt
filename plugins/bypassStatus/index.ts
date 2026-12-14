@@ -334,6 +334,7 @@ definePlugin({
                 title: `${authorName}${suffix}`,
                 body: formatBody(msg.content, msg.mentions),
                 icon: getAvatarUrl(msg.author),
+                onClick: () => native.openChannel?.(msg.channel_id, guildId ?? null, msg.id),
             });
 
             if (settings.store.notificationSound) {

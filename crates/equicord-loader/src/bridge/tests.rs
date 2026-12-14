@@ -2061,7 +2061,9 @@ fn ping_notifications_bypass_status_and_toast_notifications_route_toasts() {
         })
         .to_string(),
     );
-    assert_eq!(TOASTS.lock().unwrap().as_slice(), ["alice in general: hey @me"]);
+    let pings = crate::plugin_api::notifications::log_entries();
+    assert_eq!(pings[0]["title"], "alice in general", "{pings}");
+    assert_eq!(pings[0]["body"], "hey @me");
     plugins::unregister("PingNotifications");
 
     // BypassStatus (DND bypass for whitelisted user DM)
@@ -7927,4 +7929,50 @@ fn plugins_see_the_outbound_opcode_names_they_always_saw() {
     expected.push("1.5>7:UNKNOWN".to_owned());
     expected.push("256>7:UNKNOWN".to_owned());
     assert_eq!(rig.storage("TestOpcodeNames")["seen"], json!(expected));
+}
+
+#[test]
+fn notification_callbacks_round_trip() {
+    use crate::plugin_api::notifications::{CARDS, card};
+
+    let mut rig = Rig::new();
+    CARDS.store(true, std::sync::atomic::Ordering::Relaxed);
+    settings_model::put("plugins.NotificationTest.seen", json!(""));
+    rig.load(
+        "NotificationTest",
+        r#"
+const settings = equicord.definePluginSettings({
+    seen: { type: equicord.OptionType.STRING, description: "seen", default: "" },
+});
+equicord.definePlugin({
+    settings,
+    start() {
+        equicord.notifications.show({
+            title: "Title",
+            body: "Body",
+            permanent: true,
+            dismissOnClick: false,
+            noPersist: true,
+            onClick: () => settings.store.seen += "click ",
+            onClose: () => settings.store.seen += "close ",
+        });
+    },
+});
+"#,
+    );
+    CARDS.store(false, std::sync::atomic::Ordering::Relaxed);
+
+    let [card] = &card::drain()[..] else {
+        panic!("one card queued");
+    };
+    assert_eq!((card.title, card.body), ("TITLE", "Body"));
+    assert!(card.permanent && !card.dismiss_on_click);
+    let id = json!({ "id": card.id }).to_string();
+    rig.after(card::CLICK_EVENT, &id);
+    rig.after(card::CLOSE_EVENT, &id);
+    rig.after(card::CLICK_EVENT, &id);
+    assert_eq!(
+        settings_model::value("plugins.NotificationTest.seen"),
+        Some(json!("click close "))
+    );
 }

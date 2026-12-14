@@ -519,6 +519,11 @@ declare namespace Equicord {
         image?: string;
         color?: string;
         noPersist?: boolean;
+        permanent?: boolean;
+        dismissOnClick?: boolean;
+        onClick?(): void;
+        /** Not called for desktop notifications. */
+        onClose?(): void;
     }
 
     interface NotificationLogEntry {
@@ -756,6 +761,7 @@ declare const equicord: {
     /** Rich notifications with persistent Notification Log. */
     readonly notifications: {
         show(data: string | Equicord.NotificationData): void;
+        openLog(): void;
         getLog(): Equicord.NotificationLogEntry[];
         delete(id: string): boolean;
         clear(): void;

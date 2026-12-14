@@ -217,7 +217,6 @@ function processIncomingMessage(data: Record<string, any>) {
                 title: `Keyword match from ${author}`,
                 body: content.slice(0, 180) || "(embed match)",
             });
-            native.showToast?.(`Keyword match from ${author}: ${content.slice(0, 120)}`);
         }
     }
     return data;

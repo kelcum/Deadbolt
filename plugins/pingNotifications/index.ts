@@ -312,8 +312,8 @@ definePlugin({
                 title: `${authorName} in ${channelName}`,
                 body,
                 icon,
+                onClick: () => native.openChannel?.(msg.channel_id, guildId ?? null, msg.id),
             });
-            native.showToast?.(`${authorName} in ${channelName}: ${body}`);
         },
     },
 });

@@ -5468,6 +5468,10 @@ pub fn with_window<R>(app: *mut c_void, window: *mut c_void, render: impl FnOnce
     rendered
 }
 
+pub fn render_app() -> *mut c_void {
+    RENDER_APP.load(Ordering::Relaxed) as *mut c_void
+}
+
 pub fn remember_workspace(view: *const u8, app: *mut c_void) {
     let Some((settings, Ok(entity_read))) = MODALS.get().map(|modals| (modals.settings, &modals.entity)) else {
         return;

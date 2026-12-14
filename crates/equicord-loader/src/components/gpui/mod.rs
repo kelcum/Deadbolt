@@ -25,7 +25,8 @@ use locate::{decode_arm64, direct_calls, unwrap_arm64_call};
 pub use modal::ViewRefusal;
 pub use modal::{
     Ask, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, close_view_modal, open_custom_view_modal,
-    open_plugin_confirm, open_plugin_info, prepare_modals, redraw_view, remember_workspace, set_view_modal_meta,
+    open_plugin_confirm, open_plugin_info, prepare_modals, redraw_view, remember_workspace, render_app,
+    set_view_modal_meta,
 };
 pub(crate) use scroll_offset::ScrollOffset;
 pub use widgets::Choice;
@@ -2720,27 +2721,41 @@ impl Gpui {
     }
 
     pub fn image(&self, asset: &'static str, size: f32) -> Div {
-        self.raster(asset, size, 0.0, false, None)
+        self.raster(asset, [size; 2], 0.0, false, None)
     }
 
     pub fn rounded_image(&self, asset: &'static str, size: f32) -> Div {
-        self.raster(asset, size, size / 2.0, false, None)
+        self.raster(asset, [size; 2], size / 2.0, false, None)
     }
 
     pub fn rounded_image_with_radius(&self, asset: &'static str, size: f32, radius: f32) -> Div {
-        self.raster(asset, size, radius, false, None)
+        self.raster(asset, [size; 2], radius, false, None)
     }
 
     pub fn raster_image(&self, asset: &'static str, size: f32, radius: f32) -> Div {
-        self.raster(asset, size, radius, false, None)
+        self.raster(asset, [size; 2], radius, false, None)
     }
 
     pub fn animated_cover_image(&self, asset: &'static str, size: f32, radius: f32, id: u64) -> Div {
-        self.raster(asset, size, radius, true, Some(id))
+        self.raster(asset, [size; 2], radius, true, Some(id))
     }
 
-    fn raster(&self, asset: &'static str, size: f32, radius: f32, cover: bool, _animation_id: Option<u64>) -> Div {
-        let mut layer = self.style(self.div(), |style| style.px::<2>(style.layout.size, size));
+    pub fn wide_image(&self, asset: &'static str, width: f32, height: f32) -> Div {
+        self.raster(asset, [width, height], 0.0, false, None)
+    }
+
+    fn raster(
+        &self,
+        asset: &'static str,
+        [width, height]: [f32; 2],
+        radius: f32,
+        cover: bool,
+        _animation_id: Option<u64>,
+    ) -> Div {
+        let mut layer = self.style(self.div(), |style| {
+            style.px::<1>(style.layout.size, width);
+            style.px::<1>(style.layout.size + 8, height);
+        });
         let controls = &CONTROLS.get().unwrap().builders;
         let Ok(raster) = &controls.raster else {
             return layer;
@@ -2794,7 +2809,8 @@ impl Gpui {
                 ptr,
                 layout: &controls.layout,
             };
-            style.px::<2>(controls.layout.size, size);
+            style.px::<1>(controls.layout.size, width);
+            style.px::<1>(controls.layout.size + 8, height);
             if radius > 0.0 {
                 style.px::<4>(controls.layout.corner_radii, radius);
             }

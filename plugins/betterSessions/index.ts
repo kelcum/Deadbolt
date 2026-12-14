@@ -87,6 +87,7 @@ function checkNewSessions(notify = true): Promise<AuthSession[]> {
                     notifications.show({
                         title: "BetterSessions",
                         body: `New session:\n${info.os || "Unknown OS"} · ${info.platform || "Unknown"} · ${info.location || "Unknown"}`,
+                        permanent: true,
                     });
                 }
             }

@@ -590,8 +590,9 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         Function::new(ctx.clone(), |op: String, payload: String| {
             let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
             match op.as_str() {
-                "show" => {
-                    crate::plugin_api::notifications::show_rich(&payload);
+                "show" => json!(crate::plugin_api::notifications::show_rich(&payload)).to_string(),
+                "openLog" => {
+                    crate::components::settings::tabs::equicord::open_notification_log();
                     Value::Null.to_string()
                 }
                 "log" => crate::plugin_api::notifications::log_entries().to_string(),

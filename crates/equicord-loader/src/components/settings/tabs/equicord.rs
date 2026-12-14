@@ -5,11 +5,14 @@ use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::plugins::intern;
 use crate::api::settings_model;
 use crate::components::artwork;
-use crate::components::gpui::{Choice, Div, Gpui, MODAL_SIZE_MD, SharedString, open_custom_view_modal, redraw_view};
+use crate::components::gpui::{
+    Ask, Choice, Div, Gpui, MODAL_SIZE_MD, SharedString, open_custom_view_modal, redraw_view,
+};
 use crate::patches::relaunch;
 use crate::plugin_api::badges::recognition;
 use crate::plugin_api::notices;
@@ -140,25 +143,71 @@ fn clear_notification_log() {
     let _ = redraw_view();
 }
 
+const CLEAR_LOG: Ask = Ask {
+    title: "Are you sure?",
+    message: "This will permanently remove every notification in the log. This action cannot be undone.",
+    confirm: "Do it!",
+    action: clear_notification_log,
+};
+
+fn delete_notification(id: &'static str, _: *mut c_void) {
+    notifications::delete_entry(id);
+    let _ = redraw_view();
+}
+
 fn notification_log_modal(g: &Gpui, _: &'static str) -> Div {
     let entries = notifications::log_entries();
     let list = entries.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let actions = g.style(g.flex(g.div()), |style| style.px::<2>(style.layout.gap, 8.0));
+    let actions = g.button(actions, "Notification Settings", 0, open_notification_settings);
+    let clear = g
+        .confirm_button(
+            || g.div(),
+            "Clear Notification Log",
+            2,
+            1,
+            None,
+            list.is_empty(),
+            &CLEAR_LOG,
+        )
+        .unwrap_or_else(|| g.button(g.div(), "Clear Notification Log", 2, clear_notification_log));
+    let body = g.child(g.stack(12.0), g.child(actions, clear));
     if list.is_empty() {
-        return g.text("No notifications recorded yet.", 14.0, 0.0, MUTED);
+        return g.child(body, g.text("No notifications yet", 14.0, 0.0, MUTED));
     }
-    let mut body = g.stack(12.0);
-    body = g.button(body, "Clear Notification Log", 2, clear_notification_log);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
     let mut log = g.stack(8.0);
     for entry in list {
-        let title = entry["title"].as_str().unwrap_or("Equicord");
-        let mut card = g.child(
-            g.card(4.0, 10.0, SURFACE, true),
-            g.text(intern(title.to_owned()), 14.0, 600.0, TEXT),
-        );
+        let title = entry["title"].as_str().unwrap_or("Equicord").to_uppercase();
+        let id = intern(entry["id"].as_str().unwrap_or_default().to_owned());
+        let mut text = g.style(g.stack(4.0), |style| {
+            style.flex_grow(1.0);
+            style.flex_shrink(1.0);
+            style.px::<1>(style.layout.min_size, 0.0);
+        });
+        text = g.child(text, g.text(intern(title), 14.0, 600.0, TEXT));
         if let Some(message) = entry["body"].as_str().filter(|text| !text.is_empty()) {
-            card = g.child(card, g.text(intern(message.to_owned()), 13.0, 0.0, MUTED));
+            text = g.child(text, g.text(intern(message.to_owned()), 13.0, 0.0, MUTED));
         }
-        log = g.child(log, card);
+        let seconds = now.saturating_sub(entry["timestamp"].as_u64().unwrap_or(now)) / 1000;
+        let age = match seconds {
+            0..60 => "Just now".to_owned(),
+            60..3600 => format!("{}m ago", seconds / 60),
+            3600..86400 => format!("{}h ago", seconds / 3600),
+            _ => format!("{}d ago", seconds / 86400),
+        };
+        text = g.child(text, g.text(intern(age), 11.0, 0.0, MUTED));
+        let mut row = g.style(g.flex(g.div()), |style| style.px::<2>(style.layout.gap, 12.0));
+        if let Some(icon) = entry["icon"].as_str().and_then(notifications::loaded_image) {
+            row = g.child(row, g.raster_image(icon, 40.0, 6.0));
+        }
+        row = g.child(row, text);
+        let cross = g.hover_icon("icons/XSmall.svg", 20.0, MUTED, TEXT);
+        row = g.child(row, g.attach_left_click(cross, id, delete_notification));
+        log = g.child(log, g.child(g.card(0.0, 12.0, SURFACE, true), row));
     }
     #[cfg(windows)]
     {
@@ -170,9 +219,154 @@ fn notification_log_modal(g: &Gpui, _: &'static str) -> Div {
     }
 }
 
-fn open_notification_log() {
+pub fn open_notification_log() {
     open_custom_view_modal("Notification Log", MODAL_SIZE_MD, notification_log_modal);
 }
+
+fn set_notification_style(val: &'static str) {
+    settings_model::put("notifications.useNative", serde_json::json!(val));
+}
+
+fn set_notification_position(val: &'static str) {
+    settings_model::put("notifications.position", serde_json::json!(val));
+}
+
+fn set_notification_timeout(val: &'static str) {
+    if let Ok(n) = val.parse::<u64>() {
+        settings_model::put("notifications.timeout", serde_json::json!(n));
+    }
+}
+
+fn set_missed(key: &'static str, enabled: bool) {
+    settings_model::set(key, enabled);
+}
+
+fn notification_settings(g: &Gpui) -> Div {
+    let current = |key: &str, default: &str| {
+        let value = match settings_model::value(key) {
+            Some(serde_json::Value::String(value)) => value,
+            Some(value) => value.to_string(),
+            None => default.to_owned(),
+        };
+        intern(value)
+    };
+    let mut notif = g.stack(12.0);
+    for (label, id, choices, value, choose) in [
+        (
+            "Notification Style",
+            "eq-notif-style",
+            STYLE_CHOICES.as_slice(),
+            current("notifications.useNative", "not-focused"),
+            set_notification_style as fn(&'static str),
+        ),
+        (
+            "Notification Position",
+            "eq-notif-position",
+            POSITION_CHOICES.as_slice(),
+            current("notifications.position", "bottom-right"),
+            set_notification_position,
+        ),
+        (
+            "Notification Timeout",
+            "eq-notif-timeout",
+            TIMEOUT_CHOICES.as_slice(),
+            current("notifications.timeout", "5000"),
+            set_notification_timeout,
+        ),
+        (
+            "Notification Log Limit",
+            "eq-notif-log-limit",
+            LOG_LIMIT_CHOICES.as_slice(),
+            current("notifications.logLimit", "50"),
+            set_log_limit,
+        ),
+    ] {
+        notif = g.child(notif, g.text(label, 14.0, 600.0, TEXT));
+        notif = g.child(notif, g.select(id, choices, value, false, choose));
+    }
+    g.child(
+        notif,
+        g.switch_row(
+            "notifications.missed",
+            "Missed Notification Count",
+            "When refocusing discord a notification will popup with how you missed",
+            settings_model::get_or("notifications.missed", true),
+            set_missed,
+        ),
+    )
+}
+
+fn notification_settings_modal(g: &Gpui, _: &'static str) -> Div {
+    notification_settings(g)
+}
+
+fn open_notification_settings() {
+    open_custom_view_modal("Notification Settings", MODAL_SIZE_MD, notification_settings_modal);
+}
+
+const STYLE_CHOICES: [Choice; 3] = [
+    Choice {
+        label: "Only use Desktop notifications when Discord is not focused",
+        value: "not-focused",
+        icon: None,
+    },
+    Choice {
+        label: "Always use Desktop notifications",
+        value: "always",
+        icon: None,
+    },
+    Choice {
+        label: "Always use Equicord notifications",
+        value: "never",
+        icon: None,
+    },
+];
+
+const POSITION_CHOICES: [Choice; 2] = [
+    Choice {
+        label: "Bottom Right",
+        value: "bottom-right",
+        icon: None,
+    },
+    Choice {
+        label: "Top Right",
+        value: "top-right",
+        icon: None,
+    },
+];
+
+const TIMEOUT_CHOICES: [Choice; 6] = [
+    Choice {
+        label: "Never",
+        value: "0",
+        icon: None,
+    },
+    Choice {
+        label: "1s",
+        value: "1000",
+        icon: None,
+    },
+    Choice {
+        label: "2.5s",
+        value: "2500",
+        icon: None,
+    },
+    Choice {
+        label: "5s",
+        value: "5000",
+        icon: None,
+    },
+    Choice {
+        label: "10s",
+        value: "10000",
+        icon: None,
+    },
+    Choice {
+        label: "20s",
+        value: "20000",
+        icon: None,
+    },
+];
 
 const LOG_LIMIT_CHOICES: [Choice; 6] = [
     Choice {
@@ -423,10 +617,6 @@ pub fn render(g: &Gpui) -> Div {
         content = g.child(content, notice_card);
     }
 
-    let cur_limit = settings_model::value("notifications.logLimit")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(50);
-    let cur_limit_str = intern(cur_limit.to_string());
     let notif = g.stack(12.0);
     let notif = g.child(
         notif,
@@ -435,17 +625,7 @@ pub fn render(g: &Gpui) -> Div {
             "Configure how Equicord displays and logs notifications.",
         ),
     );
-    let notif = g.child(notif, g.text("Notification Log Limit", 14.0, 600.0, TEXT));
-    let notif = g.child(
-        notif,
-        g.select(
-            "eq-notif-log-limit",
-            &LOG_LIMIT_CHOICES,
-            cur_limit_str,
-            false,
-            set_log_limit,
-        ),
-    );
+    let notif = g.child(notif, notification_settings(g));
     let notif = g.child(
         notif,
         g.button_for(g.div(), "eq-test-toast", "Send Test Notification", 1, send_test_toast),

@@ -68,10 +68,11 @@ async function saveAllGifs(): Promise<void> {
             notifications.show({
                 title: "Save Favorite GIFs",
                 body: `Saved ${gifUrls.length} GIFs successfully as ${filename}`,
+                color: "positive",
             });
         }
     } catch {
-        notifications.show({ title: "Save Favorite GIFs", body: "Failed to save GIFs" });
+        notifications.show({ title: "Save Favorite GIFs", body: "Failed to save GIFs", color: "danger" });
     }
 }
 
@@ -120,10 +121,11 @@ async function saveWorkingGifs(): Promise<void> {
             notifications.show({
                 title: "Save Favorite GIFs",
                 body: `Filtered ${gifUrls.length - workingUrls.length} possibly broken GIFs. Saved ${workingUrls.length} working GIFs.`,
+                color: "positive",
             });
         }
     } catch {
-        notifications.show({ title: "Save Favorite GIFs", body: "Failed to save working GIFs" });
+        notifications.show({ title: "Save Favorite GIFs", body: "Failed to save working GIFs", color: "danger" });
     }
 }
 

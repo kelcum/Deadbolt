@@ -1,9 +1,13 @@
 // Mana toasts need &mut App, so show() queues the text for the next App::push_effect.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+pub mod card;
+pub mod desktop;
+
 use core::ffi::c_void;
 use core::mem::transmute;
 use core::ptr::NonNull;
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,6 +16,7 @@ use iced_x86::{Code, Decoder, DecoderOptions};
 use serde_json::{Value, json};
 
 use crate::api::{SharedString, datastore, settings_model};
+use crate::components::gpui::intern;
 use crate::log;
 use crate::plugins::natives;
 use crate::utils::arm64::{self, Ins};
@@ -24,6 +29,7 @@ static TOAST: AtomicUsize = AtomicUsize::new(0);
 static DEFER: AtomicUsize = AtomicUsize::new(0);
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static PENDING: AtomicBool = AtomicBool::new(false);
+pub static CARDS: AtomicBool = AtomicBool::new(false);
 static QUEUE: Mutex<Vec<(&'static str, u8)>> = Mutex::new(Vec::new());
 static APP_TASKS: Mutex<Vec<AppTask>> = Mutex::new(Vec::new());
 static TASKS: Mutex<Vec<fn(*mut c_void)>> = Mutex::new(Vec::new());
@@ -239,29 +245,157 @@ pub fn show(text: &'static str) {
     show_with_kind(text, 0);
 }
 
-pub fn show_rich(data: &Value) {
-    let (title, body, icon, image, color, no_persist) = if let Some(text) = data.as_str() {
-        ("Equicord", text, None, None, None, false)
-    } else {
-        (
+pub fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn aspect(bytes: &[u8]) -> Option<f32> {
+    let big = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    let short = |at: usize| Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
+    let little = |at: usize, len: usize| {
+        let bytes = bytes.get(at..at + len)?;
+        Some(bytes.iter().rev().fold(0u32, |n, &byte| n << 8 | u32::from(byte)))
+    };
+    let (width, height) = match bytes {
+        [0x89, b'P', b'N', b'G', ..] => (big(16)?, big(20)?),
+        [b'G', b'I', b'F', ..] => (little(6, 2)?, little(8, 2)?),
+        [b'R', b'I', b'F', b'F', ..] if bytes.get(12..16) == Some(b"VP8X") => (little(24, 3)? + 1, little(27, 3)? + 1),
+        [0xff, 0xd8, ..] => {
+            let mut at = 2;
+            loop {
+                let marker = short(at)?;
+                // Start of frame, which C4, C8 and CC are not.
+                if matches!(marker, 0xffc0..=0xffcf) && !matches!(marker, 0xffc4 | 0xffc8 | 0xffcc) {
+                    break (short(at + 7)?.into(), short(at + 5)?.into());
+                }
+                at += 2 + usize::from(short(at + 2)?);
+            }
+        }
+        _ => return None,
+    };
+    (width > 0 && height > 0).then(|| height as f32 / width as f32)
+}
+
+// Blocks on the download, so only off the main thread.
+pub fn image_asset(url: &str) -> Option<(&'static str, f32)> {
+    static ASSETS: Mutex<Option<HashMap<String, (&'static str, f32)>>> = Mutex::new(None);
+    const MOST: usize = 256;
+    let cached = ASSETS
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get_or_insert_default()
+        .get(url)
+        .copied();
+    if cached.is_some() {
+        return cached;
+    }
+    let bytes = crate::api::rest::download_https(url)?;
+    let extension = match bytes.as_slice() {
+        [0x89, b'P', b'N', b'G', ..] => "png",
+        [0xff, 0xd8, ..] => "jpg",
+        [b'G', b'I', b'F', ..] => "gif",
+        [b'R', b'I', b'F', b'F', ..] => "webp",
+        _ => return None,
+    };
+    let mut assets = ASSETS.lock().unwrap_or_else(|err| err.into_inner());
+    let assets = assets.get_or_insert_default();
+    if assets.len() >= MOST {
+        return None;
+    }
+    let path = intern(format!("equicord/notification/{}.{extension}", assets.len()));
+    let asset = (path, aspect(&bytes).unwrap_or(9.0 / 16.0));
+    crate::components::artwork::add(path, Vec::leak(bytes));
+    assets.insert(url.to_owned(), asset);
+    Some(asset)
+}
+
+pub fn loaded_image(url: &str) -> Option<&'static str> {
+    static REQUESTED: Mutex<Option<HashMap<String, Option<&'static str>>>> = Mutex::new(None);
+    let mut requested = REQUESTED.lock().unwrap_or_else(|err| err.into_inner());
+    let requested = requested.get_or_insert_default();
+    if let Some(&asset) = requested.get(url) {
+        return asset;
+    }
+    requested.insert(url.to_owned(), None);
+    let url = url.to_owned();
+    std::thread::spawn(move || {
+        let Some((asset, _)) = image_asset(&url) else {
+            return;
+        };
+        REQUESTED
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get_or_insert_default()
+            .insert(url, Some(asset));
+        let _ = crate::components::gpui::redraw_view();
+    });
+    None
+}
+
+pub fn show_rich(data: &Value) -> Option<u64> {
+    let (title, body) = match data.as_str() {
+        Some(text) => ("Equicord", text),
+        None => (
             data["title"].as_str().unwrap_or_default(),
             data["body"].as_str().unwrap_or_default(),
-            data["icon"].as_str(),
-            data["image"].as_str(),
-            data["color"].as_str(),
-            data["noPersist"].as_bool().unwrap_or(false),
-        )
+        ),
     };
-    let display = match (title.is_empty(), body.is_empty()) {
-        (false, false) => format!("{title}: {body}"),
-        (false, true) => title.to_owned(),
-        (true, false) => body.to_owned(),
-        (true, true) => return,
-    };
-    if !no_persist {
+    if title.is_empty() && body.is_empty() {
+        return None;
+    }
+    let [icon, image, color] = ["icon", "image", "color"].map(|key| data[key].as_str().filter(|s| !s.is_empty()));
+    if !data["noPersist"].as_bool().unwrap_or(false) {
         persist_entry(title, body, icon, image, color);
     }
-    show(intern_toast(display));
+    let id = next_id();
+    let style = settings_model::value("notifications.useNative");
+    let native = desktop::available()
+        && match style.as_ref().and_then(Value::as_str) {
+            Some("always") => true,
+            Some("never") => false,
+            _ => !card::focused(),
+        };
+    if native {
+        desktop::show(id, title, body, icon.map(str::to_owned), card::Click::Plugin);
+        if !card::focused() {
+            card::miss();
+        }
+        return Some(id);
+    }
+    if !CARDS.load(Ordering::Relaxed) {
+        let display = match (title.is_empty(), body.is_empty()) {
+            (false, false) => format!("{title}: {body}"),
+            (false, true) => title.to_owned(),
+            _ => body.to_owned(),
+        };
+        show(intern_toast(display));
+        return Some(id);
+    }
+    let card = card::Card {
+        id,
+        title: intern(title.to_uppercase()),
+        body: intern(body.to_owned()),
+        icon: None,
+        image: None,
+        color: color.map(|color| intern(color.to_owned())),
+        permanent: data["permanent"].as_bool().unwrap_or(false),
+        dismiss_on_click: data["dismissOnClick"].as_bool().unwrap_or(true),
+        click: card::Click::Plugin,
+    };
+    if icon.is_none() && image.is_none() {
+        card::push(card);
+        return Some(id);
+    }
+    let [icon, image] = [icon, image].map(|url| url.map(str::to_owned));
+    std::thread::spawn(move || {
+        card::push(card::Card {
+            icon: icon.as_deref().and_then(image_asset).map(|(path, _)| path),
+            image: image.as_deref().and_then(image_asset),
+            ..card
+        });
+    });
+    Some(id)
 }
 
 pub fn log_entries() -> Value {
@@ -501,7 +635,7 @@ pub fn install(image: &Image) -> String {
                 show_with_kind(intern_toast(text.to_owned()), kind);
                 Ok(Value::Null)
             });
-            format!("notifications: hooked at {push_effect:#x}")
+            format!("notifications: hooked at {push_effect:#x}, {}", desktop::install(image))
         }
         Err(err) => format!("notifications: hook failed: {err}"),
     }
@@ -511,6 +645,20 @@ pub fn install(image: &Image) -> String {
 mod tests {
     use crate::utils::image::testing::load;
     use crate::utils::pins::Pins;
+
+    #[test]
+    fn reads_image_shapes_from_their_headers() {
+        let png = [
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".as_slice(),
+            &[0, 0, 1, 0, 0, 0, 0, 0x80],
+        ]
+        .concat();
+        assert_eq!(super::aspect(&png), Some(0.5));
+        assert_eq!(super::aspect(b"GIF89a\x04\0\x02\0"), Some(0.5));
+        let jpeg = b"\xff\xd8\xff\xe0\0\x04\0\0\xff\xc0\0\x0b\x08\0\x20\0\x40";
+        assert_eq!(super::aspect(jpeg), Some(0.5));
+        assert_eq!(super::aspect(b"\xff\xd8\xff"), None);
+    }
 
     fn nothing(_app: *mut core::ffi::c_void) {}
 

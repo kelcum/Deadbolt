@@ -12,6 +12,8 @@
     const buttonMenus = new Map();
     const modalConfirmHandlers = new Map();
     const noticeCallbacks = new Map();
+    const notificationCallbacks = new Map();
+    let notificationsListening = false;
     const audioProcessors = new Map();
     const audioPlayers = new Map();
     const audioRequests = new Map();
@@ -1175,8 +1177,30 @@
                         image: data?.image ? String(data.image) : undefined,
                         color: data?.color ? String(data.color) : undefined,
                         noPersist: Boolean(data?.noPersist),
+                        permanent: Boolean(data?.permanent),
+                        dismissOnClick: data?.dismissOnClick !== false,
                     };
-                host.notificationOp("show", JSON.stringify(payload));
+                const id = JSON.parse(host.notificationOp("show", JSON.stringify(payload)));
+                const { onClick, onClose } = typeof data === "string" ? {} : (data ?? {});
+                if (id === null || (typeof onClick !== "function" && typeof onClose !== "function")) return;
+                if (!notificationsListening) {
+                    notificationsListening = true;
+                    listen("after")("equicord:notification-click", event => {
+                        const click = notificationCallbacks.get(event?.id)?.onClick;
+                        if (click) guard("notification", () => click());
+                    });
+                    listen("after")("equicord:notification-close", event => {
+                        const close = notificationCallbacks.get(event?.id)?.onClose;
+                        notificationCallbacks.delete(event?.id);
+                        if (close) guard("notification", () => close());
+                    });
+                }
+                notificationCallbacks.set(id, { onClick, onClose });
+                // A desktop notification never reports that it closed.
+                if (notificationCallbacks.size > 64) notificationCallbacks.delete(notificationCallbacks.keys().next().value);
+            },
+            openLog() {
+                host.notificationOp("openLog", "{}");
             },
             getLog() {
                 return JSON.parse(host.notificationOp("log", "{}"));
@@ -2155,6 +2179,8 @@
             menusListening = false;
             modalConfirmHandlers.clear();
             noticeCallbacks.clear();
+            notificationCallbacks.clear();
+            notificationsListening = false;
             for (const key of [...audioProcessors.keys()]) equicord.audio.removeAudioProcessor(key);
             audioPlayers.clear();
             audioRequests.clear();

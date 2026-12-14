@@ -11,6 +11,7 @@ use iced_x86::{Mnemonic, OpKind, Register};
 
 use crate::components::gpui::{self, Div, Gpui};
 use crate::plugin_api::header_bar::registry::Placement;
+use crate::plugin_api::notifications::card;
 use crate::utils::arguments;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
@@ -129,6 +130,8 @@ extern "C-unwind" fn scope(
             cx.read(),
         )
     };
+    // `owner` is the Window of this render.
+    card::capture_title_view(owner);
     gpui::with_window(app, window, || original(out, window, cx, owner, state))
 }
 
@@ -153,11 +156,14 @@ extern "C" fn title_post(out: *mut Div) {
         return;
     }
     // SAFETY: the native builder initialized the Div at out, and render reads it only when it adds buttons.
-    let Some(row) = super::render(&Gpui, Placement::HeaderBar, || unsafe { out.read() }) else {
-        return;
-    };
-    // SAFETY: the caller owns the rebuilt Div through out.
-    unsafe { out.write(row) };
+    if let Some(row) = super::render(&Gpui, Placement::HeaderBar, || unsafe { out.read() }) {
+        // SAFETY: the caller owns the rebuilt Div through out.
+        unsafe { out.write(row) };
+    }
+    if let Some(card) = gpui::render_with_app(gpui::render_app(), card::overlay) {
+        // SAFETY: the Div at out is moved through push_any and written back.
+        unsafe { out.write(Gpui.push_any(out.read(), card)) };
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -214,6 +220,7 @@ pub fn install(image: &Image) -> String {
     match unsafe { Hook::install(at, detour, &TITLE) } {
         Ok(hook) => {
             std::mem::forget(hook);
+            crate::plugin_api::notifications::CARDS.store(true, Ordering::Relaxed);
             #[cfg(all(windows, target_arch = "x86_64"))]
             return format!(
                 "title bar: hooked at {:#x}, {}",

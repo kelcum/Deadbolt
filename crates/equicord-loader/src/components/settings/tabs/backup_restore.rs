@@ -331,6 +331,10 @@ fn extra_backup_keys(scope: Scope) -> Vec<(String, Literal)> {
             ("enabledThemeLinks".to_owned(), Literal::Custom("[]")),
             ("plugins.favorites".to_owned(), Literal::Custom("[]")),
             ("notifications.logLimit".to_owned(), Literal::Number(50.0)),
+            ("notifications.timeout".to_owned(), Literal::Number(5000.0)),
+            ("notifications.position".to_owned(), Literal::Text("bottom-right")),
+            ("notifications.useNative".to_owned(), Literal::Text("not-focused")),
+            ("notifications.missed".to_owned(), Literal::Bool(true)),
         ],
         Scope::Plugins => Vec::new(),
     }
