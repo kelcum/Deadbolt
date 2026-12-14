@@ -25,6 +25,10 @@ self_named_module_files = "warn"
 [profile.test.package.rquickjs-sys]
 opt-level = 2
 
+# Locator tests scan whole images for byte patterns, which is slow unoptimized.
+[profile.test.package.memchr]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"
