@@ -8261,3 +8261,58 @@ fn plain_writes_are_quiet_and_bigint_and_ui_elements_read_like_equicord() {
         })
     );
 }
+
+#[test]
+fn settings_answer_for_hidden_disabled_placeholder_and_is_valid() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestChecks",
+        r#"
+        const { OptionType: T } = equicord;
+        const settings = equicord.definePluginSettings({
+            word: { type: T.STRING, default: "a", displayName: "The Word", placeholder: "type", isValid: v => v !== "no" || "Not that one" },
+            plain: { type: T.STRING, default: "" },
+            count: { type: T.NUMBER, default: 1, min: 1, max: 5 },
+            big: { type: T.BIGINT, default: "1", isValid: v => typeof v === "bigint" },
+            off: { type: T.BOOLEAN, default: false, disabled() { return this.store.word === "a"; } },
+            secret: { type: T.BOOLEAN, default: false, hidden() { return this.store.word === "a"; } },
+        }, { plain: { isValid: () => false } });
+        equicord.definePlugin({ settings });
+        "#,
+    );
+    let mut ask = |check: Option<(&str, &str)>| {
+        let (reply, answer) = sync_channel(1);
+        rig.engine.handle(Task::CheckSettings {
+            plugin: "TestChecks".to_owned(),
+            check: check.map(|(key, value)| (key.to_owned(), value.to_owned())),
+            deadline: Instant::now() + BEFORE_LIMIT,
+            reply,
+        });
+        answer.recv().unwrap()
+    };
+    let states: Value = serde_json::from_str(&ask(None).unwrap()).unwrap();
+    assert_eq!(
+        states["word"],
+        json!({ "hidden": false, "disabled": false, "placeholder": "type" })
+    );
+    assert_eq!(states["off"], json!({ "hidden": false, "disabled": true }));
+    assert_eq!(states["secret"], json!({ "hidden": true, "disabled": false }));
+    for (key, value, error) in [
+        ("word", r#""yes""#, None),
+        ("word", r#""no""#, Some("Not that one")),
+        ("plain", r#""x""#, Some("Invalid input provided")),
+        ("count", "3", None),
+        ("count", "9", Some("Value must be between 1 and 5")),
+        ("big", r#""12""#, None),
+        ("big", r#""twelve""#, Some("Invalid input provided")),
+        ("off", "true", Some("")),
+    ] {
+        assert_eq!(ask(Some((key, value))).as_deref(), error, "{key} {value}");
+    }
+    let word = plugins::all()
+        .into_iter()
+        .find(|plugin| plugin.name == "TestChecks")
+        .and_then(|plugin| plugin.settings.iter().find(|setting| setting.key.ends_with(".word")))
+        .unwrap();
+    assert_eq!(word.label, "The Word");
+}

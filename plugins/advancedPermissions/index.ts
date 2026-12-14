@@ -14,7 +14,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         default: false,
         description: "Start the simplified permissions collapsed.",
-        disabled: () => settings.store.simplifiedCard !== "collapse",
+        disabled: (): boolean => settings.store.simplifiedCard !== "collapse",
     },
 });
 

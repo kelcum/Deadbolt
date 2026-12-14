@@ -972,7 +972,7 @@
         }
         const settings = Object.entries(definition.settings?.def ?? {}).map(([key, def]) => ({
             key,
-            label: key.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase()),
+            label: def.displayName ?? key.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/^./, c => c.toUpperCase()),
             description: def.description ?? "",
             default: fallback(def),
             choices: def.type === OptionType.SLIDER
@@ -982,7 +982,10 @@
             custom: def.type === OptionType.CUSTOM,
             component: def.type === OptionType.COMPONENT,
             restartNeeded: !!def.restartNeeded,
-            hidden: typeof def.hidden === "function" ? !!def.hidden() : !!def.hidden,
+            hidden: typeof def.hidden !== "function" && !!def.hidden,
+            // The settings page asks the plugin about these, see settingStates and checkSetting.
+            checked: typeof def.hidden === "function" || !!def.disabled || !!def.isValid || !!def.placeholder
+                || def.min !== undefined || def.max !== undefined,
         }));
         host.defineSettings(JSON.stringify(settings));
     };
@@ -2526,6 +2529,33 @@
         settingChanged(key) {
             const def = plugin?.settings?.def[key];
             if (def?.onChange) guard(`onChange ${key}`, () => def.onChange(plugin.settings.store[key]));
+        },
+        settingStates() {
+            const states = {};
+            for (const [key, def] of Object.entries(plugin?.settings?.def ?? {})) {
+                const [hidden, disabled] = [def.hidden, def.disabled].map(flag => typeof flag === "function"
+                    ? !!guard(`hidden or disabled ${key}`, () => flag.call(plugin.settings))
+                    : !!flag);
+                states[key] = { hidden, disabled, placeholder: def.placeholder };
+            }
+            return JSON.stringify(states);
+        },
+        // null takes the value, "" refuses it without a word, other text is the error to show.
+        checkSetting(key, json) {
+            const def = plugin?.settings?.def[key];
+            if (!def) return null;
+            const answer = guard(`isValid ${key}`, () => {
+                const { disabled, min, max } = def;
+                if (typeof disabled === "function" ? disabled.call(plugin.settings) : disabled) return "";
+                const value = def.type === OptionType.BIGINT ? BigInt(JSON.parse(json)) : JSON.parse(json);
+                if (min !== undefined && value < min || max !== undefined && value > max) {
+                    if (min !== undefined && max !== undefined) return `Value must be between ${min} and ${max}`;
+                    return min !== undefined ? `Value must be at least ${min}` : `Value must be at most ${max}`;
+                }
+                return def.isValid?.call(plugin.settings, value) ?? true;
+            });
+            if (answer === true) return null;
+            return typeof answer === "string" ? answer : "Invalid input provided";
         },
         renderUi(key) {
             const def = plugin?.settings?.def[key];

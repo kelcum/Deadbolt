@@ -64,6 +64,8 @@ struct Loaded {
     running: bool,
     strikes: u32,
     excused: u32,
+    // Whether the settings page has anything to ask it.
+    checked: bool,
 }
 
 pub struct Engine {
@@ -1268,6 +1270,11 @@ impl Engine {
                 .unwrap_or(Value::Array(Vec::new()));
             (defined, Some(live))
         };
+        let checked = defined
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|def| def["checked"] == true);
         let stale = cached.is_none_or(|entry| entry.settings != defined);
         if let (Some(cache), Some(dirty), Some(code_hash)) = (meta_cache, cache_dirty, code_hash)
             && stale
@@ -1304,6 +1311,7 @@ impl Engine {
             running: false,
             strikes: 0,
             excused: 0,
+            checked,
         });
         self.sync(self.loaded.len() - 1);
         Ok(())
@@ -1632,6 +1640,37 @@ impl Engine {
                         bridge.get::<_, Function>("settled")?.call::<_, ()>((id, json.as_str()))
                     });
                 }
+            }
+            Task::CheckSettings {
+                plugin,
+                check,
+                deadline,
+                reply,
+            } => {
+                if Instant::now() > deadline {
+                    let _ = reply.try_send(None);
+                    return;
+                }
+                let answer = self
+                    .loaded
+                    .iter()
+                    .position(|loaded| loaded.plugin.name == plugin && loaded.checked)
+                    .and_then(|index| {
+                        if !self.ensure_live(index) {
+                            return None;
+                        }
+                        self.call(index, TASK_LIMIT, |_, bridge| {
+                            let value: JsValue = match &check {
+                                Some((key, value)) => bridge
+                                    .get::<_, Function>("checkSetting")?
+                                    .call((key.as_str(), value.as_str()))?,
+                                None => bridge.get::<_, Function>("settingStates")?.call(())?,
+                            };
+                            Ok(value.as_string().and_then(|s| s.to_string().ok()))
+                        })
+                        .flatten()
+                    });
+                let _ = reply.try_send(answer);
             }
             Task::RenderUi {
                 plugin,

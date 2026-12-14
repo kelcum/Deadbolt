@@ -41,24 +41,37 @@ declare namespace Equicord {
 
     interface OptionBase<T> {
         description?: string;
+        /** Shown in place of the key, which is otherwise split at its capitals. */
+        displayName?: string;
+        placeholder?: string;
         restartNeeded?: boolean;
+        /** A function is asked again each time the settings are drawn. */
         hidden?: boolean | (() => boolean);
+        disabled?: boolean | (() => boolean);
         onChange?(value: T): void;
+        /** Asked before a value the user entered is saved. A string is shown as the error. */
+        isValid?(value: T): boolean | string;
     }
 
     interface StringOption extends OptionBase<string> {
         type: "string";
         default?: string;
+        /** Phoenix shows one line. */
+        multiline?: boolean;
     }
 
     interface NumberOption extends OptionBase<number> {
         type: "number";
         default?: number;
+        min?: number;
+        max?: number;
     }
 
     interface BigIntOption extends OptionBase<bigint> {
         type: "bigint";
         default?: string | bigint;
+        min?: bigint;
+        max?: bigint;
     }
 
     interface BooleanOption extends OptionBase<boolean> {
@@ -189,7 +202,7 @@ declare namespace Equicord {
     }
 
     /** Extra hidden, disabled or isValid for the settings that have them. */
-    type SettingsChecks<D extends Options> = { [K in keyof D]?: Partial<Pick<BaseOption, "hidden" | "disabled">> & { isValid?(value: any): boolean | string; }; };
+    type SettingsChecks<D extends Options> = { [K in keyof D]?: Partial<Pick<OptionBase<any>, "hidden" | "disabled" | "isValid">>; };
 
     interface SettingsStore {
         readonly store: any;

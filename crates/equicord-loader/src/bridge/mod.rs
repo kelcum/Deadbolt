@@ -65,6 +65,13 @@ pub enum Task {
         name: String,
         source: Option<Source>,
     },
+    // check is a setting's key and the value the user entered, None asks how the settings show.
+    CheckSettings {
+        plugin: String,
+        check: Option<(String, String)>,
+        deadline: Instant,
+        reply: SyncSender<Option<String>>,
+    },
     RenderUi {
         plugin: String,
         key: String,
@@ -252,6 +259,35 @@ fn ask(event: &str, data: &str) -> Verdict {
         }
         Verdict::Pass
     })
+}
+
+fn ask_settings(plugin: &str, check: Option<(String, String)>) -> Option<String> {
+    if STALLED.load(Ordering::Relaxed) {
+        return None;
+    }
+    let (reply, answer) = sync_channel(1);
+    let deadline = Instant::now() + BEFORE_LIMIT;
+    if !send_priority(Task::CheckSettings {
+        plugin: plugin.to_owned(),
+        check,
+        deadline,
+        reply,
+    }) {
+        return None;
+    }
+    answer.recv_timeout(BEFORE_LIMIT).ok()?
+}
+
+// { key: { hidden, disabled, placeholder } } for a plugin with a setting that has one of those or a check.
+pub fn setting_states(plugin: &str) -> Value {
+    ask_settings(plugin, None)
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+// Why the plugin does not take the value the user entered.
+pub fn setting_error(plugin: &str, key: &str, value: &Value) -> Option<String> {
+    ask_settings(plugin, Some((key.to_owned(), value.to_string())))
 }
 
 pub fn render_ui(plugin: &str, key: &str) -> Option<Value> {

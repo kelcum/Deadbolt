@@ -101,6 +101,8 @@ const STATUSES: [Choice; 5] = [
 static RESTART: AtomicBool = AtomicBool::new(false);
 static ARMED_DISABLE: AtomicBool = AtomicBool::new(false);
 static MODAL_PLUGIN: Mutex<Option<&'static str>> = Mutex::new(None);
+// What a plugin said about the last value entered, by setting key.
+static ERRORS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 static SEARCH: Mutex<String> = Mutex::new(String::new());
 static STATUS: Mutex<&'static str> = Mutex::new(SHOW_ALL);
 static TAGS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
@@ -313,7 +315,25 @@ fn change(key: &str, value: impl FnOnce(&Setting) -> Option<Value>) {
             (Some(a), Some(b)) => a == b,
             _ => current == value,
         };
-        if unchanged {
+        let error = key
+            .strip_prefix("plugins.")
+            .and_then(|rest| rest.split_once('.'))
+            .filter(|_| !unchanged)
+            .and_then(|(plugin, short)| bridge::setting_error(plugin, short, &value));
+        let rejected = error.is_some();
+        let mut errors = ERRORS.lock().unwrap_or_else(|err| err.into_inner());
+        let redraw = match error.filter(|error| !error.is_empty()) {
+            Some(error) => errors.insert(key.to_owned(), error.clone()) != Some(error),
+            None => errors.remove(key).is_some(),
+        };
+        drop(errors);
+        if redraw && let Err(refusal) = redraw_view() {
+            crate::log(&format!(
+                "plugins: the settings were not redrawn: {}",
+                refusal.describe()
+            ));
+        }
+        if rejected || unchanged {
             return;
         }
         settings_model::put(key, value);
@@ -1700,7 +1720,8 @@ fn render_ui_node(g: &Gpui, plugin: &'static str, key: &'static str, node: &Valu
     }
 }
 
-fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting) -> Div {
+fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting, placeholder: &str) -> Div {
+    let placeholder = interned_placeholder(placeholder).unwrap_or_default();
     if matches!(setting.default, Literal::Component) {
         let short_key = setting.key.rsplit('.').next().unwrap_or(setting.key);
         return match bridge::render_ui(plugin_name, short_key) {
@@ -1738,10 +1759,7 @@ fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting) -
         if !locked {
             return switch;
         }
-        return g.style(switch, |style| {
-            style.put(style.layout.opacity, 1u32);
-            style.put(style.layout.opacity + 4, 0.6f32);
-        });
+        return dim(g, switch);
     }
     let mut content = g.child(g.stack(8.0), g.text(setting.label, 16.0, 600.0, TEXT));
     if !setting.description.is_empty() {
@@ -1805,7 +1823,7 @@ fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting) -
                     style.flex_grow(1.0);
                 })
             };
-            if let Some(input) = g.text_input(input_holder, setting.key, &current_str, "", edit) {
+            if let Some(input) = g.text_input(input_holder, setting.key, &current_str, placeholder, edit) {
                 fine = g.child(fine, input);
             } else {
                 fine = g.child(fine, g.text(&format!("Current: {current_str}"), 12.0, 0.0, MUTED));
@@ -1833,7 +1851,7 @@ fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting) -
             style.flex_grow(1.0);
         })
     };
-    if let Some(input) = g.text_input(input, setting.key, value.as_str().unwrap_or(&text), "", edit) {
+    if let Some(input) = g.text_input(input, setting.key, value.as_str().unwrap_or(&text), placeholder, edit) {
         controls = g.child(controls, input);
     } else if number {
         controls = g.child(controls, button("-", "-1", step));
@@ -1847,6 +1865,13 @@ fn setting_row(g: &Gpui, plugin_name: &'static str, setting: &'static Setting) -
     }
     controls = g.child(controls, button("Reset", "reset", reset));
     g.child(content, controls)
+}
+
+fn dim(g: &Gpui, row: Div) -> Div {
+    g.style(row, |style| {
+        style.put(style.layout.opacity, 1u32);
+        style.put(style.layout.opacity + 4, 0.6f32);
+    })
 }
 
 // The body of Phoenix's modal for a plugin, laid out like Equicord's PluginModal.
@@ -1983,8 +2008,26 @@ pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
         );
         return g.child(body, footer);
     }
+    let states = bridge::setting_states(plugin.name);
+    let errors = ERRORS.lock().unwrap_or_else(|err| err.into_inner()).clone();
     for setting in visible {
-        settings = g.child(settings, setting_row(g, plugin.name, setting));
+        let state = &states[setting.key.rsplit('.').next().unwrap_or(setting.key)];
+        if state["hidden"] == true {
+            continue;
+        }
+        let mut row = setting_row(
+            g,
+            plugin.name,
+            setting,
+            state["placeholder"].as_str().unwrap_or_default(),
+        );
+        if state["disabled"] == true {
+            row = dim(g, row);
+        }
+        settings = g.child(settings, row);
+        if let Some(error) = errors.get(setting.key) {
+            settings = g.child(settings, g.text(error, 14.0, 0.0, RED));
+        }
     }
     let reset = g
         .confirm_button(

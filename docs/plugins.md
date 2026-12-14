@@ -128,37 +128,20 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 
 ## Settings
 
-`definePluginSettings` takes Equicord's definitions, with the same keys and defaults, so a plugin's stored settings carry over from Equicord and back through import and export. `displayName`, `placeholder`, `restartNeeded`, `onChange` and `isValid` work as there. `hidden` and `disabled` can be functions, asked again each time one of the plugin's settings changes. `isValid` is asked before a value the user entered is saved, and a string it returns is shown under the setting.
+`definePluginSettings` takes Equicord's definitions, with the same keys and defaults, so a plugin's stored settings carry over from Equicord and back through import and export. `displayName`, `placeholder`, `restartNeeded`, `onChange`, `isValid`, `min` and `max` work as there. `hidden` and `disabled` can be functions, asked again each time the settings are drawn. `isValid` is asked before a value the user entered is saved, and a string it returns is shown under the setting.
 
 | `type` | Value | Shown as |
 |---|---|---|
 | `STRING`, `NUMBER`, `BOOLEAN`, `SELECT`, `SLIDER` | as in Equicord | a text input, a switch or buttons |
 | `BIGINT` | a bigint, stored as a decimal string | a text input |
 | `CUSTOM` | any JSON | nothing |
-| `TEXTAREA`, or `STRING` with `multiline` | a string | a text input, one line for now |
-| `COLOR` | `"#rrggbb"` or `""` | a swatch and a text input |
-| `KEYBIND` | a combo like `"ctrl+shift+k"` or `""` | a text input |
-| `LIST` | `string[]` | a text input per row, with Add and Remove |
-| `KEYVALUE` | `[string, string][]` | two text inputs per row, with Add and Remove |
-| `BUTTON` | none | a button with `label`, which calls `onClick` |
-| `INFO` | none | the `description`, in `color` when given |
+| `COMPONENT` | none | what its `render` returns, with clicks and input going to `onAction` |
 
-Changes inside a stored object or array, like `settings.store.words.push("x")`, are saved.
+A text input is one line, also with `multiline`. Changes inside a stored object or array, like `settings.store.words.push("x")`, are saved.
+
+Phoenix has no React, so a `COMPONENT` returns a tree of parts from `render()` instead of a React component.
 
 `equicord.Settings`, `PlainSettings`, `SettingsStore` and the `migratePlugin...` functions are Equicord's `@api/Settings`. A key that is not in the definitions is stored too, as with `withPrivateSettings`. `equicord.settingsSync` is `@api/SettingsSync`: backups as text or files, and the cloud.
-
-Phoenix has no React, so `COMPONENT` does not exist. Most components in Equicord plugins are one of these:
-
-| The component | Use |
-|---|---|
-| A button that clears, resets or opens something | `BUTTON` |
-| An editor for a list of words, ids or rules | `LIST`, or `KEYVALUE` for pairs like find and replace |
-| A color picker | `COLOR` |
-| A keybind recorder | `KEYBIND` |
-| A note or a warning | `INFO` |
-| A text area | `TEXTAREA` |
-| Data the component kept with `setValue` | `CUSTOM`, edited from a `BUTTON` that opens `equicord.modal.open` |
-| A whole custom page | a `BUTTON` that opens `equicord.modal.open` |
 
 ## Modals
 
