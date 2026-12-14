@@ -32,6 +32,8 @@ const MOUSE_UP: u32 = 11;
 const BUTTON: usize = 0x18;
 #[cfg(target_arch = "x86_64")]
 const MIDDLE: u8 = 4;
+#[cfg(windows)]
+const LEFT: u8 = 2;
 
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +86,7 @@ pub fn locate_middle_click_tweaks(image: &Image) -> Result<MiddleClickTweaksTarg
 }
 
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-fn locate_dispatch_event(image: &Image) -> Result<usize, String> {
+pub(crate) fn locate_dispatch_event(image: &Image) -> Result<usize, String> {
     let names = |table: usize, at: usize, name: &[u8]| {
         image
             .read(table + at * size_of::<usize>(), size_of::<usize>())
@@ -302,13 +304,24 @@ type DispatchEvent = extern "Rust" fn(*mut c_void, *const u8, *mut c_void) -> (b
 
 #[cfg(target_arch = "x86_64")]
 extern "Rust" fn dispatch_event_detour(window: *mut c_void, event: *const u8, cx: *mut c_void) -> (bool, bool) {
+    // SAFETY: the validated dispatch entry receives a PlatformInput with its discriminant at zero.
+    let kind = unsafe { event.cast::<u32>().read() };
     #[cfg(windows)]
-    if crate::plugins::equicord_toolbox::PLUGIN.enabled() {
+    let toolbox = crate::plugins::equicord_toolbox::PLUGIN.enabled();
+    #[cfg(windows)]
+    let surface_focus = crate::components::gpui::tracks_surface_focus_input();
+    #[cfg(windows)]
+    if surface_focus && kind == MOUSE_DOWN {
+        crate::components::gpui::note_surface_focus_input(window, false);
+    }
+    #[cfg(windows)]
+    if surface_focus && matches!(kind, MOUSE_DOWN | MOUSE_UP) {
+        crate::components::gpui::request_surface_popup(window, false);
+    }
+    #[cfg(windows)]
+    if kind == 7 && (surface_focus || toolbox) {
         // SAFETY: the validated dispatch entry receives a PlatformInput; key-down owns these String and modifier fields.
         let handled = std::panic::catch_unwind(|| unsafe {
-            if event.cast::<u32>().read() != 7 || event.add(0x38).cast::<u32>().read_unaligned() != 0 {
-                return false;
-            }
             let key = event.add(0x10).cast::<*const u8>().read_unaligned();
             let size = event.add(0x18).cast::<usize>().read_unaligned();
             if key.is_null() || !(1..=8).contains(&size) {
@@ -317,11 +330,25 @@ extern "Rust" fn dispatch_event_detour(window: *mut c_void, event: *const u8, cx
             let Ok(key) = std::str::from_utf8(std::slice::from_raw_parts(key, size)) else {
                 return false;
             };
-            if key == "escape" {
-                crate::components::gpui::with_input_app(cx, crate::plugins::equicord_toolbox::dismiss_on_escape);
+            if surface_focus && matches!(key, "tab" | "left" | "right" | "up" | "down" | "enter" | "space") {
+                crate::components::gpui::note_surface_focus_input(window, true);
+            }
+            if surface_focus && matches!(key, "enter" | "space") {
+                crate::components::gpui::request_surface_popup(window, true);
+            }
+            if event.add(0x38).cast::<u32>().read_unaligned() != 0 {
                 return false;
             }
-            matches!(key, "left" | "right" | "up" | "down" | "enter")
+            if key == "escape" {
+                return crate::components::gpui::with_input_app(cx, || {
+                    if toolbox {
+                        crate::plugins::equicord_toolbox::dismiss_on_escape();
+                    }
+                    false
+                });
+            }
+            toolbox
+                && matches!(key, "left" | "right" | "up" | "down" | "enter")
                 && crate::components::gpui::with_input_app(cx, || {
                     crate::plugins::equicord_toolbox::navigate(key, window, cx)
                 })
@@ -333,11 +360,19 @@ extern "Rust" fn dispatch_event_detour(window: *mut c_void, event: *const u8, cx
     }
     // SAFETY: event is the PlatformInput being dispatched. Its kind is a u32 at 0, and a
     // mouse_down or mouse_up keeps its button at BUTTON.
-    if unsafe { matches!(event.cast::<u32>().read(), MOUSE_DOWN | MOUSE_UP) && event.add(BUTTON).read() == MIDDLE } {
+    if matches!(kind, MOUSE_DOWN | MOUSE_UP) && unsafe { event.add(BUTTON).read() == MIDDLE } {
         LAST_MIDDLE_CLICK_MS.store(now_ms(), Ordering::Release);
     }
     // SAFETY: set before the entry is patched.
     let original: DispatchEvent = unsafe { std::mem::transmute(DISPATCH_EVENT_TRAMP.load(Ordering::Acquire)) };
+    #[cfg(windows)]
+    if kind == MOUSE_UP && unsafe { event.add(BUTTON).read() == LEFT } {
+        use crate::plugin_api::surface_classes::{SurfaceEvent, event_mask};
+
+        if event_mask("userArea") & SurfaceEvent::Move.mask() != 0 {
+            return crate::components::gpui::release_user_area_drag(window, || original(window, event, cx));
+        }
+    }
     original(window, event, cx)
 }
 

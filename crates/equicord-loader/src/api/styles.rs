@@ -905,7 +905,7 @@ fn resolve_css_vars_into(vars: &BTreeMap<String, String>, raw: &str, depth: u8, 
     let _ = push_capped(out, rest);
 }
 
-fn resolve_css_vars(vars: &BTreeMap<String, String>, raw: &str, depth: u8) -> String {
+pub(crate) fn resolve_css_vars(vars: &BTreeMap<String, String>, raw: &str, depth: u8) -> String {
     let mut out = String::with_capacity(raw.len().min(MAX_RESOLVED_VAR_LEN));
     let mut steps = 0usize;
     resolve_css_vars_into(vars, raw, depth, &mut steps, &mut out);
@@ -1229,6 +1229,7 @@ pub fn start_watcher() {
         let mut last = styles_disk_fingerprint();
         loop {
             std::thread::sleep(std::time::Duration::from_millis(1000));
+            crate::plugin_api::surface_classes::refresh_stylesheets(theme_revision());
             let next = styles_disk_fingerprint();
             if next != last {
                 last = next;

@@ -14,7 +14,6 @@ pub mod blur_nsfw;
 pub mod bypass_pin_prompt;
 pub mod cleaner_channel_groups;
 pub mod clickable_roles;
-pub mod collapsible_ui;
 pub mod color_sighted;
 #[cfg(windows)]
 pub mod ctrl_q;
@@ -30,7 +29,7 @@ pub mod global_shortcuts;
 #[cfg(windows)]
 pub mod krisp;
 pub mod limitless_screenshare;
-mod locate;
+pub(crate) mod locate;
 #[cfg(target_os = "macos")]
 pub mod macos_appkit;
 pub mod message_alerts;

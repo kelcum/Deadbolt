@@ -3503,6 +3503,8 @@ fn push_leyline_row(leyline: &Leyline, out: usize, row: Option<(LeylineAction, &
 #[cfg(target_arch = "x86_64")]
 extern "C-unwind" fn eq_guild_menu_x86(out: usize, a1: usize, guild_id: u64, a3: usize, a4: usize) -> usize {
     record_guild_menu_id(guild_id);
+    #[cfg(windows)]
+    crate::components::gpui::surface_hooks::guild_menu_requested();
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(usize, usize, u64, usize, usize) -> usize =
         unsafe { core::mem::transmute(GUILD_MENU_TRAMP.load(Ordering::Acquire)) };

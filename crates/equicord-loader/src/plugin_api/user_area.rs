@@ -365,13 +365,7 @@ fn locate(image: &Image) -> Result<Site, String> {
     let (render, end) = image
         .function_bounds(site)
         .ok_or_else(|| format!("no function around the user-panels-host reference at {site:#x}"))?;
-    image
-        .calls_in(site, end)
-        .into_iter()
-        .rev()
-        .find(|&(call, target)| image.function_start(target) == Some(target) && image.only_caller(target) == Some(call))
-        .map(|(_, target)| Site::LastChild(target, render))
-        .ok_or_else(|| "no call after the user-panels-host reference has a caller of its own".to_owned())
+    gpui::surface_layers::user_panel_child(image, site, end).map(|target| Site::LastChild(target, render))
 }
 
 // Without the host Div the overlays go on UserPanels' own element, which its render finishes with the last
@@ -1910,17 +1904,20 @@ extern "C-unwind" fn host_detour(out: *mut Div, host: *mut Div, child: usize) ->
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(*mut Div, *mut Div, usize) -> *mut Div =
         unsafe { core::mem::transmute(USER_AREA_TRAMP.load(Ordering::Acquire)) };
+    // SAFETY: the verified builder receives an initialized native host.
+    let panel = std::panic::catch_unwind(|| unsafe { gpui::surface_layers::pending_user_panel(host) })
+        .ok()
+        .flatten();
     original(out, host, child);
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Some(panel) = panel {
+            // SAFETY: the original initialized the host output.
+            unsafe { panel.defer(out) };
+        }
         if !gpui::is_ready() {
             return;
         }
         let g = Gpui;
-        if let Some(hidden) = crate::patches::collapsible_ui::hidden_user_area(&g) {
-            // SAFETY: the original wrote the host Div to `out`, and it moves into the hidden wrapper written back.
-            unsafe { out.write_unaligned(g.child(hidden, out.read_unaligned())) };
-            return;
-        }
         if let Some(row) = user_area_row(&g).filter(|_| INLINE.get().is_none()) {
             // SAFETY: the original wrote the host Div to `out`, and it moves through `g.child` back into it.
             unsafe { out.write_unaligned(g.child(out.read_unaligned(), row)) };
@@ -1939,12 +1936,6 @@ extern "C-unwind" fn panels_child_detour(out: *mut Div, host: *mut Div, child: u
     if PANELS_CHILD_LEFT.try_update(Ordering::AcqRel, Ordering::Acquire, |left| left.checked_sub(1)) == Ok(1) {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if !gpui::is_ready() {
-                return;
-            }
-            let g = Gpui;
-            if let Some(hidden) = crate::patches::collapsible_ui::hidden_user_area(&g) {
-                // SAFETY: the original wrote the Div to `out`, and it moves into the hidden wrapper written back.
-                unsafe { out.write_unaligned(g.child(hidden, out.read_unaligned())) };
                 return;
             }
             attach_overlays(out);
@@ -2059,6 +2050,20 @@ pub fn install(image: &Image) -> String {
         Site::Controls(_) => controls_detour as *const () as usize,
         Site::LastChild(..) => host_detour as *const () as usize,
     };
+    if matches!(site, Site::LastChild(..))
+        && let Err(error) = gpui::surface_layers::prepare_user_panel(image)
+    {
+        crate::log(&format!("surface classes: account panel stacking unavailable, {error}"));
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Site::LastChild(_, render) = site {
+        match gpui::surface_layers::install_host_layer(image, render) {
+            Ok(()) => crate::log("surface classes: native account host foreground layer installed"),
+            Err(error) => crate::log(&format!(
+                "surface classes: native account host foreground layer unavailable, {error}"
+            )),
+        }
+    }
     // SAFETY: `target` is either Phoenix's account panel Mute+Deafen controls pair builder (sret
     // `(AnyElement, AnyElement)`) or the function that adds the user panels host's last child (sret `Div`).
     // The arm64 entry forwards `x0..x6` and `x8`, the x86-64 detours forward every argument the target reads.

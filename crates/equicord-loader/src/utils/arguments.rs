@@ -1901,6 +1901,44 @@ pub fn forwards(image: &Image, target: usize, forwarded: usize) -> Result<(), Re
     compare(slots(image, abi, start, end, TAIL_HOPS, &[])?, forwarded, abi)
 }
 
+/// Checks a semantically located entry, including an x86 leaf without unwind metadata.
+pub fn forwards_leaf(image: &Image, target: usize, forwarded: usize) -> Result<(), Refusal> {
+    if image.function_bounds(target).is_some() {
+        return forwards(image, target, forwarded);
+    }
+    let abi = abi(image)?;
+    let end = (abi != Abi::Arm64)
+        .then(|| x86_leaf_end(image, target))
+        .flatten()
+        .ok_or(Refusal::NotAFunctionStart(target))?;
+    compare(slots(image, abi, target, end, TAIL_HOPS, &[])?, forwarded, abi)
+}
+
+fn x86_leaf_end(image: &Image, to: usize) -> Option<usize> {
+    let mut furthest = to as u64;
+    let mut end = None;
+    for ins in Decoder::with_ip(64, image.read(to, LEAF_BYTES)?, to as u64, DecoderOptions::NONE) {
+        if ins.is_invalid() || image.function_bounds(ins.ip() as usize).is_some() {
+            return None;
+        }
+        let effect = effect(&ins);
+        match effect {
+            Effect::Jump(None) => return None,
+            Effect::Jump(Some(target)) | Effect::ConditionalJump(target)
+                if target > ins.ip() && image.function_bounds(target as usize).is_none() =>
+            {
+                furthest = furthest.max(target);
+            }
+            _ => {}
+        }
+        if matches!(effect, Effect::Jump(_) | Effect::Exit) && ins.next_ip() > furthest {
+            end = Some(ins.next_ip() as usize);
+            break;
+        }
+    }
+    end
+}
+
 fn slots<'a>(
     image: &'a Image,
     abi: Abi,
@@ -1934,30 +1972,7 @@ fn slots<'a>(
             let hops = hops.checked_sub(1)?;
             let end = match image.function_bounds(to) {
                 Some((start, end)) => (start == to).then_some(end)?,
-                None => {
-                    let mut furthest = to as u64;
-                    let mut end = None;
-                    for ins in Decoder::with_ip(64, image.read(to, LEAF_BYTES)?, to as u64, DecoderOptions::NONE) {
-                        if ins.is_invalid() || image.function_bounds(ins.ip() as usize).is_some() {
-                            return None;
-                        }
-                        let effect = effect(&ins);
-                        match effect {
-                            Effect::Jump(None) => return None,
-                            Effect::Jump(Some(target)) | Effect::ConditionalJump(target)
-                                if target > ins.ip() && image.function_bounds(target as usize).is_none() =>
-                            {
-                                furthest = furthest.max(target);
-                            }
-                            _ => {}
-                        }
-                        if matches!(effect, Effect::Jump(_) | Effect::Exit) && ins.next_ip() > furthest {
-                            end = Some(ins.next_ip() as usize);
-                            break;
-                        }
-                    }
-                    end?
-                }
+                None => x86_leaf_end(image, to)?,
             };
             slots(image, abi, to, end, hops, &[]).ok()
         },

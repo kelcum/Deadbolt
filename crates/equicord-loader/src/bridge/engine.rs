@@ -315,8 +315,74 @@ fn settle(
     }
 }
 
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+fn surface_target_json(target: crate::plugin_api::surface_classes::PointerTarget) -> Value {
+    let element = |target: &crate::plugin_api::surface_classes::PointerTarget| {
+        serde_json::json!({
+            "id": target.id.to_string(),
+            "surface": target.surface,
+            "bounds": target.bounds,
+            "nativeId": target.native_id,
+        })
+    };
+    let mut snapshot = element(&target);
+    snapshot["parents"] = Value::Array(target.ancestors().map(element).collect());
+    snapshot
+}
+
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+fn focus_target_json(target: crate::plugin_api::surface_classes::FocusTarget) -> Value {
+    if let Some(element) = target.element {
+        return surface_target_json(element);
+    }
+    let [generation, index] = target.key;
+    serde_json::json!({ "id": format!("focus:{generation}:{index}") })
+}
+
 fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Result<Object<'js>> {
     let host = Object::new(ctx.clone())?;
+    host.set(
+        "surfaceClassesAvailable",
+        Function::new(ctx.clone(), crate::plugin_api::surface_classes::available)?,
+    )?;
+    host.set(
+        "surfaceData",
+        Function::new(ctx.clone(), |surface: String| {
+            serde_json::to_string(&crate::plugin_api::surface_classes::data(&surface)).unwrap_or_default()
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "publishSurfaceProps",
+        Function::new(ctx.clone(), move |surface: String, provider: u32, json: String| {
+            crate::plugin_api::surface_classes::publish(&owner, &surface, provider, &json).err()
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "removeSurfaceProvider",
+        Function::new(ctx.clone(), move |surface: String, provider: u32| {
+            crate::plugin_api::surface_classes::remove(&owner, &surface, provider);
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "requestSurfaceRefresh",
+        Function::new(ctx.clone(), move |surface: String| {
+            if !super::send(Task::RefreshSurface {
+                owner: owner.clone(),
+                surface,
+            }) {
+                crate::plugin_api::surface_classes::redraw();
+            }
+        })?,
+    )?;
     let owner = name.to_owned();
     host.set(
         "log",
@@ -1415,6 +1481,12 @@ impl Engine {
     }
 
     fn release(&self, name: &str) {
+        for surface in crate::plugin_api::surface_classes::release(name) {
+            super::send(Task::RefreshSurface {
+                owner: name.to_owned(),
+                surface: surface.to_owned(),
+            });
+        }
         #[cfg(windows)]
         super::TOOLBOX
             .lock()
@@ -1546,6 +1618,63 @@ impl Engine {
         if changed { Verdict::Replace(data) } else { Verdict::Pass }
     }
 
+    #[cfg(any(
+        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    fn deliver_surface_event(
+        &mut self,
+        surface: &str,
+        element: u64,
+        event: crate::plugin_api::surface_classes::SurfaceEvent,
+        data: &str,
+        mut flags: u8,
+        deadline: Option<Instant>,
+    ) -> u8 {
+        let element = element.to_string();
+        for (owner, provider) in crate::plugin_api::surface_classes::event_providers(surface, event) {
+            let limit = deadline.map_or(TASK_LIMIT, |at| at.saturating_duration_since(Instant::now()));
+            if limit.is_zero() {
+                break;
+            }
+            if let Some(index) = self
+                .loaded
+                .iter()
+                .position(|loaded| loaded.running && loaded.plugin.name == owner)
+                && let Some(updated) = self.call(index, limit, |_, bridge| {
+                    bridge.get::<_, Function>("surfaceEvent")?.call::<_, u8>((
+                        provider,
+                        event.property(),
+                        event.name(),
+                        element.as_str(),
+                        data,
+                        flags,
+                        deadline.is_some(),
+                    ))
+                })
+            {
+                flags |= updated;
+            }
+        }
+        flags
+    }
+
+    fn refresh_surface_providers(&mut self, surface: &str, excluded_owner: Option<&str>, deadline: Option<Instant>) {
+        let owners = crate::plugin_api::surface_classes::owners(surface);
+        for index in 0..self.loaded.len() {
+            let loaded = &self.loaded[index];
+            if !loaded.running || Some(loaded.plugin.name) == excluded_owner || !owners.contains(loaded.plugin.name) {
+                continue;
+            }
+            if deadline.is_some_and(|at| Instant::now() >= at) {
+                break;
+            }
+            self.call(index, TASK_LIMIT, |_, bridge| {
+                bridge.get::<_, Function>("refreshSurface")?.call::<_, ()>((surface,))
+            });
+        }
+    }
+
     pub fn handle(&mut self, task: Task) {
         match task {
             #[cfg(windows)]
@@ -1581,6 +1710,89 @@ impl Engine {
                 }
             }
             Task::Alive => {}
+            #[cfg(any(
+                all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            ))]
+            Task::SurfaceFrame { window, elements } => {
+                let owners = crate::plugin_api::surface_classes::ref_owners();
+                for index in 0..self.loaded.len() {
+                    let loaded = &self.loaded[index];
+                    if loaded.running && owners.contains(loaded.plugin.name) {
+                        self.call(index, TASK_LIMIT, |_, bridge| {
+                            bridge
+                                .get::<_, Function>("surfaceFrame")?
+                                .call::<_, ()>((window.to_string(), elements.as_str()))
+                        });
+                    }
+                }
+            }
+            #[cfg(any(
+                all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            ))]
+            Task::SurfacePointer {
+                surface,
+                element,
+                event,
+                input,
+                targets,
+                flags,
+                deadline,
+                reply,
+            } => {
+                if Instant::now() >= deadline {
+                    return;
+                }
+                let [x, y] = input.position;
+                let data = serde_json::json!({
+                    "target": targets.target.map(surface_target_json), "relatedTarget": targets.related.map(surface_target_json),
+                    "clientX": x, "clientY": y, "button": input.button, "buttons": input.buttons, "detail": input.detail,
+                    "ctrlKey": input.modifiers & 1 != 0, "altKey": input.modifiers & 2 != 0,
+                    "shiftKey": input.modifiers & 4 != 0, "metaKey": input.modifiers & 8 != 0,
+                }).to_string();
+                let flags = self.deliver_surface_event(surface, element, event, &data, flags, Some(deadline));
+                let _ = reply.try_send(flags);
+            }
+            #[cfg(any(
+                all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            ))]
+            Task::SurfaceFocus {
+                path,
+                event,
+                target,
+                related,
+            } => {
+                let data = serde_json::json!({
+                    "focusVisible": target.focus_visible,
+                    "target": focus_target_json(target),
+                    "relatedTarget": related.map(focus_target_json),
+                })
+                .to_string();
+                for (element, surface) in path {
+                    let flags = self.deliver_surface_event(surface, element, event, &data, 0, None);
+                    if flags & crate::plugin_api::surface_classes::STOP_PROPAGATION != 0 {
+                        break;
+                    }
+                }
+            }
+            Task::RefreshSurface { owner, surface } => {
+                self.refresh_surface_providers(&surface, Some(&owner), None);
+                crate::plugin_api::surface_classes::redraw();
+            }
+            #[cfg(any(
+                all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            ))]
+            Task::RenderSurface {
+                surface,
+                deadline,
+                reply,
+            } => {
+                self.refresh_surface_providers(surface, None, Some(deadline));
+                let _ = reply.try_send(());
+            }
             Task::Setting(key) => {
                 let data = json!(key).to_string();
                 for index in self.listeners("after", settings_api::CHANGE_EVENT) {

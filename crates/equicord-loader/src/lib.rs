@@ -217,7 +217,6 @@ fn on_attach() {
         status.push(patches::always_expand_roles::install(host));
         status.extend(patches::always_trust::install(host));
         status.push(patches::mic_loopback_tester::install(host));
-        status.extend(patches::collapsible_ui::install(host));
         status.push(patches::font_loader::install(host));
         status.extend(patches::native_audio::install(host));
         status.push(patches::message_alerts::install(host));
@@ -236,9 +235,30 @@ fn on_attach() {
         || "notrack: host image not found".to_owned(),
         plugins::notrack::events::install,
     ));
+    if let Some(image) = host.as_ref() {
+        status.push(crate::plugin_api::server_list::install_rail_fit(image));
+    }
     // Install the sidebar before Phoenix can open settings.
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let settings = host.as_ref().map(components::settings::install);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Some(image) = host.as_ref() {
+        status.push(components::gpui::surface_hooks::install_draw(image));
+        status.push(match components::gpui::surface_hooks::install_surface_styles(image) {
+            Ok(()) => "surface classes: native style resolver installed".to_owned(),
+            Err(error) => format!("surface classes: unavailable, {error}"),
+        });
+    }
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    if let Some(image) = host.as_ref() {
+        status.push(match components::gpui::surface_native::install(image) {
+            Ok(()) => "surface classes: native inline style resolver installed".to_owned(),
+            Err(error) => format!("surface classes: native inline style resolver unavailable, {error}"),
+        });
+    }
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if let (Some(host), Some(Ok(_))) = (&host, &settings) {
         status.push(components::artwork::install(host));
@@ -279,13 +299,16 @@ fn on_attach() {
                     log(&installed.status);
                     crate::plugin_api::badges::recognition::start();
                     api::styles::sync_online_themes_async();
-                    api::styles::start_watcher();
                     components::settings::tabs::updater::start();
                     components::settings::tabs::cloud::start();
                 }
                 Some(Err(err)) => log(&format!("settings: {err}")),
                 None => {}
             });
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            if host.is_some() {
+                api::styles::start_watcher();
+            }
             #[cfg(not(target_os = "linux"))]
             timings.run(StartupStep::Notrack, || log(&plugins::notrack::install()));
             #[cfg(target_os = "macos")]
@@ -297,7 +320,10 @@ fn on_attach() {
                 taskbar_icon::start();
             });
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-            if let (Some(host), Some(Ok(_))) = (&host, &settings) {
+            if let Some(host) = host
+                .as_ref()
+                .filter(|_| cfg!(all(windows, target_arch = "x86_64")) || matches!(&settings, Some(Ok(_))))
+            {
                 timings.run(StartupStep::GpuiPrepare, || {
                     if let Err(err) = components::gpui::prepare(host) {
                         log(&format!("settings: GPUI controls unavailable: {err}"));

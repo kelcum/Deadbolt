@@ -377,6 +377,87 @@ declare namespace Equicord {
 
     type Request = <T = any>(options: RequestOptions | string) => Promise<Response<T>>;
 
+    type SurfaceId = "base" | "sidebar" | "guildBar" | "channelList" | "membersList" | "titleBar" | "headerBar" | "userArea";
+
+    interface SurfaceElement {
+        readonly id: string;
+        readonly surface: SurfaceId;
+        readonly nativeId?: string;
+        contains(node: unknown): boolean;
+        getBoundingClientRect(): Readonly<{
+            x: number; y: number; width: number; height: number;
+            top: number; left: number; right: number; bottom: number;
+        }>;
+    }
+
+    interface SurfaceNativeEvent<Target, Type extends string> {
+        readonly type: Type;
+        readonly target: Target;
+        readonly relatedTarget: Target | null;
+        readonly cancelable: boolean;
+        readonly defaultPrevented: boolean;
+        composedPath(): Target[];
+        preventDefault(): void;
+        stopPropagation(): void;
+    }
+
+    interface SurfacePointerEvent {
+        readonly type: "mousedown" | "mouseover" | "mouseout" | "mousemove";
+        readonly nativeEvent: SurfaceNativeEvent<SurfaceElement, SurfacePointerEvent["type"]>;
+        composedPath(): SurfaceElement[];
+        readonly cancelable: boolean;
+        readonly defaultPrevented: boolean;
+        preventDefault(): void;
+        stopPropagation(): void;
+        isDefaultPrevented(): boolean;
+        isPropagationStopped(): boolean;
+        readonly clientX: number;
+        readonly clientY: number;
+        readonly button: number;
+        readonly buttons: number;
+        readonly detail: number;
+        readonly ctrlKey: boolean;
+        readonly altKey: boolean;
+        readonly shiftKey: boolean;
+        readonly metaKey: boolean;
+        readonly currentTarget: SurfaceElement;
+        readonly target: SurfaceElement;
+        readonly relatedTarget: SurfaceElement | null;
+    }
+
+    interface SurfaceFocusTarget extends Partial<Omit<SurfaceElement, "id">> {
+        readonly id: string;
+    }
+
+    interface SurfaceFocusEvent {
+        readonly type: "focus" | "blur";
+        readonly focusVisible: boolean;
+        readonly nativeEvent: SurfaceNativeEvent<SurfaceFocusTarget, SurfaceFocusEvent["type"]>;
+        composedPath(): SurfaceFocusTarget[];
+        readonly cancelable: false;
+        readonly defaultPrevented: false;
+        preventDefault(): void;
+        stopPropagation(): void;
+        isDefaultPrevented(): false;
+        isPropagationStopped(): boolean;
+        readonly currentTarget: SurfaceElement;
+        readonly target: SurfaceFocusTarget;
+        readonly relatedTarget: SurfaceFocusTarget | null;
+    }
+
+    interface SurfaceProvidedProps {
+        /** Native CSS declarations, using camelCase or kebab-case property names. */
+        style?: Readonly<Record<string, string | number | undefined>>;
+        ref?: (element: SurfaceElement | null) => void;
+        onMouseDownCapture?: (event: SurfacePointerEvent) => void;
+        onMouseOverCapture?: (event: SurfacePointerEvent) => void;
+        onMouseOutCapture?: (event: SurfacePointerEvent) => void;
+        onMouseMoveCapture?: (event: SurfacePointerEvent) => void;
+        onFocusCapture?: (event: SurfaceFocusEvent) => void;
+        onBlurCapture?: (event: SurfaceFocusEvent) => void;
+        [attribute: `data-${string}`]: string | undefined;
+    }
+
     interface FetchInit {
         method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
         headers?: Record<string, string>;
@@ -860,6 +941,48 @@ declare const equicord: {
         removeMemberListDecorator(identifier: string): void;
         /** Asks again for the rows of a user, or for all of them, when what a decorator reads has changed. */
         refresh(userId?: string): void;
+    };
+    /** Unified generic UI extension points registry (context menus, message/chat/header/user-area slots). */
+    readonly SurfaceClasses: {
+        isAvailable(surface?: Equicord.SurfaceId): boolean;
+        addSurfacePropsProvider(surface: Equicord.SurfaceId, provider: () => Equicord.SurfaceProvidedProps | undefined): () => void;
+        notifySurfaceClassesChanged(surface: Equicord.SurfaceId): void;
+        getSurfaceData(surface: Equicord.SurfaceId): Readonly<Record<string, string>>;
+    };
+    readonly log: {
+        info(...args: unknown[]): void;
+        warn(...args: unknown[]): void;
+        error(...args: unknown[]): void;
+    };
+    readonly storage: {
+        get<T = any>(key: string, fallback?: T): T;
+        set(key: string, value: Equicord.Json): void;
+        delete(key: string): void;
+    };
+    /** Persistent file-backed key-value store matching Equicord's @api/DataStore. */
+    readonly dataStore: Equicord.DataStoreHandle & {
+        createStore(dbName: string, storeName: string): Equicord.DataStoreHandle;
+    };
+    /** Rich notifications with persistent Notification Log. */
+    readonly notifications: {
+        show(data: string | Equicord.NotificationData): void;
+        getLog(): Equicord.NotificationLogEntry[];
+        delete(id: string): boolean;
+        clear(): void;
+    };
+    /** Profile badge registry (donor, contributor, and plugin badges). */
+    readonly badges: {
+        readonly BadgePosition: { readonly START: 0; readonly END: 1; };
+        add(badge: Equicord.ProfileBadge): () => void;
+        remove(id: string): boolean;
+        get(userId: string): Equicord.ProfileBadge[];
+        list(): Equicord.ProfileBadge[];
+    };
+    /** Cloud sync status and manual triggers. */
+    readonly cloud: {
+        status(): Equicord.CloudStatus;
+        push(): void;
+        pull(): void;
     };
     /** Unified generic UI extension points registry (context menus, message/chat/header/user-area slots). */
     readonly ui: {

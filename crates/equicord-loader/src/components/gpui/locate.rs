@@ -43,9 +43,13 @@ impl Style {
     }
 
     pub fn border(&self) {
+        self.border_with_color([0.65, 0.05, 0.65, 0.18]);
+    }
+
+    pub(crate) fn border_with_color(&self, color: [f32; 4]) {
         self.px::<4>(self.layout.border_widths, 1.0);
         self.put(self.layout.border_color, 1u32);
-        self.put(self.layout.border_color + 4, [0.65f32, 0.05, 0.65, 0.18]);
+        self.put(self.layout.border_color + 4, color);
     }
 
     pub fn background(&self, color: [f32; 4]) {
@@ -276,6 +280,7 @@ fn reads_before_call(image: &Image, function: usize, register: Register) -> Resu
         .any(|ins| ins.op_count() > 1 && ins.op1_kind() == OpKind::Register && ins.op1_register() == register))
 }
 
+#[derive(PartialEq)]
 pub struct SvgBuilders {
     pub new: usize,
     pub path: usize,
@@ -309,8 +314,15 @@ impl SvgBuilders {
                 style_box,
             });
         }
+        let sites = image
+            .find(b"features_ui/platform-spotify.svg")
+            .into_iter()
+            .flat_map(|address| image.lea_refs(address));
+        choose(sites, Survivors::Agree, |site| Self::resolve_x64(image, limit, site)).named("SVG builders")
+    }
+
+    fn resolve_x64(image: &Image, limit: usize, spotify: usize) -> Result<Self, String> {
         let (_, args32) = abi(image);
-        let spotify = anchor(image, b"features_ui/platform-spotify.svg")?;
         let new = (5..=6)
             .find_map(|len| {
                 let call = decode(image, spotify - len, len).ok()?.decode();
@@ -559,7 +571,7 @@ impl Layout {
         Ok(fields)
     }
 
-    fn resolve(image: &Image) -> Result<Self, String> {
+    pub(super) fn resolve(image: &Image) -> Result<Self, String> {
         let formatter = anchor(image, b"StyleRefinement")?;
         let fields = Self::fields(image, formatter)?;
         let at = |field: &[u8]| {
@@ -1916,8 +1928,7 @@ pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {
         }
         let nav = code
             .into_iter()
-            .take(4)
-            .find(|ins| ins.mnemonic() == Mnemonic::Call)
+            .find(|ins| ins.flow_control() != FlowControl::Next)
             .and_then(|ins| call_target(image, &ins))
             .ok_or_else(|| format!("no call after the page store at {store:#x}"))?;
         if page_read(image, nav, args[0]) != Some(page_at) {
@@ -3707,7 +3718,7 @@ mod tests {
     fn located(variable: &str) -> Option<(Vec<u64>, Image, Builders)> {
         let (memory, image) = load(variable)?;
         let basics = basics(&image).unwrap();
-        let builders = builders(&image, &basics, 0x258, 0x400, 0x600).unwrap();
+        let builders = builders(&image, &basics, size_of::<super::super::Switch>(), 0x400, 0x600).unwrap();
         let sidebar = sidebar(&image, &SIDEBAR_ICONS).unwrap();
         let (svg, raster) = (builders.svg.as_ref().unwrap(), builders.raster.as_ref().unwrap());
         assert!(sidebar.last_native_page > 0 && sidebar.last_native_page < 100);

@@ -11,13 +11,12 @@ pub mod registry;
 pub mod title_bar;
 
 use std::collections::BTreeSet;
-use std::sync::atomic::AtomicUsize;
-#[cfg(target_arch = "x86_64")]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 
 use crate::components::gpui::{self, Div, Gpui};
+use crate::plugin_api::collapsible_menu;
 use crate::plugin_api::extensions::ExtensionEntry;
 use crate::plugin_api::header_bar::registry::{HeaderBarButton, Placement};
 use crate::utils::arguments;
@@ -159,6 +158,7 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
         let icon = g.valid_icon(&entry.meta);
         let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
         let disabled = entry.meta["disabled"].as_bool().unwrap_or(false);
+        let picker = collapsible_menu::matches(&entry, collapsible_menu::TOOLBAR);
         let cell = if let (Some(icon_path), false) = (icon, show_label) {
             let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
             let (box_size, icon_size, radius) = if channel_toolbar {
@@ -182,8 +182,8 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
                 } else {
                     short_label(&entry, 32)
                 };
-                g.slot_icon_button(
-                    arg,
+                let button = g.slot_icon_button(
+                    if picker { collapsible_menu::TOOLBAR } else { arg },
                     &tooltip,
                     icon_path,
                     box_size,
@@ -192,8 +192,17 @@ pub(crate) fn render(g: &Gpui, placement: Placement, row: impl FnOnce() -> Div) 
                     color,
                     hover,
                     bg,
-                    on_header_button_click,
-                )
+                    if picker {
+                        collapsible_menu::click
+                    } else {
+                        on_header_button_click
+                    },
+                );
+                if picker {
+                    collapsible_menu::attach(g, button, collapsible_menu::TOOLBAR, box_size)
+                } else {
+                    button
+                }
             }
         } else {
             let label = &short_label(&entry, 18);

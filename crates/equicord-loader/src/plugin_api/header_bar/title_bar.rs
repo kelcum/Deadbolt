@@ -2,9 +2,7 @@
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 use core::ffi::c_void;
-use std::sync::atomic::AtomicUsize;
-#[cfg(target_arch = "x86_64")]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 use iced_x86::{Mnemonic, OpKind, Register};

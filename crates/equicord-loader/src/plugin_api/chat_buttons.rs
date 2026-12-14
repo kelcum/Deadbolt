@@ -2,15 +2,34 @@
 
 use core::ffi::c_void;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use serde_json::json;
 
 use crate::components::gpui::{self, Div, Gpui};
+use crate::plugin_api::collapsible_menu;
 use crate::plugin_api::extensions::{self, ExtensionEntry};
 use crate::utils::arguments::{self, Abi};
 use crate::utils::arm64::{self, Ins};
 use crate::utils::image::Image;
+
+static ACTIONS_HOVERED: AtomicBool = AtomicBool::new(false);
+static ACTIONS_VIEW: AtomicU64 = AtomicU64::new(0);
+
+fn reset_actions() {
+    ACTIONS_HOVERED.store(false, Ordering::Relaxed);
+    ACTIONS_VIEW.store(0, Ordering::Relaxed);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    gpui::surface_hooks::reset_composer_actions();
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn composer_state_changed() {
+    let view = ACTIONS_VIEW.load(Ordering::Relaxed);
+    if view != 0 {
+        crate::plugin_api::notifications::run_on_app(move |app| Gpui::notify_view(app, view));
+    }
+}
 
 pub const MENU_OWNER: &str = "ChatInputButtonAPI";
 
@@ -90,6 +109,7 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
         let icon = g.valid_icon(&entry.meta);
         let show_label = entry.meta["showLabel"].as_bool().unwrap_or(false);
         let disabled = entry.meta["disabled"].as_bool().unwrap_or(false);
+        let picker = collapsible_menu::matches(entry, collapsible_menu::COMPOSER);
         let btn = if let (Some(icon_path), false) = (icon, show_label) {
             let tooltip: String = entry.meta["tooltip"]
                 .as_str()
@@ -109,18 +129,28 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
                 strip = g.child(strip, g.child(area, glyph));
                 continue;
             }
-            g.slot_icon_button(
-                arg,
+            let size = 24.0;
+            let button = g.slot_icon_button(
+                if picker { collapsible_menu::COMPOSER } else { arg },
                 &tooltip,
                 icon_path,
-                24.0,
+                size,
                 16.0,
                 4.0,
                 color,
                 hover,
                 bg,
-                on_chat_button_click,
-            )
+                if picker {
+                    collapsible_menu::click
+                } else {
+                    on_chat_button_click
+                },
+            );
+            if picker {
+                collapsible_menu::attach(g, button, collapsible_menu::COMPOSER, size)
+            } else {
+                button
+            }
         } else {
             let label = &display_label(entry);
             let variant = Gpui::slot_button_variant(&entry.meta);
@@ -145,23 +175,126 @@ fn add_buttons(g: &Gpui, mut strip: Div, entries: &[ExtensionEntry]) -> Div {
     strip
 }
 
+fn actions_hover_changed(_: bool, app: *mut core::ffi::c_void) {
+    let view = ACTIONS_VIEW.load(Ordering::Relaxed);
+    if view == 0 {
+        Gpui::notify_current_view(app);
+    } else {
+        Gpui::notify_view(app, view);
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn update_action_hover(hovered: bool, app: *mut core::ffi::c_void) {
+    if ACTIONS_HOVERED.swap(hovered, Ordering::Relaxed) != hovered {
+        actions_hover_changed(hovered, app);
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn remember_action_view(view: u64) {
+    if view != 0 {
+        ACTIONS_VIEW.store(view, Ordering::Relaxed);
+    }
+}
+
+fn render_actions(g: &Gpui, row: Div, entries: &[ExtensionEntry]) -> Div {
+    let Some(restore) = entries
+        .iter()
+        .find(|entry| collapsible_menu::matches(entry, collapsible_menu::COMPOSER))
+    else {
+        reset_actions();
+        return add_buttons(g, row, entries);
+    };
+    let buttons = entries
+        .iter()
+        .filter(|entry| !collapsible_menu::matches(entry, collapsible_menu::COMPOSER))
+        .cloned()
+        .collect::<Vec<_>>();
+    let row = add_buttons(g, row, &buttons);
+    if restore.meta["collapseActions"].as_bool() == Some(false) {
+        reset_actions();
+        // Keep the picker anchored if its own Message Buttons option was just turned off.
+        return if collapsible_menu::composer_open() {
+            add_buttons(g, row, std::slice::from_ref(restore))
+        } else {
+            row
+        };
+    }
+    let view = Gpui::active_render_view_id();
+    if view != 0 && ACTIONS_VIEW.swap(view, Ordering::Relaxed) != view {
+        ACTIONS_HOVERED.store(false, Ordering::Relaxed);
+    }
+    let wrapper = g.style(g.flex(g.div()), |style| {
+        style.put(style.layout.align_items, 4u8);
+        style.px::<1>(style.layout.min_size + size_of::<u64>(), 24.0);
+        style.flex_shrink(0.0);
+    });
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let wrapper = if gpui::surface_hooks::track_composer_hover(&wrapper) {
+        wrapper
+    } else {
+        g.attach_hover_state(wrapper, &ACTIONS_HOVERED, actions_hover_changed)
+    };
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let wrapper = g.attach_hover_state(wrapper, &ACTIONS_HOVERED, actions_hover_changed);
+    let expanded = ACTIONS_HOVERED.load(Ordering::Relaxed);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let expanded = expanded || gpui::composer_controls_pinned();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let motion = gpui::surface_hooks::sample_composer_actions(&row, expanded);
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let motion: Option<(f32, Option<f32>)> = None;
+    let row = if let Some((progress, width)) = motion {
+        // Measure the uncompressed native row even when its parent clip is shut.
+        let row = g.style(row, |style| style.flex_shrink(0.0));
+        let clip = g.style(g.flex(g.div()), |style| {
+            style.flex_shrink(0.0);
+            style.put(style.layout.justify_content, 3u8); // GPUI FlexEnd
+            if progress < 1.0 {
+                let width = width.unwrap_or(0.0) * progress.clamp(0.0, 1.0);
+                for field in [style.layout.size, style.layout.min_size, style.layout.max_size] {
+                    style.px::<1>(field, width);
+                }
+                style.put(style.layout.overflow, [2u8; 2]);
+                style.put(style.layout.opacity, 1u32);
+                style.put(style.layout.opacity + 4, progress.clamp(0.0, 1.0));
+            }
+        });
+        g.child(clip, row)
+    } else if expanded {
+        row
+    } else {
+        g.style(row, |style| {
+            style.px::<1>(style.layout.size, 0.0);
+            style.px::<1>(style.layout.min_size, 0.0);
+            style.px::<1>(style.layout.max_size, 0.0);
+            style.put(style.layout.overflow, [2u8; 2]);
+        })
+    };
+    let wrapper = g.child(wrapper, row);
+    add_buttons(g, wrapper, std::slice::from_ref(restore))
+}
+
+fn composer_entries() -> Vec<ExtensionEntry> {
+    let main_channel = MAIN_CHANNEL.load(Ordering::Relaxed);
+    let main = main_channel == 0 || COMPOSER_CHANNEL.load(Ordering::Relaxed) == main_channel;
+    extensions::visible_for_slot("chat_button")
+        .into_iter()
+        .filter(|entry| main || entry.meta["chat"].as_str() != Some("main"))
+        .collect()
+}
+
+#[cfg(not(windows))]
 extern "C" fn prepend(parent: *mut Div, list: *const [usize; 3]) {
-    // SAFETY: `list` is the header of the native action list the append is about to consume.
+    // SAFETY: the native append owns both its action list and its parent Div.
     if !gpui::is_ready() || unsafe { (*list)[2] } == 0 {
         return;
     }
-    let main_channel = MAIN_CHANNEL.load(Ordering::Relaxed);
-    let main = main_channel == 0 || COMPOSER_CHANNEL.load(Ordering::Relaxed) == main_channel;
-    let entries: Vec<_> = extensions::visible_for_slot("chat_button")
-        .into_iter()
-        .filter(|entry| main || entry.meta["chat"].as_str() != Some("main"))
-        .collect();
-    if entries.is_empty() {
-        return;
+    let entries = composer_entries();
+    if !entries.is_empty() {
+        unsafe { parent.write(render_actions(&Gpui, parent.read(), &entries)) };
     }
-    // SAFETY: the render moved its row into `parent` for the append. Move it through the native builders and write it back.
-    let row = unsafe { parent.read() };
-    unsafe { parent.write(add_buttons(&Gpui, row, &entries)) };
 }
 
 pub fn sync_menu() {
@@ -510,11 +643,36 @@ type Append = unsafe extern "C-unwind" fn(*mut Div, *mut Div, *const [usize; 3])
 
 #[cfg(target_arch = "x86_64")]
 unsafe extern "C-unwind" fn append(out: *mut Div, parent: *mut Div, list: *const [usize; 3]) -> *mut Div {
-    prepend(parent, list);
-    // SAFETY: set before the call site is patched, and these operands belong to the native append.
-    unsafe {
-        let original: Append = std::mem::transmute(APPEND.load(Ordering::Acquire));
-        original(out, parent, list)
+    // SAFETY: the original receives its native append operands unchanged.
+    let original: Append = unsafe { std::mem::transmute(APPEND.load(Ordering::Acquire)) };
+    #[cfg(not(windows))]
+    {
+        prepend(parent, list);
+        unsafe { original(out, parent, list) }
+    }
+    #[cfg(windows)]
+    {
+        // SAFETY: the caller owns the list header until the append consumes it.
+        if !gpui::is_ready() || unsafe { (*list)[2] } == 0 {
+            return unsafe { original(out, parent, list) };
+        }
+        let entries = composer_entries();
+        let collapse = entries
+            .iter()
+            .any(|entry| collapsible_menu::matches(entry, collapsible_menu::COMPOSER));
+        if !collapse {
+            reset_actions();
+            if !entries.is_empty() {
+                // SAFETY: the native append still owns its initialized parent.
+                unsafe { parent.write(add_buttons(&Gpui, parent.read(), &entries)) };
+            }
+        }
+        let result = unsafe { original(out, parent, list) };
+        if collapse && result == out {
+            // SAFETY: the append initialized out, including the stock buttons to collapse.
+            unsafe { out.write(render_actions(&Gpui, out.read(), &entries)) };
+        }
+        result
     }
 }
 

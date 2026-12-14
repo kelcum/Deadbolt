@@ -687,7 +687,85 @@ fn placed(position: Position) -> Vec<crate::plugin_api::extensions::ExtensionEnt
     entries
 }
 
-pub extern "C" fn fit_rail(rail: usize) {
+static RAIL_RENDER_TRAMP: AtomicUsize = AtomicUsize::new(0);
+
+fn locate_rail_render(image: &Image) -> Result<usize, String> {
+    use crate::patches::locate::functions_referencing;
+
+    let rail_scroll = functions_referencing(image, b"rail-scroll");
+    let rail_nav = functions_referencing(image, b"rail-nav");
+    let mut guild_hits: Vec<usize> = rail_scroll.intersection(&rail_nav).copied().collect();
+    if guild_hits.is_empty() {
+        guild_hits = rail_nav
+            .iter()
+            .flat_map(|&f| image.call_refs(f))
+            .filter_map(|site| image.function_start(site))
+            .filter(|f| rail_scroll.contains(f))
+            .collect();
+        guild_hits.sort_unstable();
+        guild_hits.dedup();
+    }
+    let [render] = guild_hits[..] else {
+        return Err(format!("GuildRail::render not unique ({} matches)", guild_hits.len()));
+    };
+
+    Ok(render)
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn fit_rail_after_render(out: *mut u8, rail: usize, window: usize, cx: usize) -> *mut u8 {
+    // SAFETY: the locator verified this render entry and its argument count.
+    let original: extern "C-unwind" fn(*mut u8, usize, usize, usize) -> *mut u8 =
+        unsafe { std::mem::transmute(RAIL_RENDER_TRAMP.load(Ordering::Acquire)) };
+    let rendered = original(out, rail, window, cx);
+    fit_rail(rail);
+    rendered
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" {
+    fn eq_fit_rail_after_render();
+}
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(
+    ".globl _eq_fit_rail_after_render",
+    ".p2align 2",
+    "_eq_fit_rail_after_render:",
+    "    stp x29, x30, [sp, #-32]!",
+    "    mov x29, sp",
+    "    str x0, [sp, #16]",
+    "    adrp x16, {tramp}@PAGE",
+    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    "    blr x16",
+    "    ldr x0, [sp, #16]",
+    "    bl {fit}",
+    "    ldp x29, x30, [sp], #32",
+    "    ret",
+    tramp = sym RAIL_RENDER_TRAMP,
+    fit = sym fit_rail,
+);
+
+pub(crate) fn install_rail_fit(image: &Image) -> String {
+    let result = (|| {
+        let target = locate_rail_render(image)?;
+        #[cfg(target_arch = "x86_64")]
+        let entry = fit_rail_after_render as *const () as usize;
+        #[cfg(target_arch = "aarch64")]
+        let entry = eq_fit_rail_after_render as *const () as usize;
+        crate::utils::arguments::forwards(image, target, if image.arm64 { 3 } else { 4 })
+            .map_err(|error| error.describe("server list rail render"))?;
+        // SAFETY: the native render ABI is validated, and the entry sets its trampoline before patching.
+        unsafe { crate::utils::hook::Hook::install(target, entry, &RAIL_RENDER_TRAMP) }?;
+        Ok::<_, String>(target - image.base)
+    })();
+    match result {
+        Ok(address) => rail_render_hooked(Some(address)),
+        Err(err) => format!("{} ({err})", rail_render_hooked(None)),
+    }
+}
+
+extern "C" fn fit_rail(rail: usize) {
     if gpui::is_ready() {
         fit_tiles(rail);
     }
@@ -706,7 +784,7 @@ fn fit_tiles(rail: usize) {
     }
 }
 
-pub fn rail_render_hooked(at: Option<usize>) -> String {
+fn rail_render_hooked(at: Option<usize>) -> String {
     let Some(at) = at else {
         return "server_list: GuildRail::render is not hooked, so the rail is fitted from its rows and an added \
                 tile can sit under the next icon until the rail redraws"

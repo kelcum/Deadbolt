@@ -3,6 +3,129 @@ pub(crate) mod locate;
 pub(crate) mod menu_navigation;
 mod modal;
 mod scroll_offset;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_animation;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_cache_accesses;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) mod surface_css;
+#[cfg(any(
+    all(test, windows, target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_geometry;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_grid;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_hitbox;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) mod surface_hooks;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_hover;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_identity;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) mod surface_layers;
+#[cfg(any(
+    all(test, windows, target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) mod surface_native;
+#[cfg(any(
+    all(test, windows, target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_native_focus;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_native_hits;
+#[cfg(any(
+    all(test, windows, target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_native_input;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_offset;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_pointer;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_refs;
+#[cfg(any(
+    test,
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_resolver;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_scene;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) mod surface_style;
+#[cfg(any(
+    test,
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_style_layout;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_target_frame;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_transform;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod surface_transition;
 mod widgets;
 
 use core::ffi::c_void;
@@ -46,7 +169,7 @@ pub(crate) use widgets::MenuMark;
 pub struct Div([u8; 0x88]);
 
 #[repr(C, align(8))]
-struct Switch([u8; 0x258]);
+struct Switch([u8; 0x260]);
 
 #[repr(C, align(16))]
 struct Button([u8; 0x400]);
@@ -589,7 +712,7 @@ fn prepare_clipboard_arm64(image: &Image) -> Result<(usize, usize, [usize; 2], [
     }
 }
 
-type HoverOffsets = (usize, usize, usize, Option<usize>, usize, Option<(usize, usize)>);
+type HoverOffsets = (usize, usize, usize, Option<usize>, usize, Option<(usize, usize)>, usize);
 
 fn prepare_hover(image: &Image, text_block: usize, div_new: usize) -> Result<HoverOffsets, String> {
     if image.arm64 {
@@ -714,18 +837,19 @@ fn prepare_hover(image: &Image, text_block: usize, div_new: usize) -> Result<Hov
                             behaviour.memory_displacement64() as usize,
                             scroll,
                             group.map(|group| (group, group_hover.memory_displacement64() as usize)),
+                            function,
                         )
                     })
             })
         })
         .collect();
-    let [(offset, behaviour, scroll, group)] = offsets[..] else {
+    let [(offset, behaviour, scroll, group, insertion)] = offsets[..] else {
         return Err(format!("should_insert_hitbox not unique ({} matches)", offsets.len()));
     };
     if offset + 8 > size_of::<Svg>() {
         return Err("hover style outside the svg".to_owned());
     }
-    Ok((default, offset, behaviour, scroll, size, group))
+    Ok((default, offset, behaviour, scroll, size, group, insertion))
 }
 
 fn prepare_hover_arm64(image: &Image, text_block: usize, div_new: usize) -> Result<HoverOffsets, String> {
@@ -888,16 +1012,22 @@ fn prepare_hover_arm64(image: &Image, text_block: usize, div_new: usize) -> Resu
                 };
                 Some((*hover_off, *group_hover_off))
             })?;
-            Some((hover, behaviour, scroll, group.map(|group| (group, group_hover))))
+            Some((
+                hover,
+                behaviour,
+                scroll,
+                group.map(|group| (group, group_hover)),
+                function,
+            ))
         })
         .collect();
-    let [(offset, behaviour, scroll, group)] = offsets[..] else {
+    let [(offset, behaviour, scroll, group, insertion)] = offsets[..] else {
         return Err(format!("should_insert_hitbox not unique ({} matches)", offsets.len()));
     };
     if offset + 8 > size_of::<Svg>() {
         return Err("hover style outside the svg".to_owned());
     }
-    Ok((default, offset, behaviour, scroll, size, group))
+    Ok((default, offset, behaviour, scroll, size, group, insertion))
 }
 
 fn references_deferred_vtable(image: &Image, function: usize, methods: &[usize]) -> bool {
@@ -1056,36 +1186,40 @@ fn prepare_overlay(image: &Image, style_mut: usize) -> Result<(usize, usize), St
         }
     })
     .named("Deferred into_any")?;
-    if image.arm64 {
-        let loads: Vec<usize> = decode_arm64(image, style_mut, 0x40)?
-            .into_iter()
-            .take_while(|&(_, ins)| !matches!(ins, Ins::Ret))
-            .filter_map(|(_, ins)| match ins {
-                Ins::Load {
-                    offset,
-                    mode: Addressing::Offset,
-                    simd: false,
-                    ..
-                } if offset >= 0 => Some(offset as usize),
-                _ => None,
-            })
-            .collect();
-        return match loads[..] {
-            [.., interactivity, _] if interactivity + 8 <= size_of::<Div>() => Ok((into_any, interactivity)),
-            _ => Err("Div style accessor changed".to_owned()),
-        };
+    let (interactivity, _) =
+        surface_resolver::div_style_access(image, style_mut).ok_or("Div style accessor changed")?;
+    Ok((into_any, interactivity))
+}
+
+/// Boxes an owned GPUI AnyElement as a native Deferred element.
+///
+/// The caller supplies the verified Deferred boxer and transfers the child
+/// from the current render arena. GPUI consumes it as part of the new element.
+unsafe fn box_deferred(boxer: usize, child: [u64; 4], priority: usize) -> [u64; 4] {
+    #[repr(C)]
+    struct Deferred {
+        child: [u64; 4],
+        priority: usize,
     }
-    let code = image.read(style_mut, 0x40).ok_or("Div style accessor outside image")?;
-    let loads: Vec<usize> = Decoder::with_ip(64, code, style_mut as u64, DecoderOptions::NONE)
-        .into_iter()
-        .take_while(|ins| ins.mnemonic() != Mnemonic::Ret)
-        .filter(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Memory)
-        .map(|ins| ins.memory_displacement64() as usize)
-        .collect();
-    match loads[..] {
-        [.., interactivity, _] if interactivity + 8 <= size_of::<Div>() => Ok((into_any, interactivity)),
-        _ => Err("Div style accessor changed".to_owned()),
+
+    let mut input = Deferred { child, priority };
+    let mut output = [0; 4];
+    // SAFETY: the locator verified the native Deferred boxer. Both slots
+    // live across the call and the boxer takes ownership of input.child.
+    unsafe {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let native: extern "C-unwind" fn(*mut [u64; 4], *mut Deferred) = transmute(boxer);
+            native(&mut output, &mut input);
+        }
+        #[cfg(target_arch = "aarch64")]
+        arm64::call_sret(
+            boxer,
+            output.as_mut_ptr().cast(),
+            [std::ptr::addr_of_mut!(input) as usize, 0, 0, 0, 0, 0, 0, 0],
+        );
     }
+    output
 }
 
 fn entity_id_halves(code: &[Instruction], args: [Register; 4], args32: [Register; 4]) -> Result<(), String> {
@@ -1794,8 +1928,15 @@ fn prepare_controls(image: &Image) -> Result<(), String> {
     let controls = controls(image, basics)?;
     artwork::ready(controls.builders.allocate);
     match prepare_hover(image, basics.text_block, basics.div_new) {
-        Ok((default, offset, behaviour, scroll, size, group)) => {
+        Ok((default, offset, behaviour, scroll, size, group, insertion)) => {
             let _ = HOVER.set((default, offset, behaviour, scroll, size));
+            #[cfg(any(
+                all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+                all(target_os = "macos", target_arch = "aarch64")
+            ))]
+            if let Err(error) = surface_hitbox::install(image, insertion) {
+                crate::log(&format!("surface classes: pointer-events unavailable, {error}"));
+            }
             match group {
                 Some(group) => {
                     let _ = GROUP.set(group);
@@ -2142,6 +2283,38 @@ fn controls(image: &Image, basics: &Basics) -> Result<Controls, String> {
 }
 
 pub struct Gpui;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use surface_hooks::surface_input::release_user_area_drag;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn note_surface_focus_input(window: *mut c_void, keyboard: bool) {
+    surface_refs::note_focus_input(window as usize, keyboard);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn tracks_surface_focus_input() -> bool {
+    crate::plugin_api::surface_classes::has_focus() || surface_css::needs_focus()
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn request_surface_popup(window: *mut c_void, keyboard: bool) {
+    surface_refs::request_panel_popup(window as usize, keyboard);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn observe_composer_expression(window: *mut c_void) {
+    surface_refs::observe_overlay(
+        surface_refs::OverlayKind::ComposerExpression,
+        None,
+        Gpui::rendered_view_id(window),
+    );
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn composer_controls_pinned() -> bool {
+    surface_refs::composer_controls_pinned()
+}
 
 pub(crate) fn redraw_workspace() {
     let app = click_app();
@@ -3348,7 +3521,7 @@ impl Gpui {
         change: SwitchAction,
     ) -> Div {
         let controls = CONTROLS.get().unwrap();
-        let mut switch = Switch([0; 0x258]);
+        let mut switch = Switch([0; size_of::<Switch>()]);
         let mut out = Div([0; 0x88]);
         let ptr = switch.0.as_mut_ptr();
         // SAFETY: the identified optional strings and callback are empty in Switch::new.
@@ -3591,7 +3764,7 @@ mod tests {
                 continue;
             };
             let basics = locate::basics(&image).unwrap();
-            let (default, style, behaviour, scroll, size, group) =
+            let (default, style, behaviour, scroll, size, group, _) =
                 prepare_hover(&image, basics.text_block, basics.div_new).unwrap();
             let (group, group_hover) = group.unwrap();
             let mut pins = Pins::open(&image, "gpui.hover");

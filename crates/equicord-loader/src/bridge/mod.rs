@@ -54,6 +54,51 @@ pub enum Task {
     },
     // Carries nothing. The engine taking it shows the JS thread runs again.
     Alive,
+    RefreshSurface {
+        owner: String,
+        surface: String,
+    },
+    #[cfg(any(
+        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    RenderSurface {
+        surface: &'static str,
+        deadline: Instant,
+        reply: SyncSender<()>,
+    },
+    #[cfg(any(
+        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    SurfaceFrame {
+        window: u64,
+        elements: String,
+    },
+    #[cfg(any(
+        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    SurfacePointer {
+        surface: &'static str,
+        element: u64,
+        event: crate::plugin_api::surface_classes::SurfaceEvent,
+        input: crate::plugin_api::surface_classes::MouseData,
+        targets: crate::plugin_api::surface_classes::PointerTargets,
+        flags: u8,
+        deadline: Instant,
+        reply: SyncSender<u8>,
+    },
+    #[cfg(any(
+        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    SurfaceFocus {
+        path: Vec<(u64, &'static str)>,
+        event: crate::plugin_api::surface_classes::SurfaceEvent,
+        target: crate::plugin_api::surface_classes::FocusTarget,
+        related: Option<crate::plugin_api::surface_classes::FocusTarget>,
+    },
     Setting(String),
     Settled {
         plugin: String,
@@ -155,6 +200,88 @@ pub(crate) fn toolbox_click(owner: &'static plugins::Plugin, label: &'static str
     }
 }
 
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) fn surface_frame(window: u64, elements: String) -> bool {
+    send_priority(Task::SurfaceFrame { window, elements })
+}
+
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) fn render_surface(surface: &'static str, deadline: Instant) {
+    if Instant::now() >= deadline {
+        return;
+    }
+    let (reply, answer) = sync_channel(1);
+    if send_priority(Task::RenderSurface {
+        surface,
+        deadline,
+        reply,
+    }) {
+        let _ = answer.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    }
+}
+
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) fn surface_pointer(
+    surface: &'static str,
+    element: u64,
+    event: crate::plugin_api::surface_classes::SurfaceEvent,
+    input: crate::plugin_api::surface_classes::MouseData,
+    targets: crate::plugin_api::surface_classes::PointerTargets,
+    flags: u8,
+    deadline: Instant,
+) -> u8 {
+    if Instant::now() >= deadline {
+        return flags;
+    }
+    let (reply, answer) = sync_channel(1);
+    // Frames, focus notifications and pointer capture share the queue so
+    // capture can use the mount that GPUI drew before dispatching this input.
+    if !send_priority(Task::SurfacePointer {
+        surface,
+        element,
+        event,
+        input,
+        targets,
+        flags,
+        deadline,
+        reply,
+    }) {
+        return flags;
+    }
+    answer
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .unwrap_or(flags)
+}
+
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) fn surface_focus(
+    path: &[(u64, &'static str)],
+    event: crate::plugin_api::surface_classes::SurfaceEvent,
+    target: crate::plugin_api::surface_classes::FocusTarget,
+    related: Option<crate::plugin_api::surface_classes::FocusTarget>,
+) {
+    if !path.is_empty() {
+        send_priority(Task::SurfaceFocus {
+            path: path.to_vec(),
+            event,
+            target,
+            related,
+        });
+    }
+}
+
 fn send_priority(task: Task) -> bool {
     let high = HIGH_TASKS.lock().ok().and_then(|tasks| tasks.clone());
     if let Some(high_sender) = high {
@@ -233,6 +360,15 @@ pub fn audio_event(plugin: &str, id: u32, kind: &'static str, data: Value) {
 
 pub fn dispatch_event(event: &str, data: Value) {
     send_after(event, &data.to_string());
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn dispatch_input_notification(event: &str) {
+    // Keep native input notifications ordered with SurfaceClasses capture.
+    send_priority(Task::After {
+        event: event.into(),
+        data: "{}".into(),
+    });
 }
 
 fn ask(event: &str, data: &str) -> Verdict {

@@ -29,7 +29,7 @@ pub(super) fn read_u32(image: &Image, addr: usize) -> Option<u32> {
     Some(u32::from_le_bytes(image.read(addr, 4)?.try_into().ok()?))
 }
 
-pub(super) fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
+pub(crate) fn functions_referencing(image: &Image, needle: &[u8]) -> BTreeSet<usize> {
     image
         .find(needle)
         .into_iter()

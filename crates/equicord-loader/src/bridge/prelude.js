@@ -1275,6 +1275,187 @@
         return `equicord:out:${str.toUpperCase()}`;
     };
 
+    const surfaceProviders = new Map();
+    const failedSurfaceProviders = new WeakSet();
+    const refreshingSurfaces = new Set();
+    const surfaceFrames = new Map();
+    const surfaceElements = new Map();
+    const surfaceTargets = new Map();
+    const surfaceRecords = new WeakMap();
+    const releaseSurfaceTarget = new FinalizationRegistry(id => {
+        if (!surfaceTargets.get(id)?.deref()) surfaceTargets.delete(id);
+    });
+    const surfaceRefs = new Map();
+    const surfaceEventCallbacks = new Map();
+    const surfaceEventProperties = [
+        "onMouseDownCapture", "onMouseOverCapture", "onMouseOutCapture", "onFocusCapture", "onBlurCapture", "onMouseMoveCapture",
+    ];
+
+    const surfaceElement = (id, surface, bounds, nativeId, ancestors) => {
+        const instance = { bounds, ancestors, value: null };
+        instance.value = Object.freeze({
+            id, surface, nativeId,
+            contains(node) {
+                return node === instance.value || surfaceRecords.get(node)?.ancestors.includes(id) === true;
+            },
+            getBoundingClientRect() {
+                const [x, y, width, height] = instance.bounds;
+                return Object.freeze({ x, y, width, height, top: y, left: x, right: x + width, bottom: y + height });
+            },
+        });
+        surfaceRecords.set(instance.value, instance);
+        return instance;
+    };
+
+    const eventSurfaceElement = ({ id, surface, bounds, nativeId }, ancestors) => {
+        const mounted = surfaceElements.get(id);
+        if (mounted) return mounted.value;
+        const existing = surfaceTargets.get(id)?.deref();
+        if (existing) {
+            existing.bounds = bounds;
+            existing.ancestors = ancestors;
+            return existing.value;
+        }
+        const instance = surfaceElement(id, surface, bounds, nativeId, ancestors);
+        surfaceTargets.set(id, new WeakRef(instance));
+        releaseSurfaceTarget.register(instance, id);
+        return instance.value;
+    };
+
+    const eventSurfacePath = (target, fallback) => {
+        if (!target) return fallback ? [fallback] : [];
+        if (!target.bounds) return [Object.freeze(target)];
+        const path = [];
+        const ancestors = [];
+        for (const snapshot of [...(target.parents ?? [])].reverse().concat(target)) {
+            path.push(eventSurfaceElement(snapshot, ancestors.slice()));
+            ancestors.push(snapshot.id);
+        }
+        return path.reverse();
+    };
+    let nextSurfaceProvider = 0;
+    let surfaceProvidersRunning = false;
+
+    const syncSurfaceRef = entry => {
+        for (const id of entry.elements) {
+            if (!entry.active) return;
+            if (!surfaceElements.has(id)) {
+                entry.elements.delete(id);
+                guard("surface ref", () => entry.callback(null));
+            }
+        }
+        for (const [id, instance] of surfaceElements) {
+            if (!entry.active) return;
+            if (instance.value.surface === entry.surface && !entry.elements.has(id)) {
+                entry.elements.add(id);
+                guard("surface ref", () => entry.callback(instance.value));
+            }
+        }
+    };
+
+    const setSurfaceRef = (surface, id, callback) => {
+        const old = surfaceRefs.get(id);
+        if (old?.callback === callback) return;
+        if (old) {
+            surfaceRefs.delete(id);
+            old.active = false;
+            for (const _ of old.elements) guard("surface ref", () => old.callback(null));
+        }
+        if (callback) {
+            const entry = { surface, callback, active: true, elements: new Set() };
+            surfaceRefs.set(id, entry);
+            syncSurfaceRef(entry);
+        }
+    };
+
+    const refreshSurface = surface => {
+        const providers = surfaceProviders.get(surface);
+        if (!surfaceProvidersRunning || !providers || refreshingSurfaces.has(surface)) return;
+        refreshingSurfaces.add(surface);
+        try {
+            for (const [provider, id] of providers) {
+                try {
+                    const provided = provider();
+                    const props = Object.create(null);
+                    for (const [key, value] of Object.entries(provided ?? {})) {
+                        if (key.startsWith("data-") && typeof value === "string") props[key] = value;
+                        if (key === "style" && value != null) {
+                            if (typeof value !== "object" || Array.isArray(value)) {
+                                throw new TypeError("expected CSS property names and values");
+                            }
+                            // A shorthand and its longhands follow the provider's declaration order.
+                            props.style = Object.entries(value);
+                        }
+                    }
+                    const ref = typeof provided?.ref === "function" ? provided.ref : undefined;
+                    if (ref) props.observeRef = true;
+                    const callbacks = Object.create(null);
+                    let mask = 0;
+                    for (const [index, property] of surfaceEventProperties.entries()) {
+                        if (typeof provided?.[property] === "function") {
+                            callbacks[property] = provided[property];
+                            mask |= 1 << index;
+                        }
+                    }
+                    if (mask) props.observeEvents = mask;
+                    if (providers.get(provider) !== id) continue;
+                    const error = host.publishSurfaceProps(surface, id, JSON.stringify(props));
+                    if (error) throw new Error(error);
+                    if (mask) surfaceEventCallbacks.set(id, callbacks);
+                    else surfaceEventCallbacks.delete(id);
+                    setSurfaceRef(surface, id, ref);
+                } catch (error) {
+                    if (providers.get(provider) === id) {
+                        host.publishSurfaceProps(surface, id, "{}");
+                        surfaceEventCallbacks.delete(id);
+                        setSurfaceRef(surface, id, undefined);
+                    }
+                    if (!failedSurfaceProviders.has(provider)) {
+                        failedSurfaceProviders.add(provider);
+                        log.error(`Surface props provider failed for ${surface}`, error);
+                    }
+                }
+            }
+        } finally {
+            refreshingSurfaces.delete(surface);
+        }
+    };
+
+    const notifySurfaceClassesChanged = surface => {
+        if (!surfaceProvidersRunning || refreshingSurfaces.has(surface)) return;
+        refreshSurface(surface);
+        host.requestSurfaceRefresh(surface);
+    };
+
+    const SurfaceClasses = Object.freeze({
+        isAvailable: host.surfaceClassesAvailable,
+        addSurfacePropsProvider(surface, provider) {
+            if (!surfaceProvidersRunning) throw new Error("register surface providers while the plugin is running");
+            if (typeof provider !== "function") throw new TypeError("expected a surface props provider");
+            let providers = surfaceProviders.get(surface);
+            let id = providers?.get(provider);
+            if (id === undefined) {
+                id = ++nextSurfaceProvider;
+                const error = host.publishSurfaceProps(surface, id, "{}");
+                if (error) throw new Error(error);
+                if (!providers) surfaceProviders.set(surface, providers = new Map());
+                providers.set(provider, id);
+            }
+            notifySurfaceClassesChanged(surface);
+            return () => {
+                if (providers.get(provider) !== id || surfaceProviders.get(surface) !== providers) return;
+                providers.delete(provider);
+                host.removeSurfaceProvider(surface, id);
+                surfaceEventCallbacks.delete(id);
+                setSurfaceRef(surface, id, undefined);
+                if (!providers.size) surfaceProviders.delete(surface);
+                notifySurfaceClassesChanged(surface);
+            };
+        },
+        notifySurfaceClassesChanged,
+        getSurfaceData: surface => Object.freeze(JSON.parse(host.surfaceData(surface))),
+    });
+
     const equicord = Object.freeze({
         name: manifest.name,
         manifest: Object.freeze(manifest),
@@ -1293,6 +1474,7 @@
         settingsSync,
         log,
         storage,
+        SurfaceClasses,
         stores,
         commands,
         gateway: Object.freeze({
@@ -2445,7 +2627,53 @@
         toolboxLabels: () => [...toolboxActions.keys()],
         toolboxClick: (label) => toolboxActions.get(label)?.(),
         ready: () => plugin !== null,
+        refreshSurface,
+        surfaceFrame(window, elements) {
+            const next = new Set();
+            for (const { id, surface, bounds, nativeId, ancestors = [] } of JSON.parse(elements)) {
+                next.add(id);
+                const existing = surfaceElements.get(id);
+                if (existing) {
+                    existing.bounds = bounds;
+                    existing.ancestors = ancestors;
+                    continue;
+                }
+                surfaceElements.set(id, surfaceElement(id, surface, bounds, nativeId, ancestors));
+            }
+            for (const id of surfaceFrames.get(window) ?? []) {
+                if (!next.has(id)) surfaceElements.delete(id);
+            }
+            if (next.size) surfaceFrames.set(window, next);
+            else surfaceFrames.delete(window);
+            for (const entry of surfaceRefs.values()) syncSurfaceRef(entry);
+        },
+        surfaceEvent(provider, property, type, id, data, flags, cancelable) {
+            const callback = surfaceEventCallbacks.get(provider)?.[property];
+            const currentTarget = surfaceElements.get(id)?.value;
+            if (callback && currentTarget) {
+                const { target, relatedTarget, ...input } = JSON.parse(data);
+                const path = eventSurfacePath(target, currentTarget);
+                const relatedPath = eventSurfacePath(relatedTarget, null);
+                const nativeEvent = Object.freeze({
+                    ...input, type, target: path[0], relatedTarget: relatedPath[0] ?? null, cancelable,
+                    composedPath: () => path.slice(),
+                    get defaultPrevented() { return Boolean(flags & 1); },
+                    preventDefault() { if (cancelable) flags |= 1; },
+                    stopPropagation() { flags |= 2; },
+                });
+                const event = Object.freeze({
+                    ...nativeEvent, nativeEvent, currentTarget,
+                    get defaultPrevented() { return nativeEvent.defaultPrevented; },
+                    isDefaultPrevented() { return nativeEvent.defaultPrevented; },
+                    isPropagationStopped() { return Boolean(flags & 2); },
+                });
+                guard("surface event", () => callback(event));
+            }
+            return flags;
+        },
         start() {
+            surfaceProviders.clear();
+            surfaceProvidersRunning = true;
             for (const kind of ["before", "after"]) {
                 const listed = (kind === "before" ? plugin.gatewayBefore : plugin.gateway) ?? {};
                 for (const [event, handler] of Object.entries(listed)) listen(kind)(event, handler.bind(plugin));
@@ -2474,6 +2702,13 @@
         },
         stop() {
             guard("stop", () => plugin.stop?.());
+            surfaceProvidersRunning = false;
+            surfaceProviders.clear();
+            for (const id of surfaceRefs.keys()) setSurfaceRef("", id, undefined);
+            surfaceFrames.clear();
+            surfaceElements.clear();
+            surfaceTargets.clear();
+            surfaceEventCallbacks.clear();
             for (const kind of ["before", "after"]) {
                 for (const event of handlers[kind].keys()) host.unsubscribe(kind, event);
                 handlers[kind].clear();

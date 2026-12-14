@@ -442,7 +442,12 @@ unsafe extern "C-unwind" fn on_overlay_dismiss(
     _window: *mut c_void,
     app: *mut c_void,
 ) {
-    if phase != 0 {
+    // SAFETY: the listener captures the handler and optional trigger dimensions.
+    let [dismiss, trigger_size, trigger_top] = unsafe { *listener };
+    let trigger_size = f32::from_bits(trigger_size as u32);
+    // Anchored pickers see outside presses before the underlying controls consume them.
+    let capture = trigger_size > 0.0;
+    if phase != u8::from(capture) {
         return;
     }
     // SAFETY: MouseDownEvent starts with its position, and the Hitbox has its bounds at +8.
@@ -450,8 +455,19 @@ unsafe extern "C-unwind" fn on_overlay_dismiss(
     if (left..=left + width).contains(&x) && (top..=top + height).contains(&y) {
         return;
     }
+    // The menu can reserve its right-aligned trigger for the trigger's own click handler.
+    let trigger_top = f32::from_bits(trigger_top as u32);
+    let right = left + width;
+    let top = if trigger_top < 0.0 {
+        top + trigger_top
+    } else {
+        top + height + trigger_top
+    };
+    if trigger_size > 0.0 && (right - trigger_size..right).contains(&x) && (top..top + trigger_size).contains(&y) {
+        return;
+    }
     // SAFETY: `listener[0]` holds `fn(*mut c_void)`.
-    let dismiss: fn(*mut c_void) = unsafe { transmute((*listener)[0]) };
+    let dismiss: fn(*mut c_void) = unsafe { transmute(dismiss) };
     dismiss(app);
 }
 
@@ -1555,8 +1571,21 @@ impl Gpui {
     /// Attach `layer` as a top-priority `Deferred` floating overlay child of `parent` with
     /// `HitboxBehavior::BlockMouse` and an optional outside-click dismiss callback.
     #[allow(dead_code)]
-    pub fn deferred_overlay(&self, parent: Div, mut layer: Div, dismiss: Option<fn(*mut c_void)>) -> Div {
-        let (Some(&(_, _, behaviour, _, _)), Some(&(_, interactivity_off))) = (HOVER.get(), OVERLAY.get()) else {
+    pub fn deferred_overlay(&self, parent: Div, layer: Div, dismiss: Option<fn(*mut c_void)>) -> Div {
+        self.deferred_anchored_overlay(parent, layer, dismiss, 0.0, 0.0)
+    }
+
+    /// `trigger_top` is relative to the overlay top when negative and its bottom otherwise.
+    pub(crate) fn deferred_anchored_overlay(
+        &self,
+        parent: Div,
+        mut layer: Div,
+        dismiss: Option<fn(*mut c_void)>,
+        trigger_size: f32,
+        trigger_top: f32,
+    ) -> Div {
+        let (Some(&(_, _, behaviour, _, _)), Some(&(deferred, interactivity_off))) = (HOVER.get(), OVERLAY.get())
+        else {
             return self.child(parent, layer);
         };
         // SAFETY: `Interactivity` sits at `interactivity_off`, and `1` is `HitboxBehavior::BlockMouse`.
@@ -1572,7 +1601,11 @@ impl Gpui {
                 let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
                     transmute(CONTROLS.get().unwrap().builders.allocate);
                 let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
-                listener.write([dismiss_fn as usize, 0, 0]);
+                listener.write([
+                    dismiss_fn as usize,
+                    trigger_size.to_bits() as usize,
+                    trigger_top.to_bits() as usize,
+                ]);
                 let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
                 boxed.write([
                     listener as usize,
@@ -1584,9 +1617,10 @@ impl Gpui {
                     .write_unaligned([1, boxed as usize, 1]);
             }
         }
-        let Some(element) = self.deferred(layer) else {
-            return parent;
-        };
+        let mut child = [0; 4];
+        self.into_any(layer, child.as_mut_ptr().cast());
+        // SAFETY: into_any initialized the native child and Deferred owns it.
+        let element = unsafe { super::box_deferred(deferred, child, usize::MAX) };
         self.push_any(parent, element)
     }
 
@@ -1686,6 +1720,10 @@ impl Gpui {
                 .add(len - 1)
                 .read_unaligned()
         }
+    }
+
+    pub(crate) fn active_render_view_id() -> u64 {
+        Self::rendered_view_id(RENDER_WINDOW.load(Ordering::Relaxed) as *mut c_void)
     }
 
     pub(crate) fn notify_view(app: *mut c_void, view: u64) {

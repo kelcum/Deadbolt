@@ -974,6 +974,8 @@ unsafe extern "C-unwind" fn render_root(
     window: *mut c_void,
     context: *const *mut c_void,
 ) -> usize {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    gpui::observe_composer_expression(window);
     trace_picker(1, "root");
     let original = ROOT.get().expect("expression root installed before use");
     if !READY.load(Relaxed) || !extensions::has_visible_slot(SLOT) {
