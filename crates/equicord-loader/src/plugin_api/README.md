@@ -15,7 +15,7 @@
 
 - Notifications
   - desktop notifications are Windows x64 only, show no image and never call onClose
-  - cards did not react to the mouse in a live test on Windows, so no hover pause and the close button does nothing
+  - hover pause and the close button of a card do not work on Windows
 
 - Themes
   - only the colour variables of a theme are applied
