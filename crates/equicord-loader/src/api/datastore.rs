@@ -451,7 +451,22 @@ pub fn export_entries() -> Value {
             }
         })
         .collect();
-    Value::Array(pairs)
+    let mut exported = Value::Array(pairs);
+    strip_undefined(&mut exported);
+    exported
+}
+
+// Equicord's JSON.stringify leaves out an undefined field and writes null anywhere else.
+fn strip_undefined(value: &mut Value) {
+    match value {
+        Value::Array(list) => list.iter_mut().for_each(strip_undefined),
+        Value::Object(map) if map.contains_key("equicord:undefined") => *value = Value::Null,
+        Value::Object(map) => {
+            map.retain(|_, field| field.get("equicord:undefined").is_none());
+            map.values_mut().for_each(strip_undefined);
+        }
+        _ => {}
+    }
 }
 
 pub fn import_entries(value: &Value) -> Result<usize, String> {
@@ -581,6 +596,15 @@ mod tests {
         DIRTY.lock().unwrap().insert(path.clone());
         flush();
         assert_eq!(load_from_disk(&path).len(), 3);
+
+        clear(None).unwrap();
+        let gone = json!({ "equicord:undefined": true });
+        set(None, "a".into(), json!({ "field": gone, "list": [gone], "kept": 1 })).unwrap();
+        set(None, "b".into(), gone).unwrap();
+        assert_eq!(
+            export_entries(),
+            json!([["a", { "list": [null], "kept": 1 }], ["b", null]])
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }
