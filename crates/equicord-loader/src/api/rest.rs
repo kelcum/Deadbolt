@@ -1271,6 +1271,14 @@ mod native {
         }
     }
 
+    pub fn hookable_spawn(image: &Image) -> Result<usize, String> {
+        let [spawn, _] = spawn(image)?;
+        match arguments::forwards(image, spawn, SPAWN_ARGUMENTS) {
+            Ok(_) | Err(arguments::Refusal::Fewer { .. }) => Ok(spawn),
+            Err(refusal) => Err(refusal.describe("spawn")),
+        }
+    }
+
     // ops/typing.rs column 14 passes its Location to spawn, then drops the JoinHandle.
     pub(super) fn spawn(image: &Image) -> Result<[usize; 2], String> {
         let sites = image.column_refs(b"ops/typing.rs", 14);
@@ -2872,14 +2880,10 @@ mod native {
     // resolved on the first request.
     pub fn install(image: &Image) -> String {
         let _ = IMAGE.set((image.base, image.size));
-        let spawn = match spawn(image) {
-            Ok([spawn, _]) => spawn,
+        let spawn = match hookable_spawn(image) {
+            Ok(spawn) => spawn,
             Err(err) => return format!("rest: {err}"),
         };
-        match arguments::forwards(image, spawn, SPAWN_ARGUMENTS) {
-            Ok(_) | Err(arguments::Refusal::Fewer { .. }) => {}
-            Err(refusal) => return format!("rest: {}", refusal.describe("spawn")),
-        }
         // SAFETY: the signature starts at spawn's entry and the detour matches its ABI.
         match unsafe { Hook::install(spawn, spawn_detour as *const () as usize, &SPAWN_TRAMP) } {
             Ok(_) => format!("rest: spawn hooked at {spawn:#x}"),

@@ -31,6 +31,14 @@ static FONT_ALLOC: AtomicUsize = AtomicUsize::new(0);
 static FONT_PENDING: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 static FONT_PENDING_READY: AtomicBool = AtomicBool::new(false);
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn hookable(image: &Image, target: usize) -> Result<(), String> {
+    if image.arm64 {
+        return Ok(());
+    }
+    crate::utils::arguments::forwards(image, target, 2).map_err(|refusal| refusal.describe("FontLoader: hook target"))
+}
+
 pub fn locate_font_loader(image: &Image) -> Result<usize, String> {
     let ts_fns = functions_referencing(image, b"gpui::text_system");
     if ts_fns.is_empty() {
@@ -438,10 +446,8 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> String {
-    use crate::utils::arguments::forwards;
-
     match locate_font_loader(image) {
-        Ok(target) => match forwards(image, target, 2) {
+        Ok(target) => match hookable(image, target) {
             Ok(()) => {
                 let registration = locate_font_registration(image).map(|found| {
                     FONT_ADD_FONTS.store(found.add_fonts, Ordering::Release);
@@ -466,7 +472,7 @@ pub fn install(image: &Image) -> String {
                     Err(e) => format!("FontLoader: hook failed: {e}"),
                 }
             }
-            Err(refusal) => refusal.describe("FontLoader: hook target"),
+            Err(refusal) => refusal,
         },
         Err(e) => format!("FontLoader: {e}"),
     }

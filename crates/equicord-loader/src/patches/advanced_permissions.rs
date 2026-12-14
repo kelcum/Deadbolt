@@ -9,7 +9,6 @@ use super::locate::{OUTSIDE_DIRECT_AND_SLOT_CALLS, functions_referencing, read_u
 use crate::api::{SharedString, settings_model};
 use crate::components::gpui::locate::{Base, abi, field_load};
 use crate::components::gpui::{self, Gpui};
-#[cfg(any(test, target_arch = "x86_64"))]
 use crate::utils::arguments::forwards;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
@@ -677,19 +676,25 @@ extern "C-unwind" fn perms_adapter_detour(window: usize, app: *mut c_void, handl
     original(window, app, handler, message)
 }
 
+fn hookable(image: &Image, targets: &Targets) -> Result<(), String> {
+    if image.arm64 {
+        return Ok(());
+    }
+    forwards(image, targets.state_mut, 1)
+        .and(forwards(image, targets.advanced_page, 4))
+        .and(forwards(image, targets.advanced_header, 2))
+        .and(forwards(image, targets.simple_view_layout, 2))
+        .and(forwards(image, targets.perms_adapter, 4))
+        .map_err(|refusal| refusal.describe("AdvancedPermissions: hook target"))
+}
+
 pub fn install(image: &Image) -> String {
     let targets = match locate(image) {
         Ok(targets) => targets,
         Err(err) => return err,
     };
-    #[cfg(target_arch = "x86_64")]
-    if let Err(refusal) = forwards(image, targets.state_mut, 1)
-        .and(forwards(image, targets.advanced_page, 4))
-        .and(forwards(image, targets.advanced_header, 2))
-        .and(forwards(image, targets.simple_view_layout, 2))
-        .and(forwards(image, targets.perms_adapter, 4))
-    {
-        return refusal.describe("AdvancedPermissions: hook target");
+    if let Err(refusal) = hookable(image, &targets) {
+        return refusal;
     }
     let _ = TARGETS.set(targets);
     // SAFETY: each detour matches its target's ABI and forwards all arguments it reads.

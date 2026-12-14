@@ -52,6 +52,15 @@ pub struct VolumeBoosterTargets {
     pub amplitude_sites: Vec<usize>,
 }
 
+const LOAD_BYTES: usize = 15;
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn load_code(image: &Image, site: usize) -> Result<&[u8], String> {
+    image
+        .read(site, LOAD_BYTES)
+        .ok_or_else(|| format!("load at {site:#x} unreadable"))
+}
+
 pub fn locate_volume_booster(image: &Image) -> Result<VolumeBoosterTargets, String> {
     let f1 = functions_referencing(image, b"USER_VOLUME");
     let f2 = functions_referencing(image, b"user-volume");
@@ -452,9 +461,7 @@ pub fn install(image: &Image) -> String {
         let mut patches = Vec::new();
         for (sites, f32_offset) in [(&targets.perceptual_sites, 0), (&targets.amplitude_sites, 4)] {
             for &site in sites {
-                let code = image
-                    .read(site, 15)
-                    .ok_or_else(|| format!("load at {site:#x} unreadable"))?;
+                let code = load_code(image, site)?;
                 let mut decoder = Decoder::with_ip(64, code, site as u64, DecoderOptions::NONE);
                 let ins = decoder.decode();
                 let slot = cell

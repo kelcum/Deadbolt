@@ -15,9 +15,7 @@ use crate::utils::arm64::{self, Ins};
 use crate::utils::image::{Callees, Image};
 use crate::utils::leaked_text;
 
-#[cfg(target_arch = "x86_64")]
 const ROW_ARGUMENTS: usize = 7;
-#[cfg(target_arch = "x86_64")]
 const ITEMS_ARGUMENTS: usize = 6;
 const ITEM_SIZE: usize = 0x140;
 const TOOLTIP_IMAGE: usize = 0x08;
@@ -145,6 +143,19 @@ fn functions_referencing(image: &Image, needle: &[u8]) -> Vec<usize> {
     found.sort_unstable();
     found.dedup();
     found
+}
+
+fn hookable(image: &Image, row: &Row) -> Result<(), String> {
+    if image.arm64 {
+        return Ok(());
+    }
+    crate::utils::arguments::forwards(image, row.builder, ROW_ARGUMENTS)
+        .map_err(|refusal| refusal.describe("badges: row builder"))?;
+    match row.items {
+        Some(items) => crate::utils::arguments::forwards(image, items.build, ITEMS_ARGUMENTS)
+            .map_err(|refusal| refusal.describe("badges: item row")),
+        None => Ok(()),
+    }
 }
 
 pub fn locate(image: &Image) -> Result<Row, String> {
@@ -1038,15 +1049,10 @@ pub fn install(image: &Image) -> String {
         Ok(found) => found,
         Err(err) => return format!("badges: {err}"),
     };
-    #[cfg(target_arch = "x86_64")]
-    if let Err(refusal) = crate::utils::arguments::forwards(image, row.builder, ROW_ARGUMENTS) {
-        return refusal.describe("badges: row builder");
+    if let Err(refusal) = hookable(image, &row) {
+        return refusal;
     }
     if let Some(items) = row.items {
-        #[cfg(target_arch = "x86_64")]
-        if let Err(refusal) = crate::utils::arguments::forwards(image, items.build, ITEMS_ARGUMENTS) {
-            return refusal.describe("badges: item row");
-        }
         #[cfg(target_arch = "aarch64")]
         let detour = eq_badge_items_entry as *const () as usize;
         #[cfg(target_arch = "x86_64")]

@@ -20,6 +20,25 @@ pub struct BetterFoldersTargets {
     pub set_guild_folder_expanded: usize,
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn hookable(image: &Image, targets: &BetterFoldersTargets) -> Result<(), String> {
+    if image.arm64 {
+        return Ok(());
+    }
+    crate::utils::arguments::forwards(image, targets.toggle_guild_folder, 3)
+        .and(crate::utils::arguments::forwards(
+            image,
+            targets.set_guild_folder_expanded,
+            3,
+        ))
+        .and(crate::utils::arguments::forwards(
+            image,
+            targets.collapse_all_guild_folders,
+            1,
+        ))
+        .map_err(|refusal| refusal.describe("BetterFolders: hook target"))
+}
+
 pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, String> {
     // A leaf getter has no unwind entry on Windows, its lea is its first instruction.
     let fns: BTreeSet<usize> = image
@@ -401,13 +420,8 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> String {
-    use crate::utils::arguments::forwards;
-
     match locate_better_folders(image) {
-        Ok(t) => match forwards(image, t.toggle_guild_folder, 3)
-            .and(forwards(image, t.set_guild_folder_expanded, 3))
-            .and(forwards(image, t.collapse_all_guild_folders, 1))
-        {
+        Ok(t) => match hookable(image, &t) {
             Ok(()) => {
                 COLLAPSE_ALL_FOLDERS_FN.store(t.collapse_all_guild_folders, Ordering::Release);
                 // SAFETY: found from the folder click logger, the detours forward all three arguments.
@@ -434,7 +448,7 @@ pub fn install(image: &Image) -> String {
                     Err((idx, e)) => format!("BetterFolders: hook {idx} failed: {e}"),
                 }
             }
-            Err(refusal) => refusal.describe("BetterFolders: hook target"),
+            Err(refusal) => refusal,
         },
         Err(e) => format!("BetterFolders: {e}"),
     }

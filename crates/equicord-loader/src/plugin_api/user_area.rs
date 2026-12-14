@@ -48,9 +48,7 @@ static PANELS_CHILD_CALLS: AtomicUsize = AtomicUsize::new(0);
 static PANELS_CHILD_LEFT: AtomicUsize = AtomicUsize::new(0);
 
 const HOST: &[u8] = b"user-panels-host";
-#[cfg(target_arch = "x86_64")]
 const HOST_ARGUMENTS: usize = 3;
-#[cfg(target_arch = "x86_64")]
 const CONTROLS_ARGUMENTS: usize = 8;
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const RENDER_ARGUMENTS: usize = 7;
@@ -321,6 +319,28 @@ pub fn locate_user_area_controls(image: &Image) -> Result<(usize, usize), String
 enum Site {
     Controls(usize),
     LastChild(usize, usize),
+}
+
+enum HookRefusal {
+    NoArm64Entry(String),
+    Arguments(String),
+}
+
+fn hook_target(image: &Image, site: Site) -> Result<usize, HookRefusal> {
+    let (target, count) = match site {
+        Site::LastChild(target, _) if image.arm64 => {
+            return Err(HookRefusal::NoArm64Entry(format!(
+                "no arm64 entry for the host's last child at {target:#x}"
+            )));
+        }
+        Site::Controls(target) => (target, CONTROLS_ARGUMENTS),
+        Site::LastChild(target, _) => (target, HOST_ARGUMENTS),
+    };
+    if !image.arm64 {
+        crate::utils::arguments::forwards(image, target, count)
+            .map_err(|refusal| HookRefusal::Arguments(refusal.describe("hook target")))?;
+    }
+    Ok(target)
 }
 
 // Builds that stack the user area as leyline cards in a "user-panels-host" Div get the row as that Div's last child.
@@ -1742,11 +1762,16 @@ extern "C-unwind" fn child_detour(mut parent: usize, child: usize) -> usize {
     original(parent, child)
 }
 
-fn install_inline(image: &Image) -> Result<Inline, String> {
+fn inline_targets(image: &Image) -> Result<Inline, String> {
     use crate::utils::arguments::forwards;
     let inline = locate_inline(image)?;
     forwards(image, inline.control, 4).map_err(|refusal| refusal.describe("the account control"))?;
     forwards(image, inline.child, 2).map_err(|refusal| refusal.describe("the account row child"))?;
+    Ok(inline)
+}
+
+fn install_inline(image: &Image) -> Result<Inline, String> {
+    let inline = inline_targets(image)?;
     let hooks = [
         (inline.control, control_detour as *const () as usize, &CONTROL_TRAMP),
         (inline.child, child_detour as *const () as usize, &CHILD_TRAMP),
@@ -1921,23 +1946,17 @@ pub fn install(image: &Image) -> String {
             Err(err) => format!(", {err}"),
         },
     };
-    #[cfg(target_arch = "aarch64")]
-    let (target, detour) = match site {
-        Site::Controls(target) => (target, eq_user_area_entry as *const () as usize),
-        Site::LastChild(target, _) => {
-            return format!("user_area: no arm64 entry for the host's last child at {target:#x}{inline}");
-        }
+    let target = match hook_target(image, site) {
+        Ok(target) => target,
+        Err(HookRefusal::NoArm64Entry(err)) => return format!("user_area: {err}{inline}"),
+        Err(HookRefusal::Arguments(err)) => return format!("user_area: {err}"),
     };
+    #[cfg(target_arch = "aarch64")]
+    let detour = eq_user_area_entry as *const () as usize;
     #[cfg(target_arch = "x86_64")]
-    let (target, detour) = {
-        let (target, detour, count) = match site {
-            Site::Controls(target) => (target, controls_detour as *const () as usize, CONTROLS_ARGUMENTS),
-            Site::LastChild(target, _) => (target, host_detour as *const () as usize, HOST_ARGUMENTS),
-        };
-        if let Err(refusal) = crate::utils::arguments::forwards(image, target, count) {
-            return refusal.describe("user_area: hook target");
-        }
-        (target, detour)
+    let detour = match site {
+        Site::Controls(_) => controls_detour as *const () as usize,
+        Site::LastChild(..) => host_detour as *const () as usize,
     };
     // SAFETY: `target` is either Phoenix's account panel Mute+Deafen controls pair builder (sret
     // `(AnyElement, AnyElement)`) or the function that adds the user panels host's last child (sret `Div`).

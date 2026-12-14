@@ -26,6 +26,16 @@ pub struct BetterGifPickerTargets {
     pub mode_off: usize,
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn hookable(image: &Image, targets: &BetterGifPickerTargets) -> Result<(), String> {
+    if image.arm64 {
+        return Ok(());
+    }
+    crate::utils::arguments::forwards(image, targets.gif_picker_new_start, 5)
+        .and(crate::utils::arguments::forwards(image, targets.load_favorites, 4))
+        .map_err(|refusal| refusal.describe("BetterGifPicker: hook target"))
+}
+
 pub fn locate_better_gif_picker(image: &Image) -> Result<BetterGifPickerTargets, String> {
     let fav_cl = functions_referencing(
         image,
@@ -238,10 +248,8 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> String {
-    use crate::utils::arguments::forwards;
-
     match locate_better_gif_picker(image) {
-        Ok(t) => match forwards(image, t.gif_picker_new_start, 5).and(forwards(image, t.load_favorites, 4)) {
+        Ok(t) => match hookable(image, &t) {
             Ok(()) => {
                 GIF_PICKER_NEW_START.store(t.gif_picker_new_start, Ordering::Release);
                 GIF_PICKER_NEW_END.store(t.gif_picker_new_end, Ordering::Release);
@@ -270,7 +278,7 @@ pub fn install(image: &Image) -> String {
                     Err((idx, e)) => format!("BetterGifPicker: hook {idx} failed: {e}"),
                 }
             }
-            Err(refusal) => refusal.describe("BetterGifPicker: hook target"),
+            Err(refusal) => refusal,
         },
         Err(e) => format!("BetterGifPicker: {e}"),
     }

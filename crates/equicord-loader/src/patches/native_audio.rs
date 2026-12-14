@@ -24,6 +24,18 @@ pub struct NativeAudioTargets {
     pub play_flag: bool,
 }
 
+fn hookable(image: &Image, targets: &NativeAudioTargets) -> Result<(), String> {
+    use crate::utils::arguments::{Abi, abi, forwards};
+
+    if image.arm64 {
+        return Ok(());
+    }
+    // The volume takes a slot of its own only on Windows.
+    let slots = if abi(image) == Ok(Abi::Win64) { 8 } else { 7 };
+    forwards(image, targets.play_bundled_core, slots)
+        .map_err(|refusal| refusal.describe("NativeAudio: play_bundled_core"))
+}
+
 pub fn locate_native_audio(image: &Image) -> Result<NativeAudioTargets, String> {
     let voice_fns = functions_referencing(image, b"voice sound: off");
     if voice_fns.len() != 1 {
@@ -255,15 +267,8 @@ fn install_hook(image: &Image) -> String {
         Ok(target) => target,
         Err(err) => return format!("NativeAudio: {err}"),
     };
-    #[cfg(target_arch = "x86_64")]
-    {
-        use crate::utils::arguments::{Abi, abi, forwards};
-
-        // The volume takes a slot of its own only on Windows.
-        let slots = if abi(image) == Ok(Abi::Win64) { 8 } else { 7 };
-        if let Err(refusal) = forwards(image, target.play_bundled_core, slots) {
-            return refusal.describe("NativeAudio: play_bundled_core");
-        }
+    if let Err(refusal) = hookable(image, &target) {
+        return refusal;
     }
     PLAY_FLAG.store(target.play_flag, Ordering::Release);
     // SAFETY: the detour has the arguments of play_bundled_core and forwards them all.

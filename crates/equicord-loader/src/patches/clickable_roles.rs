@@ -596,20 +596,26 @@ fn render(g: &Gpui, _: &str) -> Div {
     body
 }
 
-pub fn install(image: &Image) -> String {
-    let targets = match locate(image) {
-        Ok(targets) => targets,
-        Err(err) => return err,
-    };
-    #[cfg(target_arch = "x86_64")]
-    if let Err(refusal) = crate::utils::arguments::forwards(image, targets.pill, 6)
+fn hookable(image: &Image, targets: &Targets) -> Result<(), String> {
+    if image.arm64 {
+        return Ok(());
+    }
+    crate::utils::arguments::forwards(image, targets.pill, 6)
         .and(crate::utils::arguments::forwards(image, targets.row, 3))
         .and(crate::utils::arguments::forwards(image, targets.adapters[0], 4))
         .and(crate::utils::arguments::forwards(image, targets.adapters[1], 4))
         .and(crate::utils::arguments::forwards(image, targets.listeners[0], 4))
         .and(crate::utils::arguments::forwards(image, targets.listeners[1], 4))
-    {
-        return refusal.describe("ClickableRoles");
+        .map_err(|refusal| refusal.describe("ClickableRoles"))
+}
+
+pub fn install(image: &Image) -> String {
+    let targets = match locate(image) {
+        Ok(targets) => targets,
+        Err(err) => return err,
+    };
+    if let Err(refusal) = hookable(image, &targets) {
+        return refusal;
     }
     let _ = CLICK.set(targets.click);
     #[cfg(target_arch = "x86_64")]

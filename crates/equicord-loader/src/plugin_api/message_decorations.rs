@@ -1649,6 +1649,14 @@ extern "C-unwind" fn eq_message_row_render_detour(
     ret
 }
 
+fn hookable(image: &Image, target: usize) -> Result<(), String> {
+    if image.arm64 {
+        return Ok(());
+    }
+    crate::utils::arguments::forwards(image, target, ARGUMENTS)
+        .map_err(|refusal| refusal.describe("message_row: MessageRow::render"))
+}
+
 pub fn install(image: &Image) -> String {
     use crate::utils::hook::Hook;
     let target = match locate_message_row_render(image) {
@@ -1662,10 +1670,8 @@ pub fn install(image: &Image) -> String {
         }
         Err(err) => return format!("message_row: {err}"),
     }
-    if !image.arm64
-        && let Err(refusal) = crate::utils::arguments::forwards(image, target, ARGUMENTS)
-    {
-        return refusal.describe("message_row: MessageRow::render");
+    if let Err(refusal) = hookable(image, target) {
+        return refusal;
     }
     #[cfg(target_arch = "aarch64")]
     let entry = eq_message_row_entry as *const () as usize;

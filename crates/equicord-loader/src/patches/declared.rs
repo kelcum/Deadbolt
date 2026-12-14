@@ -169,11 +169,11 @@ fn locate_skip(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, St
     })
 }
 
-fn locate(image: &Image, patch: &Value, taken: &[Range]) -> Result<Site, String> {
+fn locate(image: &Image, platform: &str, patch: &Value, taken: &[Range]) -> Result<Site, String> {
     if !patch["skip"].is_null() {
         return locate_skip(image, patch, taken);
     }
-    let pattern = patch["match"][PLATFORM].as_str().ok_or("match is not a string")?;
+    let pattern = patch["match"][platform].as_str().ok_or("match is not a string")?;
     let (needle, mask) = hex(pattern).ok_or("match is not hex bytes")?;
     if !anchored(&mask) {
         return Err(format!("match needs {FIXED_RUN} fixed bytes in a row"));
@@ -244,6 +244,32 @@ fn write(patched: &mut Patched, applied: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn applying<'a>(patches: &'a [Value], platform: &'a str) -> impl Iterator<Item = (usize, &'a Value)> {
+    patches
+        .iter()
+        .enumerate()
+        .filter(move |(_, patch)| !patch["skip"].is_null() || !patch["match"][platform].is_null())
+}
+
+fn plan(image: &Image, platform: &str, all: &[Patched], patches: &[Value]) -> Vec<(usize, Result<Site, String>)> {
+    let taken: Vec<Range> = all
+        .iter()
+        .flat_map(|patched| &patched.sites)
+        .map(|site| (site.addr, site.replace.len()))
+        .collect();
+    applying(patches, platform)
+        .map(|(index, patch)| {
+            let site = locate(image, platform, patch, &taken).and_then(|site| {
+                match owner(all, (site.addr, site.replace.len())) {
+                    Some((other, at)) => Err(format!("{other} declares a patch at {at:#x}")),
+                    None => Ok(site),
+                }
+            });
+            (index, site)
+        })
+        .collect()
+}
+
 // No file I/O, so built-ins can patch from the entry point under the loader lock.
 pub fn load(image: &Image, plugin: &str, patches: &[Value], enabled: bool) -> Option<String> {
     let mut all = PATCHED.lock().ok()?;
@@ -256,28 +282,14 @@ pub fn load(image: &Image, plugin: &str, patches: &[Value], enabled: bool) -> Op
     if patches.is_empty() {
         return None;
     }
-    let taken: Vec<Range> = all
-        .iter()
-        .flat_map(|patched| &patched.sites)
-        .map(|site| (site.addr, site.replace.len()))
-        .collect();
     let mut status = Vec::new();
     let mut sites = Vec::new();
-    for (index, patch) in patches
-        .iter()
-        .enumerate()
-        .filter(|(_, patch)| !patch["skip"].is_null() || !patch["match"][PLATFORM].is_null())
-    {
-        match locate(image, patch, &taken) {
-            Ok(site) => match owner(&all, (site.addr, site.replace.len())) {
-                Some((other, at)) => {
-                    status.push(format!("patch {index} skipped, {other} declares a patch at {at:#x}"));
-                }
-                None => {
-                    status.push(format!("patch {index} at {:#x}", site.addr));
-                    sites.push(site);
-                }
-            },
+    for (index, site) in plan(image, PLATFORM, &all, patches) {
+        match site {
+            Ok(site) => {
+                status.push(format!("patch {index} at {:#x}", site.addr));
+                sites.push(site);
+            }
             Err(err) => status.push(format!("patch {index} skipped, {err}")),
         }
     }
@@ -312,7 +324,7 @@ mod tests {
 
     use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind};
 
-    use super::{Patched, Site, anchored, functions, hex, locate, owner};
+    use super::{PLATFORM, Patched, Site, anchored, functions, hex, locate, owner};
     use crate::utils::image::Image;
     use crate::utils::pins::{Byte, Pins};
 
@@ -322,7 +334,7 @@ mod tests {
         let image = Image::new(0, 0);
         for weak in ["??", "E8 ?? ?? ?? ??", "48 8B ?? 05 ?? 90 90 90"] {
             let patch = json!({ "match": { "windows": weak, "linux": weak, "macos": weak }, "replace": "90" });
-            let refused = locate(&image, &patch, &[]).err().unwrap();
+            let refused = locate(&image, PLATFORM, &patch, &[]).err().unwrap();
             assert_eq!(refused, "match needs 4 fixed bytes in a row", "{weak}");
         }
     }
@@ -565,7 +577,7 @@ mod tests {
             let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
                 continue;
             };
-            let site = locate(&image, &patch, &[]).unwrap();
+            let site = locate(&image, PLATFORM, &patch, &[]).unwrap();
             assert_eq!(site.original.len(), site.replace.len(), "{variable}");
             assert_eq!(
                 guards_the_load(&image, patch["find"].as_str().unwrap(), &site),
@@ -579,7 +591,7 @@ mod tests {
             drop(pins);
 
             let taken = [(site.addr, site.replace.len())];
-            let refused = locate(&image, &patch, &taken).err().unwrap();
+            let refused = locate(&image, PLATFORM, &patch, &taken).err().unwrap();
             let at = format!("{:#x}", site.addr);
             assert_eq!(
                 refused,

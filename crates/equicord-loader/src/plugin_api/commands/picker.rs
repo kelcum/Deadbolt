@@ -541,6 +541,13 @@ fn collectors_x86(image: &Image, table_start: usize, table_end: usize) -> Vec<us
         .collect()
 }
 
+fn hookable(image: &Image, targets: &Targets) -> Result<(), String> {
+    if image.arm64 {
+        return Ok(());
+    }
+    arguments::forwards(image, targets.collect_fn, 2).map_err(|refusal| refusal.describe("collector"))
+}
+
 pub fn locate(image: &Image) -> Result<Targets, String> {
     // 1. Anchor on "COMMAND_SHRUG_DESCRIPTION" inside the static BUILT_IN_COMMANDS table. Some builds carry two copies.
     let shrug_entries: Vec<usize> = image
@@ -678,10 +685,8 @@ pub fn install(image: &Image) -> String {
         Ok(found) => found,
         Err(err) => return format!("commands: {err}"),
     };
-    if !image.arm64
-        && let Err(refusal) = arguments::forwards(image, targets.collect_fn, 2)
-    {
-        return format!("commands: {}", refusal.describe("collector"));
+    if let Err(refusal) = hookable(image, &targets) {
+        return format!("commands: {refusal}");
     }
     TABLE_START.store(targets.table_start, Ordering::Relaxed);
     TABLE_END.store(targets.table_end, Ordering::Relaxed);

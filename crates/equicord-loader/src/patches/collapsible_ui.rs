@@ -23,6 +23,22 @@ pub struct CollapsibleUiTargets {
     pub user_area: usize,
 }
 
+#[cfg(target_arch = "x86_64")]
+const GUILD_BAR_ARGUMENTS: usize = 4;
+#[cfg(target_arch = "x86_64")]
+const CHANNEL_LIST_ARGUMENTS: usize = 5;
+#[cfg(target_arch = "x86_64")]
+const HEADER_BAR_ARGUMENTS: usize = 7;
+
+#[cfg(target_arch = "x86_64")]
+fn panel_hookable(image: &Image, name: &str, target: usize, count: usize) -> Result<(), String> {
+    // Older builds read one header or channel list argument less.
+    let fewer = if name == "guild" { count } else { count - 1 };
+    crate::utils::arguments::forwards(image, target, count)
+        .or_else(|_| crate::utils::arguments::forwards(image, target, fewer))
+        .map_err(|refusal| refusal.describe(&format!("CollapsibleUI: {name}")))
+}
+
 pub fn locate_collapsible_ui(image: &Image) -> Result<CollapsibleUiTargets, String> {
     let rail_scroll = functions_referencing(image, b"rail-scroll");
     let rail_nav = functions_referencing(image, b"rail-nav");
@@ -386,8 +402,6 @@ pub fn install(image: &Image) -> Vec<String> {
 
 #[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> Vec<String> {
-    use crate::utils::arguments::forwards;
-
     let mut lines = Vec::new();
 
     match locate_collapsible_ui(image) {
@@ -396,30 +410,28 @@ pub fn install(image: &Image) -> Vec<String> {
                 (
                     "guild",
                     t.guild_bar,
-                    4,
+                    GUILD_BAR_ARGUMENTS,
                     collapse_guild_bar_detour as *const () as usize,
                     &GUILD_BAR_TRAMP,
                 ),
                 (
                     "channel",
                     t.channel_list,
-                    5,
+                    CHANNEL_LIST_ARGUMENTS,
                     collapse_channel_list_detour as *const () as usize,
                     &CHANNEL_LIST_TRAMP,
                 ),
                 (
                     "header",
                     t.header_bar,
-                    7,
+                    HEADER_BAR_ARGUMENTS,
                     collapse_header_bar_detour as *const () as usize,
                     &HEADER_BAR_TRAMP,
                 ),
             ];
             for (name, target, count, detour, slot) in panels {
-                // Older builds read one header or channel list argument less.
-                let fewer = if name == "guild" { count } else { count - 1 };
-                if let Err(refusal) = forwards(image, target, count).or_else(|_| forwards(image, target, fewer)) {
-                    lines.push(refusal.describe(&format!("CollapsibleUI: {name}")));
+                if let Err(refusal) = panel_hookable(image, name, target, count) {
+                    lines.push(refusal);
                     continue;
                 }
                 // SAFETY: each panel renders into its first argument, the detour forwards every argument.

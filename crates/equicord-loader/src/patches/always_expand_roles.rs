@@ -97,13 +97,19 @@ extern "C-unwind" fn toggle_detour(hidden: usize, expanded: bool, color: u32, th
     original(hidden, expanded != flipped, color, theme)
 }
 
+fn hookable(image: &Image, targets: &Targets) -> Result<(), String> {
+    forwards(image, targets.visible, 6)
+        .and(forwards(image, targets.toggle, 4))
+        .map_err(|refusal| refusal.describe("AlwaysExpandRoles: hook target"))
+}
+
 pub fn install(image: &Image) -> String {
     let targets = match locate(image) {
         Ok(targets) => targets,
         Err(err) => return err,
     };
-    if let Err(refusal) = forwards(image, targets.visible, 6).and(forwards(image, targets.toggle, 4)) {
-        return refusal.describe("AlwaysExpandRoles: hook target");
+    if let Err(refusal) = hookable(image, &targets) {
+        return refusal;
     }
     // SAFETY: the visible role count returns its 40 byte struct through the hidden result pointer and the
     // toggle builder its element, and both detours forward every argument their target reads.

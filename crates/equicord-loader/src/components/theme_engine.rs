@@ -260,6 +260,14 @@ fn decode_arm64_insns(image: &Image, (start, end): (usize, usize)) -> Vec<crate:
         .unwrap_or_default()
 }
 
+fn hookable(image: &Image, targets: &ThemeEngineTargets) -> Result<(), String> {
+    if image.arm64 {
+        return Ok(());
+    }
+    crate::utils::arguments::forwards(image, targets.mana_theme_current, 2)
+        .map_err(|refusal| refusal.describe("theme_engine: the ManaTheme getter"))
+}
+
 /// Locate `ManaTheme::current`, `base_palette_for_theme`, `Palette::mix`, and `ThemeLayout` via zero-hex anchors.
 pub fn locate_theme_engine(image: &Image) -> Result<ThemeEngineTargets, String> {
     // 1. `ManaTheme::current` is the unique highest-caller function referencing `"mana_gpui::theme::ManaTheme"`.
@@ -1105,10 +1113,8 @@ pub fn install(image: &Image) -> String {
         Ok(t) => t,
         Err(err) => return format!("theme_engine: {err}"),
     };
-    if !image.arm64
-        && let Err(refusal) = crate::utils::arguments::forwards(image, targets.mana_theme_current, 2)
-    {
-        return refusal.describe("theme_engine: the ManaTheme getter");
+    if let Err(refusal) = hookable(image, &targets) {
+        return refusal;
     }
     BASE_PALETTE_FOR_THEME.store(targets.base_palette_for_theme, Ordering::Relaxed);
     PALETTE_MIX.store(targets.palette_mix, Ordering::Relaxed);

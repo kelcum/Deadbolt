@@ -11,6 +11,15 @@ use crate::utils::image::{Callees, Image, Slots};
 
 static SET_MIC_TEST_FN: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn entry(image: &Image) -> Result<usize, String> {
+    let target = locate_mic_loopback_tester(image)?;
+    if !image.arm64 {
+        crate::utils::arguments::forwards(image, target, 2).map_err(|refusal| refusal.describe("set_mic_test"))?;
+    }
+    Ok(target)
+}
+
 pub fn locate_mic_loopback_tester(image: &Image) -> Result<usize, String> {
     let render_fns = functions_referencing(image, b"noise-popout-mic-test");
     if render_fns.len() != 1 {
@@ -112,13 +121,7 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> String {
-    use crate::utils::arguments::forwards;
-
-    match locate_mic_loopback_tester(image).and_then(|target| {
-        forwards(image, target, 2)
-            .map(|()| target)
-            .map_err(|refusal| refusal.describe("set_mic_test"))
-    }) {
+    match entry(image) {
         Ok(target) => {
             SET_MIC_TEST_FN.store(target, Ordering::Release);
             register_native();

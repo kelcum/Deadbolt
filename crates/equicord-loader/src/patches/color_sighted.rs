@@ -8,6 +8,14 @@ use crate::utils::image::{Image, Slots};
 
 static COLOR_SIGHTED_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn hookable(image: &Image, target: usize) -> Result<(), String> {
+    if image.arm64 {
+        return Ok(());
+    }
+    crate::utils::arguments::forwards(image, target, 5).map_err(|refusal| refusal.describe("ColorSighted: hook target"))
+}
+
 pub fn locate_color_sighted(image: &Image) -> Result<usize, String> {
     const FILE_SUFFIX: &[u8] = b"mana-gpui/src/components/avatar_status.rs";
     let avatars = functions_referencing(image, b"{}-status-morph");
@@ -94,10 +102,8 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> String {
-    use crate::utils::arguments::forwards;
-
     match locate_color_sighted(image) {
-        Ok(target) => match forwards(image, target, 5) {
+        Ok(target) => match hookable(image, target) {
             Ok(()) => {
                 // SAFETY: found from the status-morph avatar and its Location, the detour forwards all five arguments.
                 match unsafe { Hook::install(target, color_sighted_detour as *const () as usize, &COLOR_SIGHTED_TRAMP) }
@@ -112,7 +118,7 @@ pub fn install(image: &Image) -> String {
                     Err(e) => format!("ColorSighted: hook failed: {e}"),
                 }
             }
-            Err(refusal) => refusal.describe("ColorSighted: hook target"),
+            Err(refusal) => refusal,
         },
         Err(e) => format!("ColorSighted: {e}"),
     }

@@ -152,13 +152,17 @@ extern "C-unwind" fn popout_detour(
     original(workspace, popout, window, context)
 }
 
+fn hookable(image: &Image, targets: &Targets) -> Result<(), String> {
+    forwards(image, targets.popout, 4).map_err(|refusal| refusal.describe("AlwaysExpandProfiles: hook target"))
+}
+
 pub fn install(image: &Image) -> String {
     let targets = match locate(image) {
         Ok(targets) => targets,
         Err(err) => return err,
     };
-    if let Err(refusal) = forwards(image, targets.popout, 4) {
-        return refusal.describe("AlwaysExpandProfiles: hook target");
+    if let Err(refusal) = hookable(image, &targets) {
+        return refusal;
     }
     let _ = TARGETS.set(targets);
     // SAFETY: the opener takes the four arguments the detour forwards and returns nothing.

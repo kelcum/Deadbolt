@@ -71,6 +71,15 @@ pub fn locate_no_typing_animation(image: &Image) -> Result<NoTypingAnimationTarg
 }
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn pulse_config(image: &Image) -> Result<(usize, [u8; 32]), String> {
+    let config = locate_typing_pulse_config(image)?;
+    let original = image
+        .read(config, 32)
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .ok_or_else(|| format!("pulse config at {:#x} unreadable", config - image.base))?;
+    Ok((config, original))
+}
+
 pub fn locate_typing_pulse_config(image: &Image) -> Result<usize, String> {
     let renders = image.functions_at_column(b"src/typing_dots_native.rs", 9);
     let [(render, _)] = renders[..] else {
@@ -250,22 +259,13 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> String {
-    match locate_typing_pulse_config(image) {
-        Ok(config) => match image
-            .read(config, 32)
-            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-        {
-            Some(original) => {
-                *TYPING_PULSE_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some((config, original));
-                apply_typing_pulse_config();
-                settings_model::on_change(on_typing_setting_change);
-                format!("NoTypingAnimation: patched pulse config at {:#x}", config - image.base)
-            }
-            None => format!(
-                "NoTypingAnimation: pulse config at {:#x} unreadable",
-                config - image.base
-            ),
-        },
+    match pulse_config(image) {
+        Ok((config, original)) => {
+            *TYPING_PULSE_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some((config, original));
+            apply_typing_pulse_config();
+            settings_model::on_change(on_typing_setting_change);
+            format!("NoTypingAnimation: patched pulse config at {:#x}", config - image.base)
+        }
         Err(e) => format!("NoTypingAnimation: {e}"),
     }
 }

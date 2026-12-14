@@ -196,6 +196,12 @@ extern "C-unwind" fn trusted_domain_detour(links: usize, url: *const u8, len: us
     original(links, url, len)
 }
 
+fn hookable(image: &Image, targets: &AlwaysTrustTargets) -> Result<(), String> {
+    forwards(image, targets.suspicious_download, 3)
+        .and(forwards(image, targets.trusted_domain, 3))
+        .map_err(|refusal| refusal.describe("AlwaysTrust: hook target"))
+}
+
 pub fn install(image: &Image) -> Vec<String> {
     let name_check = match locate_name_check(image) {
         Ok(check) => {
@@ -210,8 +216,8 @@ pub fn install(image: &Image) -> Vec<String> {
     let links = match locate(image) {
         Err(e) => format!("AlwaysTrust: {e}"),
         Ok(targets) => {
-            match forwards(image, targets.suspicious_download, 3).and(forwards(image, targets.trusted_domain, 3)) {
-                Err(refusal) => refusal.describe("AlwaysTrust: hook target"),
+            match hookable(image, &targets) {
+                Err(refusal) => refusal,
                 // SAFETY: both targets start the functions found above, the download check returns its
                 // 24 byte Option through the hidden result pointer and the domain check a bool, as the detours do.
                 Ok(()) => match unsafe {

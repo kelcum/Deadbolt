@@ -213,16 +213,19 @@ core::arch::global_asm!(
     post = sym title_post,
 );
 
+fn entry(image: &Image) -> Result<usize, String> {
+    let at = locate(image)?;
+    if !image.arm64 {
+        arguments::forwards(image, at, ARGUMENTS).map_err(|refusal| refusal.describe("title bar"))?;
+    }
+    Ok(at)
+}
+
 pub fn install(image: &Image) -> String {
-    let at = match locate(image) {
+    let at = match entry(image) {
         Ok(at) => at,
         Err(error) => return error,
     };
-    if !image.arm64
-        && let Err(refusal) = arguments::forwards(image, at, ARGUMENTS)
-    {
-        return refusal.describe("title bar");
-    }
     #[cfg(target_arch = "aarch64")]
     let detour = eq_title_bar_entry as *const () as usize;
     #[cfg(target_arch = "x86_64")]

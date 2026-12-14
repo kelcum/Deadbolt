@@ -20,6 +20,19 @@ pub struct NoRoleHeadersTargets {
     pub row_render_fn: usize,
 }
 
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn hookable(image: &Image, targets: &NoRoleHeadersTargets) -> Result<(), String> {
+    if image.arm64 {
+        return Ok(());
+    }
+    crate::utils::arguments::forwards(image, targets.height_fn, 0)
+        .and(
+            crate::utils::arguments::forwards(image, targets.row_render_fn, 7)
+                .or_else(|_| crate::utils::arguments::forwards(image, targets.row_render_fn, 9)),
+        )
+        .map_err(|refusal| refusal.describe("NoRoleHeaders: hook target"))
+}
+
 pub fn locate_no_role_headers(image: &Image) -> Result<NoRoleHeadersTargets, String> {
     let callees = |start: usize, end: usize| -> HashSet<usize> {
         image
@@ -240,12 +253,8 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(target_arch = "x86_64")]
 pub fn install(image: &Image) -> String {
-    use crate::utils::arguments::forwards;
-
     match locate_no_role_headers(image) {
-        Ok(t) => match forwards(image, t.height_fn, 0)
-            .and(forwards(image, t.row_render_fn, 7).or_else(|_| forwards(image, t.row_render_fn, 9)))
-        {
+        Ok(t) => match hookable(image, &t) {
             Ok(()) => {
                 // SAFETY: the row renderer writes to its first argument and reads 7 or 9, the detour passes 9.
                 match unsafe {
@@ -270,7 +279,7 @@ pub fn install(image: &Image) -> String {
                     Err((idx, e)) => format!("NoRoleHeaders: hook {idx} failed: {e}"),
                 }
             }
-            Err(refusal) => refusal.describe("NoRoleHeaders: hook target"),
+            Err(refusal) => refusal,
         },
         Err(e) => format!("NoRoleHeaders: {e}"),
     }
