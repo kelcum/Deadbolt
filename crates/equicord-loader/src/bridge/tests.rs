@@ -8086,6 +8086,8 @@ fn settings_imports_and_exports_carry_what_equicord_would() {
         const { settingsSync } = equicord;
         equicord.definePlugin({ async start() {
             const empty = await settingsSync.importSettings("{}").catch(err => err.message);
+            const unsafe = await settingsSync.importSettings('{"settings":{"a":{"constructor":1}}}').catch(err => err.message);
+            const full = Object.keys(JSON.parse(await settingsSync.exportSettings()));
             await settingsSync.importSettings(JSON.stringify({ quickCss: "", settings: { someFutureKey: { a: 1 }, useQuickCss: "yes" } }));
             const exported = JSON.parse(await settingsSync.exportSettings({ type: "plugins" })).settings;
             const before = settingsSync.areLocalSettingsDirty();
@@ -8093,7 +8095,7 @@ fn settings_imports_and_exports_carry_what_equicord_would() {
             const marked = settingsSync.areLocalSettingsDirty();
             settingsSync.markLocalSettingsClean();
             equicord.storage.set("out", {
-                empty,
+                empty, unsafe, full,
                 kept: [exported.someFutureKey, exported.useQuickCss],
                 dirty: [before, marked, settingsSync.areLocalSettingsDirty()],
                 origin: settingsSync.getCloudUrl().origin,
@@ -8106,6 +8108,8 @@ fn settings_imports_and_exports_carry_what_equicord_would() {
         rig.storage("TestBackup")["out"],
         json!({
             "empty": "Plugin settings missing",
+            "unsafe": "Unsafe Settings",
+            "full": ["dataStore", "quickCss", "settings"],
             "kept": [{ "a": 1 }, "yes"],
             "dirty": [false, true, false],
             "origin": "https://cloud.equicord.org",
@@ -8116,20 +8120,56 @@ fn settings_imports_and_exports_carry_what_equicord_would() {
 
 #[test]
 fn a_push_takes_what_is_newer_and_sends_only_what_changed() {
-    static SENT: std::sync::Mutex<Vec<Vec<Value>>> = std::sync::Mutex::new(Vec::new());
+    // A server that refuses an upload over a value the client has not seen, like Equicloud.
+    static STORED: std::sync::Mutex<Vec<(Value, Value)>> = std::sync::Mutex::new(Vec::new());
+    static SENT: std::sync::Mutex<Vec<Vec<String>>> = std::sync::Mutex::new(Vec::new());
     let mut rig = Rig::new();
+    let cloud = br#"{"plugins":{"TestPushed":{"from":"cloud"}}}"#;
+    let value = crate::components::settings::tabs::cloud::encode(cloud);
+    STORED.lock().unwrap().push((
+        json!({ "key": "settings", "version": 1, "checksum": "from desktop" }),
+        json!(value),
+    ));
     crate::api::rest::set_test_mock(Some(|request: &Value| {
         let mut text = r#"{"id":"45"}"#.to_owned();
         if request["path"] != "/users/@me" {
-            let mut sent = SENT.lock().unwrap();
-            sent.push(request["body"]["uploads"].as_array().cloned().unwrap_or_default());
-            let uploaded = sent.iter().any(|uploads| !uploads.is_empty());
-            let entry = json!({ "key": "settings", "version": 1 + i64::from(uploaded), "checksum": "c" });
-            let mut download = entry.clone();
-            download["value"] = json!(crate::components::settings::tabs::cloud::encode(
-                br#"{"plugins":{"TestPushed":{"from":"cloud"}}}"#
-            ));
-            text = json!({ "downloads": [download], "server_manifest": [entry] }).to_string();
+            let mut stored = STORED.lock().unwrap();
+            let seen = request["body"]["client_manifest"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let known = |entry: &Value| {
+                seen.iter()
+                    .any(|old| old["key"] == entry["key"] && old["version"] == entry["version"])
+            };
+            let downloads: Vec<Value> = stored
+                .iter()
+                .filter(|(entry, _)| !known(entry))
+                .map(|(entry, value)| {
+                    let mut download = entry.clone();
+                    download["value"] = value.clone();
+                    download
+                })
+                .collect();
+            let mut errors = Vec::new();
+            let mut sent = Vec::new();
+            for upload in request["body"]["uploads"].as_array().into_iter().flatten() {
+                sent.push(upload["key"].as_str().unwrap().to_owned());
+                let at = stored.iter().position(|(entry, _)| entry["key"] == upload["key"]);
+                if at.is_some_and(|at| !known(&stored[at].0)) {
+                    errors.push(json!({ "key": upload["key"], "error": "Server has newer version" }));
+                    continue;
+                }
+                let version = at.map_or(1, |at| stored[at].0["version"].as_i64().unwrap() + 1);
+                let entry = json!({ "key": upload["key"], "version": version, "checksum": upload["checksum"] });
+                match at {
+                    Some(at) => stored[at] = (entry, upload["value"].clone()),
+                    None => stored.push((entry, upload["value"].clone())),
+                }
+            }
+            SENT.lock().unwrap().push(sent);
+            let manifest: Vec<&Value> = stored.iter().map(|(entry, _)| entry).collect();
+            text = json!({ "downloads": downloads, "server_manifest": manifest, "errors": errors }).to_string();
         }
         Ok(crate::api::rest::Response {
             status: 200,
@@ -8162,8 +8202,47 @@ fn a_push_takes_what_is_newer_and_sends_only_what_changed() {
     crate::api::rest::clear_test_mock();
     assert_eq!(rig.storage("TestPush")["out"], json!({ "got": "cloud" }));
     let sent = SENT.lock().unwrap();
-    let uploads: Vec<usize> = sent.iter().map(Vec::len).collect();
-    assert_eq!(uploads, [0, 0, 1], "{sent:?}");
+    assert_eq!(*sent, [vec!["settings", "dataStore"], vec!["settings"]]);
+    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap();
+    assert!(!log.contains("Sync failed"), "{log}");
+}
+
+#[test]
+fn a_backend_that_only_answers_v1_is_used_as_v1() {
+    let mut rig = Rig::new();
+    crate::api::rest::set_test_mock(Some(|request: &Value| {
+        let path = request["path"].as_str().unwrap_or_default();
+        if path.ends_with("/v2/sync") {
+            return Err("reset".to_owned());
+        }
+        Ok(crate::api::rest::Response {
+            status: if path == "/users/@me" { 200 } else { 404 },
+            text: r#"{"id":"46"}"#.to_owned(),
+            bytes: Vec::new(),
+            headers: Default::default(),
+        })
+    }));
+    std::fs::create_dir_all(rig.home.join("settings")).unwrap();
+    std::fs::write(
+        rig.home.join("settings").join("cloud.json"),
+        r#"{"secrets":{"https://cloud.equicord.org:46":"hush"}}"#,
+    )
+    .unwrap();
+    rig.load(
+        "TestFallback",
+        r#"
+        equicord.definePlugin({ async start() {
+            equicord.storage.set("out", await equicord.settingsSync.getCloudSettings());
+        } });
+        "#,
+    );
+    for _ in 0..8 {
+        rig.pump();
+    }
+    crate::api::rest::clear_test_mock();
+    assert_eq!(rig.storage("TestFallback")["out"], json!(false));
+    let state = std::fs::read_to_string(rig.home.join("settings").join("cloud.json")).unwrap();
+    assert!(state.contains(r#""https://cloud.equicord.org":"v1""#), "{state}");
 }
 
 #[test]
@@ -8193,7 +8272,8 @@ fn cloud_calls_answer_the_plugin_when_they_end() {
             const auth = await settingsSync.getCloudAuth();
             const pulled = await settingsSync.getCloudSettings();
             await settingsSync.deauthorizeCloud();
-            equicord.storage.set("out", { secret, auth, pulled, after: await settingsSync.getAuthorization() ?? "none" });
+            const after = await settingsSync.getAuthorization() ?? "none";
+            equicord.storage.set("out", { secret, auth, pulled, after, integrated: settingsSync.status().authenticated });
         } });
         "#,
     );
@@ -8203,13 +8283,14 @@ fn cloud_calls_answer_the_plugin_when_they_end() {
     crate::api::rest::clear_test_mock();
     assert_eq!(
         rig.storage("TestCloud")["out"],
-        json!({ "secret": "hush", "auth": "aHVzaDo0Mg==", "pulled": false, "after": "none" })
+        json!({ "secret": "hush", "auth": "aHVzaDo0Mg==", "pulled": false, "after": "none", "integrated": true })
     );
 }
 
 #[test]
 fn a_pull_without_force_takes_only_what_is_new() {
     let mut rig = Rig::new();
+    settings_model::set("cloud.authenticated", true);
     crate::api::rest::set_test_mock(Some(|request: &Value| {
         let sync = request["path"] != "/users/@me";
         let new = request["body"]["client_manifest"].as_array().is_some_and(Vec::is_empty);
@@ -8263,7 +8344,7 @@ fn a_pull_without_force_takes_only_what_is_new() {
 }
 
 #[test]
-fn an_old_backend_keeps_newer_local_settings_without_force() {
+fn an_old_backend_older_than_the_last_sync_needs_force() {
     let mut rig = Rig::new();
     crate::api::rest::set_test_mock(Some(|request: &Value| {
         Ok(crate::api::rest::Response {
@@ -8276,11 +8357,10 @@ fn an_old_backend_keeps_newer_local_settings_without_force() {
                 .collect(),
         })
     }));
-    settings_model::put("plugins.TestOldPull.touched", json!(true));
     std::fs::create_dir_all(rig.home.join("settings")).unwrap();
     std::fs::write(
         rig.home.join("settings").join("cloud.json"),
-        r#"{"secrets":{"https://cloud.equicord.org:44":"hush"},"versions":{"https://cloud.equicord.org":"v1"}}"#,
+        r#"{"secrets":{"https://cloud.equicord.org:44":"hush"},"versions":{"https://cloud.equicord.org":"v1"},"seenVersion":5}"#,
     )
     .unwrap();
     rig.load(

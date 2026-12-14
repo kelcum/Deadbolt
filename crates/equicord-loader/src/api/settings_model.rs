@@ -374,12 +374,26 @@ fn notify(key: &str) {
     }
 }
 
+// Equicord's isSafeObject.
+fn is_safe(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .all(|(key, value)| !matches!(key.as_str(), "__proto__" | "constructor" | "prototype") && is_safe(value)),
+        Value::Array(items) => items.iter().all(is_safe),
+        _ => true,
+    }
+}
+
 // Accepts a backup ({"settings": ...}) or a raw Equicord settings.json. Keys are
 // JSON paths, so only the given keys are read. The store takes the values only
 // once they are on disk, a failed write leaves it as it was. Returns how many
 // settings the file holds. Only the ones whose value changes are saved and announced.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn import<K: AsRef<str>>(json: &Value, keys: impl IntoIterator<Item = (K, Literal)>) -> std::io::Result<usize> {
+    if !is_safe(json) {
+        return Err(std::io::Error::other("Unsafe Settings"));
+    }
     let settings = json.get("settings").unwrap_or(json);
     let keys: Vec<(K, Literal)> = keys.into_iter().collect();
     let mut changed = Vec::new();
@@ -389,18 +403,11 @@ pub fn import<K: AsRef<str>>(json: &Value, keys: impl IntoIterator<Item = (K, Li
         .read()
         .map_err(|_| std::io::Error::other("the settings store is unusable"))?
         .clone();
-    // A value of another type is kept like any other, readers fall back to their default.
+    // Any type and size is taken, readers fall back to their default.
     for (key, _) in keys {
         let Some(found) = key.as_ref().split('.').try_fold(settings, |node, part| node.get(part)) else {
             continue;
         };
-        if found.as_str().map_or_else(|| found.to_string().len(), str::len) > TEXT_LIMIT {
-            crate::log(&format!(
-                "settings: {} in the import is left out, its value is too large",
-                key.as_ref()
-            ));
-            continue;
-        }
         fitting += 1;
         if values.get(key.as_ref()) != Some(found) {
             values.insert(key.as_ref().to_owned(), found.clone());
@@ -421,7 +428,6 @@ pub fn import<K: AsRef<str>>(json: &Value, keys: impl IntoIterator<Item = (K, Li
     Ok(fitting)
 }
 
-// No quickCss key, so desktop Equicord rejects the file instead of wiping its CSS.
 // A key that runs through another key's value, or ends on another key's object,
 // has no place in the tree and is left out.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -612,16 +618,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn text_over_the_limit_is_not_a_setting_value() {
+    fn an_import_keeps_a_long_value_and_refuses_unsafe_keys() {
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("eq-settings-test-{}", std::process::id()));
         // SAFETY: the test holds LOCK, so no other test uses the variable.
         unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
         let keys = || [("plugins.Test.note", Literal::Text(""))];
         let long = serde_json::json!({ "plugins": { "Test": { "note": "x".repeat(TEXT_LIMIT + 1) } } });
-        assert_eq!(import(&long, keys()).unwrap(), 0);
-        let fits = serde_json::json!({ "plugins": { "Test": { "note": "x".repeat(TEXT_LIMIT) } } });
-        assert_eq!(import(&fits, keys()).unwrap(), 1);
+        assert_eq!(import(&long, keys()).unwrap(), 1);
+        for name in ["__proto__", "constructor", "prototype"] {
+            let unsafe_json = serde_json::json!({ "plugins": { "Test": { "note": [{ name: 1 }] } } });
+            assert!(import(&unsafe_json, keys()).is_err(), "{name}");
+        }
         let _ = fs::remove_dir_all(&tmp);
     }
 

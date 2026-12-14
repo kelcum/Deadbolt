@@ -1,14 +1,14 @@
 use std::collections::VecDeque;
 use std::ffi::OsStr;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::api::rest::{self, Response};
-use crate::api::settings_model::{self, CORE_KEYS, Literal, TOGGLES};
+use crate::api::settings_model::{self, CLOUD_KEYS, CORE_KEYS, Literal, TOGGLES};
 use crate::api::{datastore, gateway, local_net, styles};
 use crate::components::artwork;
 use crate::components::gpui::{self, Ask, Choice, Div, Gpui, SharedString};
@@ -243,7 +243,7 @@ fn state() -> Value {
 // the writes into it always find an object.
 fn usable(read: Option<Value>) -> Value {
     let mut state = read.filter(Value::is_object).unwrap_or_else(|| json!({}));
-    for key in ["secrets", "versions", "manifests", "hashes"] {
+    for key in ["secrets", "versions", "seen"] {
         if !state[key].is_object() {
             state[key] = json!({});
         }
@@ -284,7 +284,7 @@ fn brief(text: &str) -> &str {
 fn forget(id: &str) {
     save(|state| {
         let account = format!("{}:{id}", base());
-        for key in ["secrets", "manifests", "hashes"] {
+        for key in ["secrets", "seen"] {
             if let Some(entries) = state[key].as_object_mut() {
                 entries.remove(&account);
             }
@@ -378,6 +378,7 @@ fn keys(import: Option<&Value>) -> impl Iterator<Item = (String, Literal)> {
         .iter()
         .map(|t| (t.key.to_owned(), Literal::Bool(t.default)))
         .chain(CORE_KEYS.map(|(key, default)| (key.to_owned(), default)))
+        .chain(CLOUD_KEYS.map(|(key, default)| (key.to_owned(), default)))
         .chain(settings::plugin_keys(import))
 }
 
@@ -467,7 +468,14 @@ fn inflated(bytes: &[u8]) -> Option<Value> {
 }
 
 fn failure(response: &Value) -> Option<String> {
-    let first = response["errors"].as_array()?.first()?;
+    // A refused upload comes with the newer value, which is not a failure.
+    let downloads = response["downloads"].as_array();
+    let first = response["errors"].as_array()?.iter().find(|error| {
+        !downloads
+            .into_iter()
+            .flatten()
+            .any(|entry| entry["key"] == error["key"])
+    })?;
     Some(format!(
         "Sync failed for {}: {}.",
         brief(first["key"].as_str().unwrap_or("settings")),
@@ -554,6 +562,21 @@ fn sync_v2(
             save(|state| state["versions"][&base] = Value::from("v1"));
             fallback(base, auth);
         }
+        Err(err) => {
+            let probe = json!({
+                "method": "GET",
+                "path": format!("{base}/v1/settings"),
+                "headers": { "Authorization": auth, "Accept": "application/octet-stream" },
+            });
+            rest::external(&probe, move |result| match result {
+                Ok(response) if matches!(response.status, 200..300 | 304 | 404) => {
+                    log(&format!("cloud: {base} only answers v1, using it"));
+                    save(|state| state["versions"][&base] = Value::from("v1"));
+                    fallback(base, auth);
+                }
+                _ => report(format!("Could not reach the cloud: {err}")),
+            });
+        }
         result => answer(result, |response| done(json(&response))),
     });
 }
@@ -603,7 +626,7 @@ fn authorize_for(setup: usize, id: String) {
         *CONSENT.lock().unwrap_or_else(|err| err.into_inner()) = Some(grant);
         match gpui::ask(Box::leak(Box::new(consent))) {
             true => finish(),
-            false => authorize_consented(),
+            false => report("Setup failed, the authorization dialog could not be opened.".to_owned()),
         }
     });
 }
@@ -617,18 +640,13 @@ struct Grant {
 }
 
 fn consented() {
-    submit(
-        || {
-            if begin() {
-                authorize_consented();
-            }
-        },
-        false,
-        Box::new(|_| {}),
-    );
+    submit(authorize_consented, false, Box::new(|_| {}));
 }
 
 fn authorize_consented() {
+    if !begin() {
+        return;
+    }
     let Some(grant) = CONSENT.lock().unwrap_or_else(|err| err.into_inner()).take() else {
         return finish();
     };
@@ -801,58 +819,6 @@ fn link(arg: &'static str) {
     super::equicord::open(OsStr::new(url));
 }
 
-fn local_data() -> Vec<(&'static str, Vec<u8>)> {
-    let settings = settings_model::export(keys(None))["settings"].take();
-    let mut data = vec![("settings", settings.to_string().into_bytes())];
-    let entries = datastore::export_entries();
-    if entries.as_array().is_some_and(|arr| !arr.is_empty()) {
-        data.push(("dataStore", entries.to_string().into_bytes()));
-    }
-    let css = styles::get_quick_css();
-    if !css.is_empty() {
-        data.push(("quickCss", css.into_bytes()));
-    }
-    data
-}
-
-fn hash(bytes: &[u8]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
-}
-
-fn changed(account: &str) -> Vec<(&'static str, Vec<u8>)> {
-    let hashes = state()["hashes"][account].take();
-    let mut data = local_data();
-    data.retain(|(key, bytes)| hashes[*key] != hash(bytes));
-    data
-}
-
-// keys now match the cloud. Without data they are compared again on the next push.
-fn synced(account: &str, manifest: &Value, keys: &[Value], data: &[(&str, Vec<u8>)]) {
-    save(|state| {
-        let mut entries = state["manifests"][account].as_array().cloned().unwrap_or_default();
-        entries.retain(|entry| !keys.contains(&entry["key"]));
-        entries.extend(
-            manifest
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|entry| keys.contains(&entry["key"]))
-                .cloned(),
-        );
-        state["manifests"][account] = Value::from(entries);
-        let mut hashes = state["hashes"][account].as_object().cloned().unwrap_or_default();
-        for key in keys.iter().filter_map(Value::as_str) {
-            match data.iter().find(|(name, _)| *name == key) {
-                Some((_, bytes)) => hashes.insert(key.to_owned(), Value::from(hash(bytes))),
-                None => hashes.remove(key),
-            };
-        }
-        state["hashes"][account] = Value::Object(hashes);
-    });
-}
-
 fn apply(response: &Value) -> Result<(Option<usize>, usize), String> {
     APPLYING_PULL.store(true, Ordering::Release);
     let applied = match downloaded(response) {
@@ -898,7 +864,6 @@ fn pushed(generation: u64, applied: bool) {
     }
 }
 
-// Uploaded settings are merged over the cloud's, so those only desktop Equicord has stay.
 fn push() {
     if begin() {
         if let Err(unknown) = settings_model::known() {
@@ -914,121 +879,69 @@ fn push() {
 fn push_v2(base: String, id: String, auth: String) {
     let account = format!("{base}:{id}");
     let generation = PUSH_GEN.load(Ordering::Acquire);
-    if QUIET.load(Ordering::Acquire) && changed(&account).is_empty() {
+    let seen = state()["seen"][&account].as_array().cloned().unwrap_or_default();
+    let mut data = vec![
+        (
+            "settings",
+            settings_model::export(keys(None))["settings"].take().to_string(),
+        ),
+        ("dataStore", datastore::export_entries().to_string()),
+    ];
+    let css = styles::get_quick_css();
+    if !css.is_empty() {
+        data.push(("quickCss", css));
+    }
+    let uploads: Vec<Value> = data
+        .into_iter()
+        .filter_map(|(key, text)| {
+            // The server's checksum of a value: the first 8 bytes of its SHA-256.
+            let checksum: String = Sha256::digest(&text)[..8]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let unchanged = seen
+                .iter()
+                .any(|entry| entry["key"] == key && entry["checksum"] == checksum.as_str());
+            (!unchanged).then(|| json!({ "key": key, "value": encode(text.as_bytes()), "checksum": checksum }))
+        })
+        .collect();
+    // An automatic push with nothing new asks the cloud nothing.
+    if uploads.is_empty() && QUIET.load(Ordering::Acquire) {
         return pushed(generation, false);
     }
-    let body = json!({ "client_manifest": [], "uploads": [] });
-    sync_v2(base.clone(), auth.clone(), body, push_v1, move |response| {
-        let mut settings = match downloaded(&response) {
-            Download::Settings(settings) => settings,
-            Download::Missing => json!({}),
-            Download::Unreadable => return report("The cloud sent settings that could not be read.".to_owned()),
-        };
-        let seen = state()["manifests"][&account].take();
-        let newer: Vec<Value> = response["downloads"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|entry| {
-                !seen.as_array().into_iter().flatten().any(|old| {
-                    old["key"] == entry["key"]
-                        && old["version"].as_i64() >= entry["version"].as_i64()
-                        && old["checksum"] == entry["checksum"]
-                })
-            })
-            .cloned()
-            .collect();
-        let taken: Vec<Value> = newer.iter().map(|entry| entry["key"].clone()).collect();
-        let applied = match apply(&json!({ "downloads": newer })) {
+    let body = json!({ "client_manifest": seen, "uploads": uploads });
+    sync_v2(base, auth, body, push_v1, move |response| {
+        let applied = match apply(&response) {
             Ok((count, other)) => count.is_some() || other > 0,
             Err(err) => return report(err),
         };
-        synced(&account, &response["server_manifest"], &taken, &[]);
-        let mut data = changed(&account);
-        data.retain(|(key, _)| !taken.iter().any(|taken| taken == key));
-        if data.is_empty() {
-            return pushed(generation, applied);
+        save(|state| state["seen"][&account] = response["server_manifest"].clone());
+        match failure(&response) {
+            Some(failure) => report(failure),
+            None => pushed(generation, applied),
         }
-        let uploads: Vec<Value> = data
-            .iter()
-            .map(|(key, bytes)| {
-                let value = match *key {
-                    "settings" => {
-                        merge(&mut settings, serde_json::from_slice(bytes).unwrap_or_default());
-                        encode(settings.to_string().as_bytes())
-                    }
-                    _ => encode(bytes),
-                };
-                json!({ "key": key, "value": value })
-            })
-            .collect();
-        let sent: Vec<Value> = uploads.iter().map(|upload| upload["key"].clone()).collect();
-        let body = json!({
-            "client_manifest": response["server_manifest"],
-            "uploads": uploads,
-        });
-        call("POST", format!("{base}/v2/sync"), auth, Some(body), move |response| {
-            if let Some(failure) = failure(&response) {
-                return report(failure);
-            }
-            synced(&account, &response["server_manifest"], &sent, &data);
-            pushed(generation, applied);
-        });
     });
 }
 
-fn merge(into: &mut Value, from: Value) {
-    match (into, from) {
-        (Value::Object(into), Value::Object(from)) => {
-            for (key, value) in from {
-                merge(into.entry(key).or_insert(Value::Null), value);
-            }
-        }
-        (slot, value) => *slot = value,
-    }
-}
-
-// Desktop Equicord refuses a v1 blob without quickCss, so the cloud's is kept.
 fn push_v1(base: String, auth: String) {
     let generation = PUSH_GEN.load(Ordering::Acquire);
-    let request = json!({
-        "method": "GET",
-        "path": format!("{base}/v1/settings"),
-        "headers": { "Authorization": auth, "Accept": "application/octet-stream" },
+    let blob = json!({
+        "settings": settings_model::export(keys(None))["settings"].take(),
+        "quickCss": styles::get_quick_css(),
     });
-    rest::external(&request, move |result| {
-        let blob = match result {
-            Ok(response) if response.status == 404 => Some(json!({})),
-            Ok(response) if (200..300).contains(&response.status) => inflated(&response.bytes).filter(Value::is_object),
-            result => return answer(result, |_| {}),
-        };
-        let Some(mut blob) = blob else {
-            return report("The cloud sent settings that could not be read.".to_owned());
-        };
-        merge(
-            &mut blob["settings"],
-            settings_model::export(keys(None))["settings"].take(),
-        );
-        let local_css = styles::get_quick_css();
-        if !local_css.is_empty() {
-            blob["quickCss"] = Value::from(local_css);
-        } else if !blob["quickCss"].is_string() {
-            blob["quickCss"] = Value::from("");
-        }
-        let body = miniz_oxide::deflate::compress_to_vec(blob.to_string().as_bytes(), 6);
-        let request = json!({
-            "method": "PUT",
-            "path": format!("{base}/v1/settings"),
-            "headers": { "Authorization": auth, "Content-Type": "application/octet-stream" },
-        });
-        rest::external_raw(&request, body, move |result| {
-            answer(result, |response| {
-                if let Some(written) = json(&response)["written"].as_u64() {
-                    save(|state| state["written"] = Value::from(written));
-                }
-                pushed(generation, false);
-            })
-        });
+    let body = miniz_oxide::deflate::compress_to_vec(blob.to_string().as_bytes(), 6);
+    let request = json!({
+        "method": "PUT",
+        "path": format!("{base}/v1/settings"),
+        "headers": { "Authorization": auth, "Content-Type": "application/octet-stream" },
+    });
+    rest::external_raw(&request, body, move |result| {
+        answer(result, |response| {
+            if let Some(written) = json(&response)["written"].as_u64() {
+                save(|state| state["seenVersion"] = Value::from(written));
+            }
+            pushed(generation, false);
+        })
     });
 }
 
@@ -1050,7 +963,7 @@ fn pull_v2(base: String, id: String, auth: String, force: bool) {
     let account = format!("{base}:{id}");
     let seen = match force {
         true => Vec::new(),
-        false => state()["manifests"][&account].as_array().cloned().unwrap_or_default(),
+        false => state()["seen"][&account].as_array().cloned().unwrap_or_default(),
     };
     let body = json!({ "client_manifest": seen, "uploads": [] });
     let fallback = move |base, auth| pull_v1(base, auth, force);
@@ -1062,14 +975,7 @@ fn pull_v2(base: String, id: String, auth: String, force: bool) {
             Ok(applied) => applied,
             Err(err) => return report(err),
         };
-        save(|state| state["manifests"][&account] = response["server_manifest"].clone());
-        let keys: Vec<Value> = response["downloads"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|entry| entry["key"].clone())
-            .collect();
-        synced(&account, &response["server_manifest"], &keys, &[]);
+        save(|state| state["seen"][&account] = response["server_manifest"].clone());
         let in_cloud = response["server_manifest"]
             .as_array()
             .is_some_and(|entries| entries.iter().any(|entry| entry["key"] == "settings"));
@@ -1086,11 +992,11 @@ fn pull_v2(base: String, id: String, auth: String, force: bool) {
 }
 
 fn pull_v1(base: String, auth: String, force: bool) {
-    let written = state()["written"].as_u64().unwrap_or(0).to_string();
+    let seen = state()["seenVersion"].as_u64().unwrap_or(0);
     let request = json!({
         "method": "GET",
         "path": format!("{base}/v1/settings"),
-        "headers": { "Authorization": auth, "Accept": "application/octet-stream", "If-None-Match": written },
+        "headers": { "Authorization": auth, "Accept": "application/octet-stream", "If-None-Match": seen.to_string() },
     });
     rest::external(&request, move |result| match result {
         Ok(response) if response.status == 404 => inform("There are no settings in the cloud.".to_owned()),
@@ -1100,16 +1006,11 @@ fn pull_v1(base: String, auth: String, force: bool) {
                 return report("The cloud sent settings that could not be read.".to_owned());
             };
             let written = response.headers.get("etag").and_then(|etag| etag.parse::<u64>().ok());
-            let changed = std::fs::metadata(home().join("settings").join("settings.json"))
-                .and_then(|file| file.modified())
-                .ok()
-                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |since| since.as_millis() as u64);
-            if !force && written.is_some_and(|written| written < changed) {
+            if !force && written.is_some_and(|written| written < seen) {
                 return inform("Your local settings are newer than the cloud ones.".to_owned());
             }
             if let Some(written) = written {
-                save(|state| state["written"] = Value::from(written));
+                save(|state| state["seenVersion"] = Value::from(written));
             }
             APPLYING_PULL.store(true, Ordering::Release);
             let res = settings_model::import(&settings, keys(Some(&settings)));
@@ -1213,8 +1114,11 @@ pub fn run(op: &str, quiet: bool, force: bool, done: impl FnOnce(bool) + Send + 
         "deauthorize" => || {
             if begin() {
                 me(|id| {
-                    forget(&id);
-                    settings_model::set(AUTHENTICATED, false);
+                    save(|state| {
+                        if let Some(secrets) = state["secrets"].as_object_mut() {
+                            secrets.remove(&format!("{}:{id}", base()));
+                        }
+                    });
                     finish();
                 });
             }
@@ -1252,14 +1156,10 @@ fn delete_settings() {
         return;
     }
     authorized(|base, id, auth| {
-        save(|state| {
-            let account = format!("{base}:{id}");
-            state["manifests"][&account] = Value::Null;
-            state["hashes"][&account] = Value::Null;
-        });
+        save(|state| state["seen"][format!("{base}:{id}")] = Value::Null);
         if v1(&base) {
             return call("DELETE", format!("{base}/v1/settings"), auth, None, |_| {
-                save(|state| state["written"] = Value::from(0));
+                save(|state| state["seenVersion"] = Value::from(0));
                 report("Settings deleted from the cloud.".to_owned());
             });
         }
@@ -1279,7 +1179,7 @@ fn delete_settings() {
                     auth_fallback,
                     None,
                     |_| {
-                        save(|state| state["written"] = Value::from(0));
+                        save(|state| state["seenVersion"] = Value::from(0));
                         report("Settings deleted from the cloud.".to_owned());
                     },
                 );
@@ -1696,16 +1596,16 @@ mod tests {
 
     #[test]
     fn a_state_file_of_another_shape_reads_as_empty_where_it_is_wrong() {
-        let empty = json!({ "secrets": {}, "versions": {}, "manifests": {}, "hashes": {} });
+        let empty = json!({ "secrets": {}, "versions": {}, "seen": {} });
         for read in [
             None,
             Some(json!([])),
             Some(json!("text")),
-            Some(json!({ "secrets": 0, "versions": [], "manifests": 5 })),
+            Some(json!({ "secrets": 0, "versions": [], "seen": 5 })),
         ] {
             assert_eq!(super::usable(read), empty);
         }
-        let kept = json!({ "secrets": { "https://cloud.equicord.org:1": "made-up-secret" }, "versions": {}, "manifests": {}, "hashes": {}, "written": 5 });
+        let kept = json!({ "secrets": { "https://cloud.equicord.org:1": "made-up-secret" }, "versions": {}, "seen": {}, "seenVersion": 5 });
         assert_eq!(super::usable(Some(kept.clone())), kept);
     }
 

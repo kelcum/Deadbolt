@@ -370,16 +370,10 @@ pub(crate) fn build_export(scope: Scope, minify: bool) -> String {
         Scope::Css | Scope::DataStore => serde_json::json!({}),
     };
     if matches!(scope, Scope::All | Scope::DataStore) {
-        let ds = datastore::export_entries();
-        if matches!(scope, Scope::DataStore) || ds.as_array().is_some_and(|arr| !arr.is_empty()) {
-            exported["dataStore"] = ds;
-        }
+        exported["dataStore"] = datastore::export_entries();
     }
     if matches!(scope, Scope::All | Scope::Css) {
-        let css = styles::get_quick_css();
-        if matches!(scope, Scope::Css) || !css.is_empty() {
-            exported["quickCss"] = serde_json::Value::from(css);
-        }
+        exported["quickCss"] = serde_json::Value::from(styles::get_quick_css());
     }
     match minify {
         true => serde_json::to_string(&exported),
