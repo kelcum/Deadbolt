@@ -23,7 +23,6 @@ const SCROLL_MODES = [
 ] as const;
 
 let running = false;
-let validating = false;
 let removeBtn: (() => void) | undefined;
 let removeStyle: (() => void) | undefined;
 
@@ -53,24 +52,9 @@ function readHistory(): Record<string, SavedEntry> {
     return out;
 }
 
-function validateIntegerSetting(
-    key: "imageScrollMargin" | "messageLoadBuffer" | "messageCount" | "maximumLastReadAge",
-    value: string,
-    min: number,
-    max: number,
-    fallback: string,
-): void {
-    if (validating) return;
-    const trimmed = String(value ?? "").trim();
-    const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
-    if (Number.isInteger(parsed) && parsed >= min && parsed <= max) return;
-    native.showToast?.(`Enter a whole number from ${min} to ${max}.`, "warning");
-    validating = true;
-    try {
-        settings.store[key] = fallback;
-    } finally {
-        validating = false;
-    }
+function validateInteger(value: string, min: number, max: number) {
+    const parsed = Number(value);
+    return Number.isInteger(parsed) && parsed >= min && parsed <= max || `Enter a whole number from ${min} to ${max}.`;
 }
 
 function openingPosition(): string {
@@ -118,31 +102,36 @@ function syncButton(): void {
 
 const settings = definePluginSettings({
     imageScrollMargin: {
+        displayName: "Image Preload Distance",
         type: OptionType.STRING,
         description: "How far ahead to load images, in pixels (300-3000).",
         default: "1500",
         restartNeeded: true,
-        onChange: v => validateIntegerSetting("imageScrollMargin", v, 300, 3000, "1500"),
+        isValid: value => validateInteger(value, 300, 3000),
     },
     messageLoadBuffer: {
         type: OptionType.STRING,
         description: "How far ahead to fetch more messages, in pixels (500-3000).",
         default: "1500",
         restartNeeded: true,
-        onChange: v => validateIntegerSetting("messageLoadBuffer", v, 500, 3000, "1500"),
+        isValid: value => validateInteger(value, 500, 3000),
     },
     useDiscordMessageCount: {
+        displayName: "Use Discord's Dynamic Message Count",
         type: OptionType.BOOLEAN,
         description: "Let Discord choose how many messages to fetch based on your window and chat settings.",
         default: true,
     },
     messageCount: {
+        displayName: "Custom Message Count",
         type: OptionType.STRING,
         description: "How many messages to fetch per history request when the dynamic count is disabled (30-100).",
         default: "50",
-        onChange: v => validateIntegerSetting("messageCount", v, 30, 100, "50"),
+        isValid: value => validateInteger(value, 30, 100),
+        disabled() { return this.store.useDiscordMessageCount; },
     },
     channelOpenScrollMode: {
+        displayName: "Channel Opening Position",
         type: OptionType.SELECT,
         description:
             'Where in the chat history to open channels. If you leave within 5 messages of the latest, "Saved Position" is considered unset and the next fallback is used. If your last-read message is older than the maximum age below, the channel is considered abandoned and "Oldest Unread" is considered unset.',
@@ -156,12 +145,15 @@ const settings = definePluginSettings({
         onChange: updateButtonState,
     },
     maximumLastReadAge: {
+        displayName: "Maximum Last-Read Age",
         type: OptionType.STRING,
         description: 'Maximum age of your last-read message, in minutes, to use the "Oldest Unread" fallback. Set to 0 for unlimited.',
         default: "10080",
-        onChange: v => validateIntegerSetting("maximumLastReadAge", v, 0, 5256000, "10080"),
+        isValid: value => validateInteger(value, 0, 5256000),
+        disabled() { return this.store.channelOpenScrollMode !== "saved" && this.store.channelOpenScrollMode !== "unread"; },
     },
     showJumpToPresentSooner: {
+        displayName: "Show Jump To Present Button Sooner",
         type: OptionType.BOOLEAN,
         description: "Shows the Jump To Present button when scrolled 5 or more messages above the latest.",
         default: true,

@@ -11,6 +11,7 @@ const settings = definePluginSettings({
         ],
     },
     imgSize: {
+        displayName: "Image Size",
         type: OptionType.SELECT,
         description: "The image size to use",
         options: [

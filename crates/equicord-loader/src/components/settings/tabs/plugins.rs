@@ -19,7 +19,7 @@ use crate::components::gpui::{
     open_custom_view_modal,
 };
 #[cfg(any(windows, target_os = "macos"))]
-use crate::components::gpui::{ViewRefusal, interned_asset, redraw_view};
+use crate::components::gpui::{ViewRefusal, forget_text_inputs, interned_asset, redraw_view};
 use crate::patches::relaunch;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::plugin_api::badges::recognition;
@@ -300,6 +300,13 @@ fn open_link(url: &'static str) {
     super::equicord::open(OsStr::new(url));
 }
 
+// A rejected entry and its error do not outlive the dialog they were typed in.
+pub(crate) fn forget_rejected() {
+    for key in std::mem::take(&mut *ERRORS.lock().unwrap_or_else(|err| err.into_inner())).into_keys() {
+        forget_text_inputs(&key);
+    }
+}
+
 fn change(key: &str, value: impl FnOnce(&Setting) -> Option<Value>) {
     let all = plugins::all();
     let Some(setting) = all
@@ -370,10 +377,15 @@ fn reset_all(arg: &str) {
         return;
     };
     for setting in plugin.settings {
-        if !matches!(setting.default, Literal::Component) {
-            change(setting.key, |setting| Some(setting.default.value()));
+        // Not through change: a reset also covers what is disabled.
+        if !matches!(setting.default, Literal::Component) && setting.value() != setting.default.value() {
+            settings_model::put(setting.key, setting.default.value());
+            if setting.restart_needed {
+                RESTART.store(true, Ordering::Relaxed);
+            }
         }
     }
+    forget_rejected();
     crate::plugin_api::notifications::show_with_kind(format!("Settings for {} have been reset.", plugin.name), 1);
 }
 

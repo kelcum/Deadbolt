@@ -63,6 +63,7 @@ const settings = definePluginSettings({
             { label: "Left side", value: BlockDisplayType.LEFT },
             { label: "Both sides", value: BlockDisplayType.BOTH },
         ],
+        disabled: (): boolean => settings.store.renderType !== RenderType.BLOCK,
     },
 });
 

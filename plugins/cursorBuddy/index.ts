@@ -58,19 +58,15 @@ const settings = definePluginSettings({
         description: "Speed of your buddy",
         type: OptionType.NUMBER,
         default: 10,
-        onChange(value: number) {
-            if (!Number.isFinite(value) || value < 0) settings.store.speed = 10;
-            reloadBuddy();
-        },
+        onChange: () => reloadBuddy(),
+        isValid: (value: number) => value >= 0 || "Speed must be bigger than 0",
     },
     fps: {
         description: "Framerate of your buddy",
         type: OptionType.NUMBER,
         default: 24,
-        onChange(value: number) {
-            if (!Number.isFinite(value) || value <= 0) settings.store.fps = 24;
-            reloadBuddy();
-        },
+        onChange: () => reloadBuddy(),
+        isValid: (value: number) => value > 0 || "Framerate must be bigger than 0",
     },
     onekoSection: {
         type: OptionType.COMPONENT,
@@ -142,6 +138,7 @@ const settings = definePluginSettings({
         default: "#FFFFFF",
         hidden: true,
         onChange: reloadBuddy,
+        disabled() { return this.store.buddy !== "oneko"; },
     },
     outlineColor: {
         description: "Outline hex color for Oneko",
@@ -149,6 +146,7 @@ const settings = definePluginSettings({
         default: "#000000",
         hidden: true,
         onChange: reloadBuddy,
+        disabled() { return this.store.buddy !== "oneko"; },
     },
     fathorseSection: {
         type: OptionType.COMPONENT,
@@ -168,28 +166,30 @@ const settings = definePluginSettings({
         description: "Size of the fatass horse",
         type: OptionType.NUMBER,
         default: 120,
-        onChange(value: number) {
-            if (!Number.isFinite(value) || value <= 0) settings.store.size = 120;
-            reloadBuddy();
-        },
+        onChange: () => reloadBuddy(),
+        isValid: (value: number) => value > 0 || "Size must be bigger than 0",
+        disabled() { return this.store.buddy !== "fathorse"; },
     },
     fade: {
         description: "If the horse should fade when the cursor is near",
         type: OptionType.BOOLEAN,
         default: true,
         onChange: reloadBuddy,
+        disabled() { return this.store.buddy !== "fathorse"; },
     },
     freeroam: {
         description: "If the horse should roam freely when idle",
         type: OptionType.BOOLEAN,
         default: true,
         onChange: reloadBuddy,
+        disabled() { return this.store.buddy !== "fathorse"; },
     },
     shake: {
         description: "If the horse should shake the window when it's walking",
         type: OptionType.BOOLEAN,
         default: false,
         onChange: reloadBuddy,
+        disabled() { return this.store.buddy !== "fathorse"; },
     },
 });
 

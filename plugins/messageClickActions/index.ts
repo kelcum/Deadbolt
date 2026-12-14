@@ -153,6 +153,7 @@ const settings = definePluginSettings({
                 storage.set("additionalReactEmojis", value);
             }
         },
+        hidden: (): boolean => !settings.store.addAdditionalReacts,
     },
     disableInDms: {
         type: OptionType.BOOLEAN,

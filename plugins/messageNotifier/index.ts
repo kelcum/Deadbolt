@@ -5,12 +5,12 @@ const settings = definePluginSettings({
         type: OptionType.STRING,
         description: "Comma separated list of user ids to get message toasts for",
         default: "",
-        onChange(value: string) {
-            if (!value) return;
-            const invalid = value.split(",").map(id => id.trim()).filter(id => id && !/^\d+$/.test(id));
-            if (invalid.length > 0) {
-                native.showToast?.(`${invalid[0]} isn't a valid user id`, "warning");
+        isValid(value: string) {
+            if (value === "") return true;
+            for (const id of value.split(",").map(id => id.trim())) {
+                if (!/\d+/.test(id)) return `${id} isn't a valid user id`;
             }
+            return true;
         },
     },
 });

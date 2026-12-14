@@ -93,10 +93,9 @@ const settings = definePluginSettings({
         description: "Icon size (px)",
         default: 32,
         onChange(val: number) {
-            const clamped = val < 1 ? 1 : val;
-            if (val < 1) settings.store.iconSize = 1;
-            syncSection({ iconSize: clamped });
+            syncSection({ iconSize: val });
         },
+        min: 1,
     },
     iconSpacing: {
         type: OptionType.SELECT,

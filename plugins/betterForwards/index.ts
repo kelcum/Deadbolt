@@ -26,8 +26,10 @@ const settings = definePluginSettings({
             { label: ">", value: ">", default: true },
             { label: "-#", value: "-#" },
         ],
+        hidden: (): boolean => !settings.store.resendOnFail,
     },
     dontFollowForwards: {
+        displayName: "Don't Follow Forwards",
         description: "After forwarding a single message, don't jump to it. Hold shift to ignore this behavior.",
         type: OptionType.BOOLEAN,
         default: false,

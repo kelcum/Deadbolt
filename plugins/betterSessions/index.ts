@@ -140,6 +140,7 @@ const settings = definePluginSettings({
         default: 20,
         restartNeeded: true,
         onChange: () => scheduleCheck(),
+        min: 1,
     },
     sessionsManager: {
         type: OptionType.COMPONENT,

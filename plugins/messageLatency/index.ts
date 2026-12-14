@@ -116,9 +116,7 @@ const settings = definePluginSettings({
         type: OptionType.NUMBER,
         description: "Threshold in seconds for latency indicator",
         default: 2,
-        onChange(value: number) {
-            if (!Number.isFinite(value) || value < 0) settings.store.latency = 0;
-        },
+        min: 0,
     },
     detectDiscordKotlin: {
         type: OptionType.BOOLEAN,

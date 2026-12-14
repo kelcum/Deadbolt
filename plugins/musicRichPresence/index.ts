@@ -96,6 +96,7 @@ const settings = definePluginSettings({
         onChange: invalidateListenBrainzCache,
     },
     apiKey: {
+        displayName: "API Key",
         description: "Last.fm API key. A Last.fm Pro account is required",
         type: OptionType.STRING,
         default: "",
@@ -144,7 +145,7 @@ const settings = definePluginSettings({
         ],
         onChange: triggerRefresh,
     },
-    showLogo: { description: "Show the scrobbler service logo by the album cover", type: OptionType.BOOLEAN, default: true, onChange: triggerRefresh },
+    showLogo: { displayName: "Show Scrobbler Logo", description: "Show the scrobbler service logo by the album cover", type: OptionType.BOOLEAN, default: true, onChange: triggerRefresh },
     showAlbumCover: { description: "Show album cover. Disabling this will display a placeholder. Useful if your music has inappropriate art", type: OptionType.BOOLEAN, default: true, onChange: triggerRefresh },
 });
 

@@ -10,6 +10,7 @@ const settings = definePluginSettings({
         onChange() {
             applyStyle();
         },
+        min: 0,
     },
     blurAllChannels: {
         type: OptionType.BOOLEAN,

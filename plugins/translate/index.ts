@@ -190,14 +190,17 @@ const settings = definePluginSettings({
         onChange: resetLanguageDefaults,
     },
     deeplApiKey: {
+        displayName: "DeepL API Key",
         type: OptionType.STRING,
         description: "Your DeepL API key (from deepl.com/your-account)",
         default: "",
+        hidden() { return this.store.service !== "deepl" && this.store.service !== "deepl-pro"; },
     },
     kagiSession: {
         type: OptionType.STRING,
         description: "Your Kagi session token (from kagi.com/settings?p=user_details)",
         default: "",
+        hidden() { return this.store.service !== "kagi"; },
     },
     autoTranslate: {
         type: OptionType.BOOLEAN,

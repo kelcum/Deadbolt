@@ -65,6 +65,8 @@ const settings = definePluginSettings({
         type: OptionType.SLIDER,
         default: 5,
         markers: [1, 5, 10, 20, 40, 60],
+        min: 1,
+        max: 60,
     },
 });
 

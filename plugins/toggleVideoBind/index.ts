@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const VALID_KEYCODES = new Set([
     "Backspace", "Tab", "Enter", "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "Pause", "CapsLock",
@@ -15,11 +15,7 @@ const settings = definePluginSettings({
         description: "The key to toggle webcam when pressed.",
         type: OptionType.STRING,
         default: "KeyX",
-        onChange(value) {
-            if (value && !VALID_KEYCODES.has(value)) {
-                native.showToast?.(`"${value}" is not a valid key code (e.g. KeyX, F8).`, "warning");
-            }
-        },
+        isValid: (value: string) => VALID_KEYCODES.has(value),
     },
     reqCtrl: {
         description: "Require control to be held.",

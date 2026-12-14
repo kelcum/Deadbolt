@@ -28,16 +28,20 @@ const settings = definePluginSettings({
         description: "Random characters length",
         type: OptionType.NUMBER,
         default: 7,
+        min: 1,
+        disabled() { return this.store.method !== 0; },
     },
     consistent: {
         description: "Consistent filename",
         type: OptionType.STRING,
         default: "image",
+        disabled() { return this.store.method !== 1; },
     },
     dateFormat: {
         description: "Date format (YYYY, MM, DD, HH, mm, ss, SSS are supported)",
         type: OptionType.STRING,
         default: "YYYY-MM-DD_HH-mm-ss-SSS",
+        disabled() { return this.store.method !== 3; },
     },
 });
 

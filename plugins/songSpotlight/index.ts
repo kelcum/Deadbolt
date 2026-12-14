@@ -222,6 +222,7 @@ const settings = definePluginSettings({
         description: "How many songs are shown when initially clicking on a user",
         default: 3,
         markers: [1, 2, 3],
+        disabled() { return this.store.collapseSongList; },
     },
     previewVolume: {
         type: OptionType.SLIDER,

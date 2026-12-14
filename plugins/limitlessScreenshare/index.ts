@@ -157,12 +157,7 @@ const settings = definePluginSettings({
         description: "Max FPS for the range slider",
         default: 120,
         type: OptionType.NUMBER,
-        onChange(value: number) {
-            if (!Number.isFinite(value) || value < MIN_FPS) {
-                settings.store.maxFPS = MIN_FPS;
-                native.showToast?.(`Max FPS cannot be lower than ${MIN_FPS}`, "warning");
-            }
-        },
+        isValid: (value: number) => value >= MIN_FPS,
     },
     fpsComponent: {
         type: OptionType.COMPONENT,
@@ -174,16 +169,10 @@ const settings = definePluginSettings({
         description: "Max Resolution for the range slider",
         default: 1080,
         type: OptionType.NUMBER,
-        onChange(value: number) {
-            if (!Number.isFinite(value) || value < MIN_RESOLUTION) {
-                settings.store.maxResolution = MIN_RESOLUTION;
-                native.showToast?.(`Max resolution cannot be lower than ${MIN_RESOLUTION}`, "warning");
-                return;
-            }
-            if (settings.store.roundResolution && value % 10 !== 0) {
-                settings.store.maxResolution = Math.max(10, Math.round(value / 10) * 10);
-                native.showToast?.("Max resolution must end with 0 if Round Resolution is on", "warning");
-            }
+        isValid: (value: number): boolean | string => {
+            if (value < MIN_RESOLUTION) return `Max resolution cannot be lower than ${MIN_RESOLUTION}`;
+            if (value % (settings.store.roundResolution ? 10 : 1) !== 0) return "Max resolution must end with 0 if Round Resolution is on";
+            return true;
         },
     },
     resolutionComponent: {

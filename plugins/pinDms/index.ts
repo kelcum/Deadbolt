@@ -43,11 +43,13 @@ const settings = definePluginSettings({
         onChange: () => syncCustomOrderMenuVisibility(),
     },
     canCollapseDmSection: {
+        displayName: "Can Collapse DM Section",
         type: OptionType.BOOLEAN,
         description: "Allow uncategorised DMs section to be collapsable",
         default: false,
     },
     dmSectionCollapsed: {
+        displayName: "DM Section Collapsed",
         type: OptionType.BOOLEAN,
         description: "Collapse DM section",
         default: false,

@@ -18,6 +18,7 @@ const settings = definePluginSettings({
             { label: "Equicord Toolbox", value: "TOOLBOX" },
         ],
         onChange: registerButton,
+        hidden: () => !equicord.Settings.plugins.EquicordToolbox?.enabled,
     },
 });
 

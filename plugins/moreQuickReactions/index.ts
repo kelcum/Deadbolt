@@ -6,10 +6,8 @@ const settings = definePluginSettings({
         type: OptionType.NUMBER,
         restartNeeded: true,
         default: 5,
-        onChange(value) {
-            const clamped = Math.max(0, Math.min(42, Math.floor(Number(value) || 0)));
-            if (clamped !== value) settings.store.reactionCount = clamped;
-        },
+        min: 0,
+        max: 42,
     },
     frequentEmojis: {
         description: "Use frequently used emojis instead of favorite emojis",

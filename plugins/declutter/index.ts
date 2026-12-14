@@ -30,13 +30,10 @@ const settings = definePluginSettings({
         description: "Remove avatar decorations. This is/will be disabled if Decor is enabled.",
         default: false,
         restartNeeded: true,
-        onChange(enabled) {
+        onChange() {
             decorActive = isDecorEnabled();
-            if (enabled && decorActive) {
-                settings.store.removeAvatarDecoration = false;
-                native.showToast?.("Declutter: Avatar decoration removal is disabled while Decor is enabled.", "warning");
-            }
         },
+        disabled: () => isDecorEnabled(),
     },
     removeNameplate: {
         type: OptionType.BOOLEAN,

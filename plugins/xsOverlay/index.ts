@@ -6,6 +6,8 @@ const settings = definePluginSettings({
         description: "Websocket port",
         default: 42070,
         onChange: disconnect,
+        min: 1,
+        max: 65535,
     },
     preferUDP: {
         type: OptionType.BOOLEAN,
@@ -24,11 +26,13 @@ const settings = definePluginSettings({
         default: true,
     },
     dmNotifications: {
+        displayName: "DM Notifications",
         type: OptionType.BOOLEAN,
         description: "Allow Direct Message notifications",
         default: true,
     },
     groupDmNotifications: {
+        displayName: "Group DM Notifications",
         type: OptionType.BOOLEAN,
         description: "Allow Group DM notifications",
         default: true,
@@ -57,6 +61,7 @@ const settings = definePluginSettings({
         type: OptionType.NUMBER,
         description: "Notification duration (secs)",
         default: 3,
+        min: 0,
     },
     lengthBasedTimeout: {
         type: OptionType.BOOLEAN,

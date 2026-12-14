@@ -490,6 +490,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Whether to ignore edits by yourself",
         default: false,
+        disabled() { return this.store.ignoreSelf; },
     },
     ignoreUsers: {
         type: OptionType.STRING,
@@ -522,6 +523,7 @@ const settings = definePluginSettings({
         description: "Separate addition and removals in diffs for a more readable differential",
         default: false,
         onChange: () => refreshAllLoggedRows(),
+        disabled() { return !this.store.showEditDiffs; },
     },
 });
 

@@ -23,6 +23,7 @@ let removeStyle: (() => void) | null = null;
 
 const settings = definePluginSettings({
     showAtSymbol: {
+        displayName: "Show @ Symbol",
         type: OptionType.BOOLEAN,
         description: "Whether the the @ symbol should be displayed on user mentions",
         default: true,

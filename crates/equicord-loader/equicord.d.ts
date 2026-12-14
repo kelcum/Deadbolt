@@ -46,8 +46,8 @@ declare namespace Equicord {
         placeholder?: string;
         restartNeeded?: boolean;
         /** A function is asked again each time the settings are drawn. */
-        hidden?: boolean | (() => boolean);
-        disabled?: boolean | (() => boolean);
+        hidden?: boolean | ((this: { readonly store: any; }) => boolean);
+        disabled?: boolean | ((this: { readonly store: any; }) => boolean);
         onChange?(value: T): void;
         /** Asked before a value the user entered is saved. A string is shown as the error. */
         isValid?(value: T): boolean | string;

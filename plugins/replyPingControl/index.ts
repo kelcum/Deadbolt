@@ -10,6 +10,7 @@ const settings = definePluginSettings({
         type: OptionType.STRING,
         description: "Comma-separated list of User IDs to always receive reply pings from",
         default: "",
+        disabled: (): boolean => settings.store.alwaysPingOnReply,
     },
     replyPingBlacklist: {
         type: OptionType.STRING,

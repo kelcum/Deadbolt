@@ -19,6 +19,7 @@ const settings = definePluginSettings({
         type: OptionType.SLIDER,
         default: 20,
         markers: [0, 5, 10, 20, 40, 60, 80, 100],
+        disabled() { return this.store.unlimitedSuperReactionPlaying; },
     },
 });
 

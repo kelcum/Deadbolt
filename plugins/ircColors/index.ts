@@ -5,11 +5,15 @@ const settings = definePluginSettings({
         description: "Lightness, in %. Change if the colors are too light or too dark",
         type: OptionType.NUMBER,
         default: 70,
+        min: 0,
+        max: 100,
     },
     saturation: {
         description: "Saturation, in %. Change if the colors are too vibrant or dull",
         type: OptionType.NUMBER,
         default: 100,
+        min: 0,
+        max: 100,
     },
     seed: {
         description: "Changing this will shuffle everyone's username color to a new color",
@@ -29,6 +33,7 @@ const settings = definePluginSettings({
         default: false,
     },
     applyColorOnlyInDms: {
+        displayName: "Apply Color Only In DMs",
         description: "Apply colors only in direct messages; do not apply colors in servers.",
         restartNeeded: false,
         type: OptionType.BOOLEAN,

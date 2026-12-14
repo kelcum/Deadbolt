@@ -1,5 +1,4 @@
 use std::ffi::OsStr;
-#[cfg(windows)]
 use std::ffi::c_void;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
@@ -119,12 +118,6 @@ fn send_test_toast(_: &'static str) {
     }));
 }
 
-fn set_log_limit(val: &'static str) {
-    if let Ok(n) = val.parse::<u64>() {
-        settings_model::put("notifications.logLimit", serde_json::json!(n));
-    }
-}
-
 fn toggle_quick_css(_: &'static str, enabled: bool) {
     settings_model::set("useQuickCss", enabled);
 }
@@ -232,10 +225,75 @@ fn set_notification_position(val: &'static str) {
     settings_model::put("notifications.position", serde_json::json!(val));
 }
 
-fn set_notification_timeout(val: &'static str) {
-    if let Ok(n) = val.parse::<u64>() {
-        settings_model::put("notifications.timeout", serde_json::json!(n));
+const TIMEOUT_MARKERS: [f32; 6] = [0.0, 1000.0, 2500.0, 5000.0, 10000.0, 20000.0];
+const LOG_LIMIT_MARKERS: [f32; 6] = [0.0, 25.0, 50.0, 75.0, 100.0, 200.0];
+
+fn drag_notification_timeout(fraction: f32, _: *mut c_void) {
+    let millis = (fraction * 400.0).round() as u64 * 50;
+    settings_model::put("notifications.timeout", serde_json::json!(millis));
+    let _ = redraw_view();
+}
+
+fn drag_log_limit(fraction: f32, _: *mut c_void) {
+    let value = fraction * 200.0;
+    let nearest = LOG_LIMIT_MARKERS
+        .into_iter()
+        .min_by(|a, b| (a - value).abs().total_cmp(&(b - value).abs()))
+        .unwrap_or_default();
+    settings_model::put("notifications.logLimit", serde_json::json!(nearest as u64));
+    let _ = redraw_view();
+}
+
+// A marker labelled after the maximum of 200 reads as unlimited.
+fn slider(
+    g: &Gpui,
+    value: f32,
+    markers: [f32; 6],
+    label: fn(f32) -> String,
+    disabled: bool,
+    drag: fn(f32, *mut c_void),
+) -> Div {
+    const WIDTH: f32 = 440.0;
+    let max = markers[markers.len() - 1];
+    let at = |value: f32| (value / max).clamp(0.0, 1.0) * WIDTH;
+    let bar = |left: f32, top: f32, width: f32, height: f32, color: [f32; 4]| {
+        g.style(g.div(), |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<1>(style.layout.inset, top);
+            style.px::<1>(style.layout.inset + 24, left);
+            style.px::<1>(style.layout.size, width);
+            style.px::<1>(style.layout.size + 8, height);
+            style.px::<4>(style.layout.corner_radii, 3.0);
+            style.background(color);
+        })
+    };
+    let fill = if disabled { [0.0, 0.0, 0.45, 1.0] } else { BLUE };
+    let mut track = g.style(g.div(), |style| {
+        style.px::<1>(style.layout.size, WIDTH);
+        style.px::<1>(style.layout.size + 8, 20.0);
+    });
+    track = g.child(track, bar(0.0, 7.0, WIDTH, 6.0, [0.0, 0.0, 0.35, 1.0]));
+    track = g.child(track, bar(0.0, 7.0, at(value), 6.0, fill));
+    for marker in markers {
+        track = g.child(track, bar(at(marker).min(WIDTH - 2.0), 5.0, 2.0, 10.0, [0.0, 0.0, 0.55, 1.0]));
     }
+    let knob = if disabled { MUTED } else { TEXT };
+    track = g.child(track, bar(at(value).min(WIDTH - 8.0), 0.0, 8.0, 20.0, knob));
+    if !disabled {
+        track = g.attach_slider(track, drag);
+    }
+    let mut labels = g.style(g.div(), |style| {
+        style.px::<1>(style.layout.size, WIDTH);
+        style.px::<1>(style.layout.size + 8, 16.0);
+    });
+    for marker in markers {
+        let text = g.style(g.text(&label(marker), 11.0, 0.0, MUTED), |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<1>(style.layout.inset + 24, (at(marker) - 6.0).clamp(0.0, WIDTH - 22.0));
+        });
+        labels = g.child(labels, text);
+    }
+    g.child(g.child(g.stack(4.0), labels), track)
 }
 
 fn set_missed(key: &'static str, enabled: bool) {
@@ -248,13 +306,16 @@ fn notification_settings(g: &Gpui) -> Div {
         Some(value) => value.to_string(),
         None => default.to_owned(),
     };
+    let style = current("notifications.useNative", "not-focused");
+    let desktop_only = style == "always";
     let mut notif = g.stack(12.0);
-    for (label, id, choices, value, choose) in [
+    for (label, id, choices, value, disabled, choose) in [
         (
             "Notification Style",
             "eq-notif-style",
             STYLE_CHOICES.as_slice(),
-            current("notifications.useNative", "not-focused"),
+            style,
+            false,
             set_notification_style as fn(&'static str),
         ),
         (
@@ -262,27 +323,14 @@ fn notification_settings(g: &Gpui) -> Div {
             "eq-notif-position",
             POSITION_CHOICES.as_slice(),
             current("notifications.position", "bottom-right"),
+            desktop_only,
             set_notification_position,
-        ),
-        (
-            "Notification Timeout",
-            "eq-notif-timeout",
-            TIMEOUT_CHOICES.as_slice(),
-            current("notifications.timeout", "5000"),
-            set_notification_timeout,
-        ),
-        (
-            "Notification Log Limit",
-            "eq-notif-log-limit",
-            LOG_LIMIT_CHOICES.as_slice(),
-            current("notifications.logLimit", "50"),
-            set_log_limit,
         ),
     ] {
         notif = g.child(notif, g.text(label, 14.0, 600.0, TEXT));
-        notif = g.child(notif, g.select(id, choices, &value, false, choose));
+        notif = g.child(notif, g.select(id, choices, &value, disabled, choose));
     }
-    g.child(
+    notif = g.child(
         notif,
         g.switch_row(
             "notifications.missed",
@@ -291,6 +339,49 @@ fn notification_settings(g: &Gpui) -> Div {
             settings_model::get_or("notifications.missed", true),
             set_missed,
         ),
+    );
+    let number = |key: &str, default: f32| {
+        settings_model::value(key)
+            .and_then(|value| value.as_f64())
+            .map_or(default, |value| value as f32)
+    };
+    let timeout = number("notifications.timeout", 5000.0);
+    let limit = number("notifications.logLimit", 50.0);
+    notif = g.child(
+        notif,
+        g.text(
+            &format!("Notification Timeout: {:.2}s", timeout / 1000.0),
+            14.0,
+            600.0,
+            TEXT,
+        ),
+    );
+    notif = g.child(notif, g.text("Set to 0s to never automatically time out", 13.0, 0.0, MUTED));
+    notif = g.child(
+        notif,
+        slider(
+            g,
+            timeout,
+            TIMEOUT_MARKERS,
+            |millis| format!("{}s", millis / 1000.0),
+            desktop_only,
+            drag_notification_timeout,
+        ),
+    );
+    let shown = |limit: f32| {
+        if limit == 200.0 {
+            "\u{221e}".to_owned()
+        } else {
+            limit.to_string()
+        }
+    };
+    notif = g.child(
+        notif,
+        g.text(&format!("Notification Log Limit: {}", shown(limit)), 14.0, 600.0, TEXT),
+    );
+    g.child(
+        notif,
+        slider(g, limit, LOG_LIMIT_MARKERS, shown, false, drag_log_limit),
     )
 }
 
@@ -329,72 +420,6 @@ const POSITION_CHOICES: [Choice; 2] = [
     Choice {
         label: "Top Right",
         value: "top-right",
-        icon: None,
-    },
-];
-
-const TIMEOUT_CHOICES: [Choice; 6] = [
-    Choice {
-        label: "Never",
-        value: "0",
-        icon: None,
-    },
-    Choice {
-        label: "1s",
-        value: "1000",
-        icon: None,
-    },
-    Choice {
-        label: "2.5s",
-        value: "2500",
-        icon: None,
-    },
-    Choice {
-        label: "5s",
-        value: "5000",
-        icon: None,
-    },
-    Choice {
-        label: "10s",
-        value: "10000",
-        icon: None,
-    },
-    Choice {
-        label: "20s",
-        value: "20000",
-        icon: None,
-    },
-];
-
-const LOG_LIMIT_CHOICES: [Choice; 6] = [
-    Choice {
-        label: "Disabled (0)",
-        value: "0",
-        icon: None,
-    },
-    Choice {
-        label: "25 entries",
-        value: "25",
-        icon: None,
-    },
-    Choice {
-        label: "50 entries (Default)",
-        value: "50",
-        icon: None,
-    },
-    Choice {
-        label: "75 entries",
-        value: "75",
-        icon: None,
-    },
-    Choice {
-        label: "100 entries",
-        value: "100",
-        icon: None,
-    },
-    Choice {
-        label: "Unlimited (200)",
-        value: "200",
         icon: None,
     },
 ];

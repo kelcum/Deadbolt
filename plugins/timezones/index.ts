@@ -316,6 +316,7 @@ const settings = definePluginSettings({
         default: true,
     },
     twentyFourHourFormat: {
+        displayName: "24h Time",
         type: OptionType.BOOLEAN,
         description: "Show time in 24h format",
         default: false,

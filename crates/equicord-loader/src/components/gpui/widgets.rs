@@ -118,6 +118,11 @@ static OWNED_LEFT_CLICK_CALLBACK: CallbackVtable = CallbackVtable {
 static ID_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_id_click_event as *const c_void);
 static SEEK_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_seek_click_event as *const c_void);
 static HOVER_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_move_event as *const c_void);
+static SLIDE_DOWN_CALLBACK: CallbackVtable = CallbackVtable::new(on_slide_down as *const c_void);
+static SLIDE_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_slide_move as *const c_void);
+static SLIDE_UP_CALLBACK: CallbackVtable = CallbackVtable::new(on_slide_up as *const c_void);
+// The handler of the slider being dragged.
+static SLIDING: AtomicUsize = AtomicUsize::new(0);
 static HOVER_ID_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_id_event as *const c_void);
 static OVERLAY_DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_overlay_dismiss as *const c_void);
 // The Rc<RefCell<Point<Pixels>>> scroll offset of open lists. It keeps one strong count of
@@ -290,6 +295,56 @@ unsafe extern "C-unwind" fn on_seek_click_event(
     // SAFETY: `listener[0]` holds `fn(f32, *mut c_void)`.
     let handler: fn(f32, *mut c_void) = unsafe { transmute((*listener)[0]) };
     handler(pct, app);
+}
+
+unsafe extern "C-unwind" fn on_slide_down(
+    listener: *const [usize; 3],
+    event: *const [f32; 2],
+    phase: u8,
+    hitbox: *const u8,
+    window: *mut c_void,
+    app: *mut c_void,
+) {
+    // SAFETY: gpui passes the MouseDownEvent and the Hitbox of the listening element.
+    if unsafe { is_left_press_inside(event, phase, hitbox) } {
+        // SAFETY: `listener[0]` holds `fn(f32, *mut c_void)`.
+        SLIDING.store(unsafe { (*listener)[0] }, Ordering::Relaxed);
+        // SAFETY: the move callback takes the same arguments and listener.
+        unsafe { on_slide_move(listener, event, phase, hitbox, window, app) };
+    }
+}
+
+unsafe extern "C-unwind" fn on_slide_move(
+    listener: *const [usize; 3],
+    event: *const [f32; 2],
+    phase: u8,
+    hitbox: *const u8,
+    _window: *mut c_void,
+    app: *mut c_void,
+) {
+    // SAFETY: `listener[0]` holds `fn(f32, *mut c_void)`.
+    let handler = unsafe { (*listener)[0] };
+    if phase != 0 || SLIDING.load(Ordering::Relaxed) != handler {
+        return;
+    }
+    // SAFETY: both mouse events start with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
+    let ([x, _], [left, _, width, _]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    if width > 0.0 {
+        // SAFETY: as above.
+        let handler: fn(f32, *mut c_void) = unsafe { transmute(handler) };
+        handler(((x - left) / width).clamp(0.0, 1.0), app);
+    }
+}
+
+unsafe extern "C-unwind" fn on_slide_up(
+    _listener: *const [usize; 3],
+    _event: *const [f32; 2],
+    _phase: u8,
+    _hitbox: *const u8,
+    _window: *mut c_void,
+    _app: *mut c_void,
+) {
+    SLIDING.store(0, Ordering::Relaxed);
 }
 
 unsafe extern "C-unwind" fn on_hover_move_event(
@@ -1142,6 +1197,38 @@ impl Gpui {
     /// Attach a pixel-accurate seek bar click listener to `div` (passes normalized `[0.0, 1.0]` X fraction).
     pub fn attach_seek_bar(&self, div: Div, handler: fn(f32, *mut c_void)) -> Div {
         self.attach_mouse_down(div, || [handler as usize, 0, 0], &SEEK_CLICK_CALLBACK)
+    }
+
+    /// Call `handler` with the X fraction of a left press on `div`, and of every move until the button is released.
+    pub fn attach_slider(&self, div: Div, handler: fn(f32, *mut c_void)) -> Div {
+        let mut div = self.attach_mouse_down(div, || [handler as usize, 0, 0], &SLIDE_DOWN_CALLBACK);
+        let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
+            return div;
+        };
+        // The mouse_up and mouse_move listener Vecs follow mouse_down, 1 and 3 Vecs on.
+        for (vecs, callback) in [(1, &SLIDE_UP_CALLBACK), (3, &SLIDE_MOVE_CALLBACK)] {
+            // SAFETY: a fresh Div has empty listener Vecs, and gpui frees the boxed listener and its buffer with the
+            // host allocator. Every mouse listener takes the same six arguments.
+            unsafe {
+                let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
+                    transmute(CONTROLS.get().unwrap().builders.allocate);
+                let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
+                listener.write([handler as usize, 0, 0]);
+                let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
+                boxed.write([listener as usize, callback as *const CallbackVtable as usize]);
+                let interactivity = div
+                    .0
+                    .as_mut_ptr()
+                    .add(interactivity_off)
+                    .cast::<*mut u8>()
+                    .read_unaligned();
+                interactivity
+                    .add(mouse_down + vecs * size_of::<[usize; 3]>())
+                    .cast::<[usize; 3]>()
+                    .write_unaligned([1, boxed as usize, 1]);
+            }
+        }
+        div
     }
 
     /// Track live pointer enter/leave across the full bounds of `div` into `state` via GPUI's

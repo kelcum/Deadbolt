@@ -195,21 +195,21 @@ const settings = definePluginSettings({
         onChange(value: string) {
             void loadAndApplyTheme({ theme: value });
         },
+        disabled() { return !!this.store.customTheme; },
     },
     customTheme: {
         type: OptionType.STRING,
         description: "A link to a custom vscode theme",
         default: "",
         onChange(value: string) {
-            const trimmed = value.trim();
-            if (trimmed && !isValidThemeUrl(trimmed)) {
-                native.showToast?.("ShikiCodeblocks: custom theme must be a valid https:// URL ending in .json", "warning");
-                return;
-            }
-            void loadAndApplyTheme({ customTheme: trimmed });
+            void loadAndApplyTheme({ customTheme: value.trim() });
+        },
+        isValid(value: string) {
+            return isValidThemeUrl(value.trim()) || "Must be an https:// URL of a json file";
         },
     },
     tryDiscordHighlighter: {
+        displayName: "Try Discord's highlighter",
         type: OptionType.SELECT,
         description: "Use the more lightweight default Discord highlighter and theme.",
         options: [

@@ -15,11 +15,7 @@ const settings = definePluginSettings({
         description: "The key to toggle trash when pressed.",
         type: OptionType.STRING,
         default: "KeyZ",
-        onChange(value) {
-            if (value && !VALID_KEYCODES.has(value)) {
-                native.showToast?.(`FastDeleteChannels: "${value}" is not a valid KeyboardEvent.code (e.g. KeyZ).`, "warning");
-            }
-        },
+        isValid: (value: string) => VALID_KEYCODES.has(value),
     },
     reqCtrl: {
         description: "Require control to be held.",

@@ -168,51 +168,37 @@ const settings = definePluginSettings({
         type: OptionType.STRING,
         description: "The order to display usernames, display names, nicknames, friend names, and custom names. Use the following placeholders: {user}, {display}, {nick}, {friend}, {custom}. You can provide multiple name options to use as fallbacks if one is unavailable by separating them with commas as such: {custom, friend, nick}. You can have up to three prefixes and three suffixes per name.",
         default: "{custom, friend, nick} [{display}] (@{user})",
-        onChange(value: string) {
-            if (!isValidTemplate(value)) {
-                native.showToast?.("ShowMeYourName: invalid name template; falling back to default until fixed.", "warning");
-            }
-        },
+        isValid: isValidTemplate,
     },
     customNameColor: {
         type: OptionType.STRING,
         description: 'The color to use for the custom name you assigned a user if it\'s not the first displayed. Accepts any valid CSS input. Use "Role" to follow the user\'s top role colors, nitro effect colors, or IRCColors color if enabled. Use "Role+-#" to adjust the brightness by that percentage (ex: "Role+15")',
         default: "Role-25",
-        onChange(value: string) {
-            if (!isValidColor(value)) native.showToast?.("ShowMeYourName: invalid customNameColor value.", "warning");
-        },
+        isValid: isValidColor,
     },
     friendNameColor: {
         type: OptionType.STRING,
         description: 'The color to use for a friend\'s nickname if it\'s not the first displayed. Accepts any valid CSS input. Use "Role" to follow the user\'s top role colors, nitro effect colors, or IRCColors color if enabled. Use "Role+-#" to adjust the brightness by that percentage (ex: "Role+15")',
         default: "Role-25",
-        onChange(value: string) {
-            if (!isValidColor(value)) native.showToast?.("ShowMeYourName: invalid friendNameColor value.", "warning");
-        },
+        isValid: isValidColor,
     },
     nicknameColor: {
         type: OptionType.STRING,
         description: 'The color to use for the nickname if it\'s not the first displayed. Accepts any valid CSS input. Use "Role" to follow the user\'s top role colors, nitro effect colors, or IRCColors color if enabled. Use "Role+-#" to adjust the brightness by that percentage (ex: "Role+15")',
         default: "Role-25",
-        onChange(value: string) {
-            if (!isValidColor(value)) native.showToast?.("ShowMeYourName: invalid nicknameColor value.", "warning");
-        },
+        isValid: isValidColor,
     },
     displayNameColor: {
         type: OptionType.STRING,
         description: 'The color to use for the display name if it\'s not the first displayed. Accepts any valid CSS input. Use "Role" to follow the user\'s top role colors, nitro effect colors, or IRCColors color if enabled. Use "Role+-#" to adjust the brightness by that percentage (ex: "Role+15")',
         default: "Role-25",
-        onChange(value: string) {
-            if (!isValidColor(value)) native.showToast?.("ShowMeYourName: invalid displayNameColor value.", "warning");
-        },
+        isValid: isValidColor,
     },
     usernameColor: {
         type: OptionType.STRING,
         description: 'The color to use for the username if it\'s not the first displayed. Accepts any valid CSS input. Use "Role" to follow the user\'s top role colors, nitro effect colors, or IRCColors color if enabled. Use "Role+-#" to adjust the brightness by that percentage (ex: "Role+15")',
         default: "Role-25",
-        onChange(value: string) {
-            if (!isValidColor(value)) native.showToast?.("ShowMeYourName: invalid usernameColor value.", "warning");
-        },
+        isValid: isValidColor,
     },
     triggerNameRerender: {
         type: OptionType.BOOLEAN,

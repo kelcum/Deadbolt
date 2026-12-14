@@ -144,6 +144,7 @@ const settings = definePluginSettings({
         onChange() {
             if (active) void loadBadges();
         },
+        isValid: value => !!value,
     },
     apiUrlPermission: {
         type: OptionType.COMPONENT,

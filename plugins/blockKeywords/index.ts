@@ -22,6 +22,7 @@ const settings = definePluginSettings({
         onAction: (action, value) => {
             if (action === "test") testInput = value ?? "";
         },
+        hidden() { return !this.store.useRegex; },
     },
     caseSensitive: {
         type: OptionType.BOOLEAN,

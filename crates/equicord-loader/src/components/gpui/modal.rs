@@ -1189,6 +1189,7 @@ pub fn redraw_view() -> Result<(), ViewRefusal> {
 
 #[allow(dead_code)]
 pub fn open_view_modal(app: *mut c_void, name: &'static str, content: Content) -> bool {
+    crate::components::settings::tabs::plugins::forget_rejected();
     if app.is_null() || VIEWS.get().is_none() || entity_read().is_none() {
         return false;
     }
