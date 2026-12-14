@@ -30,7 +30,6 @@
   - no buttons when the composer is disabled
   - buttons before the native ones
   - action row on Linux and macOS
-- Notices
 - Notifications
 - UserSettings
 - MessageDecorations
