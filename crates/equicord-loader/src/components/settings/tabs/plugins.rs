@@ -15,11 +15,11 @@ use crate::bridge;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::components::artwork;
 use crate::components::gpui::{
-    Ask, Choice, Div, Gpui, MODAL_SIZE_MD, Places, PoolFull, SwitchAction, interned, interned_placeholder,
-    open_custom_view_modal,
+    Ask, Choice, Div, Gpui, MODAL_SIZE_MD, Places, PoolFull, SwitchAction, forget_text_inputs, interned,
+    interned_placeholder, open_custom_view_modal, redraw_view,
 };
 #[cfg(any(windows, target_os = "macos"))]
-use crate::components::gpui::{ViewRefusal, forget_text_inputs, interned_asset, redraw_view};
+use crate::components::gpui::{ViewRefusal, interned_asset};
 use crate::patches::relaunch;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::plugin_api::badges::recognition;
