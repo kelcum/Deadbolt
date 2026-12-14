@@ -15,6 +15,7 @@
 
 - Notifications
   - desktop notifications are Windows x64 only, show no image and never call onClose
+  - cards did not react to the mouse in a live test on Windows, so no hover pause and the close button does nothing
 
 - Themes
   - only the colour variables of a theme are applied
@@ -29,7 +30,6 @@
 - ChatButtons
   - action row on Linux and macOS
 - Notifications
-  - hover pause
   - timeout and log limit sliders
   - bottom right and a card appearing while Phoenix is idle on Linux and macOS
 - Themes
