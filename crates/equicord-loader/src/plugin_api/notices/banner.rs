@@ -1,12 +1,9 @@
-//! Live native top-of-workspace notice banner hook for `crate::plugin_api::notices`.
+//! Native notice bar for `crate::plugin_api::notices`.
 //!
-//! Hooks Phoenix's `render_live_global_banner` provider (located via the unique
-//! `"live-global-banner-"` string anchor). While a plugin has a notice queued it takes the
-//! place of Phoenix's own banner, which stays mounted but hidden. Builds without the live
-//! banner get the same bar as their only frame notice.
+//! Hooks the wrapper around Phoenix's frame notices. While a plugin has a notice queued it takes
+//! the place of Phoenix's own notices, which stay mounted but hidden.
 
 use std::collections::HashSet;
-use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 #[cfg(target_arch = "x86_64")]
@@ -18,10 +15,9 @@ use crate::utils::image::Image;
 
 static BANNER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
-const ARGUMENTS: usize = 4;
-const FRAME_NOTICES_ARGUMENTS: usize = 3;
-
 #[cfg(target_arch = "x86_64")]
+const ARGUMENTS: usize = 5;
+
 #[repr(C)]
 struct FrameNotices {
     cap: usize,
@@ -43,33 +39,9 @@ fn intern(s: &str) -> &'static str {
     leaked
 }
 
-/// Locate Phoenix's `render_live_global_banner` function via the `"live-global-banner-"`
-/// string literal (checks both `at` and `at - 1` for length-prefixed format pieces).
-pub fn locate_render_live_global_banner(image: &Image) -> Result<usize, String> {
-    let mut hits: Vec<usize> = image
-        .find(b"live-global-banner-")
-        .into_iter()
-        .flat_map(|at| {
-            let mut refs = image.lea_refs(at);
-            if at > image.base {
-                refs.extend(image.lea_refs(at - 1));
-            }
-            refs
-        })
-        .filter_map(|site| image.function_start(site))
-        .collect();
-    hits.sort_unstable();
-    hits.dedup();
-    match hits[..] {
-        [target] => Ok(target),
-        _ => Err(format!("render_live_global_banner not unique ({} matches)", hits.len())),
-    }
-}
-
-// Builds without the live banner show notices through frame_notices.rs, whose renderer returns
-// `(Vec<AnyElement>, bool)` through a wrapper with one caller.
+// The renderer returns `(Vec<AnyElement>, bool)` through a wrapper with one caller.
 fn locate_frame_notices(image: &Image) -> Result<usize, String> {
-    let [(render, _)] = image.functions_at_column(b"frame_notices.rs", 44)[..] else {
+    let [(render, _)] = image.functions_at_column(b"frame_notices.rs", 15)[..] else {
         return Err("frame notices renderer not unique".to_owned());
     };
     let mut wrappers: Vec<usize> = image
@@ -85,27 +57,14 @@ fn locate_frame_notices(image: &Image) -> Result<usize, String> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Site {
-    Live(usize),
-    FrameNotices(usize),
-}
-
-fn entry(image: &Image) -> Result<Site, String> {
-    let site = if image.find(b"live-global-banner-").is_empty() {
-        Site::FrameNotices(locate_frame_notices(image)?)
-    } else {
-        Site::Live(locate_render_live_global_banner(image)?)
-    };
+fn entry(image: &Image) -> Result<usize, String> {
+    let target = locate_frame_notices(image)?;
+    #[cfg(target_arch = "x86_64")]
     if !image.arm64 {
-        match site {
-            Site::Live(target) => arguments::forwards(image, target, ARGUMENTS)
-                .map_err(|refusal| refusal.describe("render_live_global_banner"))?,
-            Site::FrameNotices(target) => arguments::forwards(image, target, FRAME_NOTICES_ARGUMENTS)
-                .map_err(|refusal| refusal.describe("the frame notices wrapper"))?,
-        }
+        arguments::forwards(image, target, ARGUMENTS)
+            .map_err(|refusal| refusal.describe("the frame notices wrapper"))?;
     }
-    Ok(site)
+    Ok(target)
 }
 
 fn on_notice_action(id: &'static str) {
@@ -125,24 +84,6 @@ fn banner_bg(color: &str) -> [f32; 4] {
         "SPOTIFY" => [0.392, 0.73, 0.42, 1.0],
         _ => [0.653, 0.76, 0.56, 1.0],
     }
-}
-
-extern "C" fn eq_global_banner_post(out: *mut [u64; 4], _app: *mut c_void) {
-    if out.is_null() || !gpui::is_ready() {
-        return;
-    }
-    let Some(notice) = crate::plugin_api::notices::current_notice() else {
-        return;
-    };
-    let mut bar = notice_bar(&notice);
-    // SAFETY: `out` is the caller's `Option<AnyElement>` slot, initialized by the original.
-    // A banner in it (non-null first word) is moved into the bar before the slot is rewritten.
-    unsafe {
-        if (*out)[0] != 0 {
-            bar = hide(bar, &[out.read()]);
-        }
-    }
-    Gpui.into_any(bar, out.cast());
 }
 
 fn hide(bar: Div, elements: &[[u64; 4]]) -> Div {
@@ -199,8 +140,7 @@ fn notice_bar(notice: &crate::plugin_api::notices::Notice) -> Div {
     g.child(bar, g.child(corner, close))
 }
 
-#[cfg(target_arch = "x86_64")]
-fn frame_notices_post(out: *mut FrameNotices) {
+extern "C" fn frame_notices_post(out: *mut FrameNotices) {
     if out.is_null() || !gpui::is_ready() {
         return;
     }
@@ -234,88 +174,64 @@ fn on_notice_dismiss_arg(arg: &'static str) {
 
 #[cfg(target_arch = "aarch64")]
 unsafe extern "C" {
-    fn eq_global_banner_entry();
+    fn eq_frame_notices_entry();
 }
 
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
-    ".globl _eq_global_banner_entry",
+    ".globl _eq_frame_notices_entry",
     ".p2align 2",
-    "_eq_global_banner_entry:",
+    "_eq_frame_notices_entry:",
     "    stp x29, x30, [sp, #-32]!",
     "    mov x29, sp",
-    "    stp x19, x20, [sp, #16]",
+    "    str x19, [sp, #16]",
     "    mov x19, x8",
-    "    mov x20, x1",
     "    adrp x16, {tramp}@PAGE",
     "    ldr x16, [x16, {tramp}@PAGEOFF]",
     "    blr x16",
     "    mov x0, x19",
-    "    mov x1, x20",
     "    bl {post}",
-    "    ldp x19, x20, [sp, #16]",
+    "    ldr x19, [sp, #16]",
     "    ldp x29, x30, [sp], #32",
     "    ret",
     tramp = sym BANNER_TRAMP,
-    post = sym eq_global_banner_post,
+    post = sym frame_notices_post,
 );
 
 #[cfg(target_arch = "x86_64")]
-type Render = extern "C-unwind" fn(*mut [u64; 4], usize, *mut c_void, usize) -> *mut [u64; 4];
+type Render = extern "C-unwind" fn(*mut FrameNotices, usize, usize, usize, usize) -> *mut FrameNotices;
 
 #[cfg(target_arch = "x86_64")]
-extern "C-unwind" fn detour(out: *mut [u64; 4], a: usize, app: *mut c_void, b: usize) -> *mut [u64; 4] {
+extern "C-unwind" fn detour(out: *mut FrameNotices, a: usize, b: usize, c: usize, d: usize) -> *mut FrameNotices {
     // SAFETY: set before the entry is patched.
     let original: Render = unsafe { std::mem::transmute(BANNER_TRAMP.load(Ordering::Acquire)) };
-    original(out, a, app, b);
-    eq_global_banner_post(out, app);
-    out
-}
-
-#[cfg(target_arch = "x86_64")]
-extern "C-unwind" fn frame_notices_detour(out: *mut FrameNotices, a: usize, b: usize) -> *mut FrameNotices {
-    // SAFETY: set before the entry is patched.
-    let original: extern "C-unwind" fn(*mut FrameNotices, usize, usize) -> *mut FrameNotices =
-        unsafe { std::mem::transmute(BANNER_TRAMP.load(Ordering::Acquire)) };
-    original(out, a, b);
+    original(out, a, b, c, d);
     frame_notices_post(out);
     out
 }
 
 pub fn install(image: &Image) -> String {
     use crate::utils::hook::Hook;
-    let site = match entry(image) {
-        Ok(site) => site,
+    let target = match entry(image) {
+        Ok(target) => target,
         Err(err) => return format!("banner: {err}"),
     };
     #[cfg(target_arch = "aarch64")]
-    let (target, detour) = match site {
-        Site::Live(target) => (target, eq_global_banner_entry as *const () as usize),
-        Site::FrameNotices(target) => return format!("banner: no arm64 entry for the frame notices at {target:#x}"),
-    };
+    let detour = eq_frame_notices_entry as *const () as usize;
     #[cfg(target_arch = "x86_64")]
-    let (target, detour) = match site {
-        Site::Live(target) => (target, detour as *const () as usize),
-        Site::FrameNotices(target) => (target, frame_notices_detour as *const () as usize),
-    };
-    // SAFETY: `target` is Phoenix's `render_live_global_banner`, which writes an `Option<AnyElement>` to its
-    // sret, or the frame notices wrapper, which writes `(Vec<AnyElement>, bool)`. Neither takes a stack argument
-    // the detours do not forward, and every detour passes all arguments through.
+    let detour = detour as *const () as usize;
+    // SAFETY: `target` is the frame notices wrapper, which writes `(Vec<AnyElement>, bool)` to its
+    // sret. Both detours pass every argument through.
     let hook = match unsafe { Hook::install(target, detour, &BANNER_TRAMP) } {
         Ok(h) => h,
         Err(err) => return format!("banner: hook install failed at {target:#x}: {err}"),
     };
     std::mem::forget(hook);
-    let what = match site {
-        Site::Live(_) => "render_live_global_banner",
-        Site::FrameNotices(_) => "the frame notices",
-    };
-    format!("banner: hooked {what} at {:#x}", target - image.base)
+    format!("banner: hooked the frame notices at {:#x}", target - image.base)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Site;
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Address, Pins};
 
@@ -326,21 +242,7 @@ mod tests {
                 continue;
             };
             let found = super::entry(&image).ok();
-            let mut pins = Pins::open(&image, "banner");
-            pins.pin(
-                "render_live_global_banner",
-                found.and_then(|site| match site {
-                    Site::Live(at) => Some(Address(at - image.base)),
-                    Site::FrameNotices(_) => None,
-                }),
-            );
-            pins.pin(
-                "frame_notices",
-                found.and_then(|site| match site {
-                    Site::FrameNotices(at) => Some(Address(at - image.base)),
-                    Site::Live(_) => None,
-                }),
-            );
+            Pins::open(&image, "banner").pin("frame_notices", found.map(|at| Address(at - image.base)));
         }
     }
 }

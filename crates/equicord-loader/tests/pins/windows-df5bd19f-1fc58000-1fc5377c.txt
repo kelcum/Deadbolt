@@ -34,7 +34,6 @@ auto_zipper.stage = 0x1153bc9c
 badges.row = 0x14b7590
 badges.user_offset = 0x100
 banner.frame_notices = none
-banner.render_live_global_banner = 0x6299210
 better_activities.element = 0x7f2d200
 better_activities.flex = 0xf3b2809
 better_activities.image = 0x914bac0

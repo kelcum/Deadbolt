@@ -103,6 +103,8 @@ static DISMISS_CALLBACK: CallbackVtable = CallbackVtable::new(on_dismiss as *con
 static TOGGLE_CALLBACK: CallbackVtable = CallbackVtable::new(on_toggle as *const c_void);
 static RIGHT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_event::<3> as *const c_void);
 static MIDDLE_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_event::<4> as *const c_void);
+static ANY_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_button_event::<ANY_BUTTON> as *const c_void);
+const ANY_BUTTON: u8 = u8::MAX;
 static LEFT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_left_click_event as *const c_void);
 static ID_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_id_click_event as *const c_void);
 static SEEK_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_seek_click_event as *const c_void);
@@ -167,16 +169,18 @@ unsafe extern "C-unwind" fn on_button_event<const BUTTON: u8>(
         return;
     }
     #[cfg(target_os = "macos")]
-    if !(if BUTTON == 3 {
-        crate::patches::macos_appkit::is_recent_right_click()
-    } else {
-        crate::patches::macos_appkit::is_recent_middle_click()
-    }) {
+    if BUTTON != ANY_BUTTON
+        && !(if BUTTON == 3 {
+            crate::patches::macos_appkit::is_recent_right_click()
+        } else {
+            crate::patches::macos_appkit::is_recent_middle_click()
+        })
+    {
         return;
     }
     // SAFETY: MouseDownEvent keeps its MouseButton at +0x10. Right is 3 and Middle 4 after the two Navigate values.
     #[cfg(not(target_os = "macos"))]
-    if unsafe { event.cast::<u8>().add(0x10).read() } != BUTTON {
+    if BUTTON != ANY_BUTTON && unsafe { event.cast::<u8>().add(0x10).read() } != BUTTON {
         return;
     }
     // SAFETY: MouseDownEvent starts with its position `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
@@ -200,7 +204,12 @@ unsafe fn is_left_press_inside(event: *const [f32; 2], phase: u8, hitbox: *const
         return false;
     }
     #[cfg(target_os = "macos")]
-    if crate::patches::macos_appkit::is_recent_right_click() {
+    if crate::patches::macos_appkit::is_recent_right_click() || crate::patches::macos_appkit::is_recent_middle_click() {
+        return false;
+    }
+    // SAFETY: MouseDownEvent keeps its MouseButton at +0x10, where Left is 2.
+    #[cfg(not(target_os = "macos"))]
+    if unsafe { event.cast::<u8>().add(0x10).read() } != 2 {
         return false;
     }
     // SAFETY: MouseDownEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
@@ -258,16 +267,13 @@ unsafe extern "C-unwind" fn on_seek_click_event(
     _window: *mut c_void,
     app: *mut c_void,
 ) {
-    if phase != 0 {
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    if crate::patches::macos_appkit::is_recent_right_click() {
+    // SAFETY: gpui passes the MouseDownEvent and the Hitbox of the listening element.
+    if !unsafe { is_left_press_inside(event, phase, hitbox) } {
         return;
     }
     // SAFETY: MouseDownEvent starts with `[x, y]`, and Hitbox has `[left, top, width, height]` at +8.
-    let ([x, y], [left, top, width, height]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
-    if width <= 0.0 || !(left..=left + width).contains(&x) || !(top..=top + height).contains(&y) {
+    let ([x, _], [left, _, width, _]) = unsafe { (*event, hitbox.add(8).cast::<[f32; 4]>().read_unaligned()) };
+    if width <= 0.0 {
         return;
     }
     let pct = ((x - left) / width).clamp(0.0, 1.0);
@@ -1057,6 +1063,15 @@ impl Gpui {
             div,
             [handler as usize, arg.as_ptr() as usize, arg.len()],
             &LEFT_CLICK_CALLBACK,
+        )
+    }
+
+    /// Attach a listener for a press of any button, the web's `onMouseDown`.
+    pub fn attach_any_click(&self, div: Div, arg: &'static str, handler: fn(&'static str, *mut c_void)) -> Div {
+        self.attach_mouse_down(
+            div,
+            [handler as usize, arg.as_ptr() as usize, arg.len()],
+            &ANY_CLICK_CALLBACK,
         )
     }
 

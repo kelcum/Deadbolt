@@ -43,7 +43,7 @@ static TITLE: AtomicUsize = AtomicUsize::new(0);
 static TITLE_SCOPE: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-type TitleScope = extern "C-unwind" fn(usize, *mut c_void, *const *mut c_void, usize, usize) -> usize;
+type TitleScope = extern "C-unwind" fn(usize, usize, *const *mut c_void, *mut c_void, usize) -> usize;
 #[cfg(target_arch = "x86_64")]
 type Builder = extern "C-unwind" fn(*mut Div, *mut Div, usize, usize) -> *mut Div;
 
@@ -81,11 +81,13 @@ fn title_scope(image: &Image) -> Result<usize, String> {
     }
     let entry = found.ok_or("title bar render does not reference the inbox")?;
 
-    let bytes = image.read(entry, 0x80).ok_or("title bar render is not mapped")?;
-    let code = iced_x86::Decoder::with_ip(64, bytes, entry as u64, iced_x86::DecoderOptions::NONE);
-    let mut window = false;
+    let (_, end) = image.function_bounds(entry).ok_or("title bar render has no bounds")?;
+    let bytes = image.read(entry, end - entry).ok_or("title bar render is not mapped")?;
+    let mut code = iced_x86::Decoder::with_ip(64, bytes, entry as u64, iced_x86::DecoderOptions::NONE).into_iter();
+    let mut view = false;
     let mut app_register = Register::None;
-    for ins in code {
+    let mut window_register = Register::None;
+    for ins in code.by_ref() {
         if ins.mnemonic() == Mnemonic::Call {
             break;
         }
@@ -94,7 +96,10 @@ fn title_scope(image: &Image) -> Result<usize, String> {
         }
         let target = ins.op0_register();
         if target == Register::RCX {
-            window = ins.op1_register() == Register::RDX;
+            view = ins.op1_register() == Register::RDX;
+        }
+        if ins.op1_kind() == OpKind::Register && ins.op1_register() == Register::R9 {
+            window_register = target;
         }
         if ins.op1_kind() == OpKind::Memory
             && ins.memory_base() == Register::R8
@@ -107,8 +112,16 @@ fn title_scope(image: &Image) -> Result<usize, String> {
             app_register = Register::None;
         }
     }
-    if !window || app_register != Register::RDX {
-        return Err("title bar wrapper does not forward the verified window and app".into());
+    // The window is kept across the first call and handed on as a fourth argument.
+    let window = code.any(|ins| {
+        ins.mnemonic() == Mnemonic::Mov
+            && ins.op0_kind() == OpKind::Register
+            && ins.op0_register() == Register::R9
+            && ins.op1_kind() == OpKind::Register
+            && ins.op1_register() == window_register
+    });
+    if !view || !window || app_register != Register::RDX {
+        return Err("title bar wrapper does not forward the verified view, window and app".into());
     }
     arguments::forwards(image, entry, SCOPE_ARGUMENTS).map_err(|refusal| refusal.describe("title bar render"))?;
     Ok(entry)
@@ -117,9 +130,9 @@ fn title_scope(image: &Image) -> Result<usize, String> {
 #[cfg(all(windows, target_arch = "x86_64"))]
 extern "C-unwind" fn scope(
     out: usize,
-    window: *mut c_void,
+    view: usize,
     cx: *const *mut c_void,
-    owner: usize,
+    window: *mut c_void,
     state: usize,
 ) -> usize {
     // SAFETY: the locator verified the native title renderer's argument count
@@ -130,9 +143,8 @@ extern "C-unwind" fn scope(
             cx.read(),
         )
     };
-    // `owner` is the Window of this render.
-    card::capture_title_view(owner);
-    gpui::with_window(app, window, || original(out, window, cx, owner, state))
+    card::capture_title_view(window);
+    gpui::with_window(app, window, || original(out, view, cx, window, state))
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]

@@ -148,12 +148,12 @@ fn redraw() {
     }
 }
 
-pub fn capture_title_view(window: usize) {
-    // Only a pointer already known to be a Window is safe to read.
-    if window != Gpui::main_window() {
+pub fn capture_title_view(window: *mut c_void) {
+    // Popouts draw this title bar too.
+    if window as usize != Gpui::main_window() {
         return;
     }
-    let view = Gpui::rendered_view_id(window as *mut c_void);
+    let view = Gpui::rendered_view_id(window);
     if view != 0 {
         TITLE_VIEW.store(view, Ordering::Relaxed);
     }
@@ -335,8 +335,7 @@ pub fn overlay() -> Option<[u64; 4]> {
         });
         body = g.child(body, bar);
     }
-    // Left click listeners take any button, so the inner right click has to remove the card first.
-    let body = g.attach_right_click(body, intern(card.id.to_string()), on_dismiss);
+    let body = g.attach_left_click_ids(body, [card.id, 0], on_click);
     static ANIMATE: std::sync::Once = std::sync::Once::new();
     ANIMATE.call_once(|| crate::components::artwork::add("equicord/notification/frames.gif", FRAMES));
     let frames = g.animated_cover_image("equicord/notification/frames.gif", 1.0, 0.0, card.id);
@@ -349,7 +348,7 @@ pub fn overlay() -> Option<[u64; 4]> {
     });
     let frame = g.block_mouse(g.child(g.child(frame, body), frames));
     let frame = g.attach_hover_state(frame, &HOVERED, on_hover);
-    let frame = g.attach_left_click_ids(frame, [card.id, 0], on_click);
+    let frame = g.attach_right_click(frame, intern(card.id.to_string()), on_dismiss);
 
     let bottom =
         settings_model::value("notifications.position").is_none_or(|position| position.as_str() != Some("top-right"));

@@ -11,7 +11,6 @@ badges.item_new = 0xc8bd08
 badges.item_size = 0x148
 badges.reserve = 0xdfad5bc
 banner.frame_notices = none
-banner.render_live_global_banner = 0x48e8d80
 better_activities.element = 0x62d9264
 better_activities.flex = 0x6c729f8
 better_activities.image = 0x8c185cc

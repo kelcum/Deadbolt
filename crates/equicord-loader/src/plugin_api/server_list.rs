@@ -945,7 +945,7 @@ fn wrap(out: *mut [u64; 4], position: &str, app: usize) -> usize {
             tile = g.attach_hover_id(tile, key, &HOVERED, on_server_list_hover);
         }
         if entry.meta["mouseDown"].as_bool().unwrap_or(false) {
-            tile = g.attach_left_click(g.child(g.flex(g.div()), tile), arg, on_server_list_mouse_down);
+            tile = g.attach_any_click(g.child(g.flex(g.div()), tile), arg, on_server_list_mouse_down);
         }
 
         let mut row = g.style(g.flex(g.div()), |style| {
