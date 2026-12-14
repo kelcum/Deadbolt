@@ -746,67 +746,86 @@
             if (!Object.values(OptionType).includes(option.type)) throw new TypeError(`setting ${key} has an unknown type`);
             if (option.type === OptionType.SELECT && !option.options?.length) throw new TypeError(`setting ${key} has no options`);
         }
-        const store = new Proxy({}, {
-            get: (_, key) => {
-                if (typeof key !== "string" || key.includes(".")) return undefined;
-                const raw = host.getSetting(key) ?? (Object.hasOwn(def, key) ? JSON.stringify(fallback(def[key])) : undefined);
-                if (raw === undefined) return undefined;
-                const path = `plugins.${manifest.name}.${key}`;
-                return liveSetting(path, raw, next => changing(path, () => host.setSetting(key, next)));
-            },
-            set: (_, key, value) => {
-                if (typeof key !== "string" || key.includes(".")) return false;
-                const normalized = typeof value === "bigint" ? String(value) : value;
-                let encoded;
-                try {
-                    encoded = JSON.stringify(normalized);
-                } catch {
-                    return false;
-                }
-                if (encoded === undefined) return false;
-                return changing(`plugins.${manifest.name}.${key}`, () => host.setSetting(key, encoded));
-            },
-            has: (_, key) => Object.hasOwn(def, key),
-            ownKeys: () => Reflect.ownKeys(def),
-            getOwnPropertyDescriptor: (_, key) => Object.hasOwn(def, key)
-                ? { enumerable: true, configurable: true, value: store[key] }
-                : undefined,
-        });
+        const pluginStore = quiet => {
+            const proxy = new Proxy({}, {
+                get: (_, key) => {
+                    if (typeof key !== "string" || key.includes(".")) return undefined;
+                    const option = Object.hasOwn(def, key) ? def[key] : undefined;
+                    const raw = host.getSetting(key) ?? (option ? JSON.stringify(fallback(option)) : undefined);
+                    if (raw === undefined) return undefined;
+                    const path = `plugins.${manifest.name}.${key}`;
+                    const value = liveSetting(quiet ? `plain:${path}` : path, raw, next => quiet
+                        ? (settingSeen.delete(path), host.setSetting(key, next, true))
+                        : changing(path, () => host.setSetting(key, next, false)));
+                    if (option?.type !== OptionType.BIGINT) return value;
+                    try {
+                        return BigInt(value);
+                    } catch {
+                        return BigInt(option.default ?? 0);
+                    }
+                },
+                set: (_, key, value) => {
+                    if (typeof key !== "string" || key.includes(".")) return false;
+                    const normalized = typeof value === "bigint" ? String(value) : value;
+                    let encoded;
+                    try {
+                        encoded = JSON.stringify(normalized);
+                    } catch {
+                        return false;
+                    }
+                    if (encoded === undefined) return false;
+                    const path = `plugins.${manifest.name}.${key}`;
+                    if (!quiet) return changing(path, () => host.setSetting(key, encoded, false));
+                    settingSeen.delete(path);
+                    return host.setSetting(key, encoded, true);
+                },
+                has: (_, key) => Object.hasOwn(def, key),
+                ownKeys: () => Reflect.ownKeys(def),
+                getOwnPropertyDescriptor: (_, key) => Object.hasOwn(def, key)
+                    ? { enumerable: true, configurable: true, value: proxy[key] }
+                    : undefined,
+            });
+            return proxy;
+        };
+        const store = pluginStore(false);
         return Object.freeze({
             def,
             store,
             pluginName: manifest.name,
-            get plain() {
-                return { ...store };
-            },
+            plain: pluginStore(true),
             withPrivateSettings() {
                 return this;
             },
         });
     };
 
-    const settingsOp = (op, path, value) => {
-        const res = JSON.parse(host.settingsOp(op, JSON.stringify({ path, value })));
+    const settingsOp = (op, path, value, quiet) => {
+        const res = JSON.parse(host.settingsOp(op, JSON.stringify({ path, value, quiet })));
         if (res?.error !== undefined) throw new Error(res.error);
         return res;
     };
-    const settingsNode = path => new Proxy({}, {
+    // A quiet write is one to PlainSettings, which no listener hears.
+    const writeSetting = (op, path, value, quiet) => {
+        if (!quiet) return changing(path, () => settingsOp(op, path, value));
+        settingSeen.delete(path);
+        return settingsOp(op, path, value, true);
+    };
+    const settingsNode = (path, quiet) => new Proxy({}, {
         get: (_, key) => {
             if (typeof key !== "string") return undefined;
             const child = path ? `${path}.${key}` : key;
             const res = settingsOp("get", child);
-            if (res.node) return settingsNode(child);
+            if (res.node) return settingsNode(child, quiet);
             if (res.value === undefined) return undefined;
-            return liveSetting(child, JSON.stringify(res.value), next => void changing(child, () => settingsOp("set", child, JSON.parse(next))));
+            return liveSetting(quiet ? `plain:${child}` : child, JSON.stringify(res.value),
+                next => void writeSetting("set", child, JSON.parse(next), quiet));
         },
         set: (_, key, value) => {
-            const child = path ? `${path}.${key}` : key;
-            changing(child, () => settingsOp("set", child, value));
+            writeSetting("set", path ? `${path}.${key}` : key, value, quiet);
             return true;
         },
         deleteProperty: (_, key) => {
-            const child = path ? `${path}.${key}` : key;
-            changing(child, () => settingsOp("delete", child));
+            writeSetting("delete", path ? `${path}.${key}` : key, undefined, quiet);
             return true;
         },
         has: (_, key) => settingsOp("keys", path).value.includes(key),
@@ -815,7 +834,8 @@
             return this.has(target, key) ? { enumerable: true, configurable: true, writable: true, value: this.get(target, key) } : undefined;
         },
     });
-    const Settings = settingsNode("");
+    const Settings = settingsNode("", false);
+    const PlainSettings = settingsNode("", true);
 
     const settingWatchers = new Set();
     const settingSeen = new Map();
@@ -854,9 +874,7 @@
     };
     const SettingsStore = Object.freeze({
         store: Settings,
-        get plain() {
-            return settingsOp("tree", "").value;
-        },
+        plain: PlainSettings,
         addChangeListener: (path, callback) => watchSettings("path", path, callback),
         addPrefixChangeListener: (path, callback) => watchSettings("prefix", path, callback),
         addGlobalChangeListener: callback => watchSettings("global", "", callback),
@@ -1254,9 +1272,7 @@
         definePlugin,
         definePluginSettings,
         Settings,
-        get PlainSettings() {
-            return settingsOp("tree", "").value;
-        },
+        PlainSettings,
         SettingsStore,
         migratePluginSettings,
         migratePluginSetting,

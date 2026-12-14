@@ -15,8 +15,10 @@ fn core_keys() -> impl Iterator<Item = (&'static str, Literal)> {
         .chain(CLOUD_KEYS)
 }
 
-// The declared plugin settings and every other `plugins.<name>.<key>` of the import, or of the store, so both carry
-// what this build does not declare.
+const UI_ELEMENTS: [&str; 2] = ["chatBarButtons", "messagePopoverButtons"];
+
+// The declared plugin settings, every other `plugins.<name>.<key>` of the import, or of the store, so both carry what
+// this build does not declare, and the `uiElements` switches.
 pub fn plugin_keys(import: Option<&Value>) -> Vec<(String, Literal)> {
     let mut keys = plugins::setting_keys();
     let found: Vec<String> = match import {
@@ -42,6 +44,34 @@ pub fn plugin_keys(import: Option<&Value>) -> Vec<(String, Literal)> {
                 .collect()
         }),
     };
+    let switches: Vec<String> = match import {
+        Some(json) => {
+            let elements = &json.get("settings").unwrap_or(json)["uiElements"];
+            UI_ELEMENTS
+                .iter()
+                .flat_map(|kind| {
+                    elements[*kind]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter(|(name, _)| !name.contains('.'))
+                        .map(move |(name, _)| format!("uiElements.{kind}.{name}.enabled"))
+                })
+                .collect()
+        }
+        None => settings_model::with_read(|values| {
+            values
+                .keys()
+                .filter(|key| {
+                    UI_ELEMENTS
+                        .iter()
+                        .any(|kind| key.starts_with(&format!("uiElements.{kind}.")))
+                })
+                .cloned()
+                .collect()
+        }),
+    };
+    keys.extend(switches.into_iter().map(|key| (key, Literal::Bool(true))));
     let known: HashSet<String> = keys.iter().map(|(key, _)| key.clone()).collect();
     keys.extend(
         found
@@ -80,7 +110,9 @@ fn children(path: &str) -> BTreeSet<String> {
             .map(str::to_owned),
     );
     if path.is_empty() {
-        children.insert("plugins".to_owned());
+        children.extend(["plugins".to_owned(), "uiElements".to_owned()]);
+    } else if path == "uiElements" {
+        children.extend(UI_ELEMENTS.map(str::to_owned));
     } else if path == "plugins" {
         children.extend(plugins::all().iter().map(|plugin| plugin.name.to_owned()));
     } else if let Some(name) = path.strip_prefix("plugins.")
@@ -116,17 +148,46 @@ fn get(path: &str) -> Value {
             return json!({ "value": setting.default.value() });
         }
     }
-    json!({ "node": !children(path).is_empty() })
+    let empty_node = path
+        .strip_prefix("uiElements.")
+        .is_some_and(|kind| UI_ELEMENTS.contains(&kind));
+    json!({ "node": empty_node || !children(path).is_empty() })
 }
 
-fn set(path: &str, value: &Value) -> Result<(), String> {
+fn delete(path: &str, quiet: bool) {
+    let under = format!("{path}.");
+    let keys: Vec<String> = settings_model::with_read(|values| {
+        values
+            .keys()
+            .filter(|key| *key == path || key.starts_with(&under))
+            .cloned()
+            .collect()
+    });
+    for key in keys {
+        match quiet {
+            true => settings_model::write_quiet(&key, None),
+            false => settings_model::remove(&key),
+        }
+    }
+}
+
+fn set(path: &str, value: &Value, quiet: bool) -> Result<(), String> {
     let plugin_path = path.strip_prefix("plugins.").and_then(|rest| rest.split_once('.'));
     let is_node = matches!(path, "plugins" | "notifications" | "cloud")
+        || path == "uiElements"
+        || path.starts_with("uiElements.") && !path.ends_with(".enabled")
         || path.starts_with("plugins.") && plugin_path.is_none() && path != "plugins.favorites";
     if is_node && let Some(object) = value.as_object() {
+        // An assigned object replaces what was there.
+        for child in stored_children(path)
+            .into_iter()
+            .filter(|child| !object.contains_key(child))
+        {
+            delete(&format!("{path}.{child}"), quiet);
+        }
         return object
             .iter()
-            .try_for_each(|(key, value)| set(&format!("{path}.{key}"), value));
+            .try_for_each(|(key, value)| set(&format!("{path}.{key}"), value, quiet));
     }
     let fits = match plugin_path {
         Some((_, "enabled")) => value.is_boolean(),
@@ -142,27 +203,21 @@ fn set(path: &str, value: &Value) -> Result<(), String> {
     if !fits || value.to_string().len() > TEXT_LIMIT {
         return Err(format!("{path} does not take that value"));
     }
-    settings_model::put(path, value.clone());
+    match quiet {
+        true => settings_model::write_quiet(path, Some(value.clone())),
+        false => settings_model::put(path, value.clone()),
+    }
     Ok(())
 }
 
 pub fn dispatch(op: &str, payload: &Value) -> Result<Value, String> {
     let path = payload["path"].as_str().unwrap_or_default();
+    let quiet = payload["quiet"] == true;
     match op {
         "get" => Ok(get(path)),
-        "set" => set(path, &payload["value"]).map(|()| Value::Null),
+        "set" => set(path, &payload["value"], quiet).map(|()| Value::Null),
         "delete" => {
-            let under = format!("{path}.");
-            let keys: Vec<String> = settings_model::with_read(|values| {
-                values
-                    .keys()
-                    .filter(|key| *key == path || key.starts_with(&under))
-                    .cloned()
-                    .collect()
-            });
-            for key in keys {
-                settings_model::remove(&key);
-            }
+            delete(path, quiet);
             Ok(Value::Null)
         }
         "move" => {
@@ -175,12 +230,6 @@ pub fn dispatch(op: &str, payload: &Value) -> Result<Value, String> {
         }
         "keys" => Ok(json!({ "value": children(path) })),
         "stored" => Ok(json!({ "value": stored_children(path) })),
-        "tree" => {
-            let keys = core_keys()
-                .map(|(key, default)| (key.to_owned(), default))
-                .chain(plugin_keys(None));
-            Ok(json!({ "value": settings_model::export(keys)["settings"] }))
-        }
         _ => Err(format!("unknown settings op: {op}")),
     }
 }

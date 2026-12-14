@@ -158,11 +158,14 @@ pub static TOGGLES: [Toggle; 6] = [
 ];
 
 // The settings outside plugins that are not switches in TOGGLES.
-pub const CORE_KEYS: [(&str, Literal); 10] = [
+pub const CORE_KEYS: [(&str, Literal); 13] = [
     ("enabledThemes", Literal::Custom("[]")),
     ("themeLinks", Literal::Custom("[]")),
     ("enabledThemeLinks", Literal::Custom("[]")),
     ("themeNames", Literal::Custom("{}")),
+    ("enableOnlineThemes", Literal::Bool(true)),
+    ("pinnedThemes", Literal::Custom("[]")),
+    ("themeActivationModes", Literal::Custom("{}")),
     ("plugins.favorites", Literal::Custom("[]")),
     ("notifications.logLimit", Literal::Number(50.0)),
     ("notifications.timeout", Literal::Number(5000.0)),
@@ -340,6 +343,22 @@ pub fn remove(key: &str) {
     save_logged(&text);
     drop(writer);
     notify(key);
+}
+
+// Like a write to Equicord's PlainSettings, saved without telling any listener. None removes the key.
+pub fn write_quiet(key: &str, value: Option<Value>) {
+    let _writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Ok(mut values) = store().write() else { return };
+    if values.get(key) == value.as_ref() {
+        return;
+    }
+    match value {
+        Some(value) => values.insert(key.to_owned(), value),
+        None => values.remove(key),
+    };
+    let text = text_of(&values);
+    drop(values);
+    save_logged(&text);
 }
 
 pub fn on_change(listener: fn(&str)) {

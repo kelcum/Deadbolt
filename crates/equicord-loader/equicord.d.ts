@@ -56,7 +56,7 @@ declare namespace Equicord {
         default?: number;
     }
 
-    interface BigIntOption extends OptionBase<string> {
+    interface BigIntOption extends OptionBase<bigint> {
         type: "bigint";
         default?: string | bigint;
     }
@@ -171,7 +171,8 @@ declare namespace Equicord {
     type Options = Record<string, Option>;
 
     type OptionValue<O extends Option> =
-        O extends StringOption | BigIntOption ? string :
+        O extends StringOption ? string :
+        O extends BigIntOption ? bigint :
         O extends NumberOption | SliderOption ? number :
         O extends BooleanOption ? boolean :
         O extends CustomOption<infer T> ? T :
@@ -768,7 +769,7 @@ declare const equicord: {
     definePluginSettings<const D extends Equicord.Options>(def: D, checks?: Equicord.SettingsChecks<D>): Equicord.Settings<D>;
     /** Equicord's @api/Settings: every setting, like Settings.plugins.NoTrack.enabled. */
     readonly Settings: any;
-    /** A copy of every setting with its default. Writing to it saves nothing. */
+    /** Like Settings, but what is written is saved without telling listeners. */
     readonly PlainSettings: any;
     readonly SettingsStore: Equicord.SettingsStore;
     migratePluginSettings(name: string, ...oldNames: string[]): void;

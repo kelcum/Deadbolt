@@ -342,7 +342,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
     let (owner, state) = (name.to_owned(), shared.clone());
     host.set(
         "setSetting",
-        Function::new(ctx.clone(), move |key: String, json: String| {
+        Function::new(ctx.clone(), move |key: String, json: String, quiet: bool| {
             let Ok(value) = serde_json::from_str(&json) else {
                 return false;
             };
@@ -350,7 +350,10 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             if !fits(&state, &owner, &full_key, &key, &value) {
                 return false;
             }
-            settings_model::put(&full_key, value);
+            match quiet {
+                true => settings_model::write_quiet(&full_key, Some(value)),
+                false => settings_model::put(&full_key, value),
+            }
             true
         })?,
     )?;

@@ -155,6 +155,7 @@ pub fn setting_keys() -> Vec<(String, Literal)> {
 pub fn register_native() {
     natives::register_os();
     crate::api::settings_model::on_change(header_bar_setting_changed);
+    crate::api::settings_model::on_change(crate::plugin_api::extensions::on_setting_changed);
     register(&notrack::PLUGIN);
     settings::register();
     #[cfg(any(windows, target_os = "macos"))]

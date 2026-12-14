@@ -8213,3 +8213,51 @@ fn an_old_backend_keeps_newer_local_settings_without_force() {
         json!({ "kept": false, "forced": true })
     );
 }
+
+#[test]
+fn plain_writes_are_quiet_and_bigint_and_ui_elements_read_like_equicord() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestPlain",
+        r#"
+        const { OptionType: T, Settings, SettingsStore, settingsSync } = equicord;
+        const changed = [];
+        const settings = equicord.definePluginSettings({
+            big: { type: T.BIGINT, default: "5" },
+            word: { type: T.STRING, default: "a" },
+        });
+        equicord.definePlugin({ settings, async start() {
+            const heard = [];
+            SettingsStore.addGlobalChangeListener((_, path) => heard.push(path));
+            settings.plain.word = "b";
+            equicord.PlainSettings.plugins.TestPlain.extra = "c";
+            const unknown = Settings.uiElements.chatBarButtons.TestNobody?.enabled ?? "none";
+            Settings.plugins.TestGone = { a: 1, b: 2 };
+            Settings.plugins.TestGone = { b: 3 };
+            const quiet = heard.filter(path => path.startsWith("plugins.TestPlain")).length;
+            await settingsSync.importSettings(JSON.stringify({ settings: { uiElements: { messagePopoverButtons: { TestHidden: { enabled: false } } } } }));
+            const exported = JSON.parse(await settingsSync.exportSettings()).settings;
+            settings.store.big += 1n;
+            equicord.storage.set("out", {
+                word: settings.store.word,
+                extra: settings.store.extra,
+                quiet,
+                unknown,
+                gone: Object.keys(Settings.plugins.TestGone),
+                imported: Settings.uiElements.messagePopoverButtons.TestHidden.enabled,
+                exported: exported.uiElements.messagePopoverButtons.TestHidden.enabled,
+                online: exported.enableOnlineThemes,
+                big: [typeof settings.store.big, String(settings.store.big)],
+            });
+        } });
+        "#,
+    );
+    rig.pump();
+    assert_eq!(
+        rig.storage("TestPlain")["out"],
+        json!({
+            "word": "b", "extra": "c", "quiet": 0, "unknown": "none", "gone": ["b"],
+            "imported": false, "exported": false, "online": true, "big": ["bigint", "6"],
+        })
+    );
+}

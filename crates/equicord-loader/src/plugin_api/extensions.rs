@@ -241,12 +241,54 @@ pub fn hidden_key(slot: &str, owner: &str, id: &str) -> String {
     format!("uiElements.hidden.{slot}.{owner}.{id}")
 }
 
+// Equicord's switch for a plugin's buttons, `uiElements.<kind>.<name>.enabled`.
+fn equicord_switch(slot: &str, name: &str) -> Option<String> {
+    let kind = match slot {
+        "chat_button" => "chatBarButtons",
+        "message_popover" => "messagePopoverButtons",
+        _ => return None,
+    };
+    Some(format!("uiElements.{kind}.{name}.enabled"))
+}
+
+fn switched_off(slot: &str, name: &str) -> bool {
+    equicord_switch(slot, name).is_some_and(|key| crate::api::settings_model::value(&key) == Some(Value::Bool(false)))
+}
+
 pub fn is_hidden(slot: &str, owner: &str, id: &str) -> bool {
     crate::api::settings_model::get_or(&hidden_key(slot, owner, id), false)
+        || switched_off(slot, owner)
+        || switched_off(slot, id)
+}
+
+pub fn on_setting_changed(key: &str) {
+    if !key.starts_with("uiElements.") {
+        return;
+    }
+    let mut reg = REGISTRY.write().unwrap_or_else(|e| e.into_inner());
+    for e in reg.iter_mut() {
+        e.hidden = is_hidden(&e.slot, &e.owner, &e.id);
+    }
+    recompute_active_slots(&reg);
+    drop(reg);
+    crate::plugin_api::chat_buttons::sync_menu();
 }
 
 pub fn set_hidden(slot: &str, owner: &str, id: &str, hidden: bool) {
     crate::api::settings_model::set(&hidden_key(slot, owner, id), hidden);
+    // The switch stands for all of a plugin's buttons, so it follows a single one and otherwise only lets go.
+    let only = all_entries()
+        .iter()
+        .filter(|e| e.slot == slot && e.owner == owner)
+        .count()
+        == 1;
+    for name in [owner, id] {
+        if let Some(key) = equicord_switch(slot, name)
+            && (only && name == owner || !hidden && switched_off(slot, name))
+        {
+            crate::api::settings_model::set(&key, !hidden);
+        }
+    }
     let mut reg = REGISTRY.write().unwrap_or_else(|e| e.into_inner());
     for e in reg.iter_mut() {
         if e.slot == slot && e.owner == owner && e.id == id {
@@ -554,5 +596,22 @@ mod tests {
         ] {
             id.store(0, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn equicords_ui_element_switch_hides_a_button() {
+        let _home = crate::api::settings_model::tests::Home::new("ui-elements");
+        let key = "uiElements.chatBarButtons.ExtUiPlugin.enabled";
+        crate::api::settings_model::put(key, Value::Bool(false));
+        register("ExtUiPlugin", "chat_button", "", "one", Value::Null).unwrap();
+        let shown = || visible_for_slot("chat_button").iter().any(|e| e.owner == "ExtUiPlugin");
+        assert!(!shown());
+        set_hidden("chat_button", "ExtUiPlugin", "one", false);
+        assert!(shown());
+        assert_eq!(crate::api::settings_model::value(key), Some(Value::Bool(true)));
+        crate::api::settings_model::put(key, Value::Bool(false));
+        on_setting_changed(key);
+        assert!(!shown());
+        clear_owner("ExtUiPlugin");
     }
 }
