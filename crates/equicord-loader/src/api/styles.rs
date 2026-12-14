@@ -14,6 +14,7 @@ use crate::home;
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 
 const MAX_CSS_BYTES: usize = 2 << 20;
+const MAX_SYNCED_URLS: usize = 64;
 pub const ENABLED_THEMES_KEY: &str = "enabledThemes";
 pub const ENABLED_THEME_LINKS_KEY: &str = "enabledThemeLinks";
 pub const THEME_LINKS_KEY: &str = "themeLinks";
@@ -84,6 +85,8 @@ pub struct ThemePalette {
     pub accent_rgb: Option<[f32; 3]>,
     pub text_rgb: Option<[f32; 3]>,
     pub muted_rgb: Option<[f32; 3]>,
+    /// Every variable holding a colour, by name without the dashes, as RGBA.
+    pub tokens: Vec<(String, u32)>,
 }
 
 static PLUGIN_STYLES: RwLock<Vec<PluginStyle>> = RwLock::new(Vec::new());
@@ -257,7 +260,7 @@ pub fn delete_theme(name: &str) -> Result<(), String> {
     let file = sanitize_theme_name(name)?;
     fs::remove_file(themes_dir_path().join(&file)).map_err(|e| e.to_string())?;
     set_theme_enabled(&file, false);
-    forget_activation_mode(&file);
+    set_activation_mode(&file, "always");
     bump_theme_revision();
     Ok(())
 }
@@ -303,12 +306,78 @@ pub fn set_theme_enabled(theme: &str, enabled: bool) {
     });
 }
 
-fn forget_activation_mode(theme: &str) {
+pub fn activation_mode(theme: &str) -> &'static str {
+    settings_model::with_read(
+        |values| match values.get(ACTIVATION_MODES_KEY).and_then(|modes| modes[theme].as_str()) {
+            Some("light") => "light",
+            Some("dark") => "dark",
+            _ => "always",
+        },
+    )
+}
+
+pub fn set_activation_mode(theme: &str, mode: &str) {
+    ensure_settings_listener();
     settings_model::update(ACTIVATION_MODES_KEY, |saved| {
-        let mut modes = saved?.as_object()?.clone();
-        modes.remove(theme)?;
+        let mut modes = saved.and_then(Value::as_object).cloned().unwrap_or_default();
+        if mode == "always" {
+            modes.remove(theme)?;
+        } else {
+            modes.insert(theme.to_owned(), mode.into());
+        }
         Some(Value::Object(modes))
     });
+}
+
+// A sheet that starts with @light or @dark asks to be applied only then.
+fn declared_mode(css: &str) -> Option<&'static str> {
+    let css = strip_comments(css);
+    let rule = css.trim_start_matches('\u{feff}').trim_start().strip_prefix('@')?;
+    let name = rule.split(|c: char| !c.is_ascii_alphabetic()).next()?;
+    ["light", "dark"]
+        .into_iter()
+        .find(|mode| name.eq_ignore_ascii_case(mode))
+}
+
+fn strip_comments(css: &str) -> String {
+    let mut rest = css;
+    let mut out = String::with_capacity(css.len());
+    while let Some((before, after)) = rest.split_once("/*") {
+        out.push_str(before);
+        rest = after.split_once("*/").map_or("", |(_, after)| after);
+    }
+    out.push_str(rest);
+    out
+}
+
+// The https sheets a stylesheet pulls in with @import, in order.
+fn imports(css: &str) -> Vec<String> {
+    strip_comments(css)
+        .split("@import")
+        .skip(1)
+        .filter_map(|rule| {
+            let rule = rule.trim_start();
+            let rule = rule.strip_prefix("url(").unwrap_or(rule).trim_start();
+            let url = match rule.chars().next()? {
+                quote @ ('"' | '\'') => rule[1..].split(quote).next()?,
+                _ => rule.split([')', ';', ' ', '\n']).next()?,
+            };
+            url.starts_with("https://").then(|| url.to_owned())
+        })
+        .collect()
+}
+
+// Imported sheets go first so the sheet importing them wins.
+fn push_sheet(out: &mut String, css: &str, seen: &mut BTreeSet<String>) {
+    for url in imports(css) {
+        if seen.insert(url.clone())
+            && let Some(imported) = cached_online_theme(&url)
+        {
+            push_sheet(out, &imported, seen);
+        }
+    }
+    out.push_str(css);
+    out.push('\n');
 }
 
 fn link_url(link: &str) -> &str {
@@ -424,7 +493,7 @@ pub fn remove_theme_link(url: &str) {
         Value::Array(links.into_iter().map(Value::String).collect()),
     );
     set_theme_enabled(url, false);
-    forget_activation_mode(url);
+    set_activation_mode(url, "always");
     if let Ok(mut cache) = ONLINE_CACHE.write() {
         cache.remove(link_url(url));
     }
@@ -461,11 +530,28 @@ fn write_atomic(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
 }
 
 fn synced_urls() -> BTreeSet<String> {
-    theme_links()
+    let mut urls: BTreeSet<String> = theme_links()
         .iter()
         .chain(&string_list(ENABLED_THEME_LINKS_KEY))
         .map(|link| link_url(link).to_owned())
-        .collect()
+        .collect();
+    let mut sheets: Vec<String> = urls.iter().filter_map(|url| cached_online_theme(url)).collect();
+    sheets.extend(
+        string_list(ENABLED_THEMES_KEY)
+            .iter()
+            .filter_map(|file| read_theme(file).ok()),
+    );
+    if settings_model::get("useQuickCss") {
+        sheets.push(get_quick_css());
+    }
+    while let Some(css) = sheets.pop() {
+        for url in imports(&css) {
+            if urls.len() < MAX_SYNCED_URLS && urls.insert(url.clone()) {
+                sheets.extend(cached_online_theme(&url));
+            }
+        }
+    }
+    urls
 }
 
 /// Download all configured HTTPS theme links in a background thread and cache them on disk.
@@ -486,10 +572,13 @@ pub fn sync_online_themes_async() {
         }
         let mut guard = Some(ResetGuard);
         let _ = fs::create_dir_all(online_cache_dir());
+        let mut fetched = BTreeSet::new();
         loop {
-            ONLINE_SYNC_PENDING.store(false, Ordering::SeqCst);
+            if ONLINE_SYNC_PENDING.swap(false, Ordering::SeqCst) {
+                fetched.clear();
+            }
             for url in synced_urls() {
-                if !url.starts_with("https://") {
+                if !url.starts_with("https://") || !fetched.insert(url.clone()) {
                     continue;
                 }
                 if let Some(bytes) = crate::api::rest::download_https(&url)
@@ -503,13 +592,21 @@ pub fn sync_online_themes_async() {
                     if !synced_urls().contains(&url) {
                         continue;
                     }
+                    for link in theme_links().iter().filter(|link| link_url(link) == url) {
+                        if activation_mode(link) == "always"
+                            && let Some(mode) = declared_mode(&css)
+                        {
+                            set_activation_mode(link, mode);
+                        }
+                    }
                     if let Ok(mut cache) = ONLINE_CACHE.write() {
                         cache.insert(url, css);
                     }
                     themes_changed();
                 }
             }
-            if ONLINE_SYNC_PENDING.load(Ordering::SeqCst) {
+            // A sheet that just arrived may import more.
+            if ONLINE_SYNC_PENDING.load(Ordering::SeqCst) || !synced_urls().is_subset(&fetched) {
                 continue;
             }
             drop(guard.take());
@@ -524,10 +621,9 @@ pub fn sync_online_themes_async() {
 
 /// Enabled plugin styles, online themes, local themes, then QuickCSS, so later ones win.
 pub fn active_css(is_light: bool) -> String {
-    let modes = settings_model::value(ACTIVATION_MODES_KEY).unwrap_or_default();
-    let applies = |theme: &str| match modes[theme].as_str() {
-        Some("light") => is_light,
-        Some("dark") => !is_light,
+    let applies = |theme: &str| match activation_mode(theme) {
+        "light" => is_light,
+        "dark" => !is_light,
         _ => true,
     };
     let mut combined = String::new();
@@ -543,23 +639,20 @@ pub fn active_css(is_light: bool) -> String {
             && seen.insert(link_url(&link).to_owned())
             && let Some(css) = cached_online_theme(&link)
         {
-            combined.push_str(&css);
-            combined.push('\n');
+            push_sheet(&mut combined, &css, &mut seen);
         }
     }
     for file in string_list(ENABLED_THEMES_KEY) {
         if applies(&file)
             && let Ok(css) = read_theme(&file)
         {
-            combined.push_str(&css);
-            combined.push('\n');
+            push_sheet(&mut combined, &css, &mut seen);
         }
     }
     if settings_model::get("useQuickCss") {
         let q = get_quick_css();
         if !q.is_empty() {
-            combined.push_str(&q);
-            combined.push('\n');
+            push_sheet(&mut combined, &q, &mut seen);
         }
     }
     combined
@@ -605,22 +698,7 @@ fn selector_matches_mode(selector_list: &str, is_light: bool) -> bool {
 /// while respecting `.theme-dark` / `.theme-light` and `@media (prefers-color-scheme: ...)` blocks.
 pub fn parse_css_variables_for_mode(css: &str, is_light: bool) -> BTreeMap<String, String> {
     let mut vars = BTreeMap::new();
-    let bytes = css.as_bytes();
-    let mut cleaned = String::with_capacity(css.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
-        } else {
-            let ch = css[i..].chars().next().unwrap_or(' ');
-            cleaned.push(ch);
-            i += ch.len_utf8();
-        }
-    }
+    let cleaned = strip_comments(css);
 
     let mut stack: Vec<bool> = Vec::new();
     let mut buf = String::new();
@@ -1077,6 +1155,14 @@ fn palette_from_vars(vars: BTreeMap<String, String>) -> ThemePalette {
         "--interactive-muted",
     ]);
     let window_bg = bg_tertiary.or(bg_primary).or(bg_secondary);
+    let tokens = vars
+        .iter()
+        .filter_map(|(name, value)| {
+            let ([.., alpha], [r, g, b]) = parse_css_color(&resolve_css_vars(&vars, value, 8))?;
+            let [r, g, b, a] = [r, g, b, alpha].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+            Some((name.strip_prefix("--")?.to_owned(), u32::from_be_bytes([r, g, b, a])))
+        })
+        .collect();
     ThemePalette {
         bg_rgb: window_bg.map(|(_, rgb)| rgb),
         bg_primary_rgb: bg_primary.map(|(_, rgb)| rgb),
@@ -1088,6 +1174,7 @@ fn palette_from_vars(vars: BTreeMap<String, String>) -> ThemePalette {
         accent_rgb: accent.map(|(_, rgb)| rgb),
         text_rgb: text.map(|(_, rgb)| rgb),
         muted_rgb: muted.map(|(_, rgb)| rgb),
+        tokens,
     }
 }
 
@@ -1146,6 +1233,7 @@ pub fn start_watcher() {
             if next != last {
                 last = next;
                 reload_themes();
+                sync_online_themes_async();
             }
         }
     });
@@ -1308,6 +1396,29 @@ mod tests {
         assert!(!active_css(true).contains("--local"));
         assert!(!active_css(false).contains("--online"));
         assert!(active_css(false).contains("--local"));
+
+        set_activation_mode(local, "always");
+        assert_eq!(activation_mode(local), "always");
+        set_activation_mode(local, "dark");
+
+        let imported = "https://example.com/imported.css";
+        ONLINE_CACHE
+            .write()
+            .unwrap()
+            .insert(imported.to_owned(), ":root { --imported: 1; }".to_owned());
+        write_theme(
+            "local",
+            &format!(
+                "/* @import url(https://example.com/off.css); */\n@import url('{imported}');\n:root {{ --local: 1; }}"
+            ),
+        )
+        .unwrap();
+        let css = active_css(false);
+        assert!(css.find("--imported").unwrap() < css.find("--local").unwrap());
+        assert!(synced_urls().contains(imported));
+        assert!(!synced_urls().contains("https://example.com/off.css"));
+        assert_eq!(declared_mode("/* a */\n@light;\n.x {}"), Some("light"));
+        assert_eq!(declared_mode("@lightbox {}"), None);
 
         set_theme_enabled(url, true);
         remove_theme_link(url);

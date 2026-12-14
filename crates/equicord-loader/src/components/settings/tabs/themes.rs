@@ -1,10 +1,10 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, c_void};
 use std::sync::{Arc, Mutex};
 
 use super::plugins::halves;
 use crate::api::{settings_model, styles};
 use crate::components::artwork;
-use crate::components::gpui::{self, Div, Gpui, SharedString};
+use crate::components::gpui::{self, Div, Gpui, MenuMark, SharedString};
 use crate::plugin_api::notifications;
 
 const CARD_SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
@@ -21,6 +21,8 @@ const DELETE_RED: [f32; 4] = [0.99, 0.72, 0.62, 1.0];
 
 static NEW_LINK: Mutex<String> = Mutex::new(String::new());
 static ARMED_DELETE: Mutex<Option<String>> = Mutex::new(None);
+static OPEN_MENU: Mutex<Option<String>> = Mutex::new(None);
+const MODES: [(&str, &str); 3] = [("always", "Always on"), ("light", "Light only"), ("dark", "Dark only")];
 type ThemeCards = Arc<[styles::ThemeMeta]>;
 static RENDER_CACHE: Mutex<Option<(u64, ThemeCards)>> = Mutex::new(None);
 
@@ -91,6 +93,42 @@ fn delete_theme(token: &'static str) {
     } else {
         *armed = Some(file.to_owned());
     }
+}
+
+fn toggle_menu(token: &'static str) {
+    let file = strip_prefix_token(token);
+    let mut open = OPEN_MENU.lock().unwrap_or_else(|e| e.into_inner());
+    *open = (open.as_deref() != Some(file)).then(|| file.to_owned());
+}
+
+fn dismiss_menu(app: *mut c_void) {
+    *OPEN_MENU.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    Gpui::notify_current_view(app);
+}
+
+fn set_mode(token: &'static str) {
+    if let Some((mode, file)) = strip_prefix_token(token).split_once('\x1f') {
+        styles::set_activation_mode(file, mode);
+    }
+    *OPEN_MENU.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn activation_menu(g: &Gpui, cell: Div, file: &str) -> Div {
+    g.begin_menu_navigation();
+    let mut panel = g.menu_panel(160.0);
+    for (mode, label) in MODES {
+        let Ok(id) = gpui::interned(&format!("th-mode\x1f{mode}\x1f{file}")) else {
+            continue;
+        };
+        let mark = MenuMark::Radio(styles::activation_mode(file) == mode);
+        panel = g.child(panel, g.menu_row(id, label, mark, false, set_mode));
+    }
+    let layer = g.style(panel, |style| {
+        style.put(style.layout.position, 1u8);
+        style.px::<1>(style.layout.inset, 32.0);
+        style.px::<1>(style.layout.inset + 8, 0.0);
+    });
+    g.deferred_overlay(cell, layer, Some(dismiss_menu))
 }
 
 pub(super) fn add_theme_url(url: &str) -> Result<(), String> {
@@ -219,6 +257,25 @@ fn theme_card(g: &Gpui, meta: &styles::ThemeMeta) -> Div {
         });
         controls = g.child(controls, trash);
     }
+    if let Ok(id) = gpui::interned(&format!("th-menu\x1f{}", meta.file)) {
+        let cog = g.slot_icon_button(
+            id,
+            "Theme activation",
+            "icons/Settings.svg",
+            24.0,
+            16.0,
+            4.0,
+            CARD_MUTED,
+            CARD_TEXT,
+            None,
+            toggle_menu,
+        );
+        let mut cell = g.child(g.div(), cog);
+        if OPEN_MENU.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(meta.file.as_str()) {
+            cell = activation_menu(g, cell, &meta.file);
+        }
+        controls = g.child(controls, cell);
+    }
     let controls = g.child(controls, switch);
     let header = g.style(row(g, 8.0, SPACE_BETWEEN), |style| {
         style.px::<1>(style.layout.size + 8, 24.0);
@@ -226,8 +283,19 @@ fn theme_card(g: &Gpui, meta: &styles::ThemeMeta) -> Div {
     let header = g.child(g.child(header, title), controls);
 
     let mut details = g.stack(0.0);
-    if meta.author != "Unknown" {
-        let byline = g.style(g.text(&format!("By {}", meta.author), 13.0, 0.0, CARD_MUTED), |style| {
+    let mode = styles::activation_mode(&meta.file);
+    let byline: Vec<String> = (meta.author != "Unknown")
+        .then(|| format!("By {}", meta.author))
+        .into_iter()
+        .chain(
+            MODES[1..]
+                .iter()
+                .filter(|(id, _)| *id == mode)
+                .map(|&(_, label)| label.to_owned()),
+        )
+        .collect();
+    if !byline.is_empty() {
+        let byline = g.style(g.text(&byline.join(" \u{b7} "), 13.0, 0.0, CARD_MUTED), |style| {
             style.put(style.layout.white_space, 1u8);
             style.px::<1>(style.layout.line_height, 16.25);
         });

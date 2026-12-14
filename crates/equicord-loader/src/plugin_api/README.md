@@ -18,8 +18,7 @@
   - hover pause and the close button of a card do not work on Windows
 
 - Themes
-  - only the colour variables of a theme are applied
-  - the Themes tab has no activation menu, so modes come from synced or imported settings
+  - fonts and background images are not applied
 
 ### In Progress
 

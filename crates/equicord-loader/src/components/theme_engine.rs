@@ -10,8 +10,8 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 
@@ -98,6 +98,7 @@ pub struct ThemeEngineTargets {
 static CURRENT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static WRAPPER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SCOPES: AtomicUsize = AtomicUsize::new(0);
+static TOKEN_NAMES: OnceLock<Vec<String>> = OnceLock::new();
 static BASE_PALETTE_FOR_THEME: AtomicUsize = AtomicUsize::new(0);
 static PALETTE_MIX: AtomicUsize = AtomicUsize::new(0);
 static STATIC_THEME_SIZE: AtomicUsize = AtomicUsize::new(ThemeLayout::default_dev().static_theme_size);
@@ -523,6 +524,43 @@ pub fn locate_palette_mix(image: &Image) -> Result<(usize, usize, ThemeLayout), 
     Err("could not resolve base_palette_for_theme and Palette::mix from theme_mix.rs".to_owned())
 }
 
+// Phoenix keeps its design token names in a sorted table with one name per palette slot.
+pub fn locate_token_names(image: &Image, count: usize) -> Result<Vec<String>, String> {
+    const KNOWN: &str = "background-base-lowest";
+    let token = |slot: usize| {
+        let at = image.read_uint(slot, 8)?;
+        let len = image.read_uint(slot + 8, 8).filter(|len| (1..=64).contains(len))?;
+        std::str::from_utf8(image.read(at, len)?)
+            .ok()
+            .filter(|name| name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-')))
+    };
+    for slot in image
+        .find(KNOWN.as_bytes())
+        .into_iter()
+        .flat_map(|at| image.pointer_refs(at))
+    {
+        if token(slot) != Some(KNOWN) {
+            continue;
+        }
+        let (mut first, mut last) = (slot, slot);
+        while token(first - 16).is_some_and(|previous| Some(previous) < token(first)) {
+            first -= 16;
+        }
+        while token(last + 16) > token(last) {
+            last += 16;
+        }
+        // macOS has one more word after its colours than there are names.
+        if count.checked_sub((last - first) / 16 + 1).is_some_and(|rest| rest <= 1) {
+            return Ok((first..=last)
+                .step_by(16)
+                .filter_map(token)
+                .map(str::to_owned)
+                .collect());
+        }
+    }
+    Err(format!("no table of {count} design token names"))
+}
+
 fn read_u32_at(bytes: &[u8], byte_offset: usize) -> u32 {
     u32::from_ne_bytes([
         bytes[byte_offset],
@@ -567,11 +605,18 @@ fn lerp_rgba_rgb(orig: u32, target_rgb: [f32; 3], t: f32) -> u32 {
 }
 
 fn rebuild_static(
-    orig_is_light: bool,
+    orig_base: u8,
     layout: ThemeLayout,
+    token_names: &[String],
     base_palette_fn: impl Fn(u8) -> *const u8,
 ) -> Option<(Vec<u64>, u8)> {
+    let orig_is_light = orig_base == 1;
     let pal = styles::active_palette_for_mode(orig_is_light);
+    let tokens: Vec<(usize, u32)> = pal
+        .tokens
+        .iter()
+        .filter_map(|(name, rgba)| Some((token_names.binary_search(name).ok()?, *rgba)))
+        .collect();
     let has_colors = pal.bg_primary_rgb.is_some()
         || pal.bg_secondary_rgb.is_some()
         || pal.bg_tertiary_rgb.is_some()
@@ -581,7 +626,7 @@ fn rebuild_static(
         || pal.accent_rgb.is_some()
         || pal.text_rgb.is_some()
         || pal.muted_rgb.is_some();
-    if !has_colors {
+    if !has_colors && tokens.is_empty() {
         return None;
     }
 
@@ -605,7 +650,11 @@ fn rebuild_static(
         .or(pal.bg_primary_rgb)
         .unwrap_or(primary_rgb);
     let luma = 0.2126 * primary_rgb[0] + 0.7152 * primary_rgb[1] + 0.0722 * primary_rgb[2];
-    let base_theme: u8 = if luma > 0.52 {
+    let has_background =
+        pal.bg_primary_rgb.is_some() || pal.bg_secondary_rgb.is_some() || pal.bg_tertiary_rgb.is_some();
+    let base_theme: u8 = if !has_background {
+        orig_base
+    } else if luma > 0.52 {
         1 // Light
     } else if luma < 0.14 {
         2 // Onyx / rich dark base so dark themes (e.g. ClientTheme dark red) stay deep, not washed out
@@ -627,7 +676,7 @@ fn rebuild_static(
     let color_count = layout.color_count();
 
     // 1. Run Phoenix's native OKLab `Palette::mix(&base_palette, &mix_spec)` when background colors are provided.
-    if pal.bg_primary_rgb.is_some() || pal.bg_secondary_rgb.is_some() || pal.bg_tertiary_rgb.is_some() {
+    if has_background {
         let (primary_pct, secondary_pct) = if luma < 0.20 { (175.0, 195.0) } else { (120.0, 140.0) };
         let spec = MixSpec {
             mode: 1,
@@ -783,6 +832,20 @@ fn rebuild_static(
         }
     }
 
+    // The table order is assumed to be the palette order, white and black show whether it still is.
+    let holds = |name: &str, rgba: u32| {
+        token_names
+            .binary_search_by(|token| token.as_str().cmp(name))
+            .is_ok_and(|i| read_u32_at(base_palette_bytes, i * 4) == rgba)
+    };
+    if holds("white", 0xffff_ffff) && holds("black", 0x0000_00ff) {
+        for (i, rgba) in tokens {
+            // Opaque surfaces stay opaque, there is nothing drawn behind them to show through.
+            let solid = read_u32_at(base_palette_bytes, i * 4) & 0xff == 0xff;
+            write_u32_at(custom_palette, i * 4, if solid { rgba | 0xff } else { rgba });
+        }
+    }
+
     Some((custom_static, base_theme))
 }
 
@@ -841,9 +904,12 @@ fn rebuild_theme(orig: *const ManaTheme, orig_is_light: bool) -> *mut ManaTheme 
     let layout = current_layout();
     // SAFETY: `base_palette_for_theme` returns a `&'static Palette` inside `StaticTheme` for `0..=3`.
     let base_palette_fn: unsafe extern "C" fn(u8) -> *const u8 = unsafe { core::mem::transmute(base_fn_addr) };
+    // SAFETY: `orig` is null or the live `&ManaTheme` returned by the trampoline.
+    let orig_base = unsafe { orig.as_ref() }.map_or(u8::from(orig_is_light), |o| o.base_theme);
+    let token_names = TOKEN_NAMES.get().map_or(&[][..], Vec::as_slice);
     // SAFETY: caller ensures `base_palette_for_theme` accepts `u8` base enum `0..=3`.
     let Some((custom_static, base_theme)) =
-        rebuild_static(orig_is_light, layout, |base| unsafe { base_palette_fn(base) })
+        rebuild_static(orig_base, layout, token_names, |base| unsafe { base_palette_fn(base) })
     else {
         return core::ptr::null_mut();
     };
@@ -1103,7 +1169,7 @@ fn themed(orig: *const ManaTheme) -> *const ManaTheme {
 }
 
 fn on_setting_change(key: &str) {
-    if key == styles::ENABLED_THEME_LINKS_KEY || key == styles::THEME_LINKS_KEY {
+    if key == styles::ENABLED_THEMES_KEY || key == styles::ENABLED_THEME_LINKS_KEY || key == styles::THEME_LINKS_KEY {
         styles::sync_online_themes_async();
     }
 }
@@ -1141,6 +1207,10 @@ pub fn install(image: &Image) -> String {
                 targets.layout.palette_offset,
                 targets.layout.palette_size,
             );
+            match locate_token_names(image, targets.layout.color_count()) {
+                Ok(names) => _ = TOKEN_NAMES.set(names),
+                Err(err) => msg.push_str(&format!(" - tokens off: {err}")),
+            }
             msg.push_str(
                 &match locate_wrapper(image, targets.mana_theme_current).and_then(|found| {
                     let Some((wrapper, scopes)) = found else {
@@ -1311,11 +1381,47 @@ mod tests {
     }
 
     #[test]
+    fn theme_tokens_land_in_their_slots() {
+        let _lock = crate::api::settings_model::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("eq-theme-token-test-{}", std::process::id()));
+        // SAFETY: the test holds LOCK, so no other test uses the variable.
+        unsafe { std::env::set_var("EQUICORD_HOME", &tmp) };
+        styles::register_style(
+            "ThemeTokenTest",
+            "main",
+            ":root { --raised: #112233; --veil: rgba(1, 2, 3, 0.2); --solid: rgba(4, 5, 6, 0.2); --unknown: #fff; }",
+        )
+        .unwrap();
+        PALETTE_MIX.store(fake_palette_mix_addr(), Ordering::Relaxed);
+        let names = ["black", "raised", "solid", "veil", "white"].map(str::to_owned);
+        let layout = CANARY_LAYOUT;
+        let mut base = make_fake_static(layout, 0x7777_77ff);
+        let palette = &mut words_bytes_mut(&mut base, layout.static_theme_size)[layout.palette_offset..];
+        for (slot, rgba) in [(0, 0x0000_00ff), (3, 0x7777_7780), (4, 0xffff_ffff)] {
+            write_u32_at(palette, slot * 4, rgba);
+        }
+        let at = base.as_ptr().cast::<u8>().wrapping_add(layout.palette_offset);
+        let (built, base_theme) = rebuild_static(0, layout, &names, |_| at).unwrap();
+        let built = &words_bytes(&built, layout.static_theme_size)[layout.palette_offset..];
+        assert_eq!(base_theme, 0);
+        assert_eq!(read_u32_at(built, 4), 0x1122_33ff);
+        assert_eq!(read_u32_at(built, 8), 0x0405_06ff);
+        assert_eq!(read_u32_at(built, 12), 0x0102_0333);
+        assert_eq!(read_u32_at(built, 16), 0xffff_ffff);
+        styles::clear_owner("ThemeTokenTest");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn locates_theme_engine_hooks_macho() {
         let Some((_mem, image)) = crate::utils::image::testing::load("EQUICORD_TEST_MACHO") else {
             return;
         };
         let targets = locate_theme_engine(&image).expect("theme engine targets");
+        let names = locate_token_names(&image, targets.layout.color_count()).expect("design token names");
+        assert!(names.is_sorted() && names.iter().any(|name| name == "white"));
         assert!(targets.mana_theme_current > image.base);
         assert!(targets.base_palette_for_theme > image.base);
         assert!(targets.palette_mix > image.base);
@@ -1341,6 +1447,9 @@ mod tests {
                 continue;
             };
             let targets = locate_theme_engine(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
+            let names = locate_token_names(&image, targets.layout.color_count())
+                .unwrap_or_else(|err| panic!("{variable}: {err}"));
+            assert!(names.is_sorted() && names.iter().any(|name| name == "white"));
             let mut pins = Pins::open(&image, "theme_engine");
             pins.address("mana_theme_current", targets.mana_theme_current);
             pins.address("base_palette_for_theme", targets.base_palette_for_theme);
