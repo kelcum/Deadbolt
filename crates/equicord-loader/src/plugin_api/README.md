@@ -26,7 +26,7 @@
 
 - SurfaceClasses by Benjii
 
-### Needs Chcked
+### Needs Tested
 
 - ChatButtons
   - action row on Linux and macOS
@@ -34,13 +34,16 @@
   - hover pause
   - clicking a desktop notification
   - Linux and macOS
+- DataStore
+- Settings
+- SettingsSync
+
+### Needs Chcked
+
 - UserSettings
 - MessageDecorations
 - MessagePopover
 - ProfileSections
-- DataStore
-- Settings
-- SettingsSync
 
 ### Not Ported
 
