@@ -9,6 +9,7 @@
 //! with compact native Mana buttons placed directly beside Mute/Deafen/Settings.
 
 use core::ffi::c_void;
+use std::cell::Cell;
 use std::collections::BTreeSet;
 #[cfg(target_os = "macos")]
 use std::collections::HashMap;
@@ -22,7 +23,7 @@ use std::time::Instant;
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 use serde_json::{Value, json};
 
-use crate::api::settings_model;
+use crate::api::{ARC_TAG, settings_model};
 use crate::components::gpui::{self, Div, Gpui};
 use crate::utils::arm64::{self, Ins};
 #[cfg(target_os = "macos")]
@@ -32,6 +33,8 @@ use crate::utils::image::{Callees, Image};
 static USER_AREA_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CONTROL_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static CHILD_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static SETTINGS_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static TOOLTIP_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static MUTE: AtomicUsize = AtomicUsize::new(0);
 static INLINE: OnceLock<Inline> = OnceLock::new();
 static DANGER_OFFSET: AtomicUsize = AtomicUsize::new(0);
@@ -69,6 +72,9 @@ static SPOTIFY_POLLER_STARTED: AtomicBool = AtomicBool::new(false);
 static SPOTIFY_STATE: Mutex<Option<MusicPlayerState>> = Mutex::new(None);
 static EXTERNAL_MUSIC_STATE: Mutex<Option<MusicPlayerState>> = Mutex::new(None);
 static LYRICS_STATE: Mutex<Option<MusicLyricsState>> = Mutex::new(None);
+thread_local! {
+    static BARE_BUTTON: Cell<bool> = const { Cell::new(false) };
+}
 #[cfg(target_os = "macos")]
 const MOST_CACHED_ARTWORK: usize = 64;
 #[cfg(target_os = "macos")]
@@ -526,6 +532,46 @@ fn locate_danger(image: &Image, control: usize) -> Result<usize, String> {
         ));
     };
     Ok(danger)
+}
+
+// The settings button and the account control each set one tooltip, with a setter that allocates it and then
+// calls `make_mut`.
+fn locate_tooltips(image: &Image, inline: Inline) -> Result<(usize, usize), String> {
+    let builders = functions_referencing(image, b"user-panel-settings");
+    let [settings] = builders.iter().copied().collect::<Vec<_>>()[..] else {
+        return Err(format!(
+            "the settings button builder not unique ({} matches)",
+            builders.len()
+        ));
+    };
+    let control = image.callees(inline.control, Callees::CODE_CALLS);
+    let calls = image.callees(settings, Callees::CODE_CALLS);
+    let found: BTreeSet<usize> = calls
+        .iter()
+        .copied()
+        .filter(|&target| {
+            control.iter().filter(|&&call| call == target).count() == 1
+                && calls.iter().filter(|&&call| call == target).count() == 1
+        })
+        .filter(|&target| {
+            let inner = image.callees(target, Callees::CODE_CALLS);
+            inner
+                .iter()
+                .take(3)
+                .skip(1)
+                .any(|&call| match image.calls_in(call, call + 5)[..] {
+                    [(at, thunked)] if at == call => thunked == inline.make_mut,
+                    _ => call == inline.make_mut,
+                })
+        })
+        .collect();
+    let [tooltip] = found.iter().copied().collect::<Vec<_>>()[..] else {
+        return Err(format!(
+            "the account buttons' tooltip setter not unique ({} matches)",
+            found.len()
+        ));
+    };
+    Ok((settings, tooltip))
 }
 
 // ---------------------------------------------------------------------------
@@ -1486,6 +1532,11 @@ fn short_label(entry: &crate::plugin_api::extensions::ExtensionEntry, max_chars:
     }
 }
 
+fn tooltips_removed() -> bool {
+    settings_model::get_or("plugins.Declutter.enabled", false)
+        && settings_model::get_or("plugins.Declutter.removeButtonTooltips", false)
+}
+
 fn user_area_row(g: &Gpui) -> Option<Div> {
     let entries = crate::plugin_api::extensions::visible_by_priority("user_area");
     if entries.is_empty() {
@@ -1529,9 +1580,7 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
     let disabled = entry.meta["disabled"].as_bool().unwrap_or(false);
     let click: fn(&'static str) = if disabled { |_| {} } else { on_user_area_click };
     let btn = if let (Some(icon_path), false) = (icon, show_label) {
-        let tooltip = if settings_model::get_or("plugins.Declutter.enabled", false)
-            && settings_model::get_or("plugins.Declutter.removeButtonTooltips", false)
-        {
+        let tooltip = if tooltips_removed() {
             String::new()
         } else {
             short_label(entry, 32)
@@ -1542,6 +1591,10 @@ fn user_area_button(g: &Gpui, entry: &crate::plugin_api::extensions::ExtensionEn
             let (h, s, l, a) = crate::components::theme_engine::rgba_u32_to_hsl(danger);
             let red = [h / 360.0, s, l, f32::from(a) / 255.0];
             (red, red)
+        } else if entry.meta["orangeGlow"].as_bool() == Some(true) {
+            // Discord's warning color, the account row's theme pick has no orange.
+            let orange = [40.0 / 360.0, 0.86, 0.57, 1.0];
+            (orange, orange)
         } else {
             (color, hover)
         };
@@ -1741,7 +1794,9 @@ extern "C-unwind" fn control_detour(index: usize, a: usize, b: usize, c: usize) 
             Ordering::Relaxed,
         );
     }
+    BARE_BUTTON.set(tooltips_removed());
     let control = original(index, a, b, c);
+    BARE_BUTTON.set(false);
     if index as u8 == 0 {
         MUTE.store(control, Ordering::Release);
     }
@@ -1760,6 +1815,49 @@ extern "C-unwind" fn child_detour(mut parent: usize, child: usize) -> usize {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| add_plugin_buttons(&mut parent)));
     }
     original(parent, child)
+}
+
+extern "C-unwind" fn settings_detour(a: usize, b: usize, c: usize, d: usize) -> usize {
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(usize, usize, usize, usize) -> usize =
+        unsafe { core::mem::transmute(SETTINGS_TRAMP.load(Ordering::Acquire)) };
+    BARE_BUTTON.set(tooltips_removed());
+    let button = original(a, b, c, d);
+    BARE_BUTTON.set(false);
+    button
+}
+
+extern "C-unwind" fn tooltip_detour(element: usize, text: *const [usize; 3], a: usize, b: usize, c: usize) -> usize {
+    if BARE_BUTTON.get() {
+        // SAFETY: the text is moved in. Both builders gave a copy of it to the button's label first, so
+        // giving up this owner of an `Arc<str>` never leaves it without one.
+        unsafe {
+            let words = text.read();
+            if words[0] as u8 == ARC_TAG {
+                AtomicUsize::from_ptr(words[1] as *mut usize).fetch_sub(1, Ordering::Release);
+            }
+        }
+        return element;
+    }
+    // SAFETY: set before the entry is patched.
+    let original: extern "C-unwind" fn(usize, *const [usize; 3], usize, usize, usize) -> usize =
+        unsafe { core::mem::transmute(TOOLTIP_TRAMP.load(Ordering::Acquire)) };
+    original(element, text, a, b, c)
+}
+
+fn install_tooltips(image: &Image, inline: Inline) -> Result<(), String> {
+    use crate::utils::arguments::forwards;
+    let (settings, tooltip) = locate_tooltips(image, inline)?;
+    forwards(image, settings, 4).map_err(|refusal| refusal.describe("the settings button"))?;
+    forwards(image, tooltip, 5).map_err(|refusal| refusal.describe("the tooltip setter"))?;
+    let hooks = [
+        (settings, settings_detour as *const () as usize, &SETTINGS_TRAMP),
+        (tooltip, tooltip_detour as *const () as usize, &TOOLTIP_TRAMP),
+    ];
+    // SAFETY: `settings` builds the settings button and returns its element, `tooltip` takes an element, a moved
+    // `SharedString` and three more words and returns the element, and each detour forwards them.
+    unsafe { crate::utils::hook::Hook::install_all(&hooks) }
+        .map_err(|(at, err)| format!("tooltip hook at {:#x} failed: {err}", at - image.base))
 }
 
 fn inline_targets(image: &Image) -> Result<Inline, String> {
@@ -1938,8 +2036,11 @@ pub fn install(image: &Image) -> String {
                     }
                     Err(err) => format!(", {err}"),
                 };
+                let tooltips = install_tooltips(image, inline)
+                    .err()
+                    .map_or_else(String::new, |err| format!(", {err}"));
                 format!(
-                    ", plugin buttons in the account row at {:#x}{danger}",
+                    ", plugin buttons in the account row at {:#x}{danger}{tooltips}",
                     inline.child - image.base
                 )
             }
@@ -2056,6 +2157,10 @@ mod tests {
                     let danger =
                         locate_danger(&image, inline.control).unwrap_or_else(|err| panic!("{variable}: {err}"));
                     pins.pin("danger_color_offset", Offset(danger));
+                    let (settings, tooltip) =
+                        locate_tooltips(&image, inline).unwrap_or_else(|err| panic!("{variable}: {err}"));
+                    pins.address("settings_button", settings);
+                    pins.address("tooltip", tooltip);
                 }
             }
         }
@@ -2089,6 +2194,17 @@ mod tests {
                     );
                     assert_eq!(
                         crate::utils::arguments::forwards(&image, inline.child, 2),
+                        Ok(()),
+                        "{variable}"
+                    );
+                    let (settings, tooltip) = locate_tooltips(&image, inline).unwrap();
+                    assert_eq!(
+                        crate::utils::arguments::forwards(&image, settings, 4),
+                        Ok(()),
+                        "{variable}"
+                    );
+                    assert_eq!(
+                        crate::utils::arguments::forwards(&image, tooltip, 5),
                         Ok(()),
                         "{variable}"
                     );

@@ -5,10 +5,6 @@
   - tile shape and colour on hover and when selected on arm64
   - Questify: selected state, Queue All Quests in the right click menu
 
-- UserArea
-  - orangeGlow (not confirmed)
-  - Declutter removeButtonTooltips: mute, deafen and settings keep their tooltips
-
 - ChatButtons
   - chat: "any" (isAnyChat) shows in every composer
   - Vencord Buttons submenu in the textarea context menu (not showing yet)
@@ -26,6 +22,9 @@
 
 ### Needs Tested
 
+- UserArea
+  - orangeGlow
+  - removeButtonTooltips on Linux and macOS
 - ChatButtons
   - action row on Linux and macOS
 - Notifications

@@ -687,7 +687,7 @@ declare namespace Equicord {
         location?: "headerbar" | "channeltoolbar";
         /** chatBox: only the main chat ("main"), or the main chat and the thread sidebar ("any"). Every composer when unset. */
         chat?: "main" | "any";
-        /** userArea: the danger color Phoenix gives the icon of a muted or deafened button. Phoenix has no orange one, orangeGlow is ignored. */
+        /** userArea: colors the icon like a muted button (redGlow) or in Discord's warning orange (orangeGlow). */
         redGlow?: boolean;
         orangeGlow?: boolean;
         disabled?: boolean;
