@@ -34,9 +34,6 @@
   - hover pause
   - clicking a desktop notification
   - Linux and macOS
-- DataStore
-- Settings
-- SettingsSync
 
 ### Needs Chcked
 
