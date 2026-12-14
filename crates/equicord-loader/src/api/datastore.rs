@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use crate::{home, log};
 
 const MAX_STORE_BYTES: usize = 16 << 20;
+// Starts a key that is not a string, its JSON follows.
+const TYPED_KEY: char = '\u{1}';
 
 static CACHE: OnceLock<RwLock<HashMap<PathBuf, BTreeMap<String, Value>>>> = OnceLock::new();
 static KEPT_PATHS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
@@ -342,14 +344,6 @@ pub fn get(store: Option<&str>, key: &str) -> Option<Value> {
     read_store(store, |map| map.get(key).cloned())
 }
 
-pub fn get_many(store: Option<&str>, keys: &[String]) -> Vec<Value> {
-    read_store(store, |map| {
-        keys.iter()
-            .map(|k| map.get(k).cloned().unwrap_or(Value::Null))
-            .collect()
-    })
-}
-
 pub fn set(store: Option<&str>, key: String, value: Value) -> Result<(), String> {
     mutate_store(store, |map| {
         if map.get(&key) == Some(&value) {
@@ -416,20 +410,19 @@ pub fn entries(store: Option<&str>) -> Vec<(String, Value)> {
 // Wire format matching original Equicord's DataStore.entries() (`[[key, value], ...]`)
 // for Cloud Sync v2 (`dataStore` key) and Backup/Restore.
 pub fn export_entries() -> Value {
-    let pairs: Vec<Value> = entries(None).into_iter().map(|(k, v)| json!([k, v])).collect();
+    let pairs: Vec<Value> = entries(None)
+        .into_iter()
+        .map(|(k, v)| {
+            match k
+                .strip_prefix(TYPED_KEY)
+                .and_then(|typed| serde_json::from_str::<Value>(typed).ok())
+            {
+                Some(key) => json!([key, v]),
+                None => json!([k, v]),
+            }
+        })
+        .collect();
     Value::Array(pairs)
-}
-
-pub fn replace_all(store: Option<&str>, entries: Vec<(String, Value)>) -> Result<(), String> {
-    mutate_store_sync(store, |map| {
-        let next: BTreeMap<String, Value> = entries.into_iter().collect();
-        if *map == next {
-            (false, ())
-        } else {
-            *map = next;
-            (true, ())
-        }
-    })
 }
 
 pub fn import_entries(value: &Value) -> Result<usize, String> {
@@ -440,13 +433,21 @@ pub fn import_entries(value: &Value) -> Result<usize, String> {
     for item in list {
         if let Some(pair) = item.as_array()
             && pair.len() >= 2
-            && let Some(key) = pair[0].as_str()
         {
-            pairs.push((key.to_owned(), pair[1].clone()));
+            let key = match &pair[0] {
+                Value::String(key) => key.clone(),
+                Value::Null | Value::Bool(_) => continue,
+                typed => format!("{TYPED_KEY}{typed}"),
+            };
+            pairs.push((key, pair[1].clone()));
         }
     }
     let count = pairs.len();
-    replace_all(None, pairs)?;
+    mutate_store_sync(None, |map| {
+        let before = map.clone();
+        map.extend(pairs);
+        (*map != before, ())
+    })?;
     Ok(count)
 }
 
@@ -464,15 +465,6 @@ pub fn dispatch(store: Option<&str>, op: &str, payload: &Value) -> Result<Value,
             let key = payload["key"].as_str().ok_or("dataStore.set expects a key")?;
             set(store, key.to_owned(), payload["value"].clone())?;
             Ok(Value::Null)
-        }
-        "getMany" => {
-            let list: Vec<String> = payload["keys"]
-                .as_array()
-                .ok_or("dataStore.getMany expects keys array")?
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect();
-            Ok(Value::Array(get_many(store, &list)))
         }
         "setMany" => {
             let list = payload["entries"]
@@ -537,10 +529,6 @@ mod tests {
         assert_eq!(get(None, "alpha"), Some(json!({ "n": 42 })));
 
         set_many(None, vec![("b".into(), json!(true)), ("c".into(), json!("hi"))]).unwrap();
-        assert_eq!(
-            get_many(None, &["alpha".into(), "missing".into(), "c".into()]),
-            vec![json!({ "n": 42 }), Value::Null, json!("hi")]
-        );
         assert_eq!(keys(None), vec!["alpha", "b", "c"]);
 
         let exported = export_entries();

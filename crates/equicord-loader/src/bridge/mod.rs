@@ -566,9 +566,7 @@ pub fn start() {
         *slot = Some(sender);
     }
     settings_model::on_change(|key| {
-        if key.starts_with("plugins.") {
-            send_priority(Task::Setting(key.to_owned()));
-        }
+        send_priority(Task::Setting(key.to_owned()));
     });
     let spawned = std::thread::Builder::new()
         .name("equicord-js".to_owned())

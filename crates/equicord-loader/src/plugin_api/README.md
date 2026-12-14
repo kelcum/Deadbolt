@@ -38,17 +38,17 @@
 - MessageDecorations
 - MessagePopover
 - ProfileSections
+- DataStore
+- Settings
+- SettingsSync
 
 ### Not Ported
 
-- DataStore
-- MessageAccessories
-- MessageEvents
-- MessageUpdater
-- NicknameIcons
-- ProfileCollections
-- Settings
-- SettingsSync
-- Styles
 - Themes
+- MessageUpdater
+- MessageEvents
 - UserSettingDefinitions
+- ProfileCollections
+- NicknameIcons
+- MessageAccessories
+- Styles

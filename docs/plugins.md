@@ -145,6 +145,8 @@ There are no Flux stores to read, so the loader keeps its own copy of the client
 
 Changes inside a stored object or array, like `settings.store.words.push("x")`, are saved.
 
+`equicord.Settings`, `PlainSettings`, `SettingsStore` and the `migratePlugin...` functions are Equicord's `@api/Settings`. A key that is not in the definitions is stored too, as with `withPrivateSettings`. `equicord.settingsSync` is `@api/SettingsSync`: backups as text or files, and the cloud.
+
 Phoenix has no React, so `COMPONENT` does not exist. Most components in Equicord plugins are one of these:
 
 | The component | Use |

@@ -45,8 +45,13 @@ pub fn send(request: &str, done: impl FnOnce(Result<Response, String>) + Send + 
     }
     #[cfg(test)]
     {
-        if let Some(mock) = MOCK_REST.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            return done(mock(&request));
+        let mocked = MOCK_REST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .map(|mock| mock(&request));
+        if let Some(result) = mocked {
+            return done(result);
         }
     }
     #[cfg(any(windows, target_os = "macos"))]
@@ -78,8 +83,13 @@ fn fetch(request: &Value, body: Option<(Vec<u8>, &'static str)>, done: Done) {
     }
     #[cfg(test)]
     {
-        if let Some(mock) = MOCK_REST.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            return done(mock(request));
+        let mocked = MOCK_REST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .map(|mock| mock(request));
+        if let Some(result) = mocked {
+            return done(result);
         }
     }
     #[cfg(windows)]

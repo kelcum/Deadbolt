@@ -36,7 +36,7 @@ impl Literal {
         }
     }
 
-    fn accepts(self, value: &Value) -> bool {
+    pub fn accepts(self, value: &Value) -> bool {
         match self {
             Literal::Bool(_) => value.is_boolean(),
             Literal::Number(_) => value.is_number(),
@@ -155,6 +155,26 @@ pub static TOGGLES: [Toggle; 6] = [
         default: false,
     },
     CTRL_Q,
+];
+
+// The settings outside plugins that are not switches in TOGGLES.
+pub const CORE_KEYS: [(&str, Literal); 10] = [
+    ("enabledThemes", Literal::Custom("[]")),
+    ("themeLinks", Literal::Custom("[]")),
+    ("enabledThemeLinks", Literal::Custom("[]")),
+    ("themeNames", Literal::Custom("{}")),
+    ("plugins.favorites", Literal::Custom("[]")),
+    ("notifications.logLimit", Literal::Number(50.0)),
+    ("notifications.timeout", Literal::Number(5000.0)),
+    ("notifications.position", Literal::Text("bottom-right")),
+    ("notifications.useNative", Literal::Text("not-focused")),
+    ("notifications.missed", Literal::Bool(true)),
+];
+
+pub const CLOUD_KEYS: [(&str, Literal); 3] = [
+    ("cloud.url", Literal::Text("https://cloud.equicord.org/")),
+    ("cloud.authenticated", Literal::Bool(false)),
+    ("cloud.settingsSync", Literal::Bool(false)),
 ];
 
 static STORE: OnceLock<RwLock<BTreeMap<String, Value>>> = OnceLock::new();
@@ -302,6 +322,19 @@ pub(super) fn update(key: &str, change: impl FnOnce(Option<&Value>) -> Option<Va
         return;
     }
     values.insert(key.to_owned(), value);
+    let text = text_of(&values);
+    drop(values);
+    save_logged(&text);
+    drop(writer);
+    notify(key);
+}
+
+pub fn remove(key: &str) {
+    let writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Ok(mut values) = store().write() else { return };
+    if values.remove(key).is_none() {
+        return;
+    }
     let text = text_of(&values);
     drop(values);
     save_logged(&text);

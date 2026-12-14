@@ -6,11 +6,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::api::rest::{self, Response};
-use crate::api::settings_model::{self, Literal, TOGGLES};
+use crate::api::settings_model::{self, CORE_KEYS, Literal, TOGGLES};
 use crate::api::{datastore, gateway, local_net, styles};
 use crate::components::artwork;
 use crate::components::gpui::{Ask, Choice, Div, Gpui, SharedString};
-use crate::plugin_api::notifications;
+use crate::plugin_api::{notifications, settings};
 use crate::{home, log, plugins};
 
 const AUTHENTICATED: &str = "cloud.authenticated";
@@ -91,6 +91,9 @@ static AUTO_STARTED: AtomicBool = AtomicBool::new(false);
 static PUSH_GEN: AtomicU64 = AtomicU64::new(0);
 // Set from the click that turns integration on until its check of the account ends.
 static ENABLING: AtomicBool = AtomicBool::new(false);
+type Waiter = Box<dyn FnOnce(bool) + Send>;
+static WAITER: Mutex<Option<Waiter>> = Mutex::new(None);
+static APPLIED: AtomicBool = AtomicBool::new(false);
 static USER: Mutex<Option<String>> = Mutex::new(None);
 // Counts every click that turns integration off or changes the backend, so a
 // setup started before it cannot turn integration on afterwards.
@@ -103,9 +106,17 @@ fn report(status: String) {
     if let Ok(mut slot) = STATUS.lock() {
         *slot = Some(status.clone());
     }
+    notifications::show(status);
+    finish();
+}
+
+fn finish() {
     ENABLING.store(false, Ordering::Release);
     BUSY.store(false, Ordering::Release);
-    notifications::show(status);
+    let waiter = WAITER.lock().unwrap_or_else(|err| err.into_inner()).take();
+    if let Some(done) = waiter {
+        done(APPLIED.swap(false, Ordering::AcqRel));
+    }
 }
 
 fn begin() -> bool {
@@ -271,7 +282,7 @@ fn v1(base: &str) -> bool {
     state()["versions"][base] == "v1"
 }
 
-fn encode(bytes: &[u8]) -> String {
+pub fn encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let word = chunk
@@ -297,25 +308,12 @@ fn escape(text: &str) -> String {
         .collect()
 }
 
-fn extra_sync_keys() -> Vec<(String, Literal)> {
-    vec![
-        ("enabledThemes".to_owned(), Literal::Custom("[]")),
-        ("themeLinks".to_owned(), Literal::Custom("[]")),
-        ("plugins.favorites".to_owned(), Literal::Custom("[]")),
-        ("notifications.logLimit".to_owned(), Literal::Number(50.0)),
-        ("notifications.timeout".to_owned(), Literal::Number(5000.0)),
-        ("notifications.position".to_owned(), Literal::Text("bottom-right")),
-        ("notifications.useNative".to_owned(), Literal::Text("not-focused")),
-        ("notifications.missed".to_owned(), Literal::Bool(true)),
-    ]
-}
-
-fn keys() -> impl Iterator<Item = (String, Literal)> {
+fn keys(import: Option<&Value>) -> impl Iterator<Item = (String, Literal)> {
     TOGGLES
         .iter()
         .map(|t| (t.key.to_owned(), Literal::Bool(t.default)))
-        .chain(extra_sync_keys())
-        .chain(plugins::setting_keys())
+        .chain(CORE_KEYS.map(|(key, default)| (key.to_owned(), default)))
+        .chain(settings::plugin_keys(import))
 }
 
 fn json(response: &Response) -> Value {
@@ -497,8 +495,7 @@ fn sync_v2(
 
 fn connect(setup: usize) {
     if SETUP.load(Ordering::Acquire) != setup {
-        ENABLING.store(false, Ordering::Release);
-        return BUSY.store(false, Ordering::Release);
+        return finish();
     }
     settings_model::set(AUTHENTICATED, true);
     report("Cloud integration enabled.".to_owned());
@@ -707,7 +704,7 @@ fn push_v2(base: String, auth: String) {
             Download::Missing => json!({}),
             Download::Unreadable => return report("The cloud sent settings that could not be read.".to_owned()),
         };
-        merge(&mut settings, settings_model::export(keys())["settings"].take());
+        merge(&mut settings, settings_model::export(keys(None))["settings"].take());
         let mut uploads = vec![json!({
             "key": "settings",
             "value": encode(settings.to_string().as_bytes()),
@@ -763,7 +760,10 @@ fn push_v1(base: String, auth: String) {
         let Some(mut blob) = blob else {
             return report("The cloud sent settings that could not be read.".to_owned());
         };
-        merge(&mut blob["settings"], settings_model::export(keys())["settings"].take());
+        merge(
+            &mut blob["settings"],
+            settings_model::export(keys(None))["settings"].take(),
+        );
         let local_css = styles::get_quick_css();
         if !local_css.is_empty() {
             blob["quickCss"] = Value::from(local_css);
@@ -808,13 +808,15 @@ fn pull_v2(base: String, auth: String) {
             Download::Missing => {
                 let ds_count = apply_datastore_downloads(&response);
                 if ds_count > 0 {
+                    APPLIED.store(true, Ordering::Release);
                     format!("Imported {ds_count} DataStore entries from the cloud.")
                 } else {
                     "There are no settings in the cloud.".to_owned()
                 }
             }
-            Download::Settings(settings) => match settings_model::import(&settings, keys()) {
+            Download::Settings(settings) => match settings_model::import(&settings, keys(Some(&settings))) {
                 Ok(count) => {
+                    APPLIED.store(true, Ordering::Release);
                     let ds_count = apply_datastore_downloads(&response);
                     match ds_count {
                         0 => format!("Imported {count} settings from the cloud."),
@@ -847,7 +849,7 @@ fn pull_v1(base: String, auth: String) {
                 save(|state| state["written"] = Value::from(written));
             }
             APPLYING_PULL.store(true, Ordering::Release);
-            let res = settings_model::import(&settings, keys());
+            let res = settings_model::import(&settings, keys(Some(&settings)));
             if res.is_ok() {
                 if let Some(ds) = settings.get("dataStore") {
                     let _ = datastore::import_entries(ds);
@@ -857,6 +859,7 @@ fn pull_v1(base: String, auth: String) {
                 }
             }
             APPLYING_PULL.store(false, Ordering::Release);
+            APPLIED.store(res.is_ok(), Ordering::Release);
             report(match res {
                 Ok(count) => format!("Imported {count} settings from the cloud."),
                 Err(err) => format!("Import failed: {err}."),
@@ -917,12 +920,57 @@ pub fn status() -> Value {
     })
 }
 
-pub fn trigger_push() {
-    push();
+// done hears whether a pull applied anything, once the operation has ended. Another one running answers false at once.
+pub fn run(op: &str, done: impl FnOnce(bool) + Send + 'static) {
+    let start: fn() = match op {
+        "push" => push,
+        "pull" => pull,
+        "delete" => delete_settings,
+        "erase" => erase,
+        "authorize" => || enable(AUTHENTICATED, true),
+        "deauthorize" => || {
+            if begin() {
+                me(|id| {
+                    forget(&id);
+                    settings_model::set(AUTHENTICATED, false);
+                    finish();
+                });
+            }
+        },
+        _ => return done(false),
+    };
+    if BUSY.load(Ordering::Acquire) {
+        return done(false);
+    }
+    APPLIED.store(false, Ordering::Release);
+    *WAITER.lock().unwrap_or_else(|err| err.into_inner()) = Some(Box::new(done));
+    start();
+    if !BUSY.load(Ordering::Acquire) {
+        finish();
+    }
 }
 
-pub fn trigger_pull() {
-    pull();
+pub fn set_direction(direction: &str) -> Result<(), String> {
+    let named = Direction::named(direction).name();
+    if named != direction {
+        return Err("the direction is push, pull, both or manual".to_owned());
+    }
+    choose_direction(named);
+    Ok(())
+}
+
+// This account's cloud secret and user id.
+pub fn authorization(done: impl FnOnce(Option<(String, String)>) + Send + 'static) {
+    rest::send(r#"{"method":"GET","path":"/users/@me"}"#, move |result| {
+        let id = result
+            .ok()
+            .filter(|response| response.status == 200)
+            .and_then(|response| json(&response)["id"].as_str().map(str::to_owned));
+        done(id.and_then(|id| {
+            let secret = state()["secrets"][format!("{}:{id}", base())].as_str()?.to_owned();
+            Some((secret, id))
+        }));
+    });
 }
 
 fn delete_settings() {

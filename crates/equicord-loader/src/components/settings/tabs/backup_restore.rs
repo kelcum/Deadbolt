@@ -10,12 +10,12 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::api::settings_model::{self, Literal, TOGGLES};
+use crate::api::settings_model::{self, CLOUD_KEYS, CORE_KEYS, Literal, TOGGLES};
 use crate::api::{datastore, styles};
 use crate::components::gpui::{Div, Gpui, SharedString};
 use crate::log;
 use crate::patches::relaunch;
-use crate::plugin_api::notifications;
+use crate::plugin_api::{notifications, settings};
 use crate::plugins;
 
 #[cfg(windows)]
@@ -316,70 +316,68 @@ fn finish_import(imported: Result<(usize, usize), String>) {
 }
 
 #[derive(Clone, Copy)]
-enum Scope {
+pub(crate) enum Scope {
     All,
     Plugins,
+    Css,
+    DataStore,
 }
 
-fn extra_backup_keys(scope: Scope) -> Vec<(String, Literal)> {
-    match scope {
-        Scope::All => vec![
-            ("enabledThemes".to_owned(), Literal::Custom("[]")),
-            ("themeLinks".to_owned(), Literal::Custom("[]")),
-            ("enabledThemeLinks".to_owned(), Literal::Custom("[]")),
-            ("plugins.favorites".to_owned(), Literal::Custom("[]")),
-            ("notifications.logLimit".to_owned(), Literal::Number(50.0)),
-            ("notifications.timeout".to_owned(), Literal::Number(5000.0)),
-            ("notifications.position".to_owned(), Literal::Text("bottom-right")),
-            ("notifications.useNative".to_owned(), Literal::Text("not-focused")),
-            ("notifications.missed".to_owned(), Literal::Bool(true)),
-        ],
-        Scope::Plugins => Vec::new(),
+fn keys(scope: Scope, import: Option<&serde_json::Value>) -> Vec<(String, Literal)> {
+    let mut keys = Vec::new();
+    if matches!(scope, Scope::All) {
+        keys.extend(TOGGLES.iter().map(|t| (t.key.to_owned(), Literal::Bool(t.default))));
+        keys.extend(CORE_KEYS.map(|(key, default)| (key.to_owned(), default)));
+        keys.extend(CLOUD_KEYS.map(|(key, default)| (key.to_owned(), default)));
     }
+    if matches!(scope, Scope::All | Scope::Plugins) {
+        keys.extend(settings::plugin_keys(import));
+    }
+    keys
 }
 
-fn keys(scope: Scope) -> impl Iterator<Item = (String, Literal)> {
-    let toggles = match scope {
-        Scope::All => TOGGLES.as_slice(),
-        Scope::Plugins => &[],
-    };
-    toggles
-        .iter()
-        .map(|t| (t.key.to_owned(), Literal::Bool(t.default)))
-        .chain(extra_backup_keys(scope))
-        .chain(plugins::setting_keys())
-}
-
-fn import_json(json: serde_json::Value, scope: Scope) -> Result<(usize, usize), String> {
-    if matches!(scope, Scope::All)
+pub(crate) fn import_json(json: serde_json::Value, scope: Scope) -> Result<(usize, usize), String> {
+    if matches!(scope, Scope::All | Scope::DataStore)
         && let Some(ds) = json.get("dataStore")
         && !ds.is_array()
     {
         return Err("dataStore backup must be an array of [key, value] pairs".to_owned());
     }
-    let count = settings_model::import(&json, keys(scope)).map_err(|err| err.to_string())?;
+    match scope {
+        Scope::Css if json["quickCss"].as_str().is_none() => return Err("CSS missing".to_owned()),
+        Scope::DataStore if json.get("dataStore").is_none() => return Err("DataStore data missing".to_owned()),
+        _ => {}
+    }
+    let count = settings_model::import(&json, keys(scope, Some(&json))).map_err(|err| err.to_string())?;
     let mut extra = 0usize;
-    if matches!(scope, Scope::All) {
-        if let Some(ds) = json.get("dataStore") {
-            extra += datastore::import_entries(ds)?;
-        }
-        if let Some(css) = json.get("quickCss").and_then(|v| v.as_str()) {
-            styles::set_quick_css(css)?;
-            extra += 1;
-        }
+    if matches!(scope, Scope::All | Scope::DataStore)
+        && let Some(ds) = json.get("dataStore")
+    {
+        extra += datastore::import_entries(ds)?;
+    }
+    if matches!(scope, Scope::All | Scope::Css)
+        && let Some(css) = json.get("quickCss").and_then(|v| v.as_str())
+    {
+        styles::set_quick_css(css)?;
+        extra += 1;
     }
     Ok((count, extra))
 }
 
-fn build_export(scope: Scope) -> String {
-    let mut exported = settings_model::export(keys(scope));
-    if matches!(scope, Scope::All) {
+pub(crate) fn build_export(scope: Scope) -> String {
+    let mut exported = match scope {
+        Scope::All | Scope::Plugins => settings_model::export(keys(scope, None)),
+        Scope::Css | Scope::DataStore => serde_json::json!({}),
+    };
+    if matches!(scope, Scope::All | Scope::DataStore) {
         let ds = datastore::export_entries();
-        if ds.as_array().is_some_and(|arr| !arr.is_empty()) {
+        if matches!(scope, Scope::DataStore) || ds.as_array().is_some_and(|arr| !arr.is_empty()) {
             exported["dataStore"] = ds;
         }
+    }
+    if matches!(scope, Scope::All | Scope::Css) {
         let css = styles::get_quick_css();
-        if !css.is_empty() {
+        if matches!(scope, Scope::Css) || !css.is_empty() {
             exported["quickCss"] = serde_json::Value::from(css);
         }
     }
@@ -430,7 +428,7 @@ fn copy_backup_clipboard(_: &'static str) {
 }
 
 // Parsed JSON takes many times the file's size in memory.
-pub(super) const IMPORT_LIMIT: u64 = 8 << 20;
+pub(crate) const IMPORT_LIMIT: u64 = 8 << 20;
 
 // The dialogs pump messages, so they run off the GPUI thread.
 // Plugins covers the plugin settings, All adds the top-level toggles.
@@ -450,7 +448,7 @@ fn export_plugins(_: &'static str) {
     export_settings(Scope::Plugins);
 }
 
-fn import_settings(scope: Scope) {
+pub(crate) fn import_settings(scope: Scope) {
     std::thread::spawn(move || {
         let Some(path) = pick(None) else { return };
         let mut bytes = Vec::new();
@@ -466,7 +464,7 @@ fn import_settings(scope: Scope) {
     });
 }
 
-fn export_settings(scope: Scope) {
+pub(crate) fn export_settings(scope: Scope) {
     std::thread::spawn(move || {
         if let Err(unknown) = settings_model::known() {
             notifications::show_with_kind(report(unknown.to_owned()), 3);
@@ -475,6 +473,8 @@ fn export_settings(scope: Scope) {
         let name = match scope {
             Scope::All => "all",
             Scope::Plugins => "plugins",
+            Scope::Css => "css",
+            Scope::DataStore => "datastore",
         };
         let Some(path) = pick(Some(name)) else {
             return;
@@ -593,12 +593,12 @@ mod tests {
 
     #[test]
     fn only_the_all_scope_holds_the_top_level_toggles() {
-        let all: Vec<String> = keys(Scope::All).map(|(key, _)| key).collect();
-        let plugins: Vec<String> = keys(Scope::Plugins).map(|(key, _)| key).collect();
+        let all: Vec<String> = keys(Scope::All, None).into_iter().map(|(key, _)| key).collect();
+        let plugins: Vec<String> = keys(Scope::Plugins, None).into_iter().map(|(key, _)| key).collect();
         for toggle in &TOGGLES {
             assert!(all.iter().any(|key| key == toggle.key), "{}", toggle.key);
         }
-        let extra = extra_backup_keys(Scope::All).len();
+        let extra = CORE_KEYS.len() + CLOUD_KEYS.len();
         assert_eq!(all.len(), plugins.len() + TOGGLES.len() + extra);
         assert_eq!(all[TOGGLES.len() + extra..], plugins[..]);
     }

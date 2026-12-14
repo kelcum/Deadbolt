@@ -4912,7 +4912,7 @@ fn datastore_notifications_badges_and_cloud_apis_work_end_to_end() {
                 const leaked = await equicord.dataStore.get("isolated");
                 const log = equicord.notifications.getLog();
                 const badges = equicord.badges.get("100");
-                const cloud = equicord.cloud.status();
+                const cloud = equicord.settingsSync.status();
 
                 equicord.storage.set("snapshot", {
                     greeting: g,
@@ -7974,5 +7974,168 @@ equicord.definePlugin({
     assert_eq!(
         settings_model::value("plugins.NotificationTest.seen"),
         Some(json!("click close "))
+    );
+}
+
+#[test]
+fn settings_api_reads_writes_watches_and_migrates_like_equicord() {
+    let mut rig = Rig::new();
+    settings_model::put("plugins.TestOldName.enabled", json!(true));
+    settings_model::put("plugins.TestOldName.word", json!("kept"));
+    settings_model::put("plugins.TestNewName.old", json!(3));
+    settings_model::set("useQuickCss", true);
+    rig.load(
+        "TestNewName",
+        r#"
+        const { OptionType: T, Settings, SettingsStore } = equicord;
+        equicord.migratePluginSettings("TestMissing", "TestNothing");
+        equicord.migratePluginSetting("TestNewName", "count", "old");
+        equicord.migratePluginSettings("TestMoved", "TestOldName");
+        const settings = equicord.definePluginSettings({
+            count: { type: T.NUMBER, default: 1 },
+            words: { type: T.CUSTOM, default: [] },
+        });
+        const seen = [];
+        equicord.definePlugin({ settings, start() {
+            SettingsStore.addChangeListener("plugins.TestNewName.count", value => {
+                seen.push(value);
+                equicord.storage.set("seen", seen);
+            });
+            SettingsStore.addPrefixChangeListener("plugins.TestNewName", (_, path) => equicord.storage.set("path", path));
+            settings.store.count = 5;
+            const heard = seen.slice();
+            settings.store.private = { a: [1] };
+            settings.store.words.push("x");
+            const words = settings.store.words;
+            words.push("y");
+            Settings.plugins.TestNewName.words.push("z");
+            Settings.plugins.TestOther ??= { enabled: false };
+            Settings.plugins.TestOther.note = "hi";
+            let refused = 0;
+            try { Settings.plugins.TestNewName.count = "no" } catch { refused++ }
+            equicord.storage.set("out", {
+                count: settings.store.count,
+                private: settings.store.private,
+                words: settings.store.words,
+                same: settings.store.words === settings.store.words,
+                plain: settings.plain.count,
+                name: settings.pluginName,
+                quickCss: Settings.useQuickCss,
+                moved: Settings.plugins.TestMoved.word,
+                old: Object.keys(Settings.plugins).includes("TestOldName"),
+                other: equicord.PlainSettings.plugins.TestOther,
+                refused,
+                heard,
+            });
+        } });
+        "#,
+    );
+    assert_eq!(
+        rig.storage("TestNewName")["out"],
+        json!({
+            "count": 5, "private": { "a": [1] }, "words": ["x", "y", "z"], "same": true, "plain": 5, "name": "TestNewName",
+            "quickCss": true, "moved": "kept", "old": false, "other": { "enabled": false, "note": "hi" },
+            "refused": 1, "heard": [5],
+        })
+    );
+    settings_model::put("plugins.TestNewName.count", json!(7));
+    rig.engine.handle(Task::Setting("plugins.TestNewName.count".to_owned()));
+    assert_eq!(rig.storage("TestNewName")["seen"], json!([5, 7]));
+    assert_eq!(rig.storage("TestNewName")["path"], json!("plugins.TestNewName.count"));
+    assert_eq!(
+        settings_model::value("plugins.TestNewName.words"),
+        Some(json!(["x", "y", "z"]))
+    );
+}
+
+#[test]
+fn data_store_and_settings_sync_round_trip_like_equicord() {
+    let mut rig = Rig::new();
+    rig.load(
+        "TestSync",
+        r#"
+        const { dataStore, settingsSync, Settings } = equicord;
+        equicord.definePlugin({ async start() {
+            await dataStore.set("map", new Map([["a", new Set([1])]]));
+            await dataStore.set("when", new Date(5));
+            await dataStore.set("nothing", null);
+            const map = await dataStore.get("map");
+            const [when, nothing, missing] = await dataStore.getMany(["when", "nothing", "missing"]);
+            await dataStore.set(7, "seven");
+            await dataStore.set(["a", 1], "pair");
+            const backup = await settingsSync.exportSettings({ type: "datastore", minify: true });
+            await dataStore.clear();
+            await dataStore.set("own", 1);
+            await settingsSync.importSettings(backup, "datastore");
+            await settingsSync.importSettings(JSON.stringify({ settings: { plugins: { TestUnknown: { kept: "yes" } } } }));
+            const plugins = JSON.parse(await settingsSync.exportSettings({ type: "plugins" })).settings.plugins;
+            let css = "";
+            await settingsSync.importSettings("{}", "css").catch(err => css = err.message);
+            equicord.storage.set("out", {
+                map: [...map.get("a")],
+                when: when.getTime(),
+                nothing,
+                missing: missing === undefined,
+                keys: await dataStore.keys(),
+                typed: [await dataStore.get(7), await dataStore.get(["a", 1]), await dataStore.get("7") ?? "none"],
+                exported: JSON.parse(backup).dataStore.map(([key]) => key),
+                unknown: [Settings.plugins.TestUnknown.kept, plugins.TestUnknown.kept],
+                css,
+                direction: settingsSync.getCloudSyncDirection(),
+                url: settingsSync.getCloudUrl(),
+            });
+        } });
+        "#,
+    );
+    rig.pump();
+    assert_eq!(
+        rig.storage("TestSync")["out"],
+        json!({
+            "map": [1], "when": 5, "nothing": null, "missing": true,
+            "keys": [7, ["a", 1], "map", "nothing", "own", "when"],
+            "typed": ["seven", "pair", "none"], "exported": [7, ["a", 1], "map", "nothing", "when"], "unknown": ["yes", "yes"], "css": "CSS missing",
+            "direction": "both", "url": "https://cloud.equicord.org/",
+        })
+    );
+}
+
+#[test]
+fn cloud_calls_answer_the_plugin_when_they_end() {
+    let mut rig = Rig::new();
+    crate::api::rest::set_test_mock(Some(|request: &Value| {
+        let status = if request["path"] == "/users/@me" { 200 } else { 404 };
+        Ok(crate::api::rest::Response {
+            status,
+            text: r#"{"id":"42"}"#.to_owned(),
+            bytes: Vec::new(),
+            headers: Default::default(),
+        })
+    }));
+    std::fs::create_dir_all(rig.home.join("settings")).unwrap();
+    std::fs::write(
+        rig.home.join("settings").join("cloud.json"),
+        r#"{"secrets":{"https://cloud.equicord.org:42":"hush"}}"#,
+    )
+    .unwrap();
+    rig.load(
+        "TestCloud",
+        r#"
+        const { settingsSync } = equicord;
+        equicord.definePlugin({ async start() {
+            const secret = await settingsSync.getAuthorization();
+            const auth = await settingsSync.getCloudAuth();
+            const pulled = await settingsSync.getCloudSettings();
+            await settingsSync.deauthorizeCloud();
+            equicord.storage.set("out", { secret, auth, pulled, after: await settingsSync.getAuthorization() ?? "none" });
+        } });
+        "#,
+    );
+    for _ in 0..8 {
+        rig.pump();
+    }
+    crate::api::rest::clear_test_mock();
+    assert_eq!(
+        rig.storage("TestCloud")["out"],
+        json!({ "secret": "hush", "auth": "aHVzaDo0Mg==", "pulled": false, "after": "none" })
     );
 }

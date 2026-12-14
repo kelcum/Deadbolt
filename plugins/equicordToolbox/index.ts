@@ -1,4 +1,4 @@
-const { OptionType, definePlugin, definePluginSettings, ui, notifications, styles, cloud, commands, native } = equicord;
+const { OptionType, definePlugin, definePluginSettings, ui, notifications, styles, settingsSync, commands, native } = equicord;
 
 const settings = definePluginSettings({
     showPluginMenu: {
@@ -24,7 +24,7 @@ function buildToolboxSummary(): string {
     const pluginStyles = styles.list().filter(s => s.enabled).length;
     sections.push(`Themes: ${themes.length} file(s), QuickCSS ${quickCssLen > 0 ? `${quickCssLen} chars` : "empty"}, ${pluginStyles} plugin stylesheet(s)`);
 
-    const cloudState = cloud.status();
+    const cloudState = settingsSync.status();
     sections.push(`Cloud Sync: ${cloudState.authenticated ? (cloudState.settingsSync ? `enabled (${cloudState.direction})` : "signed in, sync off") : "not signed in"}`);
 
     if (settings.store.showPluginMenu) {

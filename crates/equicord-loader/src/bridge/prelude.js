@@ -702,7 +702,45 @@
         return def.default ?? { string: "", number: 0, boolean: false, slider: 0 }[def.type];
     };
 
-    const definePluginSettings = def => {
+    // Equicord saves a change made inside a stored object or array. The same text gives the same objects.
+    const liveSettings = new Map();
+    const liveSetting = (path, raw, save) => {
+        if (raw[0] !== "{" && raw[0] !== "[") return JSON.parse(raw);
+        const known = liveSettings.get(path);
+        if (known?.raw === raw) return known.value;
+        const root = JSON.parse(raw);
+        const entry = { raw };
+        const proxies = new WeakMap();
+        const changed = () => {
+            entry.raw = JSON.stringify(root);
+            if (save(entry.raw) !== false) return true;
+            liveSettings.delete(path);
+            return false;
+        };
+        const wrap = value => {
+            if (value === null || typeof value !== "object") return value;
+            if (!proxies.has(value)) {
+                proxies.set(value, new Proxy(value, {
+                    get: (target, key) => wrap(target[key]),
+                    set(target, key, next) {
+                        target[key] = next;
+                        return changed();
+                    },
+                    deleteProperty(target, key) {
+                        delete target[key];
+                        return changed();
+                    },
+                }));
+            }
+            return proxies.get(value);
+        };
+        entry.value = wrap(root);
+        liveSettings.set(path, entry);
+        return entry.value;
+    };
+
+    const definePluginSettings = (def, checks) => {
+        for (const [key, check] of Object.entries(checks ?? {})) Object.assign(def[key], check);
         for (const [key, option] of Object.entries(def)) {
             if (!/^[A-Za-z_]\w*$/.test(key) || key === "enabled") throw new TypeError(`invalid setting name ${key}`);
             if (!Object.values(OptionType).includes(option.type)) throw new TypeError(`setting ${key} has an unknown type`);
@@ -710,12 +748,14 @@
         }
         const store = new Proxy({}, {
             get: (_, key) => {
-                if (!Object.hasOwn(def, key)) return undefined;
-                const value = host.getSetting(key);
-                return value === undefined ? fallback(def[key]) : JSON.parse(value);
+                if (typeof key !== "string" || key.includes(".")) return undefined;
+                const raw = host.getSetting(key) ?? (Object.hasOwn(def, key) ? JSON.stringify(fallback(def[key])) : undefined);
+                if (raw === undefined) return undefined;
+                const path = `plugins.${manifest.name}.${key}`;
+                return liveSetting(path, raw, next => changing(path, () => host.setSetting(key, next)));
             },
             set: (_, key, value) => {
-                if (!Object.hasOwn(def, key)) return false;
+                if (typeof key !== "string" || key.includes(".")) return false;
                 const normalized = typeof value === "bigint" ? String(value) : value;
                 let encoded;
                 try {
@@ -724,7 +764,7 @@
                     return false;
                 }
                 if (encoded === undefined) return false;
-                return host.setSetting(key, encoded);
+                return changing(`plugins.${manifest.name}.${key}`, () => host.setSetting(key, encoded));
             },
             has: (_, key) => Object.hasOwn(def, key),
             ownKeys: () => Reflect.ownKeys(def),
@@ -732,8 +772,179 @@
                 ? { enumerable: true, configurable: true, value: store[key] }
                 : undefined,
         });
-        return Object.freeze({ def, store });
+        return Object.freeze({
+            def,
+            store,
+            pluginName: manifest.name,
+            get plain() {
+                return { ...store };
+            },
+            withPrivateSettings() {
+                return this;
+            },
+        });
     };
+
+    const settingsOp = (op, path, value) => {
+        const res = JSON.parse(host.settingsOp(op, JSON.stringify({ path, value })));
+        if (res?.error !== undefined) throw new Error(res.error);
+        return res;
+    };
+    const settingsNode = path => new Proxy({}, {
+        get: (_, key) => {
+            if (typeof key !== "string") return undefined;
+            const child = path ? `${path}.${key}` : key;
+            const res = settingsOp("get", child);
+            if (res.node) return settingsNode(child);
+            if (res.value === undefined) return undefined;
+            return liveSetting(child, JSON.stringify(res.value), next => void changing(child, () => settingsOp("set", child, JSON.parse(next))));
+        },
+        set: (_, key, value) => {
+            const child = path ? `${path}.${key}` : key;
+            changing(child, () => settingsOp("set", child, value));
+            return true;
+        },
+        deleteProperty: (_, key) => {
+            const child = path ? `${path}.${key}` : key;
+            changing(child, () => settingsOp("delete", child));
+            return true;
+        },
+        has: (_, key) => settingsOp("keys", path).value.includes(key),
+        ownKeys: () => settingsOp("keys", path).value,
+        getOwnPropertyDescriptor(target, key) {
+            return this.has(target, key) ? { enumerable: true, configurable: true, writable: true, value: this.get(target, key) } : undefined;
+        },
+    });
+    const Settings = settingsNode("");
+
+    const settingWatchers = new Set();
+    const settingSeen = new Map();
+    let settingsListening = false;
+    const notifySetting = key => {
+        const { value } = settingsOp("get", key);
+        const raw = JSON.stringify(value);
+        if (settingSeen.get(key) === raw) return;
+        settingSeen.set(key, raw);
+        for (const watcher of settingWatchers) {
+            if (watcher.kind === "path" && key !== watcher.path) continue;
+            if (watcher.kind === "prefix" && key !== watcher.path && !key.startsWith(`${watcher.path}.`)) continue;
+            guard(`setting ${key}`, () => watcher.callback(watcher.kind === "global" ? Settings : value, key));
+        }
+    };
+    // The plugin's own writes are heard at once, the event that follows finds nothing new.
+    const changing = (path, write) => {
+        const read = () => JSON.stringify(settingsOp("get", path).value);
+        const before = settingWatchers.size ? read() : undefined;
+        const done = write();
+        settingSeen.delete(path);
+        if (settingWatchers.size && read() !== before) notifySetting(path);
+        return done;
+    };
+    const watchSettings = (kind, path, callback) => {
+        if (!settingsListening) {
+            settingsListening = true;
+            listen("after")("equicord:setting", notifySetting);
+        }
+        settingWatchers.add({ kind, path, callback });
+    };
+    const unwatchSettings = (kind, path, callback) => {
+        for (const watcher of settingWatchers) {
+            if (watcher.kind === kind && watcher.path === path && watcher.callback === callback) settingWatchers.delete(watcher);
+        }
+    };
+    const SettingsStore = Object.freeze({
+        store: Settings,
+        get plain() {
+            return settingsOp("tree", "").value;
+        },
+        addChangeListener: (path, callback) => watchSettings("path", path, callback),
+        addPrefixChangeListener: (path, callback) => watchSettings("prefix", path, callback),
+        addGlobalChangeListener: callback => watchSettings("global", "", callback),
+        removeChangeListener: (path, callback) => unwatchSettings("path", path, callback),
+        removePrefixChangeListener: (path, callback) => unwatchSettings("prefix", path, callback),
+        removeGlobalChangeListener: callback => unwatchSettings("global", "", callback),
+    });
+
+    const storedSettings = name => settingsOp("stored", `plugins.${name}`).value;
+    const moveSetting = (from, fromKey, to, toKey) => {
+        if (storedSettings(from).includes(fromKey) && !storedSettings(to).includes(toKey)) {
+            settingsOp("move", `plugins.${from}.${fromKey}`, `plugins.${to}.${toKey}`);
+        }
+    };
+    const migratePluginSettings = (name, ...oldNames) => {
+        if (storedSettings(name).length) return;
+        const oldName = oldNames.find(old => storedSettings(old).length);
+        if (oldName === undefined) return;
+        log.info(`Migrating settings from old name ${oldName} to ${name}`);
+        for (const key of storedSettings(oldName)) moveSetting(oldName, key, name, key);
+    };
+    const migratePluginSetting = (pluginName, newSetting, oldSetting) => moveSetting(pluginName, oldSetting, pluginName, newSetting);
+    const migratePluginToSettings = (deleteOldSettings, newName, oldName, ...settingNames) => {
+        if (settingsOp("get", `plugins.${oldName}.enabled`).value !== true) return;
+        for (const settingName of settingNames) settingsOp("set", `plugins.${newName}.${settingName}`, true);
+        settingsOp("set", `plugins.${newName}.enabled`, true);
+        if (deleteOldSettings) settingsOp("delete", `plugins.${oldName}`);
+    };
+    const migrateSettingToPlugin = (newName, oldName, settingName) => {
+        if (settingsOp("get", `plugins.${oldName}.enabled`).value !== true) return;
+        if (!settingsOp("get", `plugins.${oldName}.${settingName}`).value) return;
+        settingsOp("delete", `plugins.${oldName}.${settingName}`);
+        settingsOp("set", `plugins.${newName}.enabled`, true);
+    };
+    const migrateSettingsFromPlugin = (newPlugin, oldPlugin, ...settings) => {
+        for (const setting of settings) moveSetting(oldPlugin, setting, newPlugin, setting);
+    };
+    const migrateOldSettingToNewPlugin = (newPlugin, newSetting, oldPlugin, oldSetting) => moveSetting(oldPlugin, oldSetting, newPlugin, newSetting);
+
+    const syncOp = (op, payload) => {
+        const res = JSON.parse(host.syncOp(op, JSON.stringify(payload ?? {})));
+        if (res.error !== undefined) throw new Error(res.error);
+        return res.value;
+    };
+    const cloudRequest = op => new Promise((resolve, reject) => {
+        const id = host.requestId();
+        requests.set(id, { resolve, reject, cloud: true });
+        host.cloudRequest(op, id);
+    });
+    const settingsSync = Object.freeze({
+        async importSettings(data, type = "all") {
+            syncOp("import", { data: String(data), type });
+        },
+        async exportSettings({ syncDataStore = true, type = "all", minify = false } = {}) {
+            return syncOp("export", { syncDataStore, type, minify });
+        },
+        async downloadSettingsBackup(type = "all") {
+            syncOp("download", { type });
+        },
+        async uploadSettingsBackup(type = "all") {
+            syncOp("upload", { type });
+        },
+        status: () => syncOp("status"),
+        getCloudUrl: () => syncOp("status").url,
+        async authorizeCloud() {
+            await cloudRequest("authorize");
+        },
+        async deauthorizeCloud() {
+            await cloudRequest("deauthorize");
+        },
+        async putCloudSettings() {
+            await cloudRequest("push");
+        },
+        getCloudSettings: () => cloudRequest("pull"),
+        async deleteCloudSettings() {
+            await cloudRequest("delete");
+        },
+        async eraseAllCloudData() {
+            await cloudRequest("erase");
+        },
+        getAuthorization: () => cloudRequest("authorization"),
+        getCloudAuth: () => cloudRequest("cloudAuth"),
+        getCloudSyncDirection: () => syncOp("status").direction,
+        setCloudSyncDirection(direction) {
+            syncOp("direction", { direction });
+        },
+        shouldCloudSync: direction => [direction, "both"].includes(syncOp("status").direction),
+    });
 
     const definePlugin = definition => {
         if (plugin) throw new Error("definePlugin was already called");
@@ -1042,6 +1253,18 @@
         OptionType,
         definePlugin,
         definePluginSettings,
+        Settings,
+        get PlainSettings() {
+            return settingsOp("tree", "").value;
+        },
+        SettingsStore,
+        migratePluginSettings,
+        migratePluginSetting,
+        migratePluginToSettings,
+        migrateSettingToPlugin,
+        migrateSettingsFromPlugin,
+        migrateOldSettingToNewPlugin,
+        settingsSync,
         log,
         storage,
         stores,
@@ -1112,50 +1335,74 @@
             },
         }),
         dataStore: (() => {
+            // IndexedDB keeps these, JSON does not.
+            const pack = function (key, value) {
+                const raw = this[key];
+                if (raw instanceof Map) return { "equicord:Map": [...raw] };
+                if (raw instanceof Set) return { "equicord:Set": [...raw] };
+                if (raw instanceof Date) return { "equicord:Date": raw.getTime() };
+                return value;
+            };
+            const unpack = (_, value) => {
+                if (value === null || typeof value !== "object") return value;
+                if (Array.isArray(value["equicord:Map"])) return new Map(value["equicord:Map"]);
+                if (Array.isArray(value["equicord:Set"])) return new Set(value["equicord:Set"]);
+                if (typeof value["equicord:Date"] === "number") return new Date(value["equicord:Date"]);
+                return value;
+            };
             const callStore = (storeName, op, payload) => {
-                const res = JSON.parse(host.dataStoreOp(storeName, op, JSON.stringify(payload ?? {})));
+                const res = JSON.parse(host.dataStoreOp(storeName, op, JSON.stringify(payload ?? {}, pack)), unpack);
                 if (res.error !== undefined) throw new Error(res.error);
                 return res.value;
             };
+            const read = (storeName, key) => {
+                const res = callStore(storeName, "get", { key: storeKey(key) });
+                return res.found ? res.value : undefined;
+            };
+            const storeKey = key => {
+                if (typeof key === "string") return key;
+                if (typeof key !== "number" && !(key instanceof Date) && !Array.isArray(key)) {
+                    throw new TypeError("a DataStore key is a string, number, Date or array");
+                }
+                return `\u0001${JSON.stringify(key, pack)}`;
+            };
+            const keyOf = stored => stored.startsWith("\u0001") ? JSON.parse(stored.slice(1), unpack) : stored;
             const makeApi = (storeName = null) => Object.freeze({
                 async get(key) {
-                    const res = callStore(storeName, "get", { key: String(key) });
-                    return res.found ? res.value : undefined;
+                    return read(storeName, key);
                 },
                 async set(key, value) {
-                    callStore(storeName, "set", { key: String(key), value: value === undefined ? null : value });
+                    callStore(storeName, "set", { key: storeKey(key), value: value === undefined ? null : value });
                 },
                 async getMany(keys) {
-                    const arr = callStore(storeName, "getMany", { keys: Array.from(keys, String) });
-                    return arr.map(v => (v === null ? undefined : v));
+                    return Array.from(keys, key => read(storeName, key));
                 },
                 async setMany(entries) {
                     callStore(storeName, "setMany", {
-                        entries: Array.from(entries, ([k, v]) => [String(k), v === undefined ? null : v]),
+                        entries: Array.from(entries, ([k, v]) => [storeKey(k), v === undefined ? null : v]),
                     });
                 },
                 async update(key, updater) {
-                    const res = callStore(storeName, "get", { key: String(key) });
-                    const next = await updater(res.found ? res.value : undefined);
-                    callStore(storeName, "set", { key: String(key), value: next === undefined ? null : next });
+                    const next = await updater(read(storeName, key));
+                    callStore(storeName, "set", { key: storeKey(key), value: next === undefined ? null : next });
                 },
                 async del(key) {
-                    callStore(storeName, "del", { key: String(key) });
+                    callStore(storeName, "del", { key: storeKey(key) });
                 },
                 async delMany(keys) {
-                    callStore(storeName, "delMany", { keys: Array.from(keys, String) });
+                    callStore(storeName, "delMany", { keys: Array.from(keys, storeKey) });
                 },
                 async clear() {
                     callStore(storeName, "clear", {});
                 },
                 async keys() {
-                    return callStore(storeName, "keys", {});
+                    return callStore(storeName, "keys", {}).map(keyOf);
                 },
                 async values() {
                     return callStore(storeName, "values", {});
                 },
                 async entries() {
-                    return callStore(storeName, "entries", {});
+                    return callStore(storeName, "entries", {}).map(([key, value]) => [keyOf(key), value]);
                 },
             });
             const def = makeApi(null);
@@ -1229,17 +1476,6 @@
             removeMemberListDecorator,
             refresh(userId) {
                 host.memberDecoratorOp("refresh", JSON.stringify({ userId }));
-            },
-        }),
-        cloud: Object.freeze({
-            status() {
-                return JSON.parse(host.cloudOp("status"));
-            },
-            push() {
-                host.cloudOp("push");
-            },
-            pull() {
-                host.cloudOp("pull");
             },
         }),
         ui: (() => {
@@ -2181,6 +2417,10 @@
             noticeCallbacks.clear();
             notificationCallbacks.clear();
             notificationsListening = false;
+            settingWatchers.clear();
+            liveSettings.clear();
+            settingSeen.clear();
+            settingsListening = false;
             for (const key of [...audioProcessors.keys()]) equicord.audio.removeAudioProcessor(key);
             audioPlayers.clear();
             audioRequests.clear();
@@ -2225,11 +2465,12 @@
             guard("timer", () => timer.fn(...timer.args));
         },
         settled(id, json) {
-            const { resolve, reject, url, file } = requests.get(id) ?? {};
+            const { resolve, reject, url, file, cloud } = requests.get(id) ?? {};
             requests.delete(id);
             if (!resolve) return;
             const parsed = JSON.parse(json);
             const { error, status, headers, text } = parsed;
+            if (cloud) return resolve(parsed.value ?? undefined);
             if (file) {
                 if (error !== undefined) return reject(new Error(error));
                 if (file === "pick") return resolve(parsed.cancelled ? null : (text ?? null));

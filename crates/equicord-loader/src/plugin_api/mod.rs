@@ -13,5 +13,7 @@ pub mod notices;
 pub mod notifications;
 pub mod profile_sections;
 pub mod server_list;
+pub mod settings;
+pub mod settings_sync;
 pub mod user_area;
 pub mod user_settings;

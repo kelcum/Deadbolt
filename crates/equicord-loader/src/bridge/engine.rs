@@ -16,6 +16,7 @@ use crate::api::settings_model::{Choice, Choices, Literal, Setting};
 use crate::api::{rest, settings_model};
 use crate::patches::declared;
 use crate::plugin_api::audio_player;
+use crate::plugin_api::settings as settings_api;
 use crate::plugins::{self, Plugin};
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 use crate::utils::image::Image;
@@ -199,7 +200,8 @@ fn fits(shared: &Shared, owner: &str, full_key: &str, raw_key: &str, value: &Val
     match value {
         Value::Bool(_) | Value::Number(_) => true,
         Value::String(text) => text.len() <= settings_model::TEXT_LIMIT,
-        Value::Null | Value::Array(_) | Value::Object(_) => false,
+        Value::Array(_) | Value::Object(_) => value.to_string().len() <= settings_model::TEXT_LIMIT,
+        Value::Null => false,
     }
 }
 
@@ -665,24 +667,39 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         })?,
     )?;
     host.set(
-        "cloudOp",
-        Function::new(ctx.clone(), |op: String| {
-            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-            match op.as_str() {
-                "status" => return crate::components::settings::tabs::cloud::status().to_string(),
-                "push" => {
-                    crate::components::settings::tabs::cloud::trigger_push();
-                    return "true".to_owned();
-                }
-                "pull" => {
-                    crate::components::settings::tabs::cloud::trigger_pull();
-                    return "true".to_owned();
-                }
-                _ => {}
+        "settingsOp",
+        Function::new(ctx.clone(), |op: String, payload: String| {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+            match settings_api::dispatch(&op, &payload) {
+                Ok(value) => value,
+                Err(error) => json!({ "error": error }),
             }
-            let _ = op;
-            json!({ "authenticated": false, "settingsSync": false, "direction": "manual", "url": "", "busy": false })
-                .to_string()
+            .to_string()
+        })?,
+    )?;
+    let owner = name.to_owned();
+    host.set(
+        "cloudRequest",
+        Function::new(ctx.clone(), move |op: String, id: u32| {
+            let plugin = owner.clone();
+            crate::plugin_api::settings_sync::request(&op, move |value| {
+                super::send(Task::Settled {
+                    plugin,
+                    id,
+                    json: json!({ "value": value }).to_string(),
+                });
+            });
+        })?,
+    )?;
+    host.set(
+        "syncOp",
+        Function::new(ctx.clone(), |op: String, payload: String| {
+            let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
+            match crate::plugin_api::settings_sync::dispatch(&op, &payload) {
+                Ok(value) => json!({ "value": value }),
+                Err(error) => json!({ "error": error }),
+            }
+            .to_string()
         })?,
     )?;
     host.set(
@@ -1201,7 +1218,11 @@ impl Engine {
         cache_dirty: Option<&mut bool>,
     ) -> Result<(), String> {
         let wanted = source.enabled();
-        let code_hash = (!source.userplugin && meta_cache.is_some()).then(|| meta_hash(&source.code));
+        // A plugin that migrates settings has to run on every start, so its probe is not cached.
+        let migrates = ["migratePlugin", "migrateSetting", "migrateOldSetting"]
+            .iter()
+            .any(|name| source.code.contains(name));
+        let code_hash = (!source.userplugin && meta_cache.is_some() && !migrates).then(|| meta_hash(&source.code));
         let cached = meta_cache
             .as_deref()
             .and_then(|cache| cache.get(&source.name))
@@ -1545,6 +1566,14 @@ impl Engine {
             }
             Task::Alive => {}
             Task::Setting(key) => {
+                let data = json!(key).to_string();
+                for index in self.listeners("after", settings_api::CHANGE_EVENT) {
+                    self.call(index, TASK_LIMIT, |_, bridge| {
+                        bridge
+                            .get::<_, Function>("after")?
+                            .call::<_, ()>((settings_api::CHANGE_EVENT, data.as_str()))
+                    });
+                }
                 for index in 0..self.loaded.len() {
                     let plugin = self.loaded[index].plugin;
                     if key == plugin.key() {

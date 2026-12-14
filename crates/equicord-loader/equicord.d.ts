@@ -179,10 +179,30 @@ declare namespace Equicord {
         O extends { options: readonly { value: infer T; }[]; } ? T :
         never;
 
-    interface Settings<D extends Options = Options> {
+    interface Settings<D extends Options = Options, P extends object = {}> {
         readonly def: D;
-        readonly store: { -readonly [K in keyof D]: OptionValue<D[K]>; };
+        readonly store: { -readonly [K in keyof D]: OptionValue<D[K]>; } & P;
+        readonly plain: { -readonly [K in keyof D]: OptionValue<D[K]>; } & P;
+        readonly pluginName: string;
+        withPrivateSettings<T extends object>(): Settings<D, T>;
     }
+
+    /** Extra hidden, disabled or isValid for the settings that have them. */
+    type SettingsChecks<D extends Options> = { [K in keyof D]?: Partial<Pick<BaseOption, "hidden" | "disabled">> & { isValid?(value: any): boolean | string; }; };
+
+    interface SettingsStore {
+        readonly store: any;
+        readonly plain: any;
+        /** The plugin's own writes are heard at once, changes from elsewhere shortly after. */
+        addChangeListener(path: string, callback: (value: any, path: string) => void): void;
+        addPrefixChangeListener(path: string, callback: (value: any, path: string) => void): void;
+        addGlobalChangeListener(callback: (root: any, path: string) => void): void;
+        removeChangeListener(path: string, callback: (value: any, path: string) => void): void;
+        removePrefixChangeListener(path: string, callback: (value: any, path: string) => void): void;
+        removeGlobalChangeListener(callback: (root: any, path: string) => void): void;
+    }
+
+    type BackupType = "all" | "plugins" | "css" | "datastore";
 
     /** Event data is the raw gateway payload, not Discord's Flux shape. */
     type Listener = (data: any, event: string) => void | Promise<void>;
@@ -498,18 +518,20 @@ declare namespace Equicord {
         };
     }
 
+    type DataStoreKey = string | number | Date | DataStoreKey[];
+
     interface DataStoreHandle {
-        get<T = any>(key: string): Promise<T | undefined>;
-        set(key: string, value: any): Promise<void>;
-        getMany<T = any>(keys: string[]): Promise<(T | undefined)[]>;
-        setMany(entries: [string, any][]): Promise<void>;
-        update<T = any>(key: string, updater: (oldValue: T | undefined) => T | Promise<T>): Promise<void>;
-        del(key: string): Promise<void>;
-        delMany(keys: string[]): Promise<void>;
+        get<T = any>(key: DataStoreKey): Promise<T | undefined>;
+        set(key: DataStoreKey, value: any): Promise<void>;
+        getMany<T = any>(keys: DataStoreKey[]): Promise<(T | undefined)[]>;
+        setMany(entries: [DataStoreKey, any][]): Promise<void>;
+        update<T = any>(key: DataStoreKey, updater: (oldValue: T | undefined) => T | Promise<T>): Promise<void>;
+        del(key: DataStoreKey): Promise<void>;
+        delMany(keys: DataStoreKey[]): Promise<void>;
         clear(): Promise<void>;
-        keys(): Promise<string[]>;
+        keys<K extends DataStoreKey = string>(): Promise<K[]>;
         values<T = any>(): Promise<T[]>;
-        entries<T = any>(): Promise<[string, T][]>;
+        entries<T = any, K extends DataStoreKey = string>(): Promise<[K, T][]>;
     }
 
     interface NotificationData {
@@ -743,7 +765,43 @@ declare const equicord: {
         readonly COMPONENT: "component";
     };
     definePlugin(plugin: Equicord.Plugin): void;
-    definePluginSettings<const D extends Equicord.Options>(def: D): Equicord.Settings<D>;
+    definePluginSettings<const D extends Equicord.Options>(def: D, checks?: Equicord.SettingsChecks<D>): Equicord.Settings<D>;
+    /** Equicord's @api/Settings: every setting, like Settings.plugins.NoTrack.enabled. */
+    readonly Settings: any;
+    /** A copy of every setting with its default. Writing to it saves nothing. */
+    readonly PlainSettings: any;
+    readonly SettingsStore: Equicord.SettingsStore;
+    migratePluginSettings(name: string, ...oldNames: string[]): void;
+    migratePluginSetting(pluginName: string, newSetting: string, oldSetting: string): void;
+    migratePluginToSettings(deleteOldSettings: boolean, newName: string, oldName: string, ...settingNames: string[]): void;
+    migrateSettingToPlugin(newName: string, oldName: string, settingName: string): void;
+    migrateSettingsFromPlugin(newPlugin: string, oldPlugin: string, ...settings: string[]): void;
+    migrateOldSettingToNewPlugin(newPlugin: string, newSetting: string, oldPlugin: string, oldSetting: string): void;
+    /** Equicord's @api/SettingsSync. The cloud calls also report what happened in a notification. */
+    readonly settingsSync: {
+        importSettings(data: string, type?: Equicord.BackupType): Promise<void>;
+        exportSettings(options?: { syncDataStore?: boolean; type?: Equicord.BackupType; minify?: boolean; }): Promise<string>;
+        /** Asks where to save it. */
+        downloadSettingsBackup(type?: Equicord.BackupType): Promise<void>;
+        /** Asks for the file to import. */
+        uploadSettingsBackup(type?: Equicord.BackupType): Promise<void>;
+        status(): Equicord.CloudStatus;
+        getCloudUrl(): string;
+        authorizeCloud(): Promise<void>;
+        deauthorizeCloud(): Promise<void>;
+        putCloudSettings(): Promise<void>;
+        /** True when it applied something. */
+        getCloudSettings(): Promise<boolean>;
+        deleteCloudSettings(): Promise<void>;
+        eraseAllCloudData(): Promise<void>;
+        /** This account's cloud secret. */
+        getAuthorization(): Promise<string | undefined>;
+        /** The Authorization header for the cloud. */
+        getCloudAuth(): Promise<string | undefined>;
+        getCloudSyncDirection(): string;
+        setCloudSyncDirection(direction: "push" | "pull" | "both" | "manual"): void;
+        shouldCloudSync(direction: "push" | "pull"): boolean;
+    };
     readonly log: {
         info(...args: unknown[]): void;
         warn(...args: unknown[]): void;
@@ -783,12 +841,6 @@ declare const equicord: {
         removeMemberListDecorator(identifier: string): void;
         /** Asks again for the rows of a user, or for all of them, when what a decorator reads has changed. */
         refresh(userId?: string): void;
-    };
-    /** Cloud sync status and manual triggers. */
-    readonly cloud: {
-        status(): Equicord.CloudStatus;
-        push(): void;
-        pull(): void;
     };
     /** Unified generic UI extension points registry (context menus, message/chat/header/user-area slots). */
     readonly ui: {
