@@ -19,16 +19,7 @@
 
 ### Needs Chcked
 
-- ServerList
-  - tile shape and colour on hover and when selected
-  - Questify right click menu
-- UserArea
-  - no button cap
-  - GameActivityToggle right click menu
 - ChatButtons
-  - chat: "main"
-  - no buttons when the composer is disabled
-  - buttons before the native ones
   - action row on Linux and macOS
 - Notifications
 - UserSettings
