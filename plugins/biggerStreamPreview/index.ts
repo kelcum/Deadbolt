@@ -70,13 +70,19 @@ async function openStreamPreview(userId: string): Promise<void> {
     } catch { }
 }
 
+function streamOwner(event: { userId?: string; channelId?: string; }): string | undefined {
+    return event.userId || (event.channelId ? findStreamInChannel(event.channelId)?.ownerId : undefined);
+}
+
 function handleContextClick(event: Equicord.UiClickEvent): void {
-    let userId = event.userId;
-    if (!userId && event.channelId) {
-        userId = findStreamInChannel(event.channelId)?.ownerId;
-    }
+    const userId = streamOwner(event);
     if (!userId) return;
     void openStreamPreview(userId);
+}
+
+function renderStreamItem(context: Equicord.ContextMenuContext) {
+    const userId = streamOwner(context);
+    return userId && findStreamForUser(userId) ? {} : null;
 }
 
 definePlugin({
@@ -93,6 +99,7 @@ definePlugin({
                 id: "view-stream-preview",
                 label: "View Stream Preview",
                 separatorBefore: true,
+                render: renderStreamItem,
                 onClick: handleContextClick,
             }),
             addContextMenuItem("stream-context", {
@@ -100,6 +107,7 @@ definePlugin({
                 id: "view-stream-preview",
                 label: "View Stream Preview",
                 separatorBefore: true,
+                render: renderStreamItem,
                 onClick: handleContextClick,
             }),
         );

@@ -81,6 +81,7 @@ definePlugin({
                 icon: "icons/UserClock.svg",
                 id: "vc-last-active-user",
                 label: "User's Last Message",
+                render: ({ userId, channelId }) => userId && channelId ? {} : null,
                 onClick(event) {
                     const userId = event.userId || "";
                     if (!userId) return;

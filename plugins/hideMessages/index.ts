@@ -49,6 +49,21 @@ function toggleDmChannel(channelId: string): boolean {
     return true;
 }
 
+function findDm(channelId: string | undefined, userId: string | undefined): Record<string, any> | undefined {
+    const isUserDm = (candidate: Record<string, any> | undefined, uid: string): boolean =>
+        Boolean(
+            candidate?.type === 1
+            && (candidate.recipient_ids?.includes(uid)
+                || candidate.recipients?.some((user: { id: string; }) => String(user.id) === uid)),
+        );
+    const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
+    return userId
+        ? (isUserDm(channel, userId)
+            ? channel
+            : ChannelStore.getChannels().find(candidate => isUserDm(candidate, userId)))
+        : (channel?.type === 1 ? channel : undefined);
+}
+
 function syncPopoverButton() {
     removePopover?.();
     removePopover = null;
@@ -98,19 +113,12 @@ definePlugin({
                 icon: "icons/EyeSlash.svg",
                 id: "vc-hidemessages-dm",
                 label: "Hide DM",
+                render({ channelId, userId }) {
+                    const dm = findDm(channelId, userId);
+                    return dm ? { label: hiddenChannels.has(String(dm.id)) ? "Unhide DM" : "Hide DM" } : null;
+                },
                 onClick(event) {
-                    const isUserDm = (candidate: Record<string, any> | undefined, uid: string): boolean =>
-                        Boolean(
-                            candidate?.type === 1
-                            && (candidate.recipient_ids?.includes(uid)
-                                || candidate.recipients?.some((user: { id: string; }) => String(user.id) === uid)),
-                        );
-                    const channel = event.channelId ? ChannelStore.getChannel(event.channelId) : undefined;
-                    const dm = event.userId
-                        ? (isUserDm(channel, event.userId)
-                            ? channel
-                            : ChannelStore.getChannels().find(candidate => isUserDm(candidate, event.userId!)))
-                        : (channel?.type === 1 ? channel : undefined);
+                    const dm = findDm(event.channelId, event.userId);
                     if (!dm) {
                         showToast?.("No direct message channel in context.", "warning");
                         return;

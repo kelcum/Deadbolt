@@ -456,6 +456,9 @@ definePlugin({
             id: "smyn-custom-nickname",
             icon: "icons/Pencil.svg",
             label: "Add / Change SMYN Nickname",
+            render: ({ userId }) => !userId || userId === UserStore.getCurrentUser()?.id
+                ? null
+                : { label: customNicknames[userId] ? "Change SMYN Nickname" : "Add SMYN Nickname" },
             onClick(event) {
                 const userId = event.userId;
                 const meId = UserStore.getCurrentUser()?.id;

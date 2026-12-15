@@ -167,6 +167,11 @@ function toggleBypass(kind: "guild" | "channel" | "user", id: string | undefined
     settings.store[key] = next.join(", ");
 }
 
+function renderBypass(kind: "guild" | "channel" | "user", id: string | undefined) {
+    if (!id || (kind === "user" && id === (selfId ?? UserStore.getCurrentUser()?.id))) return null;
+    return { label: `${parseIds(settings.store[`${kind}s`]).has(id) ? "Remove" : "Add"} Status Bypass` };
+}
+
 definePlugin({
     name: "BypassStatus",
     description: "Still get notifications from specific sources when in do not disturb mode. Right-click on users/channels/guilds to set them to bypass do not disturb mode.",
@@ -187,6 +192,7 @@ definePlugin({
                 id: "status-guild-bypass",
                 label: "Toggle Status Bypass",
                 icon: "icons/Bell.svg",
+                render: ({ guildId }) => renderBypass("guild", guildId),
                 onClick(event) {
                     toggleBypass("guild", event.guildId);
                 },
@@ -195,6 +201,7 @@ definePlugin({
                 id: "status-channel-bypass",
                 label: "Toggle Status Bypass",
                 icon: "icons/Bell.svg",
+                render: ({ channelId }) => renderBypass("channel", channelId),
                 onClick(event) {
                     toggleBypass("channel", event.channelId);
                 },
@@ -203,6 +210,7 @@ definePlugin({
                 id: "status-user-bypass",
                 label: "Toggle Status Bypass",
                 icon: "icons/Bell.svg",
+                render: ({ userId }) => renderBypass("user", userId),
                 onClick(event) {
                     toggleBypass("user", event.userId);
                 },

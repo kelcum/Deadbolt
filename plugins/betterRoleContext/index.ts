@@ -139,6 +139,7 @@ definePlugin({
                 icon: "icons/Pencil.svg",
                 id: "vc-edit-role",
                 label: "Edit Role",
+                render: ({ guildId }) => guildId && PermissionStore.can(PermissionsBits.MANAGE_ROLES, GuildStore.getGuild(guildId)) ? {} : null,
                 onClick(event) {
                     withRoleTarget(event, "Edit Role", target => {
                         if (!PermissionStore.can(PermissionsBits.MANAGE_ROLES, target.guild)) return;

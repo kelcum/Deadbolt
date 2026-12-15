@@ -2,6 +2,7 @@ import { addContextMenuItem } from "@api/ContextMenu";
 import { addMessageAccessoryButton } from "@api/MessageAccessories";
 import { addMessagePopoverButton } from "@api/MessagePopover";
 import { definePluginSettings, migratePluginSettings } from "@api/Settings";
+import { MessageStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -312,7 +313,17 @@ definePlugin({
     start() {
         running = true;
         cleanups.push(
-            addContextMenuItem("message", { icon: "icons/Language.svg", id: "ec-trans", label: "Translate", after: "Copy Text", onClick: handleTranslateClick }),
+            addContextMenuItem("message", {
+                icon: "icons/Language.svg",
+                id: "ec-trans",
+                label: "Translate",
+                after: "Copy Text",
+                render({ channelId, messageId }) {
+                    const msg = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
+                    return !msg || msg.content ? {} : null;
+                },
+                onClick: handleTranslateClick,
+            }),
             addMessagePopoverButton("translate-plus", { icon: "icons/Language.svg", tooltip: "Translate+", label: "Translate+", onClick: handleTranslateClick }),
         );
     },

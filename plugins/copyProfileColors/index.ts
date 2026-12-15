@@ -57,6 +57,7 @@ definePlugin({
                     icon: "icons/EyeDropper.svg",
                     id: "CopyProfileColors",
                     label: "Copy Profile Colors",
+                    requires: "user",
                     async onClick(event) {
                         const result = await copyColors(event.userId);
                         showToast?.(result.text, result.kind);
@@ -66,6 +67,7 @@ definePlugin({
                     icon: "icons/EyeDropper.svg",
                     id: "CopyServerProfileColors",
                     label: "Copy Server Profile Colors",
+                    render: ({ userId, guildId }) => userId && guildId ? {} : null,
                     async onClick(event) {
                         const guildId = event.guildId || (event.channelId && ChannelStore.getChannel(event.channelId)?.guild_id);
                         if (!guildId) {

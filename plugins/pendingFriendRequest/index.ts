@@ -89,6 +89,7 @@ definePlugin({
                     label: "Cancel Outgoing Friend Request",
                     icon: "icons/UserMinus.svg",
                     danger: true,
+                    render: ({ userId }) => userId && isOutgoingFriendRequest(userId) ? {} : null,
                     onClick(event) {
                         if (!event.userId) return;
                         cancelOutgoingFriendRequest(event.userId);

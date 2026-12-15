@@ -289,6 +289,7 @@ definePlugin({
                     id: "vc-hide-server",
                     label: "Hide / Unhide Server",
                     icon: "icons/EyeSlash.svg",
+                    render: ({ guildId }) => guildId ? { label: loadHidden().includes(guildId) ? "Unhide Server" : "Hide Server" } : {},
                     onClick: onGuildMenu,
                 }),
             );
@@ -298,6 +299,12 @@ definePlugin({
                 id: "vc-hide-folder",
                 label: "Hide / Unhide Folder",
                 icon: "icons/Folder.svg",
+                render({ guildId }) {
+                    const folder = guildId ? getFolderForGuild(guildId) : undefined;
+                    if (!folder) return guildId ? null : {};
+                    const hidden = loadHidden();
+                    return { label: folder.guildIds.every(id => hidden.includes(id)) ? "Unhide Folder" : "Hide Folder" };
+                },
                 onClick(event) {
                     const guildId = event.guildId || (event.channelId ? ChannelStore.getChannel(event.channelId)?.guild_id : undefined) || "";
                     const folder = guildId ? getFolderForGuild(guildId) : undefined;

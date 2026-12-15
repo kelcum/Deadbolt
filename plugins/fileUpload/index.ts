@@ -773,6 +773,10 @@ definePlugin({
                 icon: "icons/LinkExternalSmall.svg",
                 id: "file-upload-manual",
                 label: "Upload to Host",
+                render({ channelId }) {
+                    const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
+                    return channel?.guild_id && !PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel) ? null : {};
+                },
                 onClick: handleChatButtonClick,
             }),
         );

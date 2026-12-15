@@ -517,6 +517,7 @@ definePlugin({
             icon: "icons/Clock.svg",
             id: "set-timezone",
             label: "Set Local Timezone",
+            requires: "user",
             onClick(event) {
                 const userId = event.userId;
                 if (!userId) {

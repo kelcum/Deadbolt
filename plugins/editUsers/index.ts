@@ -426,6 +426,7 @@ definePlugin({
             icon: "icons/Pencil.svg",
             id: "vc-edit-user",
             label: "Edit User",
+            requires: "user" as const,
             onClick: handleEditUserClick,
         };
         cleanups.push(

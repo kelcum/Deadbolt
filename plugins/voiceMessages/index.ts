@@ -82,6 +82,10 @@ definePlugin({
             icon: "icons/Microphone.svg",
             id: "vc-send-vmsg",
             label: "Send Voice Message",
+            render({ channelId }) {
+                const ch = channelId ? ChannelStore.getChannel(channelId) : undefined;
+                return ch?.guild_id && !(PermissionStore.can(PermissionsBits.SEND_VOICE_MESSAGES, ch) && PermissionStore.can(PermissionsBits.SEND_MESSAGES, ch)) ? null : {};
+            },
             onClick(event) {
                 const ch = event.channelId ? ChannelStore.getChannel(event.channelId) : undefined;
                 if (ch?.guild_id && !(PermissionStore.can(PermissionsBits.SEND_VOICE_MESSAGES, ch) && PermissionStore.can(PermissionsBits.SEND_MESSAGES, ch))) return;

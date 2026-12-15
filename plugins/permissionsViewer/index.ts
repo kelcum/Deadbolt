@@ -419,24 +419,28 @@ definePlugin({
                 id: "vc-view-guild-perms",
                 label: "View Permissions",
                 after: ["Privacy Settings", "Edit Server Profile", "Notification Settings"],
+                requires: "guild",
                 onClick: event => void showPermissions(event, "guild"),
             }),
             addContextMenuItem("guild-header-popout", {
                 id: "vc-view-guild-header-perms",
                 label: "View Permissions",
                 after: ["Privacy Settings", "Edit Server Profile", "Notification Settings"],
+                requires: "guild",
                 onClick: event => void showPermissions(event, "guild"),
             }),
             addContextMenuItem("channel-context", {
                 id: "vc-view-channel-perms",
                 label: "View Permissions",
                 after: ["Notification Settings", "Mute Channel", "Unmute Channel"],
+                render: ({ channelId, guildId }) => channelId && (guildId || !ChannelStore.getChannel(channelId)) ? {} : null,
                 onClick: event => void showPermissions(event, "channel"),
             }),
             addContextMenuItem("user-context", {
                 id: "vc-view-user-perms",
                 label: "View Permissions",
                 after: ["Roles", "Change Nickname", "Message"],
+                render: ({ userId, guildId }) => userId && guildId ? {} : null,
                 onClick: event => void showPermissions(event, "user"),
             }),
             addProfileSection("vc-profile-view-perms", {

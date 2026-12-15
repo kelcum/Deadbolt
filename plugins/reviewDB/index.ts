@@ -428,6 +428,7 @@ definePlugin({
                 icon: "icons/LinkExternalSmall.svg",
                 id: "vc-rdb-user-reviews",
                 label: "View Reviews",
+                requires: "user",
                 onClick: openUserReviews,
             }));
         }
@@ -436,6 +437,7 @@ definePlugin({
                 icon: "icons/LinkExternalSmall.svg",
                 id: "vc-rdb-server-reviews",
                 label: "View Reviews",
+                requires: "guild",
                 onClick: openServerReviews,
             }));
         }

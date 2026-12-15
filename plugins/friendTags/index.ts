@@ -79,6 +79,7 @@ function syncContextMenus(): void {
                 icon: "icons/Tag.svg",
                 id: `vc-tag-${tag}`,
                 label: `Toggle Tag &${tag}`,
+                render: ({ userId }) => userId ? { label: `${tagsMap[tag]?.includes(userId) ? "Remove from" : "Add to"} ${tag}` } : {},
                 onClick(event) {
                     const userId = event.userId;
                     if (!userId) return;

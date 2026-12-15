@@ -123,6 +123,7 @@ definePlugin({
                 icon: "icons/EyeDropper.svg",
                 id: "set-color",
                 label: "Set Color",
+                requires: "user",
                 onClick(event) {
                     const id = event.userId;
                     if (!id) return;
@@ -134,6 +135,7 @@ definePlugin({
                 icon: "icons/EyeDropper.svg",
                 id: "vc-custom-group-dm-color",
                 label: "Set Group DM Color",
+                render: ({ channelId }) => channelId && Number(ChannelStore.getChannel(channelId)?.type) === 3 ? {} : null,
                 onClick(event) {
                     const id = event.channelId;
                     if (!id) return;

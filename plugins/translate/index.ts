@@ -3,6 +3,7 @@ import { addContextMenuItem } from "@api/ContextMenu";
 import { addMessageAccessoryButton } from "@api/MessageAccessories";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
+import { MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { confirmAction, openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
@@ -363,7 +364,20 @@ definePlugin({
                 onClick: event => event.shiftKey ? setAutoTranslate(!settings.store.autoTranslate) : openTranslateModal(),
                 onContextMenu: () => setAutoTranslate(!settings.store.autoTranslate),
             }),
-            addContextMenuItem("message", { id: BUTTON_ID, icon: ICON, label: "Translate", after: "Copy Text", requires: "message", onClick: translateMessage }),
+            addContextMenuItem("message", {
+                id: BUTTON_ID,
+                icon: ICON,
+                label: "Translate",
+                after: "Copy Text",
+                requires: "message",
+                render({ channelId, messageId }) {
+                    const message = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
+                    if (!message) return {};
+                    return message.content || message.message_snapshots?.[0]?.message?.content
+                        || message.embeds?.find((embed: { type: string }) => embed.type === "auto_moderation_message")?.description ? {} : null;
+                },
+                onClick: translateMessage,
+            }),
         );
     },
 

@@ -1013,6 +1013,9 @@ definePlugin({
             );
         };
 
+        const renderClearChannel = ({ channelId }: Equicord.ContextMenuContext) =>
+            [...cache.values()].some(entry => entry.channelId === channelId && doesHaveHistory(entry)) ? {} : null;
+
         const removeLabel = isMleEnabled() ? "Remove Message (Temporary)" : "Clear Message History";
 
         cleanups.push(
@@ -1075,6 +1078,7 @@ definePlugin({
                 label: "Clear Message Log",
                 danger: true,
                 after: ["Mark as Read", "Mark As Read"],
+                render: renderClearChannel,
                 onClick: onClearChannel,
             }),
             addContextMenuItem("thread-context", {
@@ -1082,6 +1086,7 @@ definePlugin({
                 label: "Clear Message Log",
                 danger: true,
                 after: ["Mark as Read", "Mark As Read"],
+                render: renderClearChannel,
                 onClick: onClearChannel,
             }),
             addContextMenuItem("user-context", {
@@ -1089,6 +1094,13 @@ definePlugin({
                 label: "Clear Message Log",
                 danger: true,
                 after: ["Mark as Read", "Mark As Read"],
+                render({ userId }) {
+                    if (!userId) return null;
+                    const dmChannelIds = new Set(ChannelStore.getChannels()
+                        .filter((ch: any) => ch?.type === 1 && (ch.recipient_ids?.includes(userId) || ch.recipients?.some((u: any) => String(u?.id ?? "") === userId)))
+                        .map((ch: any) => String(ch.id)));
+                    return [...cache.values()].some(entry => (entry.authorId === userId || dmChannelIds.has(entry.channelId)) && doesHaveHistory(entry)) ? {} : null;
+                },
                 onClick(event) {
                     onClearChannel(event, true);
                 },
@@ -1098,6 +1110,7 @@ definePlugin({
                 label: "Clear Message Log",
                 danger: true,
                 after: ["Mark as Read", "Mark As Read"],
+                render: renderClearChannel,
                 onClick: onClearChannel,
             }),
         );

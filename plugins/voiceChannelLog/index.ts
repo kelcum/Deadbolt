@@ -378,6 +378,7 @@ definePlugin({
             id: "vc-view-voice-channel-logs",
             label: "View Voice Channel Logs",
             icon: "icons/Transcript.svg",
+            render: ({ channelId }) => [1, 2, 3, 13].includes(Number(channelId && ChannelStore.getChannel(channelId)?.type)) ? {} : null,
             onClick(event) {
                 openVoiceChannelLogModal(event.channelId);
             },

@@ -102,22 +102,37 @@ definePlugin({
         if (typeof me?.id === "string") selfId = me.id;
         for (const g of GuildStore.getGuilds()) recordGuildVoiceStates(g);
 
-        const patchAll = (body: Record<string, Equicord.Json>) => (ev: Equicord.UiClickEvent) => {
+        const patchAll = (body: Record<string, Equicord.Json>, bypassSelf = false) => (ev: Equicord.UiClickEvent) => {
             const ctx = getChannelVoiceContext(ev.channelId, ev.guildId);
-            if (ctx) void runBulkPatch(ctx.guildId, ctx.userIds, body);
+            if (ctx) void runBulkPatch(ctx.guildId, ctx.userIds, body, bypassSelf);
         };
 
         menuCleanups.push(
             addContextMenuItem("channel-context", {
                 id: "voice-tools",
                 label: "Voice Tools",
-                children: [
-                    { id: "voice-tools-disconnect-all", label: "Disconnect all", onClick: patchAll({ channel_id: null }) },
-                    { id: "voice-tools-mute-all", label: "Mute all", onClick: patchAll({ mute: true }) },
-                    { id: "voice-tools-unmute-all", label: "Unmute all", onClick: patchAll({ mute: false }) },
-                    { id: "voice-tools-deafen-all", label: "Deafen all", onClick: patchAll({ deaf: true }) },
-                    { id: "voice-tools-undeafen-all", label: "Undeafen all", onClick: patchAll({ deaf: false }) },
-                ],
+                render({ channelId }) {
+                    const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
+                    if (!channel || (channel.type !== 2 && channel.type !== 13)) return null;
+                    if (!getChannelVoiceContext(channelId, channel.guild_id)?.userIds.length) return null;
+                    const voiceChannels = ChannelStore.getChannels(channel.guild_id)
+                        .filter(ch => (ch.type === 2 || ch.type === 13) && ch.id !== channel.id)
+                        .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+                    return {
+                        children: [
+                            { id: "voice-tools-disconnect-all", label: "Disconnect all", onClick: patchAll({ channel_id: null }) },
+                            { id: "voice-tools-mute-all", label: "Mute all", onClick: patchAll({ mute: true }) },
+                            { id: "voice-tools-unmute-all", label: "Unmute all", onClick: patchAll({ mute: false }) },
+                            { id: "voice-tools-deafen-all", label: "Deafen all", onClick: patchAll({ deaf: true }) },
+                            { id: "voice-tools-undeafen-all", label: "Undeafen all", onClick: patchAll({ deaf: false }) },
+                            {
+                                id: "voice-tools-move-all",
+                                label: "Move all",
+                                children: voiceChannels.map(vc => ({ id: String(vc.id), label: String(vc.name), onClick: patchAll({ channel_id: vc.id }, true) })),
+                            },
+                        ],
+                    };
+                },
             }),
         );
     },

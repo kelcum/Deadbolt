@@ -62,6 +62,11 @@ function canOpenChannel(channelId: string): boolean {
     return ch.type !== 4 && ch.type !== 14;
 }
 
+function canViewChannel(channelId: string | undefined): boolean {
+    const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
+    return Boolean(channel && channel.type !== 4 && (PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel) || channel.type === 3));
+}
+
 function syncPersistedPopoutWindows(persistOverride?: boolean): void {
     const persist = persistOverride ?? settings.store.persistPopoutWindows;
     settings.store.persistedPopoutWindowIds = persist ? [...openPopoutChannelIds] : [];
@@ -84,14 +89,19 @@ function togglePopoutChannel(channelId: string): void {
     renderPanel();
 }
 
-async function resolveDmChannelId(userId: string): Promise<string | null> {
+function findDmChannelId(userId: string): string | undefined {
     const existing = ChannelStore.getChannels().find(ch => {
         if (ch?.type !== 1) return false;
         const recipients: any[] = Array.isArray(ch.recipients) ? ch.recipients : [];
         const recipientIds: string[] = Array.isArray(ch.recipient_ids) ? ch.recipient_ids.map(String) : [];
         return recipientIds.includes(userId) || recipients.some(r => String(r?.id) === userId);
     });
-    if (existing?.id) return String(existing.id);
+    return existing?.id ? String(existing.id) : undefined;
+}
+
+async function resolveDmChannelId(userId: string): Promise<string | null> {
+    const existing = findDmChannelId(userId);
+    if (existing) return existing;
     try {
         const res = await RestAPI.post<{ id?: string; }>({
             url: "/users/@me/channels",
@@ -270,6 +280,7 @@ definePlugin({
                 id: `${BUTTON_ID}-user`,
                 icon: "icons/PanelOpen.svg",
                 label: "Open Sidebar Chat",
+                render: ({ userId }) => userId && userId !== UserStore.getCurrentUser()?.id ? {} : null,
                 onClick({ userId }) {
                     const meId = UserStore.getCurrentUser()?.id;
                     if (userId && userId !== meId) void openSidebarForUser(userId);
@@ -279,6 +290,11 @@ definePlugin({
                 id: `${BUTTON_ID}-popout-user`,
                 icon: "icons/WindowLaunch.svg",
                 label: "Popout chat",
+                render({ userId }) {
+                    if (!userId || userId === UserStore.getCurrentUser()?.id) return null;
+                    const channelId = findDmChannelId(userId);
+                    return { label: channelId && openPopoutChannelIds.has(channelId) ? "Close popout chat" : "Popout chat" };
+                },
                 onClick({ userId }) {
                     const meId = UserStore.getCurrentUser()?.id;
                     if (userId && userId !== meId) void togglePopoutForUser(userId);
@@ -289,6 +305,7 @@ definePlugin({
                     id: `${BUTTON_ID}-${navId}`,
                     icon: "icons/PanelOpen.svg",
                     label: "Open Sidebar Chat",
+                    render: ({ channelId }) => canViewChannel(channelId) ? {} : null,
                     onClick({ channelId }) {
                         const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
                         if (channelId && (PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel) || channel?.type === 3)) void openSidebar(channelId);
@@ -298,6 +315,9 @@ definePlugin({
                     id: `${BUTTON_ID}-popout-${navId}`,
                     icon: "icons/WindowLaunch.svg",
                     label: "Popout chat",
+                    render: ({ channelId }) => canViewChannel(channelId)
+                        ? { label: openPopoutChannelIds.has(channelId!) ? "Close popout chat" : "Popout chat" }
+                        : null,
                     onClick({ channelId }) {
                         const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
                         if (channelId && (PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel) || channel?.type === 3)) togglePopoutChannel(channelId);

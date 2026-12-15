@@ -17,6 +17,7 @@ definePlugin({
             icon: "icons/Link.svg",
             id: "vc-copy-user-url",
             label: "Copy User URL",
+            requires: "user",
             onClick(event) {
                 if (event.userId) copyToClipboard?.(`<https://discord.com/users/${event.userId}>`);
             },

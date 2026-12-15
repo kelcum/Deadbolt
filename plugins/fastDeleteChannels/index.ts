@@ -85,6 +85,10 @@ definePlugin({
             id: "vc-fast-delete-channel",
             label: "Fast Delete Channel",
             danger: true,
+            render: ({ channelId }: Equicord.ContextMenuContext) => {
+                const ch = channelId ? ChannelStore.getChannel(channelId) : undefined;
+                return ch?.guild_id && PermissionStore.can(PermissionsBits.MANAGE_CHANNELS, ch) ? {} : null;
+            },
             onClick: handleDeleteContext,
         };
         cleanups.push(

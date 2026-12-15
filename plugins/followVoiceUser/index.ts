@@ -44,6 +44,7 @@ definePlugin({
             id: "fvu-follow-user",
             label: "Follow User",
             separatorBefore: true,
+            render: ({ userId }) => !userId || UserStore.getCurrentUser()?.id === userId || !isFriend(userId) ? null : { checked: followed?.userId === userId },
             onClick(event) {
                 const userId = event.userId;
                 if (!userId || UserStore.getCurrentUser()?.id === userId || !isFriend(userId)) return;

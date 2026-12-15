@@ -55,6 +55,10 @@ function channelHasRecipient(channel: Record<string, any> | undefined, userId: s
     return false;
 }
 
+function inDm({ userId, channelId, guildId }: Equicord.ContextMenuContext) {
+    return userId && channelId && !guildId ? {} : null;
+}
+
 function jumpToDm(event: Equicord.UiClickEvent, jump: (context: Equicord.UiClickEvent) => unknown) {
     let channel = event.channelId ? ChannelStore.getChannel(event.channelId) : undefined;
     if ((!channel || Number(channel.type) !== 1 || (event.userId && !channelHasRecipient(channel, event.userId))) && event.userId) {
@@ -99,10 +103,10 @@ definePlugin({
             );
         }
         cleanups.push(
-            addContextMenuItem("user-context", { id: "vc-jump-to-first", label: "Jump To First Message", onClick: event => jumpToDm(event, jumpToFirst) }),
-            addContextMenuItem("user-context", { id: "vc-jump-to-last", label: "Jump To Last Message", onClick: event => jumpToDm(event, jumpToLast) }),
-            addContextMenuItem("message", { id: "vc-jump-to-first-user", label: "Jump To First Message", onClick: event => jumpToMessageAuthor(event, true) }),
-            addContextMenuItem("message", { id: "vc-jump-to-last-user", label: "Jump To Last Message", onClick: event => jumpToMessageAuthor(event, false) }),
+            addContextMenuItem("user-context", { id: "vc-jump-to-first", label: "Jump To First Message", render: inDm, onClick: event => jumpToDm(event, jumpToFirst) }),
+            addContextMenuItem("user-context", { id: "vc-jump-to-last", label: "Jump To Last Message", render: inDm, onClick: event => jumpToDm(event, jumpToLast) }),
+            addContextMenuItem("message", { id: "vc-jump-to-first-user", label: "Jump To First Message", requires: "guild", onClick: event => jumpToMessageAuthor(event, true) }),
+            addContextMenuItem("message", { id: "vc-jump-to-last-user", label: "Jump To Last Message", requires: "guild", onClick: event => jumpToMessageAuthor(event, false) }),
         );
     },
 

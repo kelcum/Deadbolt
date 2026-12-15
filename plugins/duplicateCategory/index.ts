@@ -124,6 +124,10 @@ definePlugin({
             id: "vc-duplicate-category",
             label: "Duplicate Category",
             after: ["Edit Channel", "Edit Category"],
+            render: ({ channelId }: Equicord.ContextMenuContext) => {
+                const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
+                return channel?.type === 4 && PermissionStore.can(PermissionsBits.MANAGE_CHANNELS, channel) ? {} : null;
+            },
             onClick: handleContextMenuClick,
         };
         cleanups.push(

@@ -166,6 +166,7 @@ definePlugin({
                     icon: "icons/Image.svg",
                     id: "vc-view-avatar",
                     label: "View Avatar",
+                    requires: "user",
                     onClick: event => fetchUserAsset(event, "avatar"),
                 }),
                 addContextMenuItem(nav, {
@@ -178,12 +179,22 @@ definePlugin({
                     icon: "icons/Image.svg",
                     id: "vc-view-server-avatar",
                     label: "View Server Avatar",
+                    render({ userId, guildId }) {
+                        if (!userId || !guildId) return null;
+                        const member = GuildStore.getGuild(guildId)?.members?.find((item: any) => item?.user?.id === userId || item?.user_id === userId);
+                        return !member || member.avatar ? {} : null;
+                    },
                     onClick: event => fetchUserAsset(event, "member"),
                 }),
                 addContextMenuItem(nav, {
                     icon: "icons/Image.svg",
                     id: "vc-view-avatar-decoration",
                     label: "View Avatar Decoration",
+                    render({ userId }) {
+                        if (!userId) return null;
+                        const user = UserStore.getUser(userId);
+                        return user?.avatar_decoration_data === null && !user.avatar_decoration ? null : {};
+                    },
                     onClick: event => fetchUserAsset(event, "decoration"),
                 }),
             );
@@ -193,6 +204,10 @@ definePlugin({
                 icon: "icons/Image.svg",
                 id: "vc-view-guild-icon",
                 label: "View Server Icon",
+                render({ guildId }) {
+                    const guild = guildId ? GuildStore.getGuild(guildId) : undefined;
+                    return !guild || guild.icon ? {} : null;
+                },
                 async onClick(event) {
                     const guildId = getGuildId(event);
                     if (!guildId) return;
@@ -218,6 +233,10 @@ definePlugin({
                 icon: "icons/Image.svg",
                 id: "vc-view-gdm-icon",
                 label: "View Group DM Icon",
+                render({ channelId }) {
+                    const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
+                    return !channel || Number(channel.type) === 3 ? {} : null;
+                },
                 onClick: showGroupIcon,
             }));
         }

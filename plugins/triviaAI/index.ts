@@ -252,7 +252,20 @@ definePlugin({
 
     start() {
         cleanups.push(
-            addContextMenuItem("message", { icon: "icons/Robot.svg", id: "vc-trivia-ai", label: "Answer With AI", after: "Copy Text", requires: "message", onClick: handleTriviaClick }),
+            addContextMenuItem("message", {
+                icon: "icons/Robot.svg",
+                id: "vc-trivia-ai",
+                label: "Answer With AI",
+                after: "Copy Text",
+                requires: "message",
+                render: ({ channelId, messageId }) => {
+                    const msg = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
+                    if (!msg) return {};
+                    const hasImage = settings.store.supportImages && msg.attachments?.some((att: any) => att.content_type?.startsWith("image/"));
+                    return msg.content?.trim() || msg.embeds?.length || hasImage ? {} : null;
+                },
+                onClick: handleTriviaClick,
+            }),
         );
     },
 

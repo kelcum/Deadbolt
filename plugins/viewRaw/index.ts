@@ -39,6 +39,7 @@ function syncMessageContextMenu(): void {
                 icon: "icons/AngleBrackets.svg",
                 id: "vc-view-message-raw",
                 label: "View Raw",
+                requires: "message",
                 onClick: handleViewRaw("message"),
             });
         }
@@ -261,14 +262,14 @@ definePlugin({
                 onClick: handleViewRaw("message", "left"),
                 onContextMenu: handleViewRaw("message", "right"),
             }),
-            addContextMenuItem("guild-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-guild-raw", label: "View Raw", onClick: handleViewRaw("guild") }),
-            addContextMenuItem("guild-settings-role-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-role-raw", label: "View Raw", onClick: handleViewRaw("role") }),
-            addContextMenuItem("dev-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-role-raw", label: "View Raw", onClick: handleViewRaw("role") }),
-            addContextMenuItem("channel-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-channel-raw", label: "View Raw", onClick: handleViewRaw("channel") }),
-            addContextMenuItem("thread-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-thread-raw", label: "View Raw", onClick: handleViewRaw("channel") }),
-            addContextMenuItem("gdm-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-gdm-raw", label: "View Raw", onClick: handleViewRaw("channel") }),
-            addContextMenuItem("user-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-user-raw", label: "View Raw", onClick: handleViewRaw("user") }),
-            addContextMenuItem("user-profile-overflow-menu", { icon: "icons/AngleBrackets.svg", id: "vc-view-profile-raw", label: "View Raw", onClick: handleViewRaw("profile") }),
+            addContextMenuItem("guild-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-guild-raw", label: "View Raw", requires: "guild", onClick: handleViewRaw("guild") }),
+            addContextMenuItem("guild-settings-role-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-role-raw", label: "View Raw", requires: "guild", onClick: handleViewRaw("role") }),
+            addContextMenuItem("dev-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-role-raw", label: "View Raw", requires: "guild", onClick: handleViewRaw("role") }),
+            addContextMenuItem("channel-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-channel-raw", label: "View Raw", requires: "channel", onClick: handleViewRaw("channel") }),
+            addContextMenuItem("thread-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-thread-raw", label: "View Raw", requires: "channel", onClick: handleViewRaw("channel") }),
+            addContextMenuItem("gdm-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-gdm-raw", label: "View Raw", requires: "channel", onClick: handleViewRaw("channel") }),
+            addContextMenuItem("user-context", { icon: "icons/AngleBrackets.svg", id: "vc-view-user-raw", label: "View Raw", requires: "user", onClick: handleViewRaw("user") }),
+            addContextMenuItem("user-profile-overflow-menu", { icon: "icons/AngleBrackets.svg", id: "vc-view-profile-raw", label: "View Raw", requires: "user", onClick: handleViewRaw("profile") }),
         );
         syncMessageContextMenu();
     },

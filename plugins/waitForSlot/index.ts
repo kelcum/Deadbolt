@@ -163,6 +163,14 @@ definePlugin({
             icon: "icons/Hourglass.svg",
             id: "vc-wait-for-slot",
             label: "Join Queue",
+            render({ channelId }) {
+                const ch = channelId ? ChannelStore.getChannel(channelId) : undefined;
+                if (!channelId || !ch) return {};
+                const limit = Number(ch.user_limit ?? 0);
+                if (Number(ch.type) !== 2 || !limit || PermissionStore.can(PermissionsBits.MOVE_MEMBERS, ch)) return null;
+                if (VoiceStateStore.getVoiceStatesForChannel(channelId).length < limit) return null;
+                return { label: waitingChannelId === channelId ? "Leave Queue" : "Join Queue" };
+            },
             onClick(event) {
                 const channelId = event.channelId;
                 if (!channelId) {

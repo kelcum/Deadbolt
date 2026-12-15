@@ -159,12 +159,14 @@ definePlugin({
                 id: "vc-newguildsettings-apply",
                 label: "Apply NewGuildSettings",
                 icon: "icons/Settings.svg",
+                requires: "guild",
                 onClick: handleMenuClick,
             }),
             addContextMenuItem("guild-header-popout", {
                 id: "vc-newguildsettings-apply",
                 label: "Apply NewGuildSettings",
                 icon: "icons/Settings.svg",
+                requires: "guild",
                 onClick: handleMenuClick,
             }),
         );

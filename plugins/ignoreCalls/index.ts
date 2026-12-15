@@ -70,7 +70,7 @@ function isUserDmChannel(channel: Record<string, any> | undefined, userId: strin
     );
 }
 
-function dmChannelOrUser(event: Equicord.UiClickEvent, navId?: "user-context" | "gdm-context"): string | undefined {
+function dmChannelOrUser(event: Pick<Equicord.UiClickEvent, "target" | "channelId" | "userId">, navId?: "user-context" | "gdm-context"): string | undefined {
     const isUserContext = navId === "user-context" || event.target === "user-context";
     if (isUserContext) {
         if (!event.userId) return undefined;
@@ -113,6 +113,10 @@ definePlugin({
                     id: item.id,
                     label: item.label,
                     icon: "icons/HeadphonesSlash.svg",
+                    render(context) {
+                        const id = dmChannelOrUser(context, navId);
+                        return id ? { checked: (item.duration === "permanent" ? permanent() : temporary).has(id) } : null;
+                    },
                     onClick(event) {
                         const id = dmChannelOrUser(event, navId);
                         if (!id) {

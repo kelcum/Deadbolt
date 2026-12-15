@@ -179,6 +179,14 @@ function moveChannel(channelId: string, direction: -1 | 1): boolean {
     return true;
 }
 
+function canMoveChannel(channelId: string | undefined, direction: -1 | 1): boolean {
+    if (!channelId) return false;
+    const cat = getCategories().find(c => c.channels.includes(channelId));
+    if (!cat) return false;
+    const nextIdx = cat.channels.indexOf(channelId) + direction;
+    return nextIdx >= 0 && nextIdx < cat.channels.length;
+}
+
 function channelRecipientIds(ch: Record<string, any> | undefined): string[] {
     if (!ch) return [];
     if (Array.isArray(ch.recipient_ids)) return ch.recipient_ids.map(String);
@@ -196,7 +204,7 @@ function findDmChannelForUser(userId: string): string | undefined {
     return dm?.id ? String(dm.id) : undefined;
 }
 
-function resolveUserDmTarget(event: Equicord.UiClickEvent): string | undefined {
+function resolveUserDmTarget(event: { channelId?: string; userId?: string; }): string | undefined {
     const ch = event.channelId ? ChannelStore.getChannel(event.channelId) : undefined;
     const isPrivate = ch && Number(ch.type) === 1 && event.userId && channelRecipientIds(ch).includes(event.userId);
     return (isPrivate ? event.channelId : undefined)
@@ -287,6 +295,11 @@ definePlugin({
                 icon: "icons/Pin.svg",
                 id: "vc-pin-dm",
                 label: "Pin / Unpin DM",
+                render(context) {
+                    const targetId = resolveUserDmTarget(context);
+                    if (!targetId) return null;
+                    return isPinned(targetId) ? { label: "Unpin DM", danger: true } : {};
+                },
                 onClick(event) {
                     const targetId = resolveUserDmTarget(event);
                     if (!targetId) {
@@ -308,36 +321,46 @@ definePlugin({
                 icon: "icons/ArrowLargeUp.svg",
                 id: "vc-pin-dm-move-up",
                 label: "Move Pinned DM Up",
+                render: context => canMoveChannel(resolveUserDmTarget(context), -1) ? {} : null,
                 onClick: event => handleMoveDm(resolveUserDmTarget(event), -1),
             }),
             addContextMenuItem("user-context", {
                 icon: "icons/ArrowLargeDown.svg",
                 id: "vc-pin-dm-move-down",
                 label: "Move Pinned DM Down",
+                render: context => canMoveChannel(resolveUserDmTarget(context), 1) ? {} : null,
                 onClick: event => handleMoveDm(resolveUserDmTarget(event), 1),
             }),
             addContextMenuItem("gdm-context", {
                 icon: "icons/Pin.svg",
                 id: "vc-pin-gdm-context",
                 label: "Pin / Unpin Group DM",
+                render: ({ channelId }) => channelId && isPinned(channelId) ? { label: "Unpin DM", danger: true } : {},
                 onClick: handleGroupDmPin,
             }),
             addContextMenuItem("gdm-context", {
                 icon: "icons/ArrowLargeUp.svg",
                 id: "vc-pin-gdm-move-up",
                 label: "Move Pinned Group DM Up",
+                render: ({ channelId }) => canMoveChannel(channelId, -1) ? {} : null,
                 onClick: event => handleMoveDm(event.channelId, -1),
             }),
             addContextMenuItem("gdm-context", {
                 icon: "icons/ArrowLargeDown.svg",
                 id: "vc-pin-gdm-move-down",
                 label: "Move Pinned Group DM Down",
+                render: ({ channelId }) => canMoveChannel(channelId, 1) ? {} : null,
                 onClick: event => handleMoveDm(event.channelId, 1),
             }),
             addContextMenuItem("channel-context", {
                 icon: "icons/Pin.svg",
                 id: "vc-pin-gdm",
                 label: "Pin / Unpin Group DM",
+                render({ channelId }) {
+                    const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
+                    if (channel && Number(channel.type) !== 3) return null;
+                    return channelId && isPinned(channelId) ? { label: "Unpin DM", danger: true } : {};
+                },
                 onClick: handleGroupDmPin,
             }),
         );

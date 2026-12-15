@@ -105,6 +105,13 @@ function toggleListId(listType: "blacklistedIds" | "whitelistedIds", id: string)
     return "added";
 }
 
+function listLabel(listType: "blacklistedIds" | "whitelistedIds", idType: "User" | "Server" | "Channel", id: string | undefined): string {
+    const list = listType === "blacklistedIds" ? "Blacklist" : "Whitelist";
+    if (!id) return `${list} ${idType}`;
+    if (parseIdSet(settings.store[listType === "blacklistedIds" ? "whitelistedIds" : "blacklistedIds"]).has(id)) return `Move ${idType} to ${list}`;
+    return parseIdSet(settings.store[listType]).has(id) ? `Remove ${idType} From ${list}` : `${list} ${idType}`;
+}
+
 function getLogs(): LoggedEntry[] {
     const arr = Storage.get<LoggedEntry[]>(LOGS_KEY, []);
     return Array.isArray(arr) ? arr : [];
@@ -985,7 +992,7 @@ function handleDeleteId(id: string, channelId?: string): void {
     }
 }
 
-function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includeMessageActions = false): Equicord.ContextMenuChildItem[] {
+function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includeMessageActions = false, context?: Equicord.ContextMenuContext): Equicord.ContextMenuChildItem[] {
     const items: Equicord.ContextMenuChildItem[] = [
         {
             id: "mle-open-logs",
@@ -1032,7 +1039,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
         items.push(
             {
                 id: "mle-blacklist-user",
-                label: "Blacklist User",
+                label: listLabel("blacklistedIds", "User", context?.userId),
                 requires: "user",
                 onClick(event) {
                     if (!event.userId) return;
@@ -1042,7 +1049,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
             },
             {
                 id: "mle-whitelist-user",
-                label: "Whitelist User",
+                label: listLabel("whitelistedIds", "User", context?.userId),
                 requires: "user",
                 onClick(event) {
                     if (!event.userId) return;
@@ -1056,7 +1063,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
         items.push(
             {
                 id: "mle-blacklist-server",
-                label: "Blacklist Server",
+                label: listLabel("blacklistedIds", "Server", context?.guildId),
                 requires: "guild",
                 onClick(event) {
                     if (!event.guildId) return;
@@ -1066,7 +1073,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
             },
             {
                 id: "mle-whitelist-server",
-                label: "Whitelist Server",
+                label: listLabel("whitelistedIds", "Server", context?.guildId),
                 requires: "guild",
                 onClick(event) {
                     if (!event.guildId) return;
@@ -1080,7 +1087,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
         items.push(
             {
                 id: "mle-blacklist-channel",
-                label: "Blacklist Channel",
+                label: listLabel("blacklistedIds", "Channel", context?.channelId),
                 requires: "channel",
                 onClick(event) {
                     if (!event.channelId) return;
@@ -1090,7 +1097,7 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
             },
             {
                 id: "mle-whitelist-channel",
-                label: "Whitelist Channel",
+                label: listLabel("whitelistedIds", "Channel", context?.channelId),
                 requires: "channel",
                 onClick(event) {
                     if (!event.channelId) return;
@@ -1129,7 +1136,9 @@ function buildSubmenu(scopes: readonly ("server" | "channel" | "user")[], includ
                 },
             },
         );
-        if (settings.store.hideMessageFromMessageLoggers) {
+        const msg = context?.channelId && context.messageId ? MessageStore.getMessage(context.channelId, context.messageId) : undefined;
+        const ownLiveMessage = !context?.messageId || (!loggedDeletedIds.has(context.messageId) && (!msg || msg.author?.id === UserStore.getCurrentUser()?.id));
+        if (settings.store.hideMessageFromMessageLoggers && ownLiveMessage) {
             items.push({
                 id: "mle-hide-from-loggers",
                 label: "Delete Message (Hide From Message Loggers)",
@@ -1199,30 +1208,35 @@ definePlugin({
                 label: "Message Logger",
                 separatorBefore: true,
                 children: buildSubmenu(["server", "channel"]),
+                render: context => ({ children: buildSubmenu(["server", "channel"], false, context) }),
             }),
             addContextMenuItem("guild-context", {
                 id: "message-logger",
                 label: "Message Logger",
                 separatorBefore: true,
                 children: buildSubmenu(["server"]),
+                render: context => ({ children: buildSubmenu(["server"], false, context) }),
             }),
             addContextMenuItem("user-context", {
                 id: "message-logger",
                 label: "Message Logger",
                 separatorBefore: true,
                 children: buildSubmenu(["user"]),
+                render: context => ({ children: buildSubmenu(["user"], false, context) }),
             }),
             addContextMenuItem("gdm-context", {
                 id: "message-logger",
                 label: "Message Logger",
                 separatorBefore: true,
                 children: buildSubmenu(["channel"]),
+                render: context => ({ children: buildSubmenu(["channel"], false, context) }),
             }),
             addContextMenuItem("message", {
                 id: "message-logger",
                 label: "Message Logger",
                 separatorBefore: true,
                 children: buildSubmenu(["user", "channel"], true),
+                render: context => ({ children: buildSubmenu(["user", "channel"], true, context) }),
             }),
         );
     },

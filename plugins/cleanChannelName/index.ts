@@ -92,6 +92,7 @@ definePlugin({
                 id: "vc-clean-channel-name-ignore",
                 label: "Keep Original Name",
                 icon: "icons/Pencil.svg",
+                render: ({ channelId }) => ({ checked: Boolean(channelId && getIgnored().has(channelId)) }),
                 onClick(event) {
                     toggleIgnoredChannel(event.channelId);
                 },
@@ -100,6 +101,7 @@ definePlugin({
                 id: "vc-clean-channel-name-ignore",
                 label: "Keep Original Name",
                 icon: "icons/Pencil.svg",
+                render: ({ channelId }) => ({ checked: Boolean(channelId && getIgnored().has(channelId)) }),
                 onClick(event) {
                     toggleIgnoredChannel(event.channelId);
                 },
