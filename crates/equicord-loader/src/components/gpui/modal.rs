@@ -2206,8 +2206,11 @@ fn prepare_avatars_arm64(image: &Image) -> Result<Avatars, String> {
 // The profile card's View Full Profile calls an app API slot through a wrapper that
 // reads it right after the getter.
 fn prepare_profile(image: &Image, api: usize) -> Result<Profile, String> {
-    let sites = image.column_refs(b"nav/profile/render.rs", 47);
-    let found = choose(sites, Survivors::One, |site| profile_at(image, api, site)).named("profile card");
+    let found = image
+        .choose_site_in_file(&[b"nav/profile/render.rs"], 47, Survivors::One, |site| {
+            profile_at(image, api, site)
+        })
+        .named("profile card");
     if found.is_ok() {
         return found;
     }

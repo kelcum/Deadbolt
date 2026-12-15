@@ -1459,13 +1459,48 @@ impl Image {
         files: &[&[u8]],
         col: u32,
         survivors: Survivors,
-        mut check: impl FnMut((usize, usize)) -> Result<T, String>,
+        check: impl FnMut((usize, usize)) -> Result<T, String>,
     ) -> Chosen<T> {
-        let at_column = files.iter().flat_map(|file| self.functions_at_column(file, col));
+        self.choose_by_location(
+            files,
+            col,
+            survivors,
+            |locations| self.functions_loading(locations),
+            check,
+        )
+    }
+
+    pub fn choose_site_in_file<T: PartialEq>(
+        &self,
+        files: &[&[u8]],
+        col: u32,
+        survivors: Survivors,
+        check: impl FnMut(usize) -> Result<T, String>,
+    ) -> Chosen<T> {
+        self.choose_by_location(
+            files,
+            col,
+            survivors,
+            |locations| locations.into_iter().flat_map(|at| self.lea_refs(at)).collect(),
+            check,
+        )
+    }
+
+    fn choose_by_location<C, T: PartialEq>(
+        &self,
+        files: &[&[u8]],
+        col: u32,
+        survivors: Survivors,
+        candidates: impl Fn(Vec<usize>) -> Vec<C>,
+        mut check: impl FnMut(C) -> Result<T, String>,
+    ) -> Chosen<T> {
+        let at_column = files
+            .iter()
+            .flat_map(|file| candidates(self.locations_at_column(file, col)));
         match choose(at_column, survivors, &mut check) {
             Chosen::One(found) => Chosen::One(found),
             _ => choose(
-                files.iter().flat_map(|file| self.functions_in_file(file)),
+                files.iter().flat_map(|file| candidates(self.locations_in_file(file))),
                 survivors,
                 check,
             ),

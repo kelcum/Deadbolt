@@ -1402,7 +1402,11 @@ pub(super) fn basics(image: &Image) -> Result<Basics, String> {
     let (args, _) = abi(image);
     let sign_in = anchor(image, b"phoenix-updates-sign-in")?;
     let token = anchor(image, b"External token")?;
-    let divs = image.column_refs(b"settings/user/phoenix.rs", 5);
+    let divs: Vec<usize> = image
+        .locations_in_file(b"settings/user/phoenix.rs")
+        .into_iter()
+        .flat_map(|at| image.lea_refs(at))
+        .collect();
     let row = direct_calls(image, token, 0x100, false)?
         .into_iter()
         .find(|&call| {
