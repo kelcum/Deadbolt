@@ -18,8 +18,14 @@ pub(super) struct Records {
 
 impl Records {
     pub(super) fn resolve(image: &Image) -> Result<Self, &'static str> {
-        let before = owners(image, "gpui-pre/src/window.rs", 41);
-        let after = owners(image, "gpui-pre/src/window.rs", 56);
+        let window = |column| {
+            locate::gpui_functions_at_column(image, "window.rs", column)
+                .into_iter()
+                .map(|(start, _)| start)
+                .collect::<BTreeSet<_>>()
+        };
+        let before = window(41);
+        let after = window(56);
         let win64 = locate::abi(image).0[0] == Register::RCX;
         let mut vectors = before.intersection(&after).filter_map(|&entry| {
             let (storage, stride) = if image.arm64 {

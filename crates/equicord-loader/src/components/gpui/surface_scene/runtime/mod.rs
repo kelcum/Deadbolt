@@ -549,7 +549,7 @@ unsafe extern "C-unwind" fn insert(scene: *mut u8, operation: *mut u8) {
 
 fn window_scale(image: &Image) -> Option<usize> {
     use iced_x86::{Mnemonic, OpKind};
-    let [(request, _)] = image.functions_at_column("gpui-pre/src/taffy.rs".as_bytes(), 18)[..] else {
+    let [(request, _)] = locate::gpui_functions_at_column(image, "taffy.rs", 18)[..] else {
         return None;
     };
     let mut candidates = image.callers(request).into_iter().filter_map(|call| {

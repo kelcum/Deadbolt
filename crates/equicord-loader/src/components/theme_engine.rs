@@ -1306,8 +1306,7 @@ pub fn locate_root_render(image: &Image) -> Result<usize, String> {
         .flat_map(|name| image.find(name))
         .flat_map(|at| image.lea_refs(at))
         .collect();
-    let renders: BTreeSet<usize> = image
-        .functions_at_column(b"gpui-pre/src/view.rs", 49)
+    let renders: BTreeSet<usize> = gpui::locate::gpui_functions_at_column(image, "view.rs", 49)
         .into_iter()
         .map(|(start, _)| start)
         .collect();

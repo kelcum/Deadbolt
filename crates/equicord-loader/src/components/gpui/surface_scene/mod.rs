@@ -29,7 +29,7 @@ struct Replay {
 impl Replay {
     fn locate(image: &Image) -> Option<Self> {
         // GPUI uses this location to check the cached paint-operation range.
-        let [(entry, end)] = image.functions_at_column("gpui-pre/src/scene.rs".as_bytes(), 54)[..] else {
+        let [(entry, end)] = locate::gpui_functions_at_column(image, "scene.rs", 54)[..] else {
             return None;
         };
         let (operations, operation_size) = if image.arm64 {
@@ -74,10 +74,8 @@ impl Replay {
 fn next_window_scene(image: &Image, replay: usize) -> Option<(usize, usize)> {
     // Window::reuse_paint checks the cached range before forwarding it to
     // Scene::replay. Its previous and next Scene are distinct fields.
-    let path = "gpui-pre/src/window.rs".as_bytes();
-    let bounds = image.functions_at_column(path, 56);
-    let mut scenes = image
-        .functions_at_column(path, 17)
+    let bounds = locate::gpui_functions_at_column(image, "window.rs", 56);
+    let mut scenes = locate::gpui_functions_at_column(image, "window.rs", 17)
         .into_iter()
         .filter(|candidate| bounds.binary_search(candidate).is_ok())
         .filter_map(|(start, end)| {

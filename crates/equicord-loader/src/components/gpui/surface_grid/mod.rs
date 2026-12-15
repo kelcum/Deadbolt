@@ -14,7 +14,7 @@ const GPUI_STYLE_SIZE: usize = 0x278;
 const LAST_STYLE_FIELD: usize = 0x274;
 const GRID_TEMPLATES: [usize; 2] = [0x25c, 0x258];
 
-const GPUI_LAYOUT: &str = "gpui-pre/src/taffy.rs";
+const GPUI_LAYOUT: &str = "taffy.rs";
 const REPETITION_SIZE: u32 = 56;
 const TRACK_SIZE: u32 = 16;
 const ALIGNMENT: u32 = 8;
@@ -30,7 +30,7 @@ impl GridConversion {
     fn locate(image: &Image) -> Option<Self> {
         // The layout request uses the same error path for leaves and parents.
         // Its first call converts the borrowed GPUI style to a Taffy style.
-        let [(request, end)] = image.functions_at_column(GPUI_LAYOUT.as_bytes(), 18)[..] else {
+        let [(request, end)] = locate::gpui_functions_at_column(image, GPUI_LAYOUT, 18)[..] else {
             return None;
         };
         let (style, repeat) = if image.arm64 {

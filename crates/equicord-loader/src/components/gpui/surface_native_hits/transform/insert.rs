@@ -6,9 +6,10 @@ use super::super::{Addressing, Image, Ins, arm_function, locate, x64_function, x
 
 pub(super) fn locate(image: &Image, hitboxes: usize, mask: usize) -> Option<usize> {
     // Pointer cover and Drawable prepaint use the same native hitbox producer.
-    let owners: BTreeSet<_> = [("pointer_cover.rs", 31), ("gpui-pre/src/element.rs", 18)]
+    let owners: BTreeSet<_> = image
+        .functions_at_column(b"pointer_cover.rs", 31)
         .into_iter()
-        .flat_map(|(file, col)| image.functions_at_column(file.as_bytes(), col))
+        .chain(locate::gpui_functions_at_column(image, "element.rs", 18))
         .collect();
     let candidates: BTreeSet<_> = owners
         .into_iter()

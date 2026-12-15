@@ -886,6 +886,17 @@ pub fn direct_calls(image: &Image, start: usize, len: usize, through_return: boo
         .collect())
 }
 
+// The vendored GPUI crate is gpui-pre up to 2.0.101605 and gpui from 2.0.101700.
+pub(crate) fn gpui_functions_at_column(image: &Image, file: &str, col: u32) -> Vec<(usize, usize)> {
+    let mut functions: Vec<_> = ["gpui-pre/src/", "gpui/src/"]
+        .into_iter()
+        .flat_map(|krate| image.functions_at_column(format!("{krate}{file}").as_bytes(), col))
+        .collect();
+    functions.sort_unstable();
+    functions.dedup();
+    functions
+}
+
 pub fn anchor(image: &Image, key: &[u8]) -> Result<usize, String> {
     let sites: Vec<_> = image
         .find(key)
