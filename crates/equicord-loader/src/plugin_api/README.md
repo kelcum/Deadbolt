@@ -15,8 +15,14 @@
 
 ### In Progress
 
-- Themes by thororen
-  - fonts and background images are not applied
+- thororen
+  - Themes
+    - fonts and background images are not applied
+  - ProfileSections
+
+- benjii
+  - MessageUpdater
+  - MessageAccessories
 
 ### Needs Tested
 
@@ -39,10 +45,8 @@
 
 ### Not Ported
 
-- MessageUpdater
 - MessageEvents
 - UserSettingDefinitions
 - ProfileCollections
 - NicknameIcons
-- MessageAccessories
 - Styles
