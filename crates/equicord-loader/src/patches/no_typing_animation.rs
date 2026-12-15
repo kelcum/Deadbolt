@@ -12,7 +12,7 @@ use crate::api::settings_model;
 use crate::utils::arm64::{self, Addressing, Ins};
 #[cfg(target_arch = "aarch64")]
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Image, Survivors};
 
 #[cfg(target_arch = "aarch64")]
 static TYPING_DOTS_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -33,7 +33,7 @@ pub fn locate_no_typing_animation(image: &Image) -> Result<NoTypingAnimationTarg
     let mut hits = Vec::new();
     for (rs, re) in [b"src/typing_dots_native.rs".as_slice(), b"components/misc.rs"]
         .into_iter()
-        .flat_map(|file| image.functions_at_column(file, 9))
+        .flat_map(|file| image.functions_in_file(file))
     {
         for (site, callee) in image.calls_in(rs, re) {
             let has_store_s0 = (4usize..=12).step_by(4).any(|off| {
@@ -81,32 +81,34 @@ fn pulse_config(image: &Image) -> Result<(usize, [u8; 32]), String> {
 }
 
 pub fn locate_typing_pulse_config(image: &Image) -> Result<usize, String> {
-    let renders = image.functions_at_column(b"src/typing_dots_native.rs", 9);
-    let [(render, _)] = renders[..] else {
-        return Err(format!("TypingDots::render not unique ({} matches)", renders.len()));
-    };
-    let Some((_, code)) = x86_body(image, render) else {
-        return Err("TypingDots::render missing bounds".to_owned());
-    };
-    let blocks: BTreeSet<usize> = code
-        .iter()
-        .filter(|ins| {
-            ins.mnemonic() == Mnemonic::Movups && ins.is_ip_rel_memory_operand() && ins.op1_kind() == OpKind::Memory
+    image
+        .choose_in_file(&[b"src/typing_dots_native.rs"], 9, Survivors::One, |(render, _)| {
+            let Some((_, code)) = x86_body(image, render) else {
+                return Err("TypingDots::render missing bounds".to_owned());
+            };
+            let blocks: BTreeSet<usize> = code
+                .iter()
+                .filter(|ins| {
+                    ins.mnemonic() == Mnemonic::Movups
+                        && ins.is_ip_rel_memory_operand()
+                        && ins.op1_kind() == OpKind::Memory
+                })
+                .map(|ins| ins.ip_rel_memory_address() as usize)
+                .collect();
+            let configs: Vec<usize> = blocks
+                .iter()
+                .copied()
+                .filter(|&at| !blocks.contains(&(at - 16)) && (1..5).all(|i| blocks.contains(&(at + i * 16))))
+                .collect();
+            match configs[..] {
+                [config] => Ok(config),
+                _ => Err(format!(
+                    "run_pulse_animation config not unique ({} matches)",
+                    configs.len()
+                )),
+            }
         })
-        .map(|ins| ins.ip_rel_memory_address() as usize)
-        .collect();
-    let configs: Vec<usize> = blocks
-        .iter()
-        .copied()
-        .filter(|&at| !blocks.contains(&(at - 16)) && (1..5).all(|i| blocks.contains(&(at + i * 16))))
-        .collect();
-    match configs[..] {
-        [config] => Ok(config),
-        _ => Err(format!(
-            "run_pulse_animation config not unique ({} matches)",
-            configs.len()
-        )),
-    }
+        .named("TypingDots::render")
 }
 
 #[cfg(target_arch = "x86_64")]

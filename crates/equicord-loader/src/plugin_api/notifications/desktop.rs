@@ -12,7 +12,7 @@ use crate::api::SharedString;
 use crate::components::gpui;
 use crate::log;
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Image, Survivors};
 
 const JOIN_CLOSURE: &[u8] = b"discord_desktop_voice::voice::op_runner::run<discord_desktop_voice::voice::joins::select_voice_channel<discord_desktop_voice::voice::joins::switch_to_voice_channel::{{closure}}>";
 
@@ -184,30 +184,34 @@ pub fn show(id: u64, title: &str, body: &str, icon: Option<String>, click: Click
 // Friend request alert -> os_notifications::show -> post, which logs at column 42 of
 // os_notifications/mod.rs.
 fn locate_show(image: &Image) -> Result<usize, String> {
-    let posts = image.functions_at_column(b"os_notifications/mod.rs", 42);
-    let [(post, _)] = posts[..] else {
-        return Err(format!("notification post not unique ({} matches)", posts.len()));
-    };
-    let posters: Vec<usize> = image
-        .call_refs(post)
-        .into_iter()
-        .filter_map(|site| image.function_start(site))
-        .collect();
-    let mut shows: Vec<usize> = image
+    let alerts: Vec<usize> = image
         .find(b"friend request alert")
         .into_iter()
         .flat_map(|at| image.lea_refs(at))
         .filter_map(|site| image.function_bounds(site))
         .flat_map(|(start, end)| image.calls_in(start, end))
         .map(|(_, target)| target)
-        .filter(|target| posters.contains(target))
         .collect();
-    shows.sort_unstable();
-    shows.dedup();
-    match shows[..] {
-        [show] => Ok(show),
-        _ => Err(format!("notification show not unique ({} matches)", shows.len())),
-    }
+    image
+        .choose_in_file(&[b"os_notifications/mod.rs"], 42, Survivors::Agree, |(post, _)| {
+            let posters: Vec<usize> = image
+                .call_refs(post)
+                .into_iter()
+                .filter_map(|site| image.function_start(site))
+                .collect();
+            let mut shows: Vec<usize> = alerts
+                .iter()
+                .copied()
+                .filter(|target| posters.contains(target))
+                .collect();
+            shows.sort_unstable();
+            shows.dedup();
+            match shows[..] {
+                [show] => Ok(show),
+                _ => Err(format!("{} shows", shows.len())),
+            }
+        })
+        .named("notification show")
 }
 
 // The tag before the first | of a toast's launch argument comes back to this handler on a click.

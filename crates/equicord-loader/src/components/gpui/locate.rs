@@ -1849,10 +1849,14 @@ fn row_last_section_tests(code: &[Instruction]) -> Vec<usize> {
 }
 
 pub(super) fn section_renderer(image: &Image) -> Result<usize, String> {
-    match image.functions_at_column(b"settings/user/host/section.rs", 38)[..] {
-        [(render, _)] => Ok(render),
-        _ => Err("settings section renderer missing".to_owned()),
-    }
+    image
+        .choose_in_file(
+            &[b"settings/user/host/section.rs"],
+            38,
+            Survivors::One,
+            |(render, _)| Ok(render),
+        )
+        .named("settings section renderer")
 }
 
 pub fn sidebar(image: &Image, icons: &[&str]) -> Result<Sidebar, String> {

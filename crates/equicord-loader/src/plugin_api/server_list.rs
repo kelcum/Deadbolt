@@ -19,7 +19,7 @@ use crate::components::gpui::{self, Gpui, SharedString};
 use crate::components::plugin_modal::{RED, parse_color};
 use crate::utils::arguments;
 use crate::utils::arm64::{self, Addressing, Ins};
-use crate::utils::image::Image;
+use crate::utils::image::{Image, Survivors};
 
 static ITEM_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ADD_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -592,25 +592,26 @@ fn face(image: &Image) -> Result<usize, String> {
 }
 
 fn badge_text(image: &Image) -> Result<usize, String> {
-    let [(format, end)] = image.functions_at_column(BADGE_METRICS, 47)[..] else {
-        return Err("badge count format not unique".to_owned());
-    };
-    if !image.arm64 {
-        let (args, _) = abi(image);
-        let code = image
-            .read(format, end - format)
-            .ok_or("badge count format outside image")?;
-        Decoder::with_ip(64, code, format as u64, DecoderOptions::NONE)
-            .into_iter()
-            .find(|ins| {
-                ins.code() == Code::Cmp_rm32_imm32
-                    && ins.op0_kind() == OpKind::Register
-                    && ins.op0_register().full_register() == args[1]
-                    && ins.immediate32() == 1000
-            })
-            .ok_or("badge count format does not compare its count with 1000")?;
-    }
-    Ok(format)
+    let (args, _) = abi(image);
+    image
+        .choose_in_file(&[BADGE_METRICS], 47, Survivors::One, |(format, end)| {
+            if !image.arm64 {
+                let code = image
+                    .read(format, end - format)
+                    .ok_or("badge count format outside image")?;
+                Decoder::with_ip(64, code, format as u64, DecoderOptions::NONE)
+                    .into_iter()
+                    .find(|ins| {
+                        ins.code() == Code::Cmp_rm32_imm32
+                            && ins.op0_kind() == OpKind::Register
+                            && ins.op0_register().full_register() == args[1]
+                            && ins.immediate32() == 1000
+                    })
+                    .ok_or("badge count format does not compare its count with 1000")?;
+            }
+            Ok(format)
+        })
+        .named("badge count format")
 }
 
 fn fit(state: usize, index: usize, position: Position, tiles: usize) {

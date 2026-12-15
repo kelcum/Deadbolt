@@ -3,19 +3,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::locate::x86_entry;
 use crate::api::settings_model;
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Image, Survivors};
 
 static PIN_A_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 pub fn locate_bypass_pin_prompt(image: &Image) -> Result<usize, String> {
-    let toggles = image.functions_at_column(b"dialogs/pin_message_shared.rs", 10);
-    let [(toggle, _)] = toggles[..] else {
-        return Err(format!(
-            "pin_message_shared::toggle not unique ({} matches)",
-            toggles.len()
-        ));
-    };
-    x86_entry(image, toggle, 5)
+    image
+        .choose_in_file(
+            &[b"dialogs/pin_message_shared.rs"],
+            10,
+            Survivors::One,
+            |(toggle, _)| x86_entry(image, toggle, 5),
+        )
+        .named("pin_message_shared::toggle")
 }
 
 extern "C-unwind" fn pin_a_detour(a0: usize, a1: usize, skip_confirm: usize, a3: usize, a4: usize) -> usize {

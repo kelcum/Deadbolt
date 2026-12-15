@@ -11,7 +11,7 @@ use crate::api::settings_model;
 use crate::components::gpui::{self, Gpui};
 use crate::components::plugin_modal::parse_color;
 use crate::utils::arm64::{self, Ins};
-use crate::utils::image::Image;
+use crate::utils::image::{Image, Survivors};
 
 pub const CLICK_EVENT: &str = "equicord:notification-click";
 pub const CLOSE_EVENT: &str = "equicord:notification-close";
@@ -252,10 +252,14 @@ static VIEWPORT: AtomicUsize = AtomicUsize::new(0);
 
 // Window::viewport_size, the first width and height pair the window overlays read.
 pub fn locate_viewport(image: &Image) -> Result<usize, String> {
-    let found = image.functions_at_column(b"components/window_overlays.rs", 20);
-    let [(function, _)] = found[..] else {
-        return Err(format!("window overlays not unique ({} matches)", found.len()));
-    };
+    let function = image
+        .choose_in_file(
+            &[b"components/window_overlays.rs"],
+            20,
+            Survivors::One,
+            |(function, _)| Ok(function),
+        )
+        .named("window overlays")?;
     let (start, end) = image
         .function_bounds(function)
         .ok_or("window overlays have no bounds")?;
