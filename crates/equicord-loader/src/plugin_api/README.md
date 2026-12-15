@@ -16,8 +16,6 @@
 ### In Progress
 
 - thororen
-  - Themes
-    - fonts and background images are not applied
   - ProfileSections
 
 - benjii
@@ -34,7 +32,6 @@
 - Notifications
   - timeout and log limit sliders
   - bottom right and a card appearing while Phoenix is idle on Linux and macOS
-- Themes
 
 ### Needs Chcked
 
