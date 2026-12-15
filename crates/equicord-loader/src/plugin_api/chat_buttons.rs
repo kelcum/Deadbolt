@@ -67,6 +67,7 @@ fn dispatch_chat_button_event(event: &str, arg: &str) {
     if ctx.guild_id != 0 {
         payload["guildId"] = json!(ctx.guild_id.to_string());
     }
+    crate::plugin_api::extensions::add_click_modifiers(&mut payload);
     crate::bridge::dispatch_event(event, payload);
 }
 

@@ -87,6 +87,7 @@ definePlugin({
 | Add items to the server list, or a badge to a guild's icon | `serverListItem` and `renderGuild` in the manifest, or `equicord.serverList.add` | |
 | React to a shortcut or watch keys going down and up while Phoenix is focused | `equicord.keybinds.add`, `equicord.keybinds.onKey` | |
 | Check whether shift or ctrl was held at the last key or click | `equicord.keybinds.modifiers` | |
+| Check which modifier keys were held on a click of a context menu row, chat bar button or message button | `shiftKey`, `ctrlKey`, `altKey`, `metaKey` on the click event | `plugins/repeatMessages` |
 | Show a notification, in the app or from the operating system, with a click handler | `equicord.notifications.show` | |
 | Show a toast at the top of the window | `equicord.notifications.toast` | |
 | Play a URL, a data URI or one of Discord's sounds, with pause, seek, speed and volume | `equicord.audio.createAudioPlayer`, `equicord.audio.playAudio` | `plugins/keyboardSounds` |
@@ -94,7 +95,7 @@ definePlugin({
 | Call into Rust | `equicord.native` | `plugins/silentTyping` |
 | Patch Phoenix's code | `patches` in the manifest | `plugins/noAccountGate` |
 
-Not all of it works everywhere yet. The engine, `equicord.stores`, keybinds and toasts run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar, message popover, header bar, user area and server list additions, `renderMessage`, `renderProfile`, `renderChannel`, `equicord.actions`, `equicord.composer`, `RestAPI` and so `equicord.messages`, `fetch`, desktop notifications, the typing hook and `equicord.stores.windowFocused` are Windows only for now.
+Not all of it works everywhere yet. The engine, `equicord.stores`, keybinds and toasts run on Windows and Linux. The message hooks and so slash commands, context menus, chat bar, message popover, header bar, user area and server list additions, `renderMessage`, `renderProfile`, `renderChannel`, `equicord.actions`, `equicord.composer`, `RestAPI` and so `equicord.messages`, `fetch`, desktop notifications, the typing hook, `equicord.stores.windowFocused` and the modifier keys of clicks are Windows only for now.
 
 Three things to keep in mind:
 

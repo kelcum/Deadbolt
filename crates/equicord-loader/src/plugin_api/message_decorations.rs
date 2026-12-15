@@ -856,7 +856,8 @@ fn slot_payload(arg: &str, ctx: &crate::plugin_api::extensions::LiveUiContext) -
 }
 
 fn dispatch_message_slot_event(event: &str, arg: &str) {
-    if let Some(payload) = slot_payload(arg, &crate::plugin_api::extensions::live_context()) {
+    if let Some(mut payload) = slot_payload(arg, &crate::plugin_api::extensions::live_context()) {
+        crate::plugin_api::extensions::add_click_modifiers(&mut payload);
         crate::bridge::dispatch_event(event, payload);
     }
 }

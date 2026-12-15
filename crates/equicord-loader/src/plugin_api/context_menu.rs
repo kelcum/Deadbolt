@@ -417,6 +417,7 @@ unsafe extern "C-unwind" fn on_menu_click(action: *const MenuAction, _window: *m
     if ctx.user_id != 0 {
         payload["userId"] = json!(ctx.user_id.to_string());
     }
+    crate::plugin_api::extensions::add_click_modifiers(&mut payload);
     bridge::dispatch_event("equicord:context-menu-click", payload);
 }
 

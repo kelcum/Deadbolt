@@ -104,6 +104,24 @@ pub fn live_context() -> LiveUiContext {
     }
 }
 
+pub fn add_click_modifiers(payload: &mut Value) {
+    #[cfg(windows)]
+    let held = |key| {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetKeyState(key: i32) -> i16;
+        }
+        // SAFETY: GetKeyState only reads the calling thread's keyboard state.
+        unsafe { GetKeyState(key) < 0 }
+    };
+    #[cfg(not(windows))]
+    let held = |_: i32| false;
+    payload["shiftKey"] = json!(held(0x10));
+    payload["ctrlKey"] = json!(held(0x11));
+    payload["altKey"] = json!(held(0x12));
+    payload["metaKey"] = json!(held(0x5B) || held(0x5C));
+}
+
 pub const VALID_SLOTS: &[&str] = &[
     "context_menu",
     "message_decoration",

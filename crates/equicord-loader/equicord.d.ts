@@ -748,6 +748,11 @@ declare namespace Equicord {
         channelId?: string;
         guildId?: string;
         userId?: string;
+        /** Set on clicks of context menu rows, chat bar buttons and message buttons. Always false off Windows for now. */
+        shiftKey?: boolean;
+        ctrlKey?: boolean;
+        altKey?: boolean;
+        metaKey?: boolean;
     }
 
     interface UiSlotMeta {
