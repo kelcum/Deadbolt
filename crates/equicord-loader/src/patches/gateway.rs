@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use iced_x86::{Decoder, DecoderOptions, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 
-use super::locate::{FEW_CALLERS_SITES_MAX, read_u32, x86_code};
+use super::locate::{FEW_CALLERS_SITES_MAX, functions_referencing, read_u32, x86_code};
 use crate::api::gateway::{self, GatewayOp, OutboundVerdict};
 use crate::log;
 use crate::utils::arguments::{self, Abi};
@@ -588,13 +588,21 @@ fn frame(image: &Image) -> Result<usize, String> {
     let [(start, end)] = inflate[..] else {
         return Err(format!("gateway: inflate fn not unique ({} matches)", inflate.len()));
     };
-    // Of the inflate fn's callees only the frame handler inlines serde_json's serializer.
+    // Of the inflate fn's callees only the frame handler runs serde_json's serializer, inlined or one call down.
     let serializers = image.column_refs(b"ser.rs", 42);
+    let serializes = |(from, to): (usize, usize)| serializers.iter().any(|site| (from..to).contains(site));
     let mut found: Vec<usize> = image
         .calls_in(start, end)
         .into_iter()
         .filter_map(|(_, target)| image.function_bounds(target).filter(|&(from, _)| from == target))
-        .filter(|&(from, to)| serializers.iter().any(|site| (from..to).contains(site)))
+        .filter(|&(from, to)| {
+            serializes((from, to))
+                || image
+                    .callees(from, Callees::OUTSIDE_DIRECT)
+                    .into_iter()
+                    .filter_map(|callee| image.function_bounds(callee).filter(|&(at, _)| at == callee))
+                    .any(serializes)
+        })
         .map(|(from, _)| from)
         .collect();
     found.sort_unstable();
@@ -855,22 +863,48 @@ fn commands(image: &Image, (cmd_start, cmd_end): (usize, usize)) -> Result<Comma
     let [drop_command] = drops[..] else {
         return Err(format!("gateway: command drop not unique ({} matches)", drops.len()));
     };
-    // Only the payload builder has panic locations in commands.rs, and only the serializer calls it.
+    // Only the payload builder has panic locations in commands.rs, and only the serializer calls it. Newer builds
+    // write each command with a frame writer of its own, and only the serializer calls those.
     let builders = image.functions_at_column(b"commands.rs", 17);
-    let [(builder, _)] = builders[..] else {
-        return Err(format!(
-            "gateway: command payload builder not unique ({} matches)",
-            builders.len()
-        ));
-    };
-    let serialize = match image.callers_within(builder, 1) {
-        Bounded::Within(sites) => match sites[..] {
-            [site] => image
-                .function_start(site)
-                .ok_or("gateway: command serializer bounds missing")?,
-            _ => return Err("gateway: the command payload builder has no callers".to_owned()),
+    let serialize = match builders[..] {
+        [(builder, _)] => match image.callers_within(builder, 1) {
+            Bounded::Within(sites) => match sites[..] {
+                [site] => image
+                    .function_start(site)
+                    .ok_or("gateway: command serializer bounds missing")?,
+                _ => return Err("gateway: the command payload builder has no callers".to_owned()),
+            },
+            Bounded::Over => return Err("gateway: command serializer not unique (more than one caller)".to_owned()),
         },
-        Bounded::Over => return Err("gateway: command serializer not unique (more than one caller)".to_owned()),
+        [] => {
+            let writers = functions_referencing(image, b"gateway: couldn't write an outgoing frame");
+            let mut calls: Vec<(usize, usize)> = writers
+                .iter()
+                .flat_map(|&writer| image.callers(writer).into_iter().map(move |site| (site, writer)))
+                .filter_map(|(site, writer)| Some((image.function_start(site)?, writer)))
+                .collect();
+            calls.sort_unstable();
+            calls.dedup();
+            // Identify and heartbeat write one frame each, the serializer writes most of them.
+            let found: Vec<usize> = calls
+                .chunk_by(|a, b| a.0 == b.0)
+                .filter(|written| written.len() * 2 > writers.len())
+                .map(|written| written[0].0)
+                .collect();
+            let [serialize] = found[..] else {
+                return Err(format!(
+                    "gateway: command serializer not unique ({} matches)",
+                    found.len()
+                ));
+            };
+            serialize
+        }
+        _ => {
+            return Err(format!(
+                "gateway: command payload builder not unique ({} matches)",
+                builders.len()
+            ));
+        }
     };
     // The client's send wrapper logs op 3 and hands every command to the gateway handle's sender.
     let mut wrappers: Vec<(usize, usize)> = image
@@ -887,9 +921,17 @@ fn commands(image: &Image, (cmd_start, cmd_end): (usize, usize)) -> Result<Comma
             wrappers.len()
         ));
     };
+    // The sender drops the command itself when the channel is closed, one call down.
     let mut sends: Vec<usize> = callees(wrapper)
         .into_iter()
-        .filter(|&target| start_of(target).is_some() && image.only_caller(target).is_some())
+        .filter(|&target| {
+            start_of(target).is_some_and(|bounds| {
+                callees(bounds).into_iter().any(|callee| {
+                    callee == drop_command
+                        || start_of(callee).is_some_and(|inner| callees(inner).contains(&drop_command))
+                })
+            })
+        })
         .collect();
     sends.sort_unstable();
     sends.dedup();
@@ -1181,6 +1223,7 @@ fn locate_outbound(image: &Image, fh_start: usize) -> Result<Outbound, String> {
     let (_, fh_end) = image
         .function_bounds(fh_start)
         .ok_or("gateway: frame handler bounds missing")?;
+    // Newer builds write `{"op":` as immediates and load only the `,"d":` piece.
     let mut identify_fns: Vec<usize> = image
         .find(b"{\"op\":")
         .into_iter()
@@ -1192,6 +1235,7 @@ fn locate_outbound(image: &Image, fh_start: usize) -> Result<Outbound, String> {
             }
             refs
         })
+        .chain(image.find(b",\"d\":").into_iter().flat_map(|at| image.lea_refs(at)))
         .filter_map(|lea| image.function_start(lea))
         .collect();
     identify_fns.sort_unstable();
