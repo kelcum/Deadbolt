@@ -2326,16 +2326,18 @@ unsafe extern "C-unwind" fn on_header_dismiss(
     if phase != 1 {
         return;
     }
-    // SAFETY: GPUI provides the pointer event, hitbox and captured close callback.
-    let ([x, y], [left, top, width, height], close) = unsafe {
+    // SAFETY: GPUI provides the pointer event, hitbox, captured close callback and the header's view.
+    let ([x, y], [left, top, width, height], close, view) = unsafe {
         (
             *event,
             hitbox.add(8).cast::<[f32; 4]>().read_unaligned(),
             transmute::<usize, fn()>((*action)[0]),
+            (*action)[1] as u64,
         )
     };
     if !(left..=left + width).contains(&x) || !(top - 32.0 * zoom()..=top + height).contains(&y) {
         close();
+        Gpui::notify_view(app, view);
         Gpui::notify_current_view(app);
     }
 }
@@ -2450,7 +2452,8 @@ impl Gpui {
             });
             if let (Some(close), Some(&(down, ..))) = (button.on_dismiss, DISMISS.get()) {
                 // SAFETY: the new layer has an empty native mouse-down listener list.
-                unsafe { layer.add_mouse_listener(down, [close as usize, 0, 0], &HEADER_DISMISS_CALLBACK) };
+                let view = Self::active_render_view_id() as usize;
+                unsafe { layer.add_mouse_listener(down, [close as usize, view, 0], &HEADER_DISMISS_CALLBACK) };
             }
             cell = self.deferred_overlay(cell, layer, None);
         }
