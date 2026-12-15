@@ -1098,5 +1098,53 @@
             "for": "dxcoy"
         },
         "imageHash": "0aaa7f1c68c00b53"
+    },
+    {
+        "id": "1725e154d57b5463",
+        "users": ["1524473843664551996"],
+        "name": "A$AP fn",
+        "colors": ["#000000", "#5d0002"],
+        "image": "1725e154d57b5463.jpg",
+        "imageType": "image/jpeg",
+        "design": {
+            "shape": "circle",
+            "background": "gradient",
+            "effects": ["shine", "glint"],
+            "speed": 1,
+            "zoom": 1.37,
+            "x": 0,
+            "y": -0.044,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "A$AP fn",
+            "for": "metro",
+            "pair": "cbca3dfcd2991634"
+        },
+        "imageHash": "361cc1f69a268cc8"
+    },
+    {
+        "id": "cbca3dfcd2991634",
+        "users": ["1524473843664551996"],
+        "name": "metrofn",
+        "colors": ["#191919", "#4e0000"],
+        "image": "cbca3dfcd2991634.gif",
+        "imageType": "image/gif",
+        "design": {
+            "shape": "circle",
+            "background": "gradient",
+            "effects": ["shine", "glint"],
+            "speed": 1,
+            "zoom": 1.22,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "metrofn",
+            "for": "metro",
+            "pair": "1725e154d57b5463"
+        },
+        "imageHash": "995be0df1d1055da"
     }
 ]
