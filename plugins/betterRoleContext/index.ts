@@ -1,9 +1,9 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
+import { ChannelStore, GuildStore, PermissionStore, UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
-import { Devs } from "@utils/constants";
+import { Devs, PermissionsBits } from "@utils/constants";
 import { confirmAction, openModal, showAlert } from "@utils/modal";
 import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -140,6 +140,7 @@ definePlugin({
                 label: "Edit Role",
                 onClick(event) {
                     withRoleTarget(event, "Edit Role", target => {
+                        if (!PermissionStore.can(PermissionsBits.MANAGE_ROLES, target.guild)) return;
                         openExternal?.(`discord://-/guilds/${target.guildId}/roles/${target.role.id}`);
                     });
                 },

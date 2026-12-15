@@ -1,8 +1,8 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore } from "@api/Stores";
-import { Devs } from "@utils/constants";
+import { ChannelStore, PermissionStore } from "@api/Stores";
+import { Devs, PermissionsBits } from "@utils/constants";
 import { confirmAction } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -54,6 +54,7 @@ function handleDeleteContext(event: Equicord.UiClickEvent): void {
         showToast?.("Select a server channel or thread.", "warning");
         return;
     }
+    if (!PermissionStore.can(PermissionsBits.MANAGE_CHANNELS, ch)) return;
     const label = ch.name ? `#${ch.name} (${channelId})` : channelId;
     confirmAction({
         title: "Fast Delete Channel",

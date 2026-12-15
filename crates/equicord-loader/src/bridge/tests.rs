@@ -3049,6 +3049,11 @@ fn clean_channel_name_one_ping_per_dm_and_voice_join_messages() {
     // VoiceJoinMessages
     TOASTS.lock().unwrap().clear();
     crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"dm200","type":1,"recipient_ids":["200"]}"#);
+    crate::api::state::ingest("USER_UPDATE", r#"{"id":"100"}"#);
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"g1","owner_id":"100","channels":[{"id":"vc1","type":2}]}"#,
+    );
     rig.builtin("VoiceJoinMessages");
     rig.after(
         "READY",
@@ -3677,6 +3682,11 @@ fn invisible_chat_fake_nitro_message_link_embeds_valid_user_valid_reply_and_show
             text,
         })
     }));
+    crate::api::state::ingest("USER_UPDATE", r#"{"id":"100"}"#);
+    crate::api::state::ingest(
+        "GUILD_CREATE",
+        r#"{"id":"100000000000000001","owner_id":"100","channels":[{"id":"100000000000000010","type":0}]}"#,
+    );
     rig.builtin("MessageLinkEmbeds");
     rig.builtin("ValidUser");
     rig.builtin("ValidReply");
@@ -3926,6 +3936,8 @@ fn rest_and_command_batch3_stop_auto_unread_status_presets_read_all_unsuppress_p
     // PauseInvitesForever: the menu item -> PATCH /guilds/g1 with INVITES_DISABLED
     rest.lock().unwrap().clear();
     rig.builtin("PauseInvitesForever");
+    crate::api::state::ingest("USER_UPDATE", r#"{"id":"100"}"#);
+    crate::api::state::ingest("GUILD_CREATE", r#"{"id":"g1","owner_id":"100"}"#);
     rig.after(
         "READY",
         r#"{"guilds":[{"id":"g1","features":["COMMUNITY"],"channels":[{"id":"1"}]}]}"#,
@@ -6793,6 +6805,7 @@ fn batch12_questify_randomvoice_equitweaks_irc_affinity_and_declutter_plugins() 
             "guilds": [{
                 "id": "g1",
                 "name": "Lab",
+                "owner_id": "100",
                 "channels": [
                     { "id": "c1", "guild_id": "g1", "name": "general", "type": 0 },
                     { "id": "vc1", "guild_id": "g1", "name": "Voice 1", "type": 2, "user_limit": 5 }

@@ -2,9 +2,9 @@ import { playAudio } from "@api/AudioPlayer";
 import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore } from "@api/Stores";
+import { ChannelStore, PermissionStore } from "@api/Stores";
 import { readClipboard } from "@utils/clipboard";
-import { Devs } from "@utils/constants";
+import { Devs, PermissionsBits } from "@utils/constants";
 import { confirmAction, openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -82,6 +82,7 @@ definePlugin({
             label: "Send Voice Message",
             onClick(event) {
                 const ch = event.channelId ? ChannelStore.getChannel(event.channelId) : undefined;
+                if (ch?.guild_id && !(PermissionStore.can(PermissionsBits.SEND_VOICE_MESSAGES, ch) && PermissionStore.can(PermissionsBits.SEND_MESSAGES, ch))) return;
                 const chLabel = ch?.name ? `#${ch.name}` : (event.channelId || "current channel");
                 const clip = (readClipboard?.() || "").trim();
                 const isAudioUrl = AUDIO_URL_RE.test(clip);

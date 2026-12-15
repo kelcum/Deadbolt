@@ -1,8 +1,8 @@
 import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore, MessageStore } from "@api/Stores";
-import { Devs } from "@utils/constants";
+import { ChannelStore, GuildStore, MessageStore, PermissionStore } from "@api/Stores";
+import { Devs, PermissionsBits } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -284,6 +284,7 @@ definePlugin({
                 count++;
 
                 const linkedCh = ChannelStore.getChannel(channelId);
+                if (!linkedCh || (linkedCh.type !== 1 && linkedCh.type !== 3 && !PermissionStore.can(PermissionsBits.VIEW_CHANNEL, linkedCh))) continue;
                 const resolvedGuildId = linkedCh?.guild_id ?? guildId;
                 if (!isAllowed(resolvedGuildId, channelId, linkingAuthorId)) continue;
 

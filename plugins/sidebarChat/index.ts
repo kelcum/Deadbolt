@@ -2,8 +2,8 @@ import { addContextMenuItem } from "@api/ContextMenu";
 import { addHeaderBarButton, updateHeaderBarButton } from "@api/HeaderBar";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, MessageStore, RelationshipStore, UserStore } from "@api/Stores";
-import { Devs, EquicordDevs } from "@utils/constants";
+import { ChannelStore, MessageStore, PermissionStore, RelationshipStore, UserStore } from "@api/Stores";
+import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -290,7 +290,8 @@ definePlugin({
                     icon: "icons/PanelOpen.svg",
                     label: "Open Sidebar Chat",
                     onClick({ channelId }) {
-                        if (channelId) void openSidebar(channelId);
+                        const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
+                        if (channelId && (PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel) || channel?.type === 3)) void openSidebar(channelId);
                     },
                 }),
                 addContextMenuItem(navId, {
@@ -298,7 +299,8 @@ definePlugin({
                     icon: "icons/WindowLaunch.svg",
                     label: "Popout chat",
                     onClick({ channelId }) {
-                        if (channelId) togglePopoutChannel(channelId);
+                        const channel = channelId ? ChannelStore.getChannel(channelId) : undefined;
+                        if (channelId && (PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel) || channel?.type === 3)) togglePopoutChannel(channelId);
                     },
                 }),
             ]),

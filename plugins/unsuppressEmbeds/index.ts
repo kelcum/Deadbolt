@@ -1,7 +1,8 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
-import { Devs } from "@utils/constants";
+import { ChannelStore, PermissionStore, UserStore } from "@api/Stores";
+import { Devs, PermissionsBits } from "@utils/constants";
 import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
@@ -30,6 +31,9 @@ definePlugin({
                 const hasSnapshotEmbeds = Array.isArray(msg.message_snapshots)
                     && msg.message_snapshots.some((s: any) => Array.isArray(s?.message?.embeds) && s.message.embeds.length > 0);
                 if (!isSuppressed && !hasEmbeds && !hasSnapshotEmbeds) return;
+                const channel = ChannelStore.getChannel(msg.channel_id);
+                const hasEmbedPerms = channel?.type === 1 || channel?.type === 3 || PermissionStore.can(PermissionsBits.EMBED_LINKS, channel);
+                if (msg.author?.id === UserStore.getCurrentUser()?.id && !hasEmbedPerms) return;
                 const nextFlags = isSuppressed ? flags & ~EMBED_SUPPRESSED : flags | EMBED_SUPPRESSED;
                 await RestAPI.patch({
                     url: `/channels/${msg.channel_id}/messages/${msg.id}`,

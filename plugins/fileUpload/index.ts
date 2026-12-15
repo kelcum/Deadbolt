@@ -1,8 +1,9 @@
 import { addContextMenuItem, updateContextMenuItem } from "@api/ContextMenu";
 import { pickJson } from "@api/Files";
 import { definePluginSettings } from "@api/Settings";
+import { ChannelStore, PermissionStore } from "@api/Stores";
 import { copyToClipboard, readClipboard } from "@utils/clipboard";
-import { Devs, EquicordDevs } from "@utils/constants";
+import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import { confirmAction } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -695,7 +696,9 @@ async function handleContextUpload(event: Equicord.UiClickEvent): Promise<void> 
     showToast?.("FileUpload: no media URL found in context.", "warning");
 }
 
-function handleChatButtonClick(): void {
+function handleChatButtonClick(event: Equicord.UiClickEvent): void {
+    const channel = event.channelId ? ChannelStore.getChannel(event.channelId) : undefined;
+    if (channel?.guild_id && !PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel)) return;
     const clip = (readClipboard?.() || "").trim();
     const isUrl = /^https:\/\/\S+$/i.test(clip);
     const serviceLabel = getServiceLabel();

@@ -1,8 +1,8 @@
 import { sendGatewayPayload } from "@api/Gateway";
 import { definePluginSettings } from "@api/Settings";
 import * as Storage from "@api/Storage";
-import { ChannelStore, UserStore } from "@api/Stores";
-import { Devs, EquicordDevs } from "@utils/constants";
+import { ChannelStore, PermissionStore, UserStore } from "@api/Stores";
+import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -177,7 +177,7 @@ definePlugin({
 
             // Upstream skips Stage channels (channel type 13)
             const channel = ChannelStore.getChannel(channelId);
-            if (channel?.type === 13) return;
+            if (channel?.type === 13 || (channel && channel.type !== 1 && channel.type !== 3 && !PermissionStore.can(PermissionsBits.STREAM, channel))) return;
 
             if (!settings.store.instantScreenshare || !settings.store.toolboxManagement) return;
 

@@ -1,8 +1,8 @@
 import { sendGatewayPayload } from "@api/Gateway";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore, RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
+import { ChannelStore, GuildStore, PermissionStore, RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { addUserAreaButton } from "@api/UserArea";
-import { Devs, EquicordDevs } from "@utils/constants";
+import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import { openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -146,6 +146,7 @@ function joinRandomVoice() {
             const guild = GuildStore.getGuild(String(ch.guild_id));
             if (guild?.afk_channel_id && String(guild.afk_channel_id) === String(ch.id)) return false;
         }
+        if (!PermissionStore.can(PermissionsBits.CONNECT, ch)) return false;
         if (currentChannelId && String(ch.id) === currentChannelId) return false;
         const limit = Number(ch.user_limit ?? 0);
         const occ = VoiceStateStore.getVoiceStatesForChannel(String(ch.id)).length;

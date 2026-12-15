@@ -3,7 +3,8 @@ import * as DataStore from "@api/DataStore";
 import { addExpressionPickerButton, updateExpressionPickerButton } from "@api/ExpressionPicker";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { Devs } from "@utils/constants";
+import { ChannelStore, PermissionStore } from "@api/Stores";
+import { Devs, PermissionsBits } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -247,6 +248,8 @@ async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
         favorites = favorites.filter(entry => entryKey(entry) !== id);
         persistFavorites();
     } else if (action.startsWith("pick:") && event.channelId && event.channelId !== "0") {
+        const channel = ChannelStore.getChannel(event.channelId);
+        if (!channel || !(channel.type === 1 || channel.type === 3 || PermissionStore.can(PermissionsBits.ATTACH_FILES, channel) || PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel))) return;
         try {
             await sendFavorite(event.channelId, target);
         } catch {

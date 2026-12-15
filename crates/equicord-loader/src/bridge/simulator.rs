@@ -531,6 +531,7 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
             "guilds": [{
                 "id": "g1",
                 "name": "Test Lab",
+                "owner_id": "100",
                 "channels": [
                     { "id": "1001", "name": "🔥│ɢᴇɴᴇʀᴀʟ-ᴄʜᴀᴛ", "type": 0, "rate_limit_per_user": 0 },
                     { "id": "1002", "name": "🔊│ʟᴏᴜɴɢᴇ", "type": 2 }

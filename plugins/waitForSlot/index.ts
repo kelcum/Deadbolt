@@ -4,8 +4,8 @@ import { sendGatewayPayload } from "@api/Gateway";
 import { dismissNotice, showNotice } from "@api/Notices";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, UserStore, VoiceStateStore } from "@api/Stores";
-import { Devs, EquicordDevs } from "@utils/constants";
+import { ChannelStore, PermissionStore, UserStore, VoiceStateStore } from "@api/Stores";
+import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -112,6 +112,7 @@ function promptIfFull(channelId: string): void {
     if (!channelId || waitingChannelId === channelId) return;
     const ch = ChannelStore.getChannel(channelId);
     if (!ch || Number(ch.type) !== 2 || !ch.guild_id) return;
+    if (PermissionStore.can(PermissionsBits.MOVE_MEMBERS, ch)) return;
     const limit = Number(ch.user_limit ?? 0);
     if (!limit) return;
     const me = UserStore.getCurrentUser();
@@ -182,6 +183,7 @@ definePlugin({
                     }
                     const limit = Number(ch.user_limit ?? 0);
                     const occupants = VoiceStateStore.getVoiceStatesForChannel(channelId);
+                    if (PermissionStore.can(PermissionsBits.MOVE_MEMBERS, ch)) return;
                     if (!limit || occupants.length < limit) {
                         showToast?.(`There is already room in #${chName}.`, "info");
                         return;

@@ -1,7 +1,7 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
-import { ChannelStore, GuildStore } from "@api/Stores";
-import { Devs } from "@utils/constants";
+import { ChannelStore, GuildStore, PermissionStore } from "@api/Stores";
+import { Devs, PermissionsBits } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
@@ -81,7 +81,7 @@ definePlugin({
             icon: "icons/Pause.svg",
             async onClick(event) {
                 const guildId = event.guildId;
-                if (!guildId) return;
+                if (!guildId || !PermissionStore.can(PermissionsBits.MANAGE_ROLES, GuildStore.getGuild(guildId))) return;
                 try {
                     const features = await resolveGuildFeatures(guildId);
                     const currentlyPaused = features.includes("INVITES_DISABLED");

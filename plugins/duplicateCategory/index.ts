@@ -1,7 +1,7 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
-import { ChannelStore } from "@api/Stores";
-import { EquicordDevs } from "@utils/constants";
+import { ChannelStore, PermissionStore } from "@api/Stores";
+import { EquicordDevs, PermissionsBits } from "@utils/constants";
 import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
@@ -58,7 +58,7 @@ function getCategory(id?: string): Record<string, any> | undefined {
 
 function handleContextMenuClick(event: Equicord.UiClickEvent): void {
     const category = getCategory(event.channelId);
-    if (!category) return;
+    if (!category || !PermissionStore.can(PermissionsBits.MANAGE_CHANNELS, category)) return;
     let name = String(category.name ?? "");
     let copyPermissions = true;
     let error: string | null = null;

@@ -1,6 +1,6 @@
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
-import { Devs } from "@utils/constants";
+import { ChannelStore, GuildStore, PermissionStore, UserStore } from "@api/Stores";
+import { Devs, PermissionsBits } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
 const mediaSizes = [16, 32, 48, 56, 64, 96, 128, 160, 256, 512, 1024] as const;
@@ -141,13 +141,15 @@ function rewriteEmojis(channelId: string, content: string): string {
     const guildId = channelToGuild.get(channelId) ?? ChannelStore.getChannel(channelId)?.guild_id;
     const localEmojis = guildId ? guildEmojis.get(guildId) : undefined;
     const size = Number(settings.store.emojiSize) || DEFAULT_EMOJI_SIZE;
+    const channel = ChannelStore.getChannel(channelId);
+    const hasExternalEmojiPerms = !channel || channel.type === 1 || channel.type === 3 || PermissionStore.can(PermissionsBits.USE_EXTERNAL_EMOJIS, channel);
 
     return content.replace(CUSTOM_EMOJI_RE, (full, animated: string, name: string, id: string, offset: number, origStr: string) => {
         const isAnimated = animated === "a";
         const cached = emojiById.get(id);
         const available = cached?.available !== false;
 
-        if (available && (canUseEmotes() || (!isAnimated && Boolean(localEmojis?.has(id))))) {
+        if (available && (canUseEmotes() ? Boolean(localEmojis?.has(id)) || hasExternalEmojiPerms : !isAnimated && Boolean(localEmojis?.has(id)))) {
             return full;
         }
 
@@ -519,6 +521,8 @@ definePlugin({
         const channelId = chMatch[1];
         const currentGuildId = channelToGuild.get(channelId) ?? ChannelStore.getChannel(channelId)?.guild_id;
         const size = Number(settings.store.stickerSize) || DEFAULT_STICKER_SIZE;
+        const channel = ChannelStore.getChannel(channelId);
+        const hasExternalStickerPerms = !channel || channel.type === 1 || channel.type === 3 || PermissionStore.can(PermissionsBits.USE_EXTERNAL_STICKERS, channel);
 
         const keptIds: string[] = [];
         const links: string[] = [];
@@ -531,7 +535,7 @@ definePlugin({
                 keptIds.push(id);
                 continue;
             }
-            if (info.available !== false && (canUseStickers() || (currentGuildId && info.guild_id === currentGuildId))) {
+            if (info.available !== false && ((canUseStickers() && hasExternalStickerPerms) || (currentGuildId && info.guild_id === currentGuildId))) {
                 keptIds.push(id);
                 continue;
             }

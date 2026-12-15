@@ -2,9 +2,9 @@ import { sendGatewayPayload } from "@api/Gateway";
 import { refreshMemberListDecorators } from "@api/MemberListDecorators";
 import { addMessageDecoration } from "@api/MessageDecorations";
 import { addProfileSection } from "@api/ProfileSections";
-import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
-import { Devs, EquicordDevs } from "@utils/constants";
+import { definePluginSettings, Settings } from "@api/Settings";
+import { ChannelStore, GuildStore, PermissionStore, UserStore, VoiceStateStore } from "@api/Stores";
+import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import { confirmAction } from "@utils/modal";
 import { openChannel, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -79,6 +79,10 @@ async function handleVoiceIndicatorClick(event: Equicord.UiClickEvent): Promise<
         body: lines.join("\n"),
         confirmText: "Join Voice Channel",
         onConfirm() {
+            if (ch && ch.type !== 1 && ch.type !== 3 && !PermissionStore.can(PermissionsBits.CONNECT, ch)) {
+                showToast?.("You cannot join the user's Voice Channel", "critical");
+                return;
+            }
             const myId = UserStore.getCurrentUser()?.id;
             const myVs = myId ? VoiceStateStore.getVoiceStateForUser(myId) : undefined;
             sendGatewayPayload(4, {
@@ -123,6 +127,7 @@ function syncUserVoice(userId: string, channelId: string | null | undefined): vo
     }
 
     const ch = ChannelStore.getChannel(channelId);
+    if (ch && ch.type !== 1 && ch.type !== 3 && !PermissionStore.can(PermissionsBits.VIEW_CHANNEL, ch) && !Settings.plugins.ShowHiddenChannels?.enabled) return;
     const chName = ch?.name ? `#${ch.name}` : "a voice channel";
     const meta: Equicord.UiSlotMeta = {
         icon: "icons/VoiceNormal.svg",
@@ -216,6 +221,7 @@ definePlugin({
         const vs = VoiceStateStore.getVoiceStateForUser(user.id);
         const channel = vs?.channel_id ? ChannelStore.getChannel(vs.channel_id) : undefined;
         if (!vs || !channel) return null;
+        if (channel.type !== 1 && channel.type !== 3 && !PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel) && !Settings.plugins.ShowHiddenChannels?.enabled) return null;
         return {
             icon: vs.deaf || vs.self_deaf ? "icons/HeadphonesSlash.svg" : vs.mute || vs.self_mute ? "icons/MicrophoneSlash.svg" : "icons/VoiceNormal.svg",
             tooltip: channel.name ? `In voice: #${channel.name}` : "In voice",

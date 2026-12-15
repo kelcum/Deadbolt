@@ -1,9 +1,9 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore } from "@api/Stores";
+import { ChannelStore, GuildStore, PermissionStore } from "@api/Stores";
 import { copyToClipboard, readClipboard } from "@utils/clipboard";
-import { Devs } from "@utils/constants";
+import { Devs, PermissionsBits } from "@utils/constants";
 import { confirmAction, showAlert } from "@utils/modal";
 import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -221,6 +221,7 @@ function registerMenus(): void {
                         showToast?.("ExpressionManager: select a server emoji or sticker to edit", "warning");
                         return;
                     }
+                    if (!PermissionStore.can(PermissionsBits.MANAGE_GUILD_EXPRESSIONS, GuildStore.getGuild(target.guildId))) return;
                     const nextName = (readClipboard?.() ?? "").trim();
                     const validName = target.kind === "emojis"
                         ? /^[a-zA-Z0-9_]{2,32}$/.test(nextName)
@@ -263,6 +264,7 @@ function registerMenus(): void {
                         showToast?.("ExpressionManager: no server emoji or sticker found to delete", "warning");
                         return;
                     }
+                    if (!PermissionStore.can(PermissionsBits.MANAGE_GUILD_EXPRESSIONS, GuildStore.getGuild(target.guildId))) return;
                     const kindLabel = target.kind === "emojis" ? "Emoji" : "Sticker";
                     confirmAction({
                         title: `Delete ${target.name}`,

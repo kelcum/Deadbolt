@@ -1,8 +1,8 @@
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
+import { ChannelStore, PermissionStore, UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
-import { EquicordDevs } from "@utils/constants";
+import { EquicordDevs, PermissionsBits } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -105,34 +105,6 @@ function getChannelSlowmode(channelId: string): number {
     if (cached !== undefined) return cached;
     const ch = ChannelStore.getChannel(channelId);
     return typeof ch?.rate_limit_per_user === "number" ? ch.rate_limit_per_user : 0;
-}
-
-const PERM_ADMINISTRATOR = 1n << 3n;
-const PERM_MANAGE_CHANNELS = 1n << 4n;
-const PERM_MANAGE_MESSAGES = 1n << 13n;
-
-function canBypassSlowmode(channelId: string): boolean {
-    const ch = ChannelStore.getChannel(channelId);
-    const guildId = ch?.guild_id;
-    const meId = UserStore.getCurrentUser()?.id;
-    if (!guildId || !meId) return false;
-    const guild = GuildStore.getGuild(guildId);
-    if (!guild) return false;
-    if (guild.owner_id && guild.owner_id === meId) return true;
-    const members: any[] = Array.isArray(guild.members) ? guild.members : [];
-    const meMember = members.find(m => m?.user?.id === meId || m?.id === meId);
-    const myRoleIds = new Set<string>([guildId, ...(Array.isArray(meMember?.roles) ? meMember.roles : [])]);
-    const roles: any[] = Array.isArray(guild.roles) ? guild.roles : [];
-    let perms = 0n;
-    for (const r of roles) {
-        if (r?.id && myRoleIds.has(String(r.id)) && r.permissions != null) {
-            try {
-                perms |= BigInt(r.permissions);
-            } catch {}
-        }
-    }
-    if ((perms & PERM_ADMINISTRATOR) !== 0n) return true;
-    return (perms & (PERM_MANAGE_MESSAGES | PERM_MANAGE_CHANNELS)) !== 0n;
 }
 
 function scheduleRemainingChunks(channelId: string, chunks: string[], delayMs: number): void {
@@ -242,7 +214,8 @@ definePlugin({
         if (message.content.length <= limit) return;
 
         const slowmode = getChannelSlowmode(channelId);
-        const bypass = canBypassSlowmode(channelId);
+        const channel = ChannelStore.getChannel(channelId);
+        const bypass = PermissionStore.can(PermissionsBits.MANAGE_MESSAGES, channel) || PermissionStore.can(PermissionsBits.MANAGE_CHANNELS, channel);
         if (slowmode > 0 && !bypass && (!settings.store.splitInSlowmode || slowmode > settings.store.slowmodeMax)) {
             showToast?.("Cannot split this message because of the channel's slowmode.", "critical");
             return { cancel: true };

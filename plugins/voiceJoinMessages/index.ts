@@ -1,7 +1,7 @@
 import { sendBotMessage } from "@api/Commands";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore, RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
-import { Devs } from "@utils/constants";
+import { ChannelStore, GuildStore, PermissionStore, RelationshipStore, UserStore, VoiceStateStore } from "@api/Stores";
+import { Devs, PermissionsBits } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -222,6 +222,7 @@ definePlugin({
             if (oldChannelId === channelId) return;
 
             if (settings.store.friendDirectMessages && !oldChannelId && channelId && isFriendAllowlisted(userId)) {
+                if (!PermissionStore.can(PermissionsBits.VIEW_CHANNEL, ChannelStore.getChannel(channelId))) return;
                 if (selfVoiceChannel === channelId && !settings.store.friendDirectMessagesSelf) return;
 
                 let extra = "";

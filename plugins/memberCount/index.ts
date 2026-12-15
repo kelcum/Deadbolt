@@ -1,7 +1,7 @@
 import { addMemberListItem, updateMemberListItem } from "@api/MemberList";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore, SelectedChannelStore, VoiceStateStore } from "@api/Stores";
-import { Devs } from "@utils/constants";
+import { ChannelStore, GuildStore, PermissionStore, SelectedChannelStore, VoiceStateStore } from "@api/Stores";
+import { Devs, PermissionsBits } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -63,7 +63,7 @@ function getCounts(guildId: string) {
     const online = live?.online ?? (typeof guild?.approximate_presence_count === "number" ? guild.approximate_presence_count : undefined);
     const voice = settings.store.voiceActivity
         ? ChannelStore.getChannels(guildId)
-            .filter(channel => channel.type === 2 || channel.type === 13)
+            .filter(channel => (channel.type === 2 || channel.type === 13) && PermissionStore.can(PermissionsBits.VIEW_CHANNEL, channel))
             .reduce((sum, channel) => sum + VoiceStateStore.getVoiceStatesForChannel(channel.id).length, 0)
         : 0;
     return { total, online, voice };

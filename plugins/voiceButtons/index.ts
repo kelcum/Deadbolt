@@ -2,8 +2,8 @@ import { sendGatewayPayload } from "@api/Gateway";
 import { addMemberListItem, updateMemberListItem } from "@api/MemberList";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, UserStore, VoiceStateStore } from "@api/Stores";
-import { EquicordDevs } from "@utils/constants";
+import { ChannelStore, PermissionStore, UserStore, VoiceStateStore } from "@api/Stores";
+import { EquicordDevs, PermissionsBits } from "@utils/constants";
 import { confirmAction } from "@utils/modal";
 import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -119,8 +119,9 @@ definePlugin({
                 }
 
                 const deafen = event.action === "deafen";
-                const guildId = state.guild_id || ChannelStore.getChannel(state.channel_id)?.guild_id;
-                const canUseServer = Boolean(guildId && settings.store.useServer && (!self || settings.store.serverSelf));
+                const channel = ChannelStore.getChannel(state.channel_id);
+                const guildId = state.guild_id || channel?.guild_id;
+                const canUseServer = Boolean(guildId && settings.store.useServer && PermissionStore.can(deafen ? PermissionsBits.DEAFEN_MEMBERS : PermissionsBits.MUTE_MEMBERS, channel) && (!self || settings.store.serverSelf));
                 if (self && !canUseServer) {
                     const nextDeaf = deafen
                         ? !state.self_deaf
