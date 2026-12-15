@@ -491,48 +491,53 @@ fn x64_load(ins: &Instruction, to: Register, from: Register) -> Option<usize> {
 }
 
 fn arm64_accessor(image: &Image, start: usize) -> Option<(usize, usize)> {
-    let code = locate::decode_arm64(image, start, 0x20).ok()?;
-    let (
-        _,
-        Ins::LoadPair {
-            rt2,
-            rn: 0,
-            offset,
-            size: 8,
-            mode: Addressing::Offset,
-            simd: false,
-            ..
-        },
-    ) = *code.first()?
+    let code = locate::decode_arm64(image, start, 0x40).ok()?;
+    let ret = code.iter().position(|&(_, ins)| matches!(ins, Ins::Ret))?;
+    let [
+        ..,
+        (
+            _,
+            Ins::Load {
+                rt: 0,
+                rn: holder,
+                offset: style,
+                size: 8,
+                mode: Addressing::Offset,
+                simd: false,
+            },
+        ),
+    ] = code[..ret]
     else {
         return None;
     };
-    let mut matches = code.windows(2).filter_map(|pair| {
-        let [
-            (
-                _,
-                Ins::Load {
-                    rt: 0,
-                    rn,
-                    offset: style,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                },
-            ),
-            (_, Ins::Ret),
-        ] = *pair
-        else {
-            return None;
-        };
-        (rn == rt2).then(|| {
-            Some((
-                usize::try_from(offset.checked_add(8)?).ok()?,
-                usize::try_from(style).ok()?,
-            ))
-        })?
-    });
-    matches.next().filter(|_| matches.next().is_none())
+    let (rn, interactivity) = code[..ret - 1].iter().rev().find_map(|&(_, ins)| match ins {
+        Ins::Load {
+            rt,
+            rn,
+            offset,
+            size,
+            mode,
+            simd,
+        } if rt == holder => Some((rn, (size == 8 && mode == Addressing::Offset && !simd).then_some(offset))),
+        Ins::LoadPair {
+            rt,
+            rt2,
+            rn,
+            offset,
+            size,
+            mode,
+            simd,
+        } if rt == holder || rt2 == holder => Some((
+            rn,
+            (size == 8 && mode == Addressing::Offset && !simd).then_some(offset + if rt2 == holder { 8 } else { 0 }),
+        )),
+        Ins::MovReg { rd, .. } | Ins::Add { rd, .. } if rd == holder => Some((rd, None)),
+        _ => None,
+    })?;
+    if rn != 0 {
+        return None;
+    }
+    Some((usize::try_from(interactivity?).ok()?, usize::try_from(style).ok()?))
 }
 
 fn arm64_refinement(image: &Image, start: usize, end: usize, style: usize) -> Option<usize> {
