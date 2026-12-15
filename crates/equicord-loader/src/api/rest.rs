@@ -524,6 +524,7 @@ mod macos_http {
 mod native {
     use std::collections::BTreeMap;
     use std::ffi::c_void;
+    use std::ops::ControlFlow;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, OnceLock};
 
@@ -537,8 +538,10 @@ mod native {
     use crate::log;
     use crate::utils::arguments;
     use crate::utils::arm64::{self, Addressing, Ins};
+    use crate::utils::flow;
     use crate::utils::hook::Hook;
     use crate::utils::image::{Arm64Rule, Arm64Thunks, Callees, Image, Slots, Survivors, choose};
+    use crate::utils::ops::{self, Mem, Op, Operand, Reg, Target};
 
     const OPTIONS_LIMIT: usize = 0x1000;
     const SPAWN_ARGUMENTS: usize = 6;
@@ -1273,59 +1276,23 @@ mod native {
     // inlined it loads that byte into a register and compares the register.
     fn no_token_check(image: &Image, target: usize) -> Option<usize> {
         let (start, end) = image.function_bounds(target).filter(|&(start, _)| start == target)?;
-        if image.arm64 {
-            let insns = decoded_arm64(image, start, end.min(start + 0x100));
-            for i in 0..insns.len() {
-                if let Ins::Load {
-                    rt,
-                    offset,
-                    size: 1,
-                    mode: Addressing::Offset,
-                    simd: false,
-                    ..
-                } = insns[i].2
-                    && offset >= 0
-                    && insns[i + 1..]
-                        .iter()
-                        .map_while(|&(_, word, next)| {
-                            let compared = matches!(
-                                next,
-                                Ins::Add {
-                                    rd: 31,
-                                    rn,
-                                    imm: -0xff,
-                                    flags: true,
-                                } if rn == rt
-                            );
-                            (compared || !arm64::writes_gpr(word, rt)).then_some(compared)
-                        })
-                        .any(|compared| compared)
-                {
-                    return Some(offset as usize);
-                }
+        flow::walk(image, start, end.min(start + 0x100), |insn, state| {
+            let Op::Compare {
+                lhs,
+                rhs: Operand::Imm(0xff),
+            } = insn.op
+            else {
+                return ControlFlow::Continue(());
+            };
+            let field = match lhs {
+                Operand::Mem(mem) => state.load(mem, 0, 1),
+                lhs => state.operand(lhs),
+            };
+            match field {
+                flow::Value::Loaded { offset, size: 1, .. } if offset >= 0 => ControlFlow::Break(offset as usize),
+                _ => ControlFlow::Continue(()),
             }
-            return None;
-        }
-        let code = decoded(image, start, end.min(start + 0x80));
-        let (compare, _) = code
-            .windows(2)
-            .map(|pair| (&pair[0], &pair[1]))
-            .find(|(compare, set)| {
-                matches!(compare.code(), Code::Cmp_rm8_imm8 | Code::Cmp_AL_imm8)
-                    && compare.immediate8() == 0xff
-                    && set.mnemonic() == Mnemonic::Setne
-            })?;
-        let field = if compare.op0_kind() == OpKind::Register {
-            code.iter().find(|ins| {
-                ins.code() == Code::Mov_r8_rm8
-                    && ins.op0_register() == compare.op0_register()
-                    && ins.op1_kind() == OpKind::Memory
-            })?
-        } else {
-            compare
-        };
-        (field.memory_index() == Register::None && !field.is_ip_rel_memory_operand())
-            .then(|| field.memory_displacement64() as usize)
+        })
     }
 
     // ASM: the fingerprint op asks has_token before it spawns: `lea reg, [core+client]`, `mov rcx, reg`, call.
@@ -2564,46 +2531,51 @@ mod native {
         let Some((start, end)) = image.function_bounds(send).filter(|&(start, _)| start == send) else {
             return false;
         };
-        let instructions = decoded_arm64(image, start, end);
-        let Some(call) = instructions.iter().position(|&(_, _, ins)| matches!(ins, Ins::Bl(_))) else {
+        let instructions = ops::code(image, start, end);
+        let Some(call) = instructions
+            .iter()
+            .position(|insn| matches!(insn.op, Op::Call(Target::Direct(_))))
+        else {
             return false;
         };
-        let before = &instructions[..call];
+        let (mut reads_method, mut saves_options) = (false, false);
+        flow::walk::<()>(image, start, instructions[call].at, |insn, state| {
+            match insn.op {
+                Op::Load { mem, size: 8, .. } => {
+                    reads_method |= state.load(mem, 0, 8)
+                        == (flow::Value::Loaded {
+                            from: flow::Holder::Argument(1),
+                            offset: 16,
+                            size: 8,
+                        });
+                }
+                Op::Store { src, mem, size: 8, .. } => {
+                    saves_options |= state.operand(src) == flow::Value::Argument(5)
+                        && matches!(state.address(mem, 0), flow::Value::Stack(_));
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
         let after = &instructions[call + 1..];
-        let reads_method = before.iter().any(|&(_, _, ins)| {
-            matches!(
-                ins,
-                Ins::Load {
-                    rn: 1,
-                    offset: 16,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                    ..
-                }
-            )
-        });
-        let saves_options = before.iter().any(|&(_, _, ins)| {
-            matches!(
-                ins,
-                Ins::Store {
-                    rt: 5,
-                    rn: 31,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                    ..
-                }
-            )
-        });
         reads_method
             && saves_options
-            && matches!(after.last(), Some((_, _, Ins::Ret)))
-            && after.iter().all(|&(_, word, ins)| {
+            && after.last().is_some_and(|insn| insn.op == Op::Return)
+            && after.iter().all(|insn| {
                 matches!(
-                    ins,
-                    Ins::LoadPair { rn: 31, .. } | Ins::Add { rd: 31, rn: 31, .. } | Ins::Ret
-                ) && !arm64::writes_gpr(word, 0)
+                    insn.op,
+                    Op::Load {
+                        mem: Mem {
+                            base: Some(Reg::SP),
+                            ..
+                        },
+                        ..
+                    } | Op::Add {
+                        dst: Reg::SP,
+                        src: Reg::SP,
+                        ..
+                    } | Op::Return
+                ) && insn.writes & Reg(0).bit() == 0
             })
     }
     // The SysV saved-messages route builds the future inline. Its vtable is
@@ -2727,21 +2699,10 @@ mod native {
                 .into_iter()
                 .filter_map(|site| image.function_bounds(site))
             {
-                let vtables: Vec<usize> = if image.arm64 {
-                    arm64_addresses(image, start, end)
-                        .into_iter()
-                        .map(|(_, at)| at)
-                        .filter(|&at| word(at).is_some_and(|slot| (code.base..code.base + code.size).contains(&slot)))
-                        .collect()
-                } else {
-                    let body = image.read(start, end - start).unwrap_or_default();
-                    Decoder::with_ip(64, body, start as u64, DecoderOptions::NONE)
-                        .into_iter()
-                        .filter(|ins| ins.code() == Code::Lea_r64_m && ins.is_ip_rel_memory_operand())
-                        .map(|ins| ins.ip_rel_memory_address() as usize)
-                        .filter(|&at| word(at).is_some_and(|slot| (code.base..code.base + code.size).contains(&slot)))
-                        .collect()
-                };
+                let vtables = flow::addresses(image, start, end)
+                    .into_iter()
+                    .map(|(_, at)| at)
+                    .filter(|&at| word(at).is_some_and(|slot| (code.base..code.base + code.size).contains(&slot)));
                 for vtable in vtables {
                     vtable_lines.entry(vtable).or_default().push(line);
                 }
@@ -2841,7 +2802,7 @@ mod native {
         let raw: Vec<_> = boxed
             .iter()
             .copied()
-            .filter(|&(send, _)| image.arm64 && returns_raw_future_data(image, send))
+            .filter(|&(send, _)| returns_raw_future_data(image, send))
             .collect();
         let ((send_bytes, vtable), send_vtable) = match (raw.as_slice(), boxed.as_slice()) {
             ([raw], _) => (*raw, Some(raw.1)),
