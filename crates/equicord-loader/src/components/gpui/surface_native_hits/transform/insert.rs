@@ -66,64 +66,76 @@ fn x64_insert(image: &Image, entry: usize, hitboxes: usize, mask: usize) -> bool
             && op.memory_displacement64() as usize == field
             && op.memory_size().size() == size
     };
-    let record = code.windows(7).find_map(|ops| {
-        let [id, load, rect, _, clip, behavior, cursor] = ops else {
-            return None;
-        };
+    let bounds = [bounds, saved(bounds).unwrap_or(bounds)];
+    let record = code.iter().enumerate().find_map(|(at, id)| {
+        let span = code.get(at..at + 10)?;
+        let cursor = span
+            .iter()
+            .find(|op| op.mnemonic() == Mnemonic::Mov && x64_load(op, owner, 8) == Some(hitboxes + 8))?;
+        let load = span.iter().find(|op| {
+            op.mnemonic() == Mnemonic::Movups && bounds.iter().any(|&bounds| x64_load(op, bounds, 16) == Some(0))
+        })?;
         (id.mnemonic() == Mnemonic::Mov
             && output(id, 0, 8)
-            && load.mnemonic() == Mnemonic::Movups
-            && x64_load(load, bounds, 16) == Some(0)
-            && rect.mnemonic() == Mnemonic::Movups
-            && output(rect, 8, 16)
-            && rect.op1_register() == load.op0_register()
-            && clip.mnemonic() == Mnemonic::Movups
-            && output(clip, 24, 16)
-            && behavior.mnemonic() == Mnemonic::Mov
-            && output(behavior, 40, 1)
-            && cursor.mnemonic() == Mnemonic::Mov
-            && x64_load(cursor, owner, 8) == Some(hitboxes + 8))
-        .then_some((id.op1_register(), cursor.op0_register()))
+            && span.iter().any(|rect| {
+                rect.mnemonic() == Mnemonic::Movups && output(rect, 8, 16) && rect.op1_register() == load.op0_register()
+            })
+            && span.iter().any(|clip| {
+                clip.op0_kind() == OpKind::Memory
+                    && clip.memory_base() == out
+                    && clip.memory_index() == Register::None
+                    && clip.memory_displacement64() == 24
+            })
+            && span
+                .iter()
+                .any(|behavior| behavior.mnemonic() == Mnemonic::Mov && output(behavior, 40, 1)))
+        .then(|| (id.op1_register(), cursor.op0_register()))
     });
     let Some((id, cursor)) = record else { return false };
-    code.windows(9).any(|ops| {
-        let [data, triple, shift, write, rect, clip, tag, advance, len] = ops else {
+    code.iter().enumerate().any(|(at, data)| {
+        let Some(span) = code.get(at..at + 12) else {
             return false;
         };
-        let data_reg = data.op0_register();
+        let Some(triple) = span.iter().find(|op| {
+            op.mnemonic() == Mnemonic::Lea
+                && op.memory_base() == cursor
+                && op.memory_index() == cursor
+                && op.memory_index_scale() == 2
+        }) else {
+            return false;
+        };
         let index = triple.op0_register();
         let field = |op: &Instruction, at| {
             op.op0_kind() == OpKind::Memory
-                && op.memory_base() == data_reg
+                && op.memory_base() == data.op0_register()
                 && op.memory_index() == index
                 && op.memory_displacement64() as usize == at
         };
         data.mnemonic() == Mnemonic::Mov
             && x64_load(data, owner, 8) == Some(hitboxes)
-            && triple.mnemonic() == Mnemonic::Lea
-            && triple.memory_base() == cursor
-            && triple.memory_index() == cursor
-            && triple.memory_index_scale() == 2
-            && shift.mnemonic() == Mnemonic::Shl
-            && shift.op0_register() == index
-            && shift.immediate8() == 4
-            && write.mnemonic() == Mnemonic::Mov
-            && field(write, 0)
-            && write.op1_register() == id
-            && rect.mnemonic() == Mnemonic::Movups
-            && field(rect, 8)
-            && clip.mnemonic() == Mnemonic::Movups
-            && field(clip, 24)
-            && tag.mnemonic() == Mnemonic::Mov
-            && field(tag, 40)
-            && advance.mnemonic() == Mnemonic::Lea
-            && advance.memory_base() == cursor
-            && advance.memory_displacement64() == 1
-            && len.mnemonic() == Mnemonic::Mov
-            && len.op0_kind() == OpKind::Memory
-            && len.memory_base() == owner
-            && len.memory_displacement64() as usize == hitboxes + 8
-            && len.op1_register() == advance.op0_register()
+            && span.iter().any(|shift| {
+                shift.mnemonic() == Mnemonic::Shl && shift.op0_register() == index && shift.immediate8() == 4
+            })
+            && span
+                .iter()
+                .any(|write| write.mnemonic() == Mnemonic::Mov && field(write, 0) && write.op1_register() == id)
+            && span
+                .iter()
+                .any(|rect| rect.mnemonic() == Mnemonic::Movups && field(rect, 8))
+            && span.iter().any(|clip| field(clip, 24))
+            && span.iter().any(|tag| tag.mnemonic() == Mnemonic::Mov && field(tag, 40))
+            && span.iter().any(|len| {
+                len.mnemonic() == Mnemonic::Mov
+                    && len.op0_kind() == OpKind::Memory
+                    && len.memory_base() == owner
+                    && len.memory_displacement64() as usize == hitboxes + 8
+                    && span.iter().any(|advance| {
+                        advance.mnemonic() == Mnemonic::Lea
+                            && advance.memory_base() == cursor
+                            && advance.memory_displacement64() == 1
+                            && advance.op0_register() == len.op1_register()
+                    })
+            })
     })
 }
 

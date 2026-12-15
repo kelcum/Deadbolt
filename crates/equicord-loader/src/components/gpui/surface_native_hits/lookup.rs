@@ -1,4 +1,4 @@
-use iced_x86::{Instruction, Mnemonic, Register};
+use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 use std::collections::BTreeSet;
 
 use super::{Addressing, Image, Ins, arm_function, locate, x64_function, x64_load};
@@ -43,11 +43,10 @@ fn x64_lookup(image: &Image, dispatch: usize, storage: usize) -> Option<(usize, 
     let mut entries =
         code.windows(5).take(42).filter_map(|ops| {
             let [frame, x, y, output, call] = ops else { return None };
-            let output_base = if windows { Register::RBP } else { Register::RSP };
-            let out_ok = if windows {
-                output.mnemonic() == Mnemonic::Mov && output.op1_register() == output_base
-            } else {
-                output.mnemonic() == Mnemonic::Lea && output.memory_base() == output_base
+            let out_ok = match output.mnemonic() {
+                Mnemonic::Mov => matches!(output.op1_register(), Register::RBP | Register::RSP),
+                Mnemonic::Lea => matches!(output.memory_base(), Register::RBP | Register::RSP),
+                _ => false,
             };
             let x_field = x64_load(x, window, size_of::<f32>())?;
             let y_field = x64_load(y, window, size_of::<f32>())?;
@@ -75,23 +74,42 @@ fn x64_lookup(image: &Image, dispatch: usize, storage: usize) -> Option<(usize, 
             }) {
                 return None;
             }
-            lookup
-                .iter()
-                .any(|ins| {
-                    ins.mnemonic() == Mnemonic::Add
-                        && x64_load(ins, ins.memory_base(), size_of::<usize>()) == Some(pointer)
-                        && x64_hitbox_fields(&lookup, ins.op0_register())
-                })
-                .then_some((entry, frame_offset))
+            x64_hitbox_fields(&lookup, pointer).then_some((entry, frame_offset))
         });
     entries.next().filter(|_| entries.next().is_none())
 }
 
-fn x64_hitbox_fields(code: &[Instruction], record: Register) -> bool {
-    code.windows(3).any(|ops| {
-        ops.iter()
-            .zip([8, 12, 24])
-            .all(|(op, field)| op.mnemonic() == Mnemonic::Mov && x64_load(op, record, 4) == Some(field))
+fn x64_hitbox_fields(code: &[Instruction], pointer: usize) -> bool {
+    let vectors: Vec<_> = code
+        .iter()
+        .filter(|ins| {
+            matches!(ins.mnemonic(), Mnemonic::Add | Mnemonic::Mov)
+                && x64_load(ins, ins.memory_base(), size_of::<usize>()) == Some(pointer)
+        })
+        .map(Instruction::op0_register)
+        .collect();
+    let fields: Vec<_> = code
+        .iter()
+        .enumerate()
+        .filter_map(|(at, ins)| {
+            if ins.op1_kind() == OpKind::Memory {
+                return Some((at, ins.memory_base(), ins.memory_index(), ins.memory_displacement64()));
+            }
+            let lea = code[..at].last()?;
+            (ins.mnemonic() == Mnemonic::Add
+                && ins.op1_kind() == OpKind::Immediate8to64
+                && lea.mnemonic() == Mnemonic::Lea
+                && lea.op0_register() == ins.op0_register()
+                && lea.memory_displacement64() == 0)
+                .then(|| (at, lea.memory_base(), lea.memory_index(), ins.immediate8to64() as u64))
+        })
+        .filter(|(_, base, ..)| vectors.contains(base))
+        .collect();
+    fields.iter().any(|&(at, base, index, field)| {
+        field == 8
+            && fields.iter().any(|&(next, other, by, field)| {
+                field == 24 && other == base && by == index && (at..at + 6).contains(&next)
+            })
     })
 }
 
@@ -185,9 +203,8 @@ fn arm_lookup(image: &Image, dispatch: usize, storage: usize) -> Option<(usize, 
             } => Some(rd),
             _ => None,
         })?;
-        let same_frame = lookup
-            .windows(4)
-            .any(|ops| reads(ops[0].1, frame, length) && reads(ops[3].1, frame, pointer));
+        let same_frame = lookup.iter().any(|&(_, ins)| reads(ins, frame, length))
+            && lookup.iter().any(|&(_, ins)| reads(ins, frame, pointer));
         if !same_frame {
             return None;
         }
@@ -195,20 +212,26 @@ fn arm_lookup(image: &Image, dispatch: usize, storage: usize) -> Option<(usize, 
             .iter()
             .enumerate()
             .any(|(at, &(_, bounds))| {
-                let Ins::LoadPair {
+                let (Ins::LoadPair {
                     rn: record,
                     offset: 8,
                     size: 4,
                     mode: Addressing::Offset,
                     simd: false,
                     ..
-                } = bounds
+                }
+                | Ins::Add {
+                    rn: record,
+                    imm: 8,
+                    flags: false,
+                    ..
+                }) = bounds
                 else {
                     return false;
                 };
                 lookup[at + 1..].iter().take(4).any(|&(_, clip)| {
                     matches!(clip, Ins::LoadPair { rn, offset: 24, size: 4, mode: Addressing::Offset, simd: false, .. }
-                        if rn == record)
+                        | Ins::Add { rn, imm: 24, flags: false, .. } if rn == record)
                 })
             })
             .then_some((entry, frame_offset))
@@ -216,43 +239,51 @@ fn arm_lookup(image: &Image, dispatch: usize, storage: usize) -> Option<(usize, 
     entries.next().filter(|_| entries.next().is_none())
 }
 
-pub(super) fn verifies_next_frame(image: &Image, entry: usize, next: usize) -> bool {
+pub(super) fn next_frame(image: &Image, entry: usize) -> Option<usize> {
     let draw = image
         .find("window root".as_bytes())
         .into_iter()
         .flat_map(|label| image.lea_refs(label))
         .filter_map(|reference| image.function_start(reference))
         .collect::<BTreeSet<_>>();
-    draw.into_iter()
-        .filter(|&draw| {
-            if image.arm64 {
-                let Some(code) = arm_function(image, draw) else {
-                    return false;
-                };
-                code.iter().enumerate().any(|(call, &(pc, ins))| {
-                    matches!(ins, Ins::Bl(target) if locate::unwrap_arm64_call(image, pc, target) == Some(entry))
-                    && code[call.saturating_sub(8)..call].iter().any(|&(_, ins)| {
-                        matches!(ins, Ins::Add { rd: 1, imm, flags: false, .. } if imm as usize == next)
+    let mut frames = draw.into_iter().filter_map(|draw| {
+        if image.arm64 {
+            let code = arm_function(image, draw)?;
+            code.iter().enumerate().find_map(|(call, &(pc, ins))| {
+                if !matches!(ins, Ins::Bl(target) if locate::unwrap_arm64_call(image, pc, target) == Some(entry)) {
+                    return None;
+                }
+                code[call.saturating_sub(8)..call]
+                    .iter()
+                    .rev()
+                    .find_map(|&(_, ins)| match ins {
+                        Ins::Add {
+                            rd: 1,
+                            imm,
+                            flags: false,
+                            ..
+                        } => usize::try_from(imm).ok(),
+                        _ => None,
                     })
+            })
+        } else {
+            let code = x64_function(image, draw)?;
+            let ([_, frame, ..], _) = locate::abi(image);
+            code.iter().enumerate().find_map(|(call, ins)| {
+                if locate::call_target(image, ins) != Some(entry) {
+                    return None;
+                }
+                code[call.saturating_sub(14)..call].iter().rev().find_map(|ins| {
+                    (ins.mnemonic() == Mnemonic::Lea
+                        && ins.op0_register() == frame
+                        && ins.memory_index() == Register::None)
+                        .then_some(ins.memory_displacement64() as usize)
                 })
-            } else {
-                let Some(code) = x64_function(image, draw) else {
-                    return false;
-                };
-                let ([_, frame, ..], _) = locate::abi(image);
-                code.iter().enumerate().any(|(call, ins)| {
-                    locate::call_target(image, ins) == Some(entry)
-                        && code[call.saturating_sub(14)..call].iter().any(|ins| {
-                            ins.mnemonic() == Mnemonic::Lea
-                                && ins.op0_register() == frame
-                                && ins.memory_index() == Register::None
-                                && ins.memory_displacement64() as usize == next
-                        })
-                })
-            }
-        })
-        .count()
-        == 1
+            })
+        }
+    });
+    let next = frames.next()?;
+    frames.next().is_none().then_some(next)
 }
 
 pub(super) const CACHE_RANGE_END: usize = 0x50;

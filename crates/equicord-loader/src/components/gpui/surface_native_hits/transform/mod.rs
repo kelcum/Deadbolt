@@ -64,7 +64,7 @@ impl Sites {
             .ok_or("invalid hitbox offset")?;
         if records.stride != STRIDE
             || hitboxes + size_of::<usize>() * 2 > frame_size
-            || !lookup::verifies_next_frame(image, records.lookup, next)
+            || lookup::next_frame(image, records.lookup) != Some(next)
             || !lookup::verifies_cached_hitboxes(image, records.reuse_prepaint, next + hitboxes)
         {
             return Err("native next frame hit testing unavailable".into());
@@ -660,7 +660,10 @@ fn surface_transform_projects_bounds_and_clip_in_the_native_hit_test_copy() {
         let Some((_fixture, image)) = crate::utils::image::testing::load(fixture) else {
             continue;
         };
-        let sites = Sites::resolve(&image, 0xdf8, None).unwrap_or_else(|error| panic!("{fixture}: {error}"));
+        let records = Records::resolve(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
+        let next =
+            lookup::next_frame(&image, records.lookup).unwrap_or_else(|| panic!("{fixture}: next frame unavailable"));
+        let sites = Sites::resolve(&image, next, None).unwrap_or_else(|error| panic!("{fixture}: {error}"));
         assert!(
             sites.accesses.is_some(),
             "{fixture}: native element-state access log unavailable"

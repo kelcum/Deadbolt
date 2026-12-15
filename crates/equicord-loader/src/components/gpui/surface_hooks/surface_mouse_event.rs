@@ -171,11 +171,16 @@ fn mouse_fields(case: &[Instruction], window: Register) -> Option<(usize, Option
 
 fn modifiers_offset(case: &[Instruction]) -> Option<usize> {
     case.windows(4).find_map(|instructions| {
-        let [last, last_store, first, first_store] = instructions else {
+        let [one, one_store, other, other_store] = instructions else {
             return None;
         };
-        // Window assigns the five bools together, as a byte followed by the
-        // other four bytes. Match both copies and their common bases.
+        // Window assigns the five bools together, as a byte and the other
+        // four bytes in either order. Match both copies and their common bases.
+        let (last, last_store, first, first_store) = if one.mnemonic() == Mnemonic::Movzx {
+            (one, one_store, other, other_store)
+        } else {
+            (other, other_store, one, one_store)
+        };
         let source = first.memory_displacement64() as usize;
         (last.mnemonic() == Mnemonic::Movzx
             && last.op1_kind() == OpKind::Memory

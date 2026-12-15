@@ -773,14 +773,15 @@ fn prepare_hover(image: &Image, text_block: usize, div_new: usize) -> Result<Hov
             defaults.len()
         ));
     };
-    // should_insert_hitbox is three calls under Interactivity::prepaint.
+    // should_insert_hitbox is up to four calls under Interactivity::prepaint.
     let mut reached: Vec<usize> = image
         .functions_at_column(b"div.rs", 59)
         .into_iter()
         .map(|(start, _)| start)
         .collect();
-    for _ in 0..3 {
-        reached = reached.into_iter().flat_map(calls).collect();
+    for _ in 0..4 {
+        let callees: Vec<usize> = reached.iter().flat_map(|&function| calls(function)).collect();
+        reached.extend(callees);
         reached.sort_unstable();
         reached.dedup();
     }
@@ -914,14 +915,15 @@ fn prepare_hover_arm64(image: &Image, text_block: usize, div_new: usize) -> Resu
         ));
     };
 
-    // should_insert_hitbox is 3 calls under Interactivity::prepaint (div.rs:59).
+    // should_insert_hitbox is up to four calls under Interactivity::prepaint (div.rs:59).
     let mut reached: Vec<usize> = image
         .functions_at_column(b"div.rs", 59)
         .into_iter()
         .map(|(start, _)| start)
         .collect();
-    for _ in 0..3 {
-        reached = reached.into_iter().flat_map(calls).collect();
+    for _ in 0..4 {
+        let callees: Vec<usize> = reached.iter().flat_map(|&function| calls(function)).collect();
+        reached.extend(callees);
         reached.sort_unstable();
         reached.dedup();
     }

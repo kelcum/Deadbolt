@@ -164,47 +164,47 @@ fn x64_windows_vector(code: &[Instruction]) -> Option<(usize, usize)> {
             && ins.memory_size().size() == size_of::<usize>())
         .then_some(ins.memory_displacement64() as usize)
     };
-    let mut matches = code.windows(9).enumerate().filter_map(|(offset, ops)| {
-        let [length, end, subtract, reversed, check, past_end, index, scale, pointer] = ops else {
-            return None;
-        };
-        let start = subtract.op1_register();
-        let address = index.op0_register();
-        let shift = scale.immediate8();
-        let stride = (1 + index.memory_index_scale() as usize).checked_shl(u32::from(shift))?;
+    let mut matches = code.iter().enumerate().filter_map(|(at, pointer)| {
         let storage = slot(pointer)?;
-        (length.mnemonic() == Mnemonic::Mov
-            && end.mnemonic() == Mnemonic::Mov
-            && subtract.mnemonic() == Mnemonic::Sub
-            && subtract.op0_register() == end.op0_register()
-            && reversed.mnemonic() == Mnemonic::Jb
-            && check.mnemonic() == Mnemonic::Cmp
-            && check.op0_register() == end.op1_register()
-            && check.op1_register() == length.op0_register()
-            && past_end.mnemonic() == Mnemonic::Ja
-            && index.mnemonic() == Mnemonic::Lea
-            && index.memory_base() == start
-            && index.memory_index() == start
+        let address = pointer.op0_register();
+        let before = &code[at.saturating_sub(12)..at];
+        let scale = before
+            .iter()
+            .rposition(|ins| ins.mnemonic() == Mnemonic::Shl && ins.op0_register() == address)?;
+        let index = before[..scale]
+            .iter()
+            .rfind(|ins| ins.mnemonic() == Mnemonic::Lea && ins.op0_register() == address)?;
+        let stride = (1 + index.memory_index_scale() as usize).checked_shl(u32::from(before[scale].immediate8()))?;
+        let length = before
+            .iter()
+            .find(|ins| ins.mnemonic() == Mnemonic::Mov && slot(ins) == storage.checked_add(size_of::<usize>()))?
+            .op0_register();
+        let tail = &code[at + 1..];
+        (pointer.mnemonic() == Mnemonic::Add
+            && index.memory_base() == index.memory_index()
             && index.memory_displacement64() == 0
-            && scale.mnemonic() == Mnemonic::Shl
-            && scale.op0_register() == address
-            && pointer.mnemonic() == Mnemonic::Add
-            && pointer.op0_register() == address
-            && slot(length) == storage.checked_add(size_of::<usize>())
             && storage >= size_of::<usize>()
             && stride >= size_of::<usize>() + size_of::<[f32; 4]>()
-            && code[offset + 9..].windows(4).take(52).any(|copy| {
-                let [id, _, _, rect] = copy else { return false };
+            && before.windows(2).any(|pair| {
+                let [check, past_end] = pair else { return false };
+                check.mnemonic() == Mnemonic::Cmp
+                    && check.op1_register() == length
+                    && past_end.mnemonic() == Mnemonic::Ja
+            })
+            && tail.iter().take(56).enumerate().any(|(copy, id)| {
                 id.mnemonic() == Mnemonic::Mov
                     && id.op1_kind() == OpKind::Memory
                     && id.memory_base() == address
                     && id.memory_index() != Register::None
                     && id.memory_displacement64() == 0
                     && id.memory_size().size() == size_of::<usize>()
-                    && rect.mnemonic() == Mnemonic::Movups
-                    && rect.memory_base() == address
-                    && rect.memory_index() == id.memory_index()
-                    && rect.memory_displacement64() == size_of::<usize>() as u64
+                    && tail[copy + 1..].iter().take(4).any(|rect| {
+                        rect.mnemonic() == Mnemonic::Movups
+                            && rect.op1_kind() == OpKind::Memory
+                            && rect.memory_base() == address
+                            && rect.memory_index() == id.memory_index()
+                            && rect.memory_displacement64() == size_of::<usize>() as u64
+                    })
             }))
         .then_some((storage, stride))
     });
@@ -560,10 +560,8 @@ fn surface_targets_use_the_full_hitbox_stride_on_current_canary() {
         };
         let records = Records::resolve(&image).unwrap_or_else(|error| panic!("{fixture}: {error}"));
         assert_eq!(records.stride, expected_stride, "{fixture}");
-        if fixture != "EQUICORD_TEST_PE" {
-            // The native cache copies 48-byte hitboxes from this Window field.
-            assert_eq!(records.storage, 0xac8, "{fixture}");
-        }
+        crate::utils::pins::Pins::open(&image, "surface.records")
+            .pin("storage_offset", crate::utils::pins::Offset(records.storage));
         let mut hits = vec![0usize; 2 * expected_stride / size_of::<usize>()];
         hits[0] = 17;
         hits[expected_stride / size_of::<usize>()] = 43;

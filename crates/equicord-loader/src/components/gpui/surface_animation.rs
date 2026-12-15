@@ -261,8 +261,8 @@ fn x64_reduce_motion(image: &Image, code: &[iced_x86::Instruction]) -> Option<us
             && ins.immediate8() == 0
             && code[at + 2 + index..]
                 .iter()
-                .take(3)
-                .any(|next| next.mnemonic() == Mnemonic::Je))
+                .find(|next| next.mnemonic() != Mnemonic::Mov)
+                .is_some_and(|next| next.mnemonic() == Mnemonic::Je))
         .then_some(ins.memory_displacement64() as usize)
     });
     checks.next().filter(|_| checks.next().is_none())
@@ -294,26 +294,22 @@ fn arm64_reduce_motion(image: &Image, entry: usize) -> Option<usize> {
         } => Some(rt),
         _ => None,
     })?;
-    let mut checks = code.windows(3).filter_map(|ops| {
-        if let [
-            Ins::Load {
-                rt,
-                rn,
-                offset,
-                size: 1,
-                mode: Addressing::Offset,
-                simd: false,
-            },
-            Ins::Tbz {
-                rt: tested,
-                bit: 0,
-                nonzero: false,
-                ..
-            },
-            _,
-        ] = *ops
+    let mut checks = code.iter().enumerate().filter_map(|(at, &ins)| {
+        if let Ins::Load {
+            rt,
+            rn,
+            offset,
+            size: 1,
+            mode: Addressing::Offset,
+            simd: false,
+        } = ins
             && rn == app
-            && rt == tested
+            && code[at + 1..]
+                .iter()
+                .find(|next| !matches!(next, Ins::Store { .. } | Ins::StorePair { .. }))
+                .is_some_and(
+                    |next| matches!(*next, Ins::Tbz { rt: tested, bit: 0, nonzero: false, .. } if tested == rt),
+                )
         {
             return usize::try_from(offset).ok();
         }
@@ -326,7 +322,7 @@ fn arm64_reduce_motion(image: &Image, entry: usize) -> Option<usize> {
                 nonzero: false,
                 ..
             },
-        ] = *ops
+        ] = *code.get(at..at + 3)?
         else {
             return None;
         };
@@ -360,7 +356,10 @@ fn surface_animation_locates_the_native_frame_request_on_canary() {
             continue;
         };
         let request = FrameRequest::locate(&image).unwrap_or_else(|error| panic!("{variable}: {error}"));
-        assert_eq!(request.view_count, 0x2ca8, "{variable}");
+        let basics = locate::basics(&image).unwrap_or_else(|error| panic!("{variable}: {error}"));
+        let (_, _, views, _) =
+            super::prepare_dismiss(&image, basics.into_any).unwrap_or_else(|error| panic!("{variable}: {error}"));
+        assert_eq!(request.view_count, views[1], "{variable}");
         let views = [5u64, 10, 12];
         let count = request.view_count / size_of::<usize>();
         let mut window = vec![0usize; count + 1];
