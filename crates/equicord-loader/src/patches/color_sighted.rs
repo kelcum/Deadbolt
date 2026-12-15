@@ -68,7 +68,7 @@ pub fn locate_color_sighted(image: &Image) -> Result<usize, String> {
     }
 }
 
-extern "C" fn color_sighted_detour(out: *mut f32, avatar_size: u8, status: u8, is_mobile: u8, is_typing: u8) {
+extern "C" fn color_sighted_detour(out: *mut f32, avatar_size: usize, status: u8, is_mobile: u8, is_typing: u8) {
     let (eff_status, eff_mobile) = if status != 0 && settings_model::get_or("plugins.ColorSighted.enabled", false) {
         // Status 0 = Online (solid circle); force is_mobile = 0 so non-online mobile
         // users don't get rendered as a phone icon. Real RGBA color is written by caller.
@@ -77,7 +77,7 @@ extern "C" fn color_sighted_detour(out: *mut f32, avatar_size: u8, status: u8, i
         (status, is_mobile)
     };
     let orig = COLOR_SIGHTED_TRAMP.load(Ordering::Acquire);
-    let f: extern "C" fn(*mut f32, u8, u8, u8, u8) = unsafe { std::mem::transmute(orig) };
+    let f: extern "C" fn(*mut f32, usize, u8, u8, u8) = unsafe { std::mem::transmute(orig) };
     f(out, avatar_size, eff_status, eff_mobile, is_typing);
 }
 
