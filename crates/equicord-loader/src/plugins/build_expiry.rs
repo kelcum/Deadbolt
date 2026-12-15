@@ -42,16 +42,14 @@ pub fn disable(image: &Image) -> String {
     }
 }
 
-// The expiry state fn shares its callers with the build_expiry.rs column 49 fn, on Linux through the GOT.
+// The expiry state fn shares its callers with a build_expiry.rs fn, on Linux through the GOT.
 fn locate(image: &Image, arg: Register) -> Result<(usize, Vec<u8>), String> {
     if image.arm64 {
         return locate_arm64(image);
     }
-    let functions = image.functions_at_column(b"build_expiry.rs", 49);
-    let sibling = choose(functions, Survivors::One, |(start, _)| Ok(start)).named("build expiry: anchor")?;
-
+    let functions = image.functions_in_file(b"build_expiry.rs");
     let mut targets = Vec::new();
-    for caller in image.callers(sibling) {
+    for caller in functions.iter().flat_map(|&(start, _)| image.callers(start)) {
         let Some((start, end)) = image.function_bounds(caller) else {
             continue;
         };
@@ -145,11 +143,9 @@ fn locate(image: &Image, arg: Register) -> Result<(usize, Vec<u8>), String> {
 }
 
 fn locate_arm64(image: &Image) -> Result<(usize, Vec<u8>), String> {
-    let functions = image.functions_at_column(b"build_expiry.rs", 49);
-    let sibling = choose(functions, Survivors::One, |(start, _)| Ok(start)).named("build expiry: anchor")?;
-    let callers = image.call_refs(sibling);
+    let functions = image.functions_in_file(b"build_expiry.rs");
     let mut targets = Vec::new();
-    for caller in callers {
+    for caller in functions.iter().flat_map(|&(start, _)| image.call_refs(start)) {
         let Some((start, end)) = image.function_bounds(caller) else {
             continue;
         };
