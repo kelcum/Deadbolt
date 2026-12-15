@@ -56,6 +56,7 @@ enum Query {
     Lea(u32),
     Call(u32),
     Column(u32, Vec<u8>),
+    File(Vec<u8>),
     Indirect(u32),
     CallsOver(u32, u32),
     CallersOver(u32, u32),
@@ -686,6 +687,7 @@ impl Image {
                 6 => Query::Indirect(int(&mut rest)?),
                 7 => Query::CallsOver(int(&mut rest)?, int(&mut rest)?),
                 8 => Query::CallersOver(int(&mut rest)?, int(&mut rest)?),
+                9 => Query::File(bytes(&mut rest)?),
                 _ => return Err(MalformedAnswers),
             };
             let count = int(&mut rest)? as usize;
@@ -772,6 +774,10 @@ impl Image {
                     saved.extend(target.to_le_bytes());
                     saved.extend(limit.to_le_bytes());
                 }
+                Query::File(file) => {
+                    saved.push(9);
+                    put(&mut saved, file);
+                }
             }
             saved.extend((answer.hits.len() as u32).to_le_bytes());
             saved.extend(answer.hits.iter().flat_map(|hit| hit.to_le_bytes()));
@@ -807,7 +813,7 @@ impl Image {
             Query::Code(needle) => within(&code, needle.len()),
             Query::Lea(_) => within(&code, if self.arm64 { 4 } else { 7 }),
             Query::Call(_) => within(&code, if self.arm64 { 4 } else { 5 }),
-            Query::Column(..) => within(&self.literals, 24),
+            Query::Column(..) | Query::File(_) => within(&self.literals, 24),
             Query::Indirect(_) => within(&code, 6),
             Query::CallsOver(..) | Query::CallersOver(..) => true,
         } {
@@ -863,7 +869,8 @@ impl Image {
             Query::Call(target) => self
                 .read(at, 5)
                 .is_some_and(|code| matches!(code[0], 0xE8 | 0xE9) && reaches(at + 5, &code[1..], *target)),
-            Query::Column(col, file) => self.is_location(at, file, *col),
+            Query::Column(col, file) => self.is_location(at, file, Some(*col)),
+            Query::File(file) => self.is_location(at, file, None),
             Query::Indirect(slot) => self.read(at, 6).is_some_and(|code| {
                 code[0] == 0xFF && matches!(code[1], 0x15 | 0x25) && reaches(at + 6, &code[2..], *slot)
             }),
@@ -917,9 +924,11 @@ impl Image {
 
     fn remember(&self, query: Query, hits: &[usize]) {
         let needle = match &query {
-            Query::Find(needle) | Query::Code(needle) | Query::Pointed(_, needle) | Query::Column(_, needle) => {
-                needle.len()
-            }
+            Query::Find(needle)
+            | Query::Code(needle)
+            | Query::Pointed(_, needle)
+            | Query::Column(_, needle)
+            | Query::File(needle) => needle.len(),
             Query::Lea(_) | Query::Call(_) | Query::Indirect(_) | Query::CallsOver(..) | Query::CallersOver(..) => 0,
         };
         if self.build.is_err()
@@ -1368,7 +1377,7 @@ impl Image {
                 let first = base.next_multiple_of(8) - base;
                 for offset in (first..haystack.len().saturating_sub(23)).step_by(8) {
                     if haystack[offset + 20..offset + 24] == col.to_le_bytes()
-                        && self.is_location(base + offset, file, col)
+                        && self.is_location(base + offset, file, Some(col))
                     {
                         out.push(base + offset);
                     }
@@ -1382,6 +1391,40 @@ impl Image {
         self.answered(Query::Column(col, file.to_vec()), search)
     }
 
+    pub fn locations_in_file(&self, file: &[u8]) -> Vec<usize> {
+        let search = || {
+            let name = file
+                .rsplit(|&byte| byte == b'/' || byte == b'\\')
+                .next()
+                .unwrap_or(file);
+            let finder = memchr::memmem::Finder::new(name);
+            let mut ends: Vec<usize> = self
+                .segments()
+                .flat_map(|(base, bytes)| finder.find_iter(bytes).map(move |at| base + at + name.len()))
+                .collect();
+            ends.sort_unstable();
+            let mut out = Vec::new();
+            for (base, haystack) in self.slices(&self.literals) {
+                let first = base.next_multiple_of(8) - base;
+                let Some(words) = haystack.get(first..).map(|aligned| aligned.as_chunks::<8>().0) else {
+                    continue;
+                };
+                for (at, pair) in words.windows(3).enumerate() {
+                    let end = usize::from_le_bytes(pair[0]).wrapping_add(usize::from_le_bytes(pair[1]));
+                    let at = base + first + at * 8;
+                    if ends.binary_search(&end).is_ok() && self.is_location(at, file, None) {
+                        out.push(at);
+                    }
+                }
+            }
+            out
+        };
+        if self.build.is_err() {
+            return search();
+        }
+        self.answered(Query::File(file.to_vec()), search)
+    }
+
     #[allow(dead_code)]
     pub fn column_refs(&self, file: &[u8], col: u32) -> Vec<usize> {
         self.locations_at_column(file, col)
@@ -1392,9 +1435,17 @@ impl Image {
 
     #[allow(dead_code)]
     pub fn functions_at_column(&self, file: &[u8], col: u32) -> Vec<(usize, usize)> {
-        let mut functions: Vec<(usize, usize)> = self
-            .column_refs(file, col)
+        self.functions_loading(self.locations_at_column(file, col))
+    }
+
+    pub fn functions_in_file(&self, file: &[u8]) -> Vec<(usize, usize)> {
+        self.functions_loading(self.locations_in_file(file))
+    }
+
+    fn functions_loading(&self, locations: Vec<usize>) -> Vec<(usize, usize)> {
+        let mut functions: Vec<(usize, usize)> = locations
             .into_iter()
+            .flat_map(|at| self.lea_refs(at))
             .filter_map(|site| self.function_bounds(site))
             .collect();
         functions.sort_unstable();
@@ -1402,7 +1453,26 @@ impl Image {
         functions
     }
 
-    fn is_location(&self, at: usize, file: &[u8], col: u32) -> bool {
+    // A column moves whenever its line is edited, so `check` alone has to single out the answer in the whole file.
+    pub fn choose_in_file<T: PartialEq>(
+        &self,
+        files: &[&[u8]],
+        col: u32,
+        survivors: Survivors,
+        mut check: impl FnMut((usize, usize)) -> Result<T, String>,
+    ) -> Chosen<T> {
+        let at_column = files.iter().flat_map(|file| self.functions_at_column(file, col));
+        match choose(at_column, survivors, &mut check) {
+            Chosen::One(found) => Chosen::One(found),
+            _ => choose(
+                files.iter().flat_map(|file| self.functions_in_file(file)),
+                survivors,
+                check,
+            ),
+        }
+    }
+
+    fn is_location(&self, at: usize, file: &[u8], col: Option<u32>) -> bool {
         let int = |addr: usize| {
             self.read(addr, 8)
                 .map(|bytes| usize::from_le_bytes(bytes.try_into().unwrap()))
@@ -1411,7 +1481,10 @@ impl Image {
             && !self
                 .code
                 .is_some_and(|(start, end)| (self.base + start..self.base + end).contains(&at))
-            && self.read(at + 20, 4) == Some(&col.to_le_bytes()[..])
+            && self.read_uint(at + 16, 4).is_some_and(|line| line != 0)
+            && self
+                .read_uint(at + 20, 4)
+                .is_some_and(|column| col.map_or(column != 0, |col| column == col as usize))
             && int(at).zip(int(at + 8)).is_some_and(|(ptr, len)| {
                 let separator = |byte: u8| byte == b'/' || byte == b'\\';
                 let Some(path) = self.read(ptr, len).filter(|path| path.len() >= file.len()) else {
@@ -2227,6 +2300,29 @@ mod tests {
         assert_eq!(image.restore(&saved), Ok(2));
         assert_eq!(image.locations_at_column(b"x.rs", 7), [image.base + 0x2640]);
         assert!(image.snapshot().is_some());
+    }
+
+    #[test]
+    fn finds_the_locations_of_a_file_at_every_column() {
+        let mut memory = amd64_image(0x2100);
+        put_location(&mut memory, 0x2600);
+        put_location(&mut memory, 0x2640);
+        memory[0x2654..0x2658].copy_from_slice(&9u32.to_le_bytes());
+        put_location(&mut memory, 0x2680);
+        memory[0x2694..0x2698].copy_from_slice(&0u32.to_le_bytes());
+        let image = loaded(&mut memory);
+        let both = [image.base + 0x2600, image.base + 0x2640];
+        assert_eq!(image.locations_in_file(b"x.rs"), both);
+        assert_eq!(image.locations_in_file(b"src\\x.rs"), both);
+        assert!(image.locations_in_file(b"c/x.rs").is_empty());
+        assert!(image.locations_in_file(b"y.rs").is_empty());
+        let saved = image.snapshot().unwrap();
+
+        let mut moved = amd64_image(0x2100);
+        put_location(&mut moved, 0x2600);
+        let image = loaded(&mut moved);
+        assert_eq!(image.restore(&saved), Ok(4));
+        assert_eq!(image.locations_in_file(b"x.rs"), [image.base + 0x2600]);
     }
 
     fn elf_image(notes: u16) -> Vec<u8> {

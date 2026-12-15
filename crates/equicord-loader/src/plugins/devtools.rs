@@ -268,38 +268,38 @@ fn locate(image: &Image) -> Result<DevToolsSites, String> {
         return Err(format!("devtools: no function around {lea:#x}"));
     };
     // Render gate: call readiness; test al,al; je; ...; call getter.
-    let functions = image.functions_at_column(b"ui/devtools.rs", 17);
-    let (je, readiness, calls) = choose(functions, Survivors::One, |(start, end)| {
-        let calls = image.calls_in(start, end);
-        let mut chain = Vec::new();
-        for &(_, render) in &calls {
-            let Some((from, to)) = image.function_bounds(render).filter(|&(from, _)| from == render) else {
-                continue;
-            };
-            for pair in image.calls_in(from, to).windows(2) {
-                if pair[1].1 != getter {
+    let (je, readiness, calls) = image
+        .choose_in_file(&[b"ui/devtools.rs"], 17, Survivors::One, |(start, end)| {
+            let calls = image.calls_in(start, end);
+            let mut chain = Vec::new();
+            for &(_, render) in &calls {
+                let Some((from, to)) = image.function_bounds(render).filter(|&(from, _)| from == render) else {
                     continue;
-                }
-                let code = image.read(pair[0].0, 0x20).unwrap_or_default();
-                let mut decoder = Decoder::with_ip(64, code, pair[0].0 as u64, DecoderOptions::NONE);
-                let [_, test, je] = [decoder.decode(), decoder.decode(), decoder.decode()];
-                if test.mnemonic() == Mnemonic::Test
-                    && test.op0_register() == Register::AL
-                    && test.op1_register() == Register::AL
-                    && je.mnemonic() == Mnemonic::Je
-                {
-                    chain.push((je.ip() as usize, pair[0].1));
+                };
+                for pair in image.calls_in(from, to).windows(2) {
+                    if pair[1].1 != getter {
+                        continue;
+                    }
+                    let code = image.read(pair[0].0, 0x20).unwrap_or_default();
+                    let mut decoder = Decoder::with_ip(64, code, pair[0].0 as u64, DecoderOptions::NONE);
+                    let [_, test, je] = [decoder.decode(), decoder.decode(), decoder.decode()];
+                    if test.mnemonic() == Mnemonic::Test
+                        && test.op0_register() == Register::AL
+                        && test.op1_register() == Register::AL
+                        && je.mnemonic() == Mnemonic::Je
+                    {
+                        chain.push((je.ip() as usize, pair[0].1));
+                    }
                 }
             }
-        }
-        chain.sort_unstable();
-        chain.dedup();
-        match chain[..] {
-            [(je, readiness)] => Ok((je, readiness, calls)),
-            _ => Err(format!("render gate not unique ({} matches)", chain.len())),
-        }
-    })
-    .named("devtools: popout fn")?;
+            chain.sort_unstable();
+            chain.dedup();
+            match chain[..] {
+                [(je, readiness)] => Ok((je, readiness, calls)),
+                _ => Err(format!("render gate not unique ({} matches)", chain.len())),
+            }
+        })
+        .named("devtools: popout fn")?;
 
     let mut popout = Vec::new();
     for &(call, _) in calls.iter().filter(|&&(_, target)| target == readiness) {

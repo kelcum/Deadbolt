@@ -590,12 +590,11 @@ fn channel_offset(image: &Image, (start, end): (usize, usize)) -> Result<usize, 
 }
 
 fn locate(image: &Image) -> Result<(usize, usize, usize), String> {
-    choose(
-        image.functions_at_column(b"messages.rs", 79),
-        Survivors::One,
-        |bounds| Ok((bounds.0, create_fn(image, bounds)?, channel_offset(image, bounds)?)),
-    )
-    .named("messages: send poll")
+    image
+        .choose_in_file(&[b"messages.rs"], 79, Survivors::One, |bounds| {
+            Ok((bounds.0, create_fn(image, bounds)?, channel_offset(image, bounds)?))
+        })
+        .named("messages: send poll")
 }
 
 // The fault flag lookups load a name table with "send_fail_100" at some index, the nearest table start
