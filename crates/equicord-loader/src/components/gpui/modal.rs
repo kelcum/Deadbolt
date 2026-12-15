@@ -2,6 +2,7 @@ use core::ffi::c_void;
 use core::mem::transmute;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -10,11 +11,14 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKin
 use super::locate::{abi, branch_target, call_target, decode_arm64, unwrap_arm64_call};
 use super::{BASICS, Button, CONTROLS, Callback, CallbackVtable, Div, Gpui, SharedString, anchor, direct_calls};
 use crate::api::SharedStringRefusal;
+use crate::utils::arguments;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
 use crate::utils::arm64::{Addressing, Ins};
+use crate::utils::flow::{self, Holder, Value};
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 use crate::utils::image::{Image, Survivors, choose};
+use crate::utils::ops::{self, Op, Operand};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct EntityLookup {
@@ -2840,22 +2844,14 @@ fn text_input_size(image: &Image, input_child: usize) -> Result<usize, String> {
     let into_any = *direct_calls(image, input_child, 0x40, false)?
         .first()
         .ok_or("TextInput into AnyElement missing")?;
-    if image.arm64 {
-        return decode_arm64(image, into_any, 0x30)?
-            .into_iter()
-            .find_map(|(_, ins)| match ins {
-                Ins::Mov { rd: 2, imm } if imm > 0 && imm < 0x1000 => Some(imm as usize),
-                _ => None,
-            })
-            .ok_or_else(|| "TextInput size missing".to_owned());
-    }
-    let (_, args32) = abi(image);
-    code(image, into_any, 0x20)?
-        .iter()
-        .find(|ins| {
-            ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == args32[2] && ins.op1_kind() == OpKind::Immediate32
+    let size =
+        flow::argument_registers(arguments::abi(image).map_err(|refusal| refusal.describe("TextInput size"))?)[2];
+    ops::code(image, into_any, into_any + 0x30)
+        .into_iter()
+        .find_map(|insn| match insn.op {
+            Op::Immediate { dst, value } if dst == size && value > 0 && value < 0x1000 => Some(value as usize),
+            _ => None,
         })
-        .map(|ins| ins.immediate32() as usize)
         .ok_or_else(|| "TextInput size missing".to_owned())
 }
 
@@ -3892,134 +3888,32 @@ fn locate_modal_size_offset(image: &Image, modal_size: usize) -> Option<usize> {
     let [render_once] = funcs[..] else {
         return None;
     };
-    if image.arm64 {
-        let insns = decode_arm64(image, render_once, 0x400).ok()?;
-        let self_reg = insns
-            .iter()
-            .take_while(|&&(_, ins)| !matches!(ins, Ins::Bl(_)))
-            .find_map(|&(_, ins)| match ins {
-                Ins::MovReg { rd, rm: 0 } if (19..=28).contains(&rd) => Some(rd),
-                _ => None,
-            })?;
-        let mut hits: Vec<usize> = insns
-            .iter()
-            .enumerate()
-            .filter_map(|(at, &(_, ins))| {
-                let next = insns[at + 1..]
-                    .iter()
-                    .find(|(_, next)| !matches!(next, Ins::Store { .. }))?;
-                match (ins, next.1) {
-                    (
-                        Ins::Load {
-                            rt,
-                            rn,
-                            offset,
-                            size: 1,
-                            mode: Addressing::Offset,
-                            simd: false,
-                        },
-                        Ins::Add {
-                            rd: 31,
-                            rn: cmp_rn,
-                            imm: -255,
-                            flags: true,
-                        },
-                    ) if rn == self_reg && cmp_rn == rt && offset >= 0 && (offset as usize) < modal_size => {
-                        Some(offset as usize)
-                    }
-                    _ => None,
-                }
-            })
-            .collect();
-        hits.sort_unstable();
-        hits.dedup();
-        return match hits[..] {
-            [offset] => Some(offset),
-            _ => None,
-        };
-    }
-    let (args, _) = abi(image);
-    let insns = code(image, render_once, 0x500).ok()?;
-    // Windows probes large frames with a call followed by `sub rsp, rax`.
-    let prologue: Vec<&Instruction> = insns
-        .iter()
-        .enumerate()
-        .take_while(|&(at, ins)| {
-            ins.mnemonic() != Mnemonic::Call
-                || insns.get(at + 1).is_some_and(|next| {
-                    next.mnemonic() == Mnemonic::Sub
-                        && next.op0_register() == Register::RSP
-                        && next.op1_register() == Register::RAX
-                })
-        })
-        .map(|(_, ins)| ins)
-        .collect();
-    let spills: Vec<(Register, u64)> = prologue
-        .iter()
-        .filter(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_kind() == OpKind::Memory
-                && ins.op1_kind() == OpKind::Register
-                && (ins.op1_register() == args[0] || ins.op1_register() == args[1])
-                && matches!(ins.memory_base(), Register::RSP | Register::RBP)
-                && ins.memory_index() == Register::None
-        })
-        .map(|ins| (ins.memory_base(), ins.memory_displacement64()))
-        .collect();
-    let mut self_regs: Vec<Register> = prologue
-        .iter()
-        .filter(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_kind() == OpKind::Register
-                && ins.op1_kind() == OpKind::Register
-                && (ins.op1_register() == args[0] || ins.op1_register() == args[1])
-        })
-        .map(|ins| ins.op0_register())
-        .collect();
-    self_regs.extend(
-        insns
-            .iter()
-            .filter(|ins| {
-                ins.mnemonic() == Mnemonic::Mov
-                    && ins.op0_kind() == OpKind::Register
-                    && ins.op1_kind() == OpKind::Memory
-                    && ins.memory_size() == MemorySize::UInt64
-                    && ins.memory_index() == Register::None
-                    && spills.contains(&(ins.memory_base(), ins.memory_displacement64()))
-            })
-            .map(|ins| ins.op0_register()),
-    );
     let mut hits: Vec<usize> = Vec::new();
-    for (idx, ins) in insns.iter().enumerate() {
-        if ins.mnemonic() == Mnemonic::Cmp
-            && ins.op0_kind() == OpKind::Memory
-            && ins.memory_size() == MemorySize::UInt8
-            && self_regs.contains(&ins.memory_base())
-            && ins.memory_index() == Register::None
-            && ins.immediate8() == 0xff
+    flow::walk::<()>(image, render_once, render_once + 0x500, |insn, state| {
+        let Op::Compare {
+            lhs,
+            rhs: Operand::Imm(imm),
+        } = insn.op
+        else {
+            return ControlFlow::Continue(());
+        };
+        let field = match lhs {
+            Operand::Mem(mem) => state.load(mem, 0, 1),
+            lhs => state.operand(lhs),
+        };
+        if imm & 0xff == 0xff
+            && let Value::Loaded {
+                from: Holder::Argument(0 | 1),
+                offset,
+                size: 1,
+            } = field
+            && offset >= 0
+            && (offset as usize) < modal_size
         {
-            let disp = ins.memory_displacement64() as usize;
-            if disp < modal_size {
-                hits.push(disp);
-            }
-        } else if (ins.mnemonic() == Mnemonic::Movzx || ins.mnemonic() == Mnemonic::Mov)
-            && ins.op0_kind() == OpKind::Register
-            && ins.op1_kind() == OpKind::Memory
-            && ins.memory_size() == MemorySize::UInt8
-            && self_regs.contains(&ins.memory_base())
-            && ins.memory_index() == Register::None
-            && let Some(next) = insns[idx + 1..].iter().find(|next| next.op0_kind() != OpKind::Memory)
-            && next.mnemonic() == Mnemonic::Cmp
-            && next.op0_kind() == OpKind::Register
-            && next.op0_register().full_register() == ins.op0_register().full_register()
-            && (next.immediate32() & 0xff) == 0xff
-        {
-            let disp = ins.memory_displacement64() as usize;
-            if disp < modal_size {
-                hits.push(disp);
-            }
+            hits.push(offset as usize);
         }
-    }
+        ControlFlow::Continue(())
+    });
     hits.sort_unstable();
     hits.dedup();
     match hits[..] {
