@@ -1215,5 +1215,28 @@
             "for": "sb3"
         },
         "imageHash": "57745ce37ecbb1ab"
+    },
+    {
+        "id": "d10ab30befe9ec81",
+        "users": ["1330465176297668651"],
+        "name": "xm$",
+        "colors": ["#000000"],
+        "image": "d10ab30befe9ec81.png",
+        "imageType": "image/png",
+        "design": {
+            "shape": "circle",
+            "background": "gradient",
+            "effects": [],
+            "speed": 1,
+            "zoom": 1,
+            "x": 0,
+            "y": 0,
+            "rotate": 0
+        },
+        "request": {
+            "badge": "xm$",
+            "for": "sb3"
+        },
+        "imageHash": "df22763578c03981"
     }
 ]
