@@ -12,6 +12,7 @@ use core::ffi::c_void;
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroU64;
+use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -24,8 +25,10 @@ use crate::components::settings::tabs::plugins::MOST_NODE_CONTROLS;
 use crate::plugin_api::extensions::ExtensionEntry;
 use crate::utils::arguments::Abi;
 use crate::utils::arm64::{self, Ins};
+use crate::utils::flow;
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 use crate::utils::image::{Callees, Image, Survivors, choose};
+use crate::utils::ops::{Mem, Op, Operand, Reg};
 use crate::utils::sys::is_plausible_ptr;
 
 #[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
@@ -238,89 +241,56 @@ pub fn locate_row_fields(image: &Image, row_render: usize) -> Result<RowFields, 
     let (from, to) = image
         .function_bounds(row_render)
         .ok_or("MessageRow::render bounds missing")?;
-    let code = image.read(from, to - from).ok_or("MessageRow::render unreadable")?;
-    let mut found = BTreeSet::new();
-    if image.arm64 {
-        let words: Vec<Ins> = code
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .map(|(i, c)| arm64::decode(u32::from_le_bytes(*c), from + i * 4))
-            .collect();
-        for (i, ins) in words.iter().enumerate() {
-            let Ins::Load {
-                rt,
-                offset: message,
+    let mut steps = Vec::new();
+    flow::walk::<()>(image, from, to, |insn, state| {
+        let load = match insn.op {
+            Op::Load {
+                dst,
+                pair,
+                mem: mem @ Mem { base: Some(base), .. },
                 size: 8,
-                simd: false,
-                ..
-            } = *ins
-            else {
-                continue;
-            };
-            if !(0x400..0x1000).contains(&message) {
-                continue;
+            } if dst.0 < Reg::SP.0 && base != Reg::SP && !matches!(state.value(base), flow::Value::Stack(_)) => {
+                Some((dst, base, mem.accessed(), pair.is_some()))
             }
-            for next in words.iter().skip(i + 1).take(4) {
-                if let Ins::LoadPair {
-                    rn,
-                    offset: id,
-                    size: 8,
-                    simd: false,
-                    ..
-                } = *next
-                    && rn == rt
-                    && (0x100..0x400).contains(&id)
-                {
-                    found.insert((message as usize, id as usize));
-                }
-            }
-        }
-    } else {
-        let code: Vec<Instruction> = Decoder::with_ip(64, code, from as u64, DecoderOptions::NONE)
-            .into_iter()
-            .collect();
-        let load = |ins: &Instruction| {
-            (ins.mnemonic() == Mnemonic::Mov
-                && ins.op_count() == 2
-                && ins.op0_kind() == OpKind::Register
-                && ins.op1_kind() == OpKind::Memory
-                && ins.memory_index() == Register::None
-                && ins.memory_size() == MemorySize::UInt64)
-                .then(|| {
-                    (
-                        ins.op0_register(),
-                        ins.memory_base(),
-                        ins.memory_displacement64() as usize,
-                    )
-                })
+            _ => None,
         };
-        for (i, ins) in code.iter().enumerate() {
-            let Some((arc, base, message)) = load(ins) else {
+        let compare = match insn.op {
+            Op::Compare {
+                lhs: Operand::Reg(lhs),
+                rhs:
+                    Operand::Mem(Mem {
+                        base: Some(base),
+                        offset,
+                        ..
+                    }),
+            } => Some((lhs, base, offset)),
+            _ => None,
+        };
+        steps.push((load, compare));
+        ControlFlow::Continue(())
+    });
+    let mut found = BTreeSet::new();
+    for (i, &(load, _)) in steps.iter().enumerate() {
+        let Some((arc, _, message, false)) = load else {
+            continue;
+        };
+        if !(0x400..0x1000).contains(&message) {
+            continue;
+        }
+        for &(next, _) in steps.iter().skip(i + 1).take(4) {
+            let Some((id_reg, base, id, pair)) = next else {
                 continue;
             };
-            if base == Register::RSP || base == Register::RBP || !(0x400..0x1000).contains(&message) {
+            if base != arc || !(0x100..0x400).contains(&id) {
                 continue;
             }
-            let Some((id_reg, _, id)) = code[i + 1..]
+            let compares = steps
                 .iter()
-                .take(2)
-                .find_map(load)
-                .filter(|&(_, b, id)| b == arc && (0x100..0x400).contains(&id))
-            else {
-                continue;
-            };
-            let compares = code[i + 1..].iter().take(6).any(|c| {
-                c.mnemonic() == Mnemonic::Cmp
-                    && c.op0_kind() == OpKind::Register
-                    && c.op0_register() == id_reg
-                    && c.op1_kind() == OpKind::Memory
-                    && c.memory_base() == arc
-                    && c.memory_displacement64() as usize == id + 8
-            });
-            if compares {
-                found.insert((message, id));
+                .skip(i + 1)
+                .take(6)
+                .any(|&(_, compare)| compare == Some((id_reg, arc, id + 8)));
+            if pair || compares {
+                found.insert((message as usize, id as usize));
             }
         }
     }
