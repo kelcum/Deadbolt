@@ -93,7 +93,7 @@ const settings = definePluginSettings({
             };
         },
         onAction(action: string) {
-            if (action === "test") forward("Hello from Vendor!", "This is a test notification! explode");
+            if (action === "test") forward("Hello from Equicord!", "This is a test notification!");
         },
     },
 });
@@ -165,7 +165,7 @@ function forward(title: string, content: string, icon?: string) {
         content,
         useBase64Icon: Boolean(icon),
         icon: icon ?? "default",
-        sourceApp: icon ? "Vencord" : "Equicord",
+        sourceApp: "Equicord",
     };
     if (settings.store.preferUDP) {
         try {
