@@ -117,7 +117,7 @@ pub struct Raster {
 }
 
 fn raster_object_fit(image: &Image, construct: usize, extent: usize) -> Option<usize> {
-    use iced_x86::Register::{R8, RBP, RBX, RDI, RDX};
+    use iced_x86::Register::{R8, RBP, RDI};
 
     if !cfg!(all(windows, target_arch = "x86_64")) || image.arm64 {
         return None;
@@ -165,10 +165,9 @@ fn raster_object_fit(image: &Image, construct: usize, extent: usize) -> Option<u
         .any(|pair| {
             let [load, store] = pair else { return false };
             load.code() == Code::Mov_r64_rm64
-                && load.memory_base() == RDX
                 && load.memory_displacement64() == offset
                 && store.code() == Code::Mov_rm64_r64
-                && store.memory_base() == RBX
+                && store.memory_base() != load.memory_base()
                 && store.memory_displacement64() == offset
                 && store.op1_register() == load.op0_register()
         })

@@ -87,6 +87,9 @@ pub struct ThemePalette {
     pub muted_rgb: Option<[f32; 3]>,
     /// Every variable holding a colour, by name without the dashes, as RGBA.
     pub tokens: Vec<(String, u32)>,
+    pub font_ui: Option<String>,
+    pub font_code: Option<String>,
+    pub background_image: Option<String>,
 }
 
 static PLUGIN_STYLES: RwLock<Vec<PluginStyle>> = RwLock::new(Vec::new());
@@ -109,6 +112,7 @@ fn on_style_setting_change(key: &str) {
 
 fn themes_changed() {
     bump_theme_revision();
+    crate::patches::font_loader::theme_changed();
     crate::bridge::dispatch_event("equicord:themes-change", Value::Null);
 }
 
@@ -350,20 +354,23 @@ fn strip_comments(css: &str) -> String {
     out
 }
 
+fn css_url(value: &str) -> Option<&str> {
+    let value = value.trim_start();
+    let value = value.strip_prefix("url(").unwrap_or(value).trim_start();
+    let url = match value.chars().next()? {
+        quote @ ('"' | '\'') => value[1..].split(quote).next()?,
+        _ => value.split([')', ';', ' ', '\n']).next()?,
+    };
+    url.starts_with("https://").then_some(url)
+}
+
 // The https sheets a stylesheet pulls in with @import, in order.
 fn imports(css: &str) -> Vec<String> {
     strip_comments(css)
         .split("@import")
         .skip(1)
-        .filter_map(|rule| {
-            let rule = rule.trim_start();
-            let rule = rule.strip_prefix("url(").unwrap_or(rule).trim_start();
-            let url = match rule.chars().next()? {
-                quote @ ('"' | '\'') => rule[1..].split(quote).next()?,
-                _ => rule.split([')', ';', ' ', '\n']).next()?,
-            };
-            url.starts_with("https://").then(|| url.to_owned())
-        })
+        .filter_map(css_url)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -700,24 +707,27 @@ pub fn parse_css_variables_for_mode(css: &str, is_light: bool) -> BTreeMap<Strin
     let mut vars = BTreeMap::new();
     let cleaned = strip_comments(css);
 
-    let mut stack: Vec<bool> = Vec::new();
+    // Whether each open block applies, and whether it styles the page itself.
+    let mut stack: Vec<(bool, bool)> = Vec::new();
     let mut buf = String::new();
     let mut in_quote: Option<char> = None;
     let mut escaped = false;
 
-    let flush_decl = |raw: &str, active: bool, vars: &mut BTreeMap<String, String>| {
+    let flush_decl = |raw: &str, (active, page): (bool, bool), vars: &mut BTreeMap<String, String>| {
         if !active {
             return;
         }
         let decl = raw.trim();
-        if !decl.starts_with("--") {
-            return;
-        }
         let Some((name, val)) = decl.split_once(':') else {
             return;
         };
-        let name = name.trim();
+        let mut name = name.trim();
         let val = strip_important(val);
+        if page && matches!(name, "background" | "background-image") && val.contains("url(") {
+            name = "background-image";
+        } else if !name.starts_with("--") {
+            return;
+        }
         if !name.is_empty() && !val.is_empty() {
             vars.insert(name.to_owned(), val.to_owned());
         }
@@ -741,28 +751,35 @@ pub fn parse_css_variables_for_mode(css: &str, is_light: bool) -> BTreeMap<Strin
                 buf.push(ch);
             }
             '{' => {
-                let parent_active = stack.last().copied().unwrap_or(true);
+                let parent_active = stack.last().is_none_or(|&(active, _)| active);
                 let active = parent_active && selector_matches_mode(&buf, is_light);
-                stack.push(active);
+                stack.push((active, styles_the_page(&buf)));
                 buf.clear();
             }
             '}' => {
-                let active = stack.last().copied().unwrap_or(true);
-                flush_decl(&buf, active, &mut vars);
+                let block = stack.last().copied().unwrap_or((true, false));
+                flush_decl(&buf, block, &mut vars);
                 buf.clear();
                 stack.pop();
             }
             ';' => {
-                let active = stack.last().copied().unwrap_or(true);
-                flush_decl(&buf, active, &mut vars);
+                let block = stack.last().copied().unwrap_or((true, false));
+                flush_decl(&buf, block, &mut vars);
                 buf.clear();
             }
             _ => buf.push(ch),
         }
     }
-    let active = stack.last().copied().unwrap_or(true);
-    flush_decl(&buf, active, &mut vars);
+    let block = stack.last().copied().unwrap_or((true, false));
+    flush_decl(&buf, block, &mut vars);
     vars
+}
+
+fn styles_the_page(selectors: &str) -> bool {
+    selectors
+        .split(',')
+        .map(str::trim)
+        .any(|s| matches!(s, "body" | "html" | ":root" | "#app-mount") || s.starts_with(".theme-") && !s.contains(' '))
 }
 
 fn rgb_to_hsla(r: f32, g: f32, b: f32, a: f32) -> [f32; 4] {
@@ -1163,7 +1180,62 @@ fn palette_from_vars(vars: BTreeMap<String, String>) -> ThemePalette {
             Some((name.strip_prefix("--")?.to_owned(), u32::from_be_bytes([r, g, b, a])))
         })
         .collect();
+    let font = |name: &str| {
+        const STOCK: [&str; 11] = [
+            "gg sans",
+            "gg mono",
+            "gg sans mono",
+            "ggsans",
+            "serif",
+            "sans-serif",
+            "monospace",
+            "system-ui",
+            "inherit",
+            "initial",
+            "unset",
+        ];
+        let value = resolve_css_vars(&vars, vars.get(name)?, 8);
+        let first = value
+            .split(',')
+            .map(|family| strip_important(family).trim_matches(['"', '\'', ' ']))
+            .find(|family| !family.is_empty())?;
+        if STOCK.iter().any(|stock| first.eq_ignore_ascii_case(stock)) {
+            return None;
+        }
+        // Google Fonts is case sensitive and themes often write the name in lowercase.
+        if first.chars().any(char::is_uppercase) {
+            return Some(first.to_owned());
+        }
+        let words = first.split(' ').map(|word| {
+            let mut letters = word.chars();
+            let initial = letters.next().map(|c| c.to_ascii_uppercase());
+            initial.into_iter().chain(letters).collect::<String>()
+        });
+        Some(words.collect::<Vec<_>>().join(" "))
+    };
+    // There is no Discord variable for this, these are the names popular themes use.
+    let switched_off = vars
+        .get("--background-image")
+        .is_some_and(|value| value.trim() == "off");
+    let background_image = [
+        "--background-image-url",
+        "--background-image",
+        "--app-bg",
+        "background-image",
+    ]
+    .iter()
+    .filter(|_| !switched_off)
+    .find_map(|name| {
+        let value = resolve_css_vars(&vars, vars.get(*name)?, 8);
+        value
+            .find("url(")
+            .and_then(|at| css_url(&value[at..]))
+            .map(str::to_owned)
+    });
     ThemePalette {
+        font_ui: font("--font-primary"),
+        font_code: font("--font-code"),
+        background_image,
         bg_rgb: window_bg.map(|(_, rgb)| rgb),
         bg_primary_rgb: bg_primary.map(|(_, rgb)| rgb),
         bg_secondary_rgb: bg_secondary.map(|(_, rgb)| rgb),
@@ -1464,6 +1536,30 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn theme_fonts_and_background_image_are_read() {
+        let read = |css: &str| palette_from_vars(parse_css_variables_for_mode(css, false));
+        let pal = read(
+            "body { --font: 'open sans'; --code-font: ''; --background-image: url(\"https://a.test/a.jpg\");
+                    --font-primary: var(--font), 'gg sans'; --font-code: var(--code-font), 'gg mono', Consolas; }",
+        );
+        assert_eq!(pal.font_ui.as_deref(), Some("Open Sans"));
+        assert_eq!(pal.font_code, None);
+        assert_eq!(pal.background_image.as_deref(), Some("https://a.test/a.jpg"));
+        let pal = read(":root { --font-primary: \"gg sans\", Poppins; --app-bg: url(https://a.test/b.png) }");
+        assert_eq!(pal.font_ui, None);
+        assert_eq!(pal.background_image.as_deref(), Some("https://a.test/b.png"));
+        let off = "body { --background-image: off; --background-image-url: url('https://a.test/c.png'); }";
+        assert_eq!(read(off).background_image, None);
+        let rule =
+            ".theme-dark { background: url(https://a.test/d.png) center } .x { background: url(https://a.test/e.png) }";
+        assert_eq!(read(rule).background_image.as_deref(), Some("https://a.test/d.png"));
+        assert_eq!(
+            read(".x { background-image: url(https://a.test/e.png) }").background_image,
+            None
+        );
     }
 
     #[test]

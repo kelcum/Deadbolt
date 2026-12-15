@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, Register};
 
 use super::locate::{functions_referencing, unique_caller_of};
-use crate::api::settings_model;
+use crate::api::{settings_model, styles};
 use crate::components::gpui;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
@@ -16,9 +16,9 @@ const MOST_FONT_FAMILIES: usize = 32;
 const MOST_FONT_FAMILY_BYTES: usize = 128;
 
 static RESOLVE_FONT_TRAMP: AtomicUsize = AtomicUsize::new(0);
-static FONT_LOADER_ENABLED: AtomicBool = AtomicBool::new(false);
-static FONT_LOADER_CODE: AtomicBool = AtomicBool::new(false);
+static INSTALLED: AtomicBool = AtomicBool::new(false);
 static FONT_LOADER_FAMILY: AtomicPtr<&'static str> = AtomicPtr::new(std::ptr::null_mut());
+static FONT_LOADER_CODE_FAMILY: AtomicPtr<&'static str> = AtomicPtr::new(std::ptr::null_mut());
 static FAMILY_NAMES: Interner = Interner::new(
     "font families",
     MOST_FONT_FAMILIES,
@@ -179,7 +179,7 @@ enum FamilyRefused {
     Full(PoolFull),
 }
 
-fn publish_font_family(family: &str) -> Result<(), FamilyRefused> {
+fn publish_font_family(slot: &AtomicPtr<&'static str>, family: &str) -> Result<(), FamilyRefused> {
     if family.len() > MOST_FONT_FAMILY_BYTES {
         crate::log(&format!(
             "font_loader: the family name is {} bytes, longer than the {MOST_FONT_FAMILY_BYTES} kept, pick a shorter one",
@@ -197,7 +197,7 @@ fn publish_font_family(family: &str) -> Result<(), FamilyRefused> {
             cell
         }
     };
-    FONT_LOADER_FAMILY.store((cell as *const &'static str).cast_mut(), Ordering::Release);
+    slot.store((cell as *const &'static str).cast_mut(), Ordering::Release);
     Ok(())
 }
 
@@ -312,18 +312,30 @@ fn ensure_google_font_registered(family: String) {
     });
 }
 
+// The FontLoader plugin is the user's own choice, so it wins over a theme's fonts.
 fn sync_font_loader_state() {
-    let enabled = settings_model::get_or("plugins.FontLoader.enabled", false);
-    let code = settings_model::get_or("plugins.FontLoader.applyOnCodeBlocks", false);
-    let family = settings_model::value("plugins.FontLoader.selectedFont")
+    let theme = styles::active_palette_for_mode(styles::host_light_mode());
+    let plugin = settings_model::get_or("plugins.FontLoader.enabled", false)
+        .then(|| settings_model::value("plugins.FontLoader.selectedFont"))
+        .flatten()
         .and_then(|v| v.as_str().map(str::trim).map(str::to_owned))
-        .unwrap_or_default();
-    FONT_LOADER_CODE.store(code, Ordering::Relaxed);
-    if enabled && !family.is_empty() && publish_font_family(&family).is_ok() {
-        FONT_LOADER_ENABLED.store(true, Ordering::Release);
-        ensure_google_font_registered(family);
-    } else {
-        FONT_LOADER_ENABLED.store(false, Ordering::Release);
+        .filter(|family| !family.is_empty());
+    let on_code = settings_model::get_or("plugins.FontLoader.applyOnCodeBlocks", false);
+    let code = plugin.clone().filter(|_| on_code).or(theme.font_code);
+    for (slot, family) in [
+        (&FONT_LOADER_FAMILY, plugin.or(theme.font_ui)),
+        (&FONT_LOADER_CODE_FAMILY, code),
+    ] {
+        match family {
+            Some(family) if publish_font_family(slot, &family).is_ok() => ensure_google_font_registered(family),
+            _ => slot.store(std::ptr::null_mut(), Ordering::Release),
+        }
+    }
+}
+
+pub fn theme_changed() {
+    if INSTALLED.load(Ordering::Acquire) {
+        sync_font_loader_state();
     }
 }
 
@@ -392,32 +404,36 @@ extern "C" fn resolve_font_detour(text_system: *const c_void, font: *const [u8; 
             }
         }
     }
-    if FONT_LOADER_ENABLED.load(Ordering::Acquire) && !font.is_null() {
-        let fam_slot = FONT_LOADER_FAMILY.load(Ordering::Acquire);
-        if !fam_slot.is_null() {
-            // SAFETY: `fam_slot` points to an immutable leaked `&'static str` published with Release.
-            let target_family: &'static str = unsafe { *fam_slot };
+    let overridden = [&FONT_LOADER_FAMILY, &FONT_LOADER_CODE_FAMILY]
+        .iter()
+        .any(|slot| !slot.load(Ordering::Acquire).is_null());
+    if overridden && !font.is_null() {
+        // SAFETY: `font` is the `&Font` resolve_font was called with.
+        let bytes = unsafe { *font };
+        let family_bytes: [u8; 24] = bytes[0..24].try_into().unwrap();
+        let slot = read_gpui_shared_str(&family_bytes).and_then(|fam| {
+            if fam.eq_ignore_ascii_case("gg sans") {
+                Some(&FONT_LOADER_FAMILY)
+            } else if fam.eq_ignore_ascii_case("gg sans mono") || fam.eq_ignore_ascii_case("monospace") {
+                Some(&FONT_LOADER_CODE_FAMILY)
+            } else {
+                None
+            }
+        });
+        let family = slot.map_or(std::ptr::null_mut(), |slot| slot.load(Ordering::Acquire));
+        if !family.is_null() {
+            // SAFETY: a family slot points to an immutable leaked `&'static str` published with Release.
+            let target_family: &'static str = unsafe { *family };
             let ptr = target_family.as_ptr() as usize;
             let len = target_family.len();
-            if ptr != 0 && len > 0 {
-                let bytes = unsafe { *font };
-                let family_bytes: [u8; 24] = bytes[0..24].try_into().unwrap();
-                if let Some(fam) = read_gpui_shared_str(&family_bytes) {
-                    let is_ui_font = fam.eq_ignore_ascii_case("gg sans");
-                    let is_code_font = FONT_LOADER_CODE.load(Ordering::Relaxed)
-                        && (fam.eq_ignore_ascii_case("gg sans mono") || fam.eq_ignore_ascii_case("monospace"));
-                    if is_ui_font || is_code_font {
-                        // Stack-local bitwise copy of `Font` with `SharedString::Static` family.
-                        // Never dropped here so borrowed `Arc`s at +0x18/+0x20 keep exact refcounts.
-                        let mut patched = bytes;
-                        patched[0..8].fill(0);
-                        patched[0] = 24; // SharedString::Static
-                        patched[8..16].copy_from_slice(&ptr.to_le_bytes());
-                        patched[16..24].copy_from_slice(&len.to_le_bytes());
-                        return f(text_system, &patched);
-                    }
-                }
-            }
+            // Stack-local bitwise copy of `Font` with `SharedString::Static` family.
+            // Never dropped here so borrowed `Arc`s at +0x18/+0x20 keep exact refcounts.
+            let mut patched = bytes;
+            patched[0..8].fill(0);
+            patched[0] = 24; // SharedString::Static
+            patched[8..16].copy_from_slice(&ptr.to_le_bytes());
+            patched[16..24].copy_from_slice(&len.to_le_bytes());
+            return f(text_system, &patched);
         }
     }
     f(text_system, font)
@@ -427,6 +443,7 @@ extern "C" fn resolve_font_detour(text_system: *const c_void, font: *const [u8; 
 pub fn install(image: &Image) -> String {
     match locate_font_loader(image) {
         Ok(target) => {
+            INSTALLED.store(true, Ordering::Release);
             sync_font_loader_state();
             settings_model::on_change(on_font_loader_setting_change);
             match unsafe { Hook::install(target, resolve_font_detour as *const () as usize, &RESOLVE_FONT_TRAMP) } {
@@ -457,6 +474,7 @@ pub fn install(image: &Image) -> String {
                         found.add_fonts - image.base
                     )
                 });
+                INSTALLED.store(true, Ordering::Release);
                 sync_font_loader_state();
                 settings_model::on_change(on_font_loader_setting_change);
                 // SAFETY: resolve_font takes (&TextSystem, &Font), the detour forwards both.
@@ -484,21 +502,27 @@ mod tests {
 
     #[test]
     fn changing_the_font_reuses_one_cell_per_family_up_to_the_cap() {
-        assert_eq!(publish_font_family("nobody sans"), Ok(()));
+        assert_eq!(publish_font_family(&FONT_LOADER_FAMILY, "nobody sans"), Ok(()));
         let first = FONT_LOADER_FAMILY.load(Ordering::Acquire);
         for index in 0..1000 {
-            let _ = publish_font_family(&format!("nobody sans {index}"));
+            let _ = publish_font_family(&FONT_LOADER_FAMILY, &format!("nobody sans {index}"));
         }
-        assert_eq!(publish_font_family("nobody sans"), Ok(()));
+        assert_eq!(publish_font_family(&FONT_LOADER_FAMILY, "nobody sans"), Ok(()));
         assert_eq!(FONT_LOADER_FAMILY.load(Ordering::Acquire), first);
-        assert_eq!(publish_font_family("nobody serif"), Err(FamilyRefused::Full(PoolFull)));
+        assert_eq!(
+            publish_font_family(&FONT_LOADER_FAMILY, "nobody serif"),
+            Err(FamilyRefused::Full(PoolFull))
+        );
         assert_eq!(FONT_FAMILIES.lock().unwrap().len(), MOST_FONT_FAMILIES);
     }
 
     #[test]
     fn a_family_name_that_is_too_long_is_refused_as_too_long() {
         let name = "n".repeat(MOST_FONT_FAMILY_BYTES + 1);
-        assert_eq!(publish_font_family(&name), Err(FamilyRefused::TooLong));
+        assert_eq!(
+            publish_font_family(&FONT_LOADER_FAMILY, &name),
+            Err(FamilyRefused::TooLong)
+        );
     }
 
     #[test]

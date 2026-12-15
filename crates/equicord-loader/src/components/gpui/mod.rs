@@ -2987,6 +2987,10 @@ impl Gpui {
         self.raster(asset, [size; 2], radius, true, Some(id))
     }
 
+    pub fn cover_image(&self, asset: &str, width: f32, height: f32) -> Div {
+        self.raster(asset, [width, height], 0.0, true, None)
+    }
+
     pub fn wide_image(&self, asset: &str, width: f32, height: f32) -> Div {
         self.raster(asset, [width, height], 0.0, false, None)
     }

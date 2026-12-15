@@ -16,6 +16,8 @@ use std::sync::{Mutex, OnceLock};
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 
 use crate::api::{settings_model, styles};
+use crate::components::gpui::{self, Gpui};
+use crate::plugin_api::notifications::card;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
 use crate::utils::hook::Hook;
@@ -99,6 +101,12 @@ static CURRENT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static WRAPPER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SCOPES: AtomicUsize = AtomicUsize::new(0);
 static TOKEN_NAMES: OnceLock<Vec<String>> = OnceLock::new();
+static ROOT_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static WINDOW_SIZE: AtomicUsize = AtomicUsize::new(0);
+type Backdrop = Option<(String, [f32; 4])>;
+static BACKDROP: Mutex<(u64, Backdrop)> = Mutex::new((0, None));
+// The surfaces let through to the image. They stack, so they go fully clear and one shade dims it.
+const BACKDROP_LAYERS: [&str; 3] = ["background-base-low", "background-base-lower", "background-base-lowest"];
 static BASE_PALETTE_FOR_THEME: AtomicUsize = AtomicUsize::new(0);
 static PALETTE_MIX: AtomicUsize = AtomicUsize::new(0);
 static STATIC_THEME_SIZE: AtomicUsize = AtomicUsize::new(ThemeLayout::default_dev().static_theme_size);
@@ -626,7 +634,8 @@ fn rebuild_static(
         || pal.accent_rgb.is_some()
         || pal.text_rgb.is_some()
         || pal.muted_rgb.is_some();
-    if !has_colors && tokens.is_empty() {
+    let backdrop = pal.background_image.is_some() && ROOT_TRAMP.load(Ordering::Relaxed) != 0;
+    if !has_colors && tokens.is_empty() && !backdrop {
         return None;
     }
 
@@ -840,9 +849,18 @@ fn rebuild_static(
     };
     if holds("white", 0xffff_ffff) && holds("black", 0x0000_00ff) {
         for (i, rgba) in tokens {
-            // Opaque surfaces stay opaque, there is nothing drawn behind them to show through.
-            let solid = read_u32_at(base_palette_bytes, i * 4) & 0xff == 0xff;
+            // Without a background image there is nothing behind an opaque surface to show through.
+            let solid = !backdrop && read_u32_at(base_palette_bytes, i * 4) & 0xff == 0xff;
             write_u32_at(custom_palette, i * 4, if solid { rgba | 0xff } else { rgba });
+        }
+        for name in BACKDROP_LAYERS.into_iter().filter(|_| backdrop) {
+            let Ok(i) = token_names.binary_search_by(|token| token.as_str().cmp(name)) else {
+                continue;
+            };
+            let colour = read_u32_at(custom_palette, i * 4);
+            if colour & 0xff == 0xff {
+                write_u32_at(custom_palette, i * 4, colour & 0xffff_ff00);
+            }
         }
     }
 
@@ -1174,6 +1192,176 @@ fn on_setting_change(key: &str) {
     }
 }
 
+fn add_backdrop(element: *mut [u64; 4], window: *const u8, app: *mut c_void) {
+    let at = WINDOW_SIZE.load(Ordering::Relaxed);
+    if !gpui::is_ready() || window.is_null() || at == 0 {
+        return;
+    }
+    let mut cached = BACKDROP.lock().unwrap_or_else(|e| e.into_inner());
+    let revision = styles::theme_revision();
+    if cached.0 != revision {
+        let is_light = styles::host_light_mode();
+        let pal = styles::active_palette_for_mode(is_light);
+        let shade = pal.bg_primary_rgb.or(pal.bg_secondary_rgb).map_or(
+            if is_light {
+                [0.0, 0.0, 0.98, 1.0]
+            } else {
+                [0.667, 0.07, 0.11, 1.0]
+            },
+            |rgb| {
+                let (h, s, l, _) = rgba_u32_to_hsl(rgb_f32_to_rgba_u32(rgb, 255));
+                [h / 360.0, s, l, 1.0]
+            },
+        );
+        *cached = (revision, pal.background_image.map(|url| (url, shade)));
+    }
+    let Some((url, shade)) = cached.1.as_ref() else {
+        return;
+    };
+    // SAFETY: the window is live on this thread and holds its width and height at the located offset.
+    let [width, height] = unsafe { window.add(at).cast::<[f32; 2]>().read_unaligned() };
+    gpui::render_with_app(app, || {
+        let g = Gpui;
+        // A full length in both directions.
+        let full = [(u64::from(1.0f32.to_bits()) << 32) | 2; 2];
+        let picture = g.style(g.cover_image(url, width, height), |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<1>(style.layout.inset, 0.0);
+            style.px::<1>(style.layout.inset + 24, 0.0);
+        });
+        let dim = g.style(g.div(), |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<1>(style.layout.inset, 0.0);
+            style.px::<1>(style.layout.inset + 24, 0.0);
+            style.put(style.layout.size, full);
+            style.background([shade[0], shade[1], shade[2], 0.7]);
+        });
+        // Opaque underneath, so nothing shows white while the image loads.
+        let layers = g.style(g.stack(0.0), |style| {
+            style.put(style.layout.size, full);
+            style.background(*shade);
+        });
+        let layers = g.child(g.child(layers, picture), dim);
+        // SAFETY: `element` is the initialized AnyElement the root view just returned, moved into
+        // `layers` here and replaced by it below.
+        let layers = g.push_any(layers, unsafe { element.read() });
+        g.into_any(layers, element.cast());
+    });
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C-unwind" fn root_detour(out: *mut [u64; 4], view: usize, window: *const u8, app: *mut c_void) -> usize {
+    // SAFETY: the trampoline takes the same return slot, view, window and app.
+    let original: extern "C-unwind" fn(*mut [u64; 4], usize, *const u8, *mut c_void) -> usize =
+        unsafe { core::mem::transmute(ROOT_TRAMP.load(Ordering::Acquire)) };
+    let result = original(out, view, window, app);
+    add_backdrop(out, window, app);
+    result
+}
+
+// The return slot is in x8, which a Rust detour would lose.
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" {
+    fn eq_theme_root_entry();
+}
+
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(
+    ".globl _eq_theme_root_entry",
+    ".p2align 2",
+    "_eq_theme_root_entry:",
+    "    stp x29, x30, [sp, #-48]!",
+    "    mov x29, sp",
+    "    stp x19, x20, [sp, #16]",
+    "    str x21, [sp, #32]",
+    "    mov x19, x8",
+    "    mov x20, x1",
+    "    mov x21, x2",
+    "    adrp x16, {tramp}@PAGE",
+    "    ldr x16, [x16, {tramp}@PAGEOFF]",
+    "    blr x16",
+    "    mov x0, x19",
+    "    mov x1, x20",
+    "    mov x2, x21",
+    "    bl {backdrop}",
+    "    ldr x21, [sp, #32]",
+    "    ldp x19, x20, [sp, #16]",
+    "    ldp x29, x30, [sp], #48",
+    "    ret",
+    tramp = sym ROOT_TRAMP,
+    backdrop = sym root_rendered,
+);
+
+#[cfg(target_arch = "aarch64")]
+extern "C" fn root_rendered(element: *mut [u64; 4], window: *const u8, app: *mut c_void) {
+    add_backdrop(element, window, app);
+}
+
+// A view keeps its render function next to its type name, so the pointer stored beside
+// the root's name is the one that draws each window.
+pub fn locate_root_render(image: &Image) -> Result<usize, String> {
+    // The component moved from gpui_base to mana_root in 2.0.101605.
+    let names: Vec<usize> = [&b"gpui_base::root::Root"[..], b"mana_root::root::Root"]
+        .into_iter()
+        .flat_map(|name| image.find(name))
+        .flat_map(|at| image.lea_refs(at))
+        .collect();
+    let renders: BTreeSet<usize> = image
+        .functions_at_column(b"gpui-pre/src/view.rs", 49)
+        .into_iter()
+        .map(|(start, _)| start)
+        .collect();
+    let near = |site: usize, name: usize| site.abs_diff(name) <= 0x40;
+    let mut found = BTreeSet::new();
+    if image.arm64 {
+        found.extend(renders.into_iter().filter(|&render| {
+            image
+                .lea_refs(render)
+                .iter()
+                .any(|&site| names.iter().any(|&name| near(site, name)))
+        }));
+    } else {
+        for &name in &names {
+            let Some(start) = image.function_start(name) else {
+                continue;
+            };
+            for ins in decode_x86(image, (start, name + 0x40)) {
+                if !near(ins.ip() as usize, name) || !ins.is_ip_rel_memory_operand() {
+                    continue;
+                }
+                // Windows takes the pointer with a lea, Linux loads it from a GOT slot.
+                let target = ins.memory_displacement64() as usize;
+                let target = match ins.mnemonic() {
+                    Mnemonic::Mov => image.read_uint(target, 8),
+                    _ => Some(target),
+                };
+                found.extend(target.filter(|target| renders.contains(target)));
+            }
+        }
+    }
+    match found.into_iter().collect::<Vec<_>>()[..] {
+        [render] => Ok(render),
+        ref many => Err(format!("root view render not unique ({} matches)", many.len())),
+    }
+}
+
+fn hook_backdrop(image: &Image) -> Result<(), String> {
+    let target = locate_root_render(image)?;
+    WINDOW_SIZE.store(card::locate_viewport(image)?, Ordering::Relaxed);
+    #[cfg(target_arch = "aarch64")]
+    let detour = eq_theme_root_entry as *const () as usize;
+    #[cfg(target_arch = "x86_64")]
+    let detour = {
+        crate::utils::arguments::forwards(image, target, 4)
+            .map_err(|refusal| refusal.describe("the root view render"))?;
+        root_detour as *const () as usize
+    };
+    // SAFETY: a view render takes the return slot, the view, the window and the app, all forwarded.
+    let hook = unsafe { Hook::install(target, detour, &ROOT_TRAMP) }?;
+    std::mem::forget(hook);
+    Ok(())
+}
+
 pub fn install(image: &Image) -> String {
     let targets = match locate_theme_engine(image) {
         Ok(t) => t,
@@ -1210,6 +1398,9 @@ pub fn install(image: &Image) -> String {
             match locate_token_names(image, targets.layout.color_count()) {
                 Ok(names) => _ = TOKEN_NAMES.set(names),
                 Err(err) => msg.push_str(&format!(" - tokens off: {err}")),
+            }
+            if let Err(err) = hook_backdrop(image) {
+                msg.push_str(&format!(" - background images off: {err}"));
             }
             msg.push_str(
                 &match locate_wrapper(image, targets.mana_theme_current).and_then(|found| {
@@ -1422,6 +1613,7 @@ mod tests {
         let targets = locate_theme_engine(&image).expect("theme engine targets");
         let names = locate_token_names(&image, targets.layout.color_count()).expect("design token names");
         assert!(names.is_sorted() && names.iter().any(|name| name == "white"));
+        locate_root_render(&image).expect("root view render");
         assert!(targets.mana_theme_current > image.base);
         assert!(targets.base_palette_for_theme > image.base);
         assert!(targets.palette_mix > image.base);
@@ -1450,6 +1642,7 @@ mod tests {
             let names = locate_token_names(&image, targets.layout.color_count())
                 .unwrap_or_else(|err| panic!("{variable}: {err}"));
             assert!(names.is_sorted() && names.iter().any(|name| name == "white"));
+            locate_root_render(&image).unwrap_or_else(|err| panic!("{variable}: {err}"));
             let mut pins = Pins::open(&image, "theme_engine");
             pins.address("mana_theme_current", targets.mana_theme_current);
             pins.address("base_palette_for_theme", targets.base_palette_for_theme);
