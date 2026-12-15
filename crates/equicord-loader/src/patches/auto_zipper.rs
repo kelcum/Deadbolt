@@ -241,36 +241,20 @@ struct Found {
 
 fn locate(image: &Image) -> Result<Found, String> {
     const FILE: u64 = 0x656c_6966;
-    const UPLOAD: u64 = 0x3c0;
-    let stages = |target: usize| {
+    let holds_file = |target: usize| {
         let Some((start, end)) = image.function_bounds(target).filter(|(start, end)| end - start < 0x600) else {
             return false;
         };
-        let holds = |value: u64| {
-            if image.arm64 {
-                (start..end).step_by(4).any(|pc| {
-                    read_u32(image, pc).is_some_and(
-                        |word| matches!(arm64::decode(word, pc), Ins::Mov { imm, .. } if imm == value & 0xffff),
-                    )
-                })
-            } else {
-                x86_code(image, start, end)
-                    .iter()
-                    .any(|ins| x86_has_immediate(ins, value))
-            }
-        };
-        holds(FILE) && holds(UPLOAD)
-    };
-    let found: Vec<(usize, usize)> = functions_referencing(image, b"drag_drop")
-        .into_iter()
-        .flat_map(|dropped| {
-            let stages: BTreeSet<usize> = image.callees(dropped, Callees::CALLS).into_iter().collect();
-            stages.into_iter().map(move |stage| (stage, dropped))
-        })
-        .filter(|&(stage, _)| stages(stage))
-        .collect();
-    let [(stage, dropped)] = found[..] else {
-        return Err(format!("drop handler not unique ({} matches)", found.len()));
+        if image.arm64 {
+            (start..end).step_by(4).any(|pc| {
+                read_u32(image, pc)
+                    .is_some_and(|word| matches!(arm64::decode(word, pc), Ins::Mov { imm, .. } if imm == FILE & 0xffff))
+            })
+        } else {
+            x86_code(image, start, end)
+                .iter()
+                .any(|ins| x86_has_immediate(ins, FILE))
+        }
     };
     let callers = |target: usize| -> BTreeSet<usize> {
         image
@@ -280,10 +264,26 @@ fn locate(image: &Image) -> Result<Found, String> {
             .collect()
     };
     let pickers = functions_referencing(image, b"file_picker");
-    let adds: Vec<usize> = callers(stage)
+    // Dropped files and picked files are staged by the same function.
+    let found: Vec<(usize, usize, Vec<usize>)> = functions_referencing(image, b"drag_drop")
         .into_iter()
-        .filter(|&add| add != dropped && !callers(add).is_disjoint(&pickers))
+        .flat_map(|dropped| {
+            let stages: BTreeSet<usize> = image.callees(dropped, Callees::CALLS).into_iter().collect();
+            stages.into_iter().map(move |stage| (stage, dropped))
+        })
+        .filter(|&(stage, _)| holds_file(stage))
+        .map(|(stage, dropped)| {
+            let adds: Vec<usize> = callers(stage)
+                .into_iter()
+                .filter(|&add| add != dropped && !callers(add).is_disjoint(&pickers))
+                .collect();
+            (stage, dropped, adds)
+        })
+        .filter(|(_, _, adds)| !adds.is_empty())
         .collect();
+    let [(stage, dropped, ref adds)] = found[..] else {
+        return Err(format!("drop handler not unique ({} matches)", found.len()));
+    };
     let [add] = adds[..] else {
         return Err(format!("add files not unique ({} matches)", adds.len()));
     };
