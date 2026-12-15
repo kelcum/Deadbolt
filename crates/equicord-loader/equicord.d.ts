@@ -179,6 +179,27 @@ declare namespace Equicord {
         checked?: boolean;
         radio?: boolean;
         requires?: "guild" | "channel" | "user" | "message" | "message-deleted" | "message-history" | "message-edits" | "message-diff";
+        children?: readonly ContextMenuChildItem[];
+        onClick?: (event: UiClickEvent) => void;
+    }
+
+    /** What a context menu was opened on. */
+    interface ContextMenuContext {
+        navId: string;
+        messageId?: string;
+        channelId?: string;
+        guildId?: string;
+        userId?: string;
+    }
+
+    /** Merged over the row for one opening of the menu. */
+    interface ContextMenuPatch {
+        label?: string;
+        icon?: string;
+        danger?: boolean;
+        checked?: boolean;
+        radio?: boolean;
+        children?: readonly ContextMenuChildItem[];
         onClick?: (event: UiClickEvent) => void;
     }
 
@@ -1033,6 +1054,8 @@ declare const equicord: {
                 nativeIcon?: "history" | "eye";
                 children?: readonly Equicord.ContextMenuChildItem[];
                 onClick?: (event: Equicord.UiClickEvent) => void;
+                /** Asked once each time the menu opens, on the JS thread while Phoenix waits up to 100 ms. Null hides the row. */
+                render?: (context: Equicord.ContextMenuContext) => Equicord.ContextMenuPatch | null | undefined | false;
                 [k: string]: any;
             }): () => void;
             update(navId: string, id: string, patch: {

@@ -8,6 +8,8 @@
     const requests = new Map();
     const localWsCallbacks = new Map();
     const contextMenuHandlers = new Map();
+    const contextMenuRenders = new Map();
+    let contextMenuOpens = null;
     const extensionHandlers = new Map();
     const accessoryFactories = new Map();
     let stopRenderingAccessories;
@@ -1996,6 +1998,45 @@
                     contextMenuHandlers.delete(key);
                 }
             };
+            const menuChildren = (children, handlers) => children.map(ch => {
+                if (!ch || typeof ch !== "object") return ch;
+                const copy = { ...ch };
+                if (typeof ch.onClick === "function") {
+                    const cid = String(ch.id ?? ch.label ?? "");
+                    if (cid) handlers.set(cid, ch.onClick);
+                }
+                delete copy.onClick;
+                if (Array.isArray(ch.children)) copy.children = menuChildren(ch.children, handlers);
+                return copy;
+            });
+            const answerContextMenu = data => {
+                const answers = data.answers[manifest.name] = {};
+                const context = enrichClick({
+                    navId: data.navId,
+                    channelId: data.channelId,
+                    guildId: data.guildId,
+                    userId: data.userId,
+                    messageId: data.messageId,
+                });
+                for (const row of data.rows) {
+                    const key = `${row.target}\0${row.id}`;
+                    const entry = row.owner === manifest.name && contextMenuRenders.get(key);
+                    if (!entry) continue;
+                    const patch = guard(`contextMenu:${row.id}`, () => entry.render(context));
+                    if (!patch || typeof patch !== "object" || patch instanceof Promise) {
+                        answers[row.id] = null;
+                        continue;
+                    }
+                    const childHandlers = Array.isArray(patch.children) ? new Map() : entry.childHandlers;
+                    const answer = { ...patch };
+                    delete answer.onClick;
+                    if (Array.isArray(patch.children)) answer.children = menuChildren(patch.children, childHandlers);
+                    answers[row.id] = answer;
+                    const parentHandler = typeof patch.onClick === "function" ? patch.onClick : entry.parentHandler;
+                    bindContextMenu(key, row.target, row.id, parentHandler, childHandlers);
+                }
+                return data;
+            };
             return Object.freeze({
                 contextMenus: Object.freeze({
                     add(navId, item) {
@@ -2007,18 +2048,8 @@
                             if (!raw || typeof raw !== "object") return {};
                             const out = { ...raw };
                             delete out.onClick;
-                            if (Array.isArray(raw.children)) {
-                                out.children = raw.children.map(ch => {
-                                    if (!ch || typeof ch !== "object") return ch;
-                                    const copy = { ...ch };
-                                    if (typeof ch.onClick === "function") {
-                                        const cid = String(ch.id ?? ch.label ?? "");
-                                        if (cid) childHandlers.set(cid, ch.onClick);
-                                    }
-                                    delete copy.onClick;
-                                    return copy;
-                                });
-                            }
+                            if (typeof raw.render === "function") out.render = true;
+                            if (Array.isArray(raw.children)) out.children = menuChildren(raw.children, childHandlers);
                             return out;
                         };
                         const res = JSON.parse(host.extensionOp("register", JSON.stringify({
@@ -2030,12 +2061,17 @@
                         if (res.error !== undefined) throw new Error(res.error);
                         const parentHandler = typeof item?.onClick === "function" ? item.onClick : null;
                         bindContextMenu(key, target, id, parentHandler, childHandlers);
+                        if (typeof item?.render === "function") {
+                            contextMenuRenders.set(key, { render: item.render, parentHandler, childHandlers });
+                            contextMenuOpens ??= listen("before")("equicord:context-menu-open", answerContextMenu);
+                        }
                         return () => {
                             const entry = contextMenuHandlers.get(key);
                             if (entry) {
                                 entry.unsub?.();
                                 contextMenuHandlers.delete(key);
                             }
+                            contextMenuRenders.delete(key);
                             host.extensionOp("unregister", JSON.stringify({ slot: "context_menu", target, id }));
                         };
                     },
@@ -2055,16 +2091,7 @@
                         delete clean.onClick;
                         if (Array.isArray(clean.children)) {
                             childHandlers = new Map();
-                            clean.children = clean.children.map(ch => {
-                                if (!ch || typeof ch !== "object") return ch;
-                                const copy = { ...ch };
-                                if (typeof ch.onClick === "function") {
-                                    const cid = String(ch.id ?? ch.label ?? "");
-                                    if (cid) childHandlers.set(cid, ch.onClick);
-                                }
-                                delete copy.onClick;
-                                return copy;
-                            });
+                            clean.children = menuChildren(clean.children, childHandlers);
                             rebind = true;
                         }
                         const res = JSON.parse(host.extensionOp("update", JSON.stringify({
@@ -2075,6 +2102,8 @@
                         })));
                         if (res.ok && rebind) {
                             bindContextMenu(key, target, itemId, parentHandler, childHandlers);
+                            const rendered = contextMenuRenders.get(key);
+                            if (rendered) Object.assign(rendered, { parentHandler, childHandlers });
                         }
                         return Boolean(res.ok);
                     },
@@ -2087,6 +2116,7 @@
                             entry.unsub?.();
                             contextMenuHandlers.delete(key);
                         }
+                        contextMenuRenders.delete(key);
                         const res = JSON.parse(host.extensionOp("unregister", JSON.stringify({
                             slot: "context_menu",
                             target,
@@ -2794,6 +2824,8 @@
             registeredCommands.clear();
             localWsCallbacks.clear();
             contextMenuHandlers.clear();
+            contextMenuRenders.clear();
+            contextMenuOpens = null;
             extensionHandlers.clear();
             accessoryFactories.clear();
             stopRenderingAccessories = undefined;

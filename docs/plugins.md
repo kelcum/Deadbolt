@@ -164,7 +164,9 @@ There is no JSX here. `render` returns a decoration, an array of them or nothing
 
 A row is `{ id, label, onClick(event) }`, and `event` has the `messageId`, `channelId`, `guildId` and `userId` the menu was opened on, where known, and the modifier keys held on the click. A boolean `checked` makes it a checkbox, with `radio: true` a radio row. A click does not change `checked`, call `updateContextMenuItem` for that. `danger` draws the row red, `icon` is one of Phoenix's icon paths, `after` and `before` place it next to the row with that label, and `requires` (`"guild"`, `"message"` and so on, see `equicord.d.ts`) hides it where that is missing.
 
-`children` makes a submenu, with `{ type: "separator" }` for a line. `onClick` works one submenu deep. Radio rows show the same check mark as checkboxes. The server menu may show a row with `children` as a plain row.
+`render(context)` decides per opening, like the patch callbacks of Equicord. `context` has the `navId` and the ids the menu was opened on. It is asked on the JS thread once each time the menu opens, while Phoenix waits up to 100 ms, and returns what to change for this opening (`label`, `checked`, `danger`, `icon`, `children`, `onClick`), `{}` to show the row as it is, or null to hide it. A row whose plugin does not answer in time is hidden.
+
+`children` makes a submenu, with `{ type: "separator" }` for a line, and children can have children of their own. Radio rows show the same check mark as checkboxes. The server menu may show a row with `children` as a plain row.
 
 ## Slash commands
 

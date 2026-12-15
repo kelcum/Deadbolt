@@ -4662,6 +4662,18 @@ fn batch4_plus_reacts_search_cancel_friend_and_voice_chat_utils() {
         })
         .to_string(),
     );
+    crate::api::state::ingest("CHANNEL_CREATE", r#"{"id":"vc1","type":2,"guild_id":"g1"}"#);
+    rig.before(
+        crate::plugin_api::context_menu::OPEN_EVENT,
+        &json!({
+            "navId": "channel-context",
+            "channelId": "vc1",
+            "guildId": "g1",
+            "rows": [{ "owner": "VoiceChatUtilities", "target": "channel-context", "id": "voice-tools" }],
+            "answers": {},
+        })
+        .to_string(),
+    );
     rig.click(
         "context_menu",
         "CancelFriendRequest",
@@ -7789,6 +7801,58 @@ equicord.definePlugin({
     );
     settings_model::put("plugins.CtxMenuClickTest.lastClick", json!(""));
     plugins::unregister("CtxMenuClickTest");
+}
+
+#[test]
+fn a_context_menu_row_is_rendered_for_each_opening_and_its_nested_rows_get_their_clicks() {
+    let mut rig = Rig::new();
+    rig.load(
+        "CtxMenuRenderTest",
+        r#"equicord.definePlugin({
+            start() {
+                equicord.ui.contextMenus.add("channel-context", {
+                    id: "follow",
+                    label: "Follow",
+                    render: ({ navId, channelId }) => channelId === "1" ? null : {
+                        label: `Follow in ${navId}`,
+                        checked: channelId === "2",
+                        children: [{ id: "more", label: "More", children: [{ id: "deep", label: "Deep", onClick: e => equicord.storage.set("deep", e.channelId) }] }],
+                    },
+                });
+            },
+        })"#,
+    );
+    let open = |channel: &str| {
+        json!({
+            "navId": "channel-context",
+            "channelId": channel,
+            "rows": [{ "owner": "CtxMenuRenderTest", "target": "channel-context", "id": "follow" }],
+            "answers": {},
+        })
+        .to_string()
+    };
+    let Some(Verdict::Replace(json)) = rig.before(crate::plugin_api::context_menu::OPEN_EVENT, &open("2")) else {
+        panic!("the opening was not answered");
+    };
+    let answer = &serde_json::from_str::<Value>(&json).unwrap()["answers"]["CtxMenuRenderTest"]["follow"];
+    assert_eq!(answer["label"], json!("Follow in channel-context"));
+    assert_eq!(answer["checked"], json!(true));
+    assert_eq!(answer["children"][0]["children"][0]["id"], json!("deep"));
+    let Some(Verdict::Replace(json)) = rig.before(crate::plugin_api::context_menu::OPEN_EVENT, &open("1")) else {
+        panic!("the opening was not answered");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&json).unwrap()["answers"]["CtxMenuRenderTest"]["follow"],
+        Value::Null
+    );
+    rig.click(
+        "context_menu",
+        "CtxMenuRenderTest",
+        "deep",
+        json!({ "target": "channel-context", "channelId": "2" }),
+    );
+    assert_eq!(rig.storage("CtxMenuRenderTest")["deep"], json!("2"));
+    rig.disable("CtxMenuRenderTest");
 }
 
 #[test]

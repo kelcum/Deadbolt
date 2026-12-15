@@ -10,11 +10,13 @@ use std::sync::Mutex;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use serde_json::json;
 
 use crate::api::SharedString;
+use crate::api::gateway::{self, Verdict};
 use crate::bridge;
 use crate::components::gpui;
 #[cfg(target_arch = "aarch64")]
@@ -35,6 +37,9 @@ const MAX_INJECTED_ITEMS: usize = 24;
 const MAX_LABEL_BYTES: usize = 256;
 const MAX_SUBMENU_DEPTH: u8 = 4;
 const MOST_LABELS_PER_ROW: usize = 8;
+pub const OPEN_EVENT: &str = "equicord:context-menu-open";
+// Menus are rebuilt on every frame they are open, so a new opening is a new context or a pause in the builds.
+const OPENING_GAP: Duration = Duration::from_millis(500);
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +131,14 @@ pub type MenuRowCallback = fn(&extensions::LiveUiContext);
 static NAV_PATCHES: Mutex<Vec<(String, NavContextMenuPatchCallback)>> = Mutex::new(Vec::new());
 static GLOBAL_PATCHES: Mutex<Vec<GlobalContextMenuPatchCallback>> = Mutex::new(Vec::new());
 static PATCH_ACTIONS: Mutex<Vec<(String, MenuRowCallback)>> = Mutex::new(Vec::new());
+
+struct Opening {
+    ctx: [u64; 4],
+    seen: Instant,
+    answers: serde_json::Value,
+}
+
+static OPENINGS: Mutex<Option<HashMap<String, Opening>>> = Mutex::new(None);
 
 #[derive(Clone)]
 #[allow(dead_code)]
@@ -734,6 +747,77 @@ fn select_menu_entries(
     out
 }
 
+/// A row with a `render` function as its plugin answered for this opening, None when it is hidden.
+fn answered(mut ext: extensions::ExtensionEntry, answers: &serde_json::Value) -> Option<extensions::ExtensionEntry> {
+    if ext.meta["render"] != true {
+        return Some(ext);
+    }
+    let patch = answers[&ext.owner][&ext.id].as_object()?;
+    ext.meta.as_object_mut()?.extend(patch.clone());
+    Some(ext)
+}
+
+/// Asks the plugins of rows with a `render` function once per opening of the menu and applies their answers.
+fn rendered_entries(
+    target: &str,
+    ctx: &extensions::LiveUiContext,
+    items: Vec<extensions::ExtensionEntry>,
+) -> Vec<extensions::ExtensionEntry> {
+    if !items.iter().any(|ext| ext.meta["render"] == true) {
+        return items;
+    }
+    let key = [ctx.channel_id, ctx.guild_id, ctx.user_id, ctx.message_id];
+    let now = Instant::now();
+    let known = OPENINGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .get_mut(target)
+        .filter(|opening| opening.ctx == key && now.duration_since(opening.seen) < OPENING_GAP)
+        .map(|opening| {
+            opening.seen = now;
+            opening.answers.clone()
+        });
+    let answers = known.unwrap_or_else(|| {
+        let rows: Vec<_> = items
+            .iter()
+            .filter(|ext| ext.meta["render"] == true)
+            .map(|ext| json!({ "owner": ext.owner, "target": ext.target, "id": ext.id }))
+            .collect();
+        let mut payload = json!({ "navId": target, "rows": rows, "answers": {} });
+        for (name, id) in [
+            ("channelId", ctx.channel_id),
+            ("guildId", ctx.guild_id),
+            ("userId", ctx.user_id),
+            ("messageId", ctx.message_id),
+        ] {
+            if id != 0 {
+                payload[name] = json!(id.to_string());
+            }
+        }
+        let answers = match gateway::local(OPEN_EVENT, payload.to_string()) {
+            Some(Verdict::Replace(next)) => serde_json::from_str::<serde_json::Value>(&next)
+                .map(|mut next| next["answers"].take())
+                .unwrap_or_default(),
+            _ => serde_json::Value::Null,
+        };
+        OPENINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(
+                target.to_owned(),
+                Opening {
+                    ctx: key,
+                    seen: now,
+                    answers: answers.clone(),
+                },
+            );
+        answers
+    });
+    items.into_iter().filter_map(|ext| answered(ext, &answers)).collect()
+}
+
 unsafe fn read_shared_string(at: *const u8) -> Option<String> {
     let bytes = unsafe { SharedString::bytes_at(at, MAX_LABEL_BYTES) }.ok()?;
     if bytes.is_empty() {
@@ -1095,6 +1179,20 @@ fn submenu_rows(act: &SubmenuAction, mut push: impl FnMut(Option<SubmenuRow>)) {
     }) else {
         return;
     };
+    let answers = if ext.meta["render"] == true {
+        OPENINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|openings| openings.values().max_by_key(|opening| opening.seen))
+            .map(|opening| opening.answers.clone())
+            .unwrap_or_default()
+    } else {
+        serde_json::Value::Null
+    };
+    let Some(ext) = answered(ext, &answers) else {
+        return;
+    };
     let mut current_children = ext.meta["children"].as_array();
     if !act.path.is_empty() {
         for seg in act.path.split('\x1f') {
@@ -1417,6 +1515,7 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
             .into_iter()
             .filter(|ext| entry_matches_context(&ext.meta, &ctx, msg_ov.as_ref()))
             .collect();
+        let items = rendered_entries(target, &ctx, items);
         // The server list menu already got these as leyline rows.
         #[cfg(target_arch = "x86_64")]
         let items: Vec<_> = items
@@ -3528,6 +3627,7 @@ extern "C-unwind" fn eq_guild_menu_x86(out: usize, a1: usize, guild_id: u64, a3:
             .into_iter()
             .filter(|ext| entry_matches_context(&ext.meta, &ctx, None))
             .collect();
+        let items = rendered_entries("guild-context", &ctx, items);
         if items.is_empty() {
             return;
         }
@@ -3669,6 +3769,7 @@ extern "C" fn guild_header_rows(out: Rows, guild: u64) {
             .into_iter()
             .filter(|ext| entry_matches_context(&ext.meta, &ctx, None))
             .collect();
+        let entries = rendered_entries("guild-header-popout", &ctx, entries);
         if entries.is_empty() {
             return;
         }
