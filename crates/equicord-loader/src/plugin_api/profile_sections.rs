@@ -68,7 +68,10 @@ fn hookable(image: &Image, bodies: &ProfileBodies) -> Result<(), String> {
         SYSV_ABOUT_ARGUMENTS
     };
     let about = bodies.about_div.map(|about| (about, "about section", about_arguments));
-    for (target, what, count) in [(bodies.popout_any, "popout body", BODY_ARGUMENTS)].into_iter().chain(about) {
+    for (target, what, count) in [(bodies.popout_any, "popout body", BODY_ARGUMENTS)]
+        .into_iter()
+        .chain(about)
+    {
         // A body that reads fewer arguments than its detour forwards ignores the rest.
         match crate::utils::arguments::forwards(image, target, count) {
             Ok(()) | Err(crate::utils::arguments::Refusal::Fewer { .. }) => {}

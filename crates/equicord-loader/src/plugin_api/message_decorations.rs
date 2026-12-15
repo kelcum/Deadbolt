@@ -1,8 +1,8 @@
 //! Live native Message Decorations (`equicord.ui.messageDecorations`) and
 //! Message Accessories (`equicord.ui.messageAccessories`) injection hook.
 //!
-//! Hooks Phoenix's `MessageRow::render` (located by its `chat/message_row.rs`
-//! column 32 panic location).
+//! Hooks Phoenix's `MessageRow::render` (located by its `message_row.rs`
+//! column 32, 19 and 34 panic locations).
 //! When visible `message_decoration` and/or `message_accessory` entries exist
 //! in `crate::plugin_api::extensions`, wraps the rendered 32-byte `AnyElement` in a full-width
 //! `flex_col` with a compact decoration badge bar above and an accessory strip
@@ -24,7 +24,7 @@ use crate::plugin_api::extensions::ExtensionEntry;
 use crate::utils::arguments::Abi;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
-use crate::utils::image::{Callees, Image};
+use crate::utils::image::{Callees, Image, Survivors, choose};
 use crate::utils::sys::is_plausible_ptr;
 
 static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -134,10 +134,21 @@ static ROW_MSG_ARC_OFFSET: AtomicUsize = AtomicUsize::new(0);
 static MSG_ID_OFFSET: AtomicUsize = AtomicUsize::new(0);
 
 pub fn locate_message_row_render(image: &Image) -> Result<usize, String> {
-    match image.functions_at_column(b"chat/message_row.rs", 32)[..] {
-        [(target, _)] => Ok(target),
-        ref found => Err(format!("MessageRow::render not unique ({} matches)", found.len())),
-    }
+    let (nineteen, thirty_four) = (
+        image.functions_at_column(b"message_row.rs", 19),
+        image.functions_at_column(b"message_row.rs", 34),
+    );
+    choose(
+        image.functions_at_column(b"message_row.rs", 32),
+        Survivors::One,
+        |function| {
+            if !nineteen.contains(&function) || !thirty_four.contains(&function) {
+                return Err(format!("{:#x} lacks the column 19 and 34 locations", function.0));
+            }
+            Ok(function.0)
+        },
+    )
+    .named("MessageRow::render")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1620,12 +1631,22 @@ core::arch::global_asm!(
     wrapper = sym eq_message_row_render_wrapper,
 );
 
-const ARGUMENTS: usize = 9;
+const ARGUMENTS: usize = 10;
 const THEME_ARGUMENTS: usize = 3;
 
 #[cfg(target_arch = "x86_64")]
-type Render =
-    extern "C-unwind" fn(*mut [u64; 4], *const u8, usize, usize, usize, usize, usize, usize, usize) -> *mut [u64; 4];
+type Render = extern "C-unwind" fn(
+    *mut [u64; 4],
+    *const u8,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+) -> *mut [u64; 4];
 
 #[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
@@ -1639,11 +1660,12 @@ extern "C-unwind" fn eq_message_row_render_detour(
     a6: usize,
     a7: usize,
     a8: usize,
+    a9: usize,
 ) -> *mut [u64; 4] {
     // SAFETY: set before the entry is patched.
     let original: Render = unsafe { core::mem::transmute(MESSAGE_ROW_TRAMP.load(Ordering::Acquire)) };
     let override_guard = DeletedOverrideGuard(eq_message_row_pre(row_self));
-    let ret = original(out, row_self, a2, a3, a4, a5, a6, a7, a8);
+    let ret = original(out, row_self, a2, a3, a4, a5, a6, a7, a8, a9);
     drop(override_guard);
     eq_message_row_post(out, row_self);
     ret
@@ -1651,10 +1673,31 @@ extern "C-unwind" fn eq_message_row_render_detour(
 
 fn hookable(image: &Image, target: usize) -> Result<(), String> {
     if image.arm64 {
+        // The arm64 entry forwards only x0..x7, and the frame pointer sits right below the stack arguments.
+        let (start, end) = image
+            .function_bounds(target)
+            .ok_or("message_row: MessageRow::render bounds missing")?;
+        let code = image
+            .read(start, end - start)
+            .ok_or("message_row: MessageRow::render unreadable")?;
+        let reads_stack = code.as_chunks::<4>().0.iter().enumerate().any(|(i, word)| {
+            matches!(
+                arm64::decode(u32::from_le_bytes(*word), start + i * 4),
+                Ins::Load { rn: 29, offset, .. } | Ins::LoadPair { rn: 29, offset, .. } if offset >= 16
+            )
+        });
+        if reads_stack {
+            return Err(
+                "message_row: MessageRow::render reads a stack argument the arm64 entry does not forward".to_owned(),
+            );
+        }
         return Ok(());
     }
-    crate::utils::arguments::forwards(image, target, ARGUMENTS)
-        .map_err(|refusal| refusal.describe("message_row: MessageRow::render"))
+    // Older builds read one argument fewer than the detour forwards.
+    match crate::utils::arguments::forwards(image, target, ARGUMENTS) {
+        Ok(()) | Err(crate::utils::arguments::Refusal::Fewer { .. }) => Ok(()),
+        Err(refusal) => Err(refusal.describe("message_row: MessageRow::render")),
+    }
 }
 
 pub fn install(image: &Image) -> String {
@@ -1678,7 +1721,7 @@ pub fn install(image: &Image) -> String {
     #[cfg(target_arch = "x86_64")]
     let entry = eq_message_row_render_detour as *const () as usize;
     // SAFETY: `target` is Phoenix's `MessageRow::render` (sret `AnyElement`, no stack arguments on
-    // arm64, nine arguments on x86_64 checked above); the entry forwards every argument.
+    // arm64, at most ten arguments on x86_64, checked above); the entry forwards every argument.
     let hook = match unsafe { Hook::install(target, entry, &MESSAGE_ROW_TRAMP) } {
         Ok(h) => h,
         Err(err) => return format!("message_row: hook install failed at {target:#x}: {err}"),
@@ -1931,11 +1974,7 @@ mod tests {
             pins.pin("message_offset", Offset(fields.message));
             pins.pin("id_offset", Offset(fields.id));
             if !image.arm64 {
-                assert_eq!(
-                    crate::utils::arguments::forwards(&image, target, ARGUMENTS),
-                    Ok(()),
-                    "{variable}"
-                );
+                assert_eq!(hookable(&image, target), Ok(()), "{variable}");
             }
         }
     }
