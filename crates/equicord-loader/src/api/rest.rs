@@ -2514,6 +2514,13 @@ mod native {
                 }
             }
         }
+        // Const-folded copies for other request shapes return the box by pointer and write the vtable themselves.
+        boxed.retain(|&(send_bytes, vtable)| {
+            !image
+                .lea_refs(vtable)
+                .into_iter()
+                .any(|site| image.function_start(site) == Some(send_bytes))
+        });
         boxed.sort_unstable();
         boxed.dedup();
         let [(send_bytes, vtable)] = boxed[..] else {
