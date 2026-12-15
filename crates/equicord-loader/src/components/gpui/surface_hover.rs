@@ -151,7 +151,7 @@ impl PointerHits {
         if image.arm64 {
             let (_, end) = image.function_bounds(resolver)?;
             let code = locate::decode_arm64(image, resolver, end.checked_sub(resolver)?).ok()?;
-            return Self::locate_arm64(&code);
+            return Self::locate_arm64(image, &code);
         }
         #[cfg(any(test, target_os = "linux"))]
         {
@@ -222,7 +222,7 @@ impl PointerHits {
     }
 
     #[cfg(any(test, target_os = "macos"))]
-    fn locate_arm64(code: &[(usize, Ins)]) -> Option<Self> {
+    fn locate_arm64(image: &Image, code: &[(usize, Ins)]) -> Option<Self> {
         let prologue = code.get(..18)?;
         let window = prologue.iter().find_map(|&(_, ins)| match ins {
             Ins::MovReg {
@@ -232,6 +232,23 @@ impl PointerHits {
             _ => None,
         })?;
         let hit_slot = prologue.iter().find_map(|&(_, ins)| match ins {
+            Ins::Store {
+                rt: 1,
+                rn: 31,
+                offset,
+                size: 8,
+                mode: Addressing::Offset,
+                simd: false,
+            }
+            | Ins::StorePair {
+                rt: 1,
+                rn: 31,
+                offset,
+                size: 8,
+                mode: Addressing::Offset,
+                simd: false,
+                ..
+            } => Some(offset),
             Ins::StorePair {
                 rt2: 1,
                 rn: 31,
@@ -276,7 +293,18 @@ impl PointerHits {
                     },
                 ),
                 (_, tag),
-                _,
+                ref rest @ ..,
+            ] = *ops
+            else {
+                return None;
+            };
+            let (tag, capture_tag) = arm64_read(tag, window)?;
+            let rest = match rest {
+                [(_, Ins::Cbz { rt, .. }), ..] if *rt == tag => rest,
+                [_, rest @ ..] => rest,
+                [] => return None,
+            };
+            let [
                 (
                     _,
                     Ins::Cbz {
@@ -298,11 +326,11 @@ impl PointerHits {
                     },
                 ),
                 (_, Ins::BCond { cond: 1, target }),
-            ] = *ops
+                ..,
+            ] = *rest
             else {
                 return None;
             };
-            let (tag, capture_tag) = arm64_read(tag, window)?;
             let (captured, capture_id) = arm64_read(captured, window)?;
             if hit != hit_test
                 || hit != hit_base
@@ -315,7 +343,7 @@ impl PointerHits {
                 return None;
             }
             let start = code.iter().position(|&(at, _)| at == fallback)?;
-            let (storage, capacity, hoverable) = arm64_hover_list(code.get(start..start + 18)?, window, id)?;
+            let (storage, capacity, hoverable) = arm64_hover_list(image, code.get(start..start + 19)?, window, id)?;
             Some(Self {
                 storage,
                 capacity,
@@ -488,7 +516,7 @@ fn arm64_read(ins: Ins, base: u8) -> Option<(u8, usize)> {
 }
 
 #[cfg(any(test, target_os = "macos"))]
-fn arm64_hover_list(code: &[(usize, Ins)], window: u8, id: u8) -> Option<(usize, usize, usize)> {
+fn arm64_hover_list(image: &Image, code: &[(usize, Ins)], window: u8, id: u8) -> Option<(usize, usize, usize)> {
     // SmallVec chooses inline data and the stored count until the capacity
     // exceeds eight. For an allocation it uses the stored pointer and length.
     let [
@@ -543,18 +571,27 @@ fn arm64_hover_list(code: &[(usize, Ins)], window: u8, id: u8) -> Option<(usize,
                 ..
             },
         ),
-        (
-            _,
-            Ins::Cbz {
-                rt: length_test,
-                nonzero: false,
-                ..
-            },
-        ),
         ref rest @ ..,
     ] = *code
     else {
         return None;
+    };
+    let (counted, step, rest) = match rest {
+        [(_, Ins::Cbz { rt, nonzero: false, .. }), rest @ ..] if *rt == len_result => (len_result, 1, rest),
+        [(at, Ins::Other), (_, Ins::Cbz { rt, nonzero: false, .. }), rest @ ..] => {
+            // ASM: lsl xd, xn, #3
+            let word = image.read_uint(*at, 4)?;
+            if word & 0xffc0_0000 != 0xd340_0000
+                || word >> 16 & 63 != 61
+                || word >> 10 & 63 != 60
+                || word >> 5 & 31 != usize::from(len_result)
+                || word & 31 != usize::from(*rt)
+            {
+                return None;
+            }
+            (*rt, 8, rest)
+        }
+        _ => return None,
     };
     let (cap, capacity) = arm64_read(capacity, window)?;
     let (heap, storage) = arm64_read(heap, window)?;
@@ -566,11 +603,9 @@ fn arm64_hover_list(code: &[(usize, Ins)], window: u8, id: u8) -> Option<(usize,
         || list != inline_data
         || cap != count
         || cap != inline_count
-        || len_result != count
         || heap != heap_value
         || len != heap_count
         || prefix != prefix_test
-        || length_test != count
         || imm as usize != storage
         || length != storage.checked_add(8)?
         || capacity != storage.checked_add(64)?
@@ -609,5 +644,8 @@ fn arm64_hover_list(code: &[(usize, Ins)], window: u8, id: u8) -> Option<(usize,
         };
         rn == list && lhs == id && rhs == rt
     });
-    matches_hit.then_some((storage, capacity, hoverable))
+    let steps = rest.iter().any(|&(_, ins)| {
+        matches!(ins, Ins::Add { rd, rn, imm, flags: false } if rd == counted && rn == counted && imm == -step)
+    });
+    (matches_hit && steps).then_some((storage, capacity, hoverable))
 }
