@@ -7,20 +7,21 @@ pub mod desktop;
 use core::ffi::c_void;
 use core::mem::transmute;
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use iced_x86::{Decoder, DecoderOptions, Mnemonic, Register};
 use serde_json::{Value, json};
 
 use crate::api::{SharedString, datastore, settings_model};
 use crate::components::gpui::interned_asset;
 use crate::log;
 use crate::plugins::natives;
-use crate::utils::arm64::{self, Ins};
+use crate::utils::flow;
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image, Slots, X86Jumps, X86Rule};
+use crate::utils::ops::Op;
 
 type AppTask = Box<dyn FnOnce(*mut c_void) + Send>;
 
@@ -429,39 +430,17 @@ fn locate_toast(image: &Image) -> Result<usize, String> {
         },
         ..Callees::DIRECT
     };
-    let mut from = site;
+    let mut kinds = HashMap::new();
+    flow::walk::<()>(image, site, end, |insn, state| {
+        if let Op::Call(_) | Op::Jump(_) = insn.op {
+            kinds.insert(insn.at, state.argument(3));
+        }
+        ControlFlow::Continue(())
+    });
     image
         .branches(site, end, rule)
         .into_iter()
-        .find_map(|(call_at, target)| {
-            let back = if image.arm64 {
-                call_at.saturating_sub(24).max(site)
-            } else {
-                std::mem::replace(&mut from, call_at)
-            };
-            let bytes = image.read(back, call_at - back)?;
-            let warns = if image.arm64 {
-                bytes.as_chunks::<4>().0.iter().enumerate().any(|(i, chunk)| {
-                    let word = u32::from_le_bytes(*chunk);
-                    matches!(arm64::decode(word, back + i * 4), Ins::Mov { rd: 3, imm: 2 })
-                })
-            } else {
-                // The walk starts inside the previous call, so try each alignment.
-                (0..bytes.len().min(16)).any(|skew| {
-                    Decoder::with_ip(64, &bytes[skew..], (back + skew) as u64, DecoderOptions::NONE)
-                        .into_iter()
-                        .any(|ins| {
-                            ins.mnemonic() == Mnemonic::Mov
-                                && matches!(
-                                    ins.op0_register(),
-                                    Register::R9D | Register::R9L | Register::ECX | Register::CL
-                                )
-                                && matches!(ins.try_immediate(1), Ok(2))
-                        })
-                })
-            };
-            warns.then_some(target)
-        })
+        .find_map(|(call_at, target)| (kinds.get(&call_at) == Some(&flow::Value::Constant(2))).then_some(target))
         .ok_or_else(|| "toast helper not found".to_owned())
 }
 

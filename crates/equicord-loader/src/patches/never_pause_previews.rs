@@ -1,12 +1,13 @@
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::Mnemonic;
-
-use super::locate::{BL_CALLS, functions_referencing, x86_code, x86_entry};
+use super::locate::{BL_CALLS, functions_referencing, x86_entry};
 use crate::api::settings_model;
+use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Arm64Jumps, Arm64Rule, Callees, Image, Reach, Slots};
+use crate::utils::ops::Op;
 
 static APP_VISIBLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static VIDEO_VISIBLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -62,15 +63,15 @@ pub fn locate_never_pause_previews(image: &Image) -> Result<NeverPausePreviewsTa
     let (voice, voice_end) = image
         .function_bounds(unique(b"voice: app visibility changed", "voice visibility log")?)
         .ok_or("voice visibility log missing bounds")?;
-    let loaded: Vec<usize> = if image.arm64 {
-        Vec::new()
-    } else {
-        x86_code(image, voice, voice_end)
-            .into_iter()
-            .filter(|ins| ins.mnemonic() == Mnemonic::Mov && ins.is_ip_rel_memory_operand())
-            .filter_map(|ins| image.slot(ins.ip_rel_memory_address() as usize, Slots::InImage))
-            .collect()
-    };
+    let mut loaded = Vec::new();
+    flow::walk::<()>(image, voice, voice_end, |insn, state| {
+        if let Op::Load { mem, .. } = insn.op
+            && let Value::Static(slot) = state.load(mem, 0, 8)
+        {
+            loaded.extend(image.slot(slot, Slots::InImage));
+        }
+        ControlFlow::Continue(())
+    });
     let mut senders: Vec<usize> = calls(voice, voice_end)
         .into_iter()
         .chain(loaded)
