@@ -195,10 +195,10 @@ fn public_gif_get(url: String, done: Done) {
                 .spawn()
                 .map_err(|error| format!("GIF provider HTTP client: {error}"))?;
             // Keep search terms out of the child process command line.
-            if let Some(mut input) = process.stdin.take() {
-                if writeln!(input, "url = \"{url}\"").is_err() {
-                    let _ = process.kill();
-                }
+            if let Some(mut input) = process.stdin.take()
+                && writeln!(input, "url = \"{url}\"").is_err()
+            {
+                let _ = process.kill();
             }
             let response = process
                 .wait_with_output()
