@@ -19,7 +19,7 @@ definePlugin({
     description: "Fixes spotify embeds being incredibly loud by letting you customise the volume",
     tags: ["Media", "Customisation"],
     authors: [Devs.Ven],
-    vencord: true,
+    isVencord: true,
     settings,
 
     audioProcessor(data) {

@@ -258,7 +258,7 @@ definePlugin({
     description: "Brings vscode-style codeblocks into Discord, powered by Shiki",
     tags: ["Appearance", "Chat", "Customisation"],
     authors: [Devs.Vap],
-    vencord: true,
+    isVencord: true,
     settings,
 
     start() {

@@ -412,7 +412,7 @@ definePlugin({
     description: "Customize how users appear in your Discord client.",
     tags: ["Appearance", "Customisation"],
     authors: [Devs.Ven],
-    vencord: true,
+    isVencord: true,
     settings,
 
     async start() {

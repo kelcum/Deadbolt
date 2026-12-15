@@ -70,7 +70,7 @@ definePlugin({
     description: "Shows server folders on dedicated sidebar and adds folder related improvements",
     tags: ["Organisation", "Servers", "Appearance"],
     authors: [Devs.juby, Devs.AutumnVN, Devs.Nuckyz],
-    vencord: true,
+    isVencord: true,
     isModified: true,
     settings,
 });

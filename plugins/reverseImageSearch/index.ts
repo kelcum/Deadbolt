@@ -82,7 +82,7 @@ definePlugin({
     name: "ReverseImageSearch",
     description: "Adds ImageSearch to image context menus",
     authors: [Devs.Ven, Devs.Nuckyz],
-    vencord: true,
+    isVencord: true,
     tags: ["Media", "Utility"],
 
     start() {

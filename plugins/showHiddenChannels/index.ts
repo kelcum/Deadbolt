@@ -298,7 +298,7 @@ definePlugin({
     name: "ShowHiddenChannels",
     description: "Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings.",
     authors: [Devs.BigDuck, Devs.AverageReactEnjoyer, Devs.D3SOX, Devs.Ven, Devs.Nuckyz, Devs.Nickyux, Devs.Rini, EquicordDevs.Oggetto],
-    vencord: true,
+    isVencord: true,
     isModified: true,
     tags: ["Servers", "Utility"],
     settings,

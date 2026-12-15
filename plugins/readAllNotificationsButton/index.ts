@@ -116,7 +116,7 @@ definePlugin({
     name: "ReadAllNotificationsButton",
     description: "Read all server notifications with a single button click!",
     authors: [Devs.kemo, EquicordDevs.KrystalSkull],
-    vencord: true,
+    isVencord: true,
     tags: ["Notifications", "Shortcuts"],
     settings,
 

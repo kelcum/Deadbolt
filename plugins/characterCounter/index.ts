@@ -33,7 +33,7 @@ definePlugin({
     description: "Adds a character counter to the chat input",
     tags: ["Utility"],
     authors: [Devs.thororen, Devs.creations],
-    vencord: true,
+    isVencord: true,
     settings,
 
     start() {

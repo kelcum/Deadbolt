@@ -13,7 +13,7 @@ definePlugin({
     name: "UnsuppressEmbeds",
     description: "Allows you to unsuppress embeds in messages",
     authors: [Devs.rad, Devs.HypedDomi],
-    vencord: true,
+    isVencord: true,
     tags: ["Chat", "Utility"],
 
     start() {

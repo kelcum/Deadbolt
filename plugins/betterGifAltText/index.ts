@@ -67,7 +67,7 @@ definePlugin({
     name: "BetterGifAltText",
     description: "Change GIF alt text from simply being 'GIF' to containing the gif tags / filename",
     authors: [Devs.Ven],
-    vencord: true,
+    isVencord: true,
     tags: ["Media", "Accessibility", "Customisation"],
 
     gatewayBefore: {

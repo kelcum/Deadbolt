@@ -20,7 +20,7 @@ definePlugin({
     description: "Dont show the small guild icons in folders",
     tags: ["Appearance", "Customisation"],
     authors: [Devs.botato],
-    vencord: true,
+    isVencord: true,
 
     start() {
         unregisterStyle = registerStyle(STYLE_ID, STYLE_CSS);

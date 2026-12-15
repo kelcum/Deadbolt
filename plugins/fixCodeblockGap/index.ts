@@ -13,7 +13,7 @@ definePlugin({
     description: "Removes the gap between codeblocks and text below it",
     tags: ["Appearance"],
     authors: [Devs.Grzesiek11],
-    vencord: true,
+    isVencord: true,
 
     start() {
         registerStyle(STYLE_ID, STYLE_CSS);

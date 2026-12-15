@@ -268,7 +268,7 @@ definePlugin({
     description: "Puts your favorite emoji first in the emoji autocomplete and also has emoji alias.",
     tags: ["Emotes", "Customisation"],
     authors: [Devs.Aria, Devs.Ven, EquicordDevs.justjxke],
-    vencord: true,
+    isVencord: true,
     isModified: true,
     settings,
 

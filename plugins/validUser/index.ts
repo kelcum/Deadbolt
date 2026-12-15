@@ -141,7 +141,7 @@ definePlugin({
     name: "ValidUser",
     description: "Fix mentions for unknown users showing up as '@unknown-user' (hover over a mention to fix it)",
     authors: [Devs.Ven, Devs.Dolfies],
-    vencord: true,
+    isVencord: true,
     tags: ["Chat", "Utility"],
 
     start() {

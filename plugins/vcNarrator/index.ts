@@ -233,7 +233,7 @@ definePlugin({
     name: "VcNarrator",
     description: "Announces when users join, leave, or move voice channels via narrator",
     authors: [Devs.Ven],
-    vencord: true,
+    isVencord: true,
     tags: ["Voice", "Accessibility"],
     settings,
 

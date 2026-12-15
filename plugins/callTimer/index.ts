@@ -59,7 +59,7 @@ definePlugin({
     name: "CallTimer",
     description: "Add call timers for all users in voice channels and in the connection status.",
     authors: [Devs.Ven, EquicordDevs.MaxHerbold, Devs.D3SOX],
-    vencord: true,
+    isVencord: true,
     isModified: true,
     tags: ["Voice", "Utility"],
     settings,

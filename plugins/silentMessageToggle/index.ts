@@ -73,7 +73,7 @@ definePlugin({
     name: "SilentMessageToggle",
     description: "Adds a button to the chat bar to toggle sending a silent message.",
     authors: [Devs.Nuckyz, Devs.CatNoir, EquicordDevs.Z1xus],
-    vencord: true,
+    isVencord: true,
     isModified: true,
     tags: ["Chat", "Utility"],
     settings,

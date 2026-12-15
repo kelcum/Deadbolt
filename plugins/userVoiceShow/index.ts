@@ -204,7 +204,7 @@ definePlugin({
     description: "Shows an indicator when a user is in a Voice Channel",
     tags: ["Voice", "Appearance", "Friends"],
     authors: [Devs.Nuckyz, Devs.LordElias, EquicordDevs.omaw],
-    vencord: true,
+    isVencord: true,
     settings,
 
     start() {

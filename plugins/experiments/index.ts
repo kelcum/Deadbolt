@@ -17,7 +17,7 @@ definePlugin({
     description: "Enable Access to Experiments & other dev-only features in Discord!",
     tags: ["Developers", "Utility"],
     authors: [Devs.Megu, Devs.Ven, Devs.Nickyux, Devs.BanTheNons, Devs.Nuckyz],
-    vencord: true,
+    isVencord: true,
     isModified: true,
     settings,
 

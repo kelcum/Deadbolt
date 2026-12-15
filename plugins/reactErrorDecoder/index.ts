@@ -6,5 +6,5 @@ definePlugin({
     description: 'Replaces "Minified React Error" with the actual error.',
     tags: ["Developers"],
     authors: [Devs.Cyn, Devs.maisymoe],
-    vencord: true,
+    isVencord: true,
 });

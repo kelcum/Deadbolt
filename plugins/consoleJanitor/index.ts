@@ -128,7 +128,7 @@ definePlugin({
     description: "Disables annoying console messages/errors",
     tags: ["Developers", "Console", "Utility"],
     authors: [Devs.Nuckyz, Devs.sadan],
-    vencord: true,
+    isVencord: true,
     settings,
 
     start() {

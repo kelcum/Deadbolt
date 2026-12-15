@@ -9,7 +9,7 @@ definePlugin({
     description: "Shows a timestamp on replied-message previews",
     tags: ["Chat", "Appearance"],
     authors: [Devs.Kyuuhachi],
-    vencord: true,
+    isVencord: true,
 
     start() {
         removeStyle = registerStyle(

@@ -10,7 +10,7 @@ definePlugin({
     description: "Adds a 'Copy User URL' option to the user context menu.",
     tags: ["Utility", "Friends"],
     authors: [Devs.castdrian],
-    vencord: true,
+    isVencord: true,
 
     start() {
         removeMenu = addContextMenuItem("user-context", {

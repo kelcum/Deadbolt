@@ -141,7 +141,7 @@ definePlugin({
     description: "Show connected accounts in user popouts and the DM sidebar",
     tags: ["Friends", "Appearance"],
     authors: [Devs.TheKodeToad],
-    vencord: true,
+    isVencord: true,
     settings,
 
     start() {

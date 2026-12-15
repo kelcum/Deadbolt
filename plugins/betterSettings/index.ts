@@ -52,7 +52,7 @@ definePlugin({
     description: "Enhances your settings-menu-opening experience",
     tags: ["Appearance", "Customisation", "Organisation"],
     authors: [Devs.Kyuuhachi],
-    vencord: true,
+    isVencord: true,
     settings,
 
     start() {

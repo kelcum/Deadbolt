@@ -185,7 +185,7 @@ definePlugin({
     description: "Hide attachments and embeds for individual messages via hover button",
     tags: ["Chat", "Appearance"],
     authors: [Devs.Ven, Devs.c0nnorgg],
-    vencord: true,
+    isVencord: true,
 
     async start() {
         active = true;

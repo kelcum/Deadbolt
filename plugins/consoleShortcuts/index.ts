@@ -54,7 +54,7 @@ definePlugin({
     description: "Adds shorter Aliases for many things on the window. Run `shortcutList` for a list.",
     tags: ["Developers", "Console", "Shortcuts", "Utility"],
     authors: [Devs.Ven],
-    vencord: true,
+    isVencord: true,
 
     start() {
         const g = globalThis as Record<string, any>;

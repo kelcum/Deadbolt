@@ -155,7 +155,7 @@ definePlugin({
     description: "Block ads & bypass UMG blocks",
     tags: ["Media", "Utility"],
     authors: [Devs.coolelectronics, Devs.ImLvna, Devs.Ven, Devs.arHSM],
-    vencord: true,
+    isVencord: true,
     isModified: true,
     settings,
 

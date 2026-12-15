@@ -71,7 +71,7 @@ definePlugin({
     name: "PauseInvitesForever",
     description: "Brings back the option to pause invites indefinitely that stupit Discord removed.",
     authors: [Devs.Dolfies, Devs.amia],
-    vencord: true,
+    isVencord: true,
     tags: ["Servers"],
 
     start() {

@@ -6,5 +6,5 @@ definePlugin({
     description: "Makes the gif picker open the favorite category by default",
     tags: ["Emotes", "Customisation"],
     authors: [Devs.Samwich],
-    vencord: true,
+    isVencord: true,
 });

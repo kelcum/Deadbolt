@@ -46,7 +46,7 @@ definePlugin({
     description: "Improves the quick react buttons in the message context menu.",
     tags: ["Emotes", "Reactions", "Customisation", "Shortcuts"],
     authors: [Devs.Ven, Devs.Sqaaakoi, Devs.iamme],
-    vencord: true,
+    isVencord: true,
     isModified: true,
     settings,
 });

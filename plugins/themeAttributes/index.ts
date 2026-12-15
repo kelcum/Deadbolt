@@ -50,7 +50,7 @@ definePlugin({
     description: "Adds data attributes to various elements for theming purposes",
     tags: ["Appearance", "Customisation"],
     authors: [Devs.Ven, Devs.Board],
-    vencord: true,
+    isVencord: true,
 
     start() {
         syncThemeAttributes();

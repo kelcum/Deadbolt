@@ -61,7 +61,7 @@ definePlugin({
     name: "ILoveSpam",
     description: "Do not hide messages from 'likely spammers'",
     authors: [Devs.botato, Devs.Nyako],
-    vencord: true,
+    isVencord: true,
     tags: ["Utility", "Chat"],
 
     gatewayBefore: {

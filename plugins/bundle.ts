@@ -51,7 +51,7 @@ const bundles = await Promise.all(names.map(async dir => {
         ...plugin.tags?.length ? [["tags", sanitizeHeader(plugin.tags.join(", "))]] : [],
         ["enabled", plugin.enabledByDefault ?? false],
         ...plugin.required ? [["required", true]] : [],
-        ...plugin.vencord ? [["vencord", true]] : [],
+        ...plugin.isVencord ? [["vencord", true]] : [],
         ...plugin.isModified ? [["modified", true]] : [],
         ...(plugin.patches ?? []).map(patch => ["patch", JSON.stringify(patch)]),
     ];

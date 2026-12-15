@@ -7,7 +7,7 @@ declare namespace Equicord {
         tags?: string[];
         enabledByDefault?: boolean;
         required?: boolean;
-        vencord?: boolean;
+        isVencord?: boolean;
         isModified?: boolean;
         /** Read at build time and applied by Rust before Phoenix runs, so they can't be computed at runtime. */
         patches?: Patch[];

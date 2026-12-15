@@ -35,7 +35,7 @@ definePlugin({
     description: "Animates anything that can be animated",
     tags: ["Appearance", "Fun"],
     authors: [Devs.FieryFlames],
-    vencord: true,
+    isVencord: true,
     settings,
 
     gatewayBefore: {

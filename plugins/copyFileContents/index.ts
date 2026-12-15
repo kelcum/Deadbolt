@@ -64,7 +64,7 @@ definePlugin({
     description: "Adds a button to text file attachments to copy their contents",
     tags: ["Utility"],
     authors: [Devs.Obsidian, Devs.Nuckyz],
-    vencord: true,
+    isVencord: true,
 
     start() {
         active = true;

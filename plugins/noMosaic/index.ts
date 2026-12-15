@@ -64,7 +64,7 @@ definePlugin({
     description: "Removes Discord image mosaic",
     tags: ["Media", "Appearance", "Chat"],
     authors: [Devs.AutumnVN],
-    vencord: true,
+    isVencord: true,
     settings,
 
     start() {

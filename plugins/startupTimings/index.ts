@@ -6,5 +6,5 @@ definePlugin({
     description: "Adds Startup Timings to the Settings menu",
     tags: ["Developers"],
     authors: [Devs.Megu],
-    vencord: true,
+    isVencord: true,
 });

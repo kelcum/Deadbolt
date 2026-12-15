@@ -30,6 +30,6 @@ definePlugin({
     description: "Reply to (ctrl + up/down) and edit (ctrl + shift + up/down) messages via keybinds",
     tags: ["Chat", "Shortcuts"],
     authors: [Devs.fawn, Devs.Ven, Devs.pylix],
-    vencord: true,
+    isVencord: true,
     settings,
 });

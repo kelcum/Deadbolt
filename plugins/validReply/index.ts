@@ -84,7 +84,7 @@ definePlugin({
     name: "ValidReply",
     description: 'Fixes "Message could not be loaded" upon hovering over the reply',
     authors: [Devs.newwares],
-    vencord: true,
+    isVencord: true,
     tags: ["Chat", "Utility"],
 
     start() {

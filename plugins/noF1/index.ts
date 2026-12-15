@@ -6,5 +6,5 @@ definePlugin({
     description: "Disables F1 help bind.",
     tags: ["Utility"],
     authors: [Devs.Cyn],
-    vencord: true,
+    isVencord: true,
 });

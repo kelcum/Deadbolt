@@ -583,7 +583,7 @@ definePlugin({
     description: "Rich Presence for Last.FM/Listenbrainz",
     tags: ["Activity", "Media"],
     authors: [Devs.Rini, Devs.Ven, Devs.angelcube, Devs.RuiNtD, Devs.blahajZip, Devs.archeruwu],
-    vencord: true,
+    isVencord: true,
     settings,
 
     start() {

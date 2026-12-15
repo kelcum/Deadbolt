@@ -642,7 +642,7 @@ definePlugin({
     description: "Search Tenor, Giphy, and Klipy together in the GIF picker.",
     tags: ["Media", "Chat", "Emotes"],
     authors: [Devs.Lunascape, Devs.Ven],
-    vencord: true,
+    isVencord: true,
     settings,
 
     start() {

@@ -22,6 +22,6 @@ definePlugin({
     description: "Copy role colour on RoleDot (accessibility setting) click. Also allows using both RoleDot and coloured names simultaneously",
     tags: ["Roles", "Appearance"],
     authors: [Devs.Ven, Devs.AutumnVN],
-    vencord: true,
+    isVencord: true,
     settings,
 });

@@ -17,7 +17,7 @@ definePlugin({
     description: "Lets you preview your message before sending it.",
     tags: ["Chat", "Utility"],
     authors: [Devs.Aria],
-    vencord: true,
+    isVencord: true,
 
     start() {
         removeBtn = addChatBarButton("preview-message", {

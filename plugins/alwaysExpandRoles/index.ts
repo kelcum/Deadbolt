@@ -16,7 +16,7 @@ definePlugin({
     description: "Always expands the role list in profile popouts",
     tags: ["Appearance", "Roles"],
     authors: [Devs.surgedevs],
-    vencord: true,
+    isVencord: true,
     isModified: true,
     settings,
 });

@@ -6,5 +6,5 @@ definePlugin({
     description: "Disable Linux middle-click paste - Linux only",
     tags: ["Accessibility"],
     authors: [Devs.Darxoon],
-    vencord: true,
+    isVencord: true,
 });

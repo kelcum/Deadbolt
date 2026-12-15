@@ -16,6 +16,6 @@ definePlugin({
     description: "Shows your implicit relationships in the Friends tab.",
     tags: ["Friends", "Servers"],
     authors: [Devs.Dolfies],
-    vencord: true,
+    isVencord: true,
     settings,
 });

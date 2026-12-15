@@ -91,7 +91,7 @@ definePlugin({
     name: "NoProfileThemes",
     description: "Completely removes Nitro profile themes from everyone but yourself",
     authors: [Devs.TheKodeToad],
-    vencord: true,
+    isVencord: true,
     tags: ["Appearance"],
 
     start() {

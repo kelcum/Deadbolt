@@ -29,7 +29,7 @@ definePlugin({
     name: "Unindent",
     description: "Trims leading indentation from codeblocks",
     authors: [Devs.Ven],
-    vencord: true,
+    isVencord: true,
     tags: ["Chat", "Utility"],
     gatewayBefore: {
         MESSAGE_CREATE: unindentIncoming,

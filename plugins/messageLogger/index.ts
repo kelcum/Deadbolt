@@ -952,7 +952,7 @@ definePlugin({
     name: "MessageLogger",
     description: "Temporarily logs deleted and edited messages.",
     authors: [Devs.rushii, Devs.Ven, Devs.AutumnVN, Devs.Nickyux, Devs.Kyuuhachi, Devs.sadan, EquicordDevs.justjxke, Devs.f3tch],
-    vencord: true,
+    isVencord: true,
     isModified: true,
     tags: ["Chat", "Utility"],
     settings,

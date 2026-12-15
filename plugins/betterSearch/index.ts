@@ -5,5 +5,5 @@ definePlugin({
     name: "BetterSearch",
     description: "Allows you to use channel message search options that aren't normally available",
     authors: [Devs.theo],
-    vencord: true,
+    isVencord: true,
 });

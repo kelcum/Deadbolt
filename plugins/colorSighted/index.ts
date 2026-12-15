@@ -19,7 +19,7 @@ definePlugin({
     description: "Removes the colorblind-friendly icons from statuses, just like 2015-2017 Discord",
     tags: ["Appearance", "Accessibility"],
     authors: [Devs.lewisakura],
-    vencord: true,
+    isVencord: true,
 
     start() {
         removeStyle = registerStyle("color-sighted", COLOR_SIGHTED_CSS);

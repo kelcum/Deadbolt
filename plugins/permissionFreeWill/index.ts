@@ -22,6 +22,6 @@ definePlugin({
     description: "Disables the client-side restrictions for channel permission management.",
     tags: ["Servers", "Roles"],
     authors: [Devs.lewisakura],
-    vencord: true,
+    isVencord: true,
     settings,
 });

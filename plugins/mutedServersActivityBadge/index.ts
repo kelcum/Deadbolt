@@ -6,5 +6,5 @@ definePlugin({
     description: "Keeps the servers activity badge visible even when server is muted.",
     tags: ["Servers", "Appearance", "Activity", "Voice"],
     authors: [Devs.NiNoX],
-    vencord: true,
+    isVencord: true,
 });

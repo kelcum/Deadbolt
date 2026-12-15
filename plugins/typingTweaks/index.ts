@@ -31,7 +31,7 @@ definePlugin({
     description: "Show avatars and role colours in the typing indicator",
     tags: ["Appearance", "Customisation"],
     authors: [Devs.zt, Devs.sadan, EquicordDevs.MrDiamond],
-    vencord: true,
+    isVencord: true,
     isModified: true,
     settings,
 });

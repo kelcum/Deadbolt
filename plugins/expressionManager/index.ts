@@ -363,7 +363,7 @@ definePlugin({
     description: "Clone Emotes & Stickers. Adds context menu options to quickly clone, edit, or delete them. Also adds Copy & Save options for stickers",
     tags: ["Emotes", "Servers"],
     authors: [Devs.Ven, Devs.Nuckyz, Devs.scattagain, Devs.sadan],
-    vencord: true,
+    isVencord: true,
     settings,
 
     start() {

@@ -317,7 +317,7 @@ definePlugin({
     name: "SilentTyping",
     description: "Hide that you are typing",
     authors: [Devs.Ven, Devs.Rini, Devs.ImBanana, EquicordDevs.Etorix],
-    vencord: true,
+    isVencord: true,
     isModified: true,
     tags: ["Chat", "Privacy"],
     settings,

@@ -51,7 +51,7 @@ definePlugin({
 - An author's `id` is their Discord user id. Put your own.
 - The description is shown to users: capital first, period at the end.
 - A plugin is off until the user turns it on, unless it sets `enabledByDefault`.
-- A port of an upstream Vencord plugin sets `vencord: true`, and `isModified: true` as well if Equicord changed it significantly.
+- A port of an upstream Vencord plugin sets `isVencord: true`, and `isModified: true` as well if Equicord changed it significantly.
 
 ## What a plugin can use
 

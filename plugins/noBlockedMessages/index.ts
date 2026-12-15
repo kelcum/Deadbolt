@@ -196,7 +196,7 @@ definePlugin({
     name: "NoBlockedMessages",
     description: "Hide all blocked/ignored messages from chat completely.",
     authors: [Devs.rushii, Devs.Samu, Devs.jamesbt365, Devs.Elvyra, EquicordDevs.Etorix],
-    vencord: true,
+    isVencord: true,
     isModified: true,
     tags: ["Accessibility", "Chat"],
     settings,
