@@ -9,6 +9,7 @@ import img_1bed8f455807d0d8 from "file://1bed8f455807d0d8.png?base64";
 import img_2b00d99c3945b462 from "file://2b00d99c3945b462.jpg?base64";
 import img_2b648a5d9b113c32 from "file://2b648a5d9b113c32.gif?base64";
 import img_2e9aa52581c65bcc from "file://2e9aa52581c65bcc.jpg?base64";
+import img_3a4c7aea75de1040 from "file://3a4c7aea75de1040.png?base64";
 import img_3b7a05876fba5c07 from "file://3b7a05876fba5c07.png?base64";
 import img_3c20e45bec85cde3 from "file://3c20e45bec85cde3.jpg?base64";
 import img_4aa034ff71d29f41 from "file://4aa034ff71d29f41.png?base64";
@@ -405,5 +406,12 @@ export const requestedBadges: RequestedBadgeEntry[] = [
         name: "divine creator",
         image: `data:image/jpeg;base64,${img_3c20e45bec85cde3}`,
         design: { shape: "circle", background: "gradient", colors: [0x7c6ff0, 0x1e1a4d], effects: ["shine", "glint"], speed: 1, zoom: 2.22, x: 0, y: 0, rotate: 0 },
+    },
+    {
+        id: "3a4c7aea75de1040",
+        users: ["1524473843664551996"],
+        name: "XM$",
+        image: `data:image/png;base64,${img_3a4c7aea75de1040}`,
+        design: { shape: "circle", background: "gradient", colors: [0x000000], effects: ["shine", "glint"], speed: 1, zoom: 0.97, x: 0.005, y: 0, rotate: 0 },
     },
 ];
