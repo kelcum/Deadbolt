@@ -7,6 +7,7 @@ const settings = definePluginSettings({
         type: OptionType.SLIDER,
         description: "Notification volume",
         markers: [0, 25, 50, 75, 100],
+        stickToMarkers: false,
         default: 100,
     },
 });

@@ -9,6 +9,7 @@ const settings = definePluginSettings({
         type: OptionType.SLIDER,
         description: "The volume % to set for spotify embeds. Anything above 10% is veeeery loud",
         markers: [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100],
+        stickToMarkers: false,
         default: 10,
     },
 });

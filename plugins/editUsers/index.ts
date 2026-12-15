@@ -306,9 +306,9 @@ const settings = definePluginSettings({
             if (/^\d{1,20}$/.test(selectedId)) {
                 children.push(
                     { type: "input", id: "eu-name", value: current.username ?? "", placeholder: "Display Name override", action: "set-username" },
-                    { type: "input", id: "eu-color", value: current.usernameColor ? `#${current.usernameColor}` : "", placeholder: "Username Colour (#rrggbb)", action: "set-color" },
+                    { type: "color", id: "eu-color", value: current.usernameColor ? `#${current.usernameColor}` : "", placeholder: "Username Colour (#rrggbb)", action: "set-color" },
                     { type: "input", id: "eu-pronouns", value: current.pronouns ?? "", placeholder: "Pronouns override", action: "set-pronouns" },
-                    { type: "input", id: "eu-banner-color", value: current.bannerColor ? `#${current.bannerColor}` : "", placeholder: "Banner Colour (#rrggbb)", action: "set-banner-color" },
+                    { type: "color", id: "eu-banner-color", value: current.bannerColor ? `#${current.bannerColor}` : "", placeholder: "Banner Colour (#rrggbb)", action: "set-banner-color" },
                     { type: "input", id: "eu-avatar-url", value: current.avatarUrl ?? "", placeholder: "Optional Avatar URL (https://...)", action: "set-avatar-url" },
                     { type: "input", id: "eu-banner-url", value: current.bannerUrl ?? "", placeholder: "Optional Banner URL (https://...)", action: "set-banner-url" },
                     {

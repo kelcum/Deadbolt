@@ -372,7 +372,7 @@ const settings = definePluginSettings({
     switchToExistingTab: { type: OptionType.BOOLEAN, description: "Switch to tab if it already exists for the channel you're navigating to", default: false, restartNeeded: false },
     createNewTabIfNotExists: { type: OptionType.BOOLEAN, description: "Create a new tab if one doesn't exist for the channel you're navigating to", default: false, restartNeeded: false },
     enableRapidNavigation: { type: OptionType.BOOLEAN, description: "Enable rapid navigation behavior - quickly navigating between channels will replace the current tab instead of creating new ones", default: false, restartNeeded: false },
-    rapidNavigationThreshold: { type: OptionType.SLIDER, description: "Time window (in seconds) for rapid navigation. Within this time, new channels replace the current tab instead of creating new ones.", markers: [1, 2, 3, 5, 10, 20, 30, 40, 50, 60], default: 3 },
+    rapidNavigationThreshold: { type: OptionType.SLIDER, description: "Time window (in seconds) for rapid navigation. Within this time, new channels replace the current tab instead of creating new ones.", markers: [1, 2, 3, 5, 10, 20, 30, 40, 50, 60], default: 3, stickToMarkers: false },
     tabBarPosition: {
         type: OptionType.SELECT,
         description: "Where to show the tab bar.",

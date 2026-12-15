@@ -230,7 +230,7 @@ const settings = definePluginSettings({
                                 ],
                             },
                             { type: "text", text: "Volume", weight: 600 },
-                            { type: "input", id: `volume:${type.id}`, value: String(override.volume), action: `volume:${type.id}` },
+                            { type: "slider", id: `volume:${type.id}`, value: override.volume, markers: [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100], stickToMarkers: false, action: `volume:${type.id}` },
                             { type: "text", text: "Sound Source", weight: 600 },
                             {
                                 type: "select",

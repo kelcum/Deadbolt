@@ -106,12 +106,14 @@ const settings = definePluginSettings({
         description: "Narrator Volume",
         default: 1,
         markers: [0, 0.25, 0.5, 0.75, 1],
+        stickToMarkers: false,
     },
     rate: {
         type: OptionType.SLIDER,
         description: "Narrator Speed",
         default: 1,
         markers: [0.1, 0.5, 1, 2, 5, 10],
+        stickToMarkers: false,
     },
     sayOwnName: {
         description: "Say own name",

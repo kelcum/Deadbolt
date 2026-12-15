@@ -245,6 +245,7 @@ const settings = definePluginSettings({
         type: OptionType.SLIDER,
         description: "Background opacity",
         markers: [0, 20, 40, 60, 80, 100],
+        stickToMarkers: false,
         default: 100,
         onChange(value: number) {
             void loadAndApplyTheme({ bgOpacity: value });

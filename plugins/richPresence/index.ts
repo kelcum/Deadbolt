@@ -809,6 +809,14 @@ function renderTabFields(tab: ServiceKey): Equicord.UiNode[] {
             { type: "select", id: `rpc-sel-${String(key)}`, value: String(s[key] ?? options[0]?.value ?? ""), options, action: `sel:${String(key)}` },
         ],
     });
+    const slider = (key: keyof typeof settings.store, label: string, markers: readonly number[]): Equicord.UiNode => ({
+        type: "stack",
+        gap: 4,
+        children: [
+            { type: "text", text: label, size: 12, color: "muted" },
+            { type: "slider", id: `rpc-sel-${String(key)}`, value: Number(s[key]), markers, action: `sel:${String(key)}` },
+        ],
+    });
 
     switch (tab) {
         case "abs":
@@ -884,15 +892,7 @@ function renderTabFields(tab: ServiceKey): Equicord.UiNode[] {
         case "gr":
             return [
                 toggle("gr_enabled", "Enable Gensokyo Radio", "Discord rich presence for Gensokyo Radio."),
-                select("gr_refreshInterval", "Refresh Interval (seconds)", [
-                    { label: "1s", value: "1" },
-                    { label: "2s", value: "2" },
-                    { label: "2.5s", value: "2.5" },
-                    { label: "3s", value: "3" },
-                    { label: "5s", value: "5" },
-                    { label: "10s", value: "10" },
-                    { label: "15s", value: "15" },
-                ]),
+                slider("gr_refreshInterval", "Refresh Interval (seconds)", [1, 2, 2.5, 3, 5, 10, 15]),
             ];
         case "nd":
             return [
@@ -923,13 +923,7 @@ function renderTabFields(tab: ServiceKey): Equicord.UiNode[] {
                 textInput("nd_detailsString", "Details Format", "{song}"),
                 textInput("nd_stateString", "State Format", "{artist}"),
                 textInput("nd_largeTextString", "Large Text Format", "{album}"),
-                select("nd_refreshInterval", "Refresh Interval (seconds)", [
-                    { label: "1s", value: "1" },
-                    { label: "2s", value: "2" },
-                    { label: "5s", value: "5" },
-                    { label: "10s", value: "10" },
-                    { label: "15s", value: "15" },
-                ]),
+                slider("nd_refreshInterval", "Refresh Interval (seconds)", [1, 2, 5, 10, 15]),
                 toggle("nd_showAlbum", "Show Album"),
                 toggle("nd_showSmallImage", "Show Small Image"),
                 toggle("nd_hideOnPause", "Hide On Pause"),

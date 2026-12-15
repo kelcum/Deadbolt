@@ -12,6 +12,7 @@ const settings = definePluginSettings({
         description: "Minutes of inactivity before restarting (when not in VC)",
         type: OptionType.SLIDER,
         markers: [5, 10, 15, 30, 60, 120],
+        stickToMarkers: false,
         default: 30,
     },
 });

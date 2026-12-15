@@ -126,6 +126,7 @@ const settings = definePluginSettings({
         description: "Zoom of the lens",
         type: OptionType.SLIDER,
         markers: ZOOM_MARKERS,
+        stickToMarkers: false,
         default: 2,
         onChange() {
             sessionZoom = null;
@@ -136,6 +137,7 @@ const settings = definePluginSettings({
         description: "Radius / Size of the lens",
         type: OptionType.SLIDER,
         markers: SIZE_MARKERS,
+        stickToMarkers: false,
         default: 100,
         onChange() {
             sessionSize = null;
@@ -146,6 +148,7 @@ const settings = definePluginSettings({
         description: "How fast the zoom / lens size changes",
         type: OptionType.SLIDER,
         markers: SPEED_MARKERS,
+        stickToMarkers: false,
         default: 0.5,
         onChange: refreshMenuLabels,
     },

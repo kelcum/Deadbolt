@@ -237,6 +237,7 @@ const settings = definePluginSettings({
         type: OptionType.SLIDER,
         description: "Volume of song previews when played",
         markers: [0, 25, 50, 100],
+        stickToMarkers: false,
         default: 100,
         onChange() {
             if (activePlayer) activePlayer.volume = effectivePreviewVolume();

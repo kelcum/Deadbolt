@@ -117,7 +117,7 @@ const settings = definePluginSettings({
                         children: [
                             { type: "input", id: "uh-pat", value: draftPattern, placeholder: "*.example.com", action: "draftPattern" },
                             { type: "input", id: "uh-lbl", value: draftLabel, placeholder: "Optional badge label", action: "draftLabel" },
-                            { type: "input", id: "uh-col", value: draftColor, placeholder: DEFAULT_COLOR, action: "draftColor" },
+                            { type: "color", id: "uh-col", value: draftColor, placeholder: DEFAULT_COLOR, action: "draftColor" },
                             { type: "button", id: "uh-add", label: "Add New", icon: "icons/PlusSmall.svg", variant: "primary", size: "small", action: "add" },
                         ],
                     },

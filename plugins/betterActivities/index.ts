@@ -13,6 +13,7 @@ const settings = definePluginSettings({
         type: OptionType.SLIDER,
         description: "Size of the activity icons",
         markers: [10, 15, 20],
+        stickToMarkers: false,
         default: 15,
     },
     specialFirst: {

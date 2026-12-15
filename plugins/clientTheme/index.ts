@@ -162,7 +162,7 @@ const settings = definePluginSettings({
             const children: Equicord.UiNode[] = [
                 { type: "heading", title: "Theme Color", description: "Add a color to your Discord client theme" },
                 {
-                    type: "input",
+                    type: "color",
                     id: "client-theme-color",
                     value: `#${currentHex}`,
                     placeholder: `#${DEFAULT_COLOR}`,

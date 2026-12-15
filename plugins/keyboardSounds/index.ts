@@ -76,6 +76,7 @@ const settings = definePluginSettings({
         description: "Volume of the keyboard sounds.",
         type: OptionType.SLIDER,
         markers: [0, 25, 50, 75, 100],
+        stickToMarkers: false,
         default: 100,
         onChange(value) {
             assignSounds(value, settings.store.soundPack);

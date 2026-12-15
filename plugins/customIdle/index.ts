@@ -11,6 +11,7 @@ const settings = definePluginSettings({
         description: "Minutes before Discord goes idle (0 to disable auto-idle)",
         type: OptionType.SLIDER,
         markers: [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60],
+        stickToMarkers: false,
         default: 10,
         restartNeeded: true,
     },

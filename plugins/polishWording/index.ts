@@ -37,6 +37,7 @@ const settings = definePluginSettings({
         type: OptionType.SLIDER,
         description: "Percent period frequency (this majorly annoys some people).",
         markers: [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100],
+        stickToMarkers: false,
         default: 100,
     },
 });
