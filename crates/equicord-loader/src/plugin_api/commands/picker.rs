@@ -16,8 +16,10 @@ use crate::log;
 use crate::plugin_api::commands;
 use crate::utils::arguments;
 use crate::utils::arm64::{self, Ins};
+use crate::utils::flow;
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image};
+use crate::utils::ops::{self, Op, Operand};
 
 const BUILT_IN_STRIDE: usize = 0x58;
 const COMMAND_SIZES: [usize; 2] = [0x238, 0xa0];
@@ -446,95 +448,35 @@ fn is_built_in_entry(image: &Image, addr: usize) -> bool {
             .all(|&b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
-#[allow(clippy::type_complexity)]
-fn decode_func_arm64(image: &Image, func: usize) -> Option<((usize, usize), Vec<(usize, Ins)>)> {
-    let (from, to) = image.function_bounds(func)?;
-    if from != func || to <= from || to - from > 0x20_000 {
-        return None;
-    }
-    let bytes = image.read(from, to - from)?;
-    let words = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .enumerate()
-        .map(|(i, chunk)| {
-            let at = from + i * 4;
-            (at, arm64::decode(u32::from_le_bytes(*chunk), at))
-        })
-        .collect();
-    Some(((from, to), words))
-}
-
-fn collectors_arm64(image: &Image, table_start: usize, span: usize) -> Vec<usize> {
-    let mut collectors = Vec::new();
-    for site in image.lea_refs(table_start) {
-        let Some((from, to)) = image.function_bounds(site) else {
-            continue;
-        };
-        let scan_end = (site + 0x70).min(to);
-        let Some(bytes) = image.read(site, scan_end - site) else {
-            continue;
-        };
-        let words: Vec<(usize, Ins)> = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .map(|(i, chunk)| {
-                let at = site + i * 4;
-                (at, arm64::decode(u32::from_le_bytes(*chunk), at))
-            })
-            .collect();
-        let Some(span_idx) = words
-            .iter()
-            .position(|&(_, ins)| matches!(ins, Ins::Add { imm, .. } if imm as usize == span))
-        else {
-            continue;
-        };
-        let first_bl = words[span_idx + 1..].iter().find_map(|&(_, ins)| match ins {
-            Ins::Bl(target) if !(from..to).contains(&target) => Some(target),
-            _ => None,
-        });
-        if let Some(target) = first_bl
-            && let Some(((_, _), cwords)) = decode_func_arm64(image, target)
-        {
-            let has_stride = cwords
-                .iter()
-                .any(|&(_, ci)| matches!(ci, Ins::Add { imm, .. } if imm as usize == BUILT_IN_STRIDE));
-            let has_cmd_size = cwords
-                .iter()
-                .any(|&(_, ci)| matches!(ci, Ins::Mov { imm, .. } if COMMAND_SIZES.contains(&(imm as usize))));
-            if has_stride && has_cmd_size {
-                collectors.push(target);
-            }
-        }
-    }
-    collectors
-}
-
-fn collectors_x86(image: &Image, table_start: usize, table_end: usize) -> Vec<usize> {
-    let ends = image.lea_refs(table_end);
+fn collectors(image: &Image, table_start: usize, table_end: usize) -> Vec<usize> {
     image
         .lea_refs(table_start)
         .into_iter()
         .filter_map(|site| {
             let (from, to) = image.function_bounds(site)?;
-            if !ends.iter().any(|end| (from..to).contains(end)) {
+            if !flow::addresses(image, from, to)
+                .iter()
+                .any(|&(_, target)| target == table_end)
+            {
                 return None;
             }
             let (_, target) = image
                 .branches(site, to, Callees::CODE_CALLS)
                 .into_iter()
                 .find(|(_, target)| !(from..to).contains(target))?;
-            let (start, end) = image.function_bounds(target).filter(|&(start, _)| start == target)?;
+            let (start, end) = image
+                .function_bounds(target)
+                .filter(|&(start, end)| start == target && end - start <= 0x20_000)?;
             let (mut stride, mut command_size) = (false, false);
-            for ins in Decoder::with_ip(64, image.read(start, end - start)?, start as u64, DecoderOptions::NONE) {
-                let imm = ins.try_immediate(1).ok();
-                stride |= imm == Some(BUILT_IN_STRIDE as u64)
-                    || ins.mnemonic() == Mnemonic::Lea && ins.memory_displacement64() == BUILT_IN_STRIDE as u64;
-                command_size |=
-                    ins.mnemonic() == Mnemonic::Mov && imm.is_some_and(|imm| COMMAND_SIZES.contains(&(imm as usize)));
+            for insn in ops::code(image, start, end) {
+                match insn.op {
+                    Op::Add { imm, .. } => stride |= imm == BUILT_IN_STRIDE as i64,
+                    Op::Immediate { value, .. } => command_size |= COMMAND_SIZES.contains(&(value as usize)),
+                    Op::Store {
+                        src: Operand::Imm(imm), ..
+                    } => command_size |= COMMAND_SIZES.contains(&(imm as usize)),
+                    _ => {}
+                }
             }
             (stride && command_size).then_some(target)
         })
@@ -582,16 +524,15 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
         }
 
         // 3. Find callers referencing table_start that compute `table_start + span` and call `collect_built_in_commands`.
-        let collectors = if image.arm64 {
-            collectors_arm64(image, table_start, span)
-        } else {
-            collectors_x86(image, table_start, table_end)
-        };
-        found.extend(collectors.into_iter().map(|collect_fn| Targets {
-            table_start,
-            table_end,
-            collect_fn,
-        }));
+        found.extend(
+            collectors(image, table_start, table_end)
+                .into_iter()
+                .map(|collect_fn| Targets {
+                    table_start,
+                    table_end,
+                    collect_fn,
+                }),
+        );
     }
     found.sort_unstable_by_key(|targets| targets.collect_fn);
     found.dedup();

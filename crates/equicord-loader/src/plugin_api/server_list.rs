@@ -20,6 +20,7 @@ use crate::components::plugin_modal::{RED, parse_color};
 use crate::utils::arguments;
 use crate::utils::arm64::{self, Addressing, Ins};
 use crate::utils::image::{Image, Survivors};
+use crate::utils::ops::{self, Op, Target};
 
 static ITEM_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ADD_TRAMP: AtomicUsize = AtomicUsize::new(0);
@@ -223,29 +224,14 @@ fn list(image: &Image) -> Result<List, String> {
         .functions_at_column(STATE, 28)
         .into_iter()
         .filter(|&(start, end)| {
-            let Some(code) = image.read(start, end - start) else {
-                return false;
-            };
-            let calls: Vec<Option<usize>> = if image.arm64 {
-                code.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .enumerate()
-                    .filter_map(
-                        |(i, word)| match arm64::decode(u32::from_le_bytes(*word), start + i * 4) {
-                            Ins::Bl(target) => Some(Some(target)),
-                            Ins::Blr(_) => Some(None),
-                            _ => None,
-                        },
-                    )
-                    .collect()
-            } else {
-                Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE)
-                    .into_iter()
-                    .filter(|ins| ins.mnemonic() == Mnemonic::Call)
-                    .map(|ins| (ins.op0_kind() == OpKind::NearBranch64).then(|| ins.near_branch_target() as usize))
-                    .collect()
-            };
+            let calls: Vec<Option<usize>> = ops::code(image, start, end)
+                .into_iter()
+                .filter_map(|insn| match insn.op {
+                    Op::Call(Target::Direct(target)) => Some(Some(target)),
+                    Op::Call(_) => Some(None),
+                    _ => None,
+                })
+                .collect();
             // Remeasure clears the measured heights first, the other rebuild callers do not.
             calls.iter().position(|&target| target == Some(rebuild)) == Some(1)
         })
