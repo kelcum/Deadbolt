@@ -10,49 +10,49 @@ use crate::utils::{
 
 const SLOT: usize = size_of::<usize>();
 const ACCESS_STRIDE: usize = 40;
-const SNAPSHOT_END: usize = 0x50;
 
 #[derive(Clone, Copy)]
 pub(super) struct Accesses {
     rendered: usize,
     next: usize,
     field: usize,
+    end: usize,
 }
 
 impl Accesses {
     pub(super) fn prepaint(image: &Image, entry: usize, frame_step: usize) -> Option<Self> {
-        let field = 0x28;
-        let rendered = if image.arm64 {
+        let (rendered, field, end) = if image.arm64 {
             let (start, end) = image.function_bounds(entry)?;
             let code = locate::decode_arm64(image, start, end.checked_sub(start)?).ok()?;
-            arm_accesses(&code, 1, 2, field, frame_step)?
+            arm_accesses(&code, 1, 2, frame_step)?
         } else {
             let code = x64_function(image, entry)?;
             let ([_, window, range, ..], _) = locate::abi(image);
-            x64_accesses(&code, window, range, field, frame_step)?
+            x64_accesses(&code, window, range, frame_step)?
         };
         Some(Self {
             rendered,
             next: rendered.checked_add(frame_step)?,
             field,
+            end,
         })
     }
 
     pub(super) fn paint(image: &Image, entry: usize, frame_step: usize) -> Option<Self> {
-        let field = 0x20;
-        let rendered = if image.arm64 {
+        let (rendered, field, end) = if image.arm64 {
             let (start, end) = image.function_bounds(entry)?;
             let code = locate::decode_arm64(image, start, end.checked_sub(start)?).ok()?;
-            arm_paint_accesses(&code, field, frame_step)?
+            arm_paint_accesses(&code, frame_step)?
         } else {
             let code = x64_function(image, entry)?;
             let ([window, range, ..], _) = locate::abi(image);
-            x64_accesses(&code, window, range, field, frame_step)?
+            x64_accesses(&code, window, range, frame_step)?
         };
         Some(Self {
             rendered,
             next: rendered.checked_add(frame_step)?,
             field,
+            end,
         })
     }
 
@@ -67,7 +67,7 @@ impl Accesses {
         unsafe {
             let range = range as *const u8;
             let start = range.add(self.field).cast::<usize>().read_unaligned();
-            let end = range.add(SNAPSHOT_END + self.field).cast::<usize>().read_unaligned();
+            let end = range.add(self.end).cast::<usize>().read_unaligned();
             (start <= end && end <= access_len(window, self.rendered)?).then_some(ReplayAccesses {
                 source: start..end,
                 destination: self.len(window)?,
@@ -112,7 +112,8 @@ impl ReplayAccesses {
     }
 }
 
-fn x64_accesses(code: &[Instruction], window: Register, range: Register, field: usize, step: usize) -> Option<usize> {
+// The range holds two index snapshots, so a log offset lies inside the first.
+fn x64_accesses(code: &[Instruction], window: Register, range: Register, step: usize) -> Option<(usize, usize, usize)> {
     let saved = |arg| {
         code.iter().take(24).find_map(|ins| {
             (ins.mnemonic() == Mnemonic::Mov && ins.op0_register().is_gpr64() && ins.op1_register() == arg)
@@ -156,11 +157,12 @@ fn x64_accesses(code: &[Instruction], window: Register, range: Register, field: 
         }
         let start = from.op0_register();
         let end = to.op0_register();
+        let field = read(from, base)?;
+        let snapshot = read(to, base)?;
         if from.mnemonic() != Mnemonic::Mov
             || to.mnemonic() != Mnemonic::Mov
             || len.mnemonic() != Mnemonic::Mov
-            || read(from, base) != Some(field)
-            || read(to, base) != Some(SNAPSHOT_END + field)
+            || snapshot.checked_sub(field)? <= field
             || copy.mnemonic() != Mnemonic::Mov
             || copy.op1_register() != end
             || sub.mnemonic() != Mnemonic::Sub
@@ -220,19 +222,19 @@ fn x64_accesses(code: &[Instruction], window: Register, range: Register, field: 
                     && ins.memory_displacement64() as usize == next
                     && ins.memory_size().size() == SLOT
             })
-            .then_some(rendered)
+            .then_some((rendered, field, snapshot))
     });
     matches.next().filter(|_| matches.next().is_none())
 }
 
-fn arm_accesses(code: &[(usize, Ins)], window: u8, range: u8, field: usize, step: usize) -> Option<usize> {
+fn arm_accesses(code: &[(usize, Ins)], window: u8, range: u8, step: usize) -> Option<(usize, usize, usize)> {
     let window = code.iter().take(18).find_map(|&(_, op)| match op {
         Ins::MovReg { rd: rd @ 19..=28, rm } if rm == window => Some(rd),
         _ => None,
     })?;
-    let saved_field = |wanted: usize| {
+    let saved_field = |slot: i64| {
         code.iter().enumerate().take(56).find_map(|(at, &(_, op))| {
-            let src = match op {
+            let loaded = match op {
                 Ins::Load {
                     rt,
                     rn,
@@ -240,42 +242,30 @@ fn arm_accesses(code: &[(usize, Ins)], window: u8, range: u8, field: usize, step
                     size: 8,
                     mode: Addressing::Offset,
                     simd: false,
-                } if rn == range && offset as usize == wanted => rt,
+                } if rn == range => [Some((rt, offset)), None],
                 Ins::LoadPair {
                     rt,
-                    rn,
-                    offset,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                    ..
-                } if rn == range && offset as usize == wanted => rt,
-                Ins::LoadPair {
                     rt2,
                     rn,
                     offset,
                     size: 8,
                     mode: Addressing::Offset,
                     simd: false,
-                    ..
-                } if rn == range && offset as usize + SLOT == wanted => rt2,
+                } if rn == range => [Some((rt, offset)), Some((rt2, offset + SLOT as i64))],
                 _ => return None,
             };
-            code[at + 1..].iter().take(3).find_map(|&(_, op)| match op {
-                Ins::Store {
-                    rt,
-                    rn: 31,
-                    offset,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                } if rt == src => Some(offset),
-                _ => None,
+            loaded.into_iter().flatten().find_map(|(src, offset)| {
+                code[at + 1..]
+                    .iter()
+                    .take(3)
+                    .any(|&(_, op)| {
+                        matches!(op, Ins::Store { rt, rn: 31, offset: stored, size: 8, mode: Addressing::Offset, simd: false }
+                            if rt == src && stored == slot)
+                    })
+                    .then(|| usize::try_from(offset).ok())?
             })
         })
     };
-    let begin = saved_field(field);
-    let end = saved_field(field + SNAPSHOT_END);
     let copies: Vec<u8> = code
         .iter()
         .take(18)
@@ -348,17 +338,33 @@ fn arm_accesses(code: &[(usize, Ins)], window: u8, range: u8, field: usize, step
             } if rt == length && rn == window => Some(offset),
             _ => None,
         })?;
-        let snapshot = |register, wanted: usize| {
-            before.iter().any(|&(_, op)| {
-                matches!(op, Ins::Load { rt, rn, offset, size: 8, mode: Addressing::Offset, simd: false }
-                    if rt == register && copies.contains(&rn) && offset as usize == wanted)
+        let snapshot = |register| {
+            before.iter().find_map(|&(_, op)| match op {
+                Ins::Load {
+                    rt,
+                    rn,
+                    offset,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                } if rt == register && copies.contains(&rn) => usize::try_from(offset).ok(),
+                _ => None,
             })
         };
-        let spilled = before.iter().any(|&(_, op)| {
-            matches!(op, Ins::LoadPair { rt, rt2, rn: 31, offset, size: 8, mode: Addressing::Offset, simd: false }
-                if rt == last && rt2 == first && Some(offset) == end && Some(offset + SLOT as i64) == begin)
+        let spilled = before.iter().find_map(|&(_, op)| match op {
+            Ins::LoadPair {
+                rt,
+                rt2,
+                rn: 31,
+                offset,
+                size: 8,
+                mode: Addressing::Offset,
+                simd: false,
+            } if rt == last && rt2 == first => Some((saved_field(offset + SLOT as i64)?, saved_field(offset)?)),
+            _ => None,
         });
-        if !(spilled || snapshot(first, field) && snapshot(last, field + SNAPSHOT_END))
+        let (field, snapshot) = spilled.or_else(|| Some((snapshot(first)?, snapshot(last)?)))?;
+        if snapshot.checked_sub(field)? <= field
             || last != end_check
             || reversed != past_end
             || base != window
@@ -369,11 +375,13 @@ fn arm_accesses(code: &[(usize, Ins)], window: u8, range: u8, field: usize, step
         let rendered = usize::try_from(rendered).ok()?;
         let next = rendered.checked_add(step)?;
         let tail = &code[at + 5..];
-        if !tail.iter().take(18).any(|&(_, op)| {
-            matches!(op,
+        if !arm_divides_by_stride(tail)
+            || !tail.iter().take(18).any(|&(_, op)| {
+                matches!(op,
             Ins::Load { rn, offset, size: 8, mode: Addressing::Offset, simd: false, .. }
             if rn == window && offset as usize == next)
-        }) {
+            })
+        {
             return None;
         }
         tail.iter()
@@ -383,12 +391,12 @@ fn arm_accesses(code: &[(usize, Ins)], window: u8, range: u8, field: usize, step
             Ins::Store { rn, offset, size: 8, mode: Addressing::Offset, simd: false, .. }
             if rn == window && offset as usize == next)
             })
-            .then_some(rendered)
+            .then_some((rendered, field, snapshot))
     });
     matches.next().filter(|_| matches.next().is_none())
 }
 
-fn arm_paint_accesses(code: &[(usize, Ins)], field: usize, step: usize) -> Option<usize> {
+fn arm_paint_accesses(code: &[(usize, Ins)], step: usize) -> Option<(usize, usize, usize)> {
     let saved = |arg| {
         code.iter().take(26).find_map(|&(_, op)| match op {
             Ins::MovReg { rd: rd @ 19..=28, rm } if rm == arg => Some(rd),
@@ -416,8 +424,7 @@ fn arm_paint_accesses(code: &[(usize, Ins)], field: usize, step: usize) -> Optio
         let (last, end) = read(to, range)?;
         let (_, rendered) = read(len, window)?;
         let (_, data) = read(pointer, window)?;
-        if begin != field
-            || end != SNAPSHOT_END + field
+        if end.checked_sub(begin)? <= begin
             || data.checked_add(SLOT)? != rendered
             || !matches!(sub, Ins::AddReg { rn, rm, sub: true, flags: true, .. } if rn == last && rm == first)
             || !matches!(branch, Ins::BCond { cond: 8, .. })
@@ -426,10 +433,11 @@ fn arm_paint_accesses(code: &[(usize, Ins)], field: usize, step: usize) -> Optio
         }
         let next = rendered.checked_add(step)?;
         let tail = &code[at + 7..];
-        if !tail
-            .iter()
-            .take(12)
-            .any(|&(_, op)| read(op, window).is_some_and(|(_, offset)| offset == next))
+        if !arm_divides_by_stride(tail)
+            || !tail
+                .iter()
+                .take(12)
+                .any(|&(_, op)| read(op, window).is_some_and(|(_, offset)| offset == next))
         {
             return None;
         }
@@ -440,9 +448,18 @@ fn arm_paint_accesses(code: &[(usize, Ins)], field: usize, step: usize) -> Optio
             Ins::Store { rn, offset, size: 8, mode: Addressing::Offset, simd: false, .. }
             if rn == window && offset as usize == next)
             })
-            .then_some(rendered)
+            .then_some((rendered, begin, end))
     });
     matches.next().filter(|_| matches.next().is_none())
+}
+
+// Dividing the byte span by the stride multiplies by the inverse of its odd part.
+fn arm_divides_by_stride(code: &[(usize, Ins)]) -> bool {
+    let odd = (ACCESS_STRIDE >> ACCESS_STRIDE.trailing_zeros()) as u64;
+    code.windows(2).take(8).any(|ops| {
+        matches!(*ops, [(_, Ins::Mov { rd, imm }), (_, Ins::Movk { rd: patched, imm: low, shift: 0 })]
+            if rd == patched && (imm & !0xffff | u64::from(low)).wrapping_mul(odd) == 1)
+    })
 }
 
 #[test]
