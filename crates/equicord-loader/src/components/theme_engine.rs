@@ -10,18 +10,21 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic};
 
 use crate::api::{settings_model, styles};
 use crate::components::gpui::{self, Gpui};
 use crate::plugin_api::notifications::card;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
+use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Follow, Image, Own, X86Jumps, X86Rule};
+use crate::utils::ops::{self, Op, Reg};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThemeLayout {
@@ -346,7 +349,7 @@ fn locate_wrapper(image: &Image, getter: usize) -> Result<Option<(usize, usize)>
         .callers(getter)
         .into_iter()
         .filter_map(|site| image.function_start(site))
-        .filter(|&wrapper| !image.arm64 || image.function_bounds(wrapper).is_some_and(|(s, e)| e - s > 4))
+        .filter(|&wrapper| image.function_bounds(wrapper).is_some_and(|(s, e)| e - s > 4))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .map(|wrapper| (wrapper, image.callers(wrapper).len()))
@@ -368,39 +371,13 @@ fn locate_wrapper(image: &Image, getter: usize) -> Result<Option<(usize, usize)>
 }
 
 fn extract_palette_offset(image: &Image, (bs, be): (usize, usize)) -> Option<usize> {
-    if image.arm64 {
-        return decode_arm64_insns(image, (bs, be)).into_iter().find_map(|ins| {
-            let crate::utils::arm64::Ins::Add {
-                rd: 0,
-                rn,
-                imm,
-                flags: false,
-            } = ins
-            else {
-                return None;
-            };
-            if rn == 31 || imm <= 0 {
-                return None;
-            }
-            let off = imm as usize;
-            ((0x10..=0x200).contains(&off) && off.is_multiple_of(8)).then_some(off)
-        });
-    }
-    decode_x86(image, (bs, be)).into_iter().find_map(|ins| {
-        if ins.mnemonic() == Mnemonic::Add && ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::RAX
+    flow::walk(image, bs, be, |insn, state| match insn.op {
+        Op::Add { dst: Reg(0), src, imm }
+            if (0x10..=0x200).contains(&imm) && imm % 8 == 0 && !matches!(state.value(src), Value::Stack(_)) =>
         {
-            let imm = ins.try_immediate(1).ok()? as usize;
-            return ((0x10..=0x200).contains(&imm) && imm.is_multiple_of(8)).then_some(imm);
+            ControlFlow::Break(imm as usize)
         }
-        if ins.mnemonic() == Mnemonic::Lea
-            && ins.op0_register() == Register::RAX
-            && !ins.is_ip_rel_memory_operand()
-            && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
-        {
-            let disp = ins.memory_displacement64() as usize;
-            return ((0x10..=0x200).contains(&disp) && disp.is_multiple_of(8)).then_some(disp);
-        }
-        None
+        _ => ControlFlow::Continue(()),
     })
 }
 
@@ -448,26 +425,17 @@ fn extract_palette_size(
 ) -> Option<usize> {
     let fits =
         |sz: usize| (0x800..=0x2000).contains(&sz) && sz.is_multiple_of(4) && palette_offset + sz <= static_theme_size;
-    if image.arm64 {
-        return decode_arm64_insns(image, (ms, me))
-            .into_iter()
-            .filter_map(|ins| match ins {
-                crate::utils::arm64::Ins::Store { offset, size: 4, .. } if offset > 0 => {
-                    Some(offset as usize + 4).filter(|&sz| fits(sz))
-                }
-                _ => None,
-            })
-            .max();
-    }
-    decode_x86(image, (ms, me))
+    ops::code(image, ms, me)
         .into_iter()
-        .filter(|ins| {
-            ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_kind() == OpKind::Memory
-                && !matches!(ins.memory_base(), Register::RSP | Register::RBP)
+        .filter_map(|insn| match insn.op {
+            Op::Store {
+                pair: None,
+                mem,
+                size: 4,
+                ..
+            } if mem.offset > 0 => Some(mem.offset as usize + 4).filter(|&sz| fits(sz)),
+            _ => None,
         })
-        .map(|ins| ins.memory_displacement64() as usize + 4)
-        .filter(|&sz| fits(sz))
         .max()
 }
 
@@ -1312,31 +1280,29 @@ pub fn locate_root_render(image: &Image) -> Result<usize, String> {
         .collect();
     let near = |site: usize, name: usize| site.abs_diff(name) <= 0x40;
     let mut found = BTreeSet::new();
-    if image.arm64 {
-        found.extend(renders.into_iter().filter(|&render| {
-            image
-                .lea_refs(render)
-                .iter()
-                .any(|&site| names.iter().any(|&name| near(site, name)))
-        }));
-    } else {
-        for &name in &names {
-            let Some(start) = image.function_start(name) else {
-                continue;
+    for &name in &names {
+        let Some(start) = image.function_start(name) else {
+            continue;
+        };
+        flow::walk::<()>(image, start, name + 0x40, |insn, state| {
+            // Windows takes the pointer with a lea, Linux loads it from a GOT slot.
+            let target = match insn.op {
+                Op::Address { target, .. } => Some(target),
+                Op::Add { src, imm, .. } => match state.value(src) {
+                    Value::Address(page) => Some(page.wrapping_add(imm as usize)),
+                    _ => None,
+                },
+                Op::Load { mem, .. } => match state.load(mem, 0, 8) {
+                    Value::Static(slot) => image.read_uint(slot, 8),
+                    _ => None,
+                },
+                _ => None,
             };
-            for ins in decode_x86(image, (start, name + 0x40)) {
-                if !near(ins.ip() as usize, name) || !ins.is_ip_rel_memory_operand() {
-                    continue;
-                }
-                // Windows takes the pointer with a lea, Linux loads it from a GOT slot.
-                let target = ins.memory_displacement64() as usize;
-                let target = match ins.mnemonic() {
-                    Mnemonic::Mov => image.read_uint(target, 8),
-                    _ => Some(target),
-                };
+            if near(insn.at, name) {
                 found.extend(target.filter(|target| renders.contains(target)));
             }
-        }
+            ControlFlow::Continue(())
+        });
     }
     match found.into_iter().collect::<Vec<_>>()[..] {
         [render] => Ok(render),
