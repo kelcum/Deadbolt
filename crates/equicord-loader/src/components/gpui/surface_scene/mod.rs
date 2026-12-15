@@ -22,6 +22,7 @@ struct Replay {
     entry: usize,
     operations: usize,
     operation_size: usize,
+    rendered_scene: usize,
     next_scene: usize,
     window_reuse: usize,
 }
@@ -37,11 +38,12 @@ impl Replay {
         } else {
             x64_operations(image, entry)?
         };
-        let (next_scene, window_reuse) = next_window_scene(image, entry)?;
+        let ((next_scene, rendered_scene), window_reuse) = next_window_scene(image, entry)?;
         Some(Self {
             entry,
             operations,
             operation_size,
+            rendered_scene,
             next_scene,
             window_reuse,
         })
@@ -71,7 +73,7 @@ impl Replay {
     }
 }
 
-fn next_window_scene(image: &Image, replay: usize) -> Option<(usize, usize)> {
+fn next_window_scene(image: &Image, replay: usize) -> Option<((usize, usize), usize)> {
     // Window::reuse_paint checks the cached range before forwarding it to
     // Scene::replay. Its previous and next Scene are distinct fields.
     let bounds = locate::gpui_functions_at_column(image, "window.rs", 56);
@@ -89,7 +91,7 @@ fn next_window_scene(image: &Image, replay: usize) -> Option<(usize, usize)> {
     scenes.next().filter(|_| scenes.next().is_none())
 }
 
-fn x64_window_scene(image: &Image, start: usize, replay: usize) -> Option<usize> {
+fn x64_window_scene(image: &Image, start: usize, replay: usize) -> Option<(usize, usize)> {
     let code = x64_function(image, start)?;
     let (args, _) = locate::abi(image);
     let mut calls = code
@@ -118,17 +120,20 @@ fn x64_window_scene(image: &Image, start: usize, replay: usize) -> Option<usize>
         ins.op0_register() == previous
             && ((ins.mnemonic() == Mnemonic::Lea
                 && ins.memory_base() == window
-                && ins.memory_index() == iced_x86::Register::None
-                && ins.memory_displacement64() == 16)
+                && ins.memory_index() == iced_x86::Register::None)
                 || (ins.mnemonic() == Mnemonic::Add
                     && window == previous
-                    && ins.op1_kind() == OpKind::Immediate8to64
-                    && ins.immediate8to64() == 16))
+                    && matches!(ins.op1_kind(), OpKind::Immediate8to64 | OpKind::Immediate32to64)))
     })?;
-    (offset > 16 && previous_address.ip() != next_address.ip()).then_some(offset)
+    let rendered = if previous_address.mnemonic() == Mnemonic::Lea {
+        previous_address.memory_displacement64() as usize
+    } else {
+        previous_address.immediate(1) as usize
+    };
+    (offset > rendered && previous_address.ip() != next_address.ip()).then_some((offset, rendered))
 }
 
-fn arm64_window_scene(image: &Image, start: usize, end: usize, replay: usize) -> Option<usize> {
+fn arm64_window_scene(image: &Image, start: usize, end: usize, replay: usize) -> Option<(usize, usize)> {
     let code = locate::decode_arm64(image, start, end.checked_sub(start)?).ok()?;
     let mut scenes = code.windows(3).filter_map(|pair| match pair {
         [
@@ -146,13 +151,16 @@ fn arm64_window_scene(image: &Image, start: usize, end: usize, replay: usize) ->
                 Ins::Add {
                     rd: 3,
                     rn: previous,
-                    imm: 16,
+                    imm: rendered,
                     flags: false,
                 },
             ),
             (pc, Ins::Bl(target)),
-        ] if source == previous && *next > 16 && locate::unwrap_arm64_call(image, *pc, *target) == Some(replay) => {
-            usize::try_from(*next).ok()
+        ] if source == previous
+            && next > rendered
+            && locate::unwrap_arm64_call(image, *pc, *target) == Some(replay) =>
+        {
+            Some((usize::try_from(*next).ok()?, usize::try_from(*rendered).ok()?))
         }
         _ => None,
     });
@@ -169,25 +177,27 @@ fn x64_operations(image: &Image, entry: usize) -> Option<(usize, usize)> {
             && ins.memory_size().size() == size_of::<usize>()
     })?;
     let length = length_load.memory_displacement64() as usize;
-    let saved = |arg| {
-        body.iter().take(32).find_map(|ins| {
+    // Each range endpoint stays in its argument register or a copy of it.
+    let held = |arg| {
+        let copy = body.iter().take(32).find_map(|ins| {
             (ins.mnemonic() == Mnemonic::Mov && ins.op0_register().is_gpr64() && ins.op1_register() == arg)
                 .then_some(ins.op0_register())
-        })
+        });
+        move |register| register == arg || Some(register) == copy
     };
-    let (saved_start, saved_end) = (saved(start)?, saved(end)?);
+    let (is_start, is_end) = (held(start), held(end));
     let size = length_load.op0_register();
     if !body.windows(4).take(38).any(|ops| {
         let [ordered, after_end, bounded, before_end] = ops else {
             return false;
         };
         ordered.mnemonic() == Mnemonic::Cmp
-            && matches!(ordered.op0_register(), register if register == start || register == saved_start)
-            && ordered.op1_register() == saved_end
+            && is_start(ordered.op0_register())
+            && is_end(ordered.op1_register())
             && after_end.mnemonic() == Mnemonic::Ja
             && bounded.mnemonic() == Mnemonic::Cmp
             && bounded.op0_register() == size
-            && bounded.op1_register() == saved_end
+            && is_end(bounded.op1_register())
             && before_end.mnemonic() == Mnemonic::Jb
             && before_end.near_branch_target() == after_end.near_branch_target()
     }) {
@@ -206,8 +216,8 @@ fn x64_operations(image: &Image, entry: usize) -> Option<(usize, usize)> {
     let mut shifts = body.iter().take(56).filter(|ins| ins.mnemonic() == Mnemonic::Shl);
     let first = shifts.next()?;
     let second = shifts.next()?;
-    if first.op0_register() != saved_end
-        || second.op0_register() != saved_start
+    let ends = |one: &Instruction, other: &Instruction| is_start(one.op0_register()) && is_end(other.op0_register());
+    if !(ends(first, second) || ends(second, first))
         || first.op1_kind() != OpKind::Immediate8
         || second.op1_kind() != OpKind::Immediate8
         || first.immediate8() != second.immediate8()
@@ -317,16 +327,21 @@ fn arm64_operations(image: &Image, entry: usize, end: usize) -> Option<(usize, u
 
 #[test]
 fn surface_transform_locates_the_native_scene_replay_and_paint_records() {
+    use crate::utils::pins::{Offset, Pins, Size};
     for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
         let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
             continue;
         };
         let replay = Replay::locate(&image).unwrap_or_else(|| panic!("{variable}: scene replay was not resolved"));
         assert_eq!(image.function_start(replay.entry), Some(replay.entry));
-        assert_eq!(replay.operations, 0x640);
-        assert_eq!(replay.operation_size, 256);
-        assert_eq!(replay.next_scene, 0xdf8);
-        let step = replay.next_scene - 16;
+        let mut pins = Pins::open(&image, "surface.scene");
+        pins.address("replay", replay.entry);
+        pins.address("reuse_paint", replay.window_reuse);
+        pins.pin("operations_offset", Offset(replay.operations));
+        pins.pin("operation_size", Size(replay.operation_size));
+        pins.pin("rendered_scene_offset", Offset(replay.rendered_scene));
+        pins.pin("next_scene_offset", Offset(replay.next_scene));
+        let step = replay.next_scene - replay.rendered_scene;
         assert!(
             super::surface_cache_accesses::Accesses::paint(&image, replay.window_reuse, step).is_some(),
             "{variable}: native paint access log was not resolved",

@@ -9,24 +9,25 @@ use crate::utils::arm64::Addressing;
 pub(super) struct Retention {
     grow: usize,
     bounds: usize,
+    #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
+    indirect: bool,
 }
 
 impl Retention {
     pub(super) fn locate(image: &Image, replay: &Replay, sprites: &SpritePaint) -> Option<Self> {
-        let grow = if image.arm64 {
-            if !arm_cull(image, sprites.insertion, sprites.geometry) {
-                return None;
-            }
-            arm_grow(image, sprites.insertion, replay)?
+        let (grow, indirect) = if image.arm64 {
+            let indirect = arm_cull(image, sprites)?;
+            (arm_grow(image, sprites.insertion, replay)?, indirect)
         } else {
-            if !x64_cull(image, sprites.insertion, sprites.geometry) {
+            if !x64_cull(image, sprites) {
                 return None;
             }
-            x64_grow(image, sprites.insertion, replay)?
+            (x64_grow(image, sprites.insertion, replay)?, false)
         };
         Some(Self {
             grow,
             bounds: sprites.geometry,
+            indirect,
         })
     }
 
@@ -53,11 +54,16 @@ impl Retention {
         // primitive reference, including the native indirect result ABI.
         #[cfg(target_arch = "aarch64")]
         unsafe {
-            crate::utils::arm64::call_sret(
-                self.bounds,
-                bounds.as_mut_ptr().cast(),
-                [operation as usize, 0, 0, 0, 0, 0, 0, 0],
-            );
+            if self.indirect {
+                crate::utils::arm64::call_sret(
+                    self.bounds,
+                    bounds.as_mut_ptr().cast(),
+                    [operation as usize, 0, 0, 0, 0, 0, 0, 0],
+                );
+            } else {
+                let native: unsafe extern "C-unwind" fn(*mut [f32; 4], *const u8) = std::mem::transmute(self.bounds);
+                native(bounds.as_mut_ptr(), operation);
+            }
         }
         #[cfg(target_arch = "x86_64")]
         unsafe {
@@ -108,14 +114,18 @@ fn read_x64(op: &Instruction, base: Register, offset: usize, size: usize) -> boo
         && op.memory_size().size() == size
 }
 
-fn x64_cull(image: &Image, insertion: usize, bounds: usize) -> bool {
-    let Some(code) = x64_function(image, insertion) else {
+fn x64_cull(image: &Image, sprites: &SpritePaint) -> bool {
+    let Some(code) = x64_function(image, sprites.insertion) else {
         return false;
     };
     let [out, src, ..] = locate::abi(image).0;
     let code: Vec<_> = code.into_iter().filter(|op| op.mnemonic() != Mnemonic::Nop).collect();
-    code.windows(16).take(55).any(|ops| {
-        let [slot, arg, call, w, wc, ws, wh, wx, wb, h, hc, hs, hh, hx, hb, layers] = ops else {
+    code.iter().enumerate().take(55).any(|(at, call)| {
+        let Some([w, wc, ws, wh, wx, wb, h, hc, hs, hh, hx, hb, layers]) = code.get(at + 1..at + 14) else {
+            return false;
+        };
+        let setup = &code[at.saturating_sub(3)..at];
+        let Some(slot) = setup.iter().rev().find(|ins| ins.op0_register() == out) else {
             return false;
         };
         let base = slot.memory_base();
@@ -147,16 +157,16 @@ fn x64_cull(image: &Image, insertion: usize, bounds: usize) -> bool {
         slot.mnemonic() == Mnemonic::Lea
             && slot.op0_register() == out
             && matches!(base, Register::RBP | Register::RSP)
-            && arg.mnemonic() == Mnemonic::Mov
-            && arg.op0_register() == src
-            && arg.op1_register().is_gpr64()
-            && locate::call_target(image, call) == Some(bounds)
+            && setup.iter().all(|ins| {
+                ins.op0_register() != src || ins.mnemonic() == Mnemonic::Mov && ins.op1_register().is_gpr64()
+            })
+            && locate::call_target(image, call) == Some(sprites.geometry)
             && test(w, wc, ws, wh, wx, wb, 8)
             && test(h, hc, hs, hh, hx, hb, 12)
             && wb.near_branch_target() == hb.near_branch_target()
             && layers.mnemonic() == Mnemonic::Cmp
             && layers.op0_kind() == OpKind::Memory
-            && layers.memory_displacement64() == 0x818
+            && layers.memory_displacement64() as usize == sprites.layers
     })
 }
 
@@ -229,23 +239,28 @@ fn arm_body(image: &Image, entry: usize) -> Option<Vec<(usize, Ins)>> {
     locate::decode_arm64(image, start, end.checked_sub(start)?).ok()
 }
 
-fn arm_cull(image: &Image, insertion: usize, bounds: usize) -> bool {
-    let Some(code) = arm_body(image, insertion) else {
-        return false;
-    };
-    code.windows(14).take(42).any(|ops| {
+// The bounds helper writes through x8 or, when it returns nothing, through x0 with the primitive in x1.
+fn arm_cull(image: &Image, sprites: &SpritePaint) -> Option<bool> {
+    let code = arm_body(image, sprites.insertion)?;
+    code.iter().enumerate().take(42).find_map(|(at, &(_, call))| {
+        if call != Ins::Bl(sprites.geometry) {
+            return None;
+        }
+        let setup = &code[at.saturating_sub(3)..at];
+        let (out, frame, result) = setup.iter().rev().find_map(|&(_, ins)| match ins {
+            Ins::Add {
+                rd: rd @ (0 | 8),
+                rn: rn @ (29 | 31),
+                imm,
+                flags: false,
+            } => Some((rd, rn, imm)),
+            _ => None,
+        })?;
+        let primitive = if out == 8 { 0 } else { 1 };
+        if out == 8 && !setup.iter().any(|&(_, ins)| ins == Ins::MovReg { rd: 0, rm: 1 }) {
+            return None;
+        }
         let [
-            (
-                _,
-                Ins::Add {
-                    rd: 8,
-                    rn: 29,
-                    imm: result,
-                    flags: false,
-                },
-            ),
-            (_, Ins::MovReg { rd: 0, rm: 1 }),
-            (_, Ins::Bl(geometry)),
             (_, first),
             _,
             _,
@@ -268,15 +283,15 @@ fn arm_cull(image: &Image, insertion: usize, bounds: usize) -> bool {
                     target: empty_height,
                 },
             ),
-            (_, Ins::Load { offset: 0x818, .. }),
-        ] = *ops
+            (_, Ins::Load { offset: layers, .. }),
+        ] = *code.get(at + 1..at + 12)?
         else {
-            return false;
+            return None;
         };
         let test = |load, cmp, dimension, expected| {
             let Ins::Load {
                 rt,
-                rn: 29,
+                rn,
                 offset,
                 size: 4,
                 mode: Addressing::Offset,
@@ -285,28 +300,37 @@ fn arm_cull(image: &Image, insertion: usize, bounds: usize) -> bool {
             else {
                 return false;
             };
-            offset == result + dimension
+            rn == frame
+                && offset == result + dimension
                 && matches!(cmp, Ins::Add { rd: 31, rn, imm, flags: true } if rn == rt && imm == expected)
         };
-        if geometry != bounds
+        if usize::try_from(layers).ok() != Some(sprites.layers)
             || empty_width != empty_height
             || !test(first, compare_width, 8, -1)
             || !test(second, compare_height, 12, 0)
+            || setup
+                .iter()
+                .any(|&(_, ins)| matches!(ins, Ins::MovReg { rd, .. } if rd == primitive && out == 0))
         {
-            return false;
+            return None;
         }
-        code.binary_search_by_key(&empty_width, |(pc, _)| *pc)
-            .ok()
-            .is_some_and(|at| {
-                matches!(
-                    code.get(at..at + 3),
-                    Some([
-                        (_, Ins::Add { rd: 0, rn: 31, flags: false, .. }),
-                        (_, Ins::Bl(_)),
-                        (_, Ins::Add { rd: 31, rn: 31, imm, flags: false }),
-                    ]) if *imm > 0
-                )
-            })
+        // An empty primitive is dropped where the check fails.
+        let empty = code.binary_search_by_key(&empty_width, |(pc, _)| *pc).ok()?;
+        matches!(
+            code.get(empty..empty + 2)?,
+            [
+                (
+                    _,
+                    Ins::Add {
+                        rd: 0,
+                        flags: false,
+                        ..
+                    } | Ins::MovReg { rd: 0, .. }
+                ),
+                (_, Ins::Bl(_)),
+            ]
+        )
+        .then_some(out == 8)
     })
 }
 
@@ -417,6 +441,7 @@ fn surface_transform_retains_a_culled_operation_in_native_cache_order() {
         let retention = Retention {
             grow,
             bounds: bounds as *const () as usize,
+            indirect: false,
         };
         let visible = [10.0f32, 10.0, 40.0, 20.0];
         let clipped = [10.0f32, 10.0, 0.0, 20.0];

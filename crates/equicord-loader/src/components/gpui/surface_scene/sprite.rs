@@ -7,13 +7,13 @@ pub(super) const MATRIX: usize = 0x60;
 #[cfg(test)]
 const BOUNDS: usize = 0x30;
 pub(super) const CLIP: usize = 0x40;
-const LAYERS: usize = 0x818;
 pub(super) const QUAD_BOUNDS: usize = 0xd0;
 pub(super) const QUAD_CLIP: usize = 0xe0;
 
 pub(super) struct SpritePaint {
     pub(super) insertion: usize,
     pub(super) geometry: usize,
+    pub(super) layers: usize,
     pub(super) quads: bool,
 }
 
@@ -25,7 +25,7 @@ impl SpritePaint {
                 .filter_map(|&(pc, ins)| target(image, pc, ins))
                 .filter_map(|entry| {
                     let body = arm_body(image, entry)?;
-                    has_arm_layer_count(&body).then_some(())?;
+                    let layers = arm_layer_count(&body)?;
                     let (geometry, quads) = body
                         .iter()
                         .take(70)
@@ -34,6 +34,7 @@ impl SpritePaint {
                     Some(Self {
                         insertion: entry,
                         geometry,
+                        layers,
                         quads,
                     })
                 })
@@ -44,7 +45,7 @@ impl SpritePaint {
                 .filter_map(|ins| locate::call_target(image, ins))
                 .filter_map(|entry| {
                     let body = x64_function(image, entry)?;
-                    has_x64_layer_count(&body).then_some(())?;
+                    let layers = x64_layer_count(image, &body)?;
                     let (geometry, quads) = body
                         .iter()
                         .take(54)
@@ -53,6 +54,7 @@ impl SpritePaint {
                     Some(Self {
                         insertion: entry,
                         geometry,
+                        layers,
                         quads,
                     })
                 })
@@ -81,12 +83,24 @@ impl SpritePaint {
     }
 }
 
-fn has_x64_layer_count(code: &[Instruction]) -> bool {
-    code.iter().take(62).any(|ins| {
-        ins.mnemonic() == Mnemonic::Cmp
-            && ins.op0_kind() == OpKind::Memory
-            && ins.memory_displacement64() == LAYERS as u64
-            && ins.memory_size().size() == 8
+// Past the empty-bounds early return, insertion checks the Scene's layer stack.
+fn x64_layer_count(image: &Image, code: &[Instruction]) -> Option<usize> {
+    let scene = locate::abi(image).0[0];
+    let scene = code.iter().take(16).find_map(|ins| {
+        (ins.mnemonic() == Mnemonic::Mov && ins.op0_register().is_gpr64() && ins.op1_register() == scene)
+            .then_some(ins.op0_register())
+    })?;
+    code.windows(2).take(62).find_map(|ops| {
+        let [empty, layers] = ops else { return None };
+        (empty.mnemonic() == Mnemonic::Jle
+            && layers.mnemonic() == Mnemonic::Cmp
+            && layers.op0_kind() == OpKind::Memory
+            && layers.memory_base() == scene
+            && layers.memory_index() == iced_x86::Register::None
+            && layers.memory_size().size() == 8
+            && layers.op1_kind() == OpKind::Immediate8to64
+            && layers.immediate8to64() == 0)
+            .then_some(layers.memory_displacement64() as usize)
     })
 }
 
@@ -147,11 +161,28 @@ fn target(image: &Image, pc: usize, instruction: Ins) -> Option<usize> {
     locate::unwrap_arm64_call(image, pc, target)
 }
 
-fn has_arm_layer_count(code: &[(usize, Ins)]) -> bool {
-    code.iter().take(55).any(|(_, ins)| {
-        matches!(
-            ins, Ins::Load { offset, size: 8, simd: false, .. } if *offset == LAYERS as i64
-        )
+fn arm_layer_count(code: &[(usize, Ins)]) -> Option<usize> {
+    let scene = code.iter().take(16).find_map(|&(_, ins)| match ins {
+        Ins::MovReg { rd, rm: 0 } => Some(rd),
+        _ => None,
+    })?;
+    code.windows(3).take(55).find_map(|ops| match *ops {
+        [
+            (_, Ins::BCond { cond: 13, .. }),
+            (
+                _,
+                Ins::Load {
+                    rt,
+                    rn,
+                    offset,
+                    size: 8,
+                    simd: false,
+                    ..
+                },
+            ),
+            (_, Ins::Cbz { rt: tested, .. }),
+        ] if rn == scene && rt == tested => usize::try_from(offset).ok(),
+        _ => None,
     })
 }
 

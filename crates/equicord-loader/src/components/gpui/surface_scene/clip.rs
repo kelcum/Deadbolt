@@ -17,10 +17,6 @@ impl MaskStack {
         self.pointer
     }
 
-    pub(super) fn viewport(self) -> usize {
-        self.viewport
-    }
-
     pub(super) unsafe fn viewport_size(self, window: usize) -> Option<[f32; 2]> {
         // SAFETY: the caller borrows the live Window and locate verified the viewport field.
         let size = unsafe { ((window + self.viewport) as *const [f32; 2]).read_unaligned() };
@@ -245,151 +241,92 @@ fn x64_masks(code: &[Instruction]) -> impl Iterator<Item = MaskStack> + '_ {
     })
 }
 
+// The top mask is read past an emptiness check, either load first. An empty
+// stack falls back to the viewport size, two adjacent Window floats.
 fn arm_masks<'a>(image: &'a Image, code: &'a [(usize, Ins)]) -> impl Iterator<Item = MaskStack> + 'a {
-    code.windows(5).enumerate().filter_map(|(at, ops)| {
-        let [
-            (
-                _,
-                Ins::Load {
-                    rt: data,
-                    rn: window,
-                    offset: pointer,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                },
-            ),
-            (
-                _,
-                Ins::Load {
-                    rt: length,
-                    rn,
-                    offset: len,
-                    size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                },
-            ),
-            _,
-            (
-                _,
-                Ins::Cbz {
-                    rt: count,
-                    nonzero: false,
-                    ..
-                },
-            ),
-            (
-                pc,
-                Ins::AddReg {
-                    rd: address,
-                    rn: base,
-                    rm: index,
-                    sub: false,
-                    flags: false,
-                    extended: false,
-                },
-            ),
-        ] = *ops
+    code.iter().enumerate().filter_map(|(at, &(pc, op))| {
+        let Ins::AddReg {
+            rd: address,
+            rn: data,
+            rm: count,
+            sub: false,
+            flags: false,
+            extended: false,
+        } = op
         else {
             return None;
         };
         let word = u32::from_le_bytes(image.read(pc, 4)?.try_into().ok()?);
-        if window != rn
-            || pointer.checked_add(8) != Some(len)
-            || length != count
-            || base != data
-            || index != count
-            || (word >> 10) & 63 != 4
-        {
+        if (word >> 10) & 63 != 4 {
             return None;
         }
-        let tail = &code[at + 5..];
-        if !tail.iter().take(5).any(|&(_, op)| {
+        let setup = &code[at.saturating_sub(6)..at];
+        let field = |register| {
+            setup.iter().rev().find_map(|&(_, ins)| match ins {
+                Ins::Load {
+                    rt,
+                    rn,
+                    offset,
+                    size: 8,
+                    mode: Addressing::Offset,
+                    simd: false,
+                } if rt == register => Some((rn, offset)),
+                _ => None,
+            })
+        };
+        let ((window, pointer), (base, len)) = (field(data)?, field(count)?);
+        let empty = setup.iter().find_map(|&(_, ins)| match ins {
+            Ins::Cbz {
+                rt,
+                nonzero: false,
+                target,
+            } if rt == count => Some(target),
+            _ => None,
+        })?;
+        let copied = |from, to| {
+            code[..at]
+                .iter()
+                .any(|&(_, ins)| ins == Ins::MovReg { rd: to, rm: from })
+        };
+        if !(window == base || copied(window, base) || copied(base, window)) || pointer.checked_add(8) != Some(len) {
+            return None;
+        }
+        if !code[at + 1..].iter().take(5).any(|&(_, op)| {
             matches!(op,
             Ins::Load { rn, offset: -16, size: 8, mode: Addressing::Offset, simd: true, .. } if rn == address)
         }) {
             return None;
         }
-        let (slot, viewport) = code[..at]
-            .windows(6)
-            .filter_map(|ops| {
-                let [
-                    (_, Ins::Mov { rd: first, imm: width }),
+        let fallback = code.binary_search_by_key(&empty, |(pc, _)| *pc).ok()?;
+        let fields: Vec<i64> = code[fallback..]
+            .windows(2)
+            .take(8)
+            .filter_map(|ops| match *ops {
+                [
+                    (_, Ins::Mov { rd: offset, imm }),
                     (
                         _,
                         Ins::AddReg {
-                            rd: left,
-                            rn: window,
-                            rm: x,
-                            sub: false,
-                            flags: false,
-                            ..
+                            rd, rn, rm, sub: false, ..
                         },
                     ),
+                ] if rn == window && rm == offset && rd == offset => i64::try_from(imm).ok(),
+                [
                     (
                         _,
-                        Ins::Store {
-                            rt: a,
-                            rn: 31,
-                            offset: first_slot,
-                            size: 8,
-                            mode: Addressing::Offset,
-                            simd: false,
+                        Ins::Add {
+                            rn, imm, flags: false, ..
                         },
                     ),
-                    (
-                        _,
-                        Ins::Mov {
-                            rd: second,
-                            imm: height,
-                        },
-                    ),
-                    (
-                        _,
-                        Ins::AddReg {
-                            rd: right,
-                            rn,
-                            rm: y,
-                            sub: false,
-                            flags: false,
-                            ..
-                        },
-                    ),
-                    (
-                        _,
-                        Ins::Store {
-                            rt: b,
-                            rn: 31,
-                            offset: second_slot,
-                            size: 8,
-                            mode: Addressing::Offset,
-                            simd: false,
-                        },
-                    ),
-                ] = *ops
-                else {
-                    return None;
-                };
-                (first == x
-                    && second == y
-                    && left == a
-                    && right == b
-                    && window == rn
-                    && width.checked_add(4) == Some(height)
-                    && second_slot.checked_add(8) == Some(first_slot))
-                .then_some((second_slot, width as usize))
+                    _,
+                ] if rn == window => Some(imm),
+                _ => None,
             })
-            .find(|&(slot, _)| {
-                tail.iter().take(16).any(|&(_, op)| {
-                    matches!(op,
-            Ins::LoadPair { rn: 31, offset, size: 8, mode: Addressing::Offset, simd: false, .. } if offset == slot)
-                })
-            })?;
-        let _ = slot;
+            .collect();
+        let viewport = *fields.iter().find(|&&x| fields.contains(&(x + 4)))?;
         Some(MaskStack {
             pointer: usize::try_from(pointer).ok()?,
-            viewport,
+            viewport: usize::try_from(viewport).ok()?,
         })
     })
 }
@@ -642,6 +579,7 @@ fn surface_fixed_clip_restores_the_parent_after_the_native_stack_moves() {
 
 #[test]
 fn surface_transform_locates_native_content_masks_and_viewport() {
+    use crate::utils::pins::{Offset, Pins};
     for fixture in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
         let Some((_memory, image)) = crate::utils::image::testing::load(fixture) else {
             continue;
@@ -649,12 +587,9 @@ fn surface_transform_locates_native_content_masks_and_viewport() {
         let replay = super::Replay::locate(&image).expect("native Scene::replay");
         let sprites = super::sprite::SpritePaint::locate(&image, replay.entry).expect("native primitive insertion");
         let masks = MaskStack::locate(&image, sprites.insertion).unwrap_or_else(|| panic!("{fixture}: content mask"));
-        assert_eq!(masks.pointer, 0x2cd0, "{fixture}");
-        assert_eq!(
-            masks.viewport,
-            if fixture == "EQUICORD_TEST_ELF" { 0x39b0 } else { 0x3990 },
-            "{fixture}"
-        );
+        let mut pins = Pins::open(&image, "surface.content_mask");
+        pins.pin("stack_offset", Offset(masks.pointer));
+        pins.pin("viewport_offset", Offset(masks.viewport));
         let mut window = vec![0usize; masks.viewport / 8 + 1];
         let raw = window.as_mut_ptr().cast::<u8>();
         let mask = [7.0f32, 8.0, 10.0, 13.0];

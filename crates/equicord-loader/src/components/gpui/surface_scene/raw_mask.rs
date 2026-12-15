@@ -20,48 +20,23 @@ pub(super) struct OverflowMask {
 }
 
 impl OverflowMask {
-    pub(super) fn locate(image: &Image, style: &ComputedFields, viewport: usize) -> Option<Self> {
+    pub(super) fn locate(image: &Image, style: &ComputedFields) -> Option<Self> {
         let [Some(x), Some(y)] = style.overflow else {
             return None;
         };
-        let caller_file = "eased_paint.rs";
-        let callers: BTreeSet<_> = [21, 50]
-            .into_iter()
-            .flat_map(|column| image.functions_at_column(caller_file.as_bytes(), column))
-            .collect();
-        let mut entries = BTreeSet::new();
-        let mut rem_sizes = BTreeSet::new();
-        for (start, end) in callers {
+        let mut entries = painted_callees(image)?.into_iter().filter(|&entry| {
             if image.arm64 {
-                let callers = locate::decode_arm64(image, start, end.checked_sub(start)?).ok()?;
-                for entry in callers.into_iter().filter_map(|(pc, op)| match op {
-                    Ins::Bl(entry) => locate::unwrap_arm64_call(image, pc, entry),
-                    _ => None,
-                }) {
-                    if arm_returns_mask(image, entry, x, y, style.border_color) {
-                        entries.insert(entry);
-                    }
-                    if arm_rem_size(image, entry, viewport) {
-                        rem_sizes.insert(entry);
-                    }
-                }
+                arm_returns_mask(image, entry, x, y, style.border_color)
             } else {
-                for entry in x64_function(image, start)?
-                    .iter()
-                    .filter_map(|call| locate::call_target(image, call))
-                {
-                    if x64_returns_mask(image, entry, x, y, style.border_color) {
-                        entries.insert(entry);
-                    }
-                    if x64_rem_size(image, entry, viewport) {
-                        rem_sizes.insert(entry);
-                    }
-                }
+                x64_returns_mask(image, entry, x, y, style.border_color)
             }
-        }
-        let entry = entries.pop_first()?;
-        let rem = rem_sizes.pop_first()?;
-        (entries.is_empty() && rem_sizes.is_empty()).then_some(Self { entry, rem })
+        });
+        let entry = entries.next()?;
+        entries.next().is_none().then_some(())?;
+        Some(Self {
+            entry,
+            rem: rem_size(image)?,
+        })
     }
 
     pub(super) unsafe fn for_window(self, window: usize, style: *const u8, bounds: &[f32; 4]) -> Option<[f32; 4]> {
@@ -90,6 +65,40 @@ impl OverflowMask {
         let bounds = unsafe { mask.bounds.assume_init() };
         bounds.iter().all(|value| value.is_finite()).then_some(bounds)
     }
+}
+
+fn painted_callees(image: &Image) -> Option<BTreeSet<usize>> {
+    let mut callees = BTreeSet::new();
+    for column in [21, 50] {
+        for (start, end) in image.functions_at_column(b"eased_paint.rs", column) {
+            if image.arm64 {
+                let code = locate::decode_arm64(image, start, end.checked_sub(start)?).ok()?;
+                callees.extend(code.into_iter().filter_map(|(pc, op)| match op {
+                    Ins::Bl(entry) => locate::unwrap_arm64_call(image, pc, entry),
+                    _ => None,
+                }));
+            } else {
+                callees.extend(
+                    x64_function(image, start)?
+                        .iter()
+                        .filter_map(|call| locate::call_target(image, call)),
+                );
+            }
+        }
+    }
+    Some(callees)
+}
+
+pub(super) fn rem_size(image: &Image) -> Option<usize> {
+    let mut rems = painted_callees(image)?.into_iter().filter(|&entry| {
+        if image.arm64 {
+            arm_rem_size(image, entry)
+        } else {
+            x64_rem_size(image, entry)
+        }
+    });
+    let rem = rems.next()?;
+    rems.next().is_none().then_some(rem)
 }
 
 fn x64_returns_mask(image: &Image, entry: usize, x: usize, y: usize, border: usize) -> bool {
@@ -211,14 +220,18 @@ fn arm_returns_mask(image: &Image, entry: usize, x: usize, y: usize, border: usi
         && !code.iter().any(|&(_, op)| matches!(op, Ins::Bl(_) | Ins::Blr(_)))
 }
 
-fn x64_rem_size(image: &Image, entry: usize, viewport: usize) -> bool {
+// Window::rem_size reads the top of an eight-float SmallVec of overrides or the base rem size.
+fn x64_rem_size(image: &Image, entry: usize) -> bool {
     // Win64 leaf functions can omit unwind records. The direct call target
     // comes from the rooted caller, and this routine ends at the first ret.
     let Some(code) = x64_leaf(image, entry) else {
         return false;
     };
     let arg = locate::abi(image).0[0];
-    let Some(stack) = viewport.checked_sub(0x28) else {
+    let Some(stack) = code
+        .first()
+        .and_then(|ins| (ins.memory_displacement64() as usize).checked_sub(32))
+    else {
         return false;
     };
     let has_field = |op, offset| {
@@ -238,10 +251,7 @@ fn x64_rem_size(image: &Image, entry: usize, viewport: usize) -> bool {
         && has_field(Mnemonic::Mov, stack + 8)
         && has_field(Mnemonic::Lea, stack)
         && code.iter().any(|ins| {
-            ins.mnemonic() == Mnemonic::Add
-                && ins.op0_register() == arg
-                && ins.op1_kind() == OpKind::Immediate32to64
-                && ins.immediate32to64() == viewport as i64 + 0x798
+            ins.mnemonic() == Mnemonic::Add && ins.op0_register() == arg && ins.op1_kind() == OpKind::Immediate32to64
         })
         && code.windows(4).any(|ops| {
             let [top, select, load, ret] = ops else { return false };
@@ -284,7 +294,7 @@ fn x64_leaf(image: &Image, entry: usize) -> Option<Vec<Instruction>> {
     .then_some(code)
 }
 
-fn arm_rem_size(image: &Image, entry: usize, viewport: usize) -> bool {
+fn arm_rem_size(image: &Image, entry: usize) -> bool {
     let Some((start, end)) = image.function_bounds(entry) else {
         return false;
     };
@@ -294,9 +304,6 @@ fn arm_rem_size(image: &Image, entry: usize, viewport: usize) -> bool {
     let Ok(code) = locate::decode_arm64(image, start, end - start) else {
         return false;
     };
-    let Some(stack) = viewport.checked_sub(0x28) else {
-        return false;
-    };
     let has_field = |field| {
         code.iter().any(|&(_, op)| {
             matches!(op, Ins::Load {
@@ -304,9 +311,18 @@ fn arm_rem_size(image: &Image, entry: usize, viewport: usize) -> bool {
     } if offset == field as i64)
         })
     };
-    has_field(stack)
-        && has_field(stack + 8)
-        && has_field(stack + 32)
+    let stack = code.iter().find_map(|&(_, op)| match op {
+        Ins::Load {
+            rn: 0,
+            offset,
+            size: 8,
+            simd: false,
+            mode: Addressing::Offset,
+            ..
+        } => usize::try_from(offset).ok()?.checked_sub(32),
+        _ => None,
+    });
+    stack.is_some_and(|stack| has_field(stack) && has_field(stack + 8) && has_field(stack + 32))
         && code.iter().any(|&(_, op)| {
             matches!(
                 op,
@@ -322,9 +338,9 @@ fn arm_rem_size(image: &Image, entry: usize, viewport: usize) -> bool {
         })
         && code.windows(2).any(|pair| {
             matches!(pair, [
-            (_, Ins::Mov { rd, imm }),
-            (_, Ins::LoadIndexed { rt: 1, rn: 0, rm, size: 4, simd: true, .. })
-        ] if rd == rm && *imm == viewport as u64 + 0x798)
+            (_, Ins::Mov { rd, .. }),
+            (_, Ins::LoadIndexed { rt: 1, rn: 0, rm, size: 4, simd: true, .. } | Ins::AddReg { rn: 0, rm, sub: false, .. })
+        ] if rd == rm)
         })
 }
 
@@ -338,23 +354,20 @@ fn surface_transform_locates_the_native_overflow_mask() {
         let resolver = crate::components::gpui::surface_resolver::locate(&image, &basics).expect("GPUI style resolver");
         let layout = locate::Layout::resolve(&image).expect("GPUI style layout");
         let style = ComputedFields::locate(&image, resolver.refine, &layout).expect("GPUI computed style");
-        let replay = super::Replay::locate(&image).unwrap();
-        let sprites = super::sprite::SpritePaint::locate(&image, replay.entry).unwrap();
-        let masks = super::clip::MaskStack::locate(&image, sprites.insertion).unwrap();
-        let routine = OverflowMask::locate(&image, &style, masks.viewport())
+        let routine = OverflowMask::locate(&image, &style)
             .unwrap_or_else(|| panic!("{fixture}: could not resolve Style::overflow_mask"));
         let mut pins = crate::utils::pins::Pins::open(&image, "surface.overflow_mask");
         pins.address("entry", routine.entry);
         pins.address("remainder", routine.rem);
         #[cfg(all(windows, target_arch = "x86_64"))]
         if fixture == "EQUICORD_TEST_PE" {
-            exercise_native_mask(&image, routine, &style, masks.viewport());
+            exercise_native_mask(&image, routine, &style);
         }
     }
 }
 
 #[cfg(all(test, windows, target_arch = "x86_64"))]
-fn exercise_native_mask(image: &Image, routine: OverflowMask, fields: &ComputedFields, viewport: usize) {
+fn exercise_native_mask(image: &Image, routine: OverflowMask, fields: &ComputedFields) {
     fn copy_leaf(image: &Image, start: usize, code: &[Instruction]) -> usize {
         let end = code.last().unwrap().next_ip() as usize;
         let body = image.read(start, end - start).unwrap();
@@ -370,11 +383,16 @@ fn exercise_native_mask(image: &Image, routine: OverflowMask, fields: &ComputedF
         mapped
     }
 
+    let rem_field = x64_leaf(image, routine.rem)
+        .unwrap()
+        .iter()
+        .find(|ins| ins.mnemonic() == Mnemonic::Add && ins.op1_kind() == OpKind::Immediate32to64)
+        .unwrap()
+        .immediate32to64() as usize;
     let routine = OverflowMask {
         entry: copy_leaf(image, routine.entry, &x64_function(image, routine.entry).unwrap()),
         rem: copy_leaf(image, routine.rem, &x64_leaf(image, routine.rem).unwrap()),
     };
-    let rem_field = viewport + 0x798;
     let mut window = vec![0u64; rem_field.div_ceil(8) + 1];
     // SAFETY: the synthetic Window has an empty override stack and its base
     // rem value at the same offset used by the checked native routine.

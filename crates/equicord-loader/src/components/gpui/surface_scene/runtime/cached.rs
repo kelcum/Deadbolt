@@ -12,7 +12,6 @@ use crate::components::gpui::{
     surface_transform::belongs_to_replay,
 };
 
-const RENDERED_SCENE: usize = 16;
 type Replay = unsafe extern "C-unwind" fn(*mut u8, usize, usize, *const u8);
 type WindowReplay = unsafe extern "C-unwind" fn(usize, usize);
 static WINDOW_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
@@ -63,7 +62,7 @@ pub(super) fn install(image: &Image, entry: usize) -> Result<(), String> {
 fn install_access_log(image: &Image) -> Result<(), String> {
     let sites = SITES.get().ok_or("native paint sites unavailable")?;
     let entry = sites.replay.window_reuse;
-    let step = sites.replay.next_scene - RENDERED_SCENE;
+    let step = sites.replay.next_scene - sites.replay.rendered_scene;
     let accesses = Accesses::paint(image, entry, step).ok_or("native paint access log unavailable")?;
     crate::utils::arguments::forwards(image, entry, 2).map_err(|error| error.describe("GPUI Window::reuse_paint"))?;
     ACCESS_LOG
@@ -124,7 +123,7 @@ pub(in crate::components::gpui) unsafe fn with_draw<T>(window: usize, draw: impl
     let result = draw();
     let mut scales = PENDING.with_borrow_mut(|pending| std::mem::take(&mut pending.scales));
     // SAFETY: the draw committed the new Scene and still owns the Window.
-    let committed = unsafe { Operations::read((window + RENDERED_SCENE) as *const u8, sites) };
+    let committed = unsafe { Operations::read((window + sites.replay.rendered_scene) as *const u8, sites) };
     let rendered = committed.and_then(|operations| {
         scales.retain(|scale| scale.operations.end <= operations.len);
         (!scales.is_empty()).then_some(Rendered {
@@ -347,7 +346,9 @@ unsafe extern "C-unwind" fn replay(scene: *mut u8, start: usize, end: usize, pre
         return unsafe { original(scene, start, end, previous) };
     };
     let window = PENDING.with_borrow(|pending| pending.window);
-    if window == 0 || scene as usize != window + sites.replay.next_scene || previous as usize != window + RENDERED_SCENE
+    if window == 0
+        || scene as usize != window + sites.replay.next_scene
+        || previous as usize != window + sites.replay.rendered_scene
     {
         return unsafe { original(scene, start, end, previous) };
     }

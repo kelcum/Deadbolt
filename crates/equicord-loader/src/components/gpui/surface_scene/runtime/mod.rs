@@ -273,7 +273,7 @@ pub(in crate::components::gpui) fn install_scaling(image: &Image, style: &Comput
     if masks.is_none() {
         crate::log("surface classes: native content mask stack unavailable");
     }
-    let overflow = masks.and_then(|masks| OverflowMask::locate(image, style, masks.viewport()));
+    let overflow = masks.and_then(|_| OverflowMask::locate(image, style));
     if masks.is_some() && overflow.is_none() {
         crate::log("surface classes: native overflow rectangle unavailable");
     }
@@ -547,68 +547,102 @@ unsafe extern "C-unwind" fn insert(scene: *mut u8, operation: *mut u8) {
     }
 }
 
+// GPUI reads the scale factor right after the rem size, from the same Window.
 fn window_scale(image: &Image) -> Option<usize> {
-    use iced_x86::{Mnemonic, OpKind};
-    let [(request, _)] = locate::gpui_functions_at_column(image, "taffy.rs", 18)[..] else {
-        return None;
-    };
-    let mut candidates = image.callers(request).into_iter().filter_map(|call| {
-        let (start, end) = image.function_bounds(call)?;
+    use crate::utils::image::{Survivors, choose};
+    use iced_x86::{Mnemonic, OpKind, Register};
+    let rem = super::raw_mask::rem_size(image)?;
+    choose(image.callers(rem), Survivors::Agree, |call| {
+        let (start, end) = image.function_bounds(call).ok_or("caller outside a function")?;
         if image.arm64 {
-            let body = locate::decode_arm64(image, start, end.checked_sub(start)?).ok()?;
-            let at = body.iter().position(|&(pc, _)| pc == call)?;
-            let before = body.get(at.checked_sub(18)?..at)?;
-            let has_copy_size = before
+            let body = locate::decode_arm64(image, start, end.checked_sub(start).ok_or("empty caller")?)?;
+            let at = body.iter().position(|&(pc, _)| pc == call).ok_or("call not decoded")?;
+            let window = body[at.saturating_sub(3)..at]
                 .iter()
-                .any(|&(_, ins)| matches!(ins, Ins::Mov { rd: 2, imm: 0x278 }));
-            if !has_copy_size {
-                return None;
-            }
-            before.iter().find_map(|&(_, ins)| match ins {
-                Ins::Load {
-                    rn,
-                    offset: 0x130,
-                    size: 4,
-                    simd: true,
-                    ..
-                } => before
-                    .iter()
-                    .any(|&(_, ins)| matches!(ins, Ins::Add { rd, imm: 0x4000, flags:false, .. } if rd == rn))
-                    .then_some(0x4130),
-                _ => None,
-            })
-        } else {
-            let body = super::x64_function(image, start)?;
-            let (args, _) = locate::abi(image);
-            let offset = if args[0] == iced_x86::Register::RCX {
-                0x4130
-            } else {
-                0x4150
-            };
-            let at = body.iter().position(|ins| ins.ip() as usize == call)?;
-            let before = body.get(at.checked_sub(24)?..at)?;
-            if !before.iter().any(|ins| {
-                ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Immediate32 && ins.immediate32() == 0x278
-            }) {
-                return None;
-            }
-            before
-                .iter()
-                .any(|ins| {
-                    ins.mnemonic() == Mnemonic::Movss
-                        && ins.op1_kind() == OpKind::Memory
-                        && !ins.is_ip_rel_memory_operand()
-                        && ins.memory_displacement64() == offset as u64
+                .rev()
+                .find_map(|&(_, ins)| match ins {
+                    Ins::MovReg { rd: 0, rm } => Some(rm),
+                    _ => None,
                 })
-                .then_some(offset)
+                .ok_or("Window not passed from a register")?;
+            let after = body.get(at + 1..).unwrap_or_default();
+            after
+                .iter()
+                .take(8)
+                .find_map(|&(_, ins)| match ins {
+                    Ins::Load {
+                        rn,
+                        offset,
+                        size: 4,
+                        simd: true,
+                        ..
+                    } if rn == window => usize::try_from(offset).ok(),
+                    Ins::Load {
+                        rn,
+                        offset,
+                        size: 4,
+                        simd: true,
+                        ..
+                    } => after.iter().take(8).find_map(|&(_, page)| match page {
+                        Ins::Add {
+                            rd,
+                            rn: base,
+                            imm,
+                            flags: false,
+                        } if rd == rn && base == window => usize::try_from(imm + offset).ok(),
+                        _ => None,
+                    }),
+                    Ins::LoadIndexed {
+                        rn,
+                        rm,
+                        size: 4,
+                        simd: true,
+                        ..
+                    } if rn == window => after.iter().take(8).find_map(|&(_, offset)| match offset {
+                        Ins::Mov { rd, imm } if rd == rm => usize::try_from(imm).ok(),
+                        _ => None,
+                    }),
+                    _ => None,
+                })
+                .ok_or_else(|| "no Window float after the rem size".to_owned())
+        } else {
+            let body = super::x64_function(image, start).ok_or("caller not decoded")?;
+            let at = body
+                .iter()
+                .position(|ins| ins.ip() as usize == call)
+                .ok_or("call not decoded")?;
+            let argument = locate::abi(image).0[0];
+            let window = body[at.saturating_sub(3)..at]
+                .iter()
+                .rev()
+                .find_map(|ins| {
+                    (ins.mnemonic() == Mnemonic::Mov && ins.op0_register() == argument && ins.op1_register().is_gpr64())
+                        .then(|| ins.op1_register())
+                })
+                .filter(|&window| !matches!(window, Register::RSP | Register::RBP))
+                .ok_or("Window not passed from a register")?;
+            body.get(at + 1..)
+                .unwrap_or_default()
+                .iter()
+                .take(8)
+                .find_map(|ins| {
+                    (matches!(ins.mnemonic(), Mnemonic::Movss | Mnemonic::Movd)
+                        && ins.op1_kind() == OpKind::Memory
+                        && ins.memory_base() == window
+                        && ins.memory_index() == Register::None
+                        && ins.memory_size().size() == 4)
+                        .then(|| ins.memory_displacement64() as usize)
+                })
+                .ok_or_else(|| "no Window float after the rem size".to_owned())
         }
-    });
-    let offset = candidates.next()?;
-    candidates.all(|candidate| candidate == offset).then_some(offset)
+    })
+    .named("Window scale factor")
+    .ok()
 }
 
 #[test]
 fn surface_transform_locates_device_scale_and_keeps_cached_sprite_input() {
+    use crate::utils::pins::{Offset, Pins};
     for fixture in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF", "EQUICORD_TEST_MACHO"] {
         let Some((_memory, image)) = crate::utils::image::testing::load(fixture) else {
             continue;
@@ -621,11 +655,8 @@ fn surface_transform_locates_device_scale_and_keeps_cached_sprite_input() {
         );
         crate::utils::arguments::forwards(&image, sprites.insertion, 2)
             .unwrap_or_else(|error| panic!("{fixture}: {}", error.describe("GPUI sprite insert")));
-        assert_eq!(
-            window_scale(&image),
-            Some(if fixture == "EQUICORD_TEST_ELF" { 0x4150 } else { 0x4130 }),
-            "{fixture}"
-        );
+        let scale = window_scale(&image).unwrap_or_else(|| panic!("{fixture}: native Window device scale unavailable"));
+        Pins::open(&image, "surface.device_scale").pin("window_offset", Offset(scale));
     }
     let old = [12; MATRIX_SIZE];
     let new = [34; MATRIX_SIZE];
