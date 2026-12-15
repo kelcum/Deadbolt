@@ -472,15 +472,12 @@ fn extract_palette_size(
 }
 
 pub fn locate_palette_mix(image: &Image) -> Result<(usize, usize, ThemeLayout), String> {
-    // 2. `theme_mix_cached_gradient` - smaller function referencing `mana-gpui/src/theme_mix.rs` col 11.
-    let mut mix_fns: Vec<(usize, usize)> = image
-        .functions_at_column(b"mana-gpui/src/theme_mix.rs", 11)
-        .into_iter()
-        .collect();
+    // 2. `theme_mix_cached_gradient` - smaller function referencing `mana-gpui/src/theme_mix.rs`.
+    let mut mix_fns: Vec<(usize, usize)> = image.functions_in_file(b"mana-gpui/src/theme_mix.rs");
     mix_fns.sort_by_key(|&(s, e)| e - s);
     let &(cached_start, cached_end) = mix_fns
         .first()
-        .ok_or_else(|| "theme_mix.rs col 11 function not found".to_owned())?;
+        .ok_or_else(|| "theme_mix.rs function not found".to_owned())?;
 
     // 3. Inside `theme_mix_cached_gradient`, find `palette_cache_get_2`: the callee containing the
     //    adjacent call pair `base_palette_for_theme; ...; Palette::mix` (<= 0x30 bytes apart),
