@@ -132,6 +132,12 @@ pub struct Insn {
     pub writes: u64,
 }
 
+impl Insn {
+    pub fn next(&self) -> usize {
+        self.at + self.len
+    }
+}
+
 pub fn code(image: &Image, start: usize, end: usize) -> Vec<Insn> {
     let Some(bytes) = end.checked_sub(start).and_then(|len| image.read(start, len)) else {
         return Vec::new();

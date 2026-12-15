@@ -1,22 +1,24 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use iced_x86::{FlowControl, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
+use iced_x86::{Mnemonic, OpKind, Register};
 
 use super::locate::{OUTSIDE_DIRECT_AND_SLOT_CALLS, functions_referencing, read_u32, x86_code};
 use crate::api::{SharedString, settings_model};
-use crate::components::gpui::locate::{Base, abi, field_load};
+use crate::components::gpui::locate::{Base, field_load};
 use crate::components::gpui::{self, Gpui};
 use crate::utils::arguments::forwards;
 use crate::utils::arm64::{self, Ins};
+use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image};
+use crate::utils::ops::{self, Insn, Op};
 
 const EXPANDED_WINDOW: usize = 0x20;
-const LONGEST_X86: usize = 15;
-const ARM64_INSTRUCTION: usize = 4;
+const LONGEST_INSTRUCTION: usize = 15;
 const BOX_WINDOW: usize = 0x40;
 const MOST_ALIGN: usize = 16;
 const MOST_STATE: usize = 0x10000;
@@ -140,14 +142,10 @@ fn locate_expanded(
         .find(|&&(_, target)| target == state_mut)
         .copied()
         .ok_or("state getter call missing")?;
-    let after = if image.arm64 {
-        site + ARM64_INSTRUCTION
-    } else {
-        x86_code(image, site, end.min(site + LONGEST_X86))
-            .first()
-            .map(|call| call.next_ip() as usize)
-            .ok_or("state getter call undecodable")?
-    };
+    let after = ops::code(image, site, end.min(site + LONGEST_INSTRUCTION))
+        .first()
+        .map(Insn::next)
+        .ok_or("state getter call undecodable")?;
     let returned = Base {
         x86: Register::RAX,
         arm64: 0,
@@ -175,77 +173,19 @@ fn valid_box(size: Option<u64>, align: Option<u64>) -> Option<usize> {
 }
 
 fn box_size(image: &Image, function: usize) -> Option<usize> {
-    let (mut size, mut align) = (None, None);
-    if image.arm64 {
-        let code = image.read(function, BOX_WINDOW)?;
-        for (i, bytes) in code.as_chunks::<4>().0.iter().enumerate() {
-            let word = u32::from_le_bytes(*bytes);
-            match arm64::decode(word, function + i * ARM64_INSTRUCTION) {
-                Ins::Mov { rd: 0, imm } => size = Some(imm),
-                Ins::Mov { rd: 1, imm } => align = Some(imm),
-                Ins::Bl(_) => {
-                    if let found @ Some(_) = valid_box(size, align) {
-                        return found;
-                    }
-                    (size, align) = (None, None);
-                }
-                Ins::B(_)
-                | Ins::Br(_)
-                | Ins::Blr(_)
-                | Ins::BCond { .. }
-                | Ins::Cbz { .. }
-                | Ins::Tbz { .. }
-                | Ins::Ret => {
-                    return None;
-                }
-                _ => {
-                    if arm64::writes_gpr(word, 0) {
-                        size = None;
-                    }
-                    if arm64::writes_gpr(word, 1) {
-                        align = None;
-                    }
-                }
-            }
-        }
-        return None;
-    }
-    let (_, arguments) = abi(image);
-    let mut info = InstructionInfoFactory::new();
-    for ins in x86_code(image, function, function + BOX_WINDOW) {
-        match ins.flow_control() {
-            FlowControl::Next => {
-                let immediate = (ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Immediate32)
-                    .then(|| u64::from(ins.immediate32()));
-                let written: Vec<Register> = info
-                    .info(&ins)
-                    .used_registers()
-                    .iter()
-                    .filter(|used| {
-                        matches!(
-                            used.access(),
-                            OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
-                        )
-                    })
-                    .map(|used| used.register().full_register())
-                    .collect();
-                if written.contains(&arguments[0].full_register()) {
-                    size = immediate.filter(|_| ins.op0_register() == arguments[0]);
-                }
-                if written.contains(&arguments[1].full_register()) {
-                    align = immediate.filter(|_| ins.op0_register() == arguments[1]);
-                }
-            }
-            FlowControl::Call | FlowControl::IndirectCall => {
-                if let found @ Some(_) = valid_box(size, align) {
-                    return found;
-                }
-                (size, align) = (None, None);
-            }
-            _ => return None,
-        }
-    }
-    None
+    let constant = |value| match value {
+        Value::Constant(constant) => Some(constant),
+        _ => None,
+    };
+    flow::walk(image, function, function + BOX_WINDOW, |insn, state| match insn.op {
+        Op::Call(_) => match valid_box(constant(state.argument(0)), constant(state.argument(1))) {
+            found @ Some(_) => ControlFlow::Break(found),
+            None => ControlFlow::Continue(()),
+        },
+        Op::Jump(_) | Op::Branch(_) | Op::Return | Op::Trap => ControlFlow::Break(None),
+        _ => ControlFlow::Continue(()),
+    })
+    .flatten()
 }
 
 fn locate_click(image: &Image) -> Result<(usize, usize), String> {
@@ -396,15 +336,9 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
             .into_iter()
             .filter(|&at| {
                 // The panic helper make_mut also calls is as small but never returns.
-                let returns = image.function_bounds(at).is_some_and(|(s, e)| {
-                    if image.arm64 {
-                        (s..e)
-                            .step_by(4)
-                            .any(|pc| read_u32(image, pc).is_some_and(|word| arm64::decode(word, pc) == Ins::Ret))
-                    } else {
-                        x86_code(image, s, e).iter().any(|ins| ins.mnemonic() == Mnemonic::Ret)
-                    }
-                });
+                let returns = image
+                    .function_bounds(at)
+                    .is_some_and(|(s, e)| ops::code(image, s, e).iter().any(|insn| insn.op == Op::Return));
                 image
                     .function_bounds(at)
                     .is_some_and(|(s, e)| (0x30..0x80).contains(&(e - s)))
@@ -749,6 +683,8 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ARM64_INSTRUCTION: usize = 4;
 
     const PE: &[u8] = b"MZ";
     const ELF: &[u8] = b"\x7fELF";
