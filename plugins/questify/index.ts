@@ -300,6 +300,7 @@ function syncQuestButton(unclaimedCount?: number): void {
     const badgeColor = Number(settings.store.questButtonBadgeColor);
     const meta = {
         icon: "icons/Quests.svg",
+        iconSize: 26,
         label: "Quests",
         tooltip: "Quests",
         badge: indicator === "badge" || indicator === "both" ? count : 0,

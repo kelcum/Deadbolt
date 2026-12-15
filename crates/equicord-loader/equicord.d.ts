@@ -843,6 +843,8 @@ declare namespace Equicord {
         position?: "above" | "in" | "below";
         /** serverList: higher comes first. */
         priority?: number;
+        /** serverList: defaults to 20. */
+        iconSize?: number;
         /** serverList: a count, or text, in a pill over the icon's corner. */
         badge?: number | string;
         badgeColor?: string;

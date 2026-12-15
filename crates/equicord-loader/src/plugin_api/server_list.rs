@@ -900,6 +900,7 @@ fn wrap(out: *mut [u64; 4], position: Position, app: usize) -> usize {
         let (color, hover, bg) = Gpui::slot_icon_colors(&entry.meta);
         let bg = bg.or(Some([0.65, 0.08, 0.22, 0.72]));
         let icon = g.valid_icon(&entry.meta);
+        let icon_size = entry.meta["iconSize"].as_f64().unwrap_or(20.0).clamp(1.0, 40.0) as f32;
         let image = entry.meta["imageUrl"]
             .as_str()
             .filter(|url| url.starts_with("https://"))
@@ -953,7 +954,7 @@ fn wrap(out: *mut [u64; 4], position: Position, app: usize) -> usize {
                 unsafe {
                     let build: extern "C" fn(*mut [u64; 4], *const u8, usize, u16, f32, bool, usize) =
                         std::mem::transmute(face);
-                    build(&mut element, id.as_ptr(), id.len(), glyph, 20.0, active, app);
+                    build(&mut element, id.as_ptr(), id.len(), glyph, icon_size, active, app);
                 }
                 g.push_any(g.div(), element)
             };
@@ -980,7 +981,7 @@ fn wrap(out: *mut [u64; 4], position: Position, app: usize) -> usize {
                 &tooltip,
                 icon,
                 40.0,
-                20.0,
+                icon_size,
                 12.0,
                 color,
                 hover,
