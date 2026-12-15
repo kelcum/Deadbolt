@@ -3,21 +3,24 @@
 // See docs/re/messages.md.
 
 use std::cell::Cell;
+use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::LocalKey;
 
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use serde_json::{Value, json};
 
 use crate::api::gateway::{self, Verdict};
 use crate::api::rest;
 use crate::log;
-use crate::utils::arm64::{self, Addressing, Ins};
+#[cfg(any(target_arch = "aarch64", test))]
+use crate::utils::arm64::{self, Ins};
+use crate::utils::flow::{self, Holder};
 use crate::utils::hook::Hook;
 use crate::utils::image::{Image, Survivors, choose};
 use crate::utils::intern::Interner;
+use crate::utils::ops::{Addressing, Mem, Op, Operand, Target};
 
 static POLL: AtomicUsize = AtomicUsize::new(0);
 static CREATE: AtomicUsize = AtomicUsize::new(0);
@@ -36,6 +39,7 @@ static CANCELLED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 static FLAGGED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 const MOST_ROUTES: usize = 4096;
 const MOST_ROUTE_BYTES: usize = 1 << 20;
+const CHANNEL_WINDOW: usize = 0x140;
 
 static ROUTES: Interner = Interner::new("rewritten message routes", MOST_ROUTES, MOST_ROUTE_BYTES);
 
@@ -512,11 +516,7 @@ extern "C" fn edit(
     .unwrap_or(false)
 }
 
-fn decode(image: &Image, start: usize, end: usize) -> Decoder<'_> {
-    let bytes = image.read(start, end - start).unwrap_or_default();
-    Decoder::with_ip(64, bytes, start as u64, DecoderOptions::NONE)
-}
-
+#[cfg(any(target_arch = "aarch64", test))]
 fn decoded_arm64(image: &Image, start: usize, end: usize) -> Vec<(usize, u32, Ins)> {
     let bytes = image.read(start, end.saturating_sub(start)).unwrap_or_default();
     bytes
@@ -532,34 +532,6 @@ fn decoded_arm64(image: &Image, start: usize, end: usize) -> Vec<(usize, u32, In
         .collect()
 }
 
-fn arm64_addresses(image: &Image, start: usize, end: usize) -> Vec<usize> {
-    let insns = decoded_arm64(image, start, end);
-    let mut out = Vec::new();
-    for i in 0..insns.len() {
-        match insns[i].2 {
-            Ins::Adr { target, .. } => out.push(target),
-            Ins::Adrp { rd, page } => {
-                for &(_, word, next) in insns[i + 1..].iter().take(8) {
-                    if let Ins::Add {
-                        rn, imm, flags: false, ..
-                    } = next
-                        && rn == rd
-                    {
-                        out.push(page.wrapping_add(imm as usize));
-                    }
-                    if arm64::writes_gpr(word, rd)
-                        || matches!(next, Ins::B(_) | Ins::Bl(_) | Ins::Br(_) | Ins::Blr(_) | Ins::Ret)
-                    {
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
 // Of the poll's callees only CreateMessage::new loads "unknown", its default mobile_network_type.
 fn create_fn(image: &Image, (start, end): (usize, usize)) -> Result<usize, String> {
     let mut found: Vec<usize> = image
@@ -567,17 +539,9 @@ fn create_fn(image: &Image, (start, end): (usize, usize)) -> Result<usize, Strin
         .into_iter()
         .filter_map(|(_, target)| image.function_bounds(target).filter(|&(from, _)| from == target))
         .filter(|&(from, to)| {
-            if image.arm64 {
-                arm64_addresses(image, from, to)
-                    .into_iter()
-                    .any(|addr| image.read(addr, 7) == Some(&b"unknown"[..]))
-            } else {
-                decode(image, from, to).into_iter().any(|ins| {
-                    ins.mnemonic() == Mnemonic::Lea
-                        && ins.is_ip_rel_memory_operand()
-                        && image.read(ins.ip_rel_memory_address() as usize, 7) == Some(&b"unknown"[..])
-                })
-            }
+            flow::addresses(image, from, to)
+                .into_iter()
+                .any(|(_, addr)| image.read(addr, 7) == Some(&b"unknown"[..]))
         })
         .map(|(from, _)| from)
         .collect();
@@ -592,72 +556,36 @@ fn create_fn(image: &Image, (start, end): (usize, usize)) -> Result<usize, Strin
     Ok(target)
 }
 
-// On its first poll the op moves the channel id within the future: the first store
-// through rdx copies a value just loaded through rdx.
+// On its first poll the op moves the channel id within the future: the first store through the future
+// copies a value just loaded through it. The future is the first argument, or the second after an sret.
 fn channel_offset(image: &Image, (start, end): (usize, usize)) -> Result<usize, String> {
-    if image.arm64 {
-        let insns = decoded_arm64(image, start, end.min(start + 0x140));
-        // Future arrives in x0 (when sret is x8) or x1 (when sret is x0); track its register copies.
-        for start_reg in [0u8, 1u8] {
-            let mut fut_regs = vec![start_reg];
-            let mut loaded_from_fut: [bool; 32] = [false; 32];
-            for &(_, word, ins) in &insns {
-                match ins {
-                    Ins::MovReg { rd, rm } if rd < 31 => {
-                        if fut_regs.contains(&rm) {
-                            if !fut_regs.contains(&rd) {
-                                fut_regs.push(rd);
-                            }
-                            loaded_from_fut[rd as usize] = false;
-                            continue;
-                        }
-                        loaded_from_fut[rd as usize] = loaded_from_fut.get(rm as usize).copied().unwrap_or(false);
-                        continue;
-                    }
-                    Ins::Load {
-                        rt,
-                        rn,
-                        size: 8,
-                        mode: Addressing::Offset,
-                        simd: false,
-                        ..
-                    } if fut_regs.contains(&rn) && rt < 31 => {
-                        loaded_from_fut[rt as usize] = true;
-                        fut_regs.retain(|&r| r != rt);
-                        continue;
-                    }
-                    Ins::Store {
-                        rt,
-                        rn,
-                        offset,
-                        size: 8,
-                        mode: Addressing::Offset,
-                        simd: false,
-                    } if fut_regs.contains(&rn) && rt < 31 && loaded_from_fut[rt as usize] && offset >= 0 => {
-                        return Ok(offset as usize);
-                    }
-                    _ => {}
+    (0..2)
+        .find_map(|future| {
+            flow::walk(image, start, end.min(start + CHANNEL_WINDOW), |insn, state| {
+                let Op::Store {
+                    src: Operand::Reg(src),
+                    pair: None,
+                    mem:
+                        Mem {
+                            base: Some(base),
+                            offset,
+                            mode: Addressing::Offset,
+                        },
+                    size: 8,
+                } = insn.op
+                else {
+                    return ControlFlow::Continue(());
+                };
+                let copied = matches!(
+                    state.value(src),
+                    flow::Value::Loaded { from: Holder::Argument(n), size: 8, .. } if n == future
+                );
+                if copied && offset >= 0 && state.value(base) == flow::Value::Argument(future) {
+                    return ControlFlow::Break(offset as usize);
                 }
-                for r in 0..31u8 {
-                    if arm64::writes_gpr(word, r) {
-                        fut_regs.retain(|&reg| reg != r);
-                        loaded_from_fut[r as usize] = false;
-                    }
-                }
-            }
-        }
-        return Err("messages: channel id offset missing".to_owned());
-    }
-    let code: Vec<_> = decode(image, start, end).into_iter().take(64).collect();
-    code.windows(2)
-        .find(|pair| {
-            pair[0].code() == Code::Mov_r64_rm64
-                && pair[0].memory_base() == Register::RDX
-                && pair[1].code() == Code::Mov_rm64_r64
-                && pair[1].memory_base() == Register::RDX
-                && pair[1].op1_register() == pair[0].op0_register()
+                ControlFlow::Continue(())
+            })
         })
-        .map(|pair| pair[1].memory_displacement64() as usize)
         .ok_or_else(|| "messages: channel id offset missing".to_owned())
 }
 
@@ -708,156 +636,63 @@ fn post_poll(
     (start, end): (usize, usize),
     names: &[usize],
 ) -> Result<(usize, usize, u8, usize, usize), String> {
-    if image.arm64 {
-        let insns = decoded_arm64(image, start, end);
-        let mut found_lookup = None;
-        for (i, &(_, _, ins)) in insns.iter().enumerate() {
-            let Ins::Bl(lookup) = ins else { continue };
-            let window = &insns[i.saturating_sub(6)..i];
-            let index = window.iter().rev().find_map(|&(_, _, ins)| match ins {
-                Ins::Mov { rd: 1, imm } if imm <= u64::from(u8::MAX) => Some(imm as u8),
-                _ => None,
-            });
-            let client = window.iter().rev().find_map(|&(_, _, ins)| match ins {
-                Ins::Load {
-                    rt: 0,
-                    rn,
-                    offset,
+    let (lookup, index, future, client) = flow::walk(image, start, end, |insn, state| {
+        let Op::Call(Target::Direct(lookup)) = insn.op else {
+            return ControlFlow::Continue(());
+        };
+        let (
+            flow::Value::Constant(index @ 0..=0xff),
+            flow::Value::Loaded {
+                from,
+                offset: client @ 0..,
+                size: 8,
+            },
+        ) = (state.argument(1), state.argument(0))
+        else {
+            return ControlFlow::Continue(());
+        };
+        let names_it = image.function_bounds(lookup).is_some_and(|(from, to)| {
+            from == lookup
+                && flow::addresses(image, from, to).into_iter().any(|(_, table)| {
+                    image
+                        .read_uint(table + 8 * index as usize, 8)
+                        .is_some_and(|word| names.contains(&word))
+                })
+        });
+        if names_it {
+            return ControlFlow::Break((lookup, index as u8, from, client));
+        }
+        ControlFlow::Continue(())
+    })
+    .ok_or("messages: send_fail_100 lookup not found")?;
+    let (channel, nonce) = flow::walk(image, start, end, |insn, state| {
+        if let Op::Call(_) = insn.op
+            && state.argument(0)
+                == (flow::Value::Loaded {
+                    from: future,
+                    offset: client,
                     size: 8,
-                    mode: Addressing::Offset,
-                    simd: false,
-                } if rn != 31 && offset >= 0 => Some((rn, offset as usize)),
-                _ => None,
-            });
-            let (Some(index), Some((base_reg, client))) = (index, client) else {
-                continue;
-            };
-            let matches_name = image.function_bounds(lookup).is_some_and(|(from, to)| {
-                from == lookup
-                    && arm64_addresses(image, from, to).into_iter().any(|table| {
-                        image
-                            .read(table + 8 * usize::from(index), 8)
-                            .is_some_and(|word| names.contains(&usize::from_le_bytes(word.try_into().unwrap())))
-                    })
-            });
-            if matches_name {
-                found_lookup = Some((lookup, index, base_reg, client));
-                break;
-            }
+                })
+            && let (
+                flow::Value::Loaded {
+                    from: channel_from,
+                    offset: channel @ 0..,
+                    size: 8,
+                },
+                flow::Value::Loaded {
+                    from: nonce_from,
+                    offset: nonce @ 0..,
+                    size: 8,
+                },
+            ) = (state.argument(1), state.argument(2))
+            && channel_from == future
+            && nonce_from == future
+        {
+            return ControlFlow::Break((channel as usize, nonce as usize));
         }
-        let (lookup, index, base_reg, client) = found_lookup.ok_or("messages: send_fail_100 lookup not found")?;
-        // Find where client, channel, and nonce are loaded into x0, x1, x2 from the future (`base_reg`).
-        let mut channel_nonce = None;
-        for i in 0..insns.len() {
-            if let Ins::Bl(_) = insns[i].2 {
-                let window = &insns[i.saturating_sub(8)..i];
-                let mut r0 = None;
-                let mut r1 = None;
-                let mut r2 = None;
-                for &(_, _, ins) in window {
-                    match ins {
-                        Ins::Load {
-                            rt,
-                            rn,
-                            offset,
-                            size: 8,
-                            mode: Addressing::Offset,
-                            simd: false,
-                        } if rn == base_reg && offset >= 0 => match rt {
-                            0 => r0 = Some(offset as usize),
-                            1 => r1 = Some(offset as usize),
-                            2 => r2 = Some(offset as usize),
-                            _ => {}
-                        },
-                        Ins::LoadPair {
-                            rt,
-                            rt2,
-                            rn,
-                            offset,
-                            size: 8,
-                            mode: Addressing::Offset,
-                            simd: false,
-                        } if rn == base_reg && offset >= 0 => {
-                            let o0 = offset as usize;
-                            let o1 = o0 + 8;
-                            match rt {
-                                0 => r0 = Some(o0),
-                                1 => r1 = Some(o0),
-                                2 => r2 = Some(o0),
-                                _ => {}
-                            }
-                            match rt2 {
-                                0 => r0 = Some(o1),
-                                1 => r1 = Some(o1),
-                                2 => r2 = Some(o1),
-                                _ => {}
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if r0 == Some(client)
-                    && let (Some(ch), Some(nonce)) = (r1, r2)
-                {
-                    channel_nonce = Some((ch, nonce));
-                    break;
-                }
-            }
-        }
-        let (channel, nonce) = channel_nonce.ok_or("messages: outbox channel and nonce offsets missing")?;
-        return Ok((start, lookup, index, channel, nonce));
-    }
-    let code: Vec<_> = decode(image, start, end).into_iter().collect();
-    let loads = |ins: &Instruction, register: Register| {
-        ins.code() == Code::Mov_r64_rm64
-            && ins.op0_register() == register
-            && ins.op1_kind() == OpKind::Memory
-            && !ins.is_ip_rel_memory_operand()
-    };
-    let (lookup, index, client) = code
-        .windows(3)
-        .filter(|ins| {
-            loads(&ins[0], Register::RCX)
-                && ins[1].code() == Code::Mov_r8_imm8
-                && ins[1].op0_register() == Register::DL
-                && ins[2].code() == Code::Call_rel32_64
-        })
-        .map(|ins| {
-            (
-                ins[2].near_branch_target() as usize,
-                ins[1].immediate8(),
-                ins[0].memory_displacement64(),
-            )
-        })
-        .find(|&(lookup, index, _)| {
-            image.function_bounds(lookup).is_some_and(|(from, to)| {
-                from == lookup
-                    && decode(image, from, to).into_iter().any(|ins| {
-                        ins.code() == Code::Lea_r64_m
-                            && ins.is_ip_rel_memory_operand()
-                            && image
-                                .read(ins.ip_rel_memory_address() as usize + 8 * index as usize, 8)
-                                .is_some_and(|word| names.contains(&usize::from_le_bytes(word.try_into().unwrap())))
-                    })
-            })
-        })
-        .ok_or("messages: send_fail_100 lookup not found")?;
-    let (channel, nonce) = code
-        .windows(3)
-        .find(|ins| {
-            loads(&ins[0], Register::RCX)
-                && loads(&ins[1], Register::RDX)
-                && loads(&ins[2], Register::R8)
-                && ins[0].memory_displacement64() == client
-                && ins.iter().all(|load| load.memory_base() == ins[0].memory_base())
-        })
-        .map(|ins| {
-            (
-                ins[1].memory_displacement64() as usize,
-                ins[2].memory_displacement64() as usize,
-            )
-        })
-        .ok_or("messages: outbox channel and nonce offsets missing")?;
+        ControlFlow::Continue(())
+    })
+    .ok_or("messages: outbox channel and nonce offsets missing")?;
     Ok((start, lookup, index, channel, nonce))
 }
 
@@ -1095,7 +930,7 @@ pub fn install(image: &Image) -> String {
 
 #[cfg(test)]
 mod tests {
-    use iced_x86::{Code, Register};
+    use iced_x86::{Code, Decoder, DecoderOptions, Register};
 
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Index, Offset, Pins};
@@ -1158,7 +993,10 @@ mod tests {
         };
         let (post, flag, index, _, _) = super::outbox(&image).unwrap();
         let (from, to) = image.function_bounds(post).unwrap();
-        let code: Vec<_> = super::decode(&image, from, to).into_iter().collect();
+        let bytes = image.read(from, to - from).unwrap();
+        let code: Vec<_> = Decoder::with_ip(64, bytes, from as u64, DecoderOptions::NONE)
+            .into_iter()
+            .collect();
         let sites: Vec<usize> = code
             .windows(2)
             .filter(|ins| {
