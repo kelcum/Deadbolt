@@ -23,10 +23,10 @@ static NEW_LINK: Mutex<String> = Mutex::new(String::new());
 static ARMED_DELETE: Mutex<Option<String>> = Mutex::new(None);
 static OPEN_MENU: Mutex<Option<String>> = Mutex::new(None);
 const MODES: [(&str, &str); 3] = [("always", "Always on"), ("light", "Light only"), ("dark", "Dark only")];
-type ThemeCards = Arc<[styles::ThemeMeta]>;
+pub(crate) type ThemeCards = Arc<[styles::ThemeMeta]>;
 static RENDER_CACHE: Mutex<Option<(u64, ThemeCards)>> = Mutex::new(None);
 
-fn cached_themes(revision: u64) -> ThemeCards {
+pub(crate) fn cached_themes(revision: u64) -> ThemeCards {
     let mut cache = RENDER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, themes)) = cache.as_ref().filter(|(rev, _)| *rev == revision) {
         return Arc::clone(themes);

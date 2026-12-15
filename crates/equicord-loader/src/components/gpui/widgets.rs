@@ -624,7 +624,15 @@ impl Gpui {
                 style.background(SELECTED);
             }
         });
-        let mut row = self.child(row, self.text(label, 12.5, 500.0, TEXT));
+        let text = self.style(self.text(label, 12.5, 500.0, TEXT), |style| {
+            style.flex_shrink(1.0);
+            style.px::<1>(style.layout.min_size, 0.0);
+            style.put(style.layout.overflow, [2u8; 2]);
+            style.put(style.layout.white_space, 1u8);
+            style.put(style.layout.text_overflow, 0u64);
+            style.put(style.layout.text_overflow + 8, SharedString::new("\u{2026}"));
+        });
+        let mut row = self.child(row, text);
         let mark = match *mark {
             MenuMark::None => None,
             MenuMark::Submenu => Some(self.hover_icon("icons/ChevronSmallRight.svg", 14.0, MUTED, TEXT)),
@@ -658,9 +666,14 @@ impl Gpui {
             }
         };
         if let Some(mark) = mark {
-            row = self.child(row, mark);
+            row = self.child(row, self.style(mark, |style| style.flex_shrink(0.0)));
         }
         self.hover_background(row, SELECTED)
+    }
+
+    pub(crate) fn on_menu_hover(&self, mut row: Div, id: &'static str, hover: MenuAction) -> Div {
+        self.menu_hover(&mut row, [hover as usize, id.as_ptr() as usize, id.len()]);
+        row
     }
 
     // Makes content clickable with a transparent Mana button over it. A run of em spaces

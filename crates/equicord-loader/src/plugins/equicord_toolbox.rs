@@ -27,6 +27,7 @@ const CHOICES_LIST_HEIGHT: f32 = 276.0;
 const SEARCH_BOX_HEIGHT: f32 = 30.0;
 const SEPARATOR_HEIGHT: f32 = 13.0;
 const COMPACT_SEARCH_HEIGHT: f32 = 26.0;
+const SEARCH_TOP: f32 = 4.0;
 const MUTED: [f32; 4] = [2.0 / 3.0, 0.00943, 149.0 / 255.0, 1.0];
 
 pub static PLUGIN: Plugin = define_plugin! {
@@ -184,7 +185,7 @@ fn column(g: &Gpui, panel: Div, offset: f32) -> Div {
     )
 }
 
-fn actions(g: &Gpui, mut body: Div, plugin: &Plugin) -> Div {
+fn actions(g: &Gpui, mut body: Div, plugin: &Plugin, hover: Option<fn(&'static str)>) -> Div {
     let bridge_labels = crate::bridge::toolbox_labels(plugin);
     let labels = plugin
         .toolbox_actions
@@ -195,7 +196,12 @@ fn actions(g: &Gpui, mut body: Div, plugin: &Plugin) -> Div {
         let Ok(id) = interned(&format!("{}:{label}", plugin.name)) else {
             continue;
         };
-        body = row(g, body, id, label, MenuMark::None, false, run_action);
+        let item = g.menu_row(id, label, MenuMark::None, false, run_action);
+        let item = match hover {
+            Some(hover) => g.on_menu_hover(item, id, hover),
+            None => item,
+        };
+        body = g.child(body, item);
     }
     body
 }
@@ -233,22 +239,17 @@ fn theme_menu(g: &Gpui) -> Div {
         body,
         g.menu_modal_row("toolbox-manage-themes", "Manage Themes", "Themes", manage_themes, None),
     );
-    let list = styles::list_themes();
-    if !list.is_empty() {
+    let themes = theme_settings::cached_themes(styles::theme_revision());
+    if !themes.is_empty() {
         body = g.child(body, separator(g));
     }
-    for file in list {
-        let Ok(file) = interned(&file) else {
+    for meta in themes.iter() {
+        let Ok(file) = interned(&meta.file) else {
             continue;
         };
-        body = row(
-            g,
+        body = g.child(
             body,
-            file,
-            file,
-            MenuMark::Checkbox(styles::is_theme_enabled(file)),
-            false,
-            theme_enabled,
+            g.menu_row(file, &meta.name, MenuMark::Checkbox(meta.enabled), false, theme_enabled),
         );
     }
     body
@@ -352,9 +353,13 @@ fn plugin_menu(g: &Gpui, enabled: &[&'static Plugin], selected: Option<&str>) ->
             SEARCH_BOX_HEIGHT
         };
         let input = g.style(input, |style| style.px::<1>(style.layout.size + 8, height));
+        let input = g.child(
+            g.style(g.stack(0.0), |style| style.px::<1>(style.layout.padding, SEARCH_TOP)),
+            input,
+        );
         panel = g.child(panel, input);
         panel = g.child(panel, separator(g));
-        height + SEPARATOR_HEIGHT
+        SEARCH_TOP + height + SEPARATOR_HEIGHT
     } else {
         0.0
     };
@@ -385,6 +390,10 @@ fn plugin_menu(g: &Gpui, enabled: &[&'static Plugin], selected: Option<&str>) ->
         };
         let submenu = has_inline_settings.then_some((expanded, (|name| go(Page::Settings(name))) as fn(&'static str)));
         let item = g.menu_modal_row(id, plugin.name, plugin.name, open_settings, submenu);
+        let item = match submenu {
+            Some(_) => item,
+            None => g.on_menu_hover(item, id, |_| go(Page::Plugins)),
+        };
         list = g.child(list, item);
     }
     PluginMenu {
@@ -484,12 +493,16 @@ fn menu(g: &Gpui) -> Div {
     enabled.sort_unstable_by_key(|plugin| plugin.name.to_ascii_lowercase());
     let mut main = g.child(
         g.menu_panel(WIDTH),
-        g.menu_modal_row(
+        g.on_menu_hover(
+            g.menu_modal_row(
+                "toolbox-notifications",
+                "Open Notification Log",
+                "Notification Log",
+                notification_log,
+                None,
+            ),
             "toolbox-notifications",
-            "Open Notification Log",
-            "Notification Log",
-            notification_log,
-            None,
+            |_| go(Page::Home),
         ),
     );
     main = g.child(
@@ -549,7 +562,7 @@ fn menu(g: &Gpui) -> Div {
         } else {
             main = g.child(main, separator(g));
             main = g.child(main, heading(g, plugin.name));
-            main = actions(g, main, plugin);
+            main = actions(g, main, plugin, Some(|_| go(Page::Home)));
         }
     }
 
@@ -582,7 +595,7 @@ fn menu(g: &Gpui) -> Div {
             if let Some((plugin, top)) = action_submenu {
                 g.menu_navigation_panel(1, None);
                 let section = g.child(g.menu_panel(WIDTH), heading(g, plugin.name));
-                panels = g.child(panels, column(g, actions(g, section, plugin), top));
+                panels = g.child(panels, column(g, actions(g, section, plugin, None), top));
             }
         }
     }
