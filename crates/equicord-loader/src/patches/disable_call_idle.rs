@@ -1,83 +1,47 @@
+use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use iced_x86::{Mnemonic, OpKind};
-
-use super::locate::{functions_referencing, read_u32, x86_body, x86_entry, x86_has_immediate};
+use super::locate::{
+    OUTSIDE_DIRECT_AND_SLOT_CALLS, functions_referencing, read_u32, x86_code, x86_entry, x86_has_immediate,
+};
 use crate::api::settings_model;
 use crate::utils::arm64::{self, Ins};
 use crate::utils::hook::Hook;
-use crate::utils::image::Image;
+use crate::utils::image::{Image, Survivors, choose};
 
 static CALL_IDLE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
+// The "CallIdleManager" experiment gate or its caller arms the 180 second idle disconnect timer.
 pub fn locate_disable_call_idle(image: &Image) -> Result<usize, String> {
-    let f1 = functions_referencing(image, b"CallIdleManager");
-    let mut tail_targets = Vec::new();
-    if !image.arm64 {
-        for wrapper in &f1 {
-            let Some(((start, end), code)) = x86_body(image, *wrapper) else {
-                continue;
-            };
-            for ins in code.iter().filter(|ins| {
-                matches!(ins.mnemonic(), Mnemonic::Jmp | Mnemonic::Call) && ins.op0_kind() == OpKind::NearBranch64
-            }) {
-                let target = ins.near_branch_target() as usize;
-                if !(start..end).contains(&target)
-                    && x86_body(image, target)
-                        .is_some_and(|(_, body)| body.iter().any(|ins| x86_has_immediate(ins, 180)))
-                {
-                    tail_targets.push(target);
-                }
-            }
-        }
-        tail_targets.sort_unstable();
-        tail_targets.dedup();
-        return match tail_targets[..] {
-            [arm_timer] => x86_entry(image, arm_timer, 2),
-            _ => Err(format!(
-                "CallIdleManager::arm_idle_timer not unique ({})",
-                tail_targets.len()
-            )),
+    let gates = functions_referencing(image, b"CallIdleManager");
+    let callers: BTreeSet<usize> = gates
+        .iter()
+        .flat_map(|&gate| image.callers(gate))
+        .filter_map(|site| image.function_start(site))
+        .chain(gates.iter().copied())
+        .collect();
+    let candidates: BTreeSet<usize> = callers
+        .iter()
+        .flat_map(|&caller| image.callees(caller, OUTSIDE_DIRECT_AND_SLOT_CALLS))
+        .filter(|callee| !gates.contains(callee))
+        .collect();
+    let arm_timer = choose(candidates, Survivors::One, |candidate| {
+        let (start, end) = image.function_bounds(candidate).ok_or("no bounds")?;
+        let arms = if image.arm64 {
+            (start..end).step_by(4).any(|pc| {
+                read_u32(image, pc).is_some_and(|word| matches!(arm64::decode(word, pc), Ins::Mov { imm: 180, .. }))
+            })
+        } else {
+            x86_code(image, start, end)
+                .iter()
+                .any(|ins| x86_has_immediate(ins, 180))
         };
-    }
-    let f2 = functions_referencing(image, b"2026-10-camp-in-dm");
-    for wrapper in f1.intersection(&f2).copied() {
-        let Some((start, end)) = image.function_bounds(wrapper) else {
-            continue;
-        };
-        let mut pc = start;
-        while pc + 4 <= end {
-            if let Some(w) = read_u32(image, pc)
-                && let Ins::B(target) = arm64::decode(w, pc)
-                && (target < start || target >= end)
-            {
-                // Verify target arms the 180s (`0xb4`) idle disconnect timer.
-                if let Some((ts, te)) = image.function_bounds(target) {
-                    let mut tpc = ts;
-                    while tpc + 4 <= te {
-                        if let Some(tw) = read_u32(image, tpc)
-                            && matches!(arm64::decode(tw, tpc), Ins::Mov { rd: 1, imm: 180 })
-                        {
-                            tail_targets.push(target);
-                            break;
-                        }
-                        tpc += 4;
-                    }
-                }
-            }
-            pc += 4;
-        }
-    }
-    tail_targets.sort_unstable();
-    tail_targets.dedup();
-    match tail_targets[..] {
-        [arm_timer] => Ok(arm_timer),
-        _ => Err(format!(
-            "CallIdleManager::arm_idle_timer not unique ({})",
-            tail_targets.len()
-        )),
-    }
+        arms.then_some(candidate)
+            .ok_or_else(|| format!("{:#x} has no 180 second timer", candidate - image.base))
+    })
+    .named("CallIdleManager::arm_idle_timer")?;
+    x86_entry(image, arm_timer, 2)
 }
 
 extern "C-unwind" fn call_idle_detour(app: *const c_void, force_reset: u8) {
@@ -119,7 +83,8 @@ mod tests {
             };
             let at = |address: usize| Address(address - image.base);
             let mut pins = Pins::open(&image, "disable_call_idle");
-            pins.pin("arm_idle_timer", locate_disable_call_idle(&image).ok().map(at));
+            let arm_timer = locate_disable_call_idle(&image).unwrap_or_else(|error| panic!("{variable}: {error}"));
+            pins.pin("arm_idle_timer", Some(at(arm_timer)));
         }
     }
 }
