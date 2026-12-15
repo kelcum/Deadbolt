@@ -785,14 +785,6 @@ fn choose_backend(url: &'static str) {
     }
 }
 
-fn choose_preset(preset: &'static str) {
-    match preset {
-        "preset-equicord" => choose_backend(DEFAULT_URL),
-        "preset-vencord" => choose_backend(VENCORD_URL),
-        _ => {}
-    }
-}
-
 fn edit_url(_: &'static str, text: &str) {
     let valid = origin(text.trim()).is_some();
     INVALID.store(!valid, Ordering::Relaxed);
@@ -1368,31 +1360,6 @@ pub fn render(g: &Gpui) -> Div {
         _ => "custom",
     };
     page = g.child(page, g.select("cloud-backend", &backends, pick, busy, choose_backend));
-    let presets = g.style(g.flex(g.div()), |style| {
-        style.px::<2>(style.layout.gap, 8.0);
-        style.put(style.layout.flex_wrap, 1u8);
-    });
-    let eq_variant = if pick == DEFAULT_URL { PRIMARY } else { SECONDARY };
-    let vc_variant = if pick == VENCORD_URL { PRIMARY } else { SECONDARY };
-    let presets = g.button_for_with(
-        presets,
-        "preset-equicord",
-        "Equicord Cloud",
-        eq_variant,
-        SMALL,
-        busy,
-        choose_preset,
-    );
-    let presets = g.button_for_with(
-        presets,
-        "preset-vencord",
-        "Vencord Cloud",
-        vc_variant,
-        SMALL,
-        busy,
-        choose_preset,
-    );
-    page = g.child(page, presets);
     let mut row = g.style(g.flex(g.div()), |style| {
         style.px::<2>(style.layout.gap, 8.0);
         style.put(style.layout.align_items, 4u8);
