@@ -54,8 +54,7 @@ fn entry(image: &Image) -> Result<usize, String> {
     let target = locate_frame_notices(image)?;
     #[cfg(target_arch = "x86_64")]
     if !image.arm64 {
-        arguments::forwards(image, target, ARGUMENTS)
-            .map_err(|refusal| refusal.describe("the frame notices hook"))?;
+        arguments::forwards(image, target, ARGUMENTS).map_err(|refusal| refusal.describe("the frame notices hook"))?;
     }
     Ok(target)
 }
@@ -151,7 +150,9 @@ extern "C" fn frame_notices_post(out: *mut FrameNotices) {
     let Some(notice) = crate::plugin_api::notices::current_notice() else {
         return;
     };
-    if notices.shown > 1 || notices.len > notices.cap || notices.cap > 1024
+    if notices.shown > 1
+        || notices.len > notices.cap
+        || notices.cap > 1024
         || (notices.len > 0 && (notices.ptr.is_null() || !notices.ptr.is_aligned()))
     {
         return;

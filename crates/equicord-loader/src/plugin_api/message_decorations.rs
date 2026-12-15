@@ -32,7 +32,10 @@ use crate::utils::sys::is_plausible_ptr;
 #[path = "message_row_accessories.rs"]
 mod native_accessories;
 
-#[cfg(any(all(target_arch = "x86_64", any(windows, target_os = "linux")), all(target_os = "macos", target_arch = "aarch64")))]
+#[cfg(any(
+    all(target_arch = "x86_64", any(windows, target_os = "linux")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(crate) use native_accessories::runtime::append_nickname_icons;
 
 static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
