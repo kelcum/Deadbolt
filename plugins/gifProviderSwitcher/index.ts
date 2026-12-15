@@ -10,6 +10,7 @@ import { log } from "@utils/Logger";
 import { confirmAction } from "@utils/modal";
 import { openExternal, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
+import { readPublicKlipyGifs } from "./klipyWeb";
 
 const providerOptions = [
     { label: "Tenor", value: "tenor" },
@@ -39,6 +40,34 @@ const TENOR_KEY = "3Z0688EVWYKH";
 const GIPHY_KEY = "Gc7131jiJuvI7IdN0HZ1D7nh0ow5BU6g";
 const MAX_PAGE_SIZE = 50;
 const KLIPY_PREVIEW_FORMAT = "tinywebp";
+const KLIPY_PAGE_SIZE = 20;
+const klipyRetryAt = new Map<string, number>();
+
+class KlipyRateLimited extends Error {
+    constructor() {
+        super("Klipy is rate limited");
+    }
+}
+
+async function getKlipy<T>(url: string, query: Record<string, string | number>): Promise<T> {
+    if (Date.now() < Math.max(klipyRetryAt.get(url) ?? 0, klipyRetryAt.get("*") ?? 0)) {
+        throw new KlipyRateLimited();
+    }
+
+    try {
+        const { body } = await RestAPI.get<T>({ url, query });
+        return body;
+    } catch (error) {
+        const response = error as { status?: number; body?: { retry_after?: number; global?: boolean }; headers?: Record<string, string> };
+        if (response?.status !== 429) throw error;
+
+        const retryAfter = Number(response.body?.retry_after ?? response.headers?.["retry-after"]);
+        const seconds = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 30;
+        const bucket = response.body?.global ? "*" : url;
+        klipyRetryAt.set(bucket, Math.max(klipyRetryAt.get(bucket) ?? 0, Date.now() + seconds * 1000));
+        throw new KlipyRateLimited();
+    }
+}
 const providerFailures = new Set<string>();
 
 function reportProviderFailure(provider: Provider, error: unknown): void {
@@ -214,22 +243,35 @@ async function fetchGiphyPaginated(path: string, limit: number, extra: Record<st
 
 async function searchProvider(provider: Provider, term: string, limit = 20): Promise<GifItem[]> {
     if (provider === "klipy") {
-        const response = await RestAPI.get<{ id?: string; title?: string; url?: string; gif_src?: string; src?: string; width?: number; height?: number; }[]>({
-            url: term ? "/gifs/search" : "/gifs/trending-gifs",
-            query: {
-                ...(term ? { q: term } : {}),
-                limit,
-                locale: getLocale(),
-                media_format: KLIPY_PREVIEW_FORMAT,
-            },
-        });
-        if (!response.ok) throw new Error("Klipy request failed (" + response.status + ")");
-        const { body } = response;
-        return (Array.isArray(body) ? body : []).flatMap(item =>
-            normalizeGif(provider, item.id, item.title, item.url,
-                item.src?.split(/[?#]/)[0].endsWith(".webp") ? item.src : item.gif_src ?? item.src,
-                item.width, item.height)
-        ).slice(0, limit);
+        try {
+            const body = await getKlipy<{ id?: string; title?: string; url?: string; gif_src?: string; src?: string; width?: number; height?: number; }[]>(
+                term ? "/gifs/search" : "/gifs/trending-gifs",
+                {
+                    ...(term ? { q: term } : {}),
+                    limit: Math.min(limit, KLIPY_PAGE_SIZE),
+                    locale: getLocale(),
+                    media_format: KLIPY_PREVIEW_FORMAT,
+                },
+            );
+            return (Array.isArray(body) ? body : []).flatMap(item =>
+                normalizeGif(provider, item.id, item.title, item.url,
+                    item.src?.split(/[?#]/)[0].endsWith(".webp") ? item.src : item.gif_src ?? item.src,
+                    item.width, item.height)
+            ).slice(0, limit);
+        } catch (error) {
+            if (!(error instanceof KlipyRateLimited)) throw error;
+            try {
+                const page = await fetch(term ? "https://klipy.com/search/" + encodeURIComponent(term) : "https://klipy.com/gifs");
+                if (!page.ok) throw new Error("Klipy public page failed (" + page.status + ")");
+                return readPublicKlipyGifs(await page.text(), Math.min(limit, KLIPY_PAGE_SIZE)).flatMap(
+                    ({ slug, title, url, preview }) =>
+                        normalizeGif(provider, "web:" + slug, title, url, preview.url, preview.width, preview.height),
+                );
+            } catch (fallbackError) {
+                reportProviderFailure(provider, fallbackError);
+                throw error;
+            }
+        }
     }
 
     if (provider === "tenor") {
@@ -261,10 +303,10 @@ async function fetchCategoryPage(provider: Provider): Promise<{ categories: Tren
                 .filter(c => Boolean(c.name && c.src));
             return { categories, preview: categories[0]?.src };
         }
-        const { body } = await RestAPI.get<{ categories?: { name?: string; src?: string; }[]; gifs?: { src?: string; }[]; }>({
-            url: "/gifs/trending",
-            query: { locale: getLocale(), media_format: KLIPY_PREVIEW_FORMAT },
-        });
+        const body = await getKlipy<{ categories?: { name?: string; src?: string; }[]; gifs?: { src?: string; }[]; }>(
+            "/gifs/trending",
+            { locale: getLocale(), media_format: KLIPY_PREVIEW_FORMAT },
+        );
         const categories = (body?.categories ?? [])
             .filter((c): c is { name: string; src: string; } => Boolean(c?.name && c?.src));
         return { categories, preview: body?.gifs?.[0]?.src };
@@ -282,10 +324,7 @@ async function fetchSuggestions(term: string, provider: Provider = primaryProvid
     if (!term) return [];
     try {
         if (provider === "klipy") {
-            const { body } = await RestAPI.get<string[]>({
-                url: "/gifs/suggest",
-                query: { q: term, locale: getLocale(), limit: 5 },
-            });
+            const body = await getKlipy<string[]>("/gifs/suggest", { q: term, locale: getLocale(), limit: 5 });
             return Array.isArray(body) ? body.filter(item => typeof item === "string") : [];
         }
         if (provider === "tenor") {
@@ -317,7 +356,7 @@ function registerShare(item: GifItem, term: string) {
             q: term,
         });
         void fetch(`https://api.tenor.com/v1/registershare?${params}`).catch(() => {});
-    } else if (provider === "klipy") {
+    } else if (provider === "klipy" && !originalId.startsWith("web:")) {
         void RestAPI.post({ url: "/gifs/select", body: { id: originalId, q: term } }).catch(() => {});
     }
 }
@@ -335,7 +374,7 @@ function interleave(settled: PromiseSettledResult<GifItem[]>[], limit: number): 
 }
 
 const PICKER_ID = "gif-provider-search";
-type PickerMode = "home" | "loading" | "results" | "empty" | "error";
+type PickerMode = "home" | "loading" | "results" | "empty" | "error" | "rate-limited";
 let pickerMode: PickerMode = "home";
 let pickerQuery = "";
 let pickerTrending = false;
@@ -393,22 +432,26 @@ async function loadPicker(request: number): Promise<void> {
     }
 
     const limit = pickerTrending ? 50 : 100;
-    if (term) {
-        void fetchSuggestions(term, primary).then(items => {
-            if (!active || request !== pickerRequest) return;
-            pickerSuggestions = items;
-            publishPicker();
-        });
-    }
-
     const settled = await Promise.allSettled(chosen.map(provider => searchProvider(provider, term, limit)));
     if (!active || request !== pickerRequest) return;
     for (const [index, page] of settled.entries()) {
         if (page.status === "rejected") reportProviderFailure(chosen[index], page.reason);
     }
     pickerItems = interleave(settled, limit);
-    pickerMode = pickerItems.length ? "results" : settled.every(page => page.status === "rejected") ? "error" : "empty";
+    pickerMode = "empty";
+    if (pickerItems.length) {
+        pickerMode = "results";
+    } else if (settled.every(page => page.status === "rejected")) {
+        pickerMode = settled.some(page => page.reason instanceof KlipyRateLimited) ? "rate-limited" : "error";
+    }
     publishPicker();
+
+    if (term && pickerItems.length) {
+        const items = await fetchSuggestions(term, primary);
+        if (!active || request !== pickerRequest) return;
+        pickerSuggestions = items;
+        publishPicker();
+    }
 }
 
 async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
@@ -436,12 +479,17 @@ async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
         return;
     }
 
-    if (action !== "pick" || !event.channelId || event.channelId === "0") return;
+    if (action !== "pick") return;
     const item = pickerItems.find(item => item.id === event.value);
     if (!item) return;
+    const channelId = event.channelId;
+    if (!channelId || channelId === "0") {
+        showToast?.("Could not find the channel to send this GIF.", "critical");
+        return;
+    }
     const term = pickerQuery.trim();
     try {
-        const res = await RestAPI.post({ url: "/channels/" + event.channelId + "/messages", body: { content: item.url } });
+        const res = await RestAPI.post({ url: "/channels/" + channelId + "/messages", body: { content: item.url } });
         if (!res.ok) throw new Error("GIF send failed");
         registerShare(item, term);
     } catch {
@@ -457,15 +505,15 @@ async function runSearch(term: string, opts?: { forcedProviders?: Provider[]; sh
     suggestions = [];
     selected = "0";
 
-    const [settled, fetchedSuggestions] = await Promise.all([
-        Promise.allSettled(chosen.map(provider => searchProvider(provider, term, limit))),
-        term ? fetchSuggestions(term, chosen.find(p => p !== "klipy") ?? "klipy") : Promise.resolve([]),
-    ]);
+    const settled = await Promise.allSettled(chosen.map(provider => searchProvider(provider, term, limit)));
     if (!active || searchId !== request) return;
-
-    suggestions = fetchedSuggestions;
-
     results = interleave(settled, limit);
+
+    if (term && results.length) {
+        const items = await fetchSuggestions(term, chosen.find(p => p !== "klipy") ?? "klipy");
+        if (!active || searchId !== request) return;
+        suggestions = items;
+    }
 
     const failed = chosen.filter((_, index) => settled[index].status === "rejected");
     if (!results.length) {

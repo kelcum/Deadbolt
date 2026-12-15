@@ -23,6 +23,10 @@
 
 ### Needs Tested
 
+- NicknameIcons
+  - Native profile rendering in live Linux x64 and Apple Silicon macOS clients
+  - Account popout and DM sidebar coverage in Phoenix
+
 - UserArea
   - orangeGlow
   - removeButtonTooltips on Linux and macOS

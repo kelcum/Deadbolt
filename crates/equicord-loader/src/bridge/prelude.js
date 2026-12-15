@@ -1295,6 +1295,7 @@
     const surfaceEventCallbacks = new Map();
     const surfaceEventProperties = [
         "onMouseDownCapture", "onMouseOverCapture", "onMouseOutCapture", "onFocusCapture", "onBlurCapture", "onMouseMoveCapture",
+        "onMouseEnterCapture", "onMouseLeaveCapture",
     ];
 
     const surfaceElement = (id, surface, bounds, nativeId, ancestors) => {
@@ -1901,10 +1902,13 @@
                 },
             });
             const accessorySlot = makeSlot("message_accessory");
-            function accessoryNode(value) {
+            function toUiNode(value, inline = false) {
                 if (Array.isArray(value)) {
-                    const children = value.map(accessoryNode).filter(Boolean);
-                    return children.length ? { type: "stack", children } : null;
+                    const children = value.map(child => toUiNode(child, inline)).filter(Boolean);
+                    if (!children.length) return null;
+                    return inline
+                        ? { type: "row", gap: 4, align: "center", children }
+                        : { type: "stack", children };
                 }
                 if (typeof value === "string" || typeof value === "number") {
                     return { type: "text", text: String(value) };
@@ -1928,7 +1932,7 @@
                     };
                     const serialized = guard(`messageAccessory:${id}`, () => {
                         const result = guard(`renderMessageAccessory:${id}`, () => render(props));
-                        return JSON.stringify(accessoryNode(result));
+                        return JSON.stringify(toUiNode(result));
                     });
                     host.extensionOp("messageAccessoryResult", JSON.stringify({
                         channelId, messageId, request, id,
@@ -1972,6 +1976,44 @@
                     const key = String(id);
                     host.extensionOp("removeMessageAccessory", JSON.stringify({ id: key }));
                     forgetAccessoryFactory(key);
+                },
+            });
+            const nicknameFactories = new Map();
+            let stopRenderingNicknameIcons;
+            function answerNicknameIcons({ userId, request, factories }) {
+                for (const [owner, id] of factories) {
+                    if (owner !== manifest.name) continue;
+                    const render = nicknameFactories.get(id);
+                    if (!render) continue;
+                    void (async () => {
+                        let node = null;
+                        try {
+                            node = JSON.stringify(toUiNode(await render({ userId }), true));
+                        } catch (error) {
+                            log.error(`renderNicknameIcon:${id}:`, error);
+                        }
+                        host.extensionOp("nicknameIconResult", JSON.stringify({ userId, request, id, node: node ? JSON.parse(node) : null }));
+                    })();
+                }
+            }
+            const nicknameIcons = Object.freeze({
+                ...makeSlot("nickname_icon"),
+                addNicknameIcon(id, render, priority = 0) {
+                    if (typeof render !== "function") throw new TypeError("expected a nickname icon renderer");
+                    id = String(id);
+                    nicknameFactories.set(id, render);
+                    stopRenderingNicknameIcons ??= listen("after")("equicord:render-nickname-icons", answerNicknameIcons);
+                    const encodedPriority = Math.abs(priority) === Infinity ? String(priority) : priority;
+                    host.extensionOp("addNicknameIcon", JSON.stringify({ id, priority: encodedPriority }));
+                },
+                removeNicknameIcon(id) {
+                    id = String(id);
+                    nicknameFactories.delete(id);
+                    if (!nicknameFactories.size) {
+                        stopRenderingNicknameIcons?.();
+                        stopRenderingNicknameIcons = undefined;
+                    }
+                    return Boolean(JSON.parse(host.extensionOp("removeNicknameIcon", JSON.stringify({ id }))).ok);
                 },
             });
             const bindContextMenu = (key, target, itemId, parentHandler, childHandlers) => {
@@ -2142,7 +2184,7 @@
                 headerBar: makeSlot("header_bar"),
                 memberList: makeSlot("member_list"),
                 serverList: makeSlot("server_list"),
-                nicknameIcons: makeSlot("nickname_icon"),
+                nicknameIcons,
                 profileSections: makeSlot("profile_section"),
                 modals: Object.freeze({
                     alert(title, body = "") {
@@ -2785,6 +2827,9 @@
             if (plugin.onBeforeMessageEdit) equicord.messages.onBeforeEdit(plugin.onBeforeMessageEdit.bind(plugin));
             if (plugin.renderMessageAccessory) {
                 equicord.ui.messageAccessories.addMessageAccessory(manifest.name, plugin.renderMessageAccessory.bind(plugin));
+            }
+            if (plugin.renderNicknameIcon) {
+                equicord.ui.nicknameIcons.addNicknameIcon(manifest.name, plugin.renderNicknameIcon.bind(plugin));
             }
             if (plugin.onBeforeRestRequest) equicord.RestAPI.onBeforeRequest(plugin.onBeforeRestRequest.bind(plugin));
             if (plugin.gatewaySendBefore) {

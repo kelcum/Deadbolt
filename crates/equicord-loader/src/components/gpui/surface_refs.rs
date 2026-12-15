@@ -288,7 +288,14 @@ pub(super) fn enter_target(
         let frame = current.as_mut()?;
         let targets = frame.targets.as_mut()?;
         let scope = targets
-            .enter(window, name, key, bounds, mount)
+            .enter(
+                window,
+                name,
+                key,
+                bounds,
+                mount,
+                super::surface_css::hover_actor(identity),
+            )
             .then(|| TargetScope(true));
         if scope.is_some()
             && (frame.tracks_transitions
@@ -374,25 +381,47 @@ fn leave_pointer_target(hitbox: Option<usize>) {
     });
 }
 
-pub(super) fn with_hover_hitboxes<T>(
-    window: usize,
-    mut ids: impl Iterator<Item = usize>,
-    visit: impl FnOnce(&mut dyn Iterator<Item = usize>) -> T,
-) -> T {
+#[derive(PartialEq)]
+pub(super) enum HoveredStyleTargets {
+    Hitboxes(Vec<usize>),
+    Actors(HashSet<ElementId>),
+}
+
+pub(super) fn hovered_style_targets(window: usize, ids: impl Iterator<Item = usize>) -> HoveredStyleTargets {
     if !super::surface_css::hover_requires_attributes() {
-        return visit(&mut ids);
+        return HoveredStyleTargets::Hitboxes(ids.collect());
     }
-    // A selector that requires data on its hovered element cannot change
-    // when the pointer crosses unrelated native hitboxes.
+    // Native children may have distinct hitboxes while hovering the same
+    // decorated element. Only a change in the styled elements needs a redraw.
     WINDOWS.with_borrow(|windows| {
-        let targets = windows
+        match windows
             .values()
             .filter_map(|view| view.targets.as_ref())
-            .find(|targets| targets.native_window == window);
-        match targets {
-            Some(targets) => visit(&mut targets.hits_in_hover_scope(ids)),
-            None => visit(&mut ids),
+            .find(|targets| targets.native_window == window)
+        {
+            Some(targets) => HoveredStyleTargets::Actors(targets.hovered_actors(ids)),
+            None => HoveredStyleTargets::Hitboxes(ids.collect()),
         }
+    })
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn surface_at_pointer(window: usize, surface: &str, [x, y]: [f32; 2], max_width: Option<f32>) -> bool {
+    WINDOWS.with_borrow(|windows| {
+        windows.values().any(|view| {
+            view.targets
+                .as_ref()
+                .is_some_and(|targets| targets.native_window == window)
+                && view.elements.iter().any(|element| {
+                    let [left, top, width, height] = element.bounds;
+                    let width = max_width.map_or(width, |cap| width.min(cap));
+                    element.surface == surface
+                        && width > 0.0
+                        && height > 0.0
+                        && (left..left + width).contains(&x)
+                        && (top..top + height).contains(&y)
+                })
+        })
     })
 }
 
@@ -858,6 +887,7 @@ fn focused_ids(focus: Option<&FocusTarget>) -> impl Iterator<Item = ElementId> +
 fn surface_focus_styles_follow_the_registered_target_without_callback_subscriptions() {
     let root = PointerTarget {
         suppresses_hitbox: false,
+        hover_actor: false,
         id: ElementId::Surface(11),
         native_id: "channel-header".into(),
         surface: "headerBar",
@@ -866,6 +896,7 @@ fn surface_focus_styles_follow_the_registered_target_without_callback_subscripti
     };
     let button = PointerTarget {
         suppresses_hitbox: false,
+        hover_actor: false,
         id: ElementId::Descendant(19),
         native_id: "search".into(),
         surface: "headerBar",

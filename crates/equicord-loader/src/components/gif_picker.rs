@@ -26,6 +26,7 @@ const TILE: f32 = (WIDTH - GAP) / 2.0;
 const TEXT: [f32; 4] = [0.0, 0.0, 0.98, 1.0];
 const MUTED: [f32; 4] = [0.0, 0.0, 0.73, 1.0];
 const FIELD: [f32; 4] = [0.0, 0.0, 1.0, 0.08];
+const SEARCH_FIELD: [f32; 4] = [0.66, 0.06, 0.13, 1.0];
 const MENU: [f32; 4] = [0.66, 0.06, 0.20, 1.0];
 const BORDER: [f32; 4] = [0.66, 0.06, 0.34, 1.0];
 const BLURPLE: [f32; 4] = [0.6526, 0.8556, 0.6471, 1.0];
@@ -99,14 +100,9 @@ fn click(action: &str, app: *mut c_void) {
         _ => {
             if let Some(entry) = current() {
                 if let Some(id) = action.strip_prefix("pick:") {
-                    #[link(name = "user32")]
-                    unsafe extern "system" {
-                        fn GetKeyState(key: i32) -> i16;
-                    }
-                    // SAFETY: this runs during GPUI's mouse-down dispatch.
-                    if unsafe { GetKeyState(1) } < 0 {
-                        dispatch(&entry, "pick", Some(id));
-                    }
+                    dispatch(&entry, "pick", Some(id));
+                } else if action.starts_with("provider:") {
+                    dispatch(&entry, action, None);
                 } else {
                     let term = if let Some(index) = action
                         .strip_prefix("category:")
@@ -449,30 +445,44 @@ fn content(g: &Gpui, data: &Value) -> Div {
             edit_query,
         )
         .unwrap_or_else(|| g.text("GIF search unavailable", 12.0, 400.0, MUTED));
+    // Crop the standalone input chrome so the icons and editor share one field border.
     let input = g.style(input, |s| {
+        s.put(s.layout.position, 1u8);
+        s.px::<1>(s.layout.inset, -4.0);
+        s.px::<1>(s.layout.inset + 8, -4.0);
+        s.px::<1>(s.layout.inset + 24, -4.0);
+    });
+    let editor = g.style(g.child(g.div(), input), |s| {
         s.flex_grow(1.0);
         s.px::<1>(s.layout.min_size, 0.0);
+        s.px::<1>(s.layout.size + 8, 24.0);
+        s.put(s.layout.overflow, [2u8; 2]);
     });
     let field = g.style(g.flex(g.div()), |s| {
         s.flex_grow(1.0);
         s.px::<1>(s.layout.min_size, 0.0);
+        s.px::<1>(s.layout.size + 8, 32.0);
+        s.px::<1>(s.layout.padding + 8, 8.0);
+        s.px::<1>(s.layout.padding + 24, 8.0);
+        s.px::<4>(s.layout.corner_radii, 6.0);
         s.put(s.layout.align_items, 4u8);
-        s.px::<2>(s.layout.gap, 6.0);
+        s.px::<2>(s.layout.gap, 4.0);
+        s.background(SEARCH_FIELD);
+        s.border_with_color(BORDER);
     });
     let search = g.style(g.hover_icon("icons/MagnifyingGlass.svg", 14.0, MUTED, MUTED), |s| {
         s.flex_shrink(0.0);
     });
-    let mut field = g.child(g.child(field, search), input);
+    let mut field = g.child(g.child(field, search), editor);
     if !query.is_empty() {
-        field = g.child(
-            field,
-            button(
-                g,
-                g.hover_icon("icons/XSmall.svg", 12.0, MUTED, TEXT),
-                "clear",
-                [0.0; 4],
-            ),
-        );
+        let clear = g.style(g.flex(g.div()), |s| {
+            s.px::<2>(s.layout.size, 18.0);
+            s.put(s.layout.align_items, 4u8);
+            s.put(s.layout.justify_content, 4u8);
+            s.flex_shrink(0.0);
+        });
+        let clear = g.child(clear, g.hover_icon("icons/XSmall.svg", 12.0, MUTED, TEXT));
+        field = g.child(field, g.attach_left_click(clear, "clear", click));
     }
     header = g.child(header, field);
     let open = PROVIDERS_OPEN.load(Relaxed);
@@ -509,6 +519,10 @@ fn content(g: &Gpui, data: &Value) -> Div {
         ),
         "results" => result_viewport(g, data),
         "loading" => g.child(g.stack(GAP), g.text("Searching GIFs…", 12.0, 400.0, MUTED)),
+        "rate-limited" => g.child(
+            g.stack(GAP),
+            g.text("Klipy is rate limited. Try again shortly.", 12.0, 400.0, MUTED),
+        ),
         "error" => g.child(g.stack(GAP), g.text("Could not load GIFs", 12.0, 400.0, MUTED)),
         _ => g.child(g.stack(GAP), g.text("No GIFs found", 12.0, 400.0, MUTED)),
     };

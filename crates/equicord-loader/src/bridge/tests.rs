@@ -9064,6 +9064,90 @@ fn settings_answer_for_hidden_disabled_placeholder_and_is_valid() {
 }
 
 #[test]
+fn nickname_icons_use_profile_identity_and_keep_priority_order_after_replacement() {
+    use crate::plugin_api::nickname_icons::{test_age_profile, test_icons};
+
+    let mut rig = Rig::new();
+    rig.load(
+        "TestNicknameIcons",
+        r#"
+            const { definePlugin, ui } = equicord;
+            const { addNicknameIcon, removeNicknameIcon } = ui.nicknameIcons;
+            let finishSlow;
+            let slowCalls = 0;
+            definePlugin({
+                renderNicknameIcon: ({ userId }) => "declarative:" + userId,
+                start() {
+                    addNicknameIcon("first", () => "original", 10);
+                    addNicknameIcon("second", async () => "async", 10);
+                    addNicknameIcon("first", () => "replacement", 10);
+                    addNicknameIcon("broken", () => { throw Error("fixture"); }, 30);
+                    addNicknameIcon("absent", () => null, 20);
+                    addNicknameIcon("inline", () => ["first inline", [null, "second inline"]], Infinity);
+                    addNicknameIcon("last", () => "last", -Infinity);
+                    addNicknameIcon("slow", () => new Promise(resolve => {
+                        const call = ++slowCalls;
+                        finishSlow = () => resolve("slow:" + call);
+                    }));
+                },
+                gateway: {
+                    REMOVE_TEST_NICKNAME_ICON: () => removeNicknameIcon("first"),
+                    FINISH_TEST_NICKNAME_ICON: () => finishSlow(),
+                },
+            });
+        "#,
+    );
+
+    let user = 848339671629299742;
+    assert!(test_icons(user).is_empty());
+    rig.pump();
+    let icons = test_icons(user);
+    let labels = |icons: &[(String, String, Value)]| {
+        icons
+            .iter()
+            .map(|(_, _, node)| node["text"].as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let (_, id, inline) = &icons[0];
+    assert_eq!(id, "inline");
+    assert_eq!(inline["type"], "row");
+    assert_eq!(inline["children"][0]["text"], "first inline");
+    assert_eq!(inline["children"][1]["type"], "row");
+    assert_eq!(inline["children"][1]["children"][0]["text"], "second inline");
+    assert_eq!(
+        labels(&icons[1..]),
+        ["replacement", "async", "declarative:848339671629299742", "last"]
+    );
+
+    test_age_profile(user, std::time::Duration::from_secs(3));
+    test_icons(user);
+    rig.pump();
+    rig.after("FINISH_TEST_NICKNAME_ICON", "{}");
+    rig.pump();
+    assert_eq!(
+        labels(&test_icons(user)[1..]),
+        [
+            "replacement",
+            "async",
+            "declarative:848339671629299742",
+            "slow:1",
+            "last"
+        ]
+    );
+
+    rig.after("REMOVE_TEST_NICKNAME_ICON", "{}");
+    assert!(test_icons(user).is_empty());
+    rig.pump();
+    assert_eq!(
+        labels(&test_icons(user)[1..]),
+        ["async", "declarative:848339671629299742", "last"]
+    );
+
+    rig.disable("TestNicknameIcons");
+    assert!(test_icons(user).is_empty());
+}
+
+#[test]
 fn a_keybind_takes_its_key_from_phoenix_with_dom_key_names() {
     static TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut rig = Rig::new();

@@ -76,8 +76,11 @@ pub(super) fn hover_requires_attributes() -> bool {
     HOVER_REQUIRES_ATTRIBUTES.load(Ordering::Acquire)
 }
 
-pub(super) fn hover_scope_has_attributes() -> bool {
-    hover_requires_attributes() && scope_has_attributes()
+pub(super) fn hover_actor(identity: usize) -> bool {
+    ANCESTORS.with_borrow(|path| {
+        path.last()
+            .is_some_and(|element| element.identity == identity && !element.attributes.is_empty())
+    })
 }
 
 pub(super) fn focus_requires_attributes() -> bool {
@@ -1070,7 +1073,9 @@ pub(super) fn apply(identity: usize, id: &str, state: State, mut apply: impl FnM
                 && super::surface_hooks::uses_native_collapse_layout(id)
             {
                 attributes.insert("data-vc-collapsible-ui-native-layout".into(), String::new());
-                if let Some(opacity) = super::surface_hooks::collapse_width_opacity(id) {
+                if id != "side-panel-members"
+                    && let Some(opacity) = super::surface_hooks::collapse_width_opacity(id)
+                {
                     attributes.insert("data-vc-collapsible-ui-native-width-motion".into(), String::new());
                     if opacity == 0.0 {
                         attributes.insert("data-vc-collapsible-ui-native-width-hidden".into(), String::new());
@@ -1079,25 +1084,37 @@ pub(super) fn apply(identity: usize, id: &str, state: State, mut apply: impl FnM
             }
             if id == "rail-nav"
                 && attributes.contains_key("data-vc-collapsible-ui-guild-bar")
-                && super::surface_refs::guild_menu_pinned()
+                && (super::surface_refs::guild_menu_pinned()
+                    || super::surface_hooks::collapse_reveal_hovered("guildBar"))
             {
                 attributes.insert("data-vc-collapsible-ui-interaction-expanded".into(), String::new());
             }
             if id == "sidebar-nav"
                 && attributes.contains_key("data-vc-collapsible-ui-channel-list")
-                && super::surface_refs::channel_popup_pinned()
+                && attributes.contains_key("data-vc-collapsible-ui-native-layout")
             {
-                attributes.insert("data-vc-collapsible-ui-interaction-expanded".into(), String::new());
+                if attributes.contains_key("data-vc-collapsible-ui-sidebar-focus")
+                    || account_reopens_sidebar(&attributes)
+                    || super::surface_refs::channel_popup_pinned()
+                    || super::surface_hooks::collapse_reveal_hovered("sidebar")
+                {
+                    attributes.insert("data-vc-collapsible-ui-interaction-expanded".into(), String::new());
+                } else {
+                    attributes.remove("data-vc-collapsible-ui-interaction-expanded");
+                }
             }
             if id == "channel-header"
                 && attributes.contains_key("data-vc-collapsible-ui-header-bar")
-                && (crate::plugin_api::collapsible_menu::toolbar_open() || super::surface_refs::header_popup_pinned())
+                && (crate::plugin_api::collapsible_menu::toolbar_open()
+                    || super::surface_refs::header_popup_pinned()
+                    || super::surface_hooks::collapse_reveal_hovered("headerBar"))
             {
                 attributes.insert("data-vc-collapsible-ui-interaction-expanded".into(), String::new());
             }
-            if id == "member-list-aside"
+            if id == "side-panel-members"
                 && attributes.contains_key("data-vc-collapsible-ui-members-list")
-                && super::surface_refs::member_popup_pinned()
+                && (super::surface_refs::member_popup_pinned()
+                    || super::surface_hooks::collapse_reveal_hovered("membersList"))
             {
                 attributes.insert("data-vc-collapsible-ui-interaction-expanded".into(), String::new());
             }
@@ -1128,7 +1145,8 @@ pub(super) fn apply(identity: usize, id: &str, state: State, mut apply: impl FnM
                     }
                 }
             }
-            if matches!(id, "user-panels-host" | "user-panels") {
+            // The Quest card can render as its own view without the dock in its style ancestry.
+            if matches!(id, "user-panels-host" | "user-panels" | "quest-bar") {
                 let account = crate::plugin_api::surface_classes::data("userArea");
                 let foreground = super::surface_layers::account_foreground_available();
                 let collapsed = account.contains_key("data-vc-collapsible-ui-user-area")
@@ -1136,7 +1154,8 @@ pub(super) fn apply(identity: usize, id: &str, state: State, mut apply: impl FnM
                 if collapsed || (foreground && account.contains_key("data-vc-collapsible-ui-user-area-detached")) {
                     attributes.insert("data-vc-collapsible-ui-dock-collapsed".into(), String::new());
                 }
-                if foreground
+                if id != "quest-bar"
+                    && foreground
                     && (account.contains_key("data-vc-collapsible-ui-user-area-detached")
                         || account.contains_key("data-vc-collapsible-ui-account-reveal")
                         || super::surface_hooks::account_reveal().is_some()

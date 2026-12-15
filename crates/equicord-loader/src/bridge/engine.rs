@@ -860,6 +860,25 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     payload["target"].as_str().filter(|s| !s.is_empty()),
                 ),
                 "counts" => crate::plugin_api::extensions::counts(),
+                "addNicknameIcon" => {
+                    let priority = match payload["priority"].as_str() {
+                        Some("Infinity") => f64::INFINITY,
+                        Some("-Infinity") => f64::NEG_INFINITY,
+                        _ => payload["priority"].as_f64().unwrap_or_default(),
+                    };
+                    crate::plugin_api::nickname_icons::register(
+                        &owner,
+                        payload["id"].as_str().unwrap_or_default(),
+                        priority,
+                    );
+                    json!({ "ok": true })
+                }
+                "removeNicknameIcon" => json!({
+                    "ok": crate::plugin_api::nickname_icons::remove(payload["id"].as_str().unwrap_or_default())
+                }),
+                "nicknameIconResult" => json!({
+                    "ok": crate::plugin_api::nickname_icons::accept(&owner, &payload)
+                }),
                 "removeMessageAccessory" => json!({
                     "ok": crate::plugin_api::extensions::unregister_accessory_factory(payload["id"].as_str().unwrap_or_default())
                 }),
@@ -1160,6 +1179,7 @@ impl Drop for Engine {
             let name = loaded.plugin.name;
             crate::plugin_api::commands::clear_owner(name);
             crate::plugin_api::badges::clear_owner(name);
+            crate::plugin_api::nickname_icons::clear_owner(name);
             crate::plugin_api::member_list_decorators::clear_owner(name);
             crate::plugin_api::extensions::clear_owner(name);
             crate::plugin_api::notices::clear_owner(name);
@@ -1518,6 +1538,7 @@ impl Engine {
         self.shared.settings.borrow_mut().remove(name);
         crate::plugin_api::commands::clear_owner(name);
         crate::plugin_api::badges::clear_owner(name);
+        crate::plugin_api::nickname_icons::clear_owner(name);
         crate::plugin_api::member_list_decorators::clear_owner(name);
         crate::plugin_api::extensions::clear_owner(name);
         crate::plugin_api::notices::clear_owner(name);

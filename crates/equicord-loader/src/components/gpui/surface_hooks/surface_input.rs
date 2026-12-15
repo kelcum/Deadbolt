@@ -87,16 +87,22 @@ unsafe extern "C-unwind" fn mouse_dispatch(window: usize, input: usize, vtable: 
     let hits = super::SURFACE_STYLE.get().and_then(|sites| sites.pointer_hits.as_ref());
     unsafe { surface_pointer::with_dispatch(window, hits, || original(window, input, vtable, app)) };
     let position = POINTER.get().and_then(|sites| sites.event.window_position);
-    let bounds = super::sidebar_width_probe::composer_bounds(window);
-    if let Some(((hits, position), [left, top, width, height])) = hits.zip(position).zip(bounds) {
-        // The native pointer is current even when a foreground overlay
-        // intercepted a Div's hover callback or a child owns its hitbox.
-        let [x, y] = unsafe { (window as *const u8).add(position).cast::<[f32; 2]>().read_unaligned() };
+    let Some((hits, position)) = hits.zip(position).filter(|_| window != 0) else {
+        return;
+    };
+    // Native geometry also covers thin strips whose children have no hitbox.
+    let point = unsafe { (window as *const u8).add(position).cast::<[f32; 2]>().read_unaligned() };
+    let has_hit = unsafe { hits.hovered_ids(window) }.next().is_some();
+    if super::sidebar_width_probe::update_reveal_hover(window, has_hit.then_some(point)) {
+        surface_classes::redraw();
+    }
+    if let Some([left, top, width, height]) = super::sidebar_width_probe::composer_bounds(window) {
+        let [x, y] = point;
         let hovered = width > 0.0
             && height > 0.0
             && (left..=left + width).contains(&x)
             && (top..=top + height).contains(&y)
-            && unsafe { hits.hovered_ids(window) }.next().is_some();
+            && has_hit;
         crate::plugin_api::chat_buttons::update_action_hover(hovered, app as *mut c_void);
     }
 }
@@ -115,7 +121,7 @@ pub(super) unsafe fn attach(interactivity: *mut u8, mount: Option<(u64, &'static
         if mask & SurfaceEvent::Down.mask() != 0 {
             surface_pointer::append(sites.grow, interactivity, sites.down, capture, &DOWN, allocate);
         }
-        if mask & (SurfaceEvent::Over.mask() | SurfaceEvent::Out.mask() | SurfaceEvent::Move.mask()) != 0 {
+        if mask & SurfaceEvent::MOTION_MASK != 0 {
             surface_pointer::append(sites.grow, interactivity, sites.movement, capture, &MOVE, allocate);
             surface_pointer::append(sites.grow, interactivity, sites.exit, capture, &EXIT, allocate);
         }

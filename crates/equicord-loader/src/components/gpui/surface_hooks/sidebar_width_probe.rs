@@ -22,6 +22,8 @@ static ORIGINAL: OnceLock<SetWidth> = OnceLock::new();
 static WORKSPACE_WIDTHS: AtomicBool = AtomicBool::new(false);
 static MEMBER_WIDTH: AtomicUsize = AtomicUsize::new(0);
 const PEEK_WIDTH: f32 = 12.0;
+// Leave a usable target inside the platform's window resize edge.
+const MEMBER_PEEK_WIDTH: f32 = 24.0;
 
 thread_local! {
     static DRAW: Cell<Option<Frame>> = const { Cell::new(None) };
@@ -59,6 +61,7 @@ struct WindowWidths {
     composer_reveal: ToggleMotion,
     composer_width: Option<f32>,
     composer_bounds: Option<[f32; 4]>,
+    reveal_hover: [bool; REVEAL_SURFACES.len()],
 }
 
 #[derive(Default)]
@@ -104,6 +107,7 @@ struct WidthMotion {
     collapsed: bool,
     running: bool,
     opacity: f32,
+    hover_width: f32,
     start_after_draw: bool,
 }
 
@@ -145,15 +149,67 @@ pub(super) unsafe fn begin_frame(window: usize, app: usize) -> FrameScope {
     })))
 }
 
+const REVEAL_SURFACES: [(&str, &str); 5] = [
+    ("guildBar", "data-vc-collapsible-ui-guild-bar"),
+    ("sidebar", "data-vc-collapsible-ui-channel-list"),
+    ("titleBar", "data-vc-collapsible-ui-title-bar"),
+    ("headerBar", "data-vc-collapsible-ui-header-bar"),
+    ("membersList", "data-vc-collapsible-ui-members-list"),
+];
+
+pub(in crate::components::gpui) fn reveal_hovered(window: usize, surface: &str) -> bool {
+    let Some(index) = REVEAL_SURFACES.iter().position(|(name, _)| *name == surface) else {
+        return false;
+    };
+    WINDOWS.with_borrow(|windows| windows.get(&window).is_some_and(|state| state.reveal_hover[index]))
+}
+
+pub(super) fn draw_reveal_hovered(surface: &str) -> bool {
+    DRAW.get().is_some_and(|frame| reveal_hovered(frame.window, surface))
+}
+
+pub(super) fn update_reveal_hover(window: usize, point: Option<[f32; 2]>) -> bool {
+    if !crate::plugin_api::surface_classes::active() {
+        return false;
+    }
+    let next = REVEAL_SURFACES.map(|(surface, attribute)| {
+        let width = if surface == "sidebar" && uses_native_width("sidebar-nav") {
+            if !crate::plugin_api::surface_classes::data(surface).contains_key(attribute) {
+                return false;
+            }
+            Some(WINDOWS.with_borrow(|windows| {
+                windows
+                    .get(&window)
+                    .and_then(|state| state.panels[Panel::Channels as usize].as_ref())
+                    .map_or(PEEK_WIDTH, |motion| motion.hover_width)
+            }))
+        } else {
+            None
+        };
+        point.is_some_and(|point| super::super::surface_refs::surface_at_pointer(window, surface, point, width))
+    });
+    let previous = WINDOWS.with_borrow_mut(|windows| {
+        windows
+            .get_mut(&window)
+            .map(|state| std::mem::replace(&mut state.reveal_hover, next))
+    });
+    previous.is_some_and(|previous| {
+        REVEAL_SURFACES.iter().enumerate().any(|(index, (surface, attribute))| {
+            previous[index] != next[index] && crate::plugin_api::surface_classes::data(surface).contains_key(*attribute)
+        })
+    })
+}
+
 pub(super) fn sample_title_reveal(window: usize, caption_height: Option<f32>) -> Option<(f32, f32)> {
     let frame = DRAW.get().filter(|frame| frame.window == window)?;
     let data = crate::plugin_api::surface_classes::data("titleBar");
     let enabled = data.contains_key("data-vc-collapsible-ui-title-bar");
-    let expanded = data.contains_key("data-vc-collapsible-ui-interaction-expanded");
+    let expanded =
+        data.contains_key("data-vc-collapsible-ui-interaction-expanded") || reveal_hovered(window, "titleBar");
     let strip_height: f32 = if data.contains_key("data-vc-collapsible-ui-title-drag-strip") {
-        14.0
+        18.0
     } else {
-        8.0
+        14.0
     };
     let mut running = false;
     let sample = WINDOWS.with_borrow_mut(|windows| {
@@ -307,7 +363,7 @@ pub(super) fn motion_opacity(id: &str) -> Option<f32> {
     let panel = match id {
         "rail-nav" => Panel::Rail,
         "sidebar-nav" => Panel::Channels,
-        "member-list-aside" => Panel::Members,
+        "side-panel-members" | "member-list-aside" => Panel::Members,
         _ => return None,
     };
     let frame = DRAW.get()?;
@@ -320,7 +376,7 @@ pub(super) fn motion_opacity(id: &str) -> Option<f32> {
 pub(in crate::components::gpui) fn uses_native_width(id: &str) -> bool {
     match id {
         "rail-nav" | "sidebar-nav" => WORKSPACE_WIDTHS.load(Ordering::Acquire),
-        "member-list-aside" => MEMBER_WIDTH.load(Ordering::Acquire) != 0,
+        "side-panel-members" => MEMBER_WIDTH.load(Ordering::Acquire) != 0,
         _ => false,
     }
 }
@@ -425,8 +481,18 @@ unsafe extern "C-unwind" fn rail_width(out: *mut u8, style: *mut u8, width: f32)
 fn panel_width(panel: Panel, surface: &str, attribute: &str, width: f32, peek: f32) -> f32 {
     let props = crate::plugin_api::surface_classes::data(surface);
     let enabled = props.contains_key(attribute);
+    let frame = DRAW.get();
+    // A row's hitbox can disappear when its hover controls replace it.
+    // The panel stays open while the pointer is still inside its laid-out strip.
+    let reveal_hovered = frame.is_some_and(|frame| reveal_hovered(frame.window, surface));
+    let interaction = if surface == "sidebar" {
+        "data-vc-collapsible-ui-sidebar-focus"
+    } else {
+        "data-vc-collapsible-ui-interaction-expanded"
+    };
     let collapsed = enabled
-        && !props.contains_key("data-vc-collapsible-ui-interaction-expanded")
+        && !props.contains_key(interaction)
+        && !reveal_hovered
         && !super::super::surface_css::account_reopens_sidebar(&props)
         && !match surface {
             "guildBar" => super::super::surface_refs::guild_menu_pinned(),
@@ -435,7 +501,7 @@ fn panel_width(panel: Panel, surface: &str, attribute: &str, width: f32, peek: f
             _ => false,
         };
     let target = if collapsed { width.min(peek) } else { width };
-    let Some(frame) = DRAW.get() else { return target };
+    let Some(frame) = frame else { return target };
     let (value, running) = WINDOWS.with_borrow_mut(|windows| {
         let motion = &mut windows.entry(frame.window).or_default().panels[panel as usize];
         if !enabled || !width.is_finite() {
@@ -448,6 +514,7 @@ fn panel_width(panel: Panel, surface: &str, attribute: &str, width: f32, peek: f
             collapsed,
             running: false,
             opacity: 1.0,
+            hover_width: width.min(peek),
             start_after_draw: false,
         });
         // Native resizes should follow the divider immediately. Only a change
@@ -466,11 +533,13 @@ fn panel_width(panel: Panel, surface: &str, attribute: &str, width: f32, peek: f
                 start + (end - start) * progress
             });
         motion.running = running;
+        let value = value.max(width.min(peek));
+        motion.hover_width = if collapsed { width.min(peek) } else { value };
         // Retain a clear hover strip until there is room to reveal the row.
         let visible = (value - peek) / (width - peek).max(1.0);
         motion.opacity = ((visible - 0.12) / 0.48).clamp(0.0, 1.0);
         motion.start_after_draw |= running && changed;
-        (value.max(width.min(peek)), running)
+        (value, running)
     });
     schedule_motion_frame(running);
     value
@@ -567,7 +636,7 @@ extern "C-unwind" fn member_width() -> f32 {
         "membersList",
         "data-vc-collapsible-ui-members-list",
         original(),
-        11.0,
+        MEMBER_PEEK_WIDTH,
     )
 }
 

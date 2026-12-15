@@ -1399,7 +1399,7 @@ fn unix_message_accessories_use_the_host_box_and_erased_view() {
 }
 
 #[path = "message_native_accessory_runtime.rs"]
-mod runtime;
+pub(crate) mod runtime;
 
 pub(super) fn install(image: &Image) -> Result<(), String> {
     runtime::install(image)

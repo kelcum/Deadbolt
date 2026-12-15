@@ -64,6 +64,10 @@ pub(super) fn uses_native_collapse_layout(id: &str) -> bool {
     sidebar_width_probe::uses_native_width(id) || (id == "channel-header" && header_cache::available())
 }
 
+pub(super) fn collapse_reveal_hovered(surface: &str) -> bool {
+    sidebar_width_probe::draw_reveal_hovered(surface)
+}
+
 pub(super) fn collapse_width_opacity(id: &str) -> Option<f32> {
     sidebar_width_probe::motion_opacity(id)
 }
@@ -571,7 +575,20 @@ unsafe extern "C-unwind" fn resolve_style(
                     header_cache::apply_motion(out, &sites.style, window);
                 }
                 if let Some(opacity) = sidebar_width_probe::motion_opacity(name) {
-                    style::apply(out, &sites.style, "opacity", style::Value::Scalar(1, opacity));
+                    if name == "side-panel-members" {
+                        for property in ["overflow-x", "overflow-y"] {
+                            if let Some(value) = style::parse(property, "hidden") {
+                                style::apply(out, &sites.style, property, value);
+                            }
+                        }
+                        if opacity == 0.0
+                            && let Some(fill) = style::parse("background-color", "#80848e28")
+                        {
+                            style::apply(out, &sites.style, "background-color", fill);
+                        }
+                    } else {
+                        style::apply(out, &sites.style, "opacity", style::Value::Scalar(1, opacity));
+                    }
                 }
                 if let Some((progress, height)) = title_motion {
                     let full_width_title = name == "app-title"

@@ -109,10 +109,10 @@ function panelInteraction(surface: Equicord.SurfaceId, dependent: Equicord.Surfa
     let hovered = false;
     let focused = false;
     const update = (nextHover: boolean, nextFocus: boolean) => {
-        const previous = hovered || focused;
+        const changed = (hovered || focused) !== (nextHover || nextFocus) || (surface === "sidebar" && focused !== nextFocus);
         hovered = nextHover;
         focused = nextFocus;
-        if (started && previous !== (hovered || focused)) {
+        if (started && changed) {
             notifySurfaceClassesChanged(surface);
             for (const id of dependent) notifySurfaceClassesChanged(id);
         }
@@ -121,16 +121,14 @@ function panelInteraction(surface: Equicord.SurfaceId, dependent: Equicord.Surfa
     const props: Equicord.SurfaceProvidedProps = {
         ref: element => { if (!element) reset(); },
         onMouseDownCapture: () => update(hovered, false),
-        onMouseOverCapture: () => update(true, focused),
-        onMouseOutCapture: event => {
-            if (!event.currentTarget.contains(event.relatedTarget)) update(false, focused);
-        },
+        onMouseEnterCapture: () => update(true, focused),
+        onMouseLeaveCapture: () => update(false, focused),
         onFocusCapture: event => update(hovered, event.focusVisible),
         onBlurCapture: event => {
             if (!event.currentTarget.contains(event.relatedTarget)) update(hovered, false);
         },
     };
-    return { props, reset, get expanded() { return hovered || focused; } };
+    return { props, reset, get expanded() { return hovered || focused; }, get focused() { return focused; } };
 }
 
 const interactions = {
@@ -148,6 +146,7 @@ function sidebarProps(): Equicord.SurfaceProvidedProps {
         "data-vc-collapsible-ui-enabled": "",
         "data-vc-collapsible-ui-channel-list": "",
         "data-vc-collapsible-ui-interaction-expanded": interactions.sidebar.expanded ? "" : undefined,
+        "data-vc-collapsible-ui-sidebar-focus": interactions.sidebar.focused ? "" : undefined,
         "data-vc-collapsible-ui-sidebar-account-reveal": interactions.userArea.expanded ? "" : undefined,
         ...interactions.sidebar.props,
     };
@@ -197,7 +196,7 @@ const collapsibleCss = `
     transition: var(--vc-cui-fade);
 }
 
-[data-vc-collapsible-ui-enabled] > * {
+[data-vc-collapsible-ui-enabled]:not([data-vc-collapsible-ui-members-list]) > * {
     transform: translate(0px, 0px);
     transition: transform 300ms cubic-bezier(0.22, 1.24, 0.36, 1);
 }
@@ -209,7 +208,7 @@ const collapsibleCss = `
 [data-vc-collapsible-ui-header-bar] { --vc-cui-slide-y: -12px; }
 [data-vc-collapsible-ui-user-area] { --vc-cui-slide-y: 12px; }
 
-[data-vc-collapsible-ui-enabled]:not([data-vc-collapsible-ui-interaction-expanded], [data-vc-collapsible-ui-native-width-motion], [data-vc-collapsible-ui-native-title]):is([data-vc-collapsible-ui-native-layout], :not(:hover, :focus-within)) > * {
+[data-vc-collapsible-ui-enabled]:not([data-vc-collapsible-ui-interaction-expanded], [data-vc-collapsible-ui-native-width-motion], [data-vc-collapsible-ui-native-title], [data-vc-collapsible-ui-members-list]):is([data-vc-collapsible-ui-native-layout], :not(:hover, :focus-within)) > * {
     transform: translate(var(--vc-cui-slide-x, 0px), var(--vc-cui-slide-y, 0px));
     transition-duration: 0ms;
 }
@@ -225,13 +224,21 @@ const collapsibleCss = `
     opacity: var(--vc-cui-account-content-opacity, 1);
 }
 
-:is([data-vc-collapsible-ui-guild-bar], [data-vc-collapsible-ui-channel-list], [data-vc-collapsible-ui-members-list]):not([data-vc-collapsible-ui-interaction-expanded], [data-vc-collapsible-ui-native-width-motion]):is([data-vc-collapsible-ui-native-layout], :not(:hover, :focus-within)) {
-    width: var(--vc-cui-peek-size) !important;
-    min-width: var(--vc-cui-peek-size) !important;
-    max-width: var(--vc-cui-peek-size) !important;
+:is([data-vc-collapsible-ui-guild-bar], [data-vc-collapsible-ui-channel-list], [data-vc-collapsible-ui-members-list]):not([data-vc-collapsible-ui-native-layout], [data-vc-collapsible-ui-interaction-expanded], [data-vc-collapsible-ui-native-width-motion], :hover, :focus-within) {
+    width: var(--vc-cui-sidebar-peek-size, var(--vc-cui-peek-size)) !important;
+    min-width: var(--vc-cui-sidebar-peek-size, var(--vc-cui-peek-size)) !important;
+    max-width: var(--vc-cui-sidebar-peek-size, var(--vc-cui-peek-size)) !important;
     overflow: hidden !important;
-    opacity: 0;
+    opacity: var(--vc-cui-sidebar-peek-opacity, 0);
     transition-duration: 0ms;
+}
+[data-vc-collapsible-ui-members-list] {
+    --vc-cui-sidebar-peek-size: 24px;
+    --vc-cui-sidebar-peek-opacity: 1;
+}
+[data-vc-collapsible-ui-members-list]:not([data-vc-collapsible-ui-native-layout], [data-vc-collapsible-ui-interaction-expanded], :hover, :focus-within) > * {
+    opacity: 0;
+    pointer-events: none;
 }
 [data-vc-collapsible-ui-native-width-motion] {
     overflow: hidden !important;
@@ -239,7 +246,10 @@ const collapsibleCss = `
 [data-vc-collapsible-ui-native-width-motion] > * {
     transition: none;
 }
-[data-vc-collapsible-ui-native-layout]:not([data-vc-collapsible-ui-interaction-expanded]) > *,
+[data-vc-collapsible-ui-members-list]:not([data-vc-collapsible-ui-native-layout], [data-vc-collapsible-ui-interaction-expanded], :hover, :focus-within) {
+    background-color: #80848e28;
+}
+[data-vc-collapsible-ui-native-layout]:not([data-vc-collapsible-ui-interaction-expanded], [data-vc-collapsible-ui-members-list]) > *,
 [data-vc-collapsible-ui-account-foreground]:not([data-vc-collapsible-ui-interaction-expanded]) > *,
 [data-vc-collapsible-ui-account-content-hidden] > *,
 #window-controls[data-vc-collapsible-ui-native-title-hidden],
@@ -266,11 +276,14 @@ const collapsibleCss = `
     opacity: 0;
 }
 [data-vc-collapsible-ui-user-area] { --vc-cui-collapsed-height: 12px; }
-[data-vc-collapsible-ui-title-drag-strip] { --vc-cui-collapsed-height: 14px; }
+[data-vc-collapsible-ui-title-bar],
+[data-vc-collapsible-ui-header-bar] { --vc-cui-collapsed-height: 14px; }
+[data-vc-collapsible-ui-title-drag-strip] { --vc-cui-collapsed-height: 18px; }
 
 [data-vc-collapsible-ui-user-area]:not([data-vc-collapsible-ui-interaction-expanded], [data-vc-collapsible-ui-account-foreground]):is([data-vc-collapsible-ui-native-indicator], :not(:hover, :focus-within)) > *,
 #user-panels-host[data-vc-collapsible-ui-dock-collapsed] > :not(#user-panels, #account-row),
-#user-panels[data-vc-collapsible-ui-dock-collapsed] > :not(#account-row) {
+#user-panels[data-vc-collapsible-ui-dock-collapsed] > :not(#account-row),
+#quest-bar[data-vc-collapsible-ui-dock-collapsed] {
     display: none !important;
 }
 

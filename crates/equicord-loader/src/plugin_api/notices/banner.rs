@@ -13,7 +13,9 @@ use crate::utils::image::Image;
 
 static BANNER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(windows, target_arch = "x86_64"))]
+const ARGUMENTS: usize = 3;
+#[cfg(all(not(windows), target_arch = "x86_64"))]
 const ARGUMENTS: usize = 5;
 
 #[repr(C)]
@@ -21,30 +23,30 @@ struct FrameNotices {
     cap: usize,
     ptr: *mut [u64; 4],
     len: usize,
-    shown: bool,
+    shown: u8,
 }
 
-// The renderer returns `(Vec<AnyElement>, bool)` through a wrapper with one caller. On Linux and
-// macOS x64 that wrapper is inlined into a render returning one `AnyElement`, so the renderer is
-// hooked wherever its arguments can be forwarded.
 fn locate_frame_notices(image: &Image) -> Result<usize, String> {
     let [(render, _)] = image.functions_at_column(b"frame_notices.rs", 15)[..] else {
         return Err("frame notices renderer not unique".to_owned());
     };
-    #[cfg(target_arch = "x86_64")]
-    if !image.arm64 && arguments::forwards(image, render, ARGUMENTS).is_ok() {
-        return Ok(render);
-    }
-    let mut wrappers: Vec<usize> = image
-        .callers(render)
-        .into_iter()
-        .filter_map(|site| image.function_start(site))
-        .collect();
-    wrappers.sort_unstable();
-    wrappers.dedup();
-    match wrappers[..] {
-        [wrapper] => Ok(wrapper),
-        _ => Err(format!("frame notices wrapper not unique ({} matches)", wrappers.len())),
+    // On Win64 the renderer fills the notice tuple in its caller's stack frame.
+    // The caller's own result is a workspace frame, with a different layout.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    return Ok(render);
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let mut wrappers: Vec<usize> = image
+            .callers(render)
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .collect();
+        wrappers.sort_unstable();
+        wrappers.dedup();
+        match wrappers[..] {
+            [wrapper] => Ok(wrapper),
+            _ => Err(format!("frame notices wrapper not unique ({} matches)", wrappers.len())),
+        }
     }
 }
 
@@ -53,7 +55,7 @@ fn entry(image: &Image) -> Result<usize, String> {
     #[cfg(target_arch = "x86_64")]
     if !image.arm64 {
         arguments::forwards(image, target, ARGUMENTS)
-            .map_err(|refusal| refusal.describe("the frame notices wrapper"))?;
+            .map_err(|refusal| refusal.describe("the frame notices hook"))?;
     }
     Ok(target)
 }
@@ -149,6 +151,11 @@ extern "C" fn frame_notices_post(out: *mut FrameNotices) {
     let Some(notice) = crate::plugin_api::notices::current_notice() else {
         return;
     };
+    if notices.shown > 1 || notices.len > notices.cap || notices.cap > 1024
+        || (notices.len > 0 && (notices.ptr.is_null() || !notices.ptr.is_aligned()))
+    {
+        return;
+    }
     let mut bar = notice_bar(&notice);
     if notices.len != 0 {
         // SAFETY: the Vec holds `len` initialized elements, moved into the bar before the reset.
@@ -164,7 +171,7 @@ extern "C" fn frame_notices_post(out: *mut FrameNotices) {
     }
     Gpui.into_any(bar, notices.ptr.cast());
     notices.len = 1;
-    notices.shown = true;
+    notices.shown = 1;
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -193,10 +200,20 @@ core::arch::global_asm!(
     post = sym frame_notices_post,
 );
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(windows, target_arch = "x86_64"))]
+extern "C-unwind" fn detour(out: *mut FrameNotices, window: usize, context: usize) -> *mut FrameNotices {
+    type Render = extern "C-unwind" fn(*mut FrameNotices, usize, usize) -> *mut FrameNotices;
+    // SAFETY: the checked renderer initializes this tuple and uses three Win64 arguments.
+    let original: Render = unsafe { std::mem::transmute(BANNER_TRAMP.load(Ordering::Acquire)) };
+    original(out, window, context);
+    frame_notices_post(out);
+    out
+}
+
+#[cfg(all(not(windows), target_arch = "x86_64"))]
 type Render = extern "C-unwind" fn(*mut FrameNotices, usize, usize, usize, usize) -> *mut FrameNotices;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(not(windows), target_arch = "x86_64"))]
 extern "C-unwind" fn detour(out: *mut FrameNotices, a: usize, b: usize, c: usize, d: usize) -> *mut FrameNotices {
     // SAFETY: set before the entry is patched.
     let original: Render = unsafe { std::mem::transmute(BANNER_TRAMP.load(Ordering::Acquire)) };
@@ -215,8 +232,8 @@ pub fn install(image: &Image) -> String {
     let detour = eq_frame_notices_entry as *const () as usize;
     #[cfg(target_arch = "x86_64")]
     let detour = detour as *const () as usize;
-    // SAFETY: `target` is the frame notices wrapper, which writes `(Vec<AnyElement>, bool)` to its
-    // sret. Both detours pass every argument through.
+    // SAFETY: the located target writes the notice tuple to its return slot. The detour
+    // forwards the calling convention selected for this platform.
     let hook = match unsafe { Hook::install(target, detour, &BANNER_TRAMP) } {
         Ok(h) => h,
         Err(err) => return format!("banner: hook install failed at {target:#x}: {err}"),

@@ -168,6 +168,10 @@ fn on_attach() {
         crate::plugin_api::message_popover::install,
     ));
     status.push(host.as_ref().map_or_else(
+        || "nickname_icons: host image not found".to_owned(),
+        crate::plugin_api::nickname_icons::install,
+    ));
+    status.push(host.as_ref().map_or_else(
         || "profile_sections: host image not found".to_owned(),
         crate::plugin_api::profile_sections::install,
     ));

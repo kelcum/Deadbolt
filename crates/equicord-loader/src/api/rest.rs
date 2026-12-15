@@ -113,7 +113,10 @@ fn fetch(request: &Value, body: Option<(Vec<u8>, &'static str)>, done: Done) {
             && request["method"].as_str() == Some("GET")
             && request["headers"].as_object().is_none_or(|headers| headers.is_empty())
             && !url.contains(['\r', '\n', '\0', '"', '\\'])
-            && (url.starts_with("https://api.tenor.com/v1/") || url.starts_with("https://api.giphy.com/v1/gifs/"))
+            && (url.starts_with("https://api.tenor.com/v1/")
+                || url.starts_with("https://api.giphy.com/v1/gifs/")
+                || url.starts_with("https://klipy.com/search/")
+                || url == "https://klipy.com/gifs")
         {
             let url = url.to_owned();
             native::external(
@@ -173,6 +176,8 @@ fn public_gif_get(url: String, done: Done) {
                 .args([
                     "-q",
                     "--silent",
+                    "--user-agent",
+                    "Equicord",
                     "--proto",
                     "=https",
                     "--max-time",

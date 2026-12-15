@@ -112,10 +112,19 @@ struct AccessoryView {
     places: RefCell<Vec<Option<&'static str>>>,
 }
 
+enum HostedContent {
+    Accessory(AccessoryView),
+    #[cfg(any(
+        all(target_arch = "x86_64", any(windows, target_os = "linux")),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    Nickname(Vec<crate::plugin_api::nickname_icons::Icon>),
+}
+
 #[repr(C)]
 struct HostedView {
     identity: [usize; 4],
-    content: *mut AccessoryView,
+    content: *mut HostedContent,
 }
 
 #[repr(C)]
@@ -195,6 +204,17 @@ unsafe extern "C-unwind" fn eq_accessory_render(
     // SAFETY: Leyline retains the Rc for the duration of the render call.
     let state = unsafe { &*(*view).content };
     let g = Gpui;
+    let state = match state {
+        HostedContent::Accessory(state) => state,
+        #[cfg(any(
+            all(target_arch = "x86_64", any(windows, target_os = "linux")),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
+        HostedContent::Nickname(icons) => {
+            g.into_any(crate::plugin_api::nickname_icons::render_icons(&g, icons), out.cast());
+            return out;
+        }
+    };
     let control = Cell::new(0);
     let next = || {
         let index = control.replace(control.get() + 1);
@@ -216,7 +236,7 @@ unsafe extern "C-unwind" fn eq_accessory_render(
 struct PreparedView {
     memory: NonNull<RcView>,
     identity: [usize; 4],
-    content: Option<Box<AccessoryView>>,
+    content: Option<Box<HostedContent>>,
 }
 
 impl Drop for PreparedView {
@@ -237,7 +257,7 @@ impl Drop for PreparedView {
 }
 
 impl PreparedView {
-    fn new(content: AccessoryView, workspace: usize, targets: &Targets) -> Option<Self> {
+    fn new(content: HostedContent, workspace: usize, targets: &Targets) -> Option<Self> {
         // SAFETY: the host allocator owns allocations freed by Leyline.
         let memory =
             unsafe { NonNull::new((targets.allocate)(size_of::<RcView>(), align_of::<RcView>()).cast::<RcView>())? };
@@ -248,7 +268,12 @@ impl PreparedView {
         })
     }
 
-    fn into_node(mut self, targets: &Targets) -> usize {
+    fn into_node(self, targets: &Targets) -> usize {
+        // SAFETY: the native constructor creates an owned Leyline box.
+        self.append_to(unsafe { (targets.empty_box)() }, targets)
+    }
+
+    fn append_to(mut self, mut node: usize, targets: &Targets) -> usize {
         let view = RcView {
             strong: 1,
             weak: 1,
@@ -261,7 +286,6 @@ impl PreparedView {
         // and vtable. Append moves that ownership into the fresh Leyline box.
         unsafe {
             self.memory.as_ptr().write(view);
-            let mut node = (targets.empty_box)();
             let child = [
                 targets.child_tag,
                 self.memory.as_ptr() as usize,
@@ -278,6 +302,21 @@ impl PreparedView {
             }
         }
     }
+}
+
+#[cfg(any(
+    all(target_arch = "x86_64", any(windows, target_os = "linux")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) fn append_nickname_icons(node: usize, icons: Vec<crate::plugin_api::nickname_icons::Icon>) -> usize {
+    let Some(targets) = TARGETS.get() else { return node };
+    let workspace = std::num::NonZeroU64::new(crate::patches::open_channel::workspace_accessory_id())
+        .or_else(|| std::num::NonZeroU64::new(gpui::workspace_id()));
+    let Some(workspace) = workspace else { return node };
+    let Some(view) = PreparedView::new(HostedContent::Nickname(icons), workspace.get() as usize, targets) else {
+        return node;
+    };
+    view.append_to(node, targets)
 }
 
 extern "C-unwind" fn collect(registry: *mut c_void, capture: *const u8) {
@@ -394,7 +433,8 @@ unsafe fn place_widgets(scope: &mut RowScope, capture: *const u8) {
                 controls: Rc::clone(&controls),
                 places: RefCell::default(),
             };
-            let Some(view) = PreparedView::new(content, workspace.get() as usize, targets) else {
+            let Some(view) = PreparedView::new(HostedContent::Accessory(content), workspace.get() as usize, targets)
+            else {
                 return;
             };
             Item::Widget(view)

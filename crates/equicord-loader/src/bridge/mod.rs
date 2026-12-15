@@ -308,18 +308,20 @@ static AFTER_DROPPED: AtomicUsize = AtomicUsize::new(0);
 static DROPS_REPORTED: Mutex<Option<Instant>> = Mutex::new(None);
 const DROPS_REPORTED_EVERY: Duration = Duration::from_secs(10);
 
-fn send_after(event: &str, data: &str) {
+fn send_after(event: &str, data: &str) -> bool {
     if AFTER_QUEUED.load(Ordering::Relaxed) >= AFTER_QUEUE {
         AFTER_DROPPED.fetch_add(1, Ordering::Relaxed);
-        return;
+        return false;
     }
     AFTER_QUEUED.fetch_add(1, Ordering::Relaxed);
-    if !send(Task::After {
+    if send(Task::After {
         event: event.to_owned(),
         data: data.to_owned(),
     }) {
-        after_taken();
+        return true;
     }
+    after_taken();
+    false
 }
 
 fn after_taken() {
@@ -361,7 +363,11 @@ pub fn audio_event(plugin: &str, id: u32, kind: &'static str, data: Value) {
 }
 
 pub fn dispatch_event(event: &str, data: Value) {
-    send_after(event, &data.to_string());
+    try_dispatch_event(event, data);
+}
+
+pub(crate) fn try_dispatch_event(event: &str, data: Value) -> bool {
+    send_after(event, &data.to_string())
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]

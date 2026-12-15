@@ -24,7 +24,7 @@ static PREPAINT: Trampoline<Prepaint> = Trampoline::new();
 static ENTITY: OnceLock<usize> = OnceLock::new();
 static STYLE: OnceLock<usize> = OnceLock::new();
 static HEIGHT: OnceLock<usize> = OnceLock::new();
-const COLLAPSED_HEIGHT: f32 = 8.0;
+const COLLAPSED_HEIGHT: f32 = 14.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ViewKey {
@@ -63,10 +63,11 @@ impl Drop for Scope {
     }
 }
 
-fn collapsed() -> bool {
+fn collapsed(window: usize) -> bool {
     let data = crate::plugin_api::surface_classes::data("headerBar");
     data.contains_key("data-vc-collapsible-ui-header-bar")
         && !data.contains_key("data-vc-collapsible-ui-interaction-expanded")
+        && !super::sidebar_width_probe::reveal_hovered(window, "headerBar")
         && !crate::plugin_api::collapsible_menu::toolbar_open()
         && !super::super::surface_refs::header_popup_pinned()
 }
@@ -93,7 +94,7 @@ pub(super) fn observe(name: &str) {
         );
         true
     });
-    if changed && collapsed() {
+    if changed && collapsed(window) {
         // This view has already reserved its size for the current draw. Native
         // layout can use the newly identified header during the following draw.
         crate::plugin_api::surface_classes::redraw();
@@ -274,7 +275,7 @@ unsafe fn resolved_height(view: *mut u8, window: usize, app: usize) -> Option<He
     }
     // SAFETY: the native request holds the view for the lifetime of the override.
     let (slot, original) = unsafe { native_height(view) }?;
-    let collapsed = collapsed();
+    let collapsed = collapsed(window);
     let minimum = COLLAPSED_HEIGHT.min(original);
     let target = if collapsed { minimum } else { original };
     let now = Instant::now();

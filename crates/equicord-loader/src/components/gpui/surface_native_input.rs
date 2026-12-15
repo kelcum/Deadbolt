@@ -636,7 +636,7 @@ pub(super) unsafe fn attach(interactivity: *mut u8, mount: Option<(u64, &'static
         if mask & SurfaceEvent::Down.mask() != 0 {
             surface_pointer::append(listeners.grow, interactivity, listeners.down, capture, &DOWN, allocate);
         }
-        if mask & (SurfaceEvent::Over.mask() | SurfaceEvent::Out.mask() | SurfaceEvent::Move.mask()) != 0 {
+        if mask & SurfaceEvent::MOTION_MASK != 0 {
             surface_pointer::append(
                 listeners.grow,
                 interactivity,

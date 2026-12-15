@@ -12,7 +12,6 @@ struct Node {
 struct Hit {
     target: PointerTarget,
     focus_keys: Vec<[u32; 2]>,
-    hover_scope: bool,
 }
 
 pub(super) struct CachedHit {
@@ -36,6 +35,7 @@ impl Frame {
         key: Option<u64>,
         bounds: [f32; 4],
         mount: Option<(u64, &'static str)>,
+        hover_actor: bool,
     ) -> bool {
         if (self.native_window != 0 && self.native_window != window)
             || !bounds.iter().all(|coordinate| coordinate.is_finite())
@@ -56,6 +56,7 @@ impl Frame {
         self.nodes.push(Node {
             target: Arc::new(PointerTarget {
                 suppresses_hitbox: false,
+                hover_actor,
                 id,
                 surface,
                 native_id: native_id.into(),
@@ -87,11 +88,12 @@ impl Frame {
             .any(|hit| hit.target.id == element || hit.target.ancestors().any(|ancestor| ancestor.id == element))
     }
 
-    pub(super) fn hits_in_hover_scope<'a>(
-        &'a self,
-        ids: impl Iterator<Item = usize> + 'a,
-    ) -> impl Iterator<Item = usize> + 'a {
-        ids.filter(|id| self.hits.get(id).is_some_and(|hit| hit.hover_scope))
+    pub(super) fn hovered_actors(&self, ids: impl Iterator<Item = usize>) -> HashSet<ElementId> {
+        ids.filter_map(|id| self.hits.get(&id))
+            .flat_map(|hit| std::iter::once(&hit.target).chain(hit.target.ancestors()))
+            .filter(|target| target.hover_actor)
+            .map(|target| target.id)
+            .collect()
     }
 
     pub(super) fn leave(&mut self, hitbox: Option<usize>) {
@@ -102,7 +104,6 @@ impl Frame {
                 Hit {
                     target: Arc::unwrap_or_clone(node.target),
                     focus_keys: node.focus_keys,
-                    hover_scope: super::surface_css::hover_scope_has_attributes(),
                 },
             );
         }
@@ -202,10 +203,10 @@ impl Frame {
 fn surface_targets_follow_native_hit_order_and_keep_identity_across_redraws() {
     fn render(first_hit: usize) -> Frame {
         let mut frame = Frame::default();
-        assert!(frame.enter(1, "root", None, [0.0, 0.0, 99.0, 99.0], Some((20, "guildBar"))));
-        assert!(frame.enter(1, "child", Some(1), [4.0, 1.0, 12.0, 24.0], None));
+        assert!(frame.enter(1, "root", None, [0.0, 0.0, 99.0, 99.0], Some((20, "guildBar")), true));
+        assert!(frame.enter(1, "child", Some(1), [4.0, 1.0, 12.0, 24.0], None, false));
         frame.leave(Some(first_hit));
-        assert!(frame.enter(1, "child", Some(2), [8.0, 2.0, 30.0, 12.0], None));
+        assert!(frame.enter(1, "child", Some(2), [8.0, 2.0, 30.0, 12.0], None, false));
         frame.leave(Some(first_hit + 1));
         frame.leave(Some(first_hit + 2));
         frame
@@ -223,15 +224,18 @@ fn surface_targets_follow_native_hit_order_and_keep_identity_across_redraws() {
     assert!(second.hit_contains([999, 61].into_iter(), root));
     assert!(second.hit_contains([61].into_iter(), target.id));
     assert!(!second.hit_contains([60].into_iter(), target.id));
+    assert_eq!(second.hovered_actors([60, 62].into_iter()), HashSet::from([root]));
+    assert_eq!(second.hovered_actors([61].into_iter()), HashSet::from([root]));
+    assert!(second.hovered_actors([999].into_iter()).is_empty());
 }
 
 #[test]
 fn surface_targets_keep_reused_hitboxes_until_gpui_removes_them() {
     let mut previous = Frame::default();
-    assert!(previous.enter(1, "root", None, [0.0, 0.0, 99.0, 99.0], Some((20, "guildBar"))));
-    assert!(previous.enter(1, "child", None, [4.0, 1.0, 12.0, 24.0], None));
+    assert!(previous.enter(1, "root", None, [0.0, 0.0, 99.0, 99.0], Some((20, "guildBar")), true));
+    assert!(previous.enter(1, "child", None, [4.0, 1.0, 12.0, 24.0], None, false));
     previous.leave(Some(30));
-    assert!(previous.enter(1, "button", None, [6.0, 1.0, 12.0, 24.0], None));
+    assert!(previous.enter(1, "button", None, [6.0, 1.0, 12.0, 24.0], None, false));
     let focus = [2, 4];
     let focused = previous.register_focus(focus).unwrap();
     previous.leave(Some(31));
@@ -261,9 +265,9 @@ fn surface_targets_keep_reused_hitboxes_until_gpui_removes_them() {
 fn surface_targets_keep_a_suppressed_mount_for_cached_child_hitboxes() {
     let mut previous = Frame::default();
     let bounds = [0.0, 0.0, 10.0, 10.0];
-    assert!(previous.enter(1, "sidebar-nav", None, bounds, Some((20, "sidebar"))));
+    assert!(previous.enter(1, "sidebar-nav", None, bounds, Some((20, "sidebar")), false));
     previous.suppress_hitbox(ElementId::Surface(20));
-    assert!(previous.enter(1, "control", None, bounds, None));
+    assert!(previous.enter(1, "control", None, bounds, None, false));
     previous.leave(Some(34));
     previous.leave(None);
 

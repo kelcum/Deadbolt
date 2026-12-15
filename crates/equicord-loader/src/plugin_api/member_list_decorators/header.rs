@@ -297,46 +297,22 @@ unsafe extern "C" {
     fn eq_member_list_entry();
 }
 
-#[cfg_attr(target_arch = "aarch64", unsafe(no_mangle))]
-extern "C" fn eq_member_list_try_collapse(out: *mut u8) -> u32 {
-    if out.is_null() || !gpui::is_ready() {
-        return 0;
-    }
-    if crate::api::settings_model::get_or("plugins.CollapsibleUI.enabled", false)
-        && crate::api::settings_model::get_or("plugins.CollapsibleUI.membersListCollapsed", false)
-    {
-        let g = Gpui;
-        g.into_any(g.div(), out);
-        return 1;
-    }
-    0
-}
-
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
     ".globl _eq_member_list_entry",
     ".p2align 2",
     "_eq_member_list_entry:",
-    "    stp x29, x30, [sp, #-64]!",
+    "    stp x29, x30, [sp, #-32]!",
     "    mov x29, sp",
-    "    stp x19, x20, [sp, #16]",
-    "    stp x0, x1, [sp, #32]",
-    "    str x2, [sp, #48]",
+    "    str x19, [sp, #16]",
     "    mov x19, x8",
-    "    mov x0, x8",
-    "    bl _eq_member_list_try_collapse",
-    "    cbnz w0, 1f",
-    "    ldp x0, x1, [sp, #32]",
-    "    ldr x2, [sp, #48]",
-    "    mov x8, x19",
     "    adrp x16, {tramp}@PAGE",
     "    ldr x16, [x16, {tramp}@PAGEOFF]",
     "    blr x16",
     "    mov x0, x19",
     "    bl {post}",
-    "1:",
-    "    ldp x19, x20, [sp, #16]",
-    "    ldp x29, x30, [sp], #64",
+    "    ldr x19, [sp, #16]",
+    "    ldp x29, x30, [sp], #32",
     "    ret",
     tramp = sym MEMBER_LIST_TRAMP,
     post = sym eq_member_list_post,
@@ -347,9 +323,6 @@ type Render = extern "C-unwind" fn(*mut [u64; 4], usize, usize, usize) -> *mut [
 
 #[cfg(target_arch = "x86_64")]
 extern "C-unwind" fn detour(out: *mut [u64; 4], a: usize, b: usize, c: usize) -> *mut [u64; 4] {
-    if eq_member_list_try_collapse(out.cast()) != 0 {
-        return out;
-    }
     // SAFETY: set before the entry is patched.
     let original: Render = unsafe { std::mem::transmute(MEMBER_LIST_TRAMP.load(Ordering::Acquire)) };
     original(out, a, b, c);
