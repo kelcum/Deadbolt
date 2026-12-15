@@ -190,7 +190,7 @@ fn arm_read(ins: Ins, width: u8) -> Option<(u8, u8, i64)> {
 }
 
 fn arm_listeners(image: &Image, code: &[(usize, Ins)]) -> Option<Listeners> {
-    let drains = code.windows(8).enumerate().filter_map(|(at, ops)| {
+    let drains = code.windows(9).enumerate().filter_map(|(at, ops)| {
         let [
             (_, a),
             (_, b),
@@ -206,6 +206,16 @@ fn arm_listeners(image: &Image, code: &[(usize, Ins)]) -> Option<Listeners> {
             ),
             (_, Ins::MovReg { rd: 0, rm: count }),
             (_, Ins::Bl(_)),
+            ref rest @ ..,
+        ] = *ops
+        else {
+            return None;
+        };
+        let rest = match rest {
+            [(_, Ins::MovReg { rm: 1, .. }), rest @ ..] => rest,
+            _ => rest,
+        };
+        let [
             (
                 _,
                 Ins::Store {
@@ -218,7 +228,8 @@ fn arm_listeners(image: &Image, code: &[(usize, Ins)]) -> Option<Listeners> {
                 },
             ),
             (_, read),
-        ] = *ops
+            ..,
+        ] = *rest
         else {
             return None;
         };
