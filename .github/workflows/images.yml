@@ -3,6 +3,13 @@ on:
     schedule:
         - cron: "23 5 * * *"
     workflow_dispatch:
+    push:
+        branches:
+            - dev
+        paths:
+            - crates/equicord-loader/**
+            - tools/equicord-images/**
+            - .github/workflows/images.yml
 permissions:
     contents: read
 concurrency:
@@ -35,18 +42,50 @@ jobs:
                       echo "present=false" >> "$GITHUB_OUTPUT"
                   fi
 
-    Images:
-        name: Locator tests on the newest images
+    Builds:
+        name: Pick the builds
         needs: Secret
         if: needs.Secret.outputs.present == 'true'
-        runs-on: windows-latest
-        timeout-minutes: 60
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        outputs:
+            versions: ${{ steps.list.outputs.versions }}
 
         steps:
             - name: Checkout repository
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  ref: dev
+                  ref: ${{ github.event_name == 'push' && github.sha || 'dev' }}
+                  persist-credentials: false
+
+            - name: Build the images tool
+              working-directory: tools/equicord-images
+              run: cargo build --release --locked
+
+            - name: List the newest build of each of the last four days
+              id: list
+              working-directory: tools/equicord-images
+              env:
+                  EQUICORD_IMAGES_MANIFEST_URL: ${{ secrets.EQUICORD_IMAGES_MANIFEST_URL }}
+              run: |
+                  ./target/release/equicord-images --list --builds 4 > versions.txt
+                  echo "versions=$(jq -Rnc '[inputs]' versions.txt)" >> "$GITHUB_OUTPUT"
+
+    Images:
+        name: Locator tests on ${{ matrix.version }}
+        needs: Builds
+        runs-on: windows-latest
+        timeout-minutes: 60
+        strategy:
+            fail-fast: false
+            matrix:
+                version: ${{ fromJSON(needs.Builds.outputs.versions) }}
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ github.event_name == 'push' && github.sha || 'dev' }}
                   persist-credentials: false
 
             - name: Setup pnpm
@@ -75,9 +114,10 @@ jobs:
               working-directory: tools/equicord-images
               run: cargo build --release --locked
 
-            - name: Fetch the newest images and run the locator tests
+            - name: Fetch the images and run the locator tests
               working-directory: tools/equicord-images
               env:
                   EQUICORD_IMAGES_MANIFEST_URL: ${{ secrets.EQUICORD_IMAGES_MANIFEST_URL }}
+                  EQUICORD_IMAGES_VERSION: ${{ matrix.version }}
                   EQUICORD_SURVEY_PINS: "1"
               run: ./target/release/equicord-images

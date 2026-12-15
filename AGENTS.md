@@ -36,7 +36,7 @@ What the locators find on one build is kept in `crates/equicord-loader/tests/pin
 
 To see what the locators find on a build that has no pin file without writing anything, set `EQUICORD_SURVEY_PINS=1` instead. A build that has a file is checked as usual, one without a file prints a `survey` line per value, and a broken locator or a test that needs a `# by hand` value still fails by name. It is allowed in CI, `EQUICORD_UPDATE_PINS` is not, and setting both is refused.
 
-`tools/equicord-images` fetches the newest Windows, Linux and macOS images and runs these tests against all three in one go, see its README.
+`tools/equicord-images` fetches the newest Windows, Linux and macOS images and runs these tests against all three in one go, see its README. With `--builds 4` it runs them on the newest build of each of the last four days, one run per build in survey mode. The `Newest images` workflow does the same daily and on every loader push to `dev`, so a locator that only fits the newest build fails before the next bump.
 
 ## Never kill normal Discord
 
