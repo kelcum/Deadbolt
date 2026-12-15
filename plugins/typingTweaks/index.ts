@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -28,10 +30,6 @@ definePlugin({
     name: "TypingTweaks",
     description: "Show avatars and role colours in the typing indicator",
     tags: ["Appearance", "Customisation"],
-    authors: [
-        { name: "zt", id: "289556910426816513" },
-        { name: "sadan", id: "521819891141967883" },
-        { name: "MrDiamond", id: "523338295644782592" },
-    ],
+    authors: [Devs.zt, Devs.sadan, EquicordDevs.MrDiamond],
     settings,
 });

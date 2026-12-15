@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -19,6 +21,6 @@ definePlugin({
     name: "PermissionFreeWill",
     description: "Disables the client-side restrictions for channel permission management.",
     tags: ["Servers", "Roles"],
-    authors: [{ name: "lewisakura", id: "96269247411400704" }],
+    authors: [Devs.lewisakura],
     settings,
 });

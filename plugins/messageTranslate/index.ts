@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 
 const { OptionType, definePlugin, definePluginSettings, ui, native, storage, stores } = equicord;
 
@@ -303,7 +305,7 @@ definePlugin({
     name: "MessageTranslate",
     description: "Auto translate messages to your language with caching, per-channel toggles, and more options.",
     tags: ["Chat", "Utility"],
-    authors: [{ name: "creations", id: "209830981060788225" }],
+    authors: [Devs.creations],
     settings,
 
     start() {

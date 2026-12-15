@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin, ui, stores, messages, RestAPI, native } = equicord;
 
 const cleanups: (() => void)[] = [];
@@ -172,7 +174,7 @@ definePlugin({
     name: "ShowMessageEmbeds",
     description: "Adds a context menu option to show embeds for links that don't have one",
     tags: ["Appearance", "Chat"],
-    authors: [{ name: "Suffocate", id: "772601756776923187" }],
+    authors: [EquicordDevs.Suffocate],
 
     start() {
         running = true;

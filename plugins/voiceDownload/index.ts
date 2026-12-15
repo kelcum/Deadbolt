@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { definePlugin, ui, native } = equicord;
 
@@ -29,7 +30,7 @@ definePlugin({
     name: "VoiceDownload",
     description: "Adds a download to voice messages. (Opens a new browser tab)",
     tags: ["Voice", "Media"],
-    authors: [{ name: "puv", id: "469441552251355137" }],
+    authors: [Devs.puv],
 
     start() {
         const onDownloadClick = async (event: Equicord.UiClickEvent) => {

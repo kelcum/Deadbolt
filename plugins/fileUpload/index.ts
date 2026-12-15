@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs, EquicordDevs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, files, native } = equicord;
 
@@ -742,11 +743,7 @@ definePlugin({
     name: "FileUpload",
     description: "Upload files to hosting services like Zipline, Nest, S3, and WebDAV",
     tags: ["Media"],
-    authors: [
-        { name: "creations", id: "209830981060788225" },
-        { name: "Key", id: "1230319937155760131" },
-        { name: "ScattrdBlade", id: "678007540608532491" },
-    ],
+    authors: [Devs.creations, EquicordDevs.keircn, Devs.ScattrdBlade],
     settings,
 
     start() {

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, stores } = equicord;
 
 let selfId: string | null = null;
@@ -21,7 +23,7 @@ definePlugin({
     name: "DisableCameras",
     description: "Disables cameras in a call by default",
     tags: ["Appearance", "Customisation", "Media", "Privacy"],
-    authors: [{ name: "Joona", id: "297410829589020673" }],
+    authors: [Devs.Joona],
 
     start() {
         const me = stores.me();

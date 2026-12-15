@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, files, ui, native, RestAPI } = equicord;
 
 type Kind = string;
@@ -766,7 +768,7 @@ const GUILD_PATCH_RE = /^\/guilds\/\d+(?:\?|$)/;
 definePlugin({
     name: "BetterImageEditor",
     description: "Keeps a shelf of your pictures in the avatar and banner editor, and remembers how you cropped each one.",
-    authors: [{ name: "heart_menace", id: "281162701303185408" }],
+    authors: [EquicordDevs.heart_menace],
     settings,
 
     async start() {

@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 
 const { definePlugin, ui, native } = equicord;
 
@@ -154,7 +156,7 @@ definePlugin({
     name: "ZipPreview",
     description: "Previews ZIP contents inside file attachments.",
     tags: ["Chat", "Utility"],
-    authors: [{ name: "justjxke", id: "852558183087472640" }],
+    authors: [EquicordDevs.justjxke],
 
     start() {
         running = true;

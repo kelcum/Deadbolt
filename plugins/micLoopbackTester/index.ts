@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin, ui, native, log } = equicord;
 
 const SLOT_ID = "mic-loopback-tester";
@@ -16,7 +18,7 @@ definePlugin({
     name: "MicLoopbackTester",
     description: "Adds mic loopback test icon to the user panel",
     tags: ["Utility", "Voice"],
-    authors: [{ name: "Benjii", id: "463702169443368970" }],
+    authors: [EquicordDevs.benjii],
 
     start() {
         testing = false;

@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, gateway, stores, ui } = equicord;
 
 interface FollowedUser {
@@ -30,7 +32,7 @@ definePlugin({
     name: "FollowVoiceUser",
     description: "Follow a friend in voice chat.",
     tags: ["Voice"],
-    authors: [{ name: "TheArmagan", id: "707309693449535599" }],
+    authors: [EquicordDevs.TheArmagan],
     settings,
 
     start() {

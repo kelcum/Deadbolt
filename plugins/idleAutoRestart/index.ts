@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -18,6 +20,6 @@ definePlugin({
     name: "IdleAutoRestart",
     description: "Automatically restarts the client after being idle for a configurable amount of time, but avoids restarting while you are in VC.",
     tags: ["Utility"],
-    authors: [{ name: "SteelTech", id: "1344190786476183643" }],
+    authors: [EquicordDevs.SteelTech],
     settings,
 });

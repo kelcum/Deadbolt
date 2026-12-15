@@ -1,10 +1,12 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 definePlugin({
     name: "AutoZipper",
     description: "Automatically zips specified file types and folders before uploading to Discord",
     tags: ["Chat", "Organisation"],
-    authors: [{ name: "Snowy", id: "1183482753375809537" }],
+    authors: [EquicordDevs.SSnowly],
     settings: definePluginSettings({
         extensions: {
             type: OptionType.STRING,

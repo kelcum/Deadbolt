@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native } = equicord;
 
@@ -86,7 +87,7 @@ definePlugin({
     name: "FindReply",
     description: "Jumps to the earliest reply to a message in a channel (lets you follow past conversations more easily).",
     tags: ["Chat", "Shortcuts"],
-    authors: [{ name: "newwares", id: "421405303951851520" }],
+    authors: [Devs.newwares],
     settings,
 
     start() {

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin } = equicord;
 
 // Matches fenced code blocks, single/double-backtick inline code spans, or markdown masked links
@@ -21,7 +23,7 @@ function unmaskRedundantLinks(content: string): string {
 definePlugin({
     name: "NoMaskedUrlPaste",
     description: "Pasting a link while having text selected will not paste as masked URL",
-    authors: [{ name: "CatNoir", id: "260371016348336128" }],
+    authors: [Devs.CatNoir],
     tags: ["Chat", "Utility"],
 
     onBeforeMessageSend(_channelId, message) {

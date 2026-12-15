@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin, ui } = equicord;
 
 const BUTTON_ID = "talk-in-reverse-toggle";
@@ -17,7 +19,7 @@ function buttonMeta(): Omit<Equicord.UiSlotMeta, "onClick"> {
 definePlugin({
     name: "TalkInReverse",
     description: "Reverses the message content before sending it.",
-    authors: [{ name: "✨Tolgchu✨", id: "329671025312923648" }],
+    authors: [EquicordDevs.Tolgchu],
     tags: ["Chat", "Fun"],
 
     start() {

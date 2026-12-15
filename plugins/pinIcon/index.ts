@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { definePlugin, ui, stores, native } = equicord;
 
@@ -58,7 +59,7 @@ definePlugin({
     name: "PinIcon",
     description: "Adds a pin icon to pinned messages",
     tags: ["Appearance", "Chat"],
-    authors: [{ name: "i am me", id: "984392761929256980" }],
+    authors: [Devs.iamme],
 
     start() {
         active = true;

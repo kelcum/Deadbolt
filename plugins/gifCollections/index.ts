@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native, RestAPI } = equicord;
 
 const DATA_COLLECTION_NAME = "gif-collections-collections";
@@ -622,7 +624,7 @@ definePlugin({
     name: "GifCollections",
     description: "Allows you to create collections of gifs.",
     tags: ["Chat", "Emotes"],
-    authors: [{ name: "creations", id: "209830981060788225" }],
+    authors: [Devs.creations],
     settings,
 
     async start() {

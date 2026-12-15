@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, ui, stores, native, RestAPI } = equicord;
 
 const cleanups: (() => void)[] = [];
@@ -13,10 +15,7 @@ definePlugin({
     name: "FullSearchContext",
     description: "Makes the message context menu in message search results have all options you'd expect",
     tags: ["Utility"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Syncxv", id: "549244932213309442" },
-    ],
+    authors: [Devs.Ven, Devs.Aria],
 
     start() {
         cleanups.push(

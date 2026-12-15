@@ -1,4 +1,5 @@
 import { DISCORD_EPOCH } from "../shared/snowflake";
+import { EquicordDevs } from "../shared/constants";
 
 const { definePlugin, ui, RestAPI, native } = equicord;
 
@@ -36,13 +37,7 @@ definePlugin({
     name: "ClipUpload",
     description: "Adds a button to upload a local video file as a Discord clip.",
     tags: ["Media", "Utility"],
-    authors: [
-        { name: "qdnx", id: "1374803023506702508" },
-        { name: "BachLe2000", id: "624091967625625610" },
-        { name: "pandaptable", id: "97153209843335168" },
-        { name: "zeyno36", id: "1325431712406179962" },
-        { name: "jahsohsani", id: "806442568564604968" },
-    ],
+    authors: [EquicordDevs.qdnx, EquicordDevs.BachLe2000, EquicordDevs.pandaptable, EquicordDevs.Nyro, EquicordDevs.Jahsohsani],
 
     start() {
         active = true;

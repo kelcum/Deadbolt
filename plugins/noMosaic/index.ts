@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, styles } = equicord;
 
 const STYLE_ID = "no-mosaic";
@@ -60,7 +62,7 @@ definePlugin({
     name: "NoMosaic",
     description: "Removes Discord image mosaic",
     tags: ["Media", "Appearance", "Chat"],
-    authors: [{ name: "AutumnVN", id: "393694671383166998" }],
+    authors: [Devs.AutumnVN],
     settings,
 
     start() {

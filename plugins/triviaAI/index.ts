@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { EquicordDevs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, stores, messages, RestAPI, native, log } = equicord;
 
@@ -240,7 +241,7 @@ definePlugin({
     name: "TriviaAI",
     description: "A plugin that helps you answer trivia questions using AI.",
     tags: ["Appearance", "Customisation", "Fun"],
-    authors: [{ name: "yash", id: "889150838658977874" }],
+    authors: [EquicordDevs.yash],
     settings,
 
     start() {

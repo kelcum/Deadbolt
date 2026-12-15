@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -38,7 +40,7 @@ function patchForum(ch: Record<string, any>): boolean {
 definePlugin({
     name: "OverrideForumDefaults",
     description: "Allows you to override default forum layout/sort order. you can still change it on a per-channel basis",
-    authors: [{ name: "Inbestigator", id: "761777382041714690" }],
+    authors: [Devs.Inbestigator],
     tags: ["Servers", "Organisation", "Customisation"],
     settings,
 

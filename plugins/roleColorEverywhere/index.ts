@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -49,12 +51,6 @@ definePlugin({
     name: "RoleColorEverywhere",
     description: "Adds the top role color anywhere possible",
     tags: ["Roles", "Appearance"],
-    authors: [
-        { name: "King Fish", id: "499400512559382538" },
-        { name: "lewisakura", id: "96269247411400704" },
-        { name: "AutumnVN", id: "393694671383166998" },
-        { name: "Kyuuhachi", id: "236588665420251137" },
-        { name: "jamesbt365", id: "158567567487795200" },
-    ],
+    authors: [Devs.KingFish, Devs.lewisakura, Devs.AutumnVN, Devs.Kyuuhachi, Devs.jamesbt365],
     settings,
 });

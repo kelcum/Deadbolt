@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, RestAPI, definePlugin, definePluginSettings, ui, stores, native } = equicord;
 
 const settings = definePluginSettings({
@@ -229,10 +231,7 @@ definePlugin({
     name: "SidebarChat",
     description: "Open a channel or DM as a sidebar or a popout.",
     tags: ["Appearance", "Chat", "Servers"],
-    authors: [
-        { name: "Joona", id: "297410829589020673" },
-        { name: "justjxke", id: "852558183087472640" },
-    ],
+    authors: [Devs.Joona, EquicordDevs.justjxke],
     settings,
 
     start() {

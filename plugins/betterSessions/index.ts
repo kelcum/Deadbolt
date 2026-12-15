@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, RestAPI, dataStore, storage, stores, notifications, native } = equicord;
 
 interface SavedSession {
@@ -287,7 +289,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "BetterSessions",
     description: "Enhances the sessions (devices) menu. Allows you to view exact timestamps, give each session a custom name, and receive notifications about new sessions.",
-    authors: [{ name: "amia", id: "142007603549962240" }],
+    authors: [Devs.amia],
     tags: ["Notifications", "Customisation", "Utility"],
     settings,
 

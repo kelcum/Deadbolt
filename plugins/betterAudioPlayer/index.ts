@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 
 const { OptionType, definePlugin, definePluginSettings, native, styles } = equicord;
 
@@ -106,7 +108,7 @@ definePlugin({
     name: "BetterAudioPlayer",
     description: "Adds a spectrograph and oscilloscope visualizer to audio attachment players.",
     tags: ["Appearance", "Media", "Voice"],
-    authors: [{ name: "creations", id: "209830981060788225" }],
+    authors: [Devs.creations],
     settings,
 
     start() {

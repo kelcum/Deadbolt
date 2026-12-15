@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, notifications, stores } = equicord;
 
 const CHANNEL_DM = 1;
@@ -152,7 +154,7 @@ definePlugin({
     name: "NotificationTitle",
     description: "Makes desktop notifications more informative",
     tags: ["Appearance", "Notifications"],
-    authors: [{ name: "Kyuuhachi", id: "236588665420251137" }],
+    authors: [Devs.Kyuuhachi],
 
     gateway: {
         MESSAGE_CREATE(message: Record<string, any>) {

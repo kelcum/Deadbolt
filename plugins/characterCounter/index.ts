@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, styles } = equicord;
 
 const STYLE_ID = "character-counter";
@@ -29,10 +31,7 @@ definePlugin({
     name: "CharacterCounter",
     description: "Adds a character counter to the chat input",
     tags: ["Utility"],
-    authors: [
-        { name: "thororen", id: "848339671629299742" },
-        { name: "creations", id: "209830981060788225" },
-    ],
+    authors: [Devs.thororen, Devs.creations],
     settings,
 
     start() {

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, gateway, stores, storage, ui, RestAPI } = equicord;
 
 const STORAGE_KEY = "showCurrentGame";
@@ -127,10 +129,7 @@ definePlugin({
     name: "GameActivityToggle",
     description: "Adds a button next to the mic and deafen button to toggle game activity. Right click it to toggle Spotify activity.",
     tags: ["Activity", "Shortcuts"],
-    authors: [
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "RuukuLada", id: "119705748346241027" },
-    ],
+    authors: [Devs.Nuckyz, Devs.RuukuLada],
     settings,
 
     start() {

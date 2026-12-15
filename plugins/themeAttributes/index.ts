@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, stores, styles } = equicord;
 
 const STYLE_ID = "theme-attributes";
@@ -46,10 +48,7 @@ definePlugin({
     name: "ThemeAttributes",
     description: "Adds data attributes to various elements for theming purposes",
     tags: ["Appearance", "Customisation"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "BoardTM", id: "285475344817848320" },
-    ],
+    authors: [Devs.Ven, Devs.Board],
 
     start() {
         syncThemeAttributes();

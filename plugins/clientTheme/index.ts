@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, native, storage, styles, userSettings } = equicord;
 
 const COLOR_KEY = "color";
@@ -257,7 +259,7 @@ definePlugin({
     name: "ClientTheme",
     description: "Recreation of the old client theme experiment. Add a color to your Discord client theme",
     tags: ["Appearance", "Customisation"],
-    authors: [{ name: "Nuckyz", id: "235834946571337729" }],
+    authors: [Devs.Nuckyz],
     settings,
 
     start() {

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores, styles } = equicord;
 
 const STYLE_ID = "blur-nsfw";
@@ -100,7 +102,7 @@ definePlugin({
     name: "BlurNSFW",
     description: "Blur attachments in NSFW channels until hovered",
     tags: ["Privacy", "Appearance"],
-    authors: [{ name: "V", id: "343383572805058560" }],
+    authors: [Devs.Ven],
     settings,
 
     start() {

@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, Settings, definePlugin, definePluginSettings, native, localSocket, stores, gateway, dataStore } = equicord;
 
 interface SoundboardSoundPayload {
@@ -275,7 +277,7 @@ definePlugin({
     name: "OrbolayBridge",
     description: "Bridge plugin to connect Orbolay to Discord",
     tags: ["Utility", "Voice"],
-    authors: [{ name: "SpikeHD", id: "221757857836564485" }],
+    authors: [EquicordDevs.SpikeHD],
     settings,
 
     start() {

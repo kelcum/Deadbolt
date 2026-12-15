@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -16,7 +18,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "NoTypingIndicators",
     description: "Hide when other people are typing.",
-    authors: [{ name: "thororen", id: "848339671629299742" }],
+    authors: [Devs.thororen],
     tags: ["Chat"],
     settings,
     gatewayBefore: {

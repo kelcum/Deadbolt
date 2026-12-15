@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage, native } = equicord;
 
 const FORMATS_KEY = "formats";
@@ -303,12 +305,7 @@ definePlugin({
     name: "CustomTimestamps",
     description: "Custom timestamps on messages and tooltips",
     tags: ["Appearance", "Customisation"],
-    authors: [
-        { name: "rini", id: "0" },
-        { name: "nvhhr", id: "165098921071345666" },
-        { name: "Suffocate", id: "772601756776923187" },
-        { name: "Obsidian", id: "683171006717755446" },
-    ],
+    authors: [Devs.Rini, EquicordDevs.nvhhr, EquicordDevs.Suffocate, Devs.Obsidian],
     settings,
 
     stop() {

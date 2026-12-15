@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, native, notifications, stores } = equicord;
 
 const settings = definePluginSettings({
@@ -135,7 +137,7 @@ function isMuted(ch: ChannelInfo | undefined, guildId: string | undefined, chann
 definePlugin({
     name: "PingNotifications",
     description: "Customizable notifications with improved mention formatting",
-    authors: [{ name: "smuki", id: "691517398523576331" }],
+    authors: [EquicordDevs.smuki],
     tags: ["Chat", "Friends", "Notifications", "Servers"],
     settings,
 

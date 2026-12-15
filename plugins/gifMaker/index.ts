@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, migratePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -60,9 +62,6 @@ definePlugin({
     name: "GifMaker",
     description: "Create and caption GIFs from any media in chat or the GIF picker.",
     tags: ["Emotes", "Media"],
-    authors: [
-        { name: "Leon135", id: "309275452231385088" },
-        { name: "Benjii", id: "463702169443368970" },
-    ],
+    authors: [EquicordDevs.Leon135, EquicordDevs.benjii],
     settings,
 });

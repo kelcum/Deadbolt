@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -56,11 +58,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "CallTimer",
     description: "Add call timers for all users in voice channels and in the connection status.",
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "MaxHerbold", id: "1189527130611138663" },
-        { name: "D3SOX", id: "201052085641281538" },
-    ],
+    authors: [Devs.Ven, EquicordDevs.MaxHerbold, Devs.D3SOX],
     tags: ["Voice", "Utility"],
     settings,
 });

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, RestAPI, stores, messages, styles } = equicord;
 
 const INVITE_RE = /https?:\/\/(?:(?:www\.)?discord\.gg|(?:(?:www|ptb|canary)\.)?discord(?:app)?\.com\/invite)\/([a-zA-Z0-9-]{2,32})/gi;
@@ -193,10 +195,7 @@ function enrichInviteMessage(msg: Record<string, any>): Record<string, any> | un
 definePlugin({
     name: "BetterInvites",
     description: "See invites expiration date, view inviter profile and preview servers before joining by clicking the name",
-    authors: [
-        { name: "i am me", id: "984392761929256980" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [Devs.iamme, Devs.thororen],
     tags: ["Appearance", "Customisation", "Chat", "Servers"],
 
     start() {

@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { EquicordDevs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, files, ui, stores, notifications, native } = equicord;
 
@@ -149,10 +150,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "ExportMessages",
     description: "Allows you to export any message to a file",
-    authors: [
-        { name: "veygax", id: "1119938236245094521" },
-        { name: "dat_insanity", id: "0" },
-    ],
+    authors: [EquicordDevs.veygax, EquicordDevs.dat_insanity],
     tags: ["Chat", "Utility"],
     settings,
 

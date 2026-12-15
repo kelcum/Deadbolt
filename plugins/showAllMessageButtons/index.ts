@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, RestAPI, messages, native } = equicord;
 
@@ -63,7 +64,7 @@ definePlugin({
     name: "ShowAllMessageButtons",
     description: "Always show all message buttons no matter if you are holding the shift key or not.",
     tags: ["Chat", "Utility"],
-    authors: [{ name: "Nuckyz", id: "235834946571337729" }],
+    authors: [Devs.Nuckyz],
     settings,
 
     start() {

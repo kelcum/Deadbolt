@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, memberListDecorators, stores, styles, ui } = equicord;
 
 const STYLE_ID = "platform-indicators";
@@ -305,13 +307,7 @@ function recordMergedPresences(merged?: { friends?: any[]; guilds?: any[][] }): 
 definePlugin({
     name: "PlatformIndicators",
     description: "Adds platform indicators (Desktop, Mobile, Web...) to users",
-    authors: [
-        { name: "kemo", id: "715746190813298788" },
-        { name: "sunnie", id: "406028027768733696" },
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "V", id: "343383572805058560" },
-        { name: "neoarz", id: "218675193592283137" },
-    ],
+    authors: [Devs.kemo, Devs.TheSun, Devs.Nuckyz, Devs.Ven, EquicordDevs.neoarz],
     tags: ["Appearance"],
     settings,
 

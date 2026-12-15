@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
@@ -14,11 +16,6 @@ definePlugin({
     name: "WhoReacted",
     description: "Renders the avatars of users who reacted to a message",
     tags: ["Reactions", "Chat", "Appearance"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Kanna", id: "317728561106518019" },
-        { name: "newwares", id: "421405303951851520" },
-        { name: "paige", id: "1375697625864601650" },
-    ],
+    authors: [Devs.Ven, Devs.KannaDev, Devs.newwares, Devs.paige],
     settings,
 });

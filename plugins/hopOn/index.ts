@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, native, stores } = equicord;
 
 const settings = definePluginSettings({
@@ -26,7 +28,7 @@ function isBlockedUser(userId?: string): boolean {
 definePlugin({
     name: "HopOn",
     description: "Hop on! Opens a configurable URL when a message matches a custom regex in the current channel.",
-    authors: [{ name: "lillith <3", id: "799319081723232267" }],
+    authors: [Devs.ImLvna],
     tags: ["Fun"],
     settings,
 

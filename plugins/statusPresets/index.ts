@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage, stores, styles, RestAPI, native } = equicord;
 
 const STATUS_PRESETS_CSS = `
@@ -220,7 +222,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "StatusPresets",
     description: "Allows you to remember your statuses and set them later",
-    authors: [{ name: "i am me", id: "984392761929256980" }],
+    authors: [Devs.iamme],
     tags: ["Activity", "Utility"],
     settings,
 

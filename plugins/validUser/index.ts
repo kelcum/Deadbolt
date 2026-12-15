@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, RestAPI, users, stores, messages } = equicord;
 
 const MENTION_RE = /<@!?(\d{17,20})>/g;
@@ -135,10 +137,7 @@ function hydrateMentions(msg: Record<string, any>): boolean {
 definePlugin({
     name: "ValidUser",
     description: "Fix mentions for unknown users showing up as '@unknown-user' (hover over a mention to fix it)",
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Dolfies", id: "852892297661906993" },
-    ],
+    authors: [Devs.Ven, Devs.Dolfies],
     tags: ["Chat", "Utility"],
 
     start() {

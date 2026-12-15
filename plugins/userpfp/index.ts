@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, stores, ui, native } = equicord;
 
 const DEFAULT_DB_URL = "https://userpfp.github.io/UserPFP/source/data.json";
@@ -78,12 +80,7 @@ definePlugin({
     name: "UserPFP",
     description: "Allows you to set local static or animated avatars for yourself and other users",
     tags: ["Appearance", "Customisation", "Servers"],
-    authors: [
-        { name: "Nexpid", id: "853550207039832084" },
-        { name: "thororen", id: "848339671629299742" },
-        { name: "soap phia", id: "1012095822957133976" },
-        { name: "sketchmyname", id: "1412164910443663491" },
-    ],
+    authors: [EquicordDevs.nexpid, Devs.thororen, EquicordDevs.soapphia, EquicordDevs.sketchmyname],
     settings,
 
     start() {

@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
 
@@ -176,7 +177,7 @@ definePlugin({
     name: "UnitConverter",
     description: "Converts metric units to Imperial units and vice versa",
     tags: ["Utility"],
-    authors: [{ name: "sadan", id: "521819891141967883" }],
+    authors: [Devs.sadan],
     settings,
 
     start() {

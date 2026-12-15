@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -21,7 +23,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "AdvancedPermissions",
     description: "Show advanced permissions card by default.",
-    authors: [{ name: "bastih18", id: "273797150880563201" }],
+    authors: [EquicordDevs.bastih18],
     tags: ["Utility"],
     settings,
 });

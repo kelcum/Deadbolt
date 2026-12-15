@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin } = equicord;
 
 const tarExtMatcher = /\.tar\.\w+$/i;
@@ -30,7 +32,7 @@ function fixFilename(file: string): string {
 definePlugin({
     name: "FixFileExtensions",
     description: "Fixes file extensions by renaming them to a compatible supported format if possible",
-    authors: [{ name: "thororen", id: "848339671629299742" }],
+    authors: [Devs.thororen],
     tags: ["Media", "Utility"],
 
     onBeforeRestRequest(req) {

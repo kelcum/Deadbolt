@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, stores } = equicord;
 
 const IndicatorType = {
@@ -103,10 +105,7 @@ definePlugin({
     name: "ServerListIndicators",
     description: "Add online friend count or server count in the server list",
     tags: ["Servers", "Appearance"],
-    authors: [
-        { name: "rini", id: "0" },
-        { name: "Panniku", id: "703634705152606318" },
-    ],
+    authors: [Devs.Rini, EquicordDevs.Panniku],
     settings,
 
     start() {

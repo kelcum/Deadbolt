@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { definePlugin, native, stores, ui, styles } = equicord;
 
@@ -220,7 +221,7 @@ function openRolePickerModal(guildId: string): void {
 definePlugin({
     name: "InRole",
     description: "Know who is in a role with the role context menu or /inrole command (read plugin info!)",
-    authors: [{ name: "nin0dev", id: "1395533040914141235" }],
+    authors: [Devs.nin0dev],
     tags: ["Commands", "Roles"],
 
     start() {

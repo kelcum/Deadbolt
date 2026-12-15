@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
@@ -200,9 +202,6 @@ definePlugin({
     name: "ShowBadgesInChat",
     description: "Shows the message author's badges beside their name in chat.",
     tags: ["Appearance", "Chat"],
-    authors: [
-        { name: "Inbestigator", id: "761777382041714690" },
-        { name: "krystalskullofficial", id: "929208515883569182" },
-    ],
+    authors: [Devs.Inbestigator, EquicordDevs.KrystalSkull],
     settings,
 });

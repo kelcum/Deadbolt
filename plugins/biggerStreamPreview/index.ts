@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, ui, stores, RestAPI } = equicord;
 
 interface TrackedStream {
@@ -78,7 +80,7 @@ definePlugin({
     name: "BiggerStreamPreview",
     description: "This plugin allows you to enlarge stream previews",
     tags: ["Media", "Appearance"],
-    authors: [{ name: "phil", id: "305288513941667851" }],
+    authors: [Devs.phil],
 
     start() {
         cleanups.push(

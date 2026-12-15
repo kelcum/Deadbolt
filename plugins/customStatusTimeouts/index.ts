@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -37,9 +39,6 @@ definePlugin({
     name: "CustomStatusTimeouts",
     description: "Adds configurable timeout presets to the status (presence) menu.",
     tags: ["Activity", "Utility"],
-    authors: [
-        { name: "Kiri", id: "310525496771346434" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [EquicordDevs.Kiri, Devs.thororen],
     settings,
 });

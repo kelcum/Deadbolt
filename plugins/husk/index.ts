@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI } = equicord;
 
@@ -44,7 +45,7 @@ definePlugin({
     name: "Husk",
     description: "Adds Husk button (check settings to change used emoji)",
     tags: ["Emotes", "Fun"],
-    authors: [{ name: "nin0dev", id: "1395533040914141235" }],
+    authors: [Devs.nin0dev],
     settings,
 
     start() {

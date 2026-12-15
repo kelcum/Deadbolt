@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, RestAPI, files, native, log, stores } = equicord;
 
 type Scope = "myMessages" | "othersMessages" | "allMessages";
@@ -547,13 +549,7 @@ function modifyIncoming(message: { id?: string; channel_id?: string; content?: s
 definePlugin({
     name: "TextReplace",
     description: "Replace text in your messages. You can find pre-made rules in the #textreplace-rules channel in Vencord's Server",
-    authors: [
-        { name: "AutumnVN", id: "393694671383166998" },
-        { name: "TheKodeToad", id: "706152404072267788" },
-        { name: "Etorix", id: "94597845868355584" },
-        { name: "Ape", id: "722832640360841308" },
-        { name: "rot", id: "1021210809164111932" },
-    ],
+    authors: [Devs.AutumnVN, Devs.TheKodeToad, EquicordDevs.Etorix, EquicordDevs.Ape, EquicordDevs.rot],
     tags: ["Chat", "Customisation", "Utility"],
     settings,
 

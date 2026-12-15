@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -40,7 +42,7 @@ function silenceNotification(event: Record<string, any>) {
 definePlugin({
     name: "SilenceUsers",
     description: "Silences @mention pings and server badge counts from specific users. Regular messages and DMs are untouched.",
-    authors: [{ name: "DKA", id: "119386840624005121" }],
+    authors: [EquicordDevs.dka],
     tags: ["Notifications"],
     settings,
     stop() {

@@ -1,4 +1,5 @@
 import { timestampFromSnowflake } from "../shared/snowflake";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, stores, ui, native } = equicord;
 
@@ -138,7 +139,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "MessageLatency",
     description: "Displays an indicator for messages that took ≥n seconds to send",
-    authors: [{ name: "arHSM", id: "841509053422632990" }],
+    authors: [Devs.arHSM],
     tags: ["Chat", "Utility"],
     settings,
 

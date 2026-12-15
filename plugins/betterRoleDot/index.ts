@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -19,9 +21,6 @@ definePlugin({
     name: "BetterRoleDot",
     description: "Copy role colour on RoleDot (accessibility setting) click. Also allows using both RoleDot and coloured names simultaneously",
     tags: ["Roles", "Appearance"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "AutumnVN", id: "393694671383166998" },
-    ],
+    authors: [Devs.Ven, Devs.AutumnVN],
     settings,
 });

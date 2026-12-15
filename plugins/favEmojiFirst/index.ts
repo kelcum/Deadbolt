@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native } = equicord;
 
 const ALIAS_KEY = "FavoriteEmojiFirst_aliases";
@@ -259,11 +261,7 @@ definePlugin({
     name: "FavoriteEmojiFirst",
     description: "Puts your favorite emoji first in the emoji autocomplete and also has emoji alias.",
     tags: ["Emotes", "Customisation"],
-    authors: [
-        { name: "Syncxv", id: "549244932213309442" },
-        { name: "V", id: "343383572805058560" },
-        { name: "justjxke", id: "852558183087472640" },
-    ],
+    authors: [Devs.Aria, Devs.Ven, EquicordDevs.justjxke],
     settings,
 
     async start() {

@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage, native, messages, ui, stores, notifications, files, RestAPI } = equicord;
 
 const LOGS_KEY = "loggedMessages";
@@ -1155,10 +1157,7 @@ definePlugin({
     name: "MessageLoggerEnhanced",
     description: "Improves MessageLogger with edited message history, ghost ping detection and more",
     tags: ["Chat", "Servers"],
-    authors: [
-        { name: "Syncxv", id: "549244932213309442" },
-        { name: "Key", id: "1230319937155760131" },
-    ],
+    authors: [Devs.Aria, EquicordDevs.keircn],
     settings,
 
     start() {

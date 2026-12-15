@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, RestAPI, messages } = equicord;
 
 interface FriendInvite {
@@ -49,10 +51,7 @@ function runRevokeFriendInvites(channelId: string) {
 definePlugin({
     name: "FriendInvites",
     description: "Create and manage friend invite links via slash commands (/create-friend-invite, /view-friend-invites, /revoke-friend-invites).",
-    authors: [
-        { name: "afn", id: "420043923822608384" },
-        { name: "Dziurwa", id: "1001086404203389018" },
-    ],
+    authors: [Devs.afn, Devs.Dziurwa],
     tags: ["Friends", "Commands"],
 
     onBeforeMessageSend(channelId, message) {

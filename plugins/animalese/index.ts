@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, audio, stores } = equicord;
 
 const BASE_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/animalese";
@@ -83,10 +85,7 @@ definePlugin({
     name: "Animalese",
     description: "Plays animal crossing animalese for every message sent (they yap a lot)",
     tags: ["Customisation", "Fun"],
-    authors: [
-        { name: "ryanamay", id: "1262793452236570667" },
-        { name: "Mocha", id: "808802000224518264" },
-    ],
+    authors: [EquicordDevs.ryanamay, EquicordDevs.Mocha],
     settings,
 
     start() {

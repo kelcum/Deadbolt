@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores } = equicord;
 
 const settings = definePluginSettings({
@@ -109,7 +111,7 @@ function rewriteSegment(segment: string, currentGuildMap?: Map<string, string>):
 definePlugin({
     name: "UniversalMention",
     description: "Mention any user, regardless of channel access.",
-    authors: [{ name: "justjxke", id: "852558183087472640" }],
+    authors: [EquicordDevs.justjxke],
     tags: ["Chat", "Servers", "Utility"],
     settings,
 

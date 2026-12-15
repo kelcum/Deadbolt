@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, storage, ui, stores, native } = equicord;
 
 const API_BASE = "https://manti.vendicated.dev/api/reviewdb";
@@ -408,10 +410,7 @@ definePlugin({
     name: "ReviewDB",
     description: "Review other users (Adds a new settings to profiles)",
     tags: ["Friends", "Servers"],
-    authors: [
-        { name: "mantikafasi", id: "287555395151593473" },
-        { name: "V", id: "343383572805058560" },
-    ],
+    authors: [Devs.mantikafasi, Devs.Ven],
     settings,
 
     start() {

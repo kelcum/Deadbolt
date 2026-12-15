@@ -1,5 +1,6 @@
 import { GoogleLanguages } from "../translate/languages";
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs, EquicordDevs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, migratePluginSettings, ui, native } = equicord;
 
@@ -301,10 +302,7 @@ definePlugin({
     name: "TranslatePlus",
     description: "Vencord's translate plugin but with support for artistic languages!",
     tags: ["Chat", "Utility"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Prince527", id: "364105797162237952" },
-    ],
+    authors: [Devs.Ven, EquicordDevs.Prince527],
     settings,
 
     start() {

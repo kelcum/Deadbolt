@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, RestAPI, stores, messages } = equicord;
 
 const msgCache = new Map<string, Record<string, any>>();
@@ -79,7 +81,7 @@ function hydrateReply(msg: Record<string, any>): boolean {
 definePlugin({
     name: "ValidReply",
     description: 'Fixes "Message could not be loaded" upon hovering over the reply',
-    authors: [{ name: "newwares", id: "421405303951851520" }],
+    authors: [Devs.newwares],
     tags: ["Chat", "Utility"],
 
     start() {

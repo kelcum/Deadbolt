@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, dataStore, stores, native, notices } = equicord;
 
 const STORE_KEY = "KeepCurrentChannel_previousData";
@@ -55,7 +57,7 @@ definePlugin({
     name: "KeepCurrentChannel",
     description: "Attempt to navigate to the channel you were in before switching accounts or loading Discord.",
     tags: ["Utility", "Organisation"],
-    authors: [{ name: "Nuckyz", id: "235834946571337729" }],
+    authors: [Devs.Nuckyz],
 
     start() {
         restoredThisSession = false;

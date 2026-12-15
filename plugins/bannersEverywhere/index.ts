@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, styles } = equicord;
 
 const STYLE_ID = "banners-everywhere-style";
@@ -38,10 +40,7 @@ definePlugin({
     name: "BannersEverywhere",
     description: "Displays banners in the member list ",
     tags: ["Appearance", "Customisation"],
-    authors: [
-        { name: "lillith <3", id: "799319081723232267" },
-        { name: "AutumnVN", id: "393694671383166998" },
-    ],
+    authors: [Devs.ImLvna, Devs.AutumnVN],
     settings,
 
     start() {

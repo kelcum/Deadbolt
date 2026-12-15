@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -87,10 +89,7 @@ function upgradeMessage(msg: Record<string, any>): boolean {
 definePlugin({
     name: "FixImagesQuality",
     description: "Improves quality of images by loading them at their original resolution",
-    authors: [
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "V", id: "343383572805058560" },
-    ],
+    authors: [Devs.Nuckyz, Devs.Ven],
     tags: ["Media", "Appearance"],
     settings,
 

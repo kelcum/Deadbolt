@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, native, styles } = equicord;
 
 const STYLE_ID = "limitless-screenshare";
@@ -210,7 +212,7 @@ definePlugin({
     name: "LimitlessScreenshare",
     description: "Adds a slider for screenshare resolution and fps.",
     tags: ["Utility", "Voice"],
-    authors: [{ name: "KawaiianPizza", id: "501000986735673347" }],
+    authors: [EquicordDevs.KawaiianPizza],
     settings,
     start() {
         removeStyle = styles.register(STYLE_ID, STYLE_CSS);

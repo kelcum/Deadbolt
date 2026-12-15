@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, native, userSettings } = equicord;
 
 const SteamStatus = {
@@ -95,7 +97,7 @@ definePlugin({
     name: "SteamStatusSync",
     description: "Sync your status to Steam! (Online, Away, Invisible, or Offline.)",
     tags: ["Activity", "Appearance", "Customisation"],
-    authors: [{ name: "niko", id: "341377368075796483" }],
+    authors: [Devs.niko],
     settings,
 
     start() {

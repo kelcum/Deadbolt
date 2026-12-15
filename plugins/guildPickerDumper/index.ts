@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { definePlugin, ui, stores, native, RestAPI } = equicord;
 
 const STICKER_EXT: Record<number, string> = {
@@ -103,12 +105,7 @@ definePlugin({
     name: "GuildPickerDumper",
     description: "Context menu to dump and download a server's emojis and stickers.",
     tags: ["Emotes", "Servers", "Utility"],
-    authors: [
-        { name: "Cortex", id: "913205935319691335" },
-        { name: "Samwich", id: "976176454511509554" },
-        { name: "synthxcx", id: "1116836557396119613" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [EquicordDevs.Cortex, Devs.Samwich, EquicordDevs.Synth, Devs.thororen],
 
     start() {
         active = true;

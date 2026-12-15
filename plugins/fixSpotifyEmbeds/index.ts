@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const SPOTIFY_AUDIO_RE = /^https?:\/\/(?:[^/]+\.)?(?:spotify\.com|scdn\.co|spotifycdn\.com)(?:\/|$)/i;
@@ -15,7 +17,7 @@ definePlugin({
     name: "FixSpotifyEmbeds",
     description: "Fixes spotify embeds being incredibly loud by letting you customise the volume",
     tags: ["Media", "Customisation"],
-    authors: [{ name: "V", id: "343383572805058560" }],
+    authors: [Devs.Ven],
     settings,
 
     audioProcessor(data) {

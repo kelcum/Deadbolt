@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -36,6 +38,6 @@ definePlugin({
     name: "QuickThemeSwitcher",
     description: "Quickly switch between themes using keyboard shortcuts.",
     tags: ["Appearance", "Utility"],
-    authors: [{ name: "prism", id: "390884143749136386" }],
+    authors: [Devs.prism],
     settings,
 });

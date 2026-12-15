@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const FolderIconDisplay = {
@@ -67,10 +69,6 @@ definePlugin({
     name: "BetterFolders",
     description: "Shows server folders on dedicated sidebar and adds folder related improvements",
     tags: ["Organisation", "Servers", "Appearance"],
-    authors: [
-        { name: "Juby210", id: "324622488644616195" },
-        { name: "AutumnVN", id: "393694671383166998" },
-        { name: "Nuckyz", id: "235834946571337729" },
-    ],
+    authors: [Devs.juby, Devs.AutumnVN, Devs.Nuckyz],
     settings,
 });

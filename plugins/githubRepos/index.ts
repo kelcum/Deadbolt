@@ -2,6 +2,7 @@ import { getLanguageColor } from "./colors";
 import { fetchOrgRepos, fetchReposByUserId, fetchReposByUsername, fetchUserInfo, fetchUserOrgs } from "./githubApi";
 import { GitHubConnection, GitHubRepo, RepoGroup, RepoSortMode } from "./types";
 import { buildRepoGroups, PERSONAL_GROUP_KEY, sortGroups } from "./utils";
+import { EquicordDevs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, stores, native, RestAPI } = equicord;
 
@@ -136,11 +137,7 @@ definePlugin({
     name: "GitHubRepos",
     description: "Displays a user's public GitHub repositories in their profile",
     tags: ["Appearance"],
-    authors: [
-        { name: "talhakf", id: "1140716160560676976" },
-        { name: "Panniku", id: "703634705152606318" },
-        { name: "Benjii", id: "463702169443368970" },
-    ],
+    authors: [EquicordDevs.talhakf, EquicordDevs.Panniku, EquicordDevs.benjii],
     settings,
 
     start() {

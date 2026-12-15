@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage, dataStore, native, stores, localSocket, styles } = equicord;
 
 const CACHE_KEY = "lyricsCache";
@@ -725,16 +727,7 @@ definePlugin({
     name: "MusicControls",
     description: "Music Controls and Lyrics for multiple services ",
     tags: ["Media", "Activity"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "afn", id: "420043923822608384" },
-        { name: "KraXen72", id: "379304073515499530" },
-        { name: "Av32000", id: "593436735380127770" },
-        { name: "nin0dev", id: "1395533040914141235" },
-        { name: "thororen", id: "848339671629299742" },
-        { name: "vMohammad", id: "840854894881538079" },
-        { name: "Joona", id: "297410829589020673" },
-    ],
+    authors: [Devs.Ven, Devs.afn, Devs.KraXen72, Devs.Av32000, Devs.nin0dev, Devs.thororen, EquicordDevs.vmohammad, Devs.Joona],
     settings,
 
     async start() {

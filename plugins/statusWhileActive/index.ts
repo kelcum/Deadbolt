@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, userSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -46,7 +48,7 @@ function syncVoiceStatus(nowInVoice: boolean): void {
 definePlugin({
     name: "StatusWhileActive",
     description: "Automatically updates your online status when in a voice channel.",
-    authors: [{ name: "smuki", id: "691517398523576331" }],
+    authors: [EquicordDevs.smuki],
     tags: ["Activity", "Customisation", "Voice"],
     settings,
 

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, native } = equicord;
 
 const UNIT = String.raw`seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w`;
@@ -139,7 +141,7 @@ function replaceTimeMentions(content: string): string {
 definePlugin({
     name: "BetterTimeMention",
     description: "Lets @time take durations like 24m or 2 hours and zoned times like UTC 02:45, 0300 GMT+2 or Europe/Berlin 15:00.",
-    authors: [{ name: "creations", id: "209830981060788225" }],
+    authors: [Devs.creations],
     tags: ["Chat", "Utility"],
 
     onBeforeMessageSend(_channelId, message) {

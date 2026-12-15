@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, stores } = equicord;
 
 let selfId: string | null = null;
@@ -18,7 +20,7 @@ function applyNitro(user: Record<string, any>): boolean {
 definePlugin({
     name: "NoNitroUpsell",
     description: "Removes all of Discord's nitro upsells by tricking the client into thinking you have nitro.",
-    authors: [{ name: "thororen", id: "848339671629299742" }],
+    authors: [Devs.thororen],
     tags: ["Utility"],
 
     start() {

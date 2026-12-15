@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, stores, native } = equicord;
 
 const installedKeys: string[] = [];
@@ -50,7 +52,7 @@ definePlugin({
     name: "ConsoleShortcuts",
     description: "Adds shorter Aliases for many things on the window. Run `shortcutList` for a list.",
     tags: ["Developers", "Console", "Shortcuts", "Utility"],
-    authors: [{ name: "V", id: "343383572805058560" }],
+    authors: [Devs.Ven],
 
     start() {
         const g = globalThis as Record<string, any>;

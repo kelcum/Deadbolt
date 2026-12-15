@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage, stores, files, ui, native } = equicord;
 
 const STORAGE_KEY = "whitelistedEmojis";
@@ -196,7 +198,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "WhitelistedEmojis",
     description: "Adds the ability to disable all message emojis except for a whitelisted set.",
-    authors: [{ name: "creations", id: "209830981060788225" }],
+    authors: [Devs.creations],
     tags: ["Chat", "Emotes"],
     settings,
 

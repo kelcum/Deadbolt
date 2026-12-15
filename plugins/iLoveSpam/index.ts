@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin } = equicord;
 
 const LIKELY_SPAMMER_FLAG = 1 << 20;
@@ -59,10 +61,7 @@ function scrubUsers(users: any): boolean {
 definePlugin({
     name: "ILoveSpam",
     description: "Do not hide messages from 'likely spammers'",
-    authors: [
-        { name: "botato", id: "440990343899643943" },
-        { name: "nyako", id: "118437263754395652" },
-    ],
+    authors: [Devs.botato, Devs.Nyako],
     tags: ["Utility", "Chat"],
 
     gatewayBefore: {

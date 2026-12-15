@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin, styles, stores } = equicord;
 
 const STYLE_ID = "full-vc-pfp";
@@ -55,7 +57,7 @@ definePlugin({
     name: "FullVCPFP",
     description: "Makes avatars take up the entire vc tile",
     tags: ["Appearance", "Voice"],
-    authors: [{ name: "mochie", id: "1043599230247374869" }],
+    authors: [EquicordDevs.mochienya],
 
     start() {
         started = true;

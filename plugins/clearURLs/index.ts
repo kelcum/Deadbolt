@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, log, storage } = equicord;
 
 const CLEAR_URLS_JSON_URL = "https://raw.githubusercontent.com/ClearURLs/Rules/master/data.min.json";
@@ -92,10 +94,7 @@ function cleanMessage(msg: { content: string; }) {
 definePlugin({
     name: "ClearURLs",
     description: "Automatically removes tracking elements from URLs you send",
-    authors: [
-        { name: "adryd" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [Devs.adryd, Devs.thororen],
     tags: ["Privacy", "Utility"],
     async start() {
         const myRun = ++runId;

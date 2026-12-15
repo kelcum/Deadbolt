@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage, native, ui, stores, styles } = equicord;
 
 const HISTORY_KEY = "savedPositions";
@@ -192,7 +194,7 @@ definePlugin({
     name: "BetterBackreading",
     description: "Improve backreading with earlier message loading and less rubberbanding.",
     tags: ["Chat", "Utility"],
-    authors: [{ name: "Etorix", id: "94597845868355584" }],
+    authors: [EquicordDevs.Etorix],
     settings,
 
     start() {

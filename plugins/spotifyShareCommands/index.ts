@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, messages, stores, commands } = equicord;
 
 interface SpotifyTrackInfo {
@@ -73,7 +75,7 @@ function makeCommand(name: string, formatUrl: (track: SpotifyTrackInfo & { syncI
 definePlugin({
     name: "SpotifyShareCommands",
     description: "Share your current Spotify track, album or artist via slash command (/track, /album, /artist)",
-    authors: [{ name: "katlyn", id: "250322741406859265" }],
+    authors: [Devs.katlyn],
     tags: ["Media", "Commands"],
 
     start() {

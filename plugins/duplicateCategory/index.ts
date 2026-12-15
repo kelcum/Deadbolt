@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin, ui, stores, RestAPI, native } = equicord;
 
 const cleanups: (() => void)[] = [];
@@ -110,7 +112,7 @@ definePlugin({
     name: "DuplicateCategory",
     description: "Adds an option to duplicate a category with the same permissions.",
     tags: ["Utility"],
-    authors: [{ name: "lethied", id: "892246841016590386" }],
+    authors: [EquicordDevs.lethied],
 
     start() {
         const menuItem = {

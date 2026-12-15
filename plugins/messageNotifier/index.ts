@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, notifications, stores, native } = equicord;
 
 const settings = definePluginSettings({
@@ -18,10 +20,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "MessageNotifier",
     description: "Get toasts for when chosen users send a message",
-    authors: [
-        { name: "cassie", id: "280411966126948353" },
-        { name: "mochie", id: "1043599230247374869" },
-    ],
+    authors: [EquicordDevs.cassie, EquicordDevs.mochienya],
     tags: ["Chat", "Notifications"],
     settings,
 

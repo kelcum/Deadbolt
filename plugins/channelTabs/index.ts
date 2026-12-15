@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native } = equicord;
 
 const PERSISTED_TABS_KEY = "ChannelTabs_openChannels_v2";
@@ -869,15 +871,7 @@ definePlugin({
     name: "ChannelTabs",
     description: "Group your commonly visited channels in tabs, like a browser",
     tags: ["Appearance", "Customisation", "Organisation", "Servers"],
-    authors: [
-        { name: "sunnie", id: "406028027768733696" },
-        { name: "TheKodeToad", id: "706152404072267788" },
-        { name: "keifufu", id: "469588398110146590" },
-        { name: "Nickyux", id: "427146305651998721" },
-        { name: "DiabeloDEV", id: "1231342375465390100" },
-        { name: "justjxke", id: "852558183087472640" },
-        { name: "Key", id: "1230319937155760131" },
-    ],
+    authors: [Devs.TheSun, Devs.TheKodeToad, EquicordDevs.keifufu, Devs.Nickyux, EquicordDevs.DiabeloDEV, EquicordDevs.justjxke, EquicordDevs.keircn],
     settings,
 
     async start() {

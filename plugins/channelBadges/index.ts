@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, styles } = equicord;
 
 const STYLE_ID = "channel-badges";
@@ -84,10 +86,7 @@ definePlugin({
     name: "ChannelBadges",
     description: "Adds badges to channels based on their type",
     tags: ["Appearance", "Customisation", "Servers"],
-    authors: [
-        { name: "creations", id: "209830981060788225" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [Devs.creations, Devs.thororen],
     settings,
 
     start() {

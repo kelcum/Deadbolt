@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -13,6 +15,6 @@ definePlugin({
     name: "UnlimitedAccounts",
     description: "Increases the amount of accounts you can add.",
     tags: ["Utility"],
-    authors: [{ name: "thororen", id: "848339671629299742" }],
+    authors: [Devs.thororen],
     settings,
 });

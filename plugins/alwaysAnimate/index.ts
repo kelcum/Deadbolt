@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -32,7 +34,7 @@ definePlugin({
     name: "AlwaysAnimate",
     description: "Animates anything that can be animated",
     tags: ["Appearance", "Fun"],
-    authors: [{ name: "Fiery", id: "890228870559698955" }],
+    authors: [Devs.FieryFlames],
     settings,
 
     gatewayBefore: {

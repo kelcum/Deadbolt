@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const IndicatorMode = {
@@ -41,10 +43,6 @@ definePlugin({
     name: "TypingIndicator",
     description: "Adds an indicator if someone is typing on a channel.",
     tags: ["Notifications", "Appearance", "Servers"],
-    authors: [
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "fawn", id: "336678828233588736" },
-        { name: "Sqaaakoi", id: "259558259491340288" },
-    ],
+    authors: [Devs.Nuckyz, Devs.fawn, Devs.Sqaaakoi],
     settings,
 });

@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, ui } = equicord;
 
 let removeBtn: (() => void) | undefined;
@@ -110,10 +112,7 @@ function forgetChannel(channelId?: string): void {
 definePlugin({
     name: "ReadAllNotificationsButton",
     description: "Read all server notifications with a single button click!",
-    authors: [
-        { name: "kemo", id: "715746190813298788" },
-        { name: "krystalskullofficial", id: "929208515883569182" },
-    ],
+    authors: [Devs.kemo, EquicordDevs.KrystalSkull],
     tags: ["Notifications", "Shortcuts"],
     settings,
 

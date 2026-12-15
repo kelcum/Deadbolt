@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -35,9 +37,6 @@ definePlugin({
     name: "MiddleClickTweaks",
     description: "Various middle click tweaks, such as with pasting and link opening.",
     tags: ["Utility"],
-    authors: [
-        { name: "Etorix", id: "94597845868355584" },
-        { name: "korzi", id: "740966310875365416" },
-    ],
+    authors: [EquicordDevs.Etorix, EquicordDevs.korzi],
     settings,
 });

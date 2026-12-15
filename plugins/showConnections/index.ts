@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native } = equicord;
 
 const Spacing = {
@@ -132,7 +134,7 @@ definePlugin({
     name: "ShowConnections",
     description: "Show connected accounts in user popouts and the DM sidebar",
     tags: ["Friends", "Appearance"],
-    authors: [{ name: "TheKodeToad", id: "706152404072267788" }],
+    authors: [Devs.TheKodeToad],
     settings,
 
     start() {

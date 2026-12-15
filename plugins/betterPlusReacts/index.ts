@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, RestAPI, stores, native } = equicord;
 
 const MAX_HISTORY = 50;
@@ -50,7 +52,7 @@ function getOrderedChannelMessageIds(channelId: string): string[] {
 definePlugin({
     name: "BetterPlusReacts",
     description: "The amount of plus before :emoji: is the message to add it to",
-    authors: [{ name: "Joona", id: "297410829589020673" }],
+    authors: [Devs.Joona],
     tags: ["Chat", "Emotes"],
 
     stop() {

@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 
 const { OptionType, definePlugin, definePluginSettings, styles } = equicord;
 
@@ -71,7 +73,7 @@ definePlugin({
     name: "MessageColors",
     description: "Displays color codes like #FF0042 inside of messages",
     tags: ["Appearance", "Chat"],
-    authors: [{ name: "Hen", id: "279266228151779329" }],
+    authors: [EquicordDevs.Hen],
     settings,
 
     start() {

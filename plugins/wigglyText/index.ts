@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, styles } = equicord;
 
 const STYLE_ID = "wiggly-text-keyframes";
@@ -56,7 +58,7 @@ definePlugin({
     name: "WigglyText",
     description: "Adds a new markdown formatting that makes text wiggly.",
     tags: ["Appearance", "Customisation", "Fun"],
-    authors: [{ name: "Nexpid", id: "853550207039832084" }],
+    authors: [EquicordDevs.nexpid],
     settings,
 
     start() {

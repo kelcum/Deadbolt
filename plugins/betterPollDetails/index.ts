@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin, stores, messages } = equicord;
 
 const SUFFIX_RE = /\s*\(\d+ votes?, \d+%\)$/;
@@ -71,7 +73,7 @@ function handlePollVoteDelta(data: { channel_id?: string; message_id?: string; a
 definePlugin({
     name: "BetterPollDetails",
     description: "Shows poll percentages and vote counts before voting or expiration without disabling the ability to vote",
-    authors: [{ name: "lethied", id: "892246841016590386" }],
+    authors: [EquicordDevs.lethied],
     tags: ["Chat", "Utility"],
 
     gatewayBefore: {

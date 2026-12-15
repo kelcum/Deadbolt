@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, commands } = equicord;
 
 const searchEngines: Record<string, string> = {
@@ -65,10 +67,7 @@ function formatSearchLink(input: string): string {
 definePlugin({
     name: "GoogleThat",
     description: "Adds a command to send a internet search link",
-    authors: [
-        { name: "Samwich", id: "976176454511509554" },
-        { name: "krystalskullofficial", id: "929208515883569182" },
-    ],
+    authors: [Devs.Samwich, EquicordDevs.KrystalSkull],
     tags: ["Commands", "Utility"],
     settings,
 

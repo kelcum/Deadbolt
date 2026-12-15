@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -37,7 +39,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "InviteDefaults",
     description: "Allows you to edit the default values when creating server invites.",
-    authors: [{ name: "VillainsRule", id: "0" }],
+    authors: [EquicordDevs.VillainsRule],
     tags: ["Servers"],
     settings,
 

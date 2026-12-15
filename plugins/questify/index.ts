@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, RestAPI, native, notifications, audio } = equicord;
 
 const DEFAULT_QUEST_TILE_UNCLAIMED_COLOR = 2842239;
@@ -1075,7 +1077,7 @@ definePlugin({
     name: "Questify",
     description: "Enhance specific Quest features, disable annoyances, or completely remove Quests.",
     tags: ["Appearance", "Customisation", "Privacy", "Utility"],
-    authors: [{ name: "Etorix", id: "94597845868355584" }],
+    authors: [EquicordDevs.Etorix],
     settings,
 
     start() {

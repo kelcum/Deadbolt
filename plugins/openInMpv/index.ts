@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { EquicordDevs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, native } = equicord;
 
@@ -90,7 +91,7 @@ definePlugin({
     name: "OpenInMpv",
     description: "Opens video attachments and embeds in mpv.",
     tags: ["Media"],
-    authors: [{ name: "greyxp1", id: "1233920168196046892" }],
+    authors: [EquicordDevs.greyxp1],
     settings,
 
     start() {

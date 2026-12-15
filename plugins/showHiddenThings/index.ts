@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const MODERATE_MEMBERS = 1n << 40n;
@@ -57,7 +59,7 @@ function grantReadOnlyModBits(g: Record<string, any>): boolean {
 definePlugin({
     name: "ShowHiddenThings",
     description: "Displays various hidden & moderator-only things regardless of permissions.",
-    authors: [{ name: "Dolfies", id: "852892297661906993" }],
+    authors: [Devs.Dolfies],
     tags: ["Servers", "Utility"],
     settings,
 

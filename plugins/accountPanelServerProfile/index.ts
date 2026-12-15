@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native } = equicord;
 
 const MENU_VIEW_ID = "vc-ap-view-alternate-popout";
@@ -91,10 +93,7 @@ definePlugin({
     name: "AccountPanelServerProfile",
     description: "Right click your account panel in the bottom left to view your profile in the current server",
     tags: ["Appearance", "Servers"],
-    authors: [
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "Relitrix", id: "423165393901715456" },
-    ],
+    authors: [Devs.Nuckyz, Devs.relitrix],
     settings,
 
     start() {

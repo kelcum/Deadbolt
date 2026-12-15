@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, stores } = equicord;
 
 const APP_IDS_KEY = "RPCEditor_appIds";
@@ -260,10 +262,7 @@ definePlugin({
     name: "RPCEditor",
     description: "Edit the type and content of any Rich Presence",
     tags: ["Customisation"],
-    authors: [
-        { name: "nyako", id: "118437263754395652" },
-        { name: "nin0dev", id: "1395533040914141235" },
-    ],
+    authors: [Devs.Nyako, Devs.nin0dev],
     settings,
 
     async start() {

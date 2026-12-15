@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, RestAPI, commands, messages, native, ui } = equicord;
 
 const PROVIDERS: Record<string, { name: string; native?: boolean }> = {
@@ -351,10 +353,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "SongLink",
     description: "Adds streaming service buttons below song links",
-    authors: [
-        { name: "nin0dev", id: "1395533040914141235" },
-        { name: "NassCT", id: "354996937868705793" },
-    ],
+    authors: [Devs.nin0dev, EquicordDevs.NassCT],
     tags: ["Media", "Utility"],
     settings,
 

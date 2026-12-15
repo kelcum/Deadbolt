@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs, EquicordDevs } from "../shared/constants";
 
 const { definePlugin, migratePluginSettings, ui, RestAPI, native } = equicord;
 
@@ -61,10 +62,7 @@ definePlugin({
     name: "RepeatMessages",
     description: "Allows you to repeat messages quickly. If you hold shift while clicking the Repeat option, it will reply to the message.",
     tags: ["Chat"],
-    authors: [
-        { name: "✨Tolgchu✨", id: "329671025312923648" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [EquicordDevs.Tolgchu, Devs.thororen],
 
     start() {
         const repeatTarget = (asReply: boolean) => async (event: Equicord.UiClickEvent) => {

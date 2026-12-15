@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, ui, native } = equicord;
 
 let removeMenu: (() => void) | null = null;
@@ -6,7 +8,7 @@ definePlugin({
     name: "CopyUserURLs",
     description: "Adds a 'Copy User URL' option to the user context menu.",
     tags: ["Utility", "Friends"],
-    authors: [{ name: "castdrian", id: "224617799434108928" }],
+    authors: [Devs.castdrian],
 
     start() {
         removeMenu = ui.contextMenus.add("user-context", {

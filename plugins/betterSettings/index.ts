@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, styles, userSettings } = equicord;
 
 const NO_FADE_CSS = `
@@ -47,7 +49,7 @@ definePlugin({
     name: "BetterSettings",
     description: "Enhances your settings-menu-opening experience",
     tags: ["Appearance", "Customisation", "Organisation"],
-    authors: [{ name: "Kyuuhachi", id: "236588665420251137" }],
+    authors: [Devs.Kyuuhachi],
     settings,
 
     start() {

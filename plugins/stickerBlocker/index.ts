@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, native, stores, ui } = equicord;
 
 const BLOCKED_GIF_URL = "https://equicord.org/assets/plugins/stickerBlocker/blocked.gif";
@@ -175,7 +177,7 @@ function scrubStickers(msg: Record<string, any>): boolean {
 definePlugin({
     name: "StickerBlocker",
     description: "Allows you to block stickers from being displayed.",
-    authors: [{ name: "Samwich", id: "976176454511509554" }],
+    authors: [Devs.Samwich],
     tags: ["Chat", "Emotes", "Utility"],
     settings,
 

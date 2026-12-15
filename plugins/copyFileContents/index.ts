@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { definePlugin, ui, native } = equicord;
 
@@ -60,10 +61,7 @@ definePlugin({
     name: "CopyFileContents",
     description: "Adds a button to text file attachments to copy their contents",
     tags: ["Utility"],
-    authors: [
-        { name: "Obsidian", id: "683171006717755446" },
-        { name: "Nuckyz", id: "235834946571337729" },
-    ],
+    authors: [Devs.Obsidian, Devs.Nuckyz],
 
     start() {
         active = true;

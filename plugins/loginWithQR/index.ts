@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, RestAPI, definePlugin, definePluginSettings, native } = equicord;
 
 const remoteAuth = "/users/@me/remote-auth";
@@ -221,7 +223,7 @@ definePlugin({
     name: "LoginWithQR",
     description: "Allows you to login to another device by scanning a login QR code, just like on mobile!",
     tags: ["Utility"],
-    authors: [{ name: "Nexpid", id: "853550207039832084" }],
+    authors: [EquicordDevs.nexpid],
     settings,
     start() {
         active = true;

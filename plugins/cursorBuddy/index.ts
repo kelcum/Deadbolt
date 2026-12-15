@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, migratePluginSettings } = equicord;
 
 function normalizeHex(raw: string, fallback: string): string {
@@ -151,11 +153,6 @@ definePlugin({
     name: "CursorBuddy",
     description: "Adds a sprite that follows your cursor.",
     tags: ["Appearance", "Customisation", "Fun"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "adryd", id: "0" },
-        { name: "Nexpid", id: "853550207039832084" },
-        { name: "ZcraftElite", id: "926788037785047050" },
-    ],
+    authors: [Devs.Ven, Devs.adryd, EquicordDevs.nexpid, EquicordDevs.ZcraftElite],
     settings,
 });

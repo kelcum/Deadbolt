@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage, stores, native, ui, userSettings } = equicord;
 
 const STORAGE_KEY = "hiddenGuildIds";
@@ -255,10 +257,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "HideServers",
     description: "Allows you to hide servers from the guild list and quick switcher by right clicking them",
-    authors: [
-        { name: "bep", id: "0" },
-        { name: "Panniku", id: "703634705152606318" },
-    ],
+    authors: [EquicordDevs.bep, EquicordDevs.Panniku],
     tags: ["Servers", "Utility"],
     settings,
 

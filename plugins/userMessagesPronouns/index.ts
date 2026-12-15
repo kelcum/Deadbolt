@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores } = equicord;
 
 const AUTO_MODERATION_ACTION = 24;
@@ -68,12 +70,7 @@ function prefetchPronouns(userId: string): void {
 definePlugin({
     name: "UserMessagesPronouns",
     description: "Adds pronouns to chat user messages",
-    authors: [
-        { name: "Tyman", id: "487443883127472129" },
-        { name: "TheKodeToad", id: "706152404072267788" },
-        { name: "V", id: "343383572805058560" },
-        { name: "Elvyra", id: "708275751816003615" },
-    ],
+    authors: [Devs.Tyman, Devs.TheKodeToad, Devs.Ven, Devs.Elvyra],
     tags: ["Chat", "Appearance"],
     settings,
 

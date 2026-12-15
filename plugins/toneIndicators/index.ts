@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 
 const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
 
@@ -189,7 +191,7 @@ definePlugin({
     name: "ToneIndicators",
     description: "Show tooltips for tone indicators like /srs, /gen, etc. in sent messages.",
     tags: ["Chat", "Utility"],
-    authors: [{ name: "justjxke", id: "852558183087472640" }],
+    authors: [EquicordDevs.justjxke],
     settings,
 
     stop() {

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, ui, native } = equicord;
 
 const OPT_IN_CHANNELS_OFF = 1 << 13;
@@ -117,13 +119,7 @@ function recordGuildFlags(entry: any): void {
 definePlugin({
     name: "NewGuildSettings",
     description: "Automatically mute new servers and change various other settings upon joining",
-    authors: [
-        { name: "Glitchy", id: "269567451199569920" },
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "carince", id: "818323528755314698" },
-        { name: "Mopi", id: "1022189106614243350" },
-        { name: "GabiRP", id: "507955112027750401" },
-    ],
+    authors: [Devs.Glitch, Devs.Nuckyz, Devs.carince, Devs.Mopi, Devs.GabiRP],
     tags: ["Servers", "Customisation"],
     settings,
 

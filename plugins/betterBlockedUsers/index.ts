@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores, native, ui, styles, RestAPI } = equicord;
 
 const STYLE_CSS = `
@@ -192,7 +194,7 @@ definePlugin({
     name: "BetterBlockedUsers",
     description: "Allows you to search in blocked users list, make names selectable in settings, skips blocked profile prompt, and groups blocked / ignored messages.",
     tags: ["Appearance", "Shortcuts"],
-    authors: [{ name: "TheArmagan", id: "707309693449535599" }],
+    authors: [EquicordDevs.TheArmagan],
 
     settings,
 

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -63,11 +65,6 @@ definePlugin({
     name: "BetterActivities",
     description: "Shows activity icons in the member list and allows showing all activities",
     tags: ["Activity"],
-    authors: [
-        { name: "D3SOX", id: "201052085641281538" },
-        { name: "ArjixWasTaken", id: "674710789138939916" },
-        { name: "AutumnVN", id: "393694671383166998" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [Devs.D3SOX, Devs.Arjix, Devs.AutumnVN, Devs.thororen],
     settings,
 });

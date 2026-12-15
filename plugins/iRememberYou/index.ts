@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage, stores, native } = equicord;
 
 interface RememberedUser {
@@ -225,11 +227,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "IRememberYou",
     description: "Locally saves everyone you've been communicating with (including servers), in case of lose",
-    authors: [
-        { name: "zoodogood", id: "921403577539387454" },
-        { name: "Key", id: "1230319937155760131" },
-        { name: "_.tt", id: "497966466617049089" },
-    ],
+    authors: [EquicordDevs.zoodogood, EquicordDevs.keircn, EquicordDevs.tt],
     tags: ["Chat", "Servers"],
     settings,
 

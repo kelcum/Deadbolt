@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { definePlugin, ui, native } = equicord;
 
@@ -78,10 +79,7 @@ async function resolveContextImage(event: Equicord.UiClickEvent): Promise<string
 definePlugin({
     name: "ReverseImageSearch",
     description: "Adds ImageSearch to image context menus",
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Nuckyz", id: "235834946571337729" },
-    ],
+    authors: [Devs.Ven, Devs.Nuckyz],
     tags: ["Media", "Utility"],
 
     start() {

@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, commands } = equicord;
 
 let running = false;
@@ -94,12 +96,7 @@ function syncSlots(override?: { showIcon?: boolean; contextMenu?: boolean; }) {
 definePlugin({
     name: "Signature",
     description: "Automated fingerprint/end text",
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "rini", id: "0" },
-        { name: "Im_Banana", id: "635250116688871425" },
-        { name: "krystalskullofficial", id: "929208515883569182" },
-    ],
+    authors: [Devs.Ven, Devs.Rini, Devs.ImBanana, EquicordDevs.KrystalSkull],
     tags: ["Appearance", "Chat"],
     settings,
     start() {

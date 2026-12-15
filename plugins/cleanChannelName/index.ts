@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, native, ui } = equicord;
 
 const SMALL_CAPS: Record<string, string> = {
@@ -78,7 +80,7 @@ function cleanChannelList(list: any[] | undefined, ignored: Set<string>): boolea
 definePlugin({
     name: "CleanChannelName",
     description: "Remove emoji and decoration from channel names. Reverts to the original while you're editing the channel.",
-    authors: [{ name: "AutumnVN", id: "393694671383166998" }],
+    authors: [Devs.AutumnVN],
     tags: ["Appearance", "Customisation", "Chat", "Emotes", "Servers"],
     settings,
 

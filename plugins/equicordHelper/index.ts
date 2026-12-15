@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { definePlugin, ui, stores, native } = equicord;
 
 const GUILD_ID = "1173279886065029291";
@@ -53,11 +55,7 @@ definePlugin({
     name: "EquicordHelper",
     description: "Used to provide support and fix discord caused crashes.",
     tags: ["Utility"],
-    authors: [
-        { name: "thororen", id: "848339671629299742" },
-        { name: "verticalsync.", id: "1280505961546649633" },
-        { name: "hs50", id: "1120045713867423835" },
-    ],
+    authors: [Devs.thororen, Devs.nyx, EquicordDevs.Naibuu],
     required: true,
 
     stop() {

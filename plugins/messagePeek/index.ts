@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -12,9 +14,6 @@ definePlugin({
     name: "MessagePeek",
     description: "Shows the last message preview and timestamp in the Direct Messages list.",
     tags: ["Appearance", "Chat"],
-    authors: [
-        { name: "prism", id: "390884143749136386" },
-        { name: "justjxke", id: "852558183087472640" },
-    ],
+    authors: [Devs.prism, EquicordDevs.justjxke],
     settings,
 });

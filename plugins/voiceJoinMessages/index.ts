@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores, commands } = equicord;
 
 const settings = definePluginSettings({
@@ -112,10 +114,7 @@ function recordGuild(g: Record<string, any>): void {
 definePlugin({
     name: "VoiceJoinMessages",
     description: "Recieve client-side ephemeral messages when your friends join voice channels",
-    authors: [
-        { name: "Sqaaakoi", id: "259558259491340288" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [Devs.Sqaaakoi, Devs.thororen],
     tags: ["Servers", "Utility", "Voice"],
     settings,
 

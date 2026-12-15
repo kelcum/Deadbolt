@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -12,6 +14,6 @@ definePlugin({
     name: "SekaiStickers",
     description: "Sekai Stickers built in discord originally from github.com/TheOriginalAyaka",
     tags: ["Chat", "Emotes"],
-    authors: [{ name: "Mai", id: "722647978577363026" }],
+    authors: [Devs.MaiKokain],
     settings,
 });

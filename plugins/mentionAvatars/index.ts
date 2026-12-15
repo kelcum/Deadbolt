@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, stores, users, native, styles } = equicord;
 
@@ -83,10 +84,7 @@ definePlugin({
     name: "MentionAvatars",
     description: "Shows user avatars and role icons inside mentions",
     tags: ["Appearance", "Customisation"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "SerStars", id: "861631850681729045" },
-    ],
+    authors: [Devs.Ven, Devs.SerStars],
     settings,
 
     start() {

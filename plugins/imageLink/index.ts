@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, stores } = equicord;
 
 const SIMPLE_EMBED_TYPES = new Set(["image", "gifv", "video"]);
@@ -30,10 +32,7 @@ function keepImageLinkVisible(msg: Record<string, any>, allowCachedContent: bool
 definePlugin({
     name: "ImageLink",
     description: "Never hide image links in messages, even if it's the only content",
-    authors: [
-        { name: "Kyuuhachi", id: "236588665420251137" },
-        { name: "Sqaaakoi", id: "259558259491340288" },
-    ],
+    authors: [Devs.Kyuuhachi, Devs.Sqaaakoi],
     tags: ["Media", "Appearance"],
 
     gatewayBefore: {

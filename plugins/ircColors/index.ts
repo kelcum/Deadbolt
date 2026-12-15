@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -45,9 +47,6 @@ definePlugin({
     name: "IrcColors",
     description: "Makes username colors in chat unique, like in IRC clients",
     tags: ["Appearance", "Customisation"],
-    authors: [
-        { name: "Grzesiek11", id: "368475654662127616" },
-        { name: "jamesbt365", id: "158567567487795200" },
-    ],
+    authors: [Devs.Grzesiek11, Devs.jamesbt365],
     settings,
 });

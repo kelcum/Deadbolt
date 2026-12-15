@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin } = equicord;
 
 function stripAutoUnreadOverrides(overrides: Record<string, any>): boolean {
@@ -17,7 +19,7 @@ function stripAutoUnreadOverrides(overrides: Record<string, any>): boolean {
 definePlugin({
     name: "StopAutoUnread",
     description: 'Stops Discord from automatically bumping a channels notification setting to "All Messages"',
-    authors: [{ name: "sobakintech", id: "745203026335236178" }],
+    authors: [EquicordDevs.SobakinTech],
     tags: ["Notifications"],
 
     onBeforeRestRequest(req) {

@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, audio } = equicord;
 
 const BASE_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/keyboardSounds";
@@ -95,10 +97,7 @@ definePlugin({
     name: "KeyboardSounds",
     description: "Adds OperaGX or osu! sound effects when typing on your keyboard.",
     tags: ["Fun"],
-    authors: [
-        { name: "HypedDomi", id: "354191516979429376" },
-        { name: "Etorix", id: "94597845868355584" },
-    ],
+    authors: [Devs.HypedDomi, EquicordDevs.Etorix],
     settings,
 
     start() {

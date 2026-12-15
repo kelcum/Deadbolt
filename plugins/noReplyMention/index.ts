@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores } = equicord;
 
 const settings = definePluginSettings({
@@ -89,13 +91,7 @@ function shouldMention(authorId: string, guildId?: string): boolean {
 definePlugin({
     name: "NoReplyMention",
     description: "Disables reply pings by default",
-    authors: [
-        { name: "DustyAngel47", id: "714583473804935238" },
-        { name: "rae", id: "1398136199503282277" },
-        { name: "pylix", id: "492949202121261067" },
-        { name: "outfoxxed", id: "837425748435796060" },
-        { name: "Rockykln", id: "722068753617125466" },
-    ],
+    authors: [Devs.DustyAngel47, Devs.rae, Devs.pylix, Devs.outfoxxed, EquicordDevs.Rockykln],
     tags: ["Chat", "Notifications"],
     settings,
 

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage, stores, ui, audio, RestAPI, native, gateway } = equicord;
 
 const GUILD_KEY = "soundGuildId";
@@ -274,7 +276,7 @@ function openExitSoundModal(initialGuildId: string): void {
 definePlugin({
     name: "ExitSounds",
     description: "Play soundboard sounds when you disconnect from voice.",
-    authors: [{ name: "prism", id: "390884143749136386" }],
+    authors: [Devs.prism],
     tags: ["Fun", "Voice"],
     settings,
 

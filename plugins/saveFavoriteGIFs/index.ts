@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage, userSettings, files, notifications, commands } = equicord;
 
 const STORAGE_KEY = "favoriteGifs";
@@ -148,7 +150,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "SaveFavoriteGIFs",
     description: "Export favorited GIF urls",
-    authors: [{ name: "thororen", id: "848339671629299742" }],
+    authors: [Devs.thororen],
     tags: ["Emotes", "Utility"],
     settings,
 

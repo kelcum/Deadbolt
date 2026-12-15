@@ -1,5 +1,6 @@
 import { DeeplLanguages, GoogleLanguages, KagiLanguages, deeplLanguageToGoogleLanguage } from "./languages";
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, RestAPI, native, ui } = equicord;
 
@@ -341,11 +342,7 @@ async function translateAndSend(channelId: string, text: string, message: Equico
 definePlugin({
     name: "Translate",
     description: "Translate messages with Google Translate, DeepL or Kagi.",
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "AshtonMemer", id: "373657230530052099" },
-        { name: "koish1", id: "291089948709486593" },
-    ],
+    authors: [Devs.Ven, Devs.AshtonMemer, Devs.koish1],
     tags: ["Chat", "Utility"],
     settings,
 

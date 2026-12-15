@@ -1,4 +1,5 @@
 import { DISCORD_EPOCH } from "../shared/snowflake";
+import { Devs, EquicordDevs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, storage, stores, ui, RestAPI, native } = equicord;
 
@@ -417,10 +418,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "ScheduledMessages",
     description: "Schedule messages to be sent at a specific time or after a delay.",
-    authors: [
-        { name: "mmeta", id: "297075664530440192" },
-        { name: "prism", id: "390884143749136386" },
-    ],
+    authors: [EquicordDevs.mmeta, Devs.prism],
     tags: ["Chat", "Utility"],
     settings,
 

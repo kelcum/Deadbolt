@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -12,6 +14,6 @@ definePlugin({
     name: "ImageFilename",
     description: "Display the file name of images & GIFs as a tooltip when hovering over them",
     tags: ["Media", "Utility"],
-    authors: [{ name: "V", id: "343383572805058560" }],
+    authors: [Devs.Ven],
     settings,
 });

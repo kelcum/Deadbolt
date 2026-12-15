@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -43,10 +45,6 @@ definePlugin({
     name: "MoreQuickReactions",
     description: "Improves the quick react buttons in the message context menu.",
     tags: ["Emotes", "Reactions", "Customisation", "Shortcuts"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Sqaaakoi", id: "259558259491340288" },
-        { name: "i am me", id: "984392761929256980" },
-    ],
+    authors: [Devs.Ven, Devs.Sqaaakoi, Devs.iamme],
     settings,
 });

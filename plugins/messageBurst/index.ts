@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, native } = equicord;
 
 const settings = definePluginSettings({
@@ -87,7 +89,7 @@ function getLastMessage(channelId: string): LastMessage | undefined {
 definePlugin({
     name: "MessageBurst",
     description: "Merges messages sent within a time period with your previous sent message if no one else sends a message before you.",
-    authors: [{ name: "port", id: "1318383159645311009" }],
+    authors: [EquicordDevs.port22exposed],
     tags: ["Chat"],
     settings,
 

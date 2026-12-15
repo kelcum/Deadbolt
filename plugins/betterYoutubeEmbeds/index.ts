@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
 
 const MAX_ACCESSORIES = 100;
@@ -151,12 +153,7 @@ definePlugin({
     name: "BetterYouTubeEmbeds",
     description: "Block ads & bypass UMG blocks",
     tags: ["Media", "Utility"],
-    authors: [
-        { name: "coolelectronics", id: "696392247205298207" },
-        { name: "lillith <3", id: "799319081723232267" },
-        { name: "V", id: "343383572805058560" },
-        { name: "arHSM", id: "841509053422632990" },
-    ],
+    authors: [Devs.coolelectronics, Devs.ImLvna, Devs.Ven, Devs.arHSM],
     settings,
 
     stop() {

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, RestAPI, definePlugin, definePluginSettings, native, storage, userSettings, ui, messages, log } = equicord;
 
 const providerOptions = [
@@ -630,10 +632,7 @@ definePlugin({
     name: "GifProviderSwitcher",
     description: "Search Tenor, Giphy, and Klipy together in the GIF picker.",
     tags: ["Media", "Chat", "Emotes"],
-    authors: [
-        { name: "Lunascape", id: "383365021415243776" },
-        { name: "V", id: "343383572805058560" },
-    ],
+    authors: [Devs.Lunascape, Devs.Ven],
     settings,
 
     start() {

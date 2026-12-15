@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -21,11 +23,6 @@ definePlugin({
     name: "USRBG",
     description: "Displays user banners from USRBG, allowing anyone to get a banner without Nitro",
     tags: ["Appearance", "Customisation"],
-    authors: [
-        { name: "AutumnVN", id: "393694671383166998" },
-        { name: "katlyn", id: "250322741406859265" },
-        { name: "pylix", id: "492949202121261067" },
-        { name: "TheKodeToad", id: "706152404072267788" },
-    ],
+    authors: [Devs.AutumnVN, Devs.katlyn, Devs.pylix, Devs.TheKodeToad],
     settings,
 });

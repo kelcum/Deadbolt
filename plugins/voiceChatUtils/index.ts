@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, ui } = equicord;
 
 const settings = definePluginSettings({
@@ -88,10 +90,7 @@ async function runBulkPatch(
 definePlugin({
     name: "VoiceChatUtilities",
     description: "This plugin allows you to perform multiple actions on an entire channel (move, mute, disconnect, etc.) (originally by dutake)",
-    authors: [
-        { name: "D3SOX", id: "201052085641281538" },
-        { name: "nickwoah", id: "644298972420374528" },
-    ],
+    authors: [Devs.D3SOX, EquicordDevs.nickwoah],
     tags: ["Chat", "Servers", "Voice"],
     settings,
 

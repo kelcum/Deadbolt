@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores, messages, styles, ui, native } = equicord;
 
 const EPHEMERAL = 64;
@@ -943,16 +945,7 @@ function handleMessageDelete(channelId: string, messageId: string, guildId?: str
 definePlugin({
     name: "MessageLogger",
     description: "Temporarily logs deleted and edited messages.",
-    authors: [
-        { name: "rushii", id: "295190422244950017" },
-        { name: "V", id: "343383572805058560" },
-        { name: "AutumnVN", id: "393694671383166998" },
-        { name: "Nickyux", id: "427146305651998721" },
-        { name: "Kyuuhachi", id: "236588665420251137" },
-        { name: "sadan", id: "521819891141967883" },
-        { name: "justjxke", id: "852558183087472640" },
-        { name: "f3tch", id: "1016388460929626174" },
-    ],
+    authors: [Devs.rushii, Devs.Ven, Devs.AutumnVN, Devs.Nickyux, Devs.Kyuuhachi, Devs.sadan, EquicordDevs.justjxke, Devs.f3tch],
     tags: ["Chat", "Utility"],
     settings,
 

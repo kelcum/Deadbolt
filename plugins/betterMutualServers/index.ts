@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin, styles } = equicord;
 
 const STYLE_CSS = `
@@ -29,7 +31,7 @@ definePlugin({
     name: "BetterMutualServers",
     description: "Shows roles and join dates in the Mutual Servers list.",
     tags: ["Roles", "Servers"],
-    authors: [{ name: "Z1xus", id: "377450600797044746" }],
+    authors: [EquicordDevs.Z1xus],
 
     start() {
         cleanups.push(

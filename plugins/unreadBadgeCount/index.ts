@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -17,6 +19,6 @@ definePlugin({
     name: "UnreadCountBadge",
     description: "Shows unread message count badges on channels in the channel list",
     tags: ["Appearance", "Customisation", "Servers"],
-    authors: [{ name: "Joona", id: "297410829589020673" }],
+    authors: [Devs.Joona],
     settings,
 });

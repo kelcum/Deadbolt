@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin, messages, native, stores, ui } = equicord;
 
 const TIDAL_RE = /https?:\/\/(?:listen\.)?tidal\.com\/(?:browse\/)?(track|album|playlist|video)\/([a-zA-Z0-9-]+)/i;
@@ -182,7 +184,7 @@ function handleMessage(msg: Record<string, any>) {
 definePlugin({
     name: "TidalEmbeds",
     description: "Embeds TIDAL songs to make them playable in Discord.",
-    authors: [{ name: "vMohammad", id: "840854894881538079" }],
+    authors: [EquicordDevs.vmohammad],
     tags: ["Appearance", "Chat", "Media"],
 
     start() {

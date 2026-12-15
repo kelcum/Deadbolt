@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, stores, native, RestAPI } = equicord;
 
@@ -353,12 +354,7 @@ definePlugin({
     name: "ExpressionManager",
     description: "Clone Emotes & Stickers. Adds context menu options to quickly clone, edit, or delete them. Also adds Copy & Save options for stickers",
     tags: ["Emotes", "Servers"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "Amelia", id: "1098234477626544180" },
-        { name: "sadan", id: "521819891141967883" },
-    ],
+    authors: [Devs.Ven, Devs.Nuckyz, Devs.scattagain, Devs.sadan],
     settings,
 
     start() {

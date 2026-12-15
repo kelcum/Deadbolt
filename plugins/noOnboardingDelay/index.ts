@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, styles } = equicord;
 
 const STYLE_ID = "no-onboarding-delay";
@@ -19,7 +21,7 @@ definePlugin({
     name: "NoOnboardingDelay",
     description: "Skips the slow and annoying onboarding delay",
     tags: ["Utility", "Servers"],
-    authors: [{ name: "nekohaxx", id: "1176270221628153886" }],
+    authors: [Devs.nekohaxx],
 
     start() {
         removeStyle = styles.register(STYLE_ID, STYLE_CSS);

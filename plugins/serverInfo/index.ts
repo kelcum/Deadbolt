@@ -1,4 +1,5 @@
 import { timestampFromSnowflake } from "../shared/snowflake";
+import { Devs, EquicordDevs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI } = equicord;
 
@@ -306,11 +307,7 @@ definePlugin({
     name: "ServerInfo",
     description: "Allows you to view info about a server",
     tags: ["Servers", "Utility"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "Z1xus", id: "377450600797044746" },
-    ],
+    authors: [Devs.Ven, Devs.Nuckyz, EquicordDevs.Z1xus],
     settings,
 
     start() {

@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, stores, ui, native, userSettings } = equicord;
 
 const CUSTOM_NICKNAMES_KEY = "SMYNCustomNicknames";
@@ -433,14 +435,7 @@ async function saveCustomNickname(userId: string, nickname: string): Promise<voi
 definePlugin({
     name: "ShowMeYourName",
     description: "Display any permutation of custom nicknames, friend nicknames, server nicknames, display names, and usernames in chat.",
-    authors: [
-        { name: "Etorix", id: "94597845868355584" },
-        { name: "rini", id: "0" },
-        { name: "TheKodeToad", id: "706152404072267788" },
-        { name: "sadan", id: "521819891141967883" },
-        { name: "prism", id: "390884143749136386" },
-        { name: "penguinwokrs", id: "385266832136863746" },
-    ],
+    authors: [EquicordDevs.Etorix, Devs.Rini, Devs.TheKodeToad, Devs.sadan, Devs.prism, EquicordDevs.penguinwokrs],
     tags: ["Appearance", "Customisation"],
     settings,
 

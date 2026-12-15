@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native, styles } = equicord;
 
 const PinOrder = {
@@ -260,10 +262,7 @@ definePlugin({
     name: "PinDMs",
     description: "Allows you to pin private channels to the top of your DM list. To pin/unpin or re-order pins, right click DMs",
     tags: ["Friends", "Organisation"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Syncxv", id: "549244932213309442" },
-    ],
+    authors: [Devs.Ven, Devs.Aria],
     settings,
 
     start() {

@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 
 const {
     OptionType,
@@ -52,6 +54,6 @@ definePlugin({
     name: "CommandPalette",
     description: "Raycast style command palette for running actions anywhere in Discord",
     tags: ["Customisation", "Commands", "Shortcuts"],
-    authors: [{ name: "justjxke", id: "852558183087472640" }],
+    authors: [EquicordDevs.justjxke],
     settings,
 });

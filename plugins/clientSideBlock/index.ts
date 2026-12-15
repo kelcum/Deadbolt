@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores } = equicord;
 
 const settings = definePluginSettings({
@@ -216,10 +218,7 @@ function handleMessageEvent(msg: Record<string, any>) {
 definePlugin({
     name: "ClientSideBlock",
     description: "Allows you to locally hide almost all content from any user",
-    authors: [
-        { name: "Samwich", id: "976176454511509554" },
-        { name: "KamiRu", id: "819191621676695563" },
-    ],
+    authors: [Devs.Samwich, EquicordDevs.KamiRu],
     tags: ["Utility"],
     settings,
 

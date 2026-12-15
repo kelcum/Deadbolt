@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, styles } = equicord;
 
 const COLOR_SIGHTED_CSS = `
@@ -16,7 +18,7 @@ definePlugin({
     name: "ColorSighted",
     description: "Removes the colorblind-friendly icons from statuses, just like 2015-2017 Discord",
     tags: ["Appearance", "Accessibility"],
-    authors: [{ name: "lewisakura", id: "96269247411400704" }],
+    authors: [Devs.lewisakura],
 
     start() {
         removeStyle = styles.register("color-sighted", COLOR_SIGHTED_CSS);

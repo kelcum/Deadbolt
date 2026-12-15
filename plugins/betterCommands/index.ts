@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, commands, messages, stores, RestAPI } = equicord;
 
 const settings = definePluginSettings({
@@ -18,7 +20,7 @@ definePlugin({
     name: "BetterCommands",
     description: "Enhances the command system with miscellaneous improvements.",
     tags: ["Appearance", "Commands", "Shortcuts"],
-    authors: [{ name: "thororen", id: "848339671629299742" }],
+    authors: [Devs.thororen],
     settings,
 
     commands: [

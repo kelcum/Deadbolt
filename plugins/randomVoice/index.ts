@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, gateway, stores, native } = equicord;
 
 const NO_SERVERS = "__NONE__";
@@ -180,11 +182,7 @@ definePlugin({
     name: "RandomVoice",
     description: "Adds a button near mute to join a random voice channel.",
     tags: ["Fun", "Voice"],
-    authors: [
-        { name: "xijexo", id: "1284113557201620995" },
-        { name: "omaw", id: "1155026301791514655" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [EquicordDevs.xijexo, EquicordDevs.omaw, Devs.thororen],
     settings,
 
     start() {

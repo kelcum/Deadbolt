@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, migratePluginSettings, ui, native } = equicord;
 
@@ -97,10 +98,7 @@ migratePluginSettings("ReplaceGoogleSearch", "Search");
 definePlugin({
     name: "ReplaceGoogleSearch",
     description: "Replaces the Google search with different Engine(s)",
-    authors: [
-        { name: "Moxxie", id: "712653921692155965" },
-        { name: "Ethan", id: "721717126523781240" },
-    ],
+    authors: [Devs.Moxxie, Devs.Ethan],
     tags: ["Utility", "Customisation"],
     settings,
 

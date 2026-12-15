@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const Intensity = {
@@ -23,6 +25,6 @@ definePlugin({
     name: "PartyMode",
     description: "Allows you to use party mode cause the party never ends ✨",
     tags: ["Fun"],
-    authors: [{ name: "UwU", id: "691413039156690994" }],
+    authors: [Devs.UwUDev],
     settings,
 });

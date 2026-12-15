@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin } = equicord;
 
 const USE_VAD = 1n << 25n;
@@ -53,7 +55,7 @@ function patchGuild(g: Record<string, any> | undefined): boolean {
 definePlugin({
     name: "NoPushToTalk",
     description: "Bypasses the push-to-talk requirement for voice activity in channels that enforce it.",
-    authors: [{ name: "omaw", id: "1155026301791514655" }],
+    authors: [EquicordDevs.omaw],
     tags: ["Servers", "Voice"],
 
     gatewayBefore: {

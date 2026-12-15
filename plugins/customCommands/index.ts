@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, commands, ui, native } = equicord;
 const { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } = commands;
 
@@ -403,10 +405,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "CustomCommands",
     description: "Allows you to create custom slash commands / tags",
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Luny", id: "821472922140803112" },
-    ],
+    authors: [Devs.Ven, Devs.Luna],
     tags: ["Commands", "Customisation", "Utility"],
     settings,
 

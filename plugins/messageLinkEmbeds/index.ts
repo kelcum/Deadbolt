@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, messages, native } = equicord;
 
 const MESSAGE_LINK_RE = /(?<!<)https?:\/\/(?:\w+\.)?discord(?:app)?\.com\/channels\/(\d{17,20}|@me)\/(\d{17,20})\/(\d{17,20})/g;
@@ -224,11 +226,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "MessageLinkEmbeds",
     description: "Adds a preview to messages that link another message",
-    authors: [
-        { name: "sunnie", id: "406028027768733696" },
-        { name: "V", id: "343383572805058560" },
-        { name: "RyanCaoDev", id: "952235800110694471" },
-    ],
+    authors: [Devs.TheSun, Devs.Ven, Devs.RyanCaoDev],
     tags: ["Chat", "Appearance"],
     settings,
 

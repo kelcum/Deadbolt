@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, gateway, stores, storage, native } = equicord;
 
 const SOURCE_KEY = "preferredSource";
@@ -106,11 +108,7 @@ definePlugin({
     name: "InstantScreenshare",
     description: "Instantly screenshare when joining a voice channel with support for desktop sources, windows, and video input devices (cameras, capture cards)",
     tags: ["Media", "Voice"],
-    authors: [
-        { name: "HAHALOSAH", id: "903418691268513883" },
-        { name: "thororen", id: "848339671629299742" },
-        { name: "mja00", id: "108698087769260032" },
-    ],
+    authors: [Devs.HAHALOSAH, Devs.thororen, EquicordDevs.mart],
     settings,
 
     toolboxActions: {

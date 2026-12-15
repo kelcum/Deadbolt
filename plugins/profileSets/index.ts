@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, stores, ui, styles } = equicord;
 
 const LEGACY_LOCAL_KEY = "ProfileSets_presets";
@@ -178,10 +180,7 @@ definePlugin({
     name: "ProfileSets",
     description: "Allows you to save and load different profile presets.",
     tags: ["Appearance", "Customisation", "Utility"],
-    authors: [
-        { name: "omaw", id: "1155026301791514655" },
-        { name: "justjxke", id: "852558183087472640" },
-    ],
+    authors: [EquicordDevs.omaw, EquicordDevs.justjxke],
     settings,
 
     async start() {

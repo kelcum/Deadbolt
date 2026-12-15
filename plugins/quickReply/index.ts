@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const MentionOptions = {
@@ -27,10 +29,6 @@ definePlugin({
     name: "QuickReply",
     description: "Reply to (ctrl + up/down) and edit (ctrl + shift + up/down) messages via keybinds",
     tags: ["Chat", "Shortcuts"],
-    authors: [
-        { name: "fawn", id: "336678828233588736" },
-        { name: "V", id: "343383572805058560" },
-        { name: "pylix", id: "492949202121261067" },
-    ],
+    authors: [Devs.fawn, Devs.Ven, Devs.pylix],
     settings,
 });

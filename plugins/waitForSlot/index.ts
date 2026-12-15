@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, gateway, stores, ui, notices, native, audio, RestAPI } = equicord;
 
 const NOTIFICATION_AUDIO_URL = "https://raw.githubusercontent.com/Equicord/Equibored/main/sounds/waitForSlot/notification.mp3";
@@ -144,10 +146,7 @@ definePlugin({
     name: "WaitForSlot",
     description: "Automatically join a full voice channel when a slot opens.",
     tags: ["Servers", "Utility", "Voice"],
-    authors: [
-        { name: "omaw", id: "1155026301791514655" },
-        { name: "prism", id: "390884143749136386" },
-    ],
+    authors: [EquicordDevs.omaw, Devs.prism],
     settings,
 
     start() {

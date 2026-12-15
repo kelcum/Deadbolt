@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores } = equicord;
 
 const settings = definePluginSettings({
@@ -193,10 +195,7 @@ function handleMessageEvent(data: Record<string, any>) {
 definePlugin({
     name: "BlockKeywords",
     description: "Blocks messages containing specific user-defined keywords, as if the user sending them was blocked.",
-    authors: [
-        { name: "catcraft", id: "290162449213292546" },
-        { name: "secp192k1", id: "477497542205243392" },
-    ],
+    authors: [EquicordDevs.catcraft, EquicordDevs.secp192k1],
     tags: ["Appearance", "Customisation", "Privacy"],
     settings,
 

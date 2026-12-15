@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, badges, stores, ui } = equicord;
 
 const settings = definePluginSettings({
@@ -125,10 +127,7 @@ definePlugin({
     name: "FriendshipRanks",
     description: "Adds badges showcasing how long you have been friends with a user for",
     tags: ["Friends"],
-    authors: [
-        { name: "Samwich", id: "976176454511509554" },
-        { name: "luca.beyer", id: "405090676771127317" },
-    ],
+    authors: [Devs.Samwich, EquicordDevs.lucabeyer],
     settings,
 
     userProfileBadges: RANKS.map((rank, index) => ({

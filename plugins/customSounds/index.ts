@@ -1,4 +1,5 @@
 import { soundTypes } from "./sounds";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, native, audio, files, log, dataStore } = equicord;
 
@@ -292,10 +293,7 @@ definePlugin({
     name: "CustomSounds",
     description: "Customize Discord's sounds.",
     tags: ["Customisation", "Notifications", "Voice"],
-    authors: [
-        { name: "ScattrdBlade", id: "678007540608532491" },
-        { name: "TheKodeToad", id: "706152404072267788" },
-    ],
+    authors: [Devs.ScattrdBlade, Devs.TheKodeToad],
     settings,
 
     audioProcessor(data) {

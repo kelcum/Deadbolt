@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores, native } = equicord;
 
 const settings = definePluginSettings({
@@ -42,7 +44,7 @@ definePlugin({
     name: "AutoJumpToMessage",
     description: "Automatically opens the channel from new messages.",
     tags: ["Chat", "Utility"],
-    authors: [{ name: "k304", id: "255004979637649408" }],
+    authors: [EquicordDevs.k304],
     settings,
 
     stop() {

@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage, native } = equicord;
 
 const FMT_KEY = "format";
@@ -96,10 +98,7 @@ definePlugin({
     name: "DiscordDevBanner",
     description: "Enables the Discord developer banner, in which displays the build-ID",
     tags: ["Appearance", "Console", "Developers"],
-    authors: [
-        { name: "krystalskullofficial", id: "929208515883569182" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [EquicordDevs.KrystalSkull, Devs.thororen],
     settings,
 
     stop() {

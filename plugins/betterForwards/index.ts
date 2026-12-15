@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores, styles, RestAPI } = equicord;
 
 const STYLE_CSS = `
@@ -104,13 +106,7 @@ function resolveOriginalMessage(channelId: string | undefined, messageId: string
 definePlugin({
     name: "BetterForwards",
     description: "Message forward utilities including NSFW bypass and UI improvements.",
-    authors: [
-        { name: "thororen", id: "848339671629299742" },
-        { name: "sadan", id: "521819891141967883" },
-        { name: "nin0dev", id: "1395533040914141235" },
-        { name: "VillainsRule", id: "0" },
-        { name: "Davri", id: "457579346282938368" },
-    ],
+    authors: [Devs.thororen, Devs.sadan, Devs.nin0dev, EquicordDevs.VillainsRule, Devs.Davri],
     tags: ["Chat", "Utility"],
     settings,
 

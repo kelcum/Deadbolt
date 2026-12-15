@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores, userSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -84,7 +86,7 @@ function handleActivities(activities: unknown): void {
 definePlugin({
     name: "AutoDNDWhilePlaying",
     description: "Automatically updates your online status (online, idle, dnd) when launching games",
-    authors: [{ name: "thororen", id: "848339671629299742" }],
+    authors: [Devs.thororen],
     tags: ["Activity", "Utility"],
     settings,
 

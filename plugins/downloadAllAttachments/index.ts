@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { EquicordDevs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, native } = equicord;
 
@@ -74,10 +75,7 @@ definePlugin({
     name: "DownloadAllAttachments",
     description: "Adds a popover button to download all attachments in a message at once.",
     tags: ["Utility", "Chat"],
-    authors: [
-        { name: "dhopcs", id: "206309860038410240" },
-        { name: "sprxsheep", id: "130964561900732416" },
-    ],
+    authors: [EquicordDevs.dhopcs, EquicordDevs.ShaunLWM],
     settings,
 
     start() {

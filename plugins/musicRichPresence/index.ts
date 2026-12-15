@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, migratePluginSetting, migratePluginSettings, gateway, stores, RestAPI } = equicord;
 
 const DISCORD_APP_ID = "1108588077900898414";
@@ -577,14 +579,7 @@ definePlugin({
     name: "MusicRichPresence",
     description: "Rich Presence for Last.FM/Listenbrainz",
     tags: ["Activity", "Media"],
-    authors: [
-        { name: "rini", id: "0" },
-        { name: "V", id: "343383572805058560" },
-        { name: "angelcube", id: "958505257288208446" },
-        { name: "RuiNtD", id: "157917665162297344" },
-        { name: "blahaj.zip", id: "683954422241427471" },
-        { name: "archer_uwu", id: "160068695383736320" },
-    ],
+    authors: [Devs.Rini, Devs.Ven, Devs.angelcube, Devs.RuiNtD, Devs.blahajZip, Devs.archeruwu],
     settings,
 
     start() {

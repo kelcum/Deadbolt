@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, native, stores, userSettings } = equicord;
 
 const ID_REGEX = /^\d{17,20}$/;
@@ -204,11 +206,7 @@ function shouldNotifyForGuildMessage(msg: Record<string, any>, ch: ChannelInfo, 
 definePlugin({
     name: "ToastNotifications",
     description: "Show a pop-up toast notification, configurable for DMs, group, friends, or guild channels.",
-    authors: [
-        { name: "Skully", id: "150298098516754432" },
-        { name: "Ethan", id: "721717126523781240" },
-        { name: "Buzzy", id: "1273353654644117585" },
-    ],
+    authors: [EquicordDevs.Skully, Devs.Ethan, EquicordDevs.Buzzy],
     tags: ["Appearance", "Customisation", "Notifications"],
     settings,
 

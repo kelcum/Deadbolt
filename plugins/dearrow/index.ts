@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, messages, stores, ui, native, RestAPI } = equicord;
 
 const embedUrlRe = /(?:youtube\.com\/(?:embed\/|shorts\/|watch\?(?:[^#]*&)?v=)|youtu\.be\/)([a-zA-Z0-9_-]{11})/;
@@ -295,7 +297,7 @@ definePlugin({
     name: "Dearrow",
     description: "Makes YouTube embed titles and thumbnails less sensationalist, powered by Dearrow",
     tags: ["Media", "Utility"],
-    authors: [{ name: "V", id: "343383572805058560" }],
+    authors: [Devs.Ven],
     settings,
 
     start() {

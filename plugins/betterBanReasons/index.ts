@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore } = equicord;
 
 const REASONS_KEY = "BetterBanReasons_reasons";
@@ -159,10 +161,7 @@ definePlugin({
     name: "BetterBanReasons",
     description: "Create custom reasons to use in the Discord ban modal, and/or show a text input by default instead of the options.",
     tags: ["Appearance", "Customisation"],
-    authors: [
-        { name: "Inbestigator", id: "761777382041714690" },
-        { name: "yonn2222", id: "821835831844012103" },
-    ],
+    authors: [Devs.Inbestigator, EquicordDevs.yonn2222],
     settings,
 
     async start() {

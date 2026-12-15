@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, stores, native, RestAPI } = equicord;
 
 const settings = definePluginSettings({
@@ -121,11 +123,7 @@ definePlugin({
     name: "BetterRoleContext",
     description: "Adds options to copy role color / edit role / view role icon when right clicking roles in the user profile or in the member list",
     tags: ["Roles", "Appearance"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "goodbee", id: "658968552606400512" },
-        { name: "NightmareSan", id: "304239816466235392" },
-    ],
+    authors: [Devs.Ven, Devs.goodbee, Devs.nightmaresan],
     settings,
 
     start() {

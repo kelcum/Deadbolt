@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 
 const { definePlugin, styles } = equicord;
 
@@ -7,7 +9,7 @@ definePlugin({
     name: "ReplyTimestamp",
     description: "Shows a timestamp on replied-message previews",
     tags: ["Chat", "Appearance"],
-    authors: [{ name: "Kyuuhachi", id: "236588665420251137" }],
+    authors: [Devs.Kyuuhachi],
 
     start() {
         removeStyle = styles.register(

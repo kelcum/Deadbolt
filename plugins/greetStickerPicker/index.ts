@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, RestAPI, definePlugin, definePluginSettings, native, stores, ui } = equicord;
 
 const DEFAULT_WELCOME_STICKER_ID = "749054660769218631";
@@ -86,7 +88,7 @@ definePlugin({
     name: "GreetStickerPicker",
     description: "Allows you to use any greet sticker instead of only the random one by right-clicking the 'Wave to say hi!' button",
     tags: ["Emotes", "Customisation"],
-    authors: [{ name: "V", id: "343383572805058560" }],
+    authors: [Devs.Ven],
     settings,
 
     start() {

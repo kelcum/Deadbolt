@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, definePluginSettings, OptionType, dataStore, ui, stores, files, native } = equicord;
 
 const STORE_KEY = "EditUsers_overrides";
@@ -403,7 +405,7 @@ definePlugin({
     name: "EditUsers",
     description: "Customize how users appear in your Discord client.",
     tags: ["Appearance", "Customisation"],
-    authors: [{ name: "V", id: "343383572805058560" }],
+    authors: [Devs.Ven],
     settings,
 
     async start() {

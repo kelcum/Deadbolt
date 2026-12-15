@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -13,7 +15,7 @@ definePlugin({
     name: "NotificationVolume",
     description: "Save your ears and set a separate volume for notifications and in-app sounds",
     tags: ["Notifications", "Voice"],
-    authors: [{ name: "philipbry", id: "554994003318276106" }],
+    authors: [Devs.philipbry],
     settings,
 
     audioProcessor(data) {

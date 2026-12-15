@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores } = equicord;
 
 const settings = definePluginSettings({
@@ -192,13 +194,7 @@ function shouldHideMessage(msg: Record<string, any>, isNewMessage: boolean): boo
 definePlugin({
     name: "NoBlockedMessages",
     description: "Hide all blocked/ignored messages from chat completely.",
-    authors: [
-        { name: "rushii", id: "295190422244950017" },
-        { name: "Samu", id: "702973430449832038" },
-        { name: "jamesbt365", id: "158567567487795200" },
-        { name: "Elvyra", id: "708275751816003615" },
-        { name: "Etorix", id: "94597845868355584" },
-    ],
+    authors: [Devs.rushii, Devs.Samu, Devs.jamesbt365, Devs.Elvyra, EquicordDevs.Etorix],
     tags: ["Accessibility", "Chat"],
     settings,
 

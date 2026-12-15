@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
 
 const settings = definePluginSettings({
@@ -49,10 +51,7 @@ function syncButton() {
 definePlugin({
     name: "Ingtoninator",
     description: "Suffixes 'ington' to a random word in your message",
-    authors: [
-        { name: "zyqunix", id: "1201415921802170388" },
-        { name: "BioTomateDE", id: "553499669226061844" },
-    ],
+    authors: [EquicordDevs.zyqunix, EquicordDevs.BioTomateDE],
     tags: ["Fun"],
     settings,
     start() {

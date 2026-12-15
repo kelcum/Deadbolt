@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, styles } = equicord;
 
 const STYLE_ID = "no-typing-animation";
@@ -16,7 +18,7 @@ definePlugin({
     name: "NoTypingAnimation",
     description: "Disables the CPU-intensive typing dots animation",
     tags: ["Appearance"],
-    authors: [{ name: "AutumnVN", id: "393694671383166998" }],
+    authors: [Devs.AutumnVN],
 
     start() {
         removeStyle?.();

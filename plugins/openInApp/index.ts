@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
@@ -23,9 +25,6 @@ definePlugin({
     name: "OpenInApp",
     description: "Open links in their respective apps instead of your browser",
     tags: ["Utility"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Chloe", id: "1084592643784331324" },
-    ],
+    authors: [Devs.Ven, Devs.surgedevs],
     settings,
 });

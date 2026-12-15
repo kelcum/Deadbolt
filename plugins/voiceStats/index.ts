@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin, storage, stores } = equicord;
 
 const STORAGE_KEY = "totals";
@@ -88,7 +90,7 @@ function updateOccupant(userId: string, newChannel: string | null): void {
 definePlugin({
     name: "VoiceStats",
     description: "Shows how long you've spent in voice with each user in their profile",
-    authors: [{ name: "Moowi", id: "246128594756173824" }],
+    authors: [EquicordDevs.Moowi],
     tags: ["Voice", "Friends"],
 
     start() {

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, native, messages } = equicord;
 
 const tarExtMatcher = /\.tar\.\w+$/;
@@ -82,7 +84,7 @@ function anonymise(originalFileName: string): string {
 definePlugin({
     name: "AnonymiseFileNames",
     description: "Anonymise uploaded file names",
-    authors: [{ name: "fawn", id: "336678828233588736" }],
+    authors: [Devs.fawn],
     tags: ["Privacy", "Utility"],
     settings,
 

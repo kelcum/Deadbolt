@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 
 const { OptionType, definePlugin, definePluginSettings, storage } = equicord;
 
@@ -201,11 +203,6 @@ definePlugin({
     name: "MessageClickActions",
     description: "Customize click actions on messages.",
     tags: ["Chat", "Shortcuts"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Key", id: "1230319937155760131" },
-        { name: "ZcraftElite", id: "926788037785047050" },
-        { name: "omaw", id: "1155026301791514655" },
-    ],
+    authors: [Devs.Ven, EquicordDevs.keircn, EquicordDevs.ZcraftElite, EquicordDevs.omaw],
     settings,
 });

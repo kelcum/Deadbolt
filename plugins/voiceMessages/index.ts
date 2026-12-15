@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native, audio } = equicord;
 
 const settings = definePluginSettings({
@@ -63,11 +65,7 @@ definePlugin({
     name: "VoiceMessages",
     description: "Allows you to send voice messages like on mobile. To do so, right click the upload button and click Send Voice Message",
     tags: ["Voice"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Vap0r1ze", id: "454072114492866560" },
-        { name: "Nickyux", id: "427146305651998721" },
-    ],
+    authors: [Devs.Ven, Devs.Vap, Devs.Nickyux],
     settings,
 
     start() {

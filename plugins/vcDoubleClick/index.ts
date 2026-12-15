@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, stores, native } = equicord;
 
 const DOUBLE_CLICK_WINDOW_MS = 500;
@@ -26,11 +28,7 @@ definePlugin({
     name: "VoiceChatDoubleClick",
     description: "Join voice chats via double click instead of single click",
     tags: ["Voice"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "D3SOX", id: "201052085641281538" },
-        { name: "sadan", id: "521819891141967883" },
-    ],
+    authors: [Devs.Ven, Devs.D3SOX, Devs.sadan],
 
     start() {
         currentVoiceChannelId = getCurrentVoiceChannelId();

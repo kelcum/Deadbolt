@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { definePlugin, ui, stores, RestAPI, native } = equicord;
 
@@ -85,10 +86,7 @@ definePlugin({
     name: "JumpTo",
     description: "Adds context menu options to jump to the start or bottom of a channel/DM.",
     tags: ["Chat", "Utility"],
-    authors: [
-        { name: "Samwich", id: "976176454511509554" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [Devs.Samwich, Devs.thororen],
 
     start() {
         for (const navId of ["channel-context", "gdm-context", "thread-context"]) {

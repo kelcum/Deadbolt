@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, native, stores, ui } = equicord;
 
 const settings = definePluginSettings({
@@ -92,10 +94,7 @@ function dmChannelOrUser(event: Equicord.UiClickEvent, navId?: "user-context" | 
 definePlugin({
     name: "IgnoreCalls",
     description: "Allows you to ignore calls from specific users or dm groups.",
-    authors: [
-        { name: "TheArmagan", id: "707309693449535599" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [EquicordDevs.TheArmagan, Devs.thororen],
     tags: ["Voice"],
     settings,
 

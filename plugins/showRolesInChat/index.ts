@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, stores, storage } = equicord;
 
 const HIDDEN_ROLES_KEY = "hidden-role-ids";
@@ -182,7 +184,7 @@ definePlugin({
     name: "ShowRolesInChat",
     description: "Shows a user's highest role next to their name in chat messages. Hide/show specific roles in their context menu (right-click).",
     tags: ["Appearance", "Chat", "Roles", "Servers"],
-    authors: [{ name: "luca.beyer", id: "405090676771127317" }],
+    authors: [EquicordDevs.lucabeyer],
     settings,
 
     start() {

@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, stores, ui, native } = equicord;
 
@@ -82,10 +83,7 @@ function enrichMessage(msg: Record<string, any>): boolean {
 definePlugin({
     name: "ShowTimeoutDuration",
     description: "Shows how much longer a user's timeout will last, either in the timeout icon tooltip or next to it",
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Sqaaakoi", id: "259558259491340288" },
-    ],
+    authors: [Devs.Ven, Devs.Sqaaakoi],
     tags: ["Servers", "Utility"],
     settings,
 

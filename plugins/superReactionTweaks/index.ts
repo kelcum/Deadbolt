@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores } = equicord;
 
 const BURST_ANIMATION_MS = 3000;
@@ -38,10 +40,7 @@ definePlugin({
     name: "SuperReactionTweaks",
     description: "Customize the limit of Super Reactions playing at once, and super react by default",
     tags: ["Reactions", "Emotes"],
-    authors: [
-        { name: "Fiery", id: "890228870559698955" },
-        { name: "ant0n", id: "145224646868860928" },
-    ],
+    authors: [Devs.FieryFlames, Devs.ant0n],
     settings,
 
     start() {

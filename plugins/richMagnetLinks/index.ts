@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 
 const { definePlugin } = equicord;
 
@@ -69,11 +71,7 @@ function decorateMessage(msg: Record<string, any>) {
 definePlugin({
     name: "RichMagnetLinks",
     description: "Renders magnet links like message links",
-    authors: [
-        { name: "cassie", id: "280411966126948353" },
-        { name: "mochie", id: "1043599230247374869" },
-        { name: "secp192k1", id: "477497542205243392" },
-    ],
+    authors: [EquicordDevs.cassie, EquicordDevs.mochienya, EquicordDevs.secp192k1],
     tags: ["Appearance", "Chat"],
 
     gatewayBefore: {

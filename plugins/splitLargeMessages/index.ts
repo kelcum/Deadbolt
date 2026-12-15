@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, RestAPI, native, stores } = equicord;
 
 type SplitMode = "characters" | "spaces" | "newlines";
@@ -168,10 +170,7 @@ function scheduleRemainingChunks(channelId: string, chunks: string[], delayMs: n
 definePlugin({
     name: "SplitLargeMessages",
     description: "Splits oversized messages into Discord-sized chunks before sending.",
-    authors: [
-        { name: "Reycko", id: "1123725368004726794" },
-        { name: "justjxke", id: "852558183087472640" },
-    ],
+    authors: [EquicordDevs.Reycko, EquicordDevs.justjxke],
     tags: ["Chat", "Utility"],
     settings,
 

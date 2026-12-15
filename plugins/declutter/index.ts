@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, native } = equicord;
 
 function isDecorEnabled(): boolean {
@@ -334,12 +336,7 @@ definePlugin({
     name: "Declutter",
     description: "Cleans up Discord by removing non-essential UI elements like profile effects, shop tabs, boosts, and more.",
     tags: ["Appearance", "Customisation"],
-    authors: [
-        { name: "Leon135", id: "309275452231385088" },
-        { name: "prism", id: "390884143749136386" },
-        { name: "Kyuuhachi", id: "236588665420251137" },
-        { name: "SomeAspy", id: "516750892372852754" },
-    ],
+    authors: [EquicordDevs.Leon135, Devs.prism, Devs.Kyuuhachi, Devs.SomeAspy],
     settings,
 
     start() {

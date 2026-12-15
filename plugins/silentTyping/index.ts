@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, messages, native, stores, ui } = equicord;
 
 const settings = definePluginSettings({
@@ -309,12 +311,7 @@ function parseBoolArg(val: string | undefined): boolean | undefined {
 definePlugin({
     name: "SilentTyping",
     description: "Hide that you are typing",
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "rini", id: "0" },
-        { name: "Im_Banana", id: "635250116688871425" },
-        { name: "Etorix", id: "94597845868355584" },
-    ],
+    authors: [Devs.Ven, Devs.Rini, Devs.ImBanana, EquicordDevs.Etorix],
     tags: ["Chat", "Privacy"],
     settings,
     start() {

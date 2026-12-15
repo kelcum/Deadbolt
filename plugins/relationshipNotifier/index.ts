@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, RestAPI, definePlugin, definePluginSettings, log, notifications, notices, storage, users } = equicord;
 
 const settings = definePluginSettings({
@@ -165,7 +167,7 @@ async function syncAndRunChecks() {
 definePlugin({
     name: "RelationshipNotifier",
     description: "Notifies you when a friend, group chat, or server removes you.",
-    authors: [{ name: "nick", id: "347884694408265729" }],
+    authors: [Devs.nick],
     tags: ["Friends", "Notifications"],
     settings,
     start() {

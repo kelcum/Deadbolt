@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, styles, SurfaceClasses } = equicord;
 
 const PANEL_ORDER = [
@@ -426,7 +428,7 @@ definePlugin({
     name: "CollapsibleUI",
     description: "Native collapsible channel, member, chat button, and user area surfaces.",
     tags: ["Appearance", "Customisation", "Chat", "Servers"],
-    authors: [{ name: "Benjii", id: "463702169443368970" }],
+    authors: [EquicordDevs.benjii],
     settings,
     gateway: { "equicord:collapsible-ui-drag-release": endDrag },
 

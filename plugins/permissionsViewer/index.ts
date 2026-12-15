@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI } = equicord;
 
 const PermissionsSortOrder = {
@@ -402,10 +404,7 @@ definePlugin({
     name: "PermissionsViewer",
     description: "View the permissions a user or channel has, and the roles of a server",
     tags: ["Servers", "Roles", "Utility"],
-    authors: [
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "V", id: "343383572805058560" },
-    ],
+    authors: [Devs.Nuckyz, Devs.Ven],
     settings,
 
     start() {

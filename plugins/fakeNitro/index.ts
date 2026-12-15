@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores } = equicord;
 
 const mediaSizes = [16, 32, 48, 56, 64, 96, 128, 160, 256, 512, 1024] as const;
@@ -359,16 +361,7 @@ function markSoundboardAvailable(data: any): boolean {
 definePlugin({
     name: "FakeNitro",
     description: "Allows you to send fake emojis/stickers, use nitro themes, and stream in nitro quality",
-    authors: [
-        { name: "ArjixWasTaken", id: "674710789138939916" },
-        { name: "D3SOX", id: "201052085641281538" },
-        { name: "V", id: "343383572805058560" },
-        { name: "fawn", id: "336678828233588736" },
-        { name: "Captain", id: "347366054806159360" },
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "AutumnVN", id: "393694671383166998" },
-        { name: "sadan", id: "521819891141967883" },
-    ],
+    authors: [Devs.Arjix, Devs.D3SOX, Devs.Ven, Devs.fawn, Devs.captain, Devs.Nuckyz, Devs.AutumnVN, Devs.sadan],
     tags: ["Emotes", "Appearance", "Customisation", "Chat"],
     settings,
 

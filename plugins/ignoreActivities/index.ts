@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, gateway, stores, storage, native, ui } = equicord;
 
 const FilterMode = {
@@ -357,10 +359,7 @@ definePlugin({
     name: "IgnoreActivities",
     description: "Ignore activities from showing up on your status ONLY. You can configure which ones are specifically ignored from the Registered Games and Activities tabs, or use the general settings below",
     tags: ["Activity", "Privacy", "Customisation"],
-    authors: [
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "Cookie", id: "721853658941227088" },
-    ],
+    authors: [Devs.Nuckyz, Devs.Kylie],
     settings,
 
     start() {

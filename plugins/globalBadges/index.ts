@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, badges, dataStore, native } = equicord;
 
 const CACHE_KEY = "global-badges-cache";
@@ -202,12 +204,7 @@ definePlugin({
     name: "GlobalBadges",
     description: "Adds global badges from other client mods",
     tags: ["Appearance"],
-    authors: [
-        { name: "HypedDomi", id: "354191516979429376" },
-        { name: "wolfieeeeeeee", id: "347096063569559553" },
-        { name: "thororen", id: "848339671629299742" },
-        { name: "August (auggeeo)", id: "594864203102158859" },
-    ],
+    authors: [Devs.HypedDomi, EquicordDevs.Wolfie, Devs.thororen, EquicordDevs.auggeeo],
     settings,
 
     userProfileBadges: [{

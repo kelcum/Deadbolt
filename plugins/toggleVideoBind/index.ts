@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const VALID_KEYCODES = new Set([
@@ -38,6 +40,6 @@ definePlugin({
     name: "ToggleVideoBind",
     description: "Adds a customizable bind to toggle webcam.",
     tags: ["Utility", "Voice"],
-    authors: [{ name: "mochie", id: "1043599230247374869" }],
+    authors: [EquicordDevs.mochienya],
     settings,
 });

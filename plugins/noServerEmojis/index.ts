@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -16,7 +18,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "NoServerEmojis",
     description: "Do not show server emojis in the autocomplete menu.",
-    authors: [{ name: "UlyssesZhan", id: "586808226058862623" }],
+    authors: [Devs.UlyssesZhan],
     tags: ["Emotes", "Servers"],
     settings,
 

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, ui, stores, RestAPI, native } = equicord;
 
 let removeBtn: (() => void) | undefined;
@@ -52,7 +54,7 @@ definePlugin({
     name: "JumpToTop",
     description: "Adds a button to jump to the first message in a channel",
     tags: ["Chat", "Utility"],
-    authors: [{ name: "Kaerion", id: "1409130527973441658" }],
+    authors: [Devs.Kaerion],
 
     start() {
         removeBtn = ui.headerBar.add("jump-to-top", {

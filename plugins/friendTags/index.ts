@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native } = equicord;
 
 const STORE_KEY = "FriendTags_tags";
@@ -269,7 +271,7 @@ definePlugin({
     name: "FriendTags",
     description: "Allows you to filter by custom tags in the quick switcher by starting a search with &",
     tags: ["Shortcuts"],
-    authors: [{ name: "Samwich", id: "976176454511509554" }],
+    authors: [Devs.Samwich],
     settings,
 
     async start() {

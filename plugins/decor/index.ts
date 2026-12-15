@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native } = equicord;
 
 const DEFAULT_BASE_URL = "https://decor.fieryflames.dev";
@@ -508,7 +510,7 @@ definePlugin({
     name: "Decor",
     description: "Create and use your own custom avatar decorations, or pick your favorite from the presets.",
     tags: ["Appearance", "Customisation"],
-    authors: [{ name: "Fiery", id: "890228870559698955" }],
+    authors: [Devs.FieryFlames],
     settings,
 
     async start() {

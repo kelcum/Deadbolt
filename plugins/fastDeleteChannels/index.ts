@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native } = equicord;
 
 const VALID_KEYCODES = new Set([
@@ -68,7 +70,7 @@ definePlugin({
     name: "FastDeleteChannels",
     description: "Adds a trash icon to delete channels",
     tags: ["Servers", "Utility"],
-    authors: [{ name: "thororen", id: "848339671629299742" }],
+    authors: [Devs.thororen],
     settings,
 
     start() {

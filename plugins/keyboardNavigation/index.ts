@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage } = equicord;
 
 const HOTKEY_KEY = "hotkey";
@@ -55,6 +57,6 @@ definePlugin({
     name: "KeyboardNavigation",
     description: "Allows you to navigate the UI with a keyboard.",
     tags: ["Accessibility", "Shortcuts"],
-    authors: [{ name: "Ethan", id: "721717126523781240" }],
+    authors: [Devs.Ethan],
     settings,
 });

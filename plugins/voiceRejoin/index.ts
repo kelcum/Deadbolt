@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage, stores, gateway } = equicord;
 
 const STORAGE_KEY = "lastVoiceSession";
@@ -101,10 +103,7 @@ function shouldSkipEmpty(session: SavedSession): boolean {
 definePlugin({
     name: "VoiceRejoin",
     description: "Rejoins DM/Server call automatically when restarting Discord.",
-    authors: [
-        { name: "omaw", id: "1155026301791514655" },
-        { name: "Key", id: "1230319937155760131" },
-    ],
+    authors: [EquicordDevs.omaw, EquicordDevs.keircn],
     tags: ["Servers", "Utility", "Voice"],
     settings,
 

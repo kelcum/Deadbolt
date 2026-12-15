@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { EquicordDevs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, native } = equicord;
 
@@ -80,7 +81,7 @@ definePlugin({
     name: "DecodeBase64",
     description: "Decode base64 content of any message and copy the decoded content.",
     tags: ["Appearance", "Customisation", "Chat"],
-    authors: [{ name: "ThePirateStoner", id: "1196220620376121381" }],
+    authors: [EquicordDevs.ThePirateStoner],
     settings,
 
     start() {

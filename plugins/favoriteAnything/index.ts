@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, dataStore, ui, RestAPI, native } = equicord;
 
@@ -265,10 +266,7 @@ definePlugin({
     name: "FavoriteAnything",
     description: "Save expressions and media in the expression picker.",
     tags: ["Chat", "Media", "Utility"],
-    authors: [
-        { name: "Davri", id: "457579346282938368" },
-        { name: "nin0dev", id: "1395533040914141235" },
-    ],
+    authors: [Devs.Davri, Devs.nin0dev],
     settings,
 
     async start() {

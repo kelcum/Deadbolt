@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores, RestAPI, native } = equicord;
 
 const sedRegex =
@@ -60,11 +62,7 @@ function getLastOwnMessage(channelId: string): LastOwnMessage | undefined {
 definePlugin({
     name: "SedEnhanced",
     description: "Expands on Discord's rudimentary `sed` support.",
-    authors: [
-        { name: "dawn", id: "604653220341743618" },
-        { name: "Willow", id: "965933914092888074" },
-        { name: "kat", id: "665120188047556609" },
-    ],
+    authors: [EquicordDevs.dawn, EquicordDevs.Willow, EquicordDevs.kat],
     tags: ["Chat"],
     settings,
 

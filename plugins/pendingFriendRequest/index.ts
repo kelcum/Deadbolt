@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin, RestAPI, native, stores, ui } = equicord;
 
 const OUTGOING_REQUEST = 4;
@@ -70,7 +72,7 @@ function updateRelationship(r: { id?: string; type?: number; user?: { username?:
 definePlugin({
     name: "CancelFriendRequest",
     description: "Adds a way to cancel outgoing friend requests from profiles.",
-    authors: [{ name: "omaw", id: "1155026301791514655" }],
+    authors: [EquicordDevs.omaw],
     tags: ["Utility"],
 
     start() {

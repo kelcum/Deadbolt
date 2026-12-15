@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores, audio } = equicord;
 
 const SILENT_FLAG = 1 << 12;
@@ -67,7 +69,7 @@ function hydrateFromStores(): void {
 definePlugin({
     name: "OnePingPerDM",
     description: "If unread messages are sent by a user in DMs multiple times, you'll only receive one audio ping. Read the messages to reset the limit",
-    authors: [{ name: "ProffDea", id: "609329952180928513" }],
+    authors: [Devs.ProffDea],
     tags: ["Notifications", "Customisation"],
     settings,
 

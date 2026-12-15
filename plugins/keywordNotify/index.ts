@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage, stores, native, notifications } = equicord;
 
 type ListType = "BlackList" | "Whitelist";
@@ -516,11 +518,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "KeywordNotify",
     description: "Sends a notification if a given message matches certain keywords or regexes",
-    authors: [
-        { name: "camila314", id: "738592270617542716" },
-        { name: "x3rt", id: "131602100332396544" },
-        { name: "benjas333", id: "456577284464443394" },
-    ],
+    authors: [EquicordDevs.camila314, EquicordDevs.x3rt, EquicordDevs.benjas333],
     tags: ["Chat", "Notifications"],
     settings,
 

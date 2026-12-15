@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, messages, stores, RestAPI, native, storage } = equicord;
 
 const settings = definePluginSettings({
@@ -616,20 +618,7 @@ const coreCommands: Equicord.SlashCommand[] = [
 definePlugin({
     name: "MoreCommands",
     description: "Adds various fun and useful commands",
-    authors: [
-        { name: "ArjixWasTaken", id: "674710789138939916" },
-        { name: "Amy", id: "603229858612510720" },
-        { name: "Samu", id: "702973430449832038" },
-        { name: "zyqunix", id: "1201415921802170388" },
-        { name: "Shady Goat", id: "376079696489742338" },
-        { name: "thororen", id: "848339671629299742" },
-        { name: "Korbo", id: "455856406420258827" },
-        { name: "verticalsync.", id: "1280505961546649633" },
-        { name: "Samwich", id: "976176454511509554" },
-        { name: "Fafa", id: "428188716641812481" },
-        { name: "Jacob.Tm", id: "302872992097107991" },
-        { name: "voidbbg", id: "117126234588184582" },
-    ],
+    authors: [Devs.Arjix, Devs.amy, Devs.Samu, EquicordDevs.zyqunix, EquicordDevs.ShadyGoat, Devs.thororen, Devs.Korbo, Devs.nyx, Devs.Samwich, EquicordDevs.Fafa, Devs.JacobTm, EquicordDevs.voidbbg],
     tags: ["Commands", "Fun", "Shortcuts"],
     settings,
     commands: [...coreCommands, ...kaomojiCommands],

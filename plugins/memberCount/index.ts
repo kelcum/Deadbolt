@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, stores } = equicord;
 
 const settings = definePluginSettings({
@@ -142,11 +144,7 @@ definePlugin({
     name: "MemberCount",
     description: "Shows the number of online members, total members, and users in voice channels on the server - in the member list and tooltip.",
     tags: ["Servers", "Utility"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "Commandtechno", id: "296776625432035328" },
-        { name: "Apexo", id: "228548952687902720" },
-    ],
+    authors: [Devs.Ven, Devs.Commandtechno, Devs.Apexo],
     settings,
 
     start() {

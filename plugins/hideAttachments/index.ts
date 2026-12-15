@@ -1,4 +1,5 @@
 import { getContextMessage, getRestMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { definePlugin, dataStore, ui, messages, native, stores } = equicord;
 
@@ -178,10 +179,7 @@ definePlugin({
     name: "HideMedia",
     description: "Hide attachments and embeds for individual messages via hover button",
     tags: ["Chat", "Appearance"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "c0nnorgg", id: "1088882977985003620" },
-    ],
+    authors: [Devs.Ven, Devs.c0nnorgg],
 
     async start() {
         active = true;

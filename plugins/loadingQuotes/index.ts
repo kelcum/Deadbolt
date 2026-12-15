@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -32,10 +34,6 @@ definePlugin({
     name: "LoadingQuotes",
     description: "Replace Discords loading quotes",
     tags: ["Appearance", "Fun", "Customisation"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "KraXen72", id: "379304073515499530" },
-        { name: "UlyssesZhan", id: "586808226058862623" },
-    ],
+    authors: [Devs.Ven, Devs.KraXen72, Devs.UlyssesZhan],
     settings,
 });

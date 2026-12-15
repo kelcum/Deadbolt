@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const {
     OptionType,
     definePlugin,
@@ -100,6 +102,6 @@ definePlugin({
     name: "ThemeLibrary",
     description: "A library of themes for Vencord.",
     tags: ["Appearance", "Customisation"],
-    authors: [{ name: "Fafa", id: "428188716641812481" }],
+    authors: [EquicordDevs.Fafa],
     settings,
 });

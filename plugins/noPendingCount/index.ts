@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const PREMIUM_OFFER_URL_RE = /^\/users\/@me\/billing\/(?:user-)?(?:trial-|discount-)?offers?(?:\/|\?|$)/;
@@ -34,7 +36,7 @@ function clearMessageRequestFlag(ch: Record<string, any>): boolean {
 definePlugin({
     name: "NoPendingCount",
     description: "Removes the ping count of incoming friend requests, message requests, and nitro offers.",
-    authors: [{ name: "amia", id: "142007603549962240" }],
+    authors: [Devs.amia],
     tags: ["Notifications", "Appearance"],
     settings,
 

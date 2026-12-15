@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -12,9 +14,6 @@ definePlugin({
     name: "Equissant",
     description: "Crossant every specified amount of clicks :trolley:",
     tags: ["Fun"],
-    authors: [
-        { name: "SomeAspy", id: "516750892372852754" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [Devs.SomeAspy, Devs.thororen],
     settings,
 });

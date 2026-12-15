@@ -1,4 +1,5 @@
 import { getContextMessage } from "./messageContext";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, migratePluginSettings, ui, stores, RestAPI, native } = equicord;
 
@@ -238,12 +239,7 @@ definePlugin({
     name: "ViewRaw",
     description: "Copy and view the raw content/data of any message, channel or guild",
     tags: ["Chat", "Developers"],
-    authors: [
-        { name: "King Fish", id: "499400512559382538" },
-        { name: "V", id: "343383572805058560" },
-        { name: "rad", id: "610945092504780823" },
-        { name: "lillith <3", id: "799319081723232267" },
-    ],
+    authors: [Devs.KingFish, Devs.Ven, Devs.rad, Devs.ImLvna],
     settings,
 
     start() {

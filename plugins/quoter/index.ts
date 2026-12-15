@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -41,11 +43,6 @@ definePlugin({
     name: "Quoter",
     description: "Adds the ability to create an inspirational quote image from a message.",
     tags: ["Chat"],
-    authors: [
-        { name: "Samwich", id: "976176454511509554" },
-        { name: "thororen", id: "848339671629299742" },
-        { name: "neoarz", id: "218675193592283137" },
-        { name: "prism", id: "390884143749136386" },
-    ],
+    authors: [Devs.Samwich, Devs.thororen, EquicordDevs.neoarz, Devs.prism],
     settings,
 });

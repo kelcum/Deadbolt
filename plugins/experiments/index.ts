@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores } = equicord;
 
 const settings = definePluginSettings({
@@ -13,13 +15,7 @@ definePlugin({
     name: "Experiments",
     description: "Enable Access to Experiments & other dev-only features in Discord!",
     tags: ["Developers", "Utility"],
-    authors: [
-        { name: "Megumin", id: "545581357812678656" },
-        { name: "V", id: "343383572805058560" },
-        { name: "Nickyux", id: "427146305651998721" },
-        { name: "BanTheNons", id: "460478012794863637" },
-        { name: "Nuckyz", id: "235834946571337729" },
-    ],
+    authors: [Devs.Megu, Devs.Ven, Devs.Nickyux, Devs.BanTheNons, Devs.Nuckyz],
     settings,
 
     gatewayBefore: {

@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, styles, native } = equicord;
 
 const STYLE_ID = "font-loader-google";
@@ -245,7 +247,7 @@ definePlugin({
     name: "FontLoader",
     description: "Loads any font from Google Fonts",
     tags: ["Appearance", "Customisation"],
-    authors: [{ name: "vMohammad", id: "840854894881538079" }],
+    authors: [EquicordDevs.vmohammad],
     settings,
 
     start() {

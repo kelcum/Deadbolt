@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -48,9 +50,6 @@ definePlugin({
     name: "Snowfall",
     description: "Let it snow on Discord",
     tags: ["Appearance"],
-    authors: [
-        { name: "ZcraftElite", id: "926788037785047050" },
-        { name: "square", id: "219363409097916416" },
-    ],
+    authors: [EquicordDevs.ZcraftElite, EquicordDevs.square],
     settings,
 });

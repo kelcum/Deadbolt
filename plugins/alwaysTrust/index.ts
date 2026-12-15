@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -29,10 +31,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "AlwaysTrust",
     description: "Removes the annoying untrusted domain and suspicious file popup",
-    authors: [
-        { name: "zt", id: "289556910426816513" },
-        { name: "trey", id: "354427199023218689" },
-    ],
+    authors: [Devs.zt, Devs.Trwy],
     tags: ["Utility"],
     settings,
 });

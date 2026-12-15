@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 
 const { OptionType, definePlugin, definePluginSettings, audio, styles } = equicord;
 
@@ -52,7 +54,7 @@ definePlugin({
     name: "MediaPlaybackSpeed",
     description: "Allows changing the (default) playback speed of media embeds",
     tags: ["Chat", "Media"],
-    authors: [{ name: "D3SOX", id: "201052085641281538" }],
+    authors: [Devs.D3SOX],
     settings,
 
     audioProcessor(data) {

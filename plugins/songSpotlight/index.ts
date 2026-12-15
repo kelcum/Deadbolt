@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, audio, storage, ui, stores, native } = equicord;
 
 const SONGS_KEY = "songs";
@@ -478,7 +480,7 @@ definePlugin({
     name: "SongSpotlight",
     description: "Show off songs on your profile",
     tags: ["Appearance", "Media"],
-    authors: [{ name: "Nexpid", id: "853550207039832084" }],
+    authors: [EquicordDevs.nexpid],
     settings,
 
     start() {

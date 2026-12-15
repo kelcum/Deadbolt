@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, dataStore, commands, native, ui, badges, stores, Settings } = equicord;
 
 const KNOWN_KEY = "NewPluginsManager_knownPlugins";
@@ -105,7 +107,7 @@ definePlugin({
     name: "NewPluginsManager",
     description: "Utility that notifies you when new plugins are added to Equicord",
     tags: ["Utility"],
-    authors: [{ name: "Sqaaakoi", id: "259558259491340288" }],
+    authors: [Devs.Sqaaakoi],
     enabledByDefault: true,
 
     start() {

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native, notifications } = equicord;
 
 const STORE_KEY = "timezones-local-map";
@@ -475,10 +477,7 @@ definePlugin({
     name: "Timezones",
     description: "Shows the local time of users in profiles and message headers",
     tags: ["Appearance", "Chat", "Utility"],
-    authors: [
-        { name: "Syncxv", id: "549244932213309442" },
-        { name: "creations", id: "209830981060788225" },
-    ],
+    authors: [Devs.Aria, Devs.creations],
     settings,
 
     async start() {

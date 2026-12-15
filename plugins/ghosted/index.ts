@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native } = equicord;
 
 const STORE_KEY = "Ghosted_unansweredDms";
@@ -289,12 +291,7 @@ definePlugin({
     name: "Ghosted",
     description: "A cute ghost will appear if you don't answer their DMs",
     tags: ["Chat", "Utility"],
-    authors: [
-        { name: "Vei", id: "239414094799699968" },
-        { name: "sadan", id: "521819891141967883" },
-        { name: "justjxke", id: "852558183087472640" },
-        { name: "i am me", id: "984392761929256980" },
-    ],
+    authors: [EquicordDevs.vei, Devs.sadan, EquicordDevs.justjxke, Devs.iamme],
     settings,
 
     async start() {

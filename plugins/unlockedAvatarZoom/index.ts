@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -13,6 +15,6 @@ definePlugin({
     name: "UnlockedAvatarZoom",
     description: "Allows you to zoom in further in the image crop tool when changing your avatar",
     tags: ["Media", "Utility"],
-    authors: [{ name: "nakoyasha", id: "222069018507345921" }],
+    authors: [Devs.nakoyasha],
     settings,
 });

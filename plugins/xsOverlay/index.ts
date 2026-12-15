@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores, localSocket, log } = equicord;
 
 const settings = definePluginSettings({
@@ -321,7 +323,7 @@ definePlugin({
     name: "XSOverlay",
     description: "Forwards discord notifications to XSOverlay, for easy viewing in VR",
     tags: ["Notifications"],
-    authors: [{ name: "nyako", id: "118437263754395652" }],
+    authors: [Devs.Nyako],
     settings,
     start() { active = true; },
     stop() {

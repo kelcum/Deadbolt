@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -11,10 +13,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "WriteUpperCase",
     description: "Changes the first Letter of each Sentence in Message Inputs to Uppercase",
-    authors: [
-        { name: "Samwich", id: "976176454511509554" },
-        { name: "krystalskullofficial", id: "929208515883569182" },
-    ],
+    authors: [Devs.Samwich, EquicordDevs.KrystalSkull],
     tags: ["Appearance", "Customisation", "Chat"],
     settings,
 

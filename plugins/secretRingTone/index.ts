@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -13,11 +15,7 @@ definePlugin({
     name: "SecretRingToneEnabler",
     description: "Always play the secret version of the discord ringtone (except during special ringtone events)",
     tags: ["Notifications", "Fun"],
-    authors: [
-        { name: "Andrew-DLO", id: "434135504792059917" },
-        { name: "Fiery", id: "890228870559698955" },
-        { name: "RamziAH", id: "1279957227612147747" },
-    ],
+    authors: [Devs.AndrewDLO, Devs.FieryFlames, Devs.RamziAH],
     settings,
 
     audioProcessor(data) {

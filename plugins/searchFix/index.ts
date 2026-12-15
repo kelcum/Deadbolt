@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin, native } = equicord;
 
 let guardedCount = 0;
@@ -6,7 +8,7 @@ definePlugin({
     name: "SearchFix",
     description: 'Fixes the annoying "We dropped the magnifying glass!" error.',
     tags: ["Utility"],
-    authors: [{ name: "Jaxx", id: "901016640253227059" }],
+    authors: [EquicordDevs.Jaxx],
 
     stop() {
         guardedCount = 0;

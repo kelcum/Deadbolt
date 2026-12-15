@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, styles, dataStore, native } = equicord;
 
 const SHIKI_REPO = "shikijs/textmate-grammars-themes";
@@ -252,7 +254,7 @@ definePlugin({
     name: "ShikiCodeblocks",
     description: "Brings vscode-style codeblocks into Discord, powered by Shiki",
     tags: ["Appearance", "Chat", "Customisation"],
-    authors: [{ name: "Vap0r1ze", id: "454072114492866560" }],
+    authors: [Devs.Vap],
     settings,
 
     start() {

@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { EquicordDevs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, messages, native, stores } = equicord;
 
@@ -76,7 +77,7 @@ definePlugin({
     name: "HideMessages",
     description: "Temporarily hide messages and DMs until you restart.",
     tags: ["Chat", "Utility"],
-    authors: [{ name: "yash", id: "889150838658977874" }],
+    authors: [EquicordDevs.yash],
     settings,
 
     start() {

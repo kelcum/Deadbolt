@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 
 const { OptionType, definePlugin, definePluginSettings, styles } = equicord;
 
@@ -46,7 +48,7 @@ definePlugin({
     name: "MessageLinkTooltip",
     description: "Adds a tooltip with a message preview when hovering over message links, replies, and forwarded messages.",
     tags: ["Appearance", "Chat"],
-    authors: [{ name: "Kyuuhachi", id: "236588665420251137" }],
+    authors: [Devs.Kyuuhachi],
     settings,
 
     start() {

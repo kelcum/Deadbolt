@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, ui, stores, native } = equicord;
 
 const cleanups: (() => void)[] = [];
@@ -81,7 +83,7 @@ definePlugin({
     name: "MutualGroupDMs",
     description: "Shows mutual group dms in profiles",
     tags: ["Friends", "Appearance"],
-    authors: [{ name: "amia", id: "142007603549962240" }],
+    authors: [Devs.amia],
 
     start() {
         cleanups.push(

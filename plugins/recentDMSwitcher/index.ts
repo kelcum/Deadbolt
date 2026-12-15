@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, stores, native } = equicord;
 
 const STORAGE_KEY = "RDMSwitch_history";
@@ -101,7 +103,7 @@ definePlugin({
     name: "RecentDMSwitcher",
     description: "Ctrl+Tab between most recently used DMs (Ctrl+Shift+Tab reverse)",
     tags: ["Chat", "Utility"],
-    authors: [{ name: "mmeta", id: "297075664530440192" }],
+    authors: [EquicordDevs.mmeta],
     settings,
 
     async start() {

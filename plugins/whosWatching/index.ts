@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -13,9 +15,6 @@ definePlugin({
     name: "WhosWatching",
     description: "Hover over the screenshare icon to view what users are watching your stream",
     tags: ["Activity"],
-    authors: [
-        { name: "fres", id: "843448897737064448" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [EquicordDevs.Fres, Devs.thororen],
     settings,
 });

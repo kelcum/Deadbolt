@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage } = equicord;
 
 const LEVELS_KEY = "allowLevel";
@@ -124,10 +126,7 @@ definePlugin({
     name: "ConsoleJanitor",
     description: "Disables annoying console messages/errors",
     tags: ["Developers", "Console", "Utility"],
-    authors: [
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "sadan", id: "521819891141967883" },
-    ],
+    authors: [Devs.Nuckyz, Devs.sadan],
     settings,
 
     start() {

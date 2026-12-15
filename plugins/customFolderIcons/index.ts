@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, ui, userSettings, native, styles } = equicord;
 
 interface FolderIconEntry {
@@ -97,7 +99,7 @@ definePlugin({
     name: "CustomFolderIcons",
     description: "Customize folder icons with any png",
     tags: ["Appearance", "Customisation", "Organisation"],
-    authors: [{ name: "sadan", id: "521819891141967883" }],
+    authors: [Devs.sadan],
     settings,
 
     async start() {

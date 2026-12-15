@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, stores, native } = equicord;
 
 const settings = definePluginSettings({
@@ -144,10 +146,7 @@ definePlugin({
     name: "CopyEmojiMarkdown",
     description: "Allows you to copy emojis as formatted string (<:blobcatcozy:1026533070955872337>)",
     tags: ["Emotes", "Utility"],
-    authors: [
-        { name: "Happy enderman", id: "1083437693347827764" },
-        { name: "Vishnya", id: "282541644484575233" },
-    ],
+    authors: [Devs.HappyEnderman, Devs.Vishnya],
     settings,
 
     start() {

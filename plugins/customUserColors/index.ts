@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, ui, stores, native } = equicord;
 
 const DATASTORE_KEY = "equicord-customcolors";
@@ -78,7 +80,7 @@ definePlugin({
     name: "CustomUserColors",
     description: "Lets you add a custom color to any user, anywhere! Highly recommend to use with typingTweaks and roleColorEverywhere",
     tags: ["Appearance", "Customisation", "Chat"],
-    authors: [{ name: "mochie", id: "1043599230247374869" }],
+    authors: [EquicordDevs.mochienya],
     settings,
 
     async start() {

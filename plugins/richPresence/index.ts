@@ -1,4 +1,5 @@
 import { md5Hex } from "./md5";
+import { Devs, EquicordDevs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, gateway, localSocket, stores, native, log } = equicord;
 
@@ -1171,19 +1172,7 @@ definePlugin({
     name: "RichPresence",
     description: "Unified rich presence hub for AudioBookShelf, osu!, stats.fm, Jellyfin, Plex, Navidrome, and Gensokyo Radio.",
     tags: ["Activity"],
-    authors: [
-        { name: "vMohammad", id: "840854894881538079" },
-        { name: "AutumnVN", id: "393694671383166998" },
-        { name: "Crxa", id: "711604934201704469" },
-        { name: "SerStars", id: "861631850681729045" },
-        { name: "ZcraftElite", id: "926788037785047050" },
-        { name: "qouesm", id: "130388483494641664" },
-        { name: "RyanCaoDev", id: "952235800110694471" },
-        { name: "Prince527", id: "364105797162237952" },
-        { name: "creations", id: "209830981060788225" },
-        { name: "Star123451", id: "1037526188039618560" },
-        { name: "dev0xz02", id: "1135547862533550141" },
-    ],
+    authors: [EquicordDevs.vmohammad, Devs.AutumnVN, EquicordDevs.Crxa, Devs.SerStars, EquicordDevs.ZcraftElite, EquicordDevs.qouesm, Devs.RyanCaoDev, EquicordDevs.Prince527, Devs.creations, EquicordDevs.Star123451, EquicordDevs.dev0xz02],
     settings,
 
     start() {

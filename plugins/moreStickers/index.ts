@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, native, storage, files } = equicord;
 
 type PackKind = "sticker" | "emoji";
@@ -369,10 +371,7 @@ definePlugin({
     name: "MoreStickers",
     description: "Adds sticker packs from other social media platforms. (e.g. LINE)",
     tags: ["Chat", "Emotes", "Media"],
-    authors: [
-        { name: "Leko", id: "108153734541942784" },
-        { name: "ArjixWasTaken", id: "674710789138939916" },
-    ],
+    authors: [EquicordDevs.Leko, Devs.Arjix],
     settings,
 
     start() {

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, styles } = equicord;
 
 const STYLE_ID = "no-role-headers";
@@ -16,7 +18,7 @@ definePlugin({
     name: "NoRoleHeaders",
     description: "We are all equal!! Removes the role headers in the member list.",
     tags: ["Appearance", "Fun", "Roles"],
-    authors: [{ name: "Samwich", id: "976176454511509554" }],
+    authors: [Devs.Samwich],
 
     start() {
         removeStyle = styles.register(STYLE_ID, STYLE_CSS);

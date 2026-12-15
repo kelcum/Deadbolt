@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -32,6 +34,6 @@ definePlugin({
     name: "StreamingCodecDisabler",
     description: "Disable video codecs of your choice for streaming and cameras.",
     tags: ["Utility", "Voice"],
-    authors: [{ name: "davidkra230", id: "652699312631054356" }],
+    authors: [EquicordDevs.davidkra230],
     settings,
 });

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, migrateSettingsFromPlugin, native, storage, stores } = equicord;
 
 const VOICE_KEY = "selectedVoice";
@@ -225,7 +227,7 @@ migrateSettingsFromPlugin("VcNarrator", "VcNarratorCustom", "enabled");
 definePlugin({
     name: "VcNarrator",
     description: "Announces when users join, leave, or move voice channels via narrator",
-    authors: [{ name: "V", id: "343383572805058560" }],
+    authors: [Devs.Ven],
     tags: ["Voice", "Accessibility"],
     settings,
 

@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 
 const { OptionType, definePlugin, definePluginSettings, storage } = equicord;
 
@@ -130,14 +132,6 @@ definePlugin({
     name: "MoreUserTags",
     description: "Adds tags for webhooks and moderative roles (owner, admin, etc.)",
     tags: ["Appearance", "Chat"],
-    authors: [
-        { name: "Cynosphere", id: "150745989836308480" },
-        { name: "sunnie", id: "406028027768733696" },
-        { name: "RyanCaoDev", id: "952235800110694471" },
-        { name: "LordElias", id: "319460781567639554" },
-        { name: "AutumnVN", id: "393694671383166998" },
-        { name: "Hen", id: "279266228151779329" },
-        { name: "meowabyte", id: "105170831130234880" },
-    ],
+    authors: [Devs.Cyn, Devs.TheSun, Devs.RyanCaoDev, Devs.LordElias, Devs.AutumnVN, EquicordDevs.Hen, EquicordDevs.meowabyte],
     settings,
 });

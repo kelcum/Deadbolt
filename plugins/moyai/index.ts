@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, audio, stores } = equicord;
 
 const MOYAI = "🗿";
@@ -89,10 +91,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "Moyai",
     description: "Plays a 🗿 sound effect whenever a moyai emoji is sent, reacted, or used as a voice effect in your current channel.",
-    authors: [
-        { name: "Megumin", id: "545581357812678656" },
-        { name: "Nuckyz", id: "235834946571337729" },
-    ],
+    authors: [Devs.Megu, Devs.Nuckyz],
     tags: ["Fun"],
     settings,
 

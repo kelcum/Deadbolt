@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, stores, gateway } = equicord;
 
 let trackedVoiceChannelId: string | null = null;
@@ -29,7 +31,7 @@ definePlugin({
     name: "DisableCallIdle",
     description: "Disables automatically getting kicked from a DM voice call after 3 minutes and being moved to an AFK voice channel.",
     tags: ["Voice", "Utility"],
-    authors: [{ name: "Nuckyz", id: "235834946571337729" }],
+    authors: [Devs.Nuckyz],
 
     start() {
         const me = stores.me();

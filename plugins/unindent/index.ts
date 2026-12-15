@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin } = equicord;
 
 function unindentContent(content: string): string {
@@ -27,7 +29,7 @@ function unindentIncoming(message: Record<string, any>) {
 definePlugin({
     name: "Unindent",
     description: "Trims leading indentation from codeblocks",
-    authors: [{ name: "V", id: "343383572805058560" }],
+    authors: [Devs.Ven],
     tags: ["Chat", "Utility"],
     gatewayBefore: {
         MESSAGE_CREATE: unindentIncoming,

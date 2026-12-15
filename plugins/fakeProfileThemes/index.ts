@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -16,9 +18,6 @@ definePlugin({
     name: "FakeProfileThemes",
     description: "Allows profile theming by hiding the colors in your bio thanks to invisible 3y3 encoding",
     tags: ["Appearance", "Customisation"],
-    authors: [
-        { name: "Alyxia Sother", id: "952185386350829688" },
-        { name: "Remty", id: "335055032204656642" },
-    ],
+    authors: [Devs.Alyxia, Devs.Remty],
     settings,
 });

@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui } = equicord;
 
 const SUPPRESS_NOTIFICATIONS = 1 << 12; // 4096
@@ -69,11 +71,7 @@ function consumeSilentFlag(channelId: string): number {
 definePlugin({
     name: "SilentMessageToggle",
     description: "Adds a button to the chat bar to toggle sending a silent message.",
-    authors: [
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "CatNoir", id: "260371016348336128" },
-        { name: "Z1xus", id: "377450600797044746" },
-    ],
+    authors: [Devs.Nuckyz, Devs.CatNoir, EquicordDevs.Z1xus],
     tags: ["Chat", "Utility"],
     settings,
     start() {

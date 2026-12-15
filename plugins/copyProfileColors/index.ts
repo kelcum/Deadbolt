@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin, ui, stores, RestAPI, native } = equicord;
 
 interface ProfileResponse {
@@ -42,11 +44,7 @@ definePlugin({
     name: "CopyProfileColors",
     description: "A plugin to copy people's profile gradient colors to clipboard.",
     tags: ["Appearance", "Customisation"],
-    authors: [
-        { name: "Crxa", id: "711604934201704469" },
-        { name: "Cortex", id: "913205935319691335" },
-        { name: "gir0fa", id: "1282734265955520545" },
-    ],
+    authors: [EquicordDevs.Crxa, EquicordDevs.Cortex, EquicordDevs.Gir0fa],
 
     start() {
         for (const navId of ["user-context", "user-profile-actions"]) {

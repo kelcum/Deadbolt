@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin } = equicord;
 
 function altFromUrl(url: unknown): string | null {
@@ -65,7 +67,7 @@ function improveGifAlt(msg: Record<string, any>): boolean {
 definePlugin({
     name: "BetterGifAltText",
     description: "Change GIF alt text from simply being 'GIF' to containing the gif tags / filename",
-    authors: [{ name: "V", id: "343383572805058560" }],
+    authors: [Devs.Ven],
     tags: ["Media", "Accessibility", "Customisation"],
 
     gatewayBefore: {

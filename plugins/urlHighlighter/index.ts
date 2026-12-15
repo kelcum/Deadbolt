@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage } = equicord;
 
 interface PatternEntry {
@@ -165,7 +167,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "UrlHighlighter",
     description: "Highlights URLs in messages that match your patterns.",
-    authors: [{ name: "prism", id: "390884143749136386" }],
+    authors: [Devs.prism],
     tags: ["Appearance", "Customisation"],
     settings,
 

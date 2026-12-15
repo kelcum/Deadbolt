@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, storage, stores, ui, RestAPI, native } = equicord;
 
 interface VoiceLogEntry {
@@ -315,14 +317,7 @@ function recordGuild(g: Record<string, any>): void {
 definePlugin({
     name: "VoiceChannelLog",
     description: "Logs voice channel activity including joins, leaves, soundboard, mute, camera, screenshare, and more.",
-    authors: [
-        { name: "Sqaaakoi", id: "259558259491340288" },
-        { name: "thororen", id: "848339671629299742" },
-        { name: "verticalsync.", id: "1280505961546649633" },
-        { name: "Moxxie", id: "712653921692155965" },
-        { name: "fres", id: "843448897737064448" },
-        { name: "Amy", id: "603229858612510720" },
-    ],
+    authors: [Devs.Sqaaakoi, Devs.thororen, Devs.nyx, Devs.Moxxie, EquicordDevs.Fres, Devs.amy],
     tags: ["Servers", "Utility", "Voice"],
     settings,
 

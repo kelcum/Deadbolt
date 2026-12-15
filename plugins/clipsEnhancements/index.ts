@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, native, stores } = equicord;
 
 const settings = definePluginSettings({
@@ -68,11 +70,7 @@ definePlugin({
     name: "ClipsEnhancements",
     description: "Add more Clip FPS and duration options, custom clip length, RPC tagging and more",
     tags: ["Activity", "Media", "Utility"],
-    authors: [
-        { name: "niko", id: "341377368075796483" },
-        { name: "Joona", id: "297410829589020673" },
-        { name: "Key", id: "1230319937155760131" },
-    ],
+    authors: [Devs.niko, Devs.Joona, EquicordDevs.keircn],
     settings,
 
     onBeforeRestRequest(req) {

@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, native, messages, RestAPI } = equicord;
 
@@ -173,7 +174,7 @@ function openEncryptModal(channelId: string): void {
 definePlugin({
     name: "InvisibleChat",
     description: "Encrypt your Messages in a non-suspicious way!",
-    authors: [{ name: "Samm-Cheese", id: "372148345894076416" }],
+    authors: [Devs.SammCheese],
     tags: ["Chat"],
     settings,
 

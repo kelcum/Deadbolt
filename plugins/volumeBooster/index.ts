@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -14,9 +16,6 @@ definePlugin({
     name: "VolumeBooster",
     description: "Allows you to set the user and stream volume above the default maximum",
     tags: ["Voice", "Utility"],
-    authors: [
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "sadan", id: "521819891141967883" },
-    ],
+    authors: [Devs.Nuckyz, Devs.sadan],
     settings,
 });

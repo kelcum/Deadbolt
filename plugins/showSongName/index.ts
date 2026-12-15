@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin } = equicord;
 
 function rewriteActivities(activities: unknown): boolean {
@@ -32,7 +34,7 @@ function rewritePresenceList(presences: unknown): boolean {
 definePlugin({
     name: "ShowSongName",
     description: "Shows song name instead of artist for Spotify activity",
-    authors: [{ name: "prism", id: "390884143749136386" }],
+    authors: [Devs.prism],
     tags: ["Activity"],
 
     gatewayBefore: {

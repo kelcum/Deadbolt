@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -21,7 +23,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "MessageFetchTimer",
     description: "Shows how long it took to fetch messages for the current channel",
-    authors: [{ name: "GroupXyz", id: "950033410229944331" }],
+    authors: [EquicordDevs.GroupXyz],
     tags: ["Chat", "Utility"],
     settings,
 });

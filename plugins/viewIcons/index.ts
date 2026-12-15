@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, stores, RestAPI, native } = equicord;
 
 const settings = definePluginSettings({
@@ -147,12 +149,7 @@ definePlugin({
     name: "ViewIcons",
     description: "Makes avatars and banners in user profiles clickable, adds View Icon/Banner/Avatar Decoration entries in the user, server and group channel context menu.",
     tags: ["Media", "Servers", "Appearance"],
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "TheKodeToad", id: "706152404072267788" },
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "verticalsync.", id: "1280505961546649633" },
-    ],
+    authors: [Devs.Ven, Devs.TheKodeToad, Devs.Nuckyz, Devs.nyx],
     settings,
 
     start() {

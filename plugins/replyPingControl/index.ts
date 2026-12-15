@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, RestAPI, stores, log } = equicord;
 
 const settings = definePluginSettings({
@@ -69,11 +71,7 @@ function rememberOwnMessage(id: string) {
 definePlugin({
     name: "ReplyPingControl",
     description: "Control whether to always or never get pinged on message replies, with whitelist and blacklist features",
-    authors: [
-        { name: "ant0n", id: "145224646868860928" },
-        { name: "MrDiamond", id: "523338295644782592" },
-        { name: "Key", id: "1230319937155760131" },
-    ],
+    authors: [Devs.ant0n, EquicordDevs.MrDiamond, EquicordDevs.keircn],
     tags: ["Chat", "Notifications"],
     settings,
 

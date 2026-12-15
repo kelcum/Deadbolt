@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, styles } = equicord;
 
 const STORE_KEY = "SortFriendRequests_receivedAt";
@@ -46,10 +48,7 @@ definePlugin({
     name: "SortFriends",
     description: "Sorts friend requests by date of receipt",
     tags: ["Friends", "Organisation"],
-    authors: [
-        { name: "Megumin", id: "545581357812678656" },
-        { name: "gii", id: "156481332652802048" },
-    ],
+    authors: [Devs.Megu, EquicordDevs.CallMeGii],
     settings,
 
     async start() {

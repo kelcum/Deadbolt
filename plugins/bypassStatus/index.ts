@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, audio, definePlugin, definePluginSettings, native, notifications, stores, ui } = equicord;
 
 const SILENT_PING_FLAG = 1 << 12;
@@ -163,7 +165,7 @@ function toggleBypass(kind: "guild" | "channel" | "user", id: string | undefined
 definePlugin({
     name: "BypassStatus",
     description: "Still get notifications from specific sources when in do not disturb mode. Right-click on users/channels/guilds to set them to bypass do not disturb mode.",
-    authors: [{ name: "Inbestigator", id: "761777382041714690" }],
+    authors: [Devs.Inbestigator],
     tags: ["Activity", "Customisation", "Notifications", "Servers"],
     settings,
 

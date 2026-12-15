@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, migratePluginSetting, ui } = equicord;
 
 const BUTTON_ID = "hide-chat-buttons";
@@ -68,7 +70,7 @@ definePlugin({
     name: "HideChatButtons",
     description: "Able to hide the chat buttons",
     tags: ["Chat", "Utility"],
-    authors: [{ name: "i am me", id: "984392761929256980" }],
+    authors: [Devs.iamme],
     settings,
 
     start() {

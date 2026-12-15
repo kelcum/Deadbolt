@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -97,10 +99,7 @@ function matchCase(text: string, like: string) {
 definePlugin({
     name: "PolishWording",
     description: "Tweaks your messages to make them look nicer and have better grammar. See settings",
-    authors: [
-        { name: "Samwich", id: "976176454511509554" },
-        { name: "WKoA", id: "724416180097384498" },
-    ],
+    authors: [Devs.Samwich, EquicordDevs.WKoA],
     tags: ["Chat"],
     settings,
     onBeforeMessageSend(_, message) {

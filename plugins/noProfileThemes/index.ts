@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, stores } = equicord;
 
 let selfId: string | null = null;
@@ -88,7 +90,7 @@ function stripMessageThemes(msg: Record<string, any> | undefined): boolean {
 definePlugin({
     name: "NoProfileThemes",
     description: "Completely removes Nitro profile themes from everyone but yourself",
-    authors: [{ name: "TheKodeToad", id: "706152404072267788" }],
+    authors: [Devs.TheKodeToad],
     tags: ["Appearance"],
 
     start() {

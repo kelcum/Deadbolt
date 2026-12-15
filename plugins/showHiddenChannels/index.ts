@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, log, stores } = equicord;
 
 const VIEW_CHANNEL = 1n << 10n;
@@ -293,16 +295,7 @@ function patchGuild(g: Record<string, any>, selfId?: string, mergedMembers?: any
 definePlugin({
     name: "ShowHiddenChannels",
     description: "Shows hidden channels. Discord heavily limited this functionality. More info in the plugin settings.",
-    authors: [
-        { name: "BigDuck", id: "1024588272623681609" },
-        { name: "Average React Enjoyer", id: "1004904120056029256" },
-        { name: "D3SOX", id: "201052085641281538" },
-        { name: "V", id: "343383572805058560" },
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "Nickyux", id: "427146305651998721" },
-        { name: "rini", id: "0" },
-        { name: "Oggetto", id: "619203349954166804" },
-    ],
+    authors: [Devs.BigDuck, Devs.AverageReactEnjoyer, Devs.D3SOX, Devs.Ven, Devs.Nuckyz, Devs.Nickyux, Devs.Rini, EquicordDevs.Oggetto],
     tags: ["Servers", "Utility"],
     settings,
 

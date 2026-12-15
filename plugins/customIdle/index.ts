@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, gateway, notices, native } = equicord;
 
 const settings = definePluginSettings({
@@ -54,7 +56,7 @@ definePlugin({
     name: "CustomIdle",
     description: "Allows you to set the time before Discord goes idle (or disable auto-idle)",
     tags: ["Activity", "Customisation"],
-    authors: [{ name: "newwares", id: "421405303951851520" }],
+    authors: [Devs.newwares],
     settings,
 
     start() {

@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { definePlugin, RestAPI, ui, messages } = equicord;
 
@@ -8,10 +9,7 @@ let removeContextMenu: (() => void) | undefined;
 definePlugin({
     name: "UnsuppressEmbeds",
     description: "Allows you to unsuppress embeds in messages",
-    authors: [
-        { name: "rad", id: "610945092504780823" },
-        { name: "HypedDomi", id: "354191516979429376" },
-    ],
+    authors: [Devs.rad, Devs.HypedDomi],
     tags: ["Chat", "Utility"],
 
     start() {

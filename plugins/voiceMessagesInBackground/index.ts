@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { EquicordDevs } from "../shared/constants";
 
 const { definePlugin, stores, audio, ui, native } = equicord;
 
@@ -168,7 +169,7 @@ definePlugin({
     name: "VoiceMessagesInBackground",
     description: "Keeps voice messages playing across chats with a synchronized mini player.",
     tags: ["Voice", "Media", "Chat"],
-    authors: [{ name: "ELJoOker", id: "605894319408283678" }],
+    authors: [EquicordDevs.ELJoOker],
 
     start() {
         pluginRunning = true;

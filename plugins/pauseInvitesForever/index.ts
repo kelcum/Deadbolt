@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, RestAPI, native, stores, ui } = equicord;
 
 const channelToGuild = new Map<string, string>();
@@ -65,10 +67,7 @@ function setInvitesPaused(guildId: string, pause: boolean): void {
 definePlugin({
     name: "PauseInvitesForever",
     description: "Brings back the option to pause invites indefinitely that stupit Discord removed.",
-    authors: [
-        { name: "Dolfies", id: "852892297661906993" },
-        { name: "amia", id: "142007603549962240" },
-    ],
+    authors: [Devs.Dolfies, Devs.amia],
     tags: ["Servers"],
 
     start() {

@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs, EquicordDevs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, storage, ui, native } = equicord;
 
@@ -218,10 +219,7 @@ definePlugin({
     name: "VoiceMessageTranscriber",
     description: "On-device transcriptions for voice messages powered by Whisper",
     tags: ["Chat", "Media", "Utility", "Voice"],
-    authors: [
-        { name: "sunnie", id: "406028027768733696" },
-        { name: "_.tt", id: "497966466617049089" },
-    ],
+    authors: [Devs.TheSun, EquicordDevs.tt],
     settings,
 
     start() {

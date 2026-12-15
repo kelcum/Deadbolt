@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -51,10 +53,7 @@ const settings = definePluginSettings({
 definePlugin({
     name: "Streaks",
     description: "Shows a streak next to a user when you exchange DMs with them on consecutive days.",
-    authors: [
-        { name: "Moowi", id: "246128594756173824" },
-        { name: "thororen", id: "848339671629299742" },
-    ],
+    authors: [EquicordDevs.Moowi, Devs.thororen],
     tags: ["Friends", "Fun"],
     settings,
 });

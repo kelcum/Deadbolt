@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
@@ -13,6 +15,6 @@ definePlugin({
     name: "MarkdownTables",
     description: "Render GitHub-style markdown tables in Discord messages.",
     tags: ["Chat", "Appearance"],
-    authors: [{ name: "kiniyaku", id: "658209494609821699" }],
+    authors: [EquicordDevs.yafyx],
     settings,
 });

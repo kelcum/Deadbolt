@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, dataStore, gateway, stores, storage, native, RestAPI, ui, userSettings } = equicord;
 
 const enum ActivityType {
@@ -616,12 +618,7 @@ definePlugin({
     name: "CustomRPC",
     description: "Add a fully customisable Rich Presence (Game status) to your Discord profile",
     tags: ["Activity", "Customisation"],
-    authors: [
-        { name: "Captain", id: "347366054806159360" },
-        { name: "AutumnVN", id: "393694671383166998" },
-        { name: "nin0dev", id: "1395533040914141235" },
-        { name: "c0nnorgg", id: "1088882977985003620" },
-    ],
+    authors: [Devs.captain, Devs.AutumnVN, Devs.nin0dev, Devs.c0nnorgg],
     settings,
 
     async start() {

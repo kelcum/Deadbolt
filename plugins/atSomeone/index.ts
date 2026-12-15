@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, stores } = equicord;
 
 const channelGuild = new Map<string, string>();
@@ -104,7 +106,7 @@ function pickRandomUser(channelId: string): string | null {
 definePlugin({
     name: "AtSomeone",
     description: "Mention someone randomly",
-    authors: [{ name: "Joona", id: "297410829589020673" }],
+    authors: [Devs.Joona],
     tags: ["Chat", "Fun"],
 
     start() {

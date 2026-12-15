@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin } = equicord;
 
 const IS_GUILD_RESOURCE_CHANNEL = 1 << 7;
@@ -14,7 +16,7 @@ function unhideResource(ch: Record<string, any>): boolean {
 definePlugin({
     name: "ShowResourceChannels",
     description: "shows the channels hidden behind the server resources in the channel list",
-    authors: [{ name: "VillainsRule", id: "0" }],
+    authors: [EquicordDevs.VillainsRule],
     tags: ["Servers"],
 
     gatewayBefore: {

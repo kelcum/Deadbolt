@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin } = equicord;
 
 const DISCORD_LINK_RE = /(https?:\/\/)(?:ptb\.|canary\.)discord(?:app)?\.com(\/channels\/(?:\d+|@me)\/\d+(?:\/\d+)?)/gi;
@@ -9,7 +11,7 @@ function normalizeLinks(content: string): string {
 definePlugin({
     name: "NormalizeMessageLinks",
     description: "Strip canary/ptb from message links",
-    authors: [{ name: "bb010g", id: "72791153467990016" }],
+    authors: [Devs.bb010g],
     tags: ["Chat"],
 
     onBeforeMessageSend(_channelId, message) {

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, native } = equicord;
 
 const settings = definePluginSettings({
@@ -65,11 +67,7 @@ function parseTime(time: string) {
 definePlugin({
     name: "SendTimestamps",
     description: "Send timestamps easily via chat box button & text shortcuts. Read the extended description!",
-    authors: [
-        { name: "V", id: "343383572805058560" },
-        { name: "\\\\GGTyler\\\\", id: "143117463788191746" },
-        { name: "Grzesiek11", id: "368475654662127616" },
-    ],
+    authors: [Devs.Ven, Devs.Tyler, Devs.Grzesiek11],
     tags: ["Chat", "Commands"],
     settings,
 

@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, stores } = equicord;
 
 const settings = definePluginSettings({
@@ -32,10 +34,7 @@ definePlugin({
     name: "SpotifyCrack",
     description: "Free listen along, no auto-pausing in voice chat, and allows activity to continue playing when idling",
     tags: ["Media", "Utility", "Activity"],
-    authors: [
-        { name: "Cynosphere", id: "150745989836308480" },
-        { name: "Nuckyz", id: "235834946571337729" },
-    ],
+    authors: [Devs.Cyn, Devs.Nuckyz],
     settings,
 
     start() {

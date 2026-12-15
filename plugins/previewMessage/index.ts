@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, ui, native, stores, messages } = equicord;
 
 let removeBtn: (() => void) | undefined;
@@ -11,7 +13,7 @@ definePlugin({
     name: "PreviewMessage",
     description: "Lets you preview your message before sending it.",
     tags: ["Chat", "Utility"],
-    authors: [{ name: "Syncxv", id: "549244932213309442" }],
+    authors: [Devs.Aria],
 
     start() {
         removeBtn = ui.chatButtons.add("preview-message", {

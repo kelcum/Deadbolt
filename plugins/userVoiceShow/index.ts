@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs, EquicordDevs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, memberListDecorators, ui, stores, gateway, native } = equicord;
 
@@ -190,11 +191,7 @@ definePlugin({
     name: "UserVoiceShow",
     description: "Shows an indicator when a user is in a Voice Channel",
     tags: ["Voice", "Appearance", "Friends"],
-    authors: [
-        { name: "Nuckyz", id: "235834946571337729" },
-        { name: "LordElias", id: "319460781567639554" },
-        { name: "omaw", id: "1155026301791514655" },
-    ],
+    authors: [Devs.Nuckyz, Devs.LordElias, EquicordDevs.omaw],
     settings,
 
     start() {

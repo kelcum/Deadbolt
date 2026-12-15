@@ -1,4 +1,5 @@
 import { getContextMessage } from "../viewRaw/messageContext";
+import { Devs } from "../shared/constants";
 
 const { OptionType, definePlugin, definePluginSettings, ui, native, styles } = equicord;
 
@@ -88,7 +89,7 @@ definePlugin({
     name: "PictureInPicture",
     description: "Adds picture in picture to videos (next to the Download button)",
     tags: ["Media", "Utility"],
-    authors: [{ name: "Lumap", id: "585278686291427338" }],
+    authors: [Devs.Lumap],
     settings,
 
     start() {

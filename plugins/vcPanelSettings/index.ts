@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings } = equicord;
 
 const settings = definePluginSettings({
@@ -83,6 +85,6 @@ definePlugin({
     name: "VCPanelSettings",
     description: "Control voice settings right from the voice panel",
     tags: ["Utility", "Voice"],
-    authors: [{ name: "nin0dev", id: "1395533040914141235" }],
+    authors: [Devs.nin0dev],
     settings,
 });

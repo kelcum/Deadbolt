@@ -1,3 +1,5 @@
+import { Devs } from "../shared/constants";
+
 const { definePlugin, native } = equicord;
 
 const DOUBLE_PICK_WINDOW_MS = 10_000;
@@ -7,7 +9,7 @@ definePlugin({
     name: "StickerPaste",
     description: "Makes picking a sticker in the sticker picker insert it into the chatbox instead of instantly sending",
     tags: ["Emotes", "Chat"],
-    authors: [{ name: "Im_Banana", id: "635250116688871425" }],
+    authors: [Devs.ImBanana],
 
     stop() {
         stagedByChannel.clear();

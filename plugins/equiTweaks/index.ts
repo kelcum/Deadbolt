@@ -1,3 +1,5 @@
+import { Devs, EquicordDevs } from "../shared/constants";
+
 const { OptionType, definePlugin, definePluginSettings, ui, commands, messages, stores, RestAPI, native } = equicord;
 
 interface StandingMeta {
@@ -243,23 +245,7 @@ definePlugin({
     name: "EquiTweaks",
     description: "A collection of small tweaks and fixes for Discord.",
     tags: ["Appearance", "Commands", "Utility"],
-    authors: [
-        { name: "thororen", id: "848339671629299742" },
-        { name: "verticalsync.", id: "1280505961546649633" },
-        { name: "hs50", id: "1120045713867423835" },
-        { name: "Key", id: "1230319937155760131" },
-        { name: "SerStars", id: "861631850681729045" },
-        { name: "mja00", id: "108698087769260032" },
-        { name: "omaw", id: "1155026301791514655" },
-        { name: "Samwich", id: "976176454511509554" },
-        { name: "AutumnVN", id: "393694671383166998" },
-        { name: "August (auggeeo)", id: "594864203102158859" },
-        { name: "secp192k1", id: "477497542205243392" },
-        { name: "tie", id: "783087994419675201" },
-        { name: "ItzMeShadow999", id: "1065604516399026176" },
-        { name: "luqenov", id: "279448683672502274" },
-        { name: "lethied", id: "892246841016590386" },
-    ],
+    authors: [Devs.thororen, Devs.nyx, EquicordDevs.Naibuu, EquicordDevs.keircn, Devs.SerStars, EquicordDevs.mart, EquicordDevs.omaw, Devs.Samwich, Devs.AutumnVN, EquicordDevs.auggeeo, EquicordDevs.secp192k1, EquicordDevs.tie, EquicordDevs.itzmeshadow999, EquicordDevs.luqenov, EquicordDevs.lethied],
     settings,
 
     start() {

@@ -1,3 +1,5 @@
+import { EquicordDevs } from "../shared/constants";
+
 const { definePlugin, ui, stores, RestAPI, native, log } = equicord;
 
 const cleanups: (() => void)[] = [];
@@ -50,7 +52,7 @@ definePlugin({
     name: "LastActive",
     description: "A plugin to jump to last active message from yourself or another user in a channel/server.",
     tags: ["Chat", "Utility"],
-    authors: [{ name: "Crxa", id: "711604934201704469" }],
+    authors: [EquicordDevs.Crxa],
 
     start() {
         const onChannelClick = (event: Equicord.UiClickEvent) => {
