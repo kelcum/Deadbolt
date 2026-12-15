@@ -249,6 +249,27 @@ unsafe extern "C-unwind" fn on_dialog_press(
     }
 }
 
+// The mouse down, up and move listener Vecs. DISMISS's mouse_down is the drain after the first, the up Vec on Windows.
+fn pointer_vectors() -> Option<[usize; 3]> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    return super::surface_hooks::surface_input::POINTER
+        .get()
+        .map(|sites| [sites.down, sites.up, sites.movement]);
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    return super::surface_native_input::INPUT.get().map(|(sites, _)| {
+        let listeners = &sites.listeners;
+        [listeners.down, listeners.up, listeners.movement]
+    });
+    #[cfg(not(any(
+        all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    None
+}
+
 unsafe fn is_left_press_inside(event: *const [f32; 2], phase: u8, hitbox: *const u8) -> bool {
     if under_dialog(phase) {
         return false;
@@ -1272,7 +1293,13 @@ impl Gpui {
 
     /// Wraps a dialog's content so a press on the dialog, or beside it, does not reach what is painted under it.
     pub fn block_presses_behind(&self, body: Div) -> Div {
-        self.attach_mouse_down(self.child(self.stack(0.0), body), || [0; 3], &DIALOG_CALLBACK)
+        let div = self.attach_mouse_down(self.child(self.stack(0.0), body), || [0; 3], &DIALOG_CALLBACK);
+        let Some([down, ..]) =
+            pointer_vectors().filter(|[down, ..]| DISMISS.get().is_none_or(|dismiss| dismiss.0 != *down))
+        else {
+            return div;
+        };
+        self.attach_listener(div, down, [0; 3], &DIALOG_CALLBACK)
     }
 
     /// Attach a lightweight native GPUI left-click listener to `div` (no heavy Mana Button allocation).
@@ -1353,36 +1380,41 @@ impl Gpui {
     /// Call `handler` with `arg` and the X fraction of a left press on `div`, and of every move until the button is
     /// released.
     pub fn attach_slider(&self, div: Div, arg: &str, handler: fn(&str, f32, *mut c_void)) -> Div {
+        let Some([down, up, movement]) = pointer_vectors() else {
+            return div;
+        };
         let words = || {
             let [arg, len] = leaked_text::leak(arg);
             [handler as usize, arg, len]
         };
-        let mut div = self.attach_mouse_down(div, words, &SLIDE_DOWN_CALLBACK);
-        let (Some(&(mouse_down, _, _, _)), Some(&(_, interactivity_off))) = (DISMISS.get(), OVERLAY.get()) else {
+        let div = self.attach_listener(div, down, words(), &SLIDE_DOWN_CALLBACK);
+        let div = self.attach_listener(div, up, [0; 3], &SLIDE_UP_CALLBACK);
+        self.attach_listener(div, movement, words(), &SLIDE_MOVE_CALLBACK)
+    }
+
+    fn attach_listener(&self, mut div: Div, field: usize, words: [usize; 3], callback: &'static CallbackVtable) -> Div {
+        let Some(&(_, interactivity_off)) = OVERLAY.get() else {
             return div;
         };
-        // The mouse_up and mouse_move listener Vecs follow mouse_down, 1 and 3 Vecs on.
-        for (vecs, words, callback) in [(1, [0; 3], &SLIDE_UP_CALLBACK), (3, words(), &SLIDE_MOVE_CALLBACK)] {
-            // SAFETY: a fresh Div has empty listener Vecs, and gpui frees the boxed listener and its buffer with the
-            // host allocator. Every mouse listener takes the same six arguments.
-            unsafe {
-                let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
-                    transmute(CONTROLS.get().unwrap().builders.allocate);
-                let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
-                listener.write(words);
-                let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
-                boxed.write([listener as usize, callback as *const CallbackVtable as usize]);
-                let interactivity = div
-                    .0
-                    .as_mut_ptr()
-                    .add(interactivity_off)
-                    .cast::<*mut u8>()
-                    .read_unaligned();
-                interactivity
-                    .add(mouse_down + vecs * size_of::<[usize; 3]>())
-                    .cast::<[usize; 3]>()
-                    .write_unaligned([1, boxed as usize, 1]);
-            }
+        // SAFETY: a fresh Div has empty listener Vecs, and gpui frees the boxed listener and its buffer with the host
+        // allocator. Every mouse listener takes the same six arguments.
+        unsafe {
+            let allocate: extern "C" fn(usize, usize) -> *mut [usize; 3] =
+                transmute(CONTROLS.get().unwrap().builders.allocate);
+            let listener = allocate(size_of::<[usize; 3]>(), align_of::<usize>());
+            listener.write(words);
+            let boxed = allocate(size_of::<[usize; 2]>(), align_of::<usize>()).cast::<[usize; 2]>();
+            boxed.write([listener as usize, callback as *const CallbackVtable as usize]);
+            let interactivity = div
+                .0
+                .as_mut_ptr()
+                .add(interactivity_off)
+                .cast::<*mut u8>()
+                .read_unaligned();
+            interactivity
+                .add(field)
+                .cast::<[usize; 3]>()
+                .write_unaligned([1, boxed as usize, 1]);
         }
         div
     }
@@ -2091,6 +2123,7 @@ mod tests {
                 );
             }
         };
+        let _phases = DIALOG_PHASES.lock().unwrap_or_else(|err| err.into_inner());
         for (dialog, heard) in [(true, ""), (false, "card")] {
             CLICKED.lock().unwrap().clear();
             dispatch(&LEFT_CLICK_CALLBACK, 1);
@@ -2103,6 +2136,8 @@ mod tests {
     }
 
     static SLID: Mutex<Vec<(String, f32)>> = Mutex::new(Vec::new());
+    // Both tests set and clear the one dialog mark.
+    static DIALOG_PHASES: Mutex<()> = Mutex::new(());
 
     fn slide(arg: &str, fraction: f32, _: *mut c_void) {
         SLID.lock().unwrap().push((arg.to_owned(), fraction));
@@ -2117,9 +2152,9 @@ mod tests {
                 arg.len(),
             ]
         };
-        // Presses and moves on a 20 wide hitbox at `left`. The pressed MouseButton is at +0x10 and the held one of a
-        // move at +8, where Left is 2 and 5 is none.
-        let dispatch = |vtable: &CallbackVtable, listener: [usize; 3], x: f32, left: f32, held: u8| {
+        // Presses, releases and moves on a 20 wide hitbox at `left`. The pressed MouseButton is at +0x10 and the held
+        // one of a move at +8, where Left is 2 and 5 is none.
+        let call = |vtable: &CallbackVtable, listener: [usize; 3], x: f32, left: f32, held: u8, phase: u8| {
             let event = [
                 x,
                 10.0,
@@ -2143,13 +2178,19 @@ mod tests {
                 call(
                     &listener,
                     event.as_ptr().cast(),
-                    0,
+                    phase,
                     hitbox.as_ptr(),
                     core::ptr::null_mut(),
                     core::ptr::null_mut(),
                 );
             }
         };
+        // GPUI hands every mouse event to the down, up and move listeners in the capture phase, then in the bubble one.
+        let dispatch = |vtable: &CallbackVtable, listener: [usize; 3], x: f32, left: f32, held: u8| {
+            call(vtable, listener, x, left, held, 1);
+            call(vtable, listener, x, left, held, 0);
+        };
+        let _phases = DIALOG_PHASES.lock().unwrap_or_else(|err| err.into_inner());
         let (volume, speed) = (listener("volume"), listener("speed"));
         dispatch(&SLIDE_DOWN_CALLBACK, volume, 5.0, 0.0, 2);
         dispatch(&SLIDE_MOVE_CALLBACK, speed, 15.0, 0.0, 2);
@@ -2167,6 +2208,11 @@ mod tests {
         dispatch(&SLIDE_DOWN_CALLBACK, volume, 10.0, 0.0, 2);
         dispatch(&SLIDE_MOVE_CALLBACK, volume, 5.0, 0.0, 2);
         dispatch(&SLIDE_UP_CALLBACK, [0; 3], 10.0, 0.0, 5);
+        dispatch(&SLIDE_MOVE_CALLBACK, volume, 5.0, 0.0, 2);
+        // A press on a dialog drawn over the slider does not start a drag.
+        call(&SLIDE_DOWN_CALLBACK, volume, 10.0, 0.0, 2, 1);
+        call(&DIALOG_CALLBACK, [0; 3], 10.0, 0.0, 2, 0);
+        call(&SLIDE_DOWN_CALLBACK, volume, 10.0, 0.0, 2, 0);
         dispatch(&SLIDE_MOVE_CALLBACK, volume, 5.0, 0.0, 2);
         assert_eq!(
             *SLID.lock().unwrap(),

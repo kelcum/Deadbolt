@@ -18,7 +18,7 @@ use crate::utils::image::Image;
 type Listener = [usize; 2];
 const SLOT: usize = size_of::<usize>();
 const VECTOR: usize = 3 * SLOT;
-static POINTER: OnceLock<PointerSites> = OnceLock::new();
+pub(in crate::components::gpui) static POINTER: OnceLock<PointerSites> = OnceLock::new();
 static MOUSE_DISPATCH: AtomicUsize = AtomicUsize::new(0);
 static DOWN: super::super::CallbackVtable = super::super::CallbackVtable::new(mouse_down as *const c_void);
 static MOVE: super::super::CallbackVtable = super::super::CallbackVtable::new(mouse_move as *const c_void);
@@ -182,9 +182,10 @@ unsafe fn dispatch(
 }
 
 #[derive(Debug)]
-pub(super) struct PointerSites {
-    down: usize,
-    movement: usize,
+pub(in crate::components::gpui) struct PointerSites {
+    pub(in crate::components::gpui) down: usize,
+    pub(in crate::components::gpui) up: usize,
+    pub(in crate::components::gpui) movement: usize,
     exit: usize,
     grow: usize,
     event: MouseEventLayout,
@@ -338,7 +339,7 @@ pub(super) fn locate(image: &Image) -> Result<PointerSites, &'static str> {
         .collect();
     let [
         (down_at, base, down, drain, caller),
-        _,
+        (_, _, up, ..),
         _,
         (move_at, _, movement, ..),
         (exit_at, _, exit, ..),
@@ -370,6 +371,7 @@ pub(super) fn locate(image: &Image) -> Result<PointerSites, &'static str> {
         .ok_or("native mouse listener growth path not shared")?;
     Ok(PointerSites {
         down: *down,
+        up: *up,
         movement: *movement,
         exit: *exit,
         grow,
@@ -401,6 +403,7 @@ fn surface_pointer_append_preserves_native_entries_and_deduplicates_the_same_lis
     };
     let sites = PointerSites {
         down: 0,
+        up: 0,
         movement: 0,
         exit: 0,
         grow: grow as *const () as usize,

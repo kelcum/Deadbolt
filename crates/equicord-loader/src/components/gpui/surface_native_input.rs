@@ -19,6 +19,7 @@ const VECTOR: usize = 3 * SLOT;
 #[derive(Debug)]
 pub(super) struct Listeners {
     pub down: usize,
+    pub up: usize,
     pub movement: usize,
     pub exit: usize,
     pub grow: usize,
@@ -52,7 +53,7 @@ fn list_fields(
     let drains: Vec<_> = drains.take(6).collect();
     let &[
         (down_at, down, location),
-        (up_at, _, _),
+        (up_at, up, _),
         _,
         (move_at, movement, _),
         (exit_at, exit, _),
@@ -71,6 +72,7 @@ fn list_fields(
     let target = grow(down_at, up_at)?;
     (grow(move_at, exit_at) == Some(target) && grow(exit_at, next_at) == Some(target)).then_some(Listeners {
         down,
+        up,
         movement,
         exit,
         grow: target,
@@ -590,7 +592,7 @@ fn mouse_buttons(fields: BTreeSet<usize>) -> Option<(usize, usize)> {
     (fields.contains(&movement) && fields.contains(&down)).then_some((down, movement))
 }
 
-static INPUT: OnceLock<(&Sites, &PointerHits)> = OnceLock::new();
+pub(super) static INPUT: OnceLock<(&Sites, &PointerHits)> = OnceLock::new();
 static MOUSE_DISPATCH: AtomicUsize = AtomicUsize::new(0);
 
 static DOWN: CallbackVtable = CallbackVtable::new(mouse_down as *const c_void);

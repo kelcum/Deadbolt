@@ -700,7 +700,7 @@ fn assert_provider_styles(variable: &str, surface: &str, owner: &str) {
         .as_ref()
         .unwrap_or_else(|error| panic!("{variable}: {error}"));
     let listeners = &pointer.listeners;
-    assert!(listeners.down < listeners.movement && listeners.movement < listeners.exit);
+    assert!(listeners.down < listeners.up && listeners.up < listeners.movement && listeners.movement < listeners.exit);
     assert!(image.function_start(listeners.grow).is_some());
     let control = &pointer.event.control;
     assert_ne!(control.prevent, control.propagate);
