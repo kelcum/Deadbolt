@@ -89,15 +89,20 @@ fn x86_offsets(image: &Image, props: Register, start: usize, site: usize) -> Opt
 }
 
 fn arm64_offsets(image: &Image, start: usize, site: usize) -> Option<(usize, usize)> {
-    let code: Vec<Ins> = image
+    let words: Vec<u32> = image
         .read(start, site.checked_sub(start)?)?
         .as_chunks::<4>()
         .0
         .iter()
-        .enumerate()
-        .map(|(i, w)| arm64::decode(u32::from_le_bytes(*w), start + i * 4))
+        .map(|w| u32::from_le_bytes(*w))
         .collect();
-    let tail = &code[code.len().saturating_sub(10)..];
+    let code: Vec<Ins> = words
+        .iter()
+        .enumerate()
+        .map(|(i, &w)| arm64::decode(w, start + i * 4))
+        .collect();
+    let skipped = code.len().saturating_sub(10);
+    let tail = &code[skipped..];
     let slot = tail.iter().enumerate().rev().find_map(|(i, ins)| {
         let Ins::Cbz { rt, .. } = *ins else {
             return None;
@@ -111,10 +116,10 @@ fn arm64_offsets(image: &Image, start: usize, site: usize) -> Option<(usize, usi
             } if r == rt => Some(offset),
             _ => None,
         })
-    })?;
+    });
     let mut loaded = [None; 32];
     let mut user_id = None;
-    for ins in code.iter().take(160) {
+    for (at, ins) in code.iter().enumerate().take(160) {
         match *ins {
             Ins::Load {
                 rt,
@@ -124,7 +129,7 @@ fn arm64_offsets(image: &Image, start: usize, site: usize) -> Option<(usize, usi
                 simd: false,
                 ..
             } if rt != 0 => {
-                loaded[rt as usize] = (size == 1).then_some(offset as usize);
+                loaded[rt as usize] = (size == 1).then_some((offset as usize, at));
                 if size == 8 && offset >= 0x100 {
                     user_id.get_or_insert(offset as usize);
                 }
@@ -135,14 +140,28 @@ fn arm64_offsets(image: &Image, start: usize, site: usize) -> Option<(usize, usi
                 offset,
                 simd: false,
                 ..
-            } if offset == slot => {
-                return Some((user_id?, loaded[rt as usize]?));
+            } if Some(offset) == slot => {
+                return Some((user_id?, loaded[rt as usize]?.0));
             }
-            Ins::MovReg { rd: 0, .. } | Ins::Add { rd: 0, .. } | Ins::Load { rt: 0, simd: false, .. } => return None,
+            Ins::MovReg { rd: 0, .. } | Ins::Add { rd: 0, .. } | Ins::Load { rt: 0, simd: false, .. } => break,
             _ => {}
         }
     }
-    None
+    if slot.is_some() {
+        return None;
+    }
+    let flag = tail.iter().enumerate().rev().find_map(|(i, ins)| {
+        let Ins::Cbz { rt: rt @ 19..=28, .. } = *ins else {
+            return None;
+        };
+        let (offset, at) = loaded[rt as usize]?;
+        words
+            .get(at + 1..skipped + i)?
+            .iter()
+            .all(|&word| !arm64::writes_gpr(word, rt))
+            .then_some(offset)
+    })?;
+    Some((user_id?, flag))
 }
 
 pub fn locate(image: &Image) -> Result<Targets, String> {
