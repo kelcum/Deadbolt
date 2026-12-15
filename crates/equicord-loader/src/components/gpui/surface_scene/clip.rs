@@ -17,6 +17,13 @@ impl MaskStack {
         self.pointer
     }
 
+    #[cfg(test)]
+    pub(in crate::components::gpui) fn resolve(image: &Image) -> Option<Self> {
+        let replay = super::Replay::locate(image)?;
+        let sprites = super::sprite::SpritePaint::locate(image, replay.entry)?;
+        Self::locate(image, sprites.insertion)
+    }
+
     pub(super) unsafe fn viewport_size(self, window: usize) -> Option<[f32; 2]> {
         // SAFETY: the caller borrows the live Window and locate verified the viewport field.
         let size = unsafe { ((window + self.viewport) as *const [f32; 2]).read_unaligned() };
